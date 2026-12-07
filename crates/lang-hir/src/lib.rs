@@ -38,6 +38,11 @@ pub struct ScopeId(usize);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DefinitionId(usize);
 
+impl DefinitionId {
+    /// Synthetic non-HIR placeholder root used only inside scratch solver queries.
+    pub const SYNTHETIC: Self = Self(usize::MAX);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimitivePhase {
     Static,
@@ -60,6 +65,7 @@ pub enum Intrinsic {
     CompileErrorCode,
     KeyIn,
     IsTag,
+    All,
     Rank,
     Pre,
     ProofLen,
@@ -177,6 +183,7 @@ pub enum StdType {
     Pre,
     KeyIn,
     IsTag,
+    All,
     Rank,
 }
 
@@ -333,6 +340,7 @@ pub struct Program {
     embedded_stdlib_files: BTreeSet<FileId>,
     erased_indices: BTreeSet<DefinitionId>,
     signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
+    type_where_owner: HashMap<DefinitionId, DefinitionId>,
     pub entry: FileId,
     prelude: ScopeId,
     resources: HashMap<Span, Arc<[u8]>>,
@@ -346,6 +354,10 @@ impl Program {
 
     pub fn is_erased_index(&self, id: DefinitionId) -> bool {
         self.erased_indices.contains(&id)
+    }
+
+    pub fn type_where_owner(&self, id: DefinitionId) -> Option<DefinitionId> {
+        self.type_where_owner.get(&id).copied()
     }
 
     pub fn set_resources(
@@ -456,6 +468,9 @@ impl Program {
         {
             return format!("{}::{}", self.export_name(effect), def.name.value);
         }
+        if let Some(owner) = self.type_where_owner(id) {
+            return format!("{}::{}", self.export_name(owner), def.name.value);
+        }
         let origin = self.scope(def.scope).file;
         let mut chain = vec![def.name.value.as_str()];
         let mut scope = def.scope;
@@ -521,6 +536,7 @@ impl Program {
             StdType::Pre => Some(Intrinsic::Pre),
             StdType::KeyIn => Some(Intrinsic::KeyIn),
             StdType::IsTag => Some(Intrinsic::IsTag),
+            StdType::All => Some(Intrinsic::All),
             StdType::Rank => Some(Intrinsic::Rank),
             _ => None,
         }
@@ -1041,6 +1057,7 @@ impl Program {
                         self.resolve_static_proof_guard(p).is_some()
                     }
                     lang_syntax::syntax::RefinementPred::Expr(_)
+                    | lang_syntax::syntax::RefinementPred::Lambda { .. }
                     | lang_syntax::syntax::RefinementPred::Range { .. } => true,
                 }
         })

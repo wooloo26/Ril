@@ -266,6 +266,8 @@ impl Checker<'_> {
                                     );
                                     self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
                                     self.diagnostics.push(diag);
+                                } else {
+                                    self.record_via_len_reliance_for_pred(env, &scratch, &goal);
                                 }
                             }
                         }
@@ -544,6 +546,16 @@ impl Checker<'_> {
                                 msg_prefix,
                             );
                             env.ctx.file = prev_file;
+                        }
+                        crate::TypeRefinement::Pred(pred) => {
+                            self.verify_refinement_pred_on_expr(
+                                env,
+                                expr,
+                                pred,
+                                report_span,
+                                msg_prefix,
+                                failure_code,
+                            );
                         }
                     }
                 }
@@ -1094,11 +1106,28 @@ impl Checker<'_> {
         );
     }
 
+    pub(crate) fn is_exact_array_len_refinement(ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Refined(base, refs)
+                if matches!(base.as_ref(), Ty::Array(_))
+                    && refs.iter().any(|r| matches!(
+                        r,
+                        crate::TypeRefinement::ArrayLen {
+                            lo: Some(lo),
+                            hi: Some(hi),
+                            inclusive: true,
+                        } if lo == hi
+                    ))
+        )
+    }
+
     pub(crate) fn violates_mutable_refinement_invariance(
         &mut self,
         env: &Env,
         actual: &Ty,
         expected: &Ty,
+        mode: lang_syntax::syntax::Mode,
     ) -> bool {
         let a = self.normalize(actual);
         let b = self.normalize(expected);
@@ -1107,41 +1136,92 @@ impl Checker<'_> {
         if !a_has && !b_has {
             return false;
         }
-        // Passing an unrefined `[]T` to `mut xs: [n]T` where `n` is an implicit 0-quantity index
-        // instantiates `n = Len(xs)` without widening any invariant on the caller's array.
-        if let (Ty::Array(a_elem), Ty::Refined(b_base, b_refs)) = (&a, &b)
+        // Strictly for exclusive `Mode::Mut` (NEVER `^mut`): passing `mut u: []T` or `mut u: [m]T`
+        // to fixed-length `mut out: [n]T` is sound because `[n]T` forbids length-changing operations
+        // and the call site verifies `Len(u) == n`. Element types remain strictly invariant.
+        if mode == lang_syntax::syntax::Mode::Mut
+            && let Ty::Refined(b_base, b_refs) = &b
             && let Ty::Array(b_elem) = b_base.as_ref()
-            && let [
-                crate::TypeRefinement::ArrayLen {
-                    lo: Some(crate::BoundExpr::Place(p1, 0)),
-                    hi: Some(crate::BoundExpr::Place(p2, 0)),
+            && b_refs.len() == 1
+            && matches!(
+                b_refs.first(),
+                Some(crate::TypeRefinement::ArrayLen {
+                    lo: Some(lo),
+                    hi: Some(hi),
                     inclusive: true,
-                },
-            ] = b_refs.as_slice()
-            && p1 == p2
-            && p1.path.is_empty()
-            && self.hir.is_erased_index(p1.root)
+                }) if lo == hi
+            )
         {
-            return !self.equiv(env, &a_elem.ty, &b_elem.ty);
+            let a_elem = match &a {
+                Ty::Array(elem) => Some(elem),
+                Ty::Refined(a_base, a_refs)
+                    if a_refs
+                        .iter()
+                        .all(|r| matches!(r, crate::TypeRefinement::ArrayLen { .. })) =>
+                {
+                    match a_base.as_ref() {
+                        Ty::Array(elem) => Some(elem),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(a_elem) = a_elem {
+                return !self.equiv(env, &a_elem.ty, &b_elem.ty)
+                    || self.violates_mutable_refinement_invariance(
+                        env,
+                        &a_elem.ty,
+                        &b_elem.ty,
+                        lang_syntax::syntax::Mode::Shared,
+                    );
+            }
         }
-        // Similarly passing `[5]T` to `mut xs: [n]T` where `n` is an implicit 0-quantity index.
-        if let (Ty::Refined(a_base, a_refs), Ty::Refined(b_base, b_refs)) = (&a, &b)
-            && let (Ty::Array(a_elem), Ty::Array(b_elem)) = (a_base.as_ref(), b_base.as_ref())
-            && a_refs
-                .iter()
-                .any(|r| matches!(r, crate::TypeRefinement::ArrayLen { .. }))
-            && let [
-                crate::TypeRefinement::ArrayLen {
-                    lo: Some(crate::BoundExpr::Place(p1, 0)),
-                    hi: Some(crate::BoundExpr::Place(p2, 0)),
-                    inclusive: true,
-                },
-            ] = b_refs.as_slice()
-            && p1 == p2
-            && p1.path.is_empty()
-            && self.hir.is_erased_index(p1.root)
-        {
-            return !self.equiv(env, &a_elem.ty, &b_elem.ty);
+        // Recursively enforce strict invariance on nested container/composite refinements.
+        match (&a, &b) {
+            (Ty::Array(ae), Ty::Array(be)) => {
+                return self.violates_mutable_refinement_invariance(
+                    env,
+                    &ae.ty,
+                    &be.ty,
+                    lang_syntax::syntax::Mode::Shared,
+                );
+            }
+            (Ty::Map(ak, av), Ty::Map(bk, bv)) => {
+                return self.violates_mutable_refinement_invariance(
+                    env,
+                    ak,
+                    bk,
+                    lang_syntax::syntax::Mode::Shared,
+                ) || self.violates_mutable_refinement_invariance(
+                    env,
+                    &av.ty,
+                    &bv.ty,
+                    lang_syntax::syntax::Mode::Shared,
+                );
+            }
+            (Ty::Tuple(ats), Ty::Tuple(bts)) if ats.len() == bts.len() => {
+                return ats.iter().zip(bts).any(|(x, y)| {
+                    self.violates_mutable_refinement_invariance(
+                        env,
+                        &x.ty,
+                        &y.ty,
+                        lang_syntax::syntax::Mode::Shared,
+                    )
+                });
+            }
+            (Ty::Record(af, _), Ty::Record(bf, _)) => {
+                return af.iter().any(|(k, am)| {
+                    bf.get(k).is_some_and(|bm| {
+                        self.violates_mutable_refinement_invariance(
+                            env,
+                            &am.ty,
+                            &bm.ty,
+                            lang_syntax::syntax::Mode::Shared,
+                        )
+                    })
+                });
+            }
+            _ => {}
         }
         !self.equiv(env, &a, &b)
     }
@@ -1280,6 +1360,14 @@ impl Checker<'_> {
                                 }
                             }
                         }
+                        crate::TypeRefinement::Pred(pred) => {
+                            pred.any_atom(&mut |a| {
+                                if let crate::RefinementAtom::Bound(b) = a {
+                                    unstable = unstable.or_else(|| check_bound(b));
+                                }
+                                false
+                            });
+                        }
                     }
                 }
             }
@@ -1294,6 +1382,188 @@ impl Checker<'_> {
                     "dependent type cannot reference non-stable live/mutable binding '{name}'; snapshot into an immutable 'let' binding first"
                 ),
             );
+        }
+    }
+
+    pub(crate) fn verify_refinement_pred_on_expr(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        pred: &ProofPred<crate::RefinementAtom>,
+        report_span: Span,
+        msg_prefix: &str,
+        failure_code: Code,
+    ) {
+        if env.flags.shadow || env.flow.refinements.dbm.unsat {
+            return;
+        }
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let subject_place = if let Some(p) = self.resolve_place(env, expr) {
+            p
+        } else {
+            let synth = crate::dbm::Place::local(DefinitionId::SYNTHETIC);
+            self.seed_synthetic_subject(env, &mut scratch, &synth, expr);
+            synth
+        };
+        if let Some(goal) = self.instantiate_refinement_pred_on_place(
+            env.dbm_ctx(),
+            &mut scratch,
+            &subject_place,
+            pred,
+        ) && !scratch.entails(&goal)
+        {
+            let mut diag = Diagnostic::error(failure_code, report_span, msg_prefix.to_owned());
+            self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+            self.diagnostics.push(diag);
+        }
+    }
+
+    fn seed_synthetic_subject(
+        &self,
+        env: &Env,
+        scratch: &mut crate::dbm::Dbm,
+        synth: &crate::dbm::Place,
+        expr: ExprId,
+    ) {
+        let ast = self.ast(env.ctx.file);
+        let node = ast.expr(expr);
+        // 1. Seed any `TypeRefinement::Pred` / `ArrayLen` / `IntRange` already known on `expr`'s actual type.
+        if let Some(actual_ty) = self.types.get(&node.span).map(|t| self.normalize(t)) {
+            self.seed_ty_preds_into_scratch(env.dbm_ctx(), scratch, synth, &actual_ty);
+        }
+        // 2. Unwrap `Expr::Wrap { args: [payload], .. }` and seed record fields directly.
+        let inner = match &node.value {
+            Expr::Wrap { args, .. } if args.len() == 1 => args.first().map_or(expr, |a| a.value),
+            _ => expr,
+        };
+        let inner_node = ast.expr(inner);
+        match &inner_node.value {
+            Expr::Record { fields, spread, .. } => {
+                if let Some(sp) = spread
+                    && let Some(sp_place) = self.resolve_place(env, *sp)
+                    && let Some(sp_ty) = self
+                        .types
+                        .get(&ast.expr(*sp).span)
+                        .map(|t| self.normalize(t).erased_base())
+                    && let Ty::Record(sp_fields, _) = sp_ty
+                {
+                    let explicit: std::collections::HashSet<&str> =
+                        fields.iter().map(|f| f.name.value.as_str()).collect();
+                    for fname in sp_fields.keys() {
+                        if !explicit.contains(fname.as_str()) {
+                            let mut dst = synth.clone();
+                            dst.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            let mut src = sp_place.clone();
+                            src.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            scratch.add_eq(Atom::Val(dst.clone()), Atom::Val(src.clone()), 0);
+                            scratch.add_eq(Atom::Len(dst), Atom::Len(src), 0);
+                        }
+                    }
+                }
+                for field in fields {
+                    let mut dst = synth.clone();
+                    dst.path
+                        .push(crate::dbm::PathStep::Field(field.name.value.clone()));
+                    if let Some(val_expr) = field.value {
+                        self.seed_field_expr_into_scratch(env, scratch, &dst, val_expr);
+                    }
+                }
+            }
+            _ => {
+                self.seed_field_expr_into_scratch(env, scratch, synth, inner);
+            }
+        }
+    }
+
+    fn seed_ty_preds_into_scratch(
+        &self,
+        dctx: crate::env::DbmCtx<'_>,
+        scratch: &mut crate::dbm::Dbm,
+        place: &crate::dbm::Place,
+        ty: &Ty,
+    ) {
+        if let Ty::Refined(base, refs) = ty {
+            self.seed_ty_preds_into_scratch(dctx, scratch, place, base);
+            for r in refs {
+                match r {
+                    crate::TypeRefinement::Pred(pred) => {
+                        if let Some(inst) =
+                            self.instantiate_refinement_pred_on_place(dctx, scratch, place, pred)
+                        {
+                            scratch.assume(&inst);
+                        }
+                    }
+                    crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                        let subj = LinExpr::Pos {
+                            atom: Atom::Len(place.clone()),
+                            offset: 0,
+                        };
+                        if let Some(lo_b) = lo
+                            && let Some(lo_lin) = self.bound_expr_to_lin(dctx, scratch, lo_b)
+                            && let Some(p) = LinExpr::compare("<=", lo_lin, subj.clone())
+                        {
+                            scratch.assume(&p);
+                        }
+                        if let Some(hi_b) = hi
+                            && let Some(hi_lin) = self.bound_expr_to_lin(dctx, scratch, hi_b)
+                            && let Some(p) =
+                                LinExpr::compare(if *inclusive { "<=" } else { "<" }, subj, hi_lin)
+                        {
+                            scratch.assume(&p);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn seed_field_expr_into_scratch(
+        &self,
+        env: &Env,
+        scratch: &mut crate::dbm::Dbm,
+        dst: &crate::dbm::Place,
+        value_expr: ExprId,
+    ) {
+        let dctx = env.dbm_ctx();
+        let val_atom = Atom::Val(dst.clone());
+        let len_atom = Atom::Len(dst.clone());
+        if let Some(src_place) = self.resolve_place(env, value_expr) {
+            scratch.add_eq(val_atom, Atom::Val(src_place.clone()), 0);
+            scratch.add_eq(len_atom.clone(), Atom::Len(src_place.clone()), 0);
+            if let Some((a, b)) = scratch.find_prod_eq(&Atom::Len(src_place)) {
+                scratch.add_prod_eq(len_atom, a, b);
+            }
+            return;
+        }
+        self.constrain_expr(dctx, scratch, &val_atom, value_expr);
+        if let Some(n) = self.literal_collection_len(env, value_expr) {
+            scratch.add_eq(len_atom, Atom::Zero, n as i128);
+            return;
+        }
+        // Check `Array::repeat(v, count)` / `Array::build(count, f)` / any call with `LenEq` or `[count]T` return!
+        let ast = self.ast(env.ctx.file);
+        if let Expr::Call { callee, args } = &ast.expr(value_expr).value
+            && let Expr::Path(path) = &ast.expr(*callee).value
+            && let Some(cid) = self.resolve(path.span)
+        {
+            let name = self.hir.definition(cid).name.value.as_str();
+            let count_expr = match name {
+                "repeat" => args.get(1).map(|a| a.value),
+                "build" => args.first().map(|a| a.value),
+                _ => None,
+            };
+            if let Some(cnt) = count_expr {
+                self.constrain_expr(dctx, scratch, &len_atom, cnt);
+                return;
+            }
+        }
+        if let Some(actual_ty) = self
+            .types
+            .get(&ast.expr(value_expr).span)
+            .map(|t| self.normalize(t))
+        {
+            self.seed_ty_preds_into_scratch(dctx, scratch, dst, &actual_ty);
         }
     }
 }

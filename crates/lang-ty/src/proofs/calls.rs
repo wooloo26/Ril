@@ -285,7 +285,7 @@ impl Checker<'_> {
                         "function exit does not satisfy where predicate",
                     );
                 }
-                syntax::RefinementPred::Range { .. } => {}
+                syntax::RefinementPred::Range { .. } | syntax::RefinementPred::Lambda { .. } => {}
             }
         }
     }
@@ -907,15 +907,16 @@ impl Checker<'_> {
         generics: &HashMap<DefinitionId, crate::GenericValue>,
         arg_by_formal: &[Option<ExprId>],
         call_expr: ExprId,
-    ) {
+    ) -> Option<Ty> {
         if env.flags.shadow {
-            return;
+            return None;
         }
+        let mut substituted_return_ty: Option<Ty> = None;
         let def = self.hir.definition(callee_id);
-        let Some(stmt) = def.stmt else { return };
+        let stmt = def.stmt?;
         let def_file = def.name.span.file;
         let StmtKind::Function(fun) = &self.ast(def_file).stmt(stmt).value.kind else {
-            return;
+            return None;
         };
         let ret_proofs = self.return_static_proofs(def_file, &fun.signature);
         let exit_where_proofs = self.where_proofs_of(&fun.signature, true);
@@ -943,7 +944,7 @@ impl Checker<'_> {
             && exit_where_exprs.is_empty()
             && !ret_has_refinement
         {
-            return;
+            return None;
         }
         let params = fun.signature.params.clone();
 
@@ -983,6 +984,7 @@ impl Checker<'_> {
                     );
                 }
             }
+            substituted_return_ty = Some(self.substitute_ty_bounds(norm_ret, &param_bound_subst));
             self.collect_return_ty_call_proofs(
                 env,
                 def_file,
@@ -1058,6 +1060,64 @@ impl Checker<'_> {
                         if matches!(self.ast(def_file).expr(e).value, Expr::Closure { .. }) =>
                     {
                         tf_args.push(TfLocal::Closure(def_file, e));
+                    }
+                    Some(ProofAstArg::Range {
+                        lo: start,
+                        hi: end,
+                        inclusive,
+                    }) => {
+                        let is_float = ret_is_f64
+                            || start.into_iter().chain(end).any(|b| {
+                                self.types
+                                    .get(&self.ast(def_file).expr(b).span)
+                                    .is_some_and(|t| t.erased_base() == Ty::F64)
+                            });
+                        let lo_tf = start.map(|lo_e| {
+                            let resolved = self.resolve_callee_guard_arg_for_return(
+                                env,
+                                def_file,
+                                lo_e,
+                                &formal_to_caller,
+                            );
+                            let slot = 1 + extra_resolved.len();
+                            extra_resolved.push(resolved);
+                            let place = ProofPlace {
+                                param_idx: slot,
+                                path: Vec::new(),
+                                is_entry: false,
+                            };
+                            Box::new(if is_float {
+                                TfLocal::FloatPlace(place)
+                            } else {
+                                TfLocal::Place(place)
+                            })
+                        });
+                        let hi_tf = end.map(|hi_e| {
+                            let resolved = self.resolve_callee_guard_arg_for_return(
+                                env,
+                                def_file,
+                                hi_e,
+                                &formal_to_caller,
+                            );
+                            let slot = 1 + extra_resolved.len();
+                            extra_resolved.push(resolved);
+                            let place = ProofPlace {
+                                param_idx: slot,
+                                path: Vec::new(),
+                                is_entry: false,
+                            };
+                            Box::new(if is_float {
+                                TfLocal::FloatPlace(place)
+                            } else {
+                                TfLocal::Place(place)
+                            })
+                        });
+                        tf_args.push(TfLocal::Range {
+                            lo: lo_tf,
+                            hi: hi_tf,
+                            inclusive,
+                            is_float,
+                        });
                     }
                     Some(ProofAstArg::Expr(e))
                         if let Expr::Range {
@@ -1205,6 +1265,7 @@ impl Checker<'_> {
                 }
             }
         }
+        substituted_return_ty
     }
 
     pub(crate) fn apply_call_proof_to_place(

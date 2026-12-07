@@ -437,7 +437,11 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 }
             }
         }
-        Expr::Record { name, fields } => {
+        Expr::Record {
+            name,
+            fields,
+            spread,
+        } => {
             if let Some(name) = name {
                 v.visit_path(ast, name);
             }
@@ -446,6 +450,9 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 if let Some(value) = field.value {
                     v.visit_expr(ast, value);
                 }
+            }
+            if let Some(spread) = spread {
+                v.visit_expr(ast, *spread);
             }
         }
         Expr::MappedRecord {
@@ -938,6 +945,7 @@ pub fn walk_refinement_pred<'ast, V: AstVisitor<'ast> + ?Sized>(
     match pred {
         RefinementPred::Named(path) => v.visit_path(ast, path),
         RefinementPred::Expr(expr) => v.visit_expr(ast, *expr),
+        RefinementPred::Lambda { body, .. } => v.visit_expr(ast, *body),
         RefinementPred::Range {
             start,
             end,

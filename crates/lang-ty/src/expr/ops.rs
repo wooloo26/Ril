@@ -540,6 +540,9 @@ impl Checker<'_> {
             }
         }
         if assignment {
+            if !env.flags.shadow {
+                self.check_sigma_frozen_field_mutation(env, left, ast.expr(left).span);
+            }
             let norm_a = self.normalize(&a);
             if !env.flags.shadow && Self::ty_contains_refinement(&norm_a) {
                 if name == "=" {

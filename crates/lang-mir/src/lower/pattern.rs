@@ -317,28 +317,37 @@ impl Builder<'_, '_> {
                     self.bind(item, next)?;
                 }
             }
-            Pattern::Record { fields, .. } => {
-                let pat_ty = self.global.typed.types.get(&node.span);
+            Pattern::Record { fields, rest } => {
+                let pat_ty = self.global.typed.types.get(&node.span).cloned();
+                let mut matched = std::collections::HashSet::new();
                 for field in fields {
-                    let next = if let Some((slot, is_f64)) =
-                        self.record_field_info(pat_ty, &field.name.value)
-                    {
-                        let idx = self.instruction(Instruction::RawU64(slot as u64));
-                        if is_f64 {
-                            let raw = self.runtime("lrt_record_get_f64", vec![value, idx]);
-                            self.instruction(Instruction::BoxF64(raw))
-                        } else {
-                            self.runtime("lrt_record_get", vec![value, idx])
-                        }
-                    } else {
-                        let key = self.string(&field.name.value);
-                        self.runtime("lrt_load", vec![value, key])
-                    };
+                    matched.insert(field.name.value.as_str());
+                    let next = self.read_record_field(value, pat_ty.as_ref(), &field.name.value);
                     if let Some(item) = field.pattern {
                         self.bind(item, next)?;
                     } else {
                         self.bind_name(&field.name, next);
                     }
+                }
+                if let Some(rest_name) = rest.binding() {
+                    let mut provided = std::collections::BTreeMap::new();
+                    let mut peeled = pat_ty.as_ref().map(|t| self.concrete(t).erased_base());
+                    while let Some(Ty::Draft(inner)) = peeled {
+                        peeled = Some(inner.erased_base());
+                    }
+                    if let Some(Ty::Record(all_fields, _)) = peeled {
+                        for fname in all_fields.keys() {
+                            if matched.contains(fname.as_str()) {
+                                continue;
+                            }
+                            let next = self.read_record_field(value, pat_ty.as_ref(), fname);
+                            provided.insert(fname.clone(), next);
+                        }
+                    }
+                    let f64_fields =
+                        self.record_f64_fields(self.global.typed.types.get(&rest_name.span));
+                    let rest_reg = self.build_record(provided, &f64_fields);
+                    self.bind_name(rest_name, rest_reg);
                 }
             }
             Pattern::Subset { binding, .. }

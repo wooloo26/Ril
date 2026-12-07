@@ -16,7 +16,10 @@ use super::{LowerError, LoweredTypeFn, ProofArgVal, TfLocal, substitute_tf_pred}
 
 impl Checker<'_> {
     pub(crate) fn tf_needs_call_specialization(&self, tf_id: DefinitionId) -> bool {
-        if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag) {
+        if matches!(
+            self.hir.intrinsic(tf_id),
+            Some(Intrinsic::IsTag | Intrinsic::All)
+        ) {
             return true;
         }
         let def = self.hir.definition(tf_id);
@@ -282,6 +285,124 @@ impl Checker<'_> {
                 target: ProofAtom::Val(target_place.clone()),
                 tag: tag.clone(),
                 negated: false,
+            });
+        }
+        if self.hir.intrinsic(tf_id) == Some(Intrinsic::All) {
+            let Some(TfLocal::Place(xs_place)) = tf_args.first() else {
+                return Err(LowerError {
+                    span,
+                    reason: "All requires an array subject",
+                });
+            };
+            let quant_place = ProofPlace {
+                param_idx: usize::MAX,
+                path: Vec::new(),
+                is_entry: false,
+            };
+            let quant_val = ProofAtom::Val(quant_place.clone());
+            let raw_pred = match tf_args.get(1) {
+                Some(TfLocal::TypeFnRef(pred_tf_id)) => self.lower_type_fn_with_tf_args(
+                    *pred_tf_id,
+                    &[TfLocal::Place(quant_place.clone())],
+                    stack,
+                )?,
+                Some(TfLocal::Range {
+                    lo,
+                    hi,
+                    inclusive,
+                    is_float,
+                }) => {
+                    let mut parts = Vec::new();
+                    if *is_float {
+                        let to_float = |loc: &TfLocal| -> Option<ProofAtom> {
+                            match loc {
+                                TfLocal::FloatPlace(p) | TfLocal::Place(p) => {
+                                    Some(ProofAtom::Val(p.clone()))
+                                }
+                                TfLocal::Const(kc) => Some(ProofAtom::Const(kc.clone())),
+                                _ => None,
+                            }
+                        };
+                        if let Some(lo_tf) = lo
+                            && let Some(rhs) = to_float(lo_tf)
+                        {
+                            parts.push(ProofPred::FloatBound {
+                                atom: quant_val.clone(),
+                                constraint: crate::dbm::FloatConstraint::Ge,
+                                rhs: Some(rhs),
+                                negated: false,
+                            });
+                        }
+                        if let Some(hi_tf) = hi
+                            && let Some(rhs) = to_float(hi_tf)
+                        {
+                            parts.push(ProofPred::FloatBound {
+                                atom: quant_val.clone(),
+                                constraint: if *inclusive {
+                                    crate::dbm::FloatConstraint::Le
+                                } else {
+                                    crate::dbm::FloatConstraint::Lt
+                                },
+                                rhs: Some(rhs),
+                                negated: false,
+                            });
+                        }
+                    } else {
+                        let to_lin = |loc: &TfLocal| -> Option<super::LinExpr<ProofAtom>> {
+                            match loc {
+                                TfLocal::Place(p) => Some(super::LinExpr::Pos {
+                                    atom: ProofAtom::Val(p.clone()),
+                                    offset: 0,
+                                }),
+                                TfLocal::Lin(lin) => Some(lin.clone()),
+                                TfLocal::Const(KeyConst::Int(c)) => Some(super::LinExpr::Const(*c)),
+                                _ => None,
+                            }
+                        };
+                        let subj = super::LinExpr::Pos {
+                            atom: quant_val.clone(),
+                            offset: 0,
+                        };
+                        if let Some(lo_tf) = lo
+                            && let Some(lo_lin) = to_lin(lo_tf)
+                            && let Some(p) = super::LinExpr::compare("<=", lo_lin, subj.clone())
+                        {
+                            parts.push(p);
+                        }
+                        if let Some(hi_tf) = hi
+                            && let Some(hi_lin) = to_lin(hi_tf)
+                            && let Some(p) = super::LinExpr::compare(
+                                if *inclusive { "<=" } else { "<" },
+                                subj,
+                                hi_lin,
+                            )
+                        {
+                            parts.push(p);
+                        }
+                    }
+                    ProofPred::and(parts)
+                }
+                _ => {
+                    return Err(LowerError {
+                        span,
+                        reason: "All requires a unary predicate type function or range",
+                    });
+                }
+            };
+            let elem_pred = raw_pred
+                .map_atoms(&mut |a| {
+                    if a == &quant_val {
+                        Some(ProofAtom::QuantElem)
+                    } else {
+                        Some(a.clone())
+                    }
+                })
+                .unwrap_or(ProofPred::True);
+            return Ok(ProofPred::Forall {
+                container: ProofAtom::Val(xs_place.clone()),
+                lo: ProofAtom::Const(KeyConst::Int(0)),
+                hi: ProofAtom::Len(xs_place.clone()),
+                pred: Box::new(elem_pred),
             });
         }
         if !self.tf_needs_call_specialization(tf_id) {
@@ -682,6 +803,22 @@ impl Checker<'_> {
                             let empty_locals = HashMap::new();
                             if let Ok(p) = self.lower_tf_bool(file, *expr_id, &empty_locals, stack)
                             {
+                                parts.push(p);
+                            }
+                        }
+                        syntax::RefinementPred::Lambda { param, body, .. } => {
+                            let mut lam_locals = HashMap::new();
+                            if let Some(pid) = self.resolve(param.span) {
+                                lam_locals.insert(
+                                    pid,
+                                    TfLocal::Place(ProofPlace {
+                                        param_idx: 0,
+                                        path: Vec::new(),
+                                        is_entry: false,
+                                    }),
+                                );
+                            }
+                            if let Ok(p) = self.lower_tf_bool(file, *body, &lam_locals, stack) {
                                 parts.push(p);
                             }
                         }

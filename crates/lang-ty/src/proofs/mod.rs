@@ -84,6 +84,8 @@ fn remap_pre_to_post_entry(pred: &ProofPred<ProofAtom>) -> Option<ProofPred<Proo
                 is_entry: true,
             }),
             ProofAtom::Const(c) => ProofAtom::Const(c.clone()),
+            ProofAtom::QuantElem => ProofAtom::QuantElem,
+            ProofAtom::QuantIdx => ProofAtom::QuantIdx,
         })
     })
 }
@@ -248,6 +250,12 @@ pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
     match opt {
         Some(ProofAstArg::Expr(e)) => ProofArgVal::Expr(e),
         Some(ProofAstArg::TypeFnRef(id)) => ProofArgVal::TypeFnRef(id),
+        Some(ProofAstArg::Range { lo, hi, inclusive }) => ProofArgVal::Range {
+            lo: lo.map(|e| Box::new(ProofArgVal::Expr(e))),
+            hi: hi.map(|e| Box::new(ProofArgVal::Expr(e))),
+            inclusive,
+            is_float: false,
+        },
         None => ProofArgVal::Const(0),
     }
 }
@@ -444,6 +452,8 @@ fn instantiate_return_proof_pred(
                 }
             }
             ProofAtom::Const(kc) => Some(ReturnAtom::Caller(Atom::KeyConst(kc.clone()))),
+            ProofAtom::QuantElem => Some(ReturnAtom::Caller(Atom::QuantElem)),
+            ProofAtom::QuantIdx => Some(ReturnAtom::Caller(Atom::QuantIdx)),
         }
     }
     Some(match pred {
@@ -502,6 +512,23 @@ fn instantiate_return_proof_pred(
             tag: tag.clone(),
             negated: *negated,
         },
+        ProofPred::Forall {
+            container,
+            lo,
+            hi,
+            pred,
+        } => ProofPred::Forall {
+            container: map_atom(dbm, container, extra_resolved)?,
+            lo: match lo {
+                ProofAtom::Const(KeyConst::Int(0)) => ReturnAtom::Caller(Atom::Zero),
+                other => map_atom(dbm, other, extra_resolved)?,
+            },
+            hi: match hi {
+                ProofAtom::Const(KeyConst::Int(0)) => ReturnAtom::Caller(Atom::Zero),
+                other => map_atom(dbm, other, extra_resolved)?,
+            },
+            pred: Box::new(instantiate_return_proof_pred(dbm, pred, extra_resolved)?),
+        },
         ProofPred::Bool { atom, negated } => match atom {
             ProofAtom::Const(KeyConst::Bool(b)) => {
                 if *b ^ *negated {
@@ -547,6 +574,21 @@ fn instantiate_return_proof_pred(
             rhs: map_atom(dbm, rhs, extra_resolved)?,
             negated: *negated,
         },
+        ProofPred::MulEq {
+            factors,
+            rhs,
+            negated,
+        } => {
+            let mut mapped = Vec::with_capacity(factors.len());
+            for f in factors {
+                mapped.push(map_atom(dbm, f, extra_resolved)?);
+            }
+            ProofPred::MulEq {
+                factors: mapped,
+                rhs: map_atom(dbm, rhs, extra_resolved)?,
+                negated: *negated,
+            }
+        }
         ProofPred::FloatBound {
             atom,
             constraint,
@@ -650,12 +692,22 @@ fn substitute_tf_pred(
                 _ => None,
             },
             ProofAtom::Const(KeyConst::Int(c)) => Some(LinExpr::Const(*c)),
+            ProofAtom::QuantElem => Some(LinExpr::Pos {
+                atom: ProofAtom::QuantElem,
+                offset: 0,
+            }),
+            ProofAtom::QuantIdx => Some(LinExpr::Pos {
+                atom: ProofAtom::QuantIdx,
+                offset: 0,
+            }),
             ProofAtom::Const(_) => None,
         }
     }
     fn subst_raw_atom(atom: &ProofAtom, args: &[TfLocal]) -> Option<ProofAtom> {
         match atom {
             ProofAtom::Const(kc) => Some(ProofAtom::Const(kc.clone())),
+            ProofAtom::QuantElem => Some(ProofAtom::QuantElem),
+            ProofAtom::QuantIdx => Some(ProofAtom::QuantIdx),
             ProofAtom::Val(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) | TfLocal::FloatPlace(base) => {
                     let mut p = base.clone();
@@ -726,6 +778,17 @@ fn substitute_tf_pred(
             tag: tag.clone(),
             negated: *negated,
         },
+        ProofPred::Forall {
+            container,
+            lo,
+            hi,
+            pred,
+        } => ProofPred::Forall {
+            container: subst_raw_atom(container, args)?,
+            lo: subst_raw_atom(lo, args)?,
+            hi: subst_raw_atom(hi, args)?,
+            pred: Box::new(substitute_tf_pred(pred, args)?),
+        },
         ProofPred::Bool { atom, negated } => match atom {
             ProofAtom::Const(KeyConst::Bool(b)) => {
                 if *b ^ *negated {
@@ -775,6 +838,21 @@ fn substitute_tf_pred(
             rhs: subst_raw_atom(rhs, args)?,
             negated: *negated,
         },
+        ProofPred::MulEq {
+            factors,
+            rhs,
+            negated,
+        } => {
+            let mut mapped = Vec::with_capacity(factors.len());
+            for f in factors {
+                mapped.push(subst_raw_atom(f, args)?);
+            }
+            ProofPred::MulEq {
+                factors: mapped,
+                rhs: subst_raw_atom(rhs, args)?,
+                negated: *negated,
+            }
+        }
         ProofPred::FloatBound {
             atom,
             constraint,

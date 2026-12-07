@@ -842,7 +842,8 @@ impl Checker<'_> {
                 for (fname, m) in fields {
                     let mut sub = place.clone();
                     sub.path.push(PathStep::Field(fname));
-                    self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
+                    let field_ty = m.ty.instantiate_self_fields(place);
+                    self.seed_type_invariants_rec(env, &sub, &field_ty, depth + 1, seen);
                 }
             }
             Ty::Tuple(items) => {
@@ -1075,6 +1076,8 @@ impl Checker<'_> {
                     let p = self.project_expr_to_place(env, expr, &pp.path)?;
                     Some(ReturnAtom::Caller(Atom::Len(p)))
                 }
+                ProofAtom::QuantElem => Some(ReturnAtom::Caller(Atom::QuantElem)),
+                ProofAtom::QuantIdx => Some(ReturnAtom::Caller(Atom::QuantIdx)),
             });
             if let Some(rp) = ret_pred {
                 if !rp.mentions_subject() {
@@ -1286,7 +1289,7 @@ impl Checker<'_> {
                 syntax::RefinementPred::Expr(expr) => {
                     self.verify_expr_predicate(env, *expr, report_span, wp.span, msg_prefix);
                 }
-                syntax::RefinementPred::Range { .. } => {}
+                syntax::RefinementPred::Range { .. } | syntax::RefinementPred::Lambda { .. } => {}
             }
         }
     }
@@ -1329,13 +1332,20 @@ impl Checker<'_> {
                         *dbm = scratch;
                     }
                 }
-                syntax::RefinementPred::Range { .. } => {}
+                syntax::RefinementPred::Range { .. } | syntax::RefinementPred::Lambda { .. } => {}
             }
         }
     }
 
     pub(super) fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
-        let fmt_place = |p: &Place| p.format_with(&self.hir.definition(p.root).name.value);
+        let fmt_place = |p: &Place| {
+            let root = if p.root == DefinitionId::SYNTHETIC {
+                "value"
+            } else {
+                self.hir.definition(p.root).name.value.as_str()
+            };
+            p.format_with(root)
+        };
         match atom {
             Atom::Val(p) => Some(fmt_place(p)),
             Atom::Len(p) => Some(format!("len({})", fmt_place(p))),
@@ -1386,6 +1396,25 @@ impl Checker<'_> {
     ) -> Option<TfLocal> {
         match arg {
             ProofAstArg::TypeFnRef(id) => Some(TfLocal::TypeFnRef(id)),
+            ProofAstArg::Range { lo, hi, inclusive } => {
+                let is_float = lo.into_iter().chain(hi).any(|b| {
+                    self.types
+                        .get(&self.ast(file).expr(b).span)
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                });
+                let lo_tf = lo
+                    .and_then(|e| self.lower_export_arg_ast(file, ProofAstArg::Expr(e), locals))
+                    .map(Box::new);
+                let hi_tf = hi
+                    .and_then(|e| self.lower_export_arg_ast(file, ProofAstArg::Expr(e), locals))
+                    .map(Box::new);
+                Some(TfLocal::Range {
+                    lo: lo_tf,
+                    hi: hi_tf,
+                    inclusive,
+                    is_float,
+                })
+            }
             ProofAstArg::Expr(expr) => {
                 if matches!(self.ast(file).expr(expr).value, Expr::Closure { .. }) {
                     return Some(TfLocal::Closure(file, expr));

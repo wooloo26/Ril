@@ -440,13 +440,18 @@ impl Checker<'_> {
                             collect_pat_defs(checker, file, item, out);
                         }
                     }
-                    syntax::Pattern::Record { fields, .. } => {
+                    syntax::Pattern::Record { fields, rest } => {
                         for field in fields {
                             if let Some(p) = field.pattern {
                                 collect_pat_defs(checker, file, p, out);
                             } else if let Some(d) = checker.resolve(field.name.span) {
                                 out.push(d);
                             }
+                        }
+                        if let Some(rest_name) = rest.binding()
+                            && let Some(d) = checker.resolve(rest_name.span)
+                        {
+                            out.push(d);
                         }
                     }
                     syntax::Pattern::Rest(Some(name)) => {
@@ -470,6 +475,11 @@ impl Checker<'_> {
         // then seed `K-RECUR-RANGE` monotonic containment invariants + explicit loop invariants.
         let (mut loop_dbm, varying_outer) =
             self.loop_fallback_dbm_with_varying(env, &loop_env.flow.refinements.dbm, body);
+        for &vid in &env.fn_ctx.via_param_defs {
+            if varying_outer.contains(&vid) {
+                loop_env.flow.refinements.protected_via_lens.insert(vid);
+            }
+        }
         let varying_outer_spans: HashSet<Span> = varying_outer
             .iter()
             .map(|&id| self.hir.definition(id).name.span)

@@ -1333,17 +1333,40 @@ impl Parser<'_> {
             }
             self.rollback(cp);
         }
-        let fields = self.list("}", |p| {
-            let storage = p.storage(false)?;
-            let name = p.name(Some(Word::Value), false)?;
-            let value = if p.eat(":") { Some(p.expr()?) } else { None };
-            Ok(ValueField {
+        let mut fields = Vec::new();
+        let mut spread = None;
+        while !self.is("}") {
+            if self.eat("..") {
+                spread = Some(self.expr()?);
+                self.skip_lines();
+                self.eat(",");
+                self.skip_lines();
+                break;
+            }
+            let storage = self.storage(false)?;
+            let name = self.name(Some(Word::Value), false)?;
+            let value = if self.eat(":") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            fields.push(ValueField {
                 name,
                 storage,
                 value,
-            })
-        })?;
-        Ok(Expr::Record { name, fields })
+            });
+            self.skip_lines();
+            if !self.eat(",") {
+                break;
+            }
+            self.skip_lines();
+        }
+        self.close("}")?;
+        Ok(Expr::Record {
+            name,
+            fields,
+            spread,
+        })
     }
 
     fn collection(&mut self) -> Result<ExprId> {

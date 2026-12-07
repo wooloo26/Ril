@@ -590,11 +590,14 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, arg.value, all_fns);
                 }
             }
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
                 for field in fields {
                     if let Some(v) = field.value {
                         self.walk_expr(ctx, v, all_fns);
                     }
+                }
+                if let Some(spread_id) = spread {
+                    self.walk_expr(ctx, *spread_id, all_fns);
                 }
             }
             Expr::Array(items) | Expr::Tuple(items) => {

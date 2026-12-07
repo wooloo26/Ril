@@ -1029,53 +1029,256 @@ impl<R: RootId> Dbm<R> {
 
     /// Records targeted 2D stride / rectangle product bound `a * b <= rhs`.
     pub fn add_mul_le(&mut self, a: Atom<R>, b: Atom<R>, rhs: Atom<R>) {
-        if self.unsat {
+        self.add_mul_le_n(&[a, b], rhs);
+    }
+
+    /// Records targeted ND stride / product bound `Π factors <= rhs` (`2 <= factors.len() <= 4`).
+    pub fn add_mul_le_n(&mut self, factors: &[Atom<R>], rhs: Atom<R>) {
+        if self.unsat || factors.len() < 2 || factors.len() > 4 {
             return;
         }
-        let (Some(ua), Some(ub), Some(ur)) = (
-            self.ensure_atom(a),
-            self.ensure_atom(b),
-            self.ensure_atom(rhs),
-        ) else {
+        let Some(ur) = self.ensure_atom(rhs) else {
             return;
         };
-        let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
-        self.mul_le.insert((x, y, ur));
+        let mut idxs = Vec::with_capacity(factors.len());
+        for f in factors {
+            let Some(u) = self.ensure_atom(f.clone()) else {
+                return;
+            };
+            idxs.push(u);
+        }
+        idxs.sort_unstable();
+        self.mul_le.insert((idxs, ur));
     }
 
     pub fn entails_mul_le(&self, a: &Atom<R>, b: &Atom<R>, rhs: &Atom<R>) -> bool {
+        self.entails_mul_le_n(&[a.clone(), b.clone()], rhs)
+    }
+
+    /// Checks whether `Π factors <= rhs` is entailed (direct or monotone factor-by-factor match, `k <= 4`).
+    pub fn entails_mul_le_n(&self, factors: &[Atom<R>], rhs: &Atom<R>) -> bool {
         if self.unsat {
             return true;
         }
-        let (Some(ua), Some(ub), Some(ur)) =
-            (self.atom_idx(a), self.atom_idx(b), self.atom_idx(rhs))
-        else {
+        if factors.len() < 2 || factors.len() > 4 {
+            return false;
+        }
+        let Some(ur) = self.atom_idx(rhs) else {
             return false;
         };
-        // Direct or monotone match: `a <= a2 && b <= b2 && a2 * b2 <= r2 <= rhs` (when nonneg).
-        let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
-        if self.mul_le.contains(&(x, y, ur)) {
+        let mut req = Vec::with_capacity(factors.len());
+        for f in factors {
+            let Some(u) = self.atom_idx(f) else {
+                return false;
+            };
+            req.push(u);
+        }
+        let mut sorted = req.clone();
+        sorted.sort_unstable();
+        if self.mul_le.contains(&(sorted, ur)) {
             return true;
         }
-        for &(ma, mb, mr) in &self.mul_le {
-            let r_ok = self.get(mr, ur).is_some_and(|d| d <= 0);
-            if !r_ok {
+        if !factors.iter().all(|f| self.is_nonneg(f)) {
+            return false;
+        }
+        for (mf, mr) in &self.mul_le {
+            if mf.len() != req.len() || !self.get(*mr, ur).is_some_and(|d| d <= 0) {
                 continue;
             }
-            let direct = self.get(ua, ma).is_some_and(|d| d <= 0)
-                && self.get(ub, mb).is_some_and(|d| d <= 0);
-            let swapped = self.get(ua, mb).is_some_and(|d| d <= 0)
-                && self.get(ub, ma).is_some_and(|d| d <= 0);
-            if (direct || swapped) && self.is_nonneg(a) && self.is_nonneg(b) {
+            if self.match_monotone_factors(&req, mf, 0, &mut [false; 4]) {
                 return true;
             }
         }
         false
     }
 
+    fn match_monotone_factors(
+        &self,
+        req: &[usize],
+        mf: &[usize],
+        pos: usize,
+        used: &mut [bool; 4],
+    ) -> bool {
+        if pos == req.len() {
+            return true;
+        }
+        let Some(&u) = req.get(pos) else {
+            return false;
+        };
+        for (j, &m) in mf.iter().enumerate() {
+            if let Some(slot) = used.get_mut(j)
+                && !*slot
+                && self.get(u, m).is_some_and(|d| d <= 0)
+            {
+                *slot = true;
+                if self.match_monotone_factors(req, mf, pos + 1, used) {
+                    return true;
+                }
+                if let Some(slot) = used.get_mut(j) {
+                    *slot = false;
+                }
+            }
+        }
+        false
+    }
+
+    /// Expands an atom through `prod_eq` into flat factors (up to 4 factors).
+    pub fn expand_prod_factors(&self, atom: &Atom<R>, out: &mut Vec<Atom<R>>) {
+        if out.len() >= 4 {
+            return;
+        }
+        if let Some((a, b)) = self.prod_eq.get(atom)
+            && out.len() + 2 <= 4
+        {
+            self.expand_prod_factors(a, out);
+            self.expand_prod_factors(b, out);
+        } else {
+            out.push(atom.clone());
+        }
+    }
+
+    /// Records exact ND product equality `Π factors == rhs` (`2 <= factors.len() <= 4`).
+    pub fn add_mul_eq(&mut self, factors: &[Atom<R>], rhs: Atom<R>) {
+        if self.unsat || factors.len() < 2 || factors.len() > 4 {
+            return;
+        }
+        // Check if all factors are exact constants -> bridge exact product into DBM.
+        let mut exact_prod: Option<i128> = Some(1);
+        for f in factors {
+            exact_prod = exact_prod.and_then(|acc| self.exact(f).and_then(|c| acc.checked_mul(c)));
+        }
+        if let Some(p) = exact_prod {
+            self.add_eq(rhs.clone(), Atom::Zero, p);
+        }
+        // Check congruence against any existing `prod_eq` with the same multiset of factors.
+        if let [a, b] = factors {
+            if let Some(existing) = self.find_prod_target(a, b) {
+                self.add_eq(rhs.clone(), existing, 0);
+            }
+            self.add_prod_eq(rhs.clone(), a.clone(), b.clone());
+        }
+        self.add_mul_le_n(factors, rhs.clone());
+        // Also record expanded factor chain when any factor is itself a known `prod_eq`.
+        let mut flat = Vec::with_capacity(4);
+        for f in factors {
+            self.expand_prod_factors(f, &mut flat);
+        }
+        if flat.len() > factors.len() && flat.len() <= 4 {
+            self.add_mul_le_n(&flat, rhs);
+        }
+    }
+
+    fn entails_eq(&self, a: &Atom<R>, b: &Atom<R>, offset: i128) -> bool {
+        self.entails_le(a, b, offset)
+            && offset
+                .checked_neg()
+                .is_some_and(|neg| self.entails_le(b, a, neg))
+    }
+
+    /// Finds an existing atom `p` recorded as `prod_eq(p) == (a, b)` (mod DBM equality & commutativity).
+    pub fn find_prod_target(&self, a: &Atom<R>, b: &Atom<R>) -> Option<Atom<R>> {
+        for (target, (pa, pb)) in &self.prod_eq {
+            let direct = self.entails_eq(a, pa, 0) && self.entails_eq(b, pb, 0);
+            let swapped = self.entails_eq(a, pb, 0) && self.entails_eq(b, pa, 0);
+            if direct || swapped {
+                return Some(target.clone());
+            }
+        }
+        None
+    }
+
+    /// Checks whether `Π factors == rhs` is entailed via constants or recorded `prod_eq` / equivalence.
+    pub fn entails_mul_eq(&self, factors: &[Atom<R>], rhs: &Atom<R>) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if factors.len() < 2 || factors.len() > 4 {
+            return false;
+        }
+        // 1. Constant product check.
+        let mut exact_prod: Option<i128> = Some(1);
+        for f in factors {
+            exact_prod = exact_prod.and_then(|acc| self.exact(f).and_then(|c| acc.checked_mul(c)));
+        }
+        if let Some(p) = exact_prod
+            && self.entails_eq(rhs, &Atom::Zero, p)
+        {
+            return true;
+        }
+        // 2. Match any recorded `prod_eq` target equal to `rhs` (expanding up to 4 factors).
+        for (target, (pa, pb)) in &self.prod_eq {
+            if !self.entails_eq(target, rhs, 0) {
+                continue;
+            }
+            if let [a, b] = factors
+                && ((self.entails_eq(a, pa, 0) && self.entails_eq(b, pb, 0))
+                    || (self.entails_eq(a, pb, 0) && self.entails_eq(b, pa, 0)))
+            {
+                return true;
+            }
+            let mut flat = Vec::with_capacity(4);
+            self.expand_prod_factors(pa, &mut flat);
+            self.expand_prod_factors(pb, &mut flat);
+            if flat.len() == factors.len()
+                && self.match_eq_factors(factors, &flat, 0, &mut [false; 4])
+            {
+                return true;
+            }
+        }
+        // 3. Direct equality if `rhs` itself is in `mul_le` with matching exact factors AND an exact prod target exists.
+        if let [a, b] = factors
+            && let Some(p) = self.find_prod_target(a, b)
+            && self.entails_eq(&p, rhs, 0)
+        {
+            return true;
+        }
+        false
+    }
+
+    fn match_eq_factors(
+        &self,
+        lhs: &[Atom<R>],
+        rhs: &[Atom<R>],
+        pos: usize,
+        used: &mut [bool; 4],
+    ) -> bool {
+        if pos == lhs.len() {
+            return true;
+        }
+        let Some(a) = lhs.get(pos) else {
+            return false;
+        };
+        for (j, b) in rhs.iter().enumerate() {
+            if let Some(slot) = used.get_mut(j)
+                && !*slot
+                && self.entails_eq(a, b, 0)
+            {
+                *slot = true;
+                if self.match_eq_factors(lhs, rhs, pos + 1, used) {
+                    return true;
+                }
+                if let Some(slot) = used.get_mut(j) {
+                    *slot = false;
+                }
+            }
+        }
+        false
+    }
+
     pub fn add_prod_eq(&mut self, target: Atom<R>, a: Atom<R>, b: Atom<R>) {
-        if !self.unsat {
-            self.prod_eq.insert(target, (a, b));
+        if self.unsat {
+            return;
+        }
+        self.prod_eq.insert(target.clone(), (a.clone(), b.clone()));
+        // Also expand ND product chains (e.g. `(d * r) * c` -> `mul_le([d, r, c], target)`).
+        if self.is_nonneg(&a) && self.is_nonneg(&b) {
+            self.add_mul_le_n(&[a.clone(), b.clone()], target.clone());
+            let mut flat = Vec::with_capacity(4);
+            self.expand_prod_factors(&a, &mut flat);
+            self.expand_prod_factors(&b, &mut flat);
+            if flat.len() > 2 && flat.len() <= 4 && flat.iter().all(|f| self.is_nonneg(f)) {
+                self.add_mul_le_n(&flat, target);
+            }
         }
     }
 
@@ -1090,18 +1293,102 @@ impl<R: RootId> Dbm<R> {
         let (Some(uy), Some(us)) = (self.atom_idx(y), self.atom_idx(stride)) else {
             return caps;
         };
-        for &(ma, mb, mr) in &self.mul_le {
-            let match_a =
-                self.exact_diff(us, ma) == Some(0) && self.get(uy, mb).is_some_and(|d| d <= -1);
-            let match_b =
-                self.exact_diff(us, mb) == Some(0) && self.get(uy, ma).is_some_and(|d| d <= -1);
-            if (match_a || match_b)
-                && let Some(cap) = self.atoms.get(mr).cloned()
-            {
-                caps.push(cap);
+        for (mf, mr) in &self.mul_le {
+            if let [ma, mb] = mf.as_slice() {
+                let match_a = self.exact_diff(us, *ma) == Some(0)
+                    && self.get(uy, *mb).is_some_and(|d| d <= -1);
+                let match_b = self.exact_diff(us, *mb) == Some(0)
+                    && self.get(uy, *ma).is_some_and(|d| d <= -1);
+                if (match_a || match_b)
+                    && let Some(cap) = self.atoms.get(*mr).cloned()
+                {
+                    caps.push(cap);
+                }
             }
         }
         caps
+    }
+
+    /// Inductive ND stride step (`k = 3..=4`): given `target == y * stride + off` with `0 <= y` and `0 <= off < stride`,
+    /// if `mul_le` contains `[f_0, ..., f_{k-1}] <= cap` (`k >= 3`) where `stride == f_s` and `y < f_h`,
+    /// introduces/reuses `p_hs == f_h * stride`, asserts `target < p_hs`, and records `[p_hs, remaining...] <= cap`!
+    pub fn apply_nd_stride_step(&mut self, target: &Atom<R>, y: &Atom<R>, stride: &Atom<R>) {
+        if self.unsat {
+            return;
+        }
+        let (Some(uy), Some(us)) = (self.atom_idx(y), self.atom_idx(stride)) else {
+            return;
+        };
+        struct NdStrideStep<R> {
+            fh: Atom<R>,
+            fs: Atom<R>,
+            rem: Vec<Atom<R>>,
+            cap: Atom<R>,
+        }
+        let mut steps: Vec<NdStrideStep<R>> = Vec::new();
+        for (mf, mr) in &self.mul_le {
+            if mf.len() < 3 {
+                continue;
+            }
+            let Some(cap) = self.atoms.get(*mr).cloned() else {
+                continue;
+            };
+            let mut s_idx = None;
+            for (i, &fi) in mf.iter().enumerate() {
+                if self.exact_diff(us, fi) == Some(0) {
+                    s_idx = Some(i);
+                    break;
+                }
+            }
+            let Some(si) = s_idx else {
+                continue;
+            };
+            let mut h_idx = None;
+            for (i, &fi) in mf.iter().enumerate() {
+                if i != si && self.get(uy, fi).is_some_and(|d| d <= -1) {
+                    h_idx = Some(i);
+                    break;
+                }
+            }
+            let Some(hi) = h_idx else {
+                continue;
+            };
+            let Some(fh) = mf.get(hi).and_then(|&idx| self.atoms.get(idx)).cloned() else {
+                continue;
+            };
+            let Some(fs) = mf.get(si).and_then(|&idx| self.atoms.get(idx)).cloned() else {
+                continue;
+            };
+            let mut rem = Vec::with_capacity(mf.len() - 1);
+            for (i, &fi) in mf.iter().enumerate() {
+                if i != si
+                    && i != hi
+                    && let Some(at) = self.atoms.get(fi).cloned()
+                {
+                    rem.push(at);
+                }
+            }
+            steps.push(NdStrideStep { fh, fs, rem, cap });
+            if steps.len() >= 4 {
+                break;
+            }
+        }
+        for NdStrideStep {
+            fh,
+            fs,
+            mut rem,
+            cap,
+        } in steps
+        {
+            let p_hs = self
+                .find_prod_target(&fh, &fs)
+                .unwrap_or_else(|| self.fresh_temp());
+            self.add_le(Atom::Zero, p_hs.clone(), 0);
+            self.add_le(target.clone(), p_hs.clone(), -1);
+            self.prod_eq.insert(p_hs.clone(), (fh, fs));
+            rem.push(p_hs);
+            self.add_mul_le_n(&rem, cap);
+        }
     }
 
     /// Returns the refined `Tnum` known-bits abstraction for `atom` (combining stored `tnum`
@@ -1202,5 +1489,229 @@ impl<R: RootId> Dbm<R> {
                 }
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Quantified Container Element Facts (`ForallFact`, Track 3D)
+    // -------------------------------------------------------------------------
+
+    pub fn add_forall(
+        &mut self,
+        container: Place<R>,
+        lo: Atom<R>,
+        hi: Atom<R>,
+        pred: ProofPred<Atom<R>>,
+    ) {
+        if self.unsat || self.foralls.len() >= crate::MAX_FORALLS {
+            return;
+        }
+        let fact = crate::ForallFact {
+            container,
+            lo,
+            hi,
+            pred,
+        };
+        if !self.foralls.contains(&fact) {
+            self.foralls.push(fact);
+        }
+    }
+
+    pub fn substitute_quant_pred(
+        pred: &ProofPred<Atom<R>>,
+        elem: &Atom<R>,
+        idx: Option<&Atom<R>>,
+    ) -> Option<ProofPred<Atom<R>>> {
+        pred.map_atoms(&mut |a| match a {
+            Atom::QuantElem => Some(elem.clone()),
+            Atom::QuantIdx => idx.cloned(),
+            other => Some(other.clone()),
+        })
+    }
+
+    pub fn instantiate_foralls_at(
+        &mut self,
+        container: &Place<R>,
+        idx: &Atom<R>,
+        target: &Atom<R>,
+    ) {
+        if self.unsat || self.foralls.is_empty() {
+            return;
+        }
+        let matching: Vec<crate::ForallFact<R>> = self
+            .foralls
+            .iter()
+            .filter(|f| &f.container == container)
+            .cloned()
+            .collect();
+        for f in matching {
+            if self.entails_le(&f.lo, idx, 0)
+                && self.entails_le(idx, &f.hi, -1)
+                && let Some(inst) = Self::substitute_quant_pred(&f.pred, target, Some(idx))
+            {
+                self.assume(&inst);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn entails_forall(
+        &self,
+        container: &Place<R>,
+        lo: &Atom<R>,
+        hi: &Atom<R>,
+        pred: &ProofPred<Atom<R>>,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        // Vacuously true on empty range (`hi <= lo`, e.g. `Len(xs) == 0`).
+        if self.entails_le(hi, lo, 0) {
+            return true;
+        }
+        for f in &self.foralls {
+            if &f.container != container {
+                continue;
+            }
+            if self.entails_le(&f.lo, lo, 0) && self.entails_le(hi, &f.hi, 0) {
+                if &f.pred == pred {
+                    return true;
+                }
+                let mut check = self.clone();
+                check.assume(&f.pred);
+                if check.entails(pred) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Atomically updates `ForallFact`s on `Array::push(mut xs, v)` AND bumps `Len(xs)` by 1,
+    /// preserving all surviving `ForallFact`s across the `assign_via_temp` length update.
+    pub fn bump_len_and_update_foralls_on_push(
+        &mut self,
+        container: &Place<R>,
+        val: Option<&Atom<R>>,
+    ) {
+        let len_atom = Atom::Len(container.clone());
+        if !self.unsat && !self.foralls.is_empty() {
+            let old = std::mem::take(&mut self.foralls);
+            let mut surviving_for_container = Vec::new();
+            let mut other_foralls = Vec::new();
+            for f in old {
+                if &f.container != container {
+                    other_foralls.push(f);
+                    continue;
+                }
+                if f.hi == len_atom {
+                    let val_ok = val.is_some_and(|v| {
+                        Self::substitute_quant_pred(&f.pred, v, Some(&len_atom))
+                            .is_some_and(|p| self.entails(&p))
+                    });
+                    if val_ok {
+                        surviving_for_container.push(f);
+                    }
+                } else if self.entails_le(&f.hi, &len_atom, 0) {
+                    surviving_for_container.push(f);
+                }
+            }
+            self.foralls = other_foralls;
+            self.assign_via_temp(len_atom.clone(), |d, t| {
+                d.add_eq(t.clone(), len_atom, 1);
+            });
+            for f in surviving_for_container {
+                self.add_forall(f.container, f.lo, f.hi, f.pred);
+            }
+        } else {
+            self.assign_via_temp(len_atom.clone(), |d, t| {
+                d.add_eq(t.clone(), len_atom, 1);
+            });
+        }
+    }
+
+    /// Update `ForallFact`s on `Array::push(mut xs, v)` BEFORE `Len(xs)` is incremented by 1.
+    pub fn on_array_push_foralls(
+        &mut self,
+        container: &Place<R>,
+        old_len: &Atom<R>,
+        val: Option<&Atom<R>>,
+    ) {
+        if self.unsat || self.foralls.is_empty() {
+            return;
+        }
+        let len_atom = Atom::Len(container.clone());
+        let old = std::mem::take(&mut self.foralls);
+        let mut kept = Vec::with_capacity(old.len());
+        for f in old {
+            if &f.container != container {
+                kept.push(f);
+                continue;
+            }
+            if f.hi == len_atom || &f.hi == old_len {
+                let val_ok = val.is_some_and(|v| {
+                    Self::substitute_quant_pred(&f.pred, v, Some(old_len))
+                        .is_some_and(|p| self.entails(&p))
+                });
+                if val_ok {
+                    kept.push(crate::ForallFact {
+                        container: f.container,
+                        lo: f.lo,
+                        hi: len_atom.clone(),
+                        pred: f.pred,
+                    });
+                } else if f.hi != len_atom {
+                    // Range did not track live `Len(container)` — prefix `[lo, old_len)` still holds.
+                    kept.push(f);
+                }
+            } else {
+                // Static/fixed upper bound `f.hi <= old_len` is unaffected by appending at `old_len`.
+                if self.entails_le(&f.hi, old_len, 0) {
+                    kept.push(f);
+                }
+            }
+        }
+        self.foralls = kept;
+    }
+
+    /// Update `ForallFact`s on `xs[idx] = val`.
+    pub fn on_array_store_foralls(
+        &mut self,
+        container: &Place<R>,
+        idx: Option<&Atom<R>>,
+        val: Option<&Atom<R>>,
+    ) {
+        if self.unsat || self.foralls.is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut self.foralls);
+        let mut kept = Vec::with_capacity(old.len());
+        for f in old {
+            if &f.container != container {
+                kept.push(f);
+                continue;
+            }
+            let outside =
+                idx.is_some_and(|i| self.entails_le(i, &f.lo, -1) || self.entails_le(&f.hi, i, 0));
+            let val_ok = outside
+                || val.is_some_and(|v| {
+                    Self::substitute_quant_pred(&f.pred, v, idx).is_some_and(|p| self.entails(&p))
+                });
+            if val_ok {
+                kept.push(f);
+            }
+        }
+        self.foralls = kept;
+    }
+
+    /// Update `ForallFact`s on permutation operations (`swap`, `reverse`, `sort`, `sort_by`).
+    pub fn on_array_permutation_foralls(&mut self, container: &Place<R>) {
+        if self.unsat || self.foralls.is_empty() {
+            return;
+        }
+        self.foralls.retain(|f| {
+            &f.container != container || !f.pred.any_atom(&mut |a| matches!(a, Atom::QuantIdx))
+        });
     }
 }

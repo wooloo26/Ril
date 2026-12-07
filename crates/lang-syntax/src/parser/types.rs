@@ -167,6 +167,28 @@ impl Parser<'_> {
             }
             self.open("(", ")", Layout::List)?;
             self.skip_lines();
+            if self.is("\\") {
+                self.bump();
+                self.skip_lines();
+                let param = self.name(Some(Word::Value), false)?;
+                self.skip_lines();
+                if !self.eat("->") {
+                    return Err(self.error(
+                        Code::E0101,
+                        self.current().span,
+                        "expected '->' in refinement lambda",
+                    ));
+                }
+                self.skip_lines();
+                let body = self.type_static_expr()?;
+                self.skip_lines();
+                self.close(")")?;
+                return Ok(RefinementPred::Lambda {
+                    param,
+                    body,
+                    span: start.join(self.last),
+                });
+            }
             let expr = self.type_static_expr()?;
             self.skip_lines();
             self.close(")")?;

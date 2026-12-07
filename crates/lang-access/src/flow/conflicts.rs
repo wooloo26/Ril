@@ -189,6 +189,26 @@ pub(crate) fn conflicts<'a>(
     right: &'a Datum,
     rmode: Mode,
 ) -> impl Iterator<Item = AccessConflict> + 'a {
+    conflicts_inner(left, lmode, right, rmode, false)
+}
+
+pub(crate) fn conflicts_with_disjoint_region<'a>(
+    left: &'a Datum,
+    lmode: Mode,
+    right: &'a Datum,
+    rmode: Mode,
+    skip_region: bool,
+) -> impl Iterator<Item = AccessConflict> + 'a {
+    conflicts_inner(left, lmode, right, rmode, skip_region)
+}
+
+fn conflicts_inner<'a>(
+    left: &'a Datum,
+    lmode: Mode,
+    right: &'a Datum,
+    rmode: Mode,
+    skip_region: bool,
+) -> impl Iterator<Item = AccessConflict> + 'a {
     left.call_participants(lmode).flat_map(move |(a, lmode)| {
         right
             .call_participants(rmode)
@@ -197,6 +217,9 @@ pub(crate) fn conflicts<'a>(
                     return None;
                 }
                 let overlap = Overlap::potential(a, b)?;
+                if skip_region && matches!(overlap, Overlap::Region) {
+                    return None;
+                }
                 let capture = overlap.capture();
                 let lrecipe = (lmode == Mode::Via).then(|| a.forwarded_mode()).flatten();
                 let rrecipe = (rmode == Mode::Via).then(|| b.forwarded_mode()).flatten();

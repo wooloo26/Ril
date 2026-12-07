@@ -102,6 +102,9 @@ impl Checker<'_> {
             }
         };
         let satisfied = goal.as_ref().is_some_and(|g| scratch.entails(g));
+        if satisfied && let Some(ref g) = goal {
+            self.record_via_len_reliance_for_pred(env, scratch, g);
+        }
         if !satisfied {
             let tf_name = self.hir.definition(tf_id).name.value.clone();
             let mut diag = Diagnostic::error(

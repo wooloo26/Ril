@@ -380,8 +380,43 @@ impl Checker<'_> {
         scratch.is_nonneg(&t) && scratch.entails_le(&t, &Atom::Zero, 64)
     }
 
+    pub(crate) fn record_via_len_reliance_for_pred(
+        &mut self,
+        env: &Env,
+        scratch: &Dbm,
+        pred: &crate::dbm::ProofPred<Atom>,
+    ) {
+        if env.flags.shadow || env.flow.refinements.protected_via_lens.is_empty() {
+            return;
+        }
+        let Some(fn_id) = env.fn_ctx.current_fn else {
+            return;
+        };
+        for &vid in &env.flow.refinements.protected_via_lens {
+            if self
+                .proofs
+                .via_non_shared_required
+                .get(&fn_id)
+                .is_some_and(|s| s.contains(&vid))
+            {
+                continue;
+            }
+            let mut dropped = scratch.clone();
+            dropped.forget_matching(
+                |a| matches!(a, Atom::Len(p) if p.root == vid && p.path.is_empty()),
+            );
+            if !dropped.entails(pred) {
+                self.proofs
+                    .via_non_shared_required
+                    .entry(fn_id)
+                    .or_default()
+                    .insert(vid);
+            }
+        }
+    }
+
     pub(crate) fn is_proved_index(
-        &self,
+        &mut self,
         env: &Env,
         base_expr: Option<ExprId>,
         index: ExprId,
@@ -407,11 +442,16 @@ impl Checker<'_> {
             self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &t, base_expr);
             t
         };
-        scratch.entails_le(&idx, &len_atom, -1)
+        let ok = scratch.entails_le(&idx, &len_atom, -1);
+        if ok && !env.flow.refinements.protected_via_lens.is_empty() {
+            let pred = crate::dbm::ProofPred::diff_le(Some(idx), Some(len_atom), -1);
+            self.record_via_len_reliance_for_pred(env, &scratch, &pred);
+        }
+        ok
     }
 
     pub(crate) fn is_proved_slice(
-        &self,
+        &mut self,
         env: &Env,
         base_expr: Option<ExprId>,
         range_expr: ExprId,
@@ -441,23 +481,44 @@ impl Checker<'_> {
             self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &t, base_expr);
             t
         };
-        match (start, end, inclusive) {
+        let mut goals = Vec::new();
+        let ok = match (start, end, inclusive) {
             (None, None, false) => true,
             (None, Some(hi), false) => {
                 let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                goals.push(crate::dbm::ProofPred::diff_le(
+                    Some(h.clone()),
+                    Some(len_atom.clone()),
+                    0,
+                ));
                 scratch.is_nonneg(&h) && scratch.entails_le(&h, &len_atom, 0)
             }
             (None, Some(hi), true) => {
                 let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                goals.push(crate::dbm::ProofPred::diff_le(
+                    Some(h.clone()),
+                    Some(len_atom.clone()),
+                    -1,
+                ));
                 scratch.is_nonneg(&h) && scratch.entails_le(&h, &len_atom, -1)
             }
             (Some(lo), None, false) => {
                 let l = self.expr_to_atom(env.dbm_ctx(), &mut scratch, lo);
+                goals.push(crate::dbm::ProofPred::diff_le(
+                    Some(l.clone()),
+                    Some(len_atom.clone()),
+                    0,
+                ));
                 scratch.is_nonneg(&l) && scratch.entails_le(&l, &len_atom, 0)
             }
             (Some(lo), Some(hi), false) => {
                 let l = self.expr_to_atom(env.dbm_ctx(), &mut scratch, lo);
                 let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                goals.push(crate::dbm::ProofPred::diff_le(
+                    Some(h.clone()),
+                    Some(len_atom.clone()),
+                    0,
+                ));
                 scratch.is_nonneg(&l)
                     && scratch.entails_le(&l, &h, 0)
                     && scratch.entails_le(&h, &len_atom, 0)
@@ -465,11 +526,21 @@ impl Checker<'_> {
             (Some(lo), Some(hi), true) => {
                 let l = self.expr_to_atom(env.dbm_ctx(), &mut scratch, lo);
                 let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                goals.push(crate::dbm::ProofPred::diff_le(
+                    Some(h.clone()),
+                    Some(len_atom.clone()),
+                    -1,
+                ));
                 scratch.is_nonneg(&l)
                     && scratch.entails_le(&l, &h, 0)
                     && scratch.entails_le(&h, &len_atom, -1)
             }
             _ => false,
+        };
+        if ok && !goals.is_empty() && !env.flow.refinements.protected_via_lens.is_empty() {
+            let pred = crate::dbm::ProofPred::and(goals);
+            self.record_via_len_reliance_for_pred(env, &scratch, &pred);
         }
+        ok
     }
 }

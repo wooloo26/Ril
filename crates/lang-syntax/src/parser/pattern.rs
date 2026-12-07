@@ -2,7 +2,7 @@ use lang_source::diag::Code;
 
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
-    syntax::{Expr, Literal, LiteralKind, Pattern, PatternField, PatternId, Storage},
+    syntax::{Expr, Literal, LiteralKind, Pattern, PatternField, PatternId, RecordRest, Storage},
 };
 
 use super::{Angle, Layout, Parser, Result};
@@ -382,10 +382,14 @@ impl Parser<'_> {
         self.open(".{", "}", Layout::List)?;
         self.skip_lines();
         let mut fields = Vec::new();
-        let mut rest = false;
+        let mut rest = RecordRest::None;
         while !self.is("}") {
             if self.eat("..") {
-                rest = true;
+                rest = if self.current().kind == Kind::Ident(IdentKind::Value) {
+                    RecordRest::Bind(self.name(Some(Word::Value), false)?)
+                } else {
+                    RecordRest::Ignore
+                };
                 self.skip_lines();
                 self.eat(",");
                 self.skip_lines();

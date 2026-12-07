@@ -31,6 +31,10 @@ pub enum ProofAtom {
     Val(ProofPlace),
     Len(ProofPlace),
     Const(KeyConst),
+    /// Universally quantified element placeholder inside `All<xs, P>` / `ForallFact`.
+    QuantElem,
+    /// Universally quantified index placeholder inside `ForallFact`.
+    QuantIdx,
 }
 
 /// Negation-normal-form difference-logic + membership predicate parameterized by atom type `A`.
@@ -81,6 +85,13 @@ pub enum ProofPred<A> {
         #[serde(default)]
         negated: bool,
     },
+    /// ND product equality `Π factors == rhs` (2 <= factors.len() <= 4, non-negative factors).
+    MulEq {
+        factors: Vec<A>,
+        rhs: A,
+        #[serde(default)]
+        negated: bool,
+    },
     /// IEEE-754 `f64` classification or constant interval bound on `atom`.
     FloatBound {
         atom: A,
@@ -101,6 +112,13 @@ pub enum ProofPred<A> {
         tag: String,
         #[serde(default)]
         negated: bool,
+    },
+    /// Universally quantified container element predicate: `∀ i ∈ [lo, hi), pred[QuantElem -> container[i], QuantIdx -> i]`.
+    Forall {
+        container: A,
+        lo: A,
+        hi: A,
+        pred: Box<ProofPred<A>>,
     },
     And(Vec<ProofPred<A>>),
     Or(Vec<ProofPred<A>>),
@@ -266,9 +284,19 @@ impl<A: Clone + Eq> ProofPred<A> {
                 tag: tag.clone(),
                 negated: !negated,
             },
+            Self::Forall { .. } => return None,
             Self::MulLe { a, b, rhs, negated } => Self::MulLe {
                 a: a.clone(),
                 b: b.clone(),
+                rhs: rhs.clone(),
+                negated: !negated,
+            },
+            Self::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => Self::MulEq {
+                factors: factors.clone(),
                 rhs: rhs.clone(),
                 negated: !negated,
             },
@@ -381,12 +409,38 @@ impl<A: Clone + Eq> ProofPred<A> {
                 tag: tag.clone(),
                 negated: *negated,
             },
+            Self::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => ProofPred::Forall {
+                container: f(container)?,
+                lo: f(lo)?,
+                hi: f(hi)?,
+                pred: Box::new(pred.map_atoms(f)?),
+            },
             Self::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
                 a: f(a)?,
                 b: f(b)?,
                 rhs: f(rhs)?,
                 negated: *negated,
             },
+            Self::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                let mut mapped = Vec::with_capacity(factors.len());
+                for fac in factors {
+                    mapped.push(f(fac)?);
+                }
+                ProofPred::MulEq {
+                    factors: mapped,
+                    rhs: f(rhs)?,
+                    negated: *negated,
+                }
+            }
             Self::FloatBound {
                 atom,
                 constraint,
@@ -441,7 +495,14 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::Contains { container, key, .. } => f(container) || f(key),
             Self::Bool { atom, .. } => f(atom),
             Self::IsTag { target, .. } => f(target),
+            Self::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => f(container) || f(lo) || f(hi) || pred.any_atom(f),
             Self::MulLe { a, b, rhs, .. } => f(a) || f(b) || f(rhs),
+            Self::MulEq { factors, rhs, .. } => factors.iter().any(&mut *f) || f(rhs),
             Self::FloatBound { atom, rhs, .. } => f(atom) || rhs.as_ref().is_some_and(f),
             Self::LinLe { terms, .. } => terms.iter().any(|(a, _)| f(a)),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_atom(f)),
@@ -455,6 +516,12 @@ impl<A: Clone + Eq> ProofPred<A> {
         match self {
             Self::Bool { atom, .. } => f(atom),
             Self::IsTag { target, .. } => f(target),
+            Self::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => f(container) || f(lo) || f(hi) || pred.any_atom(f),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_bool_atom(f)),
             _ => false,
         }
@@ -483,7 +550,7 @@ impl ProofPred<ProofAtom> {
     pub fn mentions_param0(&self) -> bool {
         self.any_atom(&mut |a| match a {
             ProofAtom::Val(pp) | ProofAtom::Len(pp) => pp.param_idx == 0,
-            ProofAtom::Const(_) => false,
+            ProofAtom::Const(_) | ProofAtom::QuantElem | ProofAtom::QuantIdx => false,
         })
     }
 
@@ -525,4 +592,8 @@ pub enum Atom<R> {
     /// Call-entry value/length snapshot referenced by postconditions (including deferred clauses),
     /// survives `forget_temps`.
     CallSnap(u32),
+    /// Universally quantified element placeholder inside `ForallFact` predicates.
+    QuantElem,
+    /// Universally quantified index placeholder inside `ForallFact` predicates.
+    QuantIdx,
 }

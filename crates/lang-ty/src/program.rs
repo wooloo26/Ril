@@ -77,6 +77,8 @@ pub struct ProofTables {
     pub exported_param_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub exported_return_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub exported_type_invariants: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
+    pub disjoint_index_pairs: HashSet<(Span, Span)>,
+    pub via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
 }
 
 /// Resolved effect instances, operations, and polymorphic effect applications.

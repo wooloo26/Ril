@@ -27,6 +27,7 @@ struct WidenCtx<'a> {
     slots: &'a [RecurSlot],
     single_cursors: &'a [RecurRangeSlot],
     all_state_defs: &'a [DefinitionId],
+    via_param_defs: &'a HashSet<DefinitionId>,
 }
 
 struct WidenStepState {
@@ -91,6 +92,7 @@ impl Checker<'_> {
             slots,
             single_cursors,
             all_state_defs,
+            via_param_defs: &env.fn_ctx.via_param_defs,
         };
 
         let f0 = self.widen_abstract_step(&wctx, &s0, body)?;
@@ -354,11 +356,14 @@ impl Checker<'_> {
                 }
                 Some(())
             }
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
                 for f in fields {
                     if let Some(v) = f.value {
                         self.widen_step_expr(wctx, cur, v, st)?;
                     }
+                }
+                if let Some(s) = spread {
+                    self.widen_step_expr(wctx, cur, *s, st)?;
                 }
                 Some(())
             }
@@ -411,7 +416,7 @@ impl Checker<'_> {
                 if let Some(ex) = exit {
                     self.collect_loop_mutations_in(wctx.dctx.file, *ex, &mut mv, &mut rc, &mut ho);
                 }
-                self.widen_invalidate_roots(cur, &mv, &rc, ho);
+                self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
                 Some(())
             }
             Expr::With { .. } => None,
@@ -460,7 +465,7 @@ impl Checker<'_> {
                         d.add_eq(t.clone(), len_a, 1);
                     });
                     if self.locals.shared_live.contains(&coll.root) {
-                        self.widen_invalidate_non_confined_live(cur);
+                        self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
                     }
                     return Some(());
                 }
@@ -491,7 +496,7 @@ impl Checker<'_> {
                         }
                     });
                     if self.locals.shared_live.contains(&coll.root) {
-                        self.widen_invalidate_non_confined_live(cur);
+                        self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
                     }
                     return Some(());
                 }
@@ -508,7 +513,7 @@ impl Checker<'_> {
                     });
                     cur.add_eq(Atom::Len(coll.clone()), Atom::Zero, 0);
                     if self.locals.shared_live.contains(&coll.root) {
-                        self.widen_invalidate_non_confined_live(cur);
+                        self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
                     }
                     return Some(());
                 }
@@ -526,7 +531,7 @@ impl Checker<'_> {
                     _ => false,
                 });
                 if self.locals.shared_live.contains(&coll.root) {
-                    self.widen_invalidate_non_confined_live(cur);
+                    self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
                 }
                 return Some(());
             }
@@ -543,13 +548,24 @@ impl Checker<'_> {
             &mut rc,
             &mut ho,
         );
-        self.widen_invalidate_roots(cur, &mv, &rc, ho);
+        self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
         Some(())
     }
 
-    fn widen_invalidate_non_confined_live(&self, cur: &mut Dbm) {
+    fn widen_invalidate_non_confined_live(
+        &self,
+        cur: &mut Dbm,
+        via_param_defs: &HashSet<DefinitionId>,
+    ) {
         cur.forget_matching(|a| match a {
-            Atom::Val(p) | Atom::Len(p) => {
+            Atom::Val(p) => {
+                self.locals.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+            }
+            Atom::Len(p) => {
+                if p.path.is_empty() && via_param_defs.contains(&p.root) {
+                    return false;
+                }
                 self.locals.live.contains(&p.root)
                     && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
             }
@@ -563,9 +579,10 @@ impl Checker<'_> {
         mutated_vars: &HashSet<DefinitionId>,
         resized_colls: &HashSet<DefinitionId>,
         has_open: bool,
+        via_param_defs: &HashSet<DefinitionId>,
     ) {
         if has_open {
-            self.widen_invalidate_non_confined_live(cur);
+            self.widen_invalidate_non_confined_live(cur, via_param_defs);
         }
         if !mutated_vars.is_empty() || !resized_colls.is_empty() {
             cur.forget_matching(|a| match a {

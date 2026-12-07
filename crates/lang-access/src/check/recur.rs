@@ -482,9 +482,12 @@ impl Analyzer<'_> {
                     start.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
                         || end.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
                 }
-                Expr::Record { fields, .. } => fields
-                    .iter()
-                    .any(|f| f.value.is_some_and(|v| expr_has_transfer_or_recur(ast, v))),
+                Expr::Record { fields, spread, .. } => {
+                    fields
+                        .iter()
+                        .any(|f| f.value.is_some_and(|v| expr_has_transfer_or_recur(ast, v)))
+                        || spread.is_some_and(|s| expr_has_transfer_or_recur(ast, s))
+                }
                 Expr::MappedRecord { value, .. } | Expr::MappedTuple { value, .. } => {
                     expr_has_transfer_or_recur(ast, *value)
                 }

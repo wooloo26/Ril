@@ -511,6 +511,7 @@ impl Checker<'_> {
                     file: yf, expr: ye, ..
                 },
             ) => self.ast_exprs_equiv(*xf, *xe, *yf, *ye),
+            (TypeRefinement::Pred(xp), TypeRefinement::Pred(yp)) => xp == yp,
             _ => false,
         }
     }
@@ -532,6 +533,30 @@ impl Checker<'_> {
             }
             (Some(crate::ProofAstArg::Expr(xe)), Some(crate::ProofAstArg::Expr(ye))) => {
                 self.ast_exprs_equiv(xf, *xe, yf, *ye)
+            }
+            (
+                Some(crate::ProofAstArg::Range {
+                    lo: xl,
+                    hi: xh,
+                    inclusive: xi,
+                }),
+                Some(crate::ProofAstArg::Range {
+                    lo: yl,
+                    hi: yh,
+                    inclusive: yi,
+                }),
+            ) => {
+                xi == yi
+                    && match (xl, yl) {
+                        (Some(a), Some(b)) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                    && match (xh, yh) {
+                        (Some(a), Some(b)) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        (None, None) => true,
+                        _ => false,
+                    }
             }
             _ => false,
         })
@@ -727,13 +752,28 @@ impl Checker<'_> {
     }
 
     fn member_fits(&mut self, env: &Env, a: &Member, b: &Member, container: bool) -> bool {
-        a.mode.variable == b.mode.variable
-            && (a.mode.mode == b.mode.mode || b.mode.mode == Mode::Via)
-            && if container || a.mode.variable || matches!(a.mode.mode, Mode::Mut | Mode::Shared) {
-                self.equiv(env, &a.ty, &b.ty)
-            } else {
-                self.fits(env, &a.ty, &b.ty)
+        let mode_ok = a.mode.variable == b.mode.variable
+            && (a.mode.mode == b.mode.mode || b.mode.mode == Mode::Via);
+        if !mode_ok {
+            return false;
+        }
+        if a.mode.variable || matches!(a.mode.mode, Mode::Mut | Mode::Shared) {
+            return self.equiv(env, &a.ty, &b.ty);
+        }
+        if container {
+            if self.equiv(env, &a.ty, &b.ty) {
+                return true;
             }
+            // Allow immutable container element refinement covariance (`[](0..n) <: []int`, `[]Byte <: []int`)
+            // when element mode is non-writable (mutable outer containers enforce recursive invariance via
+            // `violates_mutable_refinement_invariance`).
+            let a_norm = self.normalize(&a.ty);
+            let b_norm = self.normalize(&b.ty);
+            return Self::ty_contains_refinement(&a_norm)
+                && self.equiv(env, &a_norm.erased_base(), &b_norm.erased_base())
+                && self.fits(env, &a_norm, &b_norm);
+        }
+        self.fits(env, &a.ty, &b.ty)
     }
 
     pub(crate) fn state_clause_fits(expected: &[String], clause: &str) -> bool {
@@ -871,10 +911,22 @@ impl Checker<'_> {
                 .all(|(a, b)| {
                     let am = self.parameter_callable_mode(env, a);
                     let bm = self.parameter_callable_mode(env, b);
-                    am == bm
+                    let mode_ok = am == bm
+                        || (env.flags.allow_concrete_via_callback
+                            && bm == Mode::Via
+                            && matches!(
+                                am,
+                                Mode::Plain | Mode::Ref | Mode::Mut | Mode::Shared | Mode::New
+                            ));
+                    mode_ok
                         && self.fits(env, &b.ty, &a.ty)
                         && (!matches!(am, Mode::Mut | Mode::Shared | Mode::Via)
-                            || !self.violates_mutable_refinement_invariance(env, &b.ty, &a.ty))
+                            || !self.violates_mutable_refinement_invariance(
+                                env,
+                                &b.ty,
+                                &a.ty,
+                                lang_syntax::syntax::Mode::Shared,
+                            ))
                 })
             && self.fits(env, &actual.result, &expected.result)
             && pre_ok

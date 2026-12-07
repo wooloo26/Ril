@@ -92,6 +92,14 @@ impl Checker<'_> {
             };
             ty = self.normalize(&representation);
         }
+        if ty.is_sigma_record() && !inline_closure {
+            self.error(
+                Code::E0536,
+                span,
+                "derive cannot mutate a dependent record unless using an inline closure",
+            );
+            return;
+        }
         if ty.is_primitive_value() || matches!(ty, Ty::Callable(_) | Ty::Draft(_)) {
             self.error(
                 Code::E0536,

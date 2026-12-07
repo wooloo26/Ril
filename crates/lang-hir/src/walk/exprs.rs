@@ -126,7 +126,11 @@ impl Walk<'_> {
                     self.expr(argument.value);
                 }
             }
-            Expr::Record { name, fields } => {
+            Expr::Record {
+                name,
+                fields,
+                spread,
+            } => {
                 if let Some(name) = name {
                     self.path(name);
                 }
@@ -141,6 +145,9 @@ impl Walk<'_> {
                     } else {
                         self.resolve_name(&field.name);
                     }
+                }
+                if let Some(spread) = spread {
+                    self.expr(*spread);
                 }
             }
             Expr::MappedRecord {

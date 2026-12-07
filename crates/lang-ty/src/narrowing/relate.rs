@@ -580,24 +580,46 @@ impl Checker<'_> {
                     }
                     dbm.forget_temps();
                 }
-                // Targeted 2D stride / rectangle product bound `a * b <= rhs` / `rhs >= a * b`.
-                if matches!(effective, "<=" | ">=") {
-                    let (mul_side, rhs_side) = if effective == "<=" {
-                        (*left, *right)
-                    } else {
-                        (*right, *left)
+                // Targeted ND stride / product bound `f0 * ... * fk <= rhs` or `== rhs` (`2 <= k <= 4`).
+                if matches!(effective, "<=" | ">=" | "==") {
+                    let collect_mul_exprs = |root: ExprId| -> Option<Vec<ExprId>> {
+                        fn rec(ast: &lang_syntax::syntax::Ast, e: ExprId, out: &mut Vec<ExprId>) {
+                            if out.len() >= 4 {
+                                out.push(e);
+                                return;
+                            }
+                            if let Expr::Binary { op, left, right } = &ast.expr(e).value
+                                && op.value == "*"
+                            {
+                                rec(ast, *left, out);
+                                rec(ast, *right, out);
+                            } else {
+                                out.push(e);
+                            }
+                        }
+                        let mut out = Vec::new();
+                        rec(ast, root, &mut out);
+                        (2..=4).contains(&out.len()).then_some(out)
                     };
-                    if let Expr::Binary {
-                        op: mop,
-                        left: ma,
-                        right: mb,
-                    } = &ast.expr(mul_side).value
-                        && mop.value == "*"
-                    {
-                        let a_at = self.expr_to_atom(dctx, dbm, *ma);
-                        let b_at = self.expr_to_atom(dctx, dbm, *mb);
-                        let rhs_at = self.expr_to_atom(dctx, dbm, rhs_side);
-                        dbm.add_mul_le(a_at, b_at, rhs_at);
+                    let pairs: Vec<(ExprId, ExprId)> = match effective {
+                        "<=" => vec![(*left, *right)],
+                        ">=" => vec![(*right, *left)],
+                        "==" => vec![(*left, *right), (*right, *left)],
+                        _ => Vec::new(),
+                    };
+                    for (mul_side, rhs_side) in pairs {
+                        if let Some(fac_exprs) = collect_mul_exprs(mul_side) {
+                            let fac_atoms: Vec<Atom> = fac_exprs
+                                .into_iter()
+                                .map(|e| self.expr_to_atom(dctx, dbm, e))
+                                .collect();
+                            let rhs_at = self.expr_to_atom(dctx, dbm, rhs_side);
+                            if effective == "==" {
+                                dbm.add_mul_eq(&fac_atoms, rhs_at);
+                            } else {
+                                dbm.add_mul_le_n(&fac_atoms, rhs_at);
+                            }
+                        }
                     }
                 }
                 // Known-bits narrowing for `(x & mask) == c` / `(x & 1) != c` (e.g. `(n & 1) == 1`).

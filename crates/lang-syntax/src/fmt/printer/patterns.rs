@@ -2,7 +2,7 @@ use lang_source::span::Span;
 
 use crate::{
     fmt::doc::DocId,
-    syntax::{Pattern, PatternField, PatternId, Type},
+    syntax::{Pattern, PatternField, PatternId, RecordRest, Type},
 };
 
 use super::Printer;
@@ -90,11 +90,19 @@ impl<'src, 'a> Printer<'src, 'a> {
                     .iter()
                     .map(|f| (f.name.span, self.print_pattern_field(f)))
                     .collect();
-                if rest {
-                    items.push((
-                        Span::new(span.file, span.end.saturating_sub(3), span.end),
-                        self.arena.text(".."),
-                    ));
+                match rest {
+                    RecordRest::None => {}
+                    RecordRest::Ignore => {
+                        items.push((
+                            Span::new(span.file, span.end.saturating_sub(3), span.end),
+                            self.arena.text(".."),
+                        ));
+                    }
+                    RecordRest::Bind(name) => {
+                        let dots = self.arena.text("..");
+                        let nm = self.arena.owned(name.value);
+                        items.push((name.span, self.arena.concat(&[dots, nm])));
+                    }
                 }
                 self.print_delimited_list(".{", "}", items, span.start, span.end, true)
             }

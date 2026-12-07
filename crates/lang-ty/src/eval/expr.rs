@@ -609,8 +609,19 @@ impl Checker<'_> {
                 }
                 Ok(Value::Map(map))
             }
-            Expr::Record { name, fields } => {
-                let mut record = BTreeMap::new();
+            Expr::Record {
+                name,
+                fields,
+                spread,
+            } => {
+                let mut record = if let Some(spread_expr) = spread {
+                    match self.evaluate(env, slots, *spread_expr, fuel)? {
+                        Value::Record(map) => map,
+                        _ => return Err(nonstatic(self.ast(env.ctx.file).expr(*spread_expr).span)),
+                    }
+                } else {
+                    BTreeMap::new()
+                };
                 for field in fields {
                     let value = if let Some(expr) = field.value {
                         self.evaluate(env, slots, expr, fuel)?

@@ -3495,3 +3495,237 @@ fn copy_ints(xs: []int) -> new []int |> SameLen<xs> {
     }
     out
 }
+
+-- @case stage3_all_forall_push_swap_and_read compile-pass
+use std/array
+
+fn sum_indexed_states(states: []int, next_ids: []int |> All<0..Len<states>>) -> int {
+    recur 0..len(next_ids) as i, 0 as acc {
+        let sid = next_ids[i]
+        recur(i + 1, acc + states[sid])
+    } else {
+        acc
+    }
+}
+
+fn push_and_swap_preserves_all(mut xs: []int |> All<Positive>, v |> Positive) -> ()
+where
+    -> All<xs, Positive>
+{
+    Array::push(mut xs, v)
+    if len(ref xs) >= 2 {
+        Array::swap(mut xs, 0, 1)
+    }
+}
+
+fn empty_satisfies_all() -> new []int |> All<Positive> {
+    []
+}
+
+-- @case stage3_immutable_array_refinement_covariance compile-pass
+fn sum_all(xs: []int) -> int {
+    recur 0..len(xs) as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn use_covariant(bs: []Byte, idxs: [](0..10)) -> int {
+    sum_all(bs) + sum_all(idxs)
+}
+
+-- @case stage3_mutable_array_element_refinement_invariance_is_e0306 compile-fail E0306
+fn push_neg(mut xs: []int) -> () {
+    Array::push(mut xs, -5)
+}
+
+fn bad_mut_elem(mut bs: []Byte) -> () {
+    push_neg(mut bs)
+    --           ^ E0306
+}
+
+-- @case stage3_sigma_slice_record_positive_and_runtime run-pass
+type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
+type CursorSlice = .{ data: []int, lo |> 0..=Len<data>, var hi |> lo..=Len<data> }
+
+fn slice_sum(s: Slice<int>) -> int {
+    recur s.lo..s.hi as i, 0 as acc {
+        recur(i + 1, acc + s.data[i])
+    } else {
+        acc
+    }
+}
+
+fn make_slice() -> new Slice<int> {
+    Slice<int>.{ hi: 3, lo: 1, data: [10, 20, 30, 40] }
+}
+
+fn main() -> () {
+    let s = make_slice()
+    assert(slice_sum(s) == 50)
+    -- Rvalue projection strips self-relative refinements cleanly.
+    let h: int = make_slice().hi
+    assert(h == 3)
+    -- Trailing unreferenced `var` field can be updated when refinement holds.
+    let mut c: CursorSlice = CursorSlice.{ data: [1, 2, 3], lo: 1, hi: 2 }
+    c.hi = c.lo
+    assert(c.hi == 1)
+    -- `derive` re-verifies dependent fields on exit.
+    let s2 = derive(s, \mut d -> {
+        d.hi = d.lo
+    })
+    assert(slice_sum(s2) == 0)
+}
+
+-- @case stage3_sigma_slice_violation_is_e0323 compile-fail E0323
+type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
+fn bad() -> new Slice<int> {
+    Slice<int>.{ data: [1, 2], lo: 2, hi: 1 }
+}
+
+-- @case stage3_sigma_referenced_field_var_rejected_e0363 compile-fail E0363
+type BadSigma = .{ var n: int, x |> 0..n }
+
+-- @case stage3_sigma_deep_freeze_mutation_rejected_e0406 compile-fail E0406
+type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
+fn bad() -> () {
+    let mut s: Slice<int> = .{ data: [1, 2, 3], lo: 1, hi: 2 }
+    Array::clear(mut s.data)
+}
+
+-- @case stage3_sigma_derive_violation_rejected_e0323 compile-fail E0323
+type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
+fn bad(s: Slice<int>) -> Slice<int> {
+    derive(s, \mut d -> {
+        d.hi = d.lo - 1
+    })
+}
+
+-- @case stage3_matrix_type_fn_zeros_matmul_and_runtime run-pass
+type Matrix = \r |> Nat, c |> Nat -> {
+    let total = r * c
+    <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
+where
+    type Raw(.{ rows: int, cols: int, data: []f64 })
+}
+
+fn zeros(r |> Nat, c |> Nat) -> new Matrix<r, c> {
+    Matrix::(.{ rows: r, cols: c, data: Array::repeat(0.0, r * c) })
+}
+
+fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> new Matrix<m, n> {
+    let mut out = Array::repeat(0.0, a.rows * b.cols)
+    recur 0..a.rows as i {
+        recur 0..b.cols as j {
+            let sum = recur 0..a.cols as t, 0.0 as acc {
+                recur(t + 1, acc + a.data[i * a.cols + t] * b.data[t * b.cols + j])
+            } else {
+                acc
+            }
+            out[i * b.cols + j] = sum
+            recur(j + 1)
+        }
+        recur(i + 1)
+    }
+    Matrix::(.{ rows: a.rows, cols: b.cols, data: out })
+}
+
+fn main() -> () {
+    let a: Matrix<2, 3> = Matrix::(.{ rows: 2, cols: 3, data: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] })
+    let b: Matrix<3, 2> = Matrix::(.{ rows: 3, cols: 2, data: [7.0, 8.0, 9.0, 10.0, 11.0, 12.0] })
+    let c = matmul(a, b)
+    assert(c.rows == 2)
+    assert(c.cols == 2)
+    assert(c.data[0] == 58.0)
+    assert(c.data[1] == 64.0)
+    assert(c.data[2] == 139.0)
+    assert(c.data[3] == 154.0)
+    let z = matmul(zeros(2, 3), zeros(3, 4))
+    assert(z.rows == 2 && z.cols == 4 && len(z.data) == 8)
+}
+
+-- @case stage3_matrix_dimension_mismatch_rejected_e0323 compile-fail E0323
+type Matrix = \r |> Nat, c |> Nat -> {
+    let total = r * c
+    <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
+where
+    type Raw(.{ rows: int, cols: int, data: []f64 })
+}
+
+fn zeros(r |> Nat, c |> Nat) -> new Matrix<r, c> {
+    Matrix::(.{ rows: r, cols: c, data: Array::repeat(0.0, r * c) })
+}
+
+fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> new Matrix<m, n> {
+    zeros(a.rows, b.cols)
+}
+
+fn bad() -> new Matrix<2, 5> {
+    matmul(zeros(2, 3), zeros(4, 5))
+}
+
+-- @case stage3_matrix_constructor_without_expected_type_rejected_e0340 compile-fail E0340
+type Matrix = \r |> Nat, c |> Nat -> {
+    let total = r * c
+    <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
+where
+    type Raw(.{ rows: int, cols: int, data: []f64 })
+}
+
+fn bad() -> () {
+    let _ = Matrix::(.{ rows: 2, cols: 3, data: Array::repeat(0.0, 6) })
+}
+
+-- @case stage3_inequality_only_type_fn_rejected_e0344 compile-fail E0344
+type Bounded = \n |> Nat -> <int |> (\x -> 0 <= x && x < n)>
+fn bad(x: Bounded<n>) -> int
+where
+    (n >= 0)
+{
+    x
+}
+
+-- @case stage3_symbolic_layout_branching_rejected_e0814 compile-fail E0814
+type BadLayout = \n: int -> if n > 0 { <int> } else { <str> }
+fn bad(n: int, x: BadLayout<n>) -> int {
+    let _ = (n, x)
+    0
+}
+
+-- @case stage3_nd_stride_3d_tensor_zero_bounds_checks run-pass
+fn get3d_horner(
+    data: []int,
+    d |> Nat,
+    r |> Nat,
+    c |> Nat,
+    z |> 0..d,
+    y |> 0..r,
+    x |> 0..c,
+) -> int
+where
+    (Len<data> == d * r * c)
+{
+    data[(z * r + y) * c + x]
+}
+
+fn get3d_flat(
+    data: []int,
+    d |> Nat,
+    r |> Nat,
+    c |> Nat,
+    z |> 0..d,
+    y |> 0..r,
+    x |> 0..c,
+) -> int
+where
+    (Len<data> == d * r * c)
+{
+    data[z * (r * c) + y * c + x]
+}
+
+fn main() -> () {
+    let cube = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert(get3d_horner(cube, 2, 2, 3, 1, 1, 2) == 11)
+    assert(get3d_flat(cube, 2, 2, 3, 1, 0, 1) == 7)
+}

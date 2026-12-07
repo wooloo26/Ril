@@ -34,6 +34,13 @@ impl Checker<'_> {
                     "range refinement requires a subject value (write 'x |> lo..hi')",
                 );
             }
+            syntax::RefinementPred::Lambda { span, .. } => {
+                self.error(
+                    Code::E0306,
+                    *span,
+                    "refinement lambda requires a subject type (write 'T |> (\\x -> ...)')",
+                );
+            }
         }
     }
 
@@ -78,6 +85,7 @@ impl Checker<'_> {
 
     pub(crate) fn validate_implicit_indices(
         &mut self,
+        env: &Env,
         file: lang_source::span::FileId,
         sig: &syntax::Signature,
     ) {
@@ -116,6 +124,12 @@ impl Checker<'_> {
         for p in &sig.params {
             if let Some(ty) = p.ty {
                 self.collect_determined_indices(file, ty, &indices, &mut determined);
+            }
+            if let Some(name) = &p.name
+                && let Some(pid) = self.resolve(name.span)
+                && let Some(resolved_ty) = self.bindings.get(&pid).cloned()
+            {
+                self.collect_determined_indices_ty(env, &resolved_ty, &indices, &mut determined);
             }
         }
 
@@ -209,5 +223,97 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    fn collect_determined_indices_ty(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        indices: &[DefinitionId],
+        out: &mut HashSet<DefinitionId>,
+    ) {
+        let norm = self.normalize(ty);
+        match norm {
+            Ty::Refined(base, refs) => {
+                for r in &refs {
+                    match r {
+                        crate::TypeRefinement::ArrayLen {
+                            lo: Some(crate::BoundExpr::Place(p1, _)),
+                            hi: Some(crate::BoundExpr::Place(p2, _)),
+                            inclusive: true,
+                        } if p1 == p2 && p1.path.is_empty() && indices.contains(&p1.root) => {
+                            out.insert(p1.root);
+                        }
+                        crate::TypeRefinement::SingletonExpr(crate::BoundExpr::Place(p, _))
+                            if p.path.is_empty() && indices.contains(&p.root) =>
+                        {
+                            out.insert(p.root);
+                        }
+                        crate::TypeRefinement::Pred(pred) => {
+                            for (_, path, idx_id, _) in Self::collect_pred_self_eq_witnesses(pred) {
+                                if indices.contains(&idx_id)
+                                    && self.is_immutable_path_on_ty(env, &base, &path)
+                                {
+                                    out.insert(idx_id);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.collect_determined_indices_ty(env, &base, indices, out);
+            }
+            Ty::Array(m) => self.collect_determined_indices_ty(env, &m.ty, indices, out),
+            Ty::Tuple(items) => {
+                for m in items {
+                    self.collect_determined_indices_ty(env, &m.ty, indices, out);
+                }
+            }
+            Ty::Record(fields, _) => {
+                for m in fields.values() {
+                    self.collect_determined_indices_ty(env, &m.ty, indices, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_immutable_path_on_ty(
+        &mut self,
+        env: &Env,
+        base: &Ty,
+        path: &[crate::dbm::PathStep],
+    ) -> bool {
+        let mut cur = self.normalize(base).erased_base();
+        for step in path {
+            if let Ty::Adt(adt) = &cur
+                && adt.kind == crate::AdtKind::Nominal
+                && let Some(rep) = self.representation(env, adt)
+            {
+                cur = self.normalize(&rep).erased_base();
+            }
+            match (step, &cur) {
+                (crate::dbm::PathStep::Field(name), Ty::Record(fields, _)) => {
+                    let Some(m) = fields.get(name) else {
+                        return false;
+                    };
+                    if m.mode.variable || m.mode.mode != lang_syntax::syntax::Mode::Plain {
+                        return false;
+                    }
+                    cur = self.normalize(&m.ty).erased_base();
+                }
+                (crate::dbm::PathStep::Tuple(idx), Ty::Tuple(items)) => {
+                    let Some(m) = items.get(*idx) else {
+                        return false;
+                    };
+                    if m.mode.variable || m.mode.mode != lang_syntax::syntax::Mode::Plain {
+                        return false;
+                    }
+                    cur = self.normalize(&m.ty).erased_base();
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 }

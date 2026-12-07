@@ -120,9 +120,28 @@ impl Checker<'_> {
                 let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let mut map = BTreeMap::new();
                 let nominal = env.flags.nominal_fields == Some(node.span);
+                let mut prior_names: std::collections::HashMap<DefinitionId, String> =
+                    std::collections::HashMap::new();
+                let mut prior_modes: std::collections::HashMap<DefinitionId, crate::MemberMode> =
+                    std::collections::HashMap::new();
                 for field in fields {
                     self.reject_colon_refinement_or_range(env, field.ty);
-                    let member = self.member(env, &field.storage, field.ty);
+                    let mut member = self.member(env, &field.storage, field.ty);
+                    if !prior_names.is_empty() {
+                        let mut used = HashSet::new();
+                        member.ty = member.ty.rewrite_prior_fields(&prior_names, &mut used);
+                        for uid in used {
+                            if let Some(pm) = prior_modes.get(&uid)
+                                && (pm.variable || pm.mode != Mode::Plain)
+                            {
+                                self.error(
+                                    Code::E0363,
+                                    field.name.span,
+                                    "dependent record field cannot reference a mutable or var earlier field",
+                                );
+                            }
+                        }
+                    }
                     if !field.attrs.is_empty() && !nominal {
                         self.error(
                             Code::E0708,
@@ -152,6 +171,10 @@ impl Checker<'_> {
                         self.check_pure_default(env, default, &member.ty);
                     }
                     self.define_name(&field.name, member.ty.clone());
+                    if let Some(fid) = self.resolve(field.name.span) {
+                        prior_names.insert(fid, field.name.value.clone());
+                        prior_modes.insert(fid, member.mode);
+                    }
                     map.insert(field.name.value.clone(), member);
                 }
                 let mut open = tail.is_some();
@@ -682,6 +705,7 @@ impl Checker<'_> {
                     | StdType::Pre
                     | StdType::KeyIn
                     | StdType::IsTag
+                    | StdType::All
                     | StdType::Rank => {
                         self.error(
                             Code::E0306,
@@ -884,6 +908,40 @@ impl Checker<'_> {
                 ty
             }
             TypeDefinition::Function(_, body) => {
+                if !local.generics.sym_values.is_empty() {
+                    if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX)
+                        >= self.budget.min(256)
+                    {
+                        self.error(
+                            Code::E0811,
+                            path.span,
+                            "type application exceeded the static step budget",
+                        );
+                        return Ty::Unknown;
+                    }
+                    self.guards.stack.push(id);
+                    local.ctx.phase = Phase::TypeEval;
+                    local.ctx.caller_scope = Some(env.effective_scope());
+                    local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(path.span));
+                    let sym_preds = local.generics.sym_param_preds.clone();
+                    let mut ty = self.eval_type_fn_symbolic(&mut local, *body, path.span);
+                    self.guards.stack.pop();
+                    if matches!(ty, Ty::Domain(_)) && !env.flags.allow_domain {
+                        self.error(
+                            Code::E0318,
+                            path.span,
+                            "closed type set is only valid as a generic domain bound or compile-time type value",
+                        );
+                        return Ty::Unknown;
+                    }
+                    if !sym_preds.is_empty() && ty != Ty::Unknown {
+                        ty = Ty::with_refinement(
+                            ty,
+                            TypeRefinement::Pred(lang_dbm::ProofPred::and(sym_preds)),
+                        );
+                    }
+                    return ty;
+                }
                 if arguments.iter().any(|v| {
                     matches!(
                         v,
@@ -1211,6 +1269,15 @@ impl Checker<'_> {
                     }
                 }
                 if let Some(id) = self.resolve(path.span) {
+                    if let Some(crate::env::SymVal::Bound(b)) = env.generics.sym_values.get(&id) {
+                        return b.clone();
+                    }
+                    if let Some(crate::GenericValue::Data(Value::Int(n))) =
+                        env.generics.values.get(&id)
+                        && let Some(c) = n.to_i128()
+                    {
+                        return BoundExpr::Const(c);
+                    }
                     if let Some(Value::Int(n)) = self.static_constant_value(id)
                         && let Some(c) = n.to_i128()
                     {
@@ -1579,9 +1646,23 @@ impl Checker<'_> {
             .iter()
             .map(|a| match a {
                 syntax::GenericArg::Value(e) => Some(crate::ProofAstArg::Expr(*e)),
-                syntax::GenericArg::Type(ty_id) => self
-                    .unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
-                    .map(|(id, _)| crate::ProofAstArg::TypeFnRef(id)),
+                syntax::GenericArg::Type(ty_id) => {
+                    if let syntax::Type::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = self.ast(env.ctx.file).ty(*ty_id).value
+                    {
+                        Some(crate::ProofAstArg::Range {
+                            lo: start,
+                            hi: end,
+                            inclusive,
+                        })
+                    } else {
+                        self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
+                            .map(|(id, _)| crate::ProofAstArg::TypeFnRef(id))
+                    }
+                }
                 _ => None,
             })
             .collect();
@@ -1612,6 +1693,14 @@ impl Checker<'_> {
                         Code::E0306,
                         self.ast(env.ctx.file).expr(*expr).span,
                         "inline refinement '(...)' requires an explicit base type",
+                    );
+                    Ty::Unknown
+                }
+                syntax::RefinementPred::Lambda { span, .. } => {
+                    self.error(
+                        Code::E0306,
+                        *span,
+                        "refinement lambda '(\\x -> ...)' requires an explicit base type",
                     );
                     Ty::Unknown
                 }
@@ -1790,8 +1879,493 @@ impl Checker<'_> {
                         },
                     );
                 }
+                syntax::RefinementPred::Lambda { param, body, span } => {
+                    let param_id = self.resolve(param.span);
+                    let prev_binding =
+                        param_id.and_then(|pid| self.bindings.insert(pid, cur.erased_base()));
+                    let mut pred_env = env.clone();
+                    pred_env.ctx.phase = Phase::TypeEval;
+                    pred_env.flags.shadow = true;
+                    let _ = self.expect(&mut pred_env, *body, &Ty::Bool);
+                    if let Some(pid) = param_id {
+                        if let Some(old) = prev_binding {
+                            self.bindings.insert(pid, old);
+                        } else {
+                            self.bindings.remove(&pid);
+                        }
+                    }
+                    has_value_refinement = true;
+                    if let Some(pid) = param_id
+                        && let Some(pred) = self.lower_refinement_lambda_pred(env, pid, *body)
+                    {
+                        cur = Ty::with_refinement(cur, TypeRefinement::Pred(pred));
+                    } else if !env.flags.shadow {
+                        self.error(
+                            Code::E0306,
+                            *span,
+                            "refinement lambda predicate is outside the decidable static proof fragment",
+                        );
+                    }
+                }
             }
         }
         cur
+    }
+
+    pub(crate) fn lower_sym_val(
+        &self,
+        env: &Env,
+        expr: syntax::ExprId,
+    ) -> Option<crate::env::SymVal> {
+        let ast = self.ast(env.ctx.file);
+        if let syntax::Expr::Binary { op, .. } = &ast.expr(expr).value
+            && op.value == "*"
+        {
+            let mut factors = Vec::new();
+            if self.collect_sym_mul_factors(env, expr, &mut factors)
+                && (2..=4).contains(&factors.len())
+            {
+                return Some(crate::env::SymVal::Mul(factors));
+            }
+        }
+        if let syntax::Expr::Path(path) = &ast.expr(expr).value
+            && let Some(id) = self.resolve(path.span)
+            && let Some(sym) = env.generics.sym_values.get(&id)
+        {
+            return Some(sym.clone());
+        }
+        let b = self.lower_bound_expr(env, expr);
+        if !matches!(b, BoundExpr::Expr(..)) {
+            Some(crate::env::SymVal::Bound(b))
+        } else {
+            None
+        }
+    }
+
+    fn collect_sym_mul_factors(
+        &self,
+        env: &Env,
+        expr: syntax::ExprId,
+        out: &mut Vec<BoundExpr>,
+    ) -> bool {
+        if out.len() > 4 {
+            return false;
+        }
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Binary { op, left, right } if op.value == "*" => {
+                self.collect_sym_mul_factors(env, *left, out)
+                    && self.collect_sym_mul_factors(env, *right, out)
+            }
+            syntax::Expr::Path(path) => {
+                if let Some(id) = self.resolve(path.span)
+                    && let Some(crate::env::SymVal::Mul(sub)) = env.generics.sym_values.get(&id)
+                {
+                    if out.len() + sub.len() > 4 {
+                        return false;
+                    }
+                    out.extend(sub.iter().cloned());
+                    return true;
+                }
+                let b = self.lower_bound_expr(env, expr);
+                if matches!(b, BoundExpr::Expr(..)) {
+                    false
+                } else {
+                    out.push(b);
+                    out.len() <= 4
+                }
+            }
+            _ => {
+                let b = self.lower_bound_expr(env, expr);
+                if matches!(b, BoundExpr::Expr(..)) {
+                    false
+                } else {
+                    out.push(b);
+                    out.len() <= 4
+                }
+            }
+        }
+    }
+
+    fn eval_type_fn_symbolic(
+        &mut self,
+        local: &mut Env,
+        body: syntax::ExprId,
+        call_span: Span,
+    ) -> Ty {
+        let node = self.ast(local.ctx.file).expr(body).clone();
+        match &node.value {
+            syntax::Expr::Quote(ty_id) => {
+                let prev = local.flags.allow_domain;
+                local.flags.allow_domain = true;
+                let ty = self.type_expr(local, *ty_id);
+                local.flags.allow_domain = prev;
+                ty
+            }
+            syntax::Expr::Block { statements, .. } => {
+                let mut block_env = local.clone();
+                let mut result = Ty::Unknown;
+                for (idx, &stmt_id) in statements.iter().enumerate() {
+                    let last = idx + 1 == statements.len();
+                    let stmt = self
+                        .ast(block_env.ctx.file)
+                        .stmt(stmt_id)
+                        .value
+                        .kind
+                        .clone();
+                    match stmt {
+                        StmtKind::Binding(binding) => {
+                            if let Some(val_expr) = binding.value
+                                && let syntax::Pattern::Binding(_, name) =
+                                    &self.ast(block_env.ctx.file).pattern(binding.pattern).value
+                                && let Some(id) = self.resolve(name.span)
+                            {
+                                if let Ok(v) = self.evaluate_static(&block_env, val_expr) {
+                                    block_env
+                                        .generics_mut()
+                                        .values
+                                        .insert(id, crate::GenericValue::Data(v));
+                                } else if let Some(sym) = self.lower_sym_val(&block_env, val_expr) {
+                                    block_env.generics_mut().sym_values.insert(id, sym);
+                                }
+                            }
+                        }
+                        StmtKind::Expr(expr_id) if last => {
+                            result = self.eval_type_fn_symbolic(&mut block_env, expr_id, call_span);
+                        }
+                        _ => {}
+                    }
+                }
+                result
+            }
+            syntax::Expr::If {
+                condition, yes, no, ..
+            } => {
+                if let Some(cond_expr) = condition.as_single_expr()
+                    && let Ok(Value::Bool(b)) = self.evaluate_static(local, cond_expr)
+                {
+                    if b {
+                        return self.eval_type_fn_symbolic(local, *yes, call_span);
+                    } else if let Some(no_expr) = no {
+                        return self.eval_type_fn_symbolic(local, *no_expr, call_span);
+                    }
+                }
+                self.error(
+                    Code::E0814,
+                    call_span,
+                    "type function cannot branch on a runtime or symbolic value to change layout",
+                );
+                Ty::Unknown
+            }
+            syntax::Expr::Match { .. } | syntax::Expr::GuardMatch { .. } => {
+                self.error(
+                    Code::E0814,
+                    call_span,
+                    "type function cannot branch on a runtime or symbolic value to change layout",
+                );
+                Ty::Unknown
+            }
+            _ => match self.evaluate_static(local, body) {
+                Ok(Value::Type(ty)) => *ty,
+                _ => {
+                    self.error(
+                        Code::E0814,
+                        call_span,
+                        "type function cannot compute erased type layout from a runtime or symbolic value",
+                    );
+                    Ty::Unknown
+                }
+            },
+        }
+    }
+
+    fn lower_refinement_lambda_pred(
+        &self,
+        env: &Env,
+        param_id: DefinitionId,
+        expr: syntax::ExprId,
+    ) -> Option<lang_dbm::ProofPred<crate::RefinementAtom>> {
+        use lang_dbm::ProofPred;
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Literal(lit) => match super::super::literal(lit).ok()? {
+                Value::Bool(true) => Some(ProofPred::True),
+                Value::Bool(false) => Some(ProofPred::False),
+                _ => None,
+            },
+            syntax::Expr::Unary { op, value } if op.value == "!" => self
+                .lower_refinement_lambda_pred(env, param_id, *value)?
+                .try_negate(),
+            syntax::Expr::Binary { op, left, right } => match op.value.as_str() {
+                "&&" => Some(ProofPred::and(vec![
+                    self.lower_refinement_lambda_pred(env, param_id, *left)?,
+                    self.lower_refinement_lambda_pred(env, param_id, *right)?,
+                ])),
+                "||" => Some(ProofPred::or(vec![
+                    self.lower_refinement_lambda_pred(env, param_id, *left)?,
+                    self.lower_refinement_lambda_pred(env, param_id, *right)?,
+                ])),
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                    self.lower_refinement_lambda_cmp(env, param_id, &op.value, *left, *right)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn lower_refinement_lambda_cmp(
+        &self,
+        env: &Env,
+        param_id: DefinitionId,
+        op: &str,
+        left: syntax::ExprId,
+        right: syntax::ExprId,
+    ) -> Option<lang_dbm::ProofPred<crate::RefinementAtom>> {
+        use crate::RefinementAtom;
+        use lang_dbm::ProofPred;
+        // 1. Check product forms (`a * b == rhs`, `total == Len<m.data>`, `a * b <= rhs`).
+        if matches!(op, "==" | "<=" | ">=") {
+            let try_mul = |mul_e: syntax::ExprId,
+                           rhs_e: syntax::ExprId|
+             -> Option<ProofPred<RefinementAtom>> {
+                let mut factors = Vec::new();
+                if !self.collect_refinement_mul_factors(env, param_id, mul_e, &mut factors)
+                    || !(2..=4).contains(&factors.len())
+                {
+                    return None;
+                }
+                let rhs = self.expr_to_refinement_atom(env, param_id, rhs_e)?;
+                if op == "==" {
+                    Some(ProofPred::MulEq {
+                        factors,
+                        rhs,
+                        negated: false,
+                    })
+                } else if let [a, b] = factors.as_slice() {
+                    Some(ProofPred::MulLe {
+                        a: a.clone(),
+                        b: b.clone(),
+                        rhs,
+                        negated: false,
+                    })
+                } else {
+                    None
+                }
+            };
+            match op {
+                "==" => {
+                    if let Some(p) = try_mul(left, right).or_else(|| try_mul(right, left)) {
+                        return Some(p);
+                    }
+                }
+                "<=" => {
+                    if let Some(p) = try_mul(left, right) {
+                        return Some(p);
+                    }
+                }
+                ">=" => {
+                    if let Some(p) = try_mul(right, left) {
+                        return Some(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // 2. Linear / difference comparison.
+        let (l_atom, l_off) = self.expr_to_refinement_lin(env, param_id, left)?;
+        let (r_atom, r_off) = self.expr_to_refinement_lin(env, param_id, right)?;
+        // `(l_atom + l_off) op (r_atom + r_off)` <=> `l_atom - r_atom op (r_off - l_off)`
+        let delta = r_off.checked_sub(l_off)?;
+        match op {
+            "==" => ProofPred::try_diff_eq(l_atom, r_atom, delta),
+            "!=" => Some(ProofPred::diff_ne(l_atom, r_atom, delta)),
+            "<=" => Some(ProofPred::diff_le(l_atom, r_atom, delta)),
+            "<" => Some(ProofPred::diff_le(l_atom, r_atom, delta.checked_sub(1)?)),
+            ">=" => Some(ProofPred::diff_le(r_atom, l_atom, delta.checked_neg()?)),
+            ">" => Some(ProofPred::diff_le(
+                r_atom,
+                l_atom,
+                delta.checked_neg()?.checked_sub(1)?,
+            )),
+            _ => None,
+        }
+    }
+
+    fn collect_refinement_mul_factors(
+        &self,
+        env: &Env,
+        param_id: DefinitionId,
+        expr: syntax::ExprId,
+        out: &mut Vec<crate::RefinementAtom>,
+    ) -> bool {
+        if out.len() > 4 {
+            return false;
+        }
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Binary { op, left, right } if op.value == "*" => {
+                self.collect_refinement_mul_factors(env, param_id, *left, out)
+                    && self.collect_refinement_mul_factors(env, param_id, *right, out)
+            }
+            syntax::Expr::Path(path) => {
+                if let Some(id) = self.resolve(path.span)
+                    && let Some(crate::env::SymVal::Mul(sub)) = env.generics.sym_values.get(&id)
+                {
+                    if out.len() + sub.len() > 4 {
+                        return false;
+                    }
+                    for b in sub {
+                        out.push(crate::RefinementAtom::Bound(b.clone()));
+                    }
+                    return true;
+                }
+                if let Some(atom) = self.expr_to_refinement_atom(env, param_id, expr) {
+                    out.push(atom);
+                    out.len() <= 4
+                } else {
+                    false
+                }
+            }
+            _ => {
+                if let Some(atom) = self.expr_to_refinement_atom(env, param_id, expr) {
+                    out.push(atom);
+                    out.len() <= 4
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn expr_to_refinement_lin(
+        &self,
+        env: &Env,
+        param_id: DefinitionId,
+        expr: syntax::ExprId,
+    ) -> Option<(Option<crate::RefinementAtom>, i128)> {
+        use num_traits::ToPrimitive;
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Literal(lit) => {
+                let Ok(Value::Int(n)) = super::super::literal(lit) else {
+                    return None;
+                };
+                Some((None, n.to_i128()?))
+            }
+            syntax::Expr::Unary { op, value } if op.value == "-" => {
+                let (None, c) = self.expr_to_refinement_lin(env, param_id, *value)? else {
+                    return None;
+                };
+                Some((None, c.checked_neg()?))
+            }
+            syntax::Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let (la, lo) = self.expr_to_refinement_lin(env, param_id, *left)?;
+                let (ra, ro) = self.expr_to_refinement_lin(env, param_id, *right)?;
+                match (op.value.as_str(), la, ra) {
+                    ("+", None, None) => Some((None, lo.checked_add(ro)?)),
+                    ("-", None, None) => Some((None, lo.checked_sub(ro)?)),
+                    ("+", Some(a), None) => Some((Some(a), lo.checked_add(ro)?)),
+                    ("+", None, Some(a)) => Some((Some(a), lo.checked_add(ro)?)),
+                    ("-", Some(a), None) => Some((Some(a), lo.checked_sub(ro)?)),
+                    _ => None,
+                }
+            }
+            _ => {
+                let atom = self.expr_to_refinement_atom(env, param_id, expr)?;
+                if let crate::RefinementAtom::Bound(BoundExpr::Const(c)) = atom {
+                    Some((None, c))
+                } else {
+                    Some((Some(atom), 0))
+                }
+            }
+        }
+    }
+
+    fn expr_to_refinement_self_path(
+        &self,
+        env: &Env,
+        param_id: DefinitionId,
+        expr: syntax::ExprId,
+    ) -> Option<Vec<crate::dbm::PathStep>> {
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Path(path) => {
+                (self.resolve(path.span) == Some(param_id)).then_some(Vec::new())
+            }
+            syntax::Expr::Raw(inner) => self.expr_to_refinement_self_path(env, param_id, *inner),
+            syntax::Expr::Member {
+                base,
+                member,
+                safe: false,
+            } => {
+                let mut steps = self.expr_to_refinement_self_path(env, param_id, *base)?;
+                match member {
+                    syntax::Member::Name(name) => {
+                        steps.push(crate::dbm::PathStep::Field(name.value.clone()));
+                        Some(steps)
+                    }
+                    syntax::Member::Index(name) => {
+                        let idx = name.value.parse::<usize>().ok()?;
+                        steps.push(crate::dbm::PathStep::Tuple(idx));
+                        Some(steps)
+                    }
+                    syntax::Member::Computed(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_to_refinement_atom(
+        &self,
+        env: &Env,
+        param_id: DefinitionId,
+        expr: syntax::ExprId,
+    ) -> Option<crate::RefinementAtom> {
+        use crate::RefinementAtom;
+        use num_traits::ToPrimitive;
+        if let Some(steps) = self.expr_to_refinement_self_path(env, param_id, expr) {
+            return Some(RefinementAtom::SelfVal(steps));
+        }
+        let ast = self.ast(env.ctx.file);
+        if let Some((_, lang_hir::Intrinsic::ProofLen, val_args)) =
+            self.erased_type_fn_call(env.ctx.file, expr)
+            && let [arg] = val_args.as_slice()
+        {
+            if let Some(steps) = self.expr_to_refinement_self_path(env, param_id, *arg) {
+                return Some(RefinementAtom::SelfLen(steps));
+            }
+            if let Some(place) = self.resolve_place(env, *arg) {
+                return Some(RefinementAtom::Bound(BoundExpr::Len(place, 0)));
+            }
+        }
+        if let syntax::Expr::Call { callee, args } = &ast.expr(expr).value
+            && let syntax::Expr::Path(path) = &ast.expr(*callee).value
+            && let Some(cid) = self.resolve(path.span)
+            && self.hir.intrinsic(cid) == Some(lang_hir::Intrinsic::Len)
+            && let [arg] = args.as_slice()
+            && let Some(steps) = self.expr_to_refinement_self_path(env, param_id, arg.value)
+        {
+            return Some(RefinementAtom::SelfLen(steps));
+        }
+        if let syntax::Expr::Path(path) = &ast.expr(expr).value
+            && let Some(id) = self.resolve(path.span)
+        {
+            if let Some(crate::GenericValue::Data(Value::Int(n))) = env.generics.values.get(&id)
+                && let Some(c) = n.to_i128()
+            {
+                return Some(RefinementAtom::Bound(BoundExpr::Const(c)));
+            }
+            if let Some(crate::env::SymVal::Bound(b)) = env.generics.sym_values.get(&id) {
+                return Some(RefinementAtom::Bound(b.clone()));
+            }
+        }
+        let bound = self.lower_bound_expr(env, expr);
+        if !matches!(bound, BoundExpr::Expr(..)) {
+            Some(RefinementAtom::Bound(bound))
+        } else {
+            None
+        }
     }
 }

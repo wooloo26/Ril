@@ -77,6 +77,9 @@ impl Checker<'_> {
                         out.insert(p.root, b);
                     }
                 }
+                crate::TypeRefinement::Pred(pred) => {
+                    self.extract_pred_equality_witnesses(env, pred, caller_expr, out);
+                }
                 _ => {}
             }
         }
@@ -226,6 +229,21 @@ impl Checker<'_> {
                                     })
                                     .collect(),
                             )
+                        }
+                        crate::TypeRefinement::Pred(pred) => {
+                            let mapped = pred
+                                .map_atoms(&mut |a| {
+                                    Some(match a {
+                                        crate::RefinementAtom::Bound(b) => {
+                                            crate::RefinementAtom::Bound(Self::substitute_bound(
+                                                b, subst,
+                                            ))
+                                        }
+                                        other => other.clone(),
+                                    })
+                                })
+                                .unwrap_or(pred);
+                            crate::TypeRefinement::Pred(mapped)
                         }
                         other => other,
                     })
@@ -518,11 +536,248 @@ impl Checker<'_> {
                                 });
                             }
                         }
+                        crate::TypeRefinement::Pred(pred) => {
+                            let (dctx, dbm) = env.split_dbm();
+                            let mapped = pred.map_atoms(&mut |a| match a {
+                                crate::RefinementAtom::SelfVal(steps) => {
+                                    Some(ReturnAtom::SubjectVal(steps.clone()))
+                                }
+                                crate::RefinementAtom::SelfLen(steps) => {
+                                    Some(ReturnAtom::SubjectLen(steps.clone()))
+                                }
+                                crate::RefinementAtom::Bound(b) => {
+                                    let lin = self.bound_expr_to_lin(dctx, dbm, b)?;
+                                    match lin {
+                                        LinExpr::Const(0) => Some(ReturnAtom::Caller(Atom::Zero)),
+                                        LinExpr::Const(c) => {
+                                            let snap = dbm.fresh_call_snap();
+                                            dbm.add_eq(snap.clone(), Atom::Zero, c);
+                                            Some(ReturnAtom::Caller(snap))
+                                        }
+                                        LinExpr::Pos { atom, offset: 0 } => {
+                                            Some(ReturnAtom::Caller(atom))
+                                        }
+                                        LinExpr::Pos { atom, offset } => {
+                                            let snap = dbm.fresh_call_snap();
+                                            dbm.add_eq(snap.clone(), atom, offset);
+                                            Some(ReturnAtom::Caller(snap))
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                                crate::RefinementAtom::Const(kc) => {
+                                    Some(ReturnAtom::Caller(Atom::KeyConst(kc.clone())))
+                                }
+                            });
+                            if let Some(p) = mapped {
+                                out.push(CallReturnProof {
+                                    pred: p,
+                                    is_payload: false,
+                                });
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    /// Extracts equality witnesses from a `TypeRefinement::Pred` (`SelfVal(path) == Bound(idx + off)`
+    /// or `SelfLen(path) == Bound(idx + off)`) to bind implicit erased indices at call sites.
+    fn extract_pred_equality_witnesses(
+        &self,
+        env: &Env,
+        pred: &ProofPred<crate::RefinementAtom>,
+        caller_expr: ExprId,
+        out: &mut HashMap<DefinitionId, crate::BoundExpr>,
+    ) {
+        let witnesses = Self::collect_pred_self_eq_witnesses(pred);
+        if witnesses.is_empty() {
+            return;
+        }
+        let actual_ty = self
+            .types
+            .get(&self.ast(env.ctx.file).expr(caller_expr).span)
+            .map(|t| self.normalize(t));
+        let caller_place = self.resolve_place(env, caller_expr);
+        for (is_len, path, idx_id, total_off) in witnesses {
+            if !self.hir.is_erased_index(idx_id) || out.contains_key(&idx_id) {
+                continue;
+            }
+            // Prefer exact witness from caller's refined `Ty` (handles rvalues like `zeros(2, 3)`).
+            if let Some(Ty::Refined(_, a_refs)) = &actual_ty {
+                let mut found = None;
+                for ar in a_refs {
+                    if let crate::TypeRefinement::Pred(ap) = ar
+                        && let Some(actual_b) = Self::find_pred_self_eq_bound(ap, is_len, &path)
+                    {
+                        found = Some(Self::shift_bound(&actual_b, -total_off));
+                        break;
+                    }
+                }
+                if let Some(b) = found {
+                    out.insert(idx_id, b);
+                    continue;
+                }
+            }
+            // Fallback: project from caller `Place` (`a.rows`, `Len<a.data>`).
+            if let Some(p) = &caller_place {
+                let mut full = p.clone();
+                full.path.extend(path.iter().cloned());
+                let bound = if is_len {
+                    crate::BoundExpr::Len(full, -total_off)
+                } else {
+                    crate::BoundExpr::Place(full, -total_off)
+                };
+                out.insert(idx_id, bound);
+            }
+        }
+    }
+
+    fn shift_bound(b: &crate::BoundExpr, delta: i128) -> crate::BoundExpr {
+        if delta == 0 {
+            return b.clone();
+        }
+        match b {
+            crate::BoundExpr::Const(c) => crate::BoundExpr::Const(c.saturating_add(delta)),
+            crate::BoundExpr::Place(p, o) => {
+                crate::BoundExpr::Place(p.clone(), o.saturating_add(delta))
+            }
+            crate::BoundExpr::Len(p, o) => {
+                crate::BoundExpr::Len(p.clone(), o.saturating_add(delta))
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Finds top-level conjuncts proving `SelfVal(path) == Bound(Place(idx, off)) + k` (both `<=` directions).
+    /// Returns `(is_len, path, idx_id, off + k)`.
+    pub(crate) fn collect_pred_self_eq_witnesses(
+        pred: &ProofPred<crate::RefinementAtom>,
+    ) -> Vec<(bool, Vec<crate::dbm::PathStep>, DefinitionId, i128)> {
+        let mut flat = Vec::new();
+        fn flatten<'a>(
+            p: &'a ProofPred<crate::RefinementAtom>,
+            out: &mut Vec<&'a ProofPred<crate::RefinementAtom>>,
+        ) {
+            match p {
+                ProofPred::And(ps) => {
+                    for sub in ps {
+                        flatten(sub, out);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        flatten(pred, &mut flat);
+        let mut out = Vec::new();
+        for &c in &flat {
+            if let ProofPred::DiffLe {
+                lhs: Some(la),
+                rhs: Some(ra),
+                bound: k,
+            } = c
+            {
+                // Check for matching reverse `ra - la <= -k`.
+                let Some(neg_k) = k.checked_neg() else {
+                    continue;
+                };
+                let has_rev = flat.iter().any(|&other| {
+                    matches!(
+                        other,
+                        ProofPred::DiffLe {
+                            lhs: Some(ol),
+                            rhs: Some(or_),
+                            bound: ok,
+                        } if ol == ra && or_ == la && *ok == neg_k
+                    )
+                });
+                if !has_rev {
+                    continue;
+                }
+                match (la, ra) {
+                    (
+                        crate::RefinementAtom::SelfVal(path),
+                        crate::RefinementAtom::Bound(crate::BoundExpr::Place(p, off)),
+                    ) if p.path.is_empty() => {
+                        out.push((false, path.clone(), p.root, off.saturating_add(*k)));
+                    }
+                    (
+                        crate::RefinementAtom::SelfLen(path),
+                        crate::RefinementAtom::Bound(crate::BoundExpr::Place(p, off)),
+                    ) if p.path.is_empty() => {
+                        out.push((true, path.clone(), p.root, off.saturating_add(*k)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    fn find_pred_self_eq_bound(
+        pred: &ProofPred<crate::RefinementAtom>,
+        want_len: bool,
+        want_path: &[crate::dbm::PathStep],
+    ) -> Option<crate::BoundExpr> {
+        let mut flat = Vec::new();
+        fn flatten<'a>(
+            p: &'a ProofPred<crate::RefinementAtom>,
+            out: &mut Vec<&'a ProofPred<crate::RefinementAtom>>,
+        ) {
+            match p {
+                ProofPred::And(ps) => {
+                    for sub in ps {
+                        flatten(sub, out);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        flatten(pred, &mut flat);
+        for &c in &flat {
+            if let ProofPred::DiffLe { lhs, rhs, bound: k } = c {
+                let Some(neg_k) = k.checked_neg() else {
+                    continue;
+                };
+                let has_rev = flat.iter().any(|&other| {
+                    matches!(
+                        other,
+                        ProofPred::DiffLe {
+                            lhs: ol,
+                            rhs: or_,
+                            bound: ok,
+                        } if ol == rhs && or_ == lhs && *ok == neg_k
+                    )
+                });
+                if !has_rev {
+                    continue;
+                }
+                let matches_self = |a: &Option<crate::RefinementAtom>| -> bool {
+                    match a {
+                        Some(crate::RefinementAtom::SelfVal(p)) if !want_len => p == want_path,
+                        Some(crate::RefinementAtom::SelfLen(p)) if want_len => p == want_path,
+                        _ => false,
+                    }
+                };
+                if matches_self(lhs) {
+                    return match rhs {
+                        None => Some(crate::BoundExpr::Const(*k)),
+                        Some(crate::RefinementAtom::Bound(b)) => Some(Self::shift_bound(b, *k)),
+                        _ => None,
+                    };
+                }
+                if matches_self(rhs) {
+                    return match lhs {
+                        None => Some(crate::BoundExpr::Const(neg_k)),
+                        Some(crate::RefinementAtom::Bound(b)) => Some(Self::shift_bound(b, neg_k)),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        None
     }
 }

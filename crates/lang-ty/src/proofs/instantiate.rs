@@ -86,6 +86,25 @@ impl Checker<'_> {
                 tag: tag.clone(),
                 negated: *negated,
             },
+            ProofPred::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => ProofPred::Forall {
+                container: self
+                    .resolve_proof_membership_atom(env, dbm, container, arg_vals)
+                    .unwrap_or_else(|| dbm.fresh_temp()),
+                lo: match lo {
+                    ProofAtom::Const(KeyConst::Int(0)) => Atom::Zero,
+                    other => self.resolve_cached_proof_atom(env, dbm, other, arg_vals, cache)?,
+                },
+                hi: match hi {
+                    ProofAtom::Const(KeyConst::Int(0)) => Atom::Zero,
+                    other => self.resolve_cached_proof_atom(env, dbm, other, arg_vals, cache)?,
+                },
+                pred: Box::new(self.instantiate_proof_pred_rec(env, dbm, pred, arg_vals, cache)?),
+            },
             ProofPred::Bool { atom, negated } => {
                 let p = self.resolve_proof_bool_pred(env, dbm, atom, arg_vals)?;
                 if *negated { p.negate() } else { p }
@@ -106,6 +125,21 @@ impl Checker<'_> {
                 rhs: self.resolve_cached_proof_atom(env, dbm, rhs, arg_vals, cache)?,
                 negated: *negated,
             },
+            ProofPred::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                let mut resolved = Vec::with_capacity(factors.len());
+                for f in factors {
+                    resolved.push(self.resolve_cached_proof_atom(env, dbm, f, arg_vals, cache)?);
+                }
+                ProofPred::MulEq {
+                    factors: resolved,
+                    rhs: self.resolve_cached_proof_atom(env, dbm, rhs, arg_vals, cache)?,
+                    negated: *negated,
+                }
+            }
             ProofPred::FloatBound {
                 atom,
                 constraint,
@@ -157,6 +191,8 @@ impl Checker<'_> {
                 t
             }
             ProofAtom::Const(kc) => Atom::KeyConst(kc.clone()),
+            ProofAtom::QuantElem => Atom::QuantElem,
+            ProofAtom::QuantIdx => Atom::QuantIdx,
         };
         cache.insert(pa.clone(), atom.clone());
         Some(atom)
@@ -174,6 +210,14 @@ impl Checker<'_> {
                 ProofPred::True
             } else {
                 ProofPred::False
+            }),
+            ProofAtom::QuantElem => Some(ProofPred::Bool {
+                atom: Atom::QuantElem,
+                negated: false,
+            }),
+            ProofAtom::QuantIdx => Some(ProofPred::Bool {
+                atom: Atom::QuantIdx,
+                negated: false,
             }),
             ProofAtom::Val(pp) => {
                 let arg = arg_vals.get(pp.param_idx)?;
@@ -241,6 +285,8 @@ impl Checker<'_> {
     ) -> Option<Atom> {
         match pa {
             ProofAtom::Const(kc) => Some(Atom::KeyConst(kc.clone())),
+            ProofAtom::QuantElem => Some(Atom::QuantElem),
+            ProofAtom::QuantIdx => Some(Atom::QuantIdx),
             ProofAtom::Len(pp) => self.resolve_proof_len_atom(env, dbm, pp, arg_vals),
             ProofAtom::Val(pp) => {
                 let arg = arg_vals.get(pp.param_idx)?;
@@ -314,6 +360,7 @@ impl Checker<'_> {
     ) -> Option<Atom> {
         let arg = arg_vals.get(pp.param_idx)?;
         match arg {
+            ProofArgVal::Const(0) if pp.path.is_empty() => Some(Atom::Zero),
             ProofArgVal::Const(c) if pp.path.is_empty() => {
                 let t = dbm.fresh_temp();
                 dbm.add_eq(t.clone(), Atom::Zero, *c);
@@ -335,6 +382,22 @@ impl Checker<'_> {
                 Some(atom)
             }
             ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Some((_, Intrinsic::ProofLen, val_args)) =
+                        self.erased_type_fn_call(env.ctx.file, *e)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(p) = self.resolve_place(env, *arg)
+                {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                if pp.path.is_empty()
+                    && let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(*e).value
+                    && let Ok(crate::Value::Int(n)) = crate::literal(lit)
+                    && n == 0.into()
+                {
+                    return Some(Atom::Zero);
+                }
                 if pp.path.is_empty()
                     && let Some((_, Intrinsic::Pre, val_args)) =
                         self.erased_type_fn_call(env.ctx.file, *e)
@@ -425,6 +488,22 @@ impl Checker<'_> {
                 Some(atom)
             }
             ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Some((_, Intrinsic::ProofLen, val_args)) =
+                        self.erased_type_fn_call(env.ctx.file, *e)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(p) = self.resolve_place(env, *arg)
+                {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                if pp.path.is_empty()
+                    && let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(*e).value
+                    && let Ok(crate::Value::Int(n)) = crate::literal(lit)
+                    && n == 0.into()
+                {
+                    return Some(Atom::Zero);
+                }
                 if pp.path.is_empty()
                     && let Some((_, Intrinsic::Pre, val_args)) =
                         self.erased_type_fn_call(env.ctx.file, *e)

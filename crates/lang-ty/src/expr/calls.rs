@@ -471,15 +471,43 @@ impl Checker<'_> {
             for (param, opt_id) in parameters.iter().zip(&closure_param_ids) {
                 if let Some(draft_id) = opt_id
                     && let Ty::Draft(inner) = self.normalize(&param.ty)
-                    && let Ty::Adt(adt) = self.normalize(&inner)
-                    && self.has_type_invariants(adt.definition)
                 {
-                    self.verify_type_invariants(
-                        &mut local,
-                        &adt,
-                        crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(*draft_id)),
-                        body_span,
-                    );
+                    let inner_norm = self.normalize(&inner);
+                    if let Ty::Adt(adt) = &inner_norm
+                        && self.has_type_invariants(adt.definition)
+                    {
+                        self.verify_type_invariants(
+                            &mut local,
+                            adt,
+                            crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(*draft_id)),
+                            body_span,
+                        );
+                    } else if let Ty::Record(fields, _) = &inner_norm
+                        && inner_norm.is_sigma_record()
+                    {
+                        let base_place = crate::dbm::Place::local(*draft_id);
+                        let dbm = local.flow.refinements.dbm.clone();
+                        for (fname, member) in fields {
+                            let inst_ty = member.ty.instantiate_self_fields(&base_place);
+                            if Self::ty_contains_refinement(&self.normalize(&inst_ty)) {
+                                let mut fplace = base_place.clone();
+                                fplace.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                                self.verify_ty_refinements_on_atom(
+                                    &mut local,
+                                    &dbm,
+                                    crate::dbm::Atom::Val(fplace),
+                                    None,
+                                    &inst_ty,
+                                    crate::proofs::ProofReport {
+                                        report_span: body_span,
+                                        guard_span: body_span,
+                                        msg_prefix: "derive exit violates dependent record field refinement",
+                                        failure_code: Code::E0323,
+                                    },
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -664,7 +692,7 @@ impl Checker<'_> {
                 } => (call, generics, def_id),
             };
 
-        let result = substitute(&call.result, &generics);
+        let mut result = substitute(&call.result, &generics);
         let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta);
         if let Some(expect) = expected {
             self.fits(env, &result, expect);
@@ -762,6 +790,11 @@ impl Checker<'_> {
         // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
         self.check_call_preconditions(env, &call, &generics, def_id, &bound.arg_by_formal, span);
 
+        // 1b. Record call-site disjoint mut array index pairs (`mut xs[i]`, `mut xs[j]` with `i != j`).
+        if !env.flags.shadow {
+            self.record_disjoint_index_pairs(env, args);
+        }
+
         let needs_entry_snaps = !env.flags.shadow
             && call.postconditions.iter().any(|p| {
                 p.pred.as_ref().is_some_and(|pred| {
@@ -769,7 +802,9 @@ impl Checker<'_> {
                         crate::dbm::ProofAtom::Val(pp) | crate::dbm::ProofAtom::Len(pp) => {
                             pp.is_entry
                         }
-                        crate::dbm::ProofAtom::Const(_) => false,
+                        crate::dbm::ProofAtom::Const(_)
+                        | crate::dbm::ProofAtom::QuantElem
+                        | crate::dbm::ProofAtom::QuantIdx => false,
                     })
                 })
             });
@@ -800,7 +835,15 @@ impl Checker<'_> {
                     DefinitionKind::Function | DefinitionKind::Primitive(_)
                 )
             {
-                self.seed_call_return_proofs(env, id, &generics, &bound.arg_by_formal, call_expr);
+                if let Some(subst_ret) = self.seed_call_return_proofs(
+                    env,
+                    id,
+                    &generics,
+                    &bound.arg_by_formal,
+                    call_expr,
+                ) {
+                    result = subst_ret;
+                }
                 if needs_entry_snaps {
                     self.apply_callable_postconditions(
                         env,
@@ -1173,8 +1216,8 @@ impl Checker<'_> {
                 if let Ty::Draft(inner) = normalized {
                     if matches!(effective_mode, Mode::Mut | Mode::Ref) {
                         let inner_norm = self.normalize(&inner);
-                        if let Ty::Adt(adt) = &inner_norm
-                            && self.has_type_invariants(adt.definition)
+                        if matches!(&inner_norm, Ty::Adt(adt) if self.has_type_invariants(adt.definition))
+                            || inner_norm.is_sigma_record()
                         {
                             self.error(
                                 Code::E0536,
@@ -1188,7 +1231,12 @@ impl Checker<'_> {
                     self.require(env, arg_span, &normalized, &param_ty);
                     if matches!(effective_mode, Mode::Mut | Mode::Shared)
                         && !env.flags.shadow
-                        && self.violates_mutable_refinement_invariance(env, &normalized, &param_ty)
+                        && self.violates_mutable_refinement_invariance(
+                            env,
+                            &normalized,
+                            &param_ty,
+                            effective_mode,
+                        )
                     {
                         self.error(
                             Code::E0306,
@@ -1216,12 +1264,22 @@ impl Checker<'_> {
                     arg.value,
                     &arg_by_formal,
                 );
+                let prev_allow_cb = env.flags.allow_concrete_via_callback;
+                if matches!(self.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs()) {
+                    env.flags.allow_concrete_via_callback = true;
+                }
                 self.expect(env, arg.value, &param_ty);
+                env.flags.allow_concrete_via_callback = prev_allow_cb;
                 self.proof_scratch.pending_closure_param_proofs.clear();
                 if matches!(effective_mode, Mode::Mut | Mode::Shared)
                     && !env.flags.shadow
                     && let Some(actual_ty) = self.types.get(&arg_span).cloned()
-                    && self.violates_mutable_refinement_invariance(env, &actual_ty, &param_ty)
+                    && self.violates_mutable_refinement_invariance(
+                        env,
+                        &actual_ty,
+                        &param_ty,
+                        effective_mode,
+                    )
                 {
                     let norm_actual = self.normalize(&actual_ty);
                     self.error(
@@ -1236,6 +1294,9 @@ impl Checker<'_> {
                 }
             }
             self.check_call_arg_mode(env, arg, parameter, arg_span);
+            if matches!(arg.mode, Mode::Mut | Mode::Shared) && !env.flags.shadow {
+                self.check_sigma_frozen_field_mutation(env, arg.value, arg_span);
+            }
             if parameter.is_meta
                 && !env.flags.shadow
                 && let Some(value) = self.stage_static_argument(env, arg.value, true)
@@ -1549,6 +1610,53 @@ impl Checker<'_> {
         }
     }
 
+    fn record_disjoint_index_pairs(&mut self, env: &Env, args: &[Argument]) {
+        let ast = self.ast(env.ctx.file);
+        let mut indexed: Vec<(Span, crate::dbm::Place, ExprId)> = Vec::new();
+        for arg in args {
+            if arg.mode != Mode::Mut {
+                continue;
+            }
+            let arg_node = ast.expr(arg.value);
+            if let Expr::Index {
+                base,
+                index,
+                safe: false,
+            } = &arg_node.value
+                && let Some(place) = self.resolve_place(env, *base)
+            {
+                let base_span = ast.expr(*base).span;
+                let base_ty = self
+                    .types
+                    .get(&base_span)
+                    .map(|t| self.normalize(t).erased_base());
+                // Strictly require exclusive `Mode::Mut` elements (not `^mut` or unresolved `via`).
+                if matches!(base_ty, Some(Ty::Array(ref elem)) if elem.mode.mode == Mode::Mut) {
+                    indexed.push((arg_node.span, place, *index));
+                }
+            }
+        }
+        if indexed.len() < 2 {
+            return;
+        }
+        let dctx = env.dbm_ctx();
+        for (i, (span_a, place_a, idx_a)) in indexed.iter().enumerate() {
+            for (span_b, place_b, idx_b) in indexed.iter().skip(i + 1) {
+                if place_a != place_b {
+                    continue;
+                }
+                let mut scratch = env.flow.refinements.dbm.clone();
+                let a_atom = self.expr_to_atom(dctx, &mut scratch, *idx_a);
+                let b_atom = self.expr_to_atom(dctx, &mut scratch, *idx_b);
+                let neq_pred = crate::dbm::ProofPred::diff_ne(Some(a_atom), Some(b_atom), 0);
+                if scratch.entails(&neq_pred) {
+                    self.proofs.disjoint_index_pairs.insert((*span_a, *span_b));
+                    self.proofs.disjoint_index_pairs.insert((*span_b, *span_a));
+                }
+            }
+        }
+    }
+
     fn apply_call_invalidation(
         &mut self,
         env: &mut Env,
@@ -1579,7 +1687,20 @@ impl Checker<'_> {
                 crate::NarrowDropCause::OpenStateCall,
             );
             for argument in args {
-                if argument.mode == Mode::Mut && mutation_kind == CallMutationKind::LengthPreserving
+                let param_preserves_len = argument.mode == Mode::Mut
+                    && arg_by_formal
+                        .iter()
+                        .enumerate()
+                        .find_map(|(idx, &expr)| {
+                            (expr == Some(argument.value))
+                                .then(|| call.parameters.get(idx))
+                                .flatten()
+                        })
+                        .is_some_and(|p| {
+                            Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                        });
+                if argument.mode == Mode::Mut
+                    && (mutation_kind == CallMutationKind::LengthPreserving || param_preserves_len)
                 {
                     self.writes_place_preserving_len(env, argument.value, span);
                 } else if matches!(argument.mode, Mode::Mut | Mode::Shared) {
@@ -1618,6 +1739,17 @@ impl Checker<'_> {
                     );
                 } else if argument.mode == Mode::Mut {
                     let is_first = first_arg == Some(argument.value);
+                    let param_preserves_len = arg_by_formal
+                        .iter()
+                        .enumerate()
+                        .find_map(|(idx, &expr)| {
+                            (expr == Some(argument.value))
+                                .then(|| call.parameters.get(idx))
+                                .flatten()
+                        })
+                        .is_some_and(|p| {
+                            Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                        });
                     match mutation_kind {
                         CallMutationKind::ArrayPush => {
                             self.note_array_push(
@@ -1655,6 +1787,9 @@ impl Checker<'_> {
                             self.note_map_clear(env, argument.value, span);
                         }
                         CallMutationKind::LengthPreserving => {
+                            self.writes_place_preserving_len(env, argument.value, span);
+                        }
+                        _ if param_preserves_len => {
                             self.writes_place_preserving_len(env, argument.value, span);
                         }
                         _ => self.writes_place(env, argument.value, span),
@@ -2163,6 +2298,30 @@ impl Checker<'_> {
     }
 
     fn nominal_constructor(&mut self, env: &mut Env, ty: Ty, args: &[Argument], span: Span) -> Ty {
+        if let Ty::Refined(base, refs) = self.normalize(&ty) {
+            let inner = self.nominal_constructor(env, (*base).clone(), args, span);
+            if inner == Ty::Unknown {
+                return Ty::Unknown;
+            }
+            if !env.flags.shadow
+                && !env.flow.refinements.dbm.unsat
+                && let [arg] = args
+            {
+                for r in &refs {
+                    if let crate::TypeRefinement::Pred(pred) = r {
+                        self.verify_refinement_pred_on_expr(
+                            env,
+                            arg.value,
+                            pred,
+                            span,
+                            "constructed value does not satisfy refined type",
+                            Code::E0323,
+                        );
+                    }
+                }
+            }
+            return Ty::Refined(Box::new(inner), refs);
+        }
         let Ty::Adt(adt) = &ty else {
             for arg in args {
                 self.expr(env, arg.value, None);
@@ -2250,10 +2409,17 @@ impl Checker<'_> {
                     "constructor argument has an unsupported access mode",
                 );
             }
-            if let syntax::Expr::Record { name: None, fields } = &arg_node.value {
+            if let syntax::Expr::Record {
+                name: None,
+                fields,
+                spread,
+            } = &arg_node.value
+            {
+                let spread_info = spread.map(|sid| self.eval_record_spread(env, sid));
                 let inner_ty = self.record_literal_against_schema(
                     env,
                     fields,
+                    spread_info,
                     super::composites::RecordSchema {
                         required,
                         open,
@@ -2386,17 +2552,30 @@ impl Checker<'_> {
         path: &syntax::Path,
         expected: Option<&Ty>,
     ) -> Ty {
-        if let Some(Ty::Adt(adt)) = expected
-            && self.resolve(path.span) == Some(adt.definition)
+        if let Some(exp) = expected
             && path
                 .segments
                 .last()
                 .is_some_and(|segment| segment.arguments.is_empty())
         {
-            Ty::Adt(Arc::clone(adt))
-        } else {
-            self.named_type(env, path)
+            let norm_exp = self.normalize(exp);
+            let base_adt = match &norm_exp {
+                Ty::Adt(adt) => Some(adt),
+                Ty::Refined(base, _) => match base.as_ref() {
+                    Ty::Adt(adt) => Some(adt),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(adt) = base_adt
+                && let Some(resolved) = self.resolve(path.span)
+                && (resolved == adt.definition
+                    || self.hir.type_where_owner(adt.definition) == Some(resolved))
+            {
+                return norm_exp;
+            }
         }
+        self.named_type(env, path)
     }
 
     fn check_tuple_payload(

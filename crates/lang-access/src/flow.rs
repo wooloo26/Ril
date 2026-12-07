@@ -19,7 +19,10 @@ mod datum;
 mod ledger;
 mod results;
 mod snapshots;
-pub(super) use conflicts::{AccessConflict, ConflictKind, ForwardedMode, ViaConflict, conflicts};
+pub(super) use conflicts::{
+    AccessConflict, ConflictKind, ForwardedMode, ViaConflict, conflicts,
+    conflicts_with_disjoint_region,
+};
 use datum::{join_member, merge_member};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -378,7 +381,7 @@ impl Origin {
         self.region.selection.get(..depth)
     }
 
-    fn has_shared_boundary(&self) -> bool {
+    pub(crate) fn has_shared_boundary(&self) -> bool {
         self.entry_graph
             .as_ref()
             .is_some_and(|entry| entry.shared_at.is_some() || !entry.via_at.is_empty())

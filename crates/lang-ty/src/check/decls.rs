@@ -185,6 +185,7 @@ impl Checker<'_> {
         }
         local.fn_ctx_mut().expected_return = Some(call.result.clone());
         local.fn_ctx_mut().inferred_return = None;
+        local.fn_ctx_mut().via_param_defs.clear();
         for (index, (p, ty)) in fun
             .signature
             .params
@@ -199,13 +200,21 @@ impl Checker<'_> {
                 }
                 let param_norm = self.normalize(&ty.ty);
                 if (p.mode != Mode::Plain || param_norm.contains_live_member_schema())
-                    && let Some(id) = self.resolve(name.span)
+                    && let Some(param_id) = self.resolve(name.span)
                 {
-                    self.locals.live.insert(id);
+                    self.locals.live.insert(param_id);
                     if p.mode == Mode::Shared {
-                        self.locals.shared_live.insert(id);
+                        self.locals.shared_live.insert(param_id);
                     } else if p.mode == Mode::Mut {
-                        self.locals.exclusive_mut_locals.insert(id);
+                        self.locals.exclusive_mut_locals.insert(param_id);
+                    } else if p.mode == Mode::Ref
+                        && !self.locals.captured_locals.contains(&param_id)
+                    {
+                        self.locals.confined_locals.insert(param_id);
+                    } else if p.mode == Mode::Via
+                        && !self.locals.captured_locals.contains(&param_id)
+                    {
+                        local.fn_ctx_mut().via_param_defs.insert(param_id);
                     }
                 }
             }
@@ -332,7 +341,7 @@ impl Checker<'_> {
                 }
             }
         }
-        self.validate_implicit_indices(local.ctx.file, &fun.signature);
+        self.validate_implicit_indices(&local, local.ctx.file, &fun.signature);
         self.collect_export_proofs(local.ctx.file, id, fun);
         if let Some(body) = fun.body {
             let prev_captured = std::mem::take(&mut self.locals.captured_locals);
@@ -1105,7 +1114,9 @@ impl Checker<'_> {
                                     !pred.any_atom(&mut |a| match a {
                                         crate::dbm::ProofAtom::Val(pp)
                                         | crate::dbm::ProofAtom::Len(pp) => pp.param_idx != 0,
-                                        crate::dbm::ProofAtom::Const(_) => false,
+                                        crate::dbm::ProofAtom::Const(_)
+                                        | crate::dbm::ProofAtom::QuantElem
+                                        | crate::dbm::ProofAtom::QuantIdx => false,
                                     })
                                 })
                         })
@@ -1415,13 +1426,18 @@ impl Checker<'_> {
                     self.collect_pattern_defs(env, item, out);
                 }
             }
-            syntax::Pattern::Record { fields, .. } => {
+            syntax::Pattern::Record { fields, rest } => {
                 for field in fields {
                     if let Some(pat) = field.pattern {
                         self.collect_pattern_defs(env, pat, out);
                     } else if let Some(id) = self.resolve(field.name.span) {
                         out.push(id);
                     }
+                }
+                if let Some(rest_name) = rest.binding()
+                    && let Some(id) = self.resolve(rest_name.span)
+                {
+                    out.push(id);
                 }
             }
             syntax::Pattern::Subset { binding, .. }

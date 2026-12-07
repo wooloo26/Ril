@@ -403,9 +403,11 @@ impl Checker<'_> {
                     }
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { fields, rest } => {
                 if let Some(base) = self.resolve_place(env, value_expr) {
+                    let mut matched = HashSet::new();
                     for field in fields {
+                        matched.insert(field.name.value.as_str());
                         let sub_pat = field.pattern;
                         let target_id = if let Some(sp) = sub_pat {
                             match &ast.pattern(sp).value {
@@ -427,6 +429,31 @@ impl Checker<'_> {
                                 .refinements
                                 .dbm
                                 .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
+                        }
+                    }
+                    if let Some(rest_name) = rest.binding()
+                        && let Some(rest_id) = self.resolve(rest_name.span)
+                        && let Some(Ty::Record(rest_fields, _)) = self
+                            .types
+                            .get(&rest_name.span)
+                            .map(|t| self.normalize(t).erased_base())
+                    {
+                        for fname in rest_fields.keys() {
+                            if matched.contains(fname.as_str()) {
+                                continue;
+                            }
+                            let mut src = base.clone();
+                            src.path.push(PathStep::Field(fname.clone()));
+                            let mut dst = Place::local(rest_id);
+                            dst.path.push(PathStep::Field(fname.clone()));
+                            env.flow
+                                .refinements
+                                .dbm
+                                .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(src.clone()));
+                            env.flow
+                                .refinements
+                                .dbm
+                                .copy_atom_eq(Atom::Len(dst), Atom::Len(src));
                         }
                     }
                 }
@@ -1003,8 +1030,10 @@ impl Checker<'_> {
                     self.seed_place_from_expr(env, &sub, item);
                 }
             }
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
+                let mut explicit = HashSet::new();
                 for f in fields {
+                    explicit.insert(f.name.value.as_str());
                     let mut sub = prefix.clone();
                     sub.path.push(PathStep::Field(f.name.value.clone()));
                     if let Some(v) = f.value {
@@ -1019,6 +1048,31 @@ impl Checker<'_> {
                             .refinements
                             .dbm
                             .copy_atom_eq(Atom::Len(sub), Atom::Len(src_place));
+                    }
+                }
+                if let Some(spread_id) = spread
+                    && let Some(spread_base) = self.resolve_place(env, *spread_id)
+                    && let Some(Ty::Record(rec_fields, _)) = self
+                        .types
+                        .get(&ast.expr(*spread_id).span)
+                        .map(|t| self.normalize(t).erased_base())
+                {
+                    for fname in rec_fields.keys() {
+                        if explicit.contains(fname.as_str()) {
+                            continue;
+                        }
+                        let mut src = spread_base.clone();
+                        src.path.push(PathStep::Field(fname.clone()));
+                        let mut dst = prefix.clone();
+                        dst.path.push(PathStep::Field(fname.clone()));
+                        env.flow
+                            .refinements
+                            .dbm
+                            .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(src.clone()));
+                        env.flow
+                            .refinements
+                            .dbm
+                            .copy_atom_eq(Atom::Len(dst), Atom::Len(src));
                     }
                 }
             }
@@ -1119,7 +1173,15 @@ impl Checker<'_> {
         }
         if has_open {
             out.forget_matching(|a| match a {
-                Atom::Val(p) | Atom::Len(p) => {
+                Atom::Val(p) => {
+                    self.locals.live.contains(&p.root)
+                        && !is_preserved_field(p)
+                        && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+                }
+                Atom::Len(p) => {
+                    if p.path.is_empty() && env.fn_ctx.via_param_defs.contains(&p.root) {
+                        return false;
+                    }
                     self.locals.live.contains(&p.root)
                         && !is_preserved_field(p)
                         && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
@@ -1192,10 +1254,12 @@ impl Checker<'_> {
             Expr::Tuple(xs) | Expr::Array(xs) => xs
                 .iter()
                 .all(|&e| self.var_only_nonneg_literal_adds(env, e, target)),
-            Expr::Record { fields, .. } => fields.iter().all(|f| {
-                f.value
-                    .is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
-            }),
+            Expr::Record { fields, spread, .. } => {
+                fields.iter().all(|f| {
+                    f.value
+                        .is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+                }) && spread.is_none_or(|s| self.var_only_nonneg_literal_adds(env, s, target))
+            }
             Expr::Map(entries) => entries.iter().all(|(k, v)| {
                 self.var_only_nonneg_literal_adds(env, *k, target)
                     && self.var_only_nonneg_literal_adds(env, *v, target)
@@ -1448,10 +1512,18 @@ impl Checker<'_> {
                         safe: false,
                     } = &self.ast(dctx.file).expr(left).value
                         && let Some(base_place) = self.resolve_place_in(dctx.file, *base)
-                        && !self.container_key_contains_f64_in(dctx, *base)
-                        && let Some(idx_atom) = self.key_expr_to_atom(dctx, dbm, *index)
                     {
-                        dbm.add_store(&base_place, idx_atom, target);
+                        let idx_atom = self.key_expr_to_atom(dctx, dbm, *index);
+                        dbm.on_array_store_foralls(&base_place, idx_atom.as_ref(), Some(&target));
+                        if !self.container_key_contains_f64_in(dctx, *base)
+                            && let Some(idx_atom) = idx_atom
+                        {
+                            dbm.add_store(&base_place, idx_atom, target);
+                        }
+                    } else if is_elem
+                        && let Some(root) = self.indexed_root_place_in(dctx.file, left)
+                    {
+                        dbm.on_array_store_foralls(&root, None, None);
                     }
                 }
                 "+=" | "-=" => {
@@ -1492,6 +1564,12 @@ impl Checker<'_> {
                 _ => {
                     dbm.forget(&target);
                 }
+            }
+            if op != "="
+                && is_elem
+                && let Some(root) = self.indexed_root_place_in(dctx.file, left)
+            {
+                dbm.on_array_store_foralls(&root, None, None);
             }
         } else if is_elem {
             // Dynamic indexed write `xs[i] = v`: preserves `Len(xs)`, forgets any sub-places `xs.*`,
@@ -1538,8 +1616,40 @@ impl Checker<'_> {
                     _ => false,
                 });
                 if let Some((base_place, i, v)) = direct_store {
+                    let idx_for_forall = if matches!(i, Atom::KeyConst(_)) {
+                        match &self.ast(dctx.file).expr(left).value {
+                            Expr::Index { index, .. } => self.expr_to_atom(dctx, dbm, *index),
+                            _ => i.clone(),
+                        }
+                    } else {
+                        i.clone()
+                    };
+                    let val_for_forall = if matches!(v, Atom::KeyConst(_)) {
+                        self.expr_to_atom(dctx, dbm, right)
+                    } else {
+                        v.clone()
+                    };
+                    dbm.on_array_store_foralls(
+                        &base_place,
+                        Some(&idx_for_forall),
+                        Some(&val_for_forall),
+                    );
                     dbm.add_store(&base_place, i, v);
                 } else {
+                    if op == "="
+                        && let Expr::Index {
+                            base,
+                            index,
+                            safe: false,
+                        } = &self.ast(dctx.file).expr(left).value
+                        && let Some(base_place) = self.resolve_place_in(dctx.file, *base)
+                    {
+                        let idx_atom = self.expr_to_atom(dctx, dbm, *index);
+                        let val_atom = self.expr_to_atom(dctx, dbm, right);
+                        dbm.on_array_store_foralls(&base_place, Some(&idx_atom), Some(&val_atom));
+                    } else {
+                        dbm.on_array_store_foralls(&root, None, None);
+                    }
                     dbm.bump_arr_version(&root);
                 }
             }

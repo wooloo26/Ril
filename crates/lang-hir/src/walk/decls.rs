@@ -96,6 +96,18 @@ impl Walk<'_> {
                     TypeDefinition::Function(params, expr) => {
                         self.generics(params);
                         self.expr(*expr);
+                        if let Some(owner_id) = self.definition_at(decl.name.span)
+                            && let Expr::Block { helpers, .. } = &self.ast.expr(*expr).value
+                        {
+                            for &helper in helpers {
+                                if let StmtKind::Type(inner_decl) =
+                                    &self.ast.stmt(helper).value.kind
+                                    && let Some(inner_id) = self.definition_at(inner_decl.name.span)
+                                {
+                                    self.program.type_where_owner.insert(inner_id, owner_id);
+                                }
+                            }
+                        }
                     }
                     TypeDefinition::BuiltinFunction(params, ret) => {
                         self.generics(params);
@@ -254,6 +266,15 @@ impl Walk<'_> {
         match pred {
             lang_syntax::syntax::RefinementPred::Named(path) => self.path(path),
             lang_syntax::syntax::RefinementPred::Expr(expr) => self.expr(*expr),
+            lang_syntax::syntax::RefinementPred::Lambda { param, body, .. } => {
+                self.frames.push(Frame::default());
+                let id = self.declare(param, DefinitionKind::Local, None, false);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.bound.insert(param.value.clone(), id);
+                }
+                self.expr(*body);
+                self.frames.pop();
+            }
             lang_syntax::syntax::RefinementPred::Range { start, end, .. } => {
                 if let Some(s) = start {
                     self.expr(*s);

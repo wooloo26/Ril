@@ -379,6 +379,7 @@ impl Checker<'_> {
             let def = self.hir.definition(id);
             def.name.span.file == env.ctx.file
                 && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
+                && self.hir.type_where_owner(id).is_none()
         }) {
             self.error(Code::E0315, span, "block result exposes a local type");
             Ty::Unknown
@@ -520,6 +521,7 @@ impl Checker<'_> {
             let def = self.hir.definition(id);
             def.name.span.file == env.ctx.file
                 && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
+                && self.hir.type_where_owner(id).is_none()
         }) {
             self.error(Code::E0315, span, "with block result exposes a local type");
             Ty::Unknown

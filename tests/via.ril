@@ -455,7 +455,7 @@ type Invalid = .{ via callback: fn() -> infer Cell }
 type Transform = fn(via Cell) @& -> infer Cell
 fn accept(callback: Transform) -> () {}
 
--- @case higher_order_mode_family_rejects_a_fixed_writer compile-fail E0407
+-- @case higher_order_mode_family_rejects_a_fixed_writer compile-fail E0520
 fn use_snapshot(via action: fn(via Cell) @& -> ()) -> () {
     let snapshot = Cell.{ count: 41 }
     action(snapshot)
@@ -463,7 +463,61 @@ fn use_snapshot(via action: fn(via Cell) @& -> ()) -> () {
 fn change(mut cell: Cell) -> () { cell.count += 1 }
 fn invalid() -> () {
     use_snapshot(change)
+    -- ^ E0520
+}
+
+-- @case first_class_via_binding_still_rejects_fixed_writer compile-fail E0407
+fn change(mut cell: Cell) -> () { cell.count += 1 }
+fn invalid() -> () {
+    let _: fn(via Cell) -> () = change
     -- ^ E0407
+}
+
+-- @case concrete_callback_subsumption_at_hof_call_site compile-pass
+fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn read_plain(cell: Cell) -> int { cell.count }
+fn read_ref(ref cell: Cell) -> int { cell.count }
+fn bump_mut(mut cell: Cell) -> int {
+    cell.count += 1
+    cell.count
+}
+fn ok() -> int {
+    let snap = Cell.{ count: 10 }
+    let a = apply(read_plain, snap)
+    let b = apply(read_ref, snap)
+    let mut c = Cell.{ count: 20 }
+    let d = apply(read_ref, ref c)
+    let e = apply(bump_mut, mut c)
+    a + b + d + e + c.count
+}
+
+-- @case concrete_plain_callback_rejects_live_mut_at_hof_call_site compile-fail E0520
+fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn read_plain(cell: Cell) -> int { cell.count }
+fn bad() -> int {
+    let mut c = Cell.{ count: 1 }
+    c.count += 1
+    apply(read_plain, mut c)
+}
+
+-- @case via_non_shared_length_preservation_rejects_shared_array compile-fail E0520
+fn bad() -> []int {
+    let mut xs = [1, 2, 3]
+    let ^mut alias = xs
+    Array::map(^mut xs, \x -> {
+        Array::clear(mut alias)
+        x + 1
+    })
+}
+
+-- @case via_non_shared_array_map_accepts_ref_and_plain compile-pass
+fn ok() -> int {
+    let plain = [1, 2, 3]
+    let mapped_plain = Array::map(plain, \x -> x * 2)
+    let mut live = [10, 20, 30]
+    let mapped_ref = Array::map(ref live, \x -> x + 1)
+    Array::push(mut live, 40)
+    mapped_plain[2] + mapped_ref[0] + mapped_ref[2] + len(ref live)
 }
 
 -- @case higher_order_callback_requires_a_writable_forwarded_argument compile-fail E0520

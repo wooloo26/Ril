@@ -613,7 +613,7 @@ impl Checker<'_> {
                     self.check_where_pred(env, &wp.pred);
                 }
             }
-            self.validate_implicit_indices(env.ctx.file, signature);
+            self.validate_implicit_indices(env, env.ctx.file, signature);
         }
         let (preconditions, postconditions) =
             self.export_signature_proofs(env.ctx.file, signature, &result);

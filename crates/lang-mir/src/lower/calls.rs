@@ -18,28 +18,16 @@ impl Builder<'_, '_> {
         match args {
             [] => Ok(self.unit()),
             [arg] => {
-                if let Expr::Record { name: None, fields } = &self.ast().expr(arg.value).value {
+                if let Expr::Record {
+                    name: None,
+                    fields,
+                    spread,
+                } = &self.ast().expr(arg.value).value
+                {
                     let fields = fields.clone();
-                    let mut provided = BTreeMap::new();
-                    for field in &fields {
-                        let value = if let Some(value) = field.value {
-                            self.expr(value)?
-                        } else {
-                            let def = self.global.resolve(field.name.span).ok_or_else(|| {
-                                self.unsupported(field.name.span, "record shorthand")
-                            })?;
-                            self.read(def, field.name.span)?
-                        };
-                        provided.insert(field.name.value.clone(), value);
-                    }
-                    self.defaults(path, &mut provided)?;
-                    let f64_fields = self.record_f64_fields(
-                        self.global
-                            .typed
-                            .types
-                            .get(&self.ast().expr(arg.value).span),
-                    );
-                    return Ok(self.build_record(provided, &f64_fields));
+                    let spread = *spread;
+                    let arg_span = self.ast().expr(arg.value).span;
+                    return self.lower_record_literal(&fields, spread, Some(path), arg_span);
                 }
                 self.expr(arg.value)
             }

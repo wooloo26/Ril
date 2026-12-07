@@ -23,6 +23,7 @@ pub(crate) const MAX_FM_PAIRS: usize = 256;
 pub(crate) const MAX_CLAUSES: usize = 24;
 pub(crate) const MAX_CLAUSE_WIDTH: usize = 4;
 pub(crate) const MAX_FLOAT_RELS: usize = 128;
+pub const MAX_FORALLS: usize = 32;
 
 /// Identifier type for root variables tracked inside [`Place`] and [`Dbm`].
 pub trait RootId: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug {}
@@ -30,7 +31,7 @@ impl<T: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug> RootId for T {}
 
 pub use euf::{EufId, EufTable, EufTerm};
 pub use float_domain::FloatFacts;
-pub use graph::{Dbm, preds_entail};
+pub use graph::{Dbm, ForallFact, preds_entail};
 pub use linexpr::LinExpr;
 pub use path::{PathStep, Place, ProofPlace};
 pub use pred::{Atom, FloatConstraint, KeyConst, ProofAtom, ProofPred};

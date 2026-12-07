@@ -3931,3 +3931,102 @@ fn caller<@E>(f: fn() @E -> ()) @E -> int {
     relay(^mut c, f)
     -- ^ E0520
 }
+
+-- @case fixed_len_mut_array_view_and_length_preservation run-pass
+fn fill_fixed(n |> Nat, mut out: [n]int) -> () {
+    recur 0..n as i {
+        out[i] = i * 2
+        recur(i + 1)
+    }
+}
+fn main() -> () {
+    let mut u: []int = Array::repeat(0, 4)
+    fill_fixed(4, mut u)
+    -- `u`'s length 4 is automatically preserved across `fill_fixed`, so `u[3]` needs no guard!
+    assert(u[0] == 0 && u[1] == 2 && u[2] == 4 && u[3] == 6)
+}
+
+-- @case fixed_len_mut_array_unproved_len_rejected compile-fail E0323
+fn fill_fixed(n |> Nat, mut out: [n]int) -> () {
+    recur 0..n as i {
+        out[i] = i
+        recur(i + 1)
+    }
+}
+fn bad(mut u: []int) -> () {
+    fill_fixed(4, mut u)
+}
+
+-- @case fixed_len_shared_mut_array_rejected compile-fail E0306
+fn fill_shared(n |> Nat, ^mut out: [n]int) -> () {
+    if n > 0 {
+        out[0] = 1
+    }
+}
+fn bad() -> () {
+    let mut u: []int = Array::repeat(0, 4)
+    let ^mut s = u
+    s[0] = 2
+    fill_shared(4, ^mut u)
+}
+
+-- @case fixed_len_mut_array_reverse_widening_rejected compile-fail E0306
+fn grow(mut xs: []int) -> () {
+    Array::push(mut xs, 1)
+}
+fn bad(mut out: [4]int) -> () {
+    grow(mut out)
+}
+
+-- @case disjoint_mut_indexing_and_with_pair_mut_runtime run-pass
+type Body = .{ var x: int, var vx: int }
+fn interact(mut a: Body, mut b: Body) -> () {
+    let d = b.x - a.x
+    a.vx += d
+    b.vx -= d
+}
+fn main() -> () {
+    let mut bodies: [mut]Body = [
+        Body.{ x: 1, vx: 0 },
+        Body.{ x: 5, vx: 0 },
+        Body.{ x: 12, vx: 0 },
+    ]
+    recur 0..len(ref bodies) as i {
+        recur (i + 1)..len(ref bodies) as j {
+            interact(mut bodies[i], mut bodies[j])
+            recur(j + 1)
+        }
+        recur(i + 1)
+    }
+    assert(bodies[0].vx == 15)
+    assert(bodies[1].vx == 3)
+    assert(bodies[2].vx == -18)
+    Array::with_pair_mut(mut bodies, 0, 2, \mut a, mut b -> {
+        a.x += 10
+        b.x -= 10
+    })
+    assert(bodies[0].x == 11 && bodies[2].x == 2)
+}
+
+-- @case disjoint_mut_indexing_unproved_neq_rejected compile-fail E0523
+type Body = .{ var x: int }
+fn touch_pair(mut a: Body, mut b: Body) -> () {
+    a.x += 1
+    b.x += 1
+}
+fn bad(mut bodies: [mut]Body, i |> InBounds<bodies>, j |> InBounds<bodies>) -> () {
+    touch_pair(mut bodies[i], mut bodies[j])
+}
+
+-- @case disjoint_mut_indexing_on_shared_array_rejected compile-fail E0523
+type Body = .{ var x: int }
+fn touch_pair(mut a: Body, mut b: Body) -> () {
+    a.x += 1
+    b.x += 1
+}
+fn bad(^mut bodies: [mut]Body, i |> InBounds<bodies>, j |> InBounds<bodies>) -> ()
+where
+    (i != j)
+{
+    touch_pair(mut bodies[i], mut bodies[j])
+}

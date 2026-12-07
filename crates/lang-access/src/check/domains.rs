@@ -438,6 +438,76 @@ impl Analyzer<'_> {
             }
         }
         let applications = std::mem::take(&mut self.mode_applications);
+        // Synthesize 1-row concrete domains (exempt from E0550 via `local: false`) for concrete
+        // callables passed to HOF `fn(via ...)` parameters at call sites.
+        for application in &applications {
+            if domains.tables.contains_key(&application.target) {
+                continue;
+            }
+            let target_sig = if let lang_ty::Ty::Callable(sig) = self.ty(application.target) {
+                Some(sig.clone())
+            } else {
+                self.definition(application.target)
+                    .and_then(|id| self.program.callables.get(&id).cloned())
+            };
+            let Some(sig) = target_sig else {
+                continue;
+            };
+            let mut syn_axes = Vec::new();
+            let mut permitted = Vec::new();
+            for axis in application.arguments.keys() {
+                let Some(param) = sig.parameters.get(axis.parameter) else {
+                    continue;
+                };
+                let concrete_mode = if axis.path.is_empty() {
+                    self.program.parameter_callable_mode(param)
+                } else {
+                    let mut cur_ty = param.ty.clone();
+                    let mut cur_mode = Mode::Plain;
+                    let mut ok = true;
+                    for coord in &axis.path {
+                        if let Some(member) = self.schema_member(&cur_ty, coord) {
+                            cur_ty = member.ty;
+                            cur_mode = member.mode.mode;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    cur_mode
+                };
+                if concrete_mode == Mode::Via {
+                    continue;
+                }
+                let allowed: Vec<Input> = match concrete_mode {
+                    Mode::Plain => vec![Input::Plain, Input::New],
+                    Mode::Ref => vec![Input::Plain, Input::Ref, Input::New],
+                    Mode::Mut => vec![Input::Mut, Input::New],
+                    Mode::Shared => vec![Input::Shared],
+                    Mode::New => vec![Input::New],
+                    Mode::Via | Mode::Infer => Input::ALL.to_vec(),
+                };
+                syn_axes.push((axis.clone(), Region::root(application.target)));
+                permitted.push(allowed);
+            }
+            if !syn_axes.is_empty() {
+                let modes = ViaDomain::uniform(&permitted, &Summary::default());
+                domains.tables.insert(
+                    application.target,
+                    Domain {
+                        axes: syn_axes,
+                        current: modes,
+                        excluded: ViaDomain::default(),
+                        local: false,
+                        export: None,
+                        dirty: false,
+                    },
+                );
+            }
+        }
         // Forwarding may remove rows at earlier call sites or across recursion.
         loop {
             let mut changed = false;

@@ -191,13 +191,18 @@ fn collect_pattern_defs(hir: &Program, ast: &Ast, pat: PatternId, out: &mut Hash
                 collect_pattern_defs(hir, ast, item, out);
             }
         }
-        Pattern::Record { fields, .. } => {
+        Pattern::Record { fields, rest } => {
             for field in fields {
                 if let Some(sub) = field.pattern {
                     collect_pattern_defs(hir, ast, sub, out);
                 } else if let Some(Resolution::Definition(id)) = hir.resolve(field.name.span) {
                     out.insert(id);
                 }
+            }
+            if let Some(rest_name) = rest.binding()
+                && let Some(Resolution::Definition(id)) = hir.resolve(rest_name.span)
+            {
+                out.insert(id);
             }
         }
         Pattern::Subset { binding, .. }
@@ -412,13 +417,16 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
                     self.visit_stmt_list(ast, helpers);
                 }
             }
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
                 for field in fields {
                     if let Some(expr) = field.value {
                         self.visit_expr(ast, expr);
                     } else {
                         self.record_span_ref(field.name.span);
                     }
+                }
+                if let Some(spread_id) = spread {
+                    self.visit_expr(ast, *spread_id);
                 }
             }
             _ => walk_expr(self, ast, id),

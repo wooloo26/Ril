@@ -13,7 +13,68 @@ pub enum BoundExpr {
     Len(dbm::Place, i128),
     EntryVal(dbm::Place, i128),
     EntryLen(dbm::Place, i128),
+    /// Self-relative Sigma dependent record sibling field value (`sib + offset`).
+    SelfField(String, i128),
+    /// Self-relative Sigma dependent record sibling field length (`Len<sib> + offset`).
+    SelfFieldLen(String, i128),
     Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+impl BoundExpr {
+    pub fn mentions_self_field(&self) -> bool {
+        matches!(self, Self::SelfField(..) | Self::SelfFieldLen(..))
+    }
+
+    pub fn collect_self_fields(&self, out: &mut std::collections::HashSet<String>) {
+        match self {
+            Self::SelfField(name, _) | Self::SelfFieldLen(name, _) => {
+                out.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn instantiate_self_field(&self, base: &dbm::Place) -> Self {
+        match self {
+            Self::SelfField(name, off) => {
+                let mut p = base.clone();
+                p.path.push(dbm::PathStep::Field(name.clone()));
+                Self::Place(p, *off)
+            }
+            Self::SelfFieldLen(name, off) => {
+                let mut p = base.clone();
+                p.path.push(dbm::PathStep::Field(name.clone()));
+                Self::Len(p, *off)
+            }
+            other => other.clone(),
+        }
+    }
+
+    pub fn rewrite_prior_fields(
+        &self,
+        prior: &std::collections::HashMap<DefinitionId, String>,
+        used: &mut std::collections::HashSet<DefinitionId>,
+    ) -> Self {
+        match self {
+            Self::Place(p, off) if p.path.is_empty() => {
+                if let Some(name) = prior.get(&p.root) {
+                    used.insert(p.root);
+                    Self::SelfField(name.clone(), *off)
+                } else {
+                    self.clone()
+                }
+            }
+            Self::Len(p, off) if p.path.is_empty() => {
+                if let Some(name) = prior.get(&p.root) {
+                    used.insert(p.root);
+                    Self::SelfFieldLen(name.clone(), *off)
+                } else {
+                    self.clone()
+                }
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,6 +91,11 @@ pub enum ValueUnionMember {
 pub enum ProofAstArg {
     Expr(lang_syntax::syntax::ExprId),
     TypeFnRef(DefinitionId),
+    Range {
+        lo: Option<lang_syntax::syntax::ExprId>,
+        hi: Option<lang_syntax::syntax::ExprId>,
+        inclusive: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,6 +116,18 @@ pub enum FloatBound {
     Const(u64),
     Place(dbm::Place),
     Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RefinementAtom {
+    /// Subject value itself (`path.is_empty()`) or an immutable field/tuple projection (`m.rows`).
+    SelfVal(Vec<dbm::PathStep>),
+    /// Length of the subject (`Len<m>`) or an immutable field projection (`Len<m.data>`).
+    SelfLen(Vec<dbm::PathStep>),
+    /// Captured outer bound expression (constant, param/local `Place`, `Len`, `SelfField`, etc.).
+    Bound(BoundExpr),
+    /// Constant key value (bool/int/str/bytes/tag).
+    Const(dbm::KeyConst),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -86,6 +164,8 @@ pub enum TypeRefinement {
         expr: lang_syntax::syntax::ExprId,
         span: Span,
     },
+    /// Self-contained, `.rili`-serializable predicate produced by `|> (\m -> ...)` and symbolic type functions.
+    Pred(lang_dbm::ProofPred<RefinementAtom>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -775,6 +855,269 @@ impl Ty {
                 _ => false,
             }),
             _ => false,
+        }
+    }
+
+    pub fn mentions_self_fields(&self) -> bool {
+        let mut set = std::collections::HashSet::new();
+        self.collect_self_fields(&mut set);
+        !set.is_empty()
+    }
+
+    pub fn collect_self_fields(&self, out: &mut std::collections::HashSet<String>) {
+        match self {
+            Ty::Refined(base, refs) => {
+                base.collect_self_fields(out);
+                for r in refs {
+                    r.collect_self_fields(out);
+                }
+            }
+            Ty::Array(m) => m.ty.collect_self_fields(out),
+            Ty::Map(k, v) => {
+                k.collect_self_fields(out);
+                v.ty.collect_self_fields(out);
+            }
+            Ty::Tuple(items) => {
+                for m in items {
+                    m.ty.collect_self_fields(out);
+                }
+            }
+            Ty::Record(fields, _) => {
+                for m in fields.values() {
+                    m.ty.collect_self_fields(out);
+                }
+            }
+            Ty::Draft(inner) => inner.collect_self_fields(out),
+            Ty::Adt(adt) => {
+                for arg in &adt.arguments {
+                    if let GenericValue::Type(t) = arg {
+                        t.collect_self_fields(out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns the set of field names referenced by sibling fields of this `Ty::Record`.
+    pub fn sigma_referenced_fields(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        if let Ty::Record(fields, _) = self {
+            for m in fields.values() {
+                m.ty.collect_self_fields(&mut out);
+            }
+        }
+        out
+    }
+
+    pub fn is_sigma_record(&self) -> bool {
+        !self.sigma_referenced_fields().is_empty()
+    }
+
+    pub fn rewrite_prior_fields(
+        &self,
+        prior: &std::collections::HashMap<DefinitionId, String>,
+        used: &mut std::collections::HashSet<DefinitionId>,
+    ) -> Self {
+        self.map_bound_exprs(&mut |b| b.rewrite_prior_fields(prior, used))
+    }
+
+    pub fn instantiate_self_fields(&self, base: &dbm::Place) -> Self {
+        self.map_bound_exprs(&mut |b| b.instantiate_self_field(base))
+    }
+
+    pub fn instantiate_self_fields_map(
+        &self,
+        val_map: &std::collections::HashMap<String, BoundExpr>,
+        len_map: &std::collections::HashMap<String, BoundExpr>,
+    ) -> Self {
+        self.map_bound_exprs(&mut |b| match b {
+            BoundExpr::SelfField(name, off) => match val_map.get(name) {
+                Some(BoundExpr::Const(c)) => BoundExpr::Const(c.saturating_add(*off)),
+                Some(BoundExpr::Place(p, o)) => BoundExpr::Place(p.clone(), o.saturating_add(*off)),
+                Some(BoundExpr::Len(p, o)) => BoundExpr::Len(p.clone(), o.saturating_add(*off)),
+                Some(other) if *off == 0 => other.clone(),
+                _ => b.clone(),
+            },
+            BoundExpr::SelfFieldLen(name, off) => match len_map.get(name) {
+                Some(BoundExpr::Const(c)) => BoundExpr::Const(c.saturating_add(*off)),
+                Some(BoundExpr::Len(p, o)) => BoundExpr::Len(p.clone(), o.saturating_add(*off)),
+                Some(BoundExpr::Place(p, o)) => BoundExpr::Place(p.clone(), o.saturating_add(*off)),
+                Some(other) if *off == 0 => other.clone(),
+                _ => b.clone(),
+            },
+            other => other.clone(),
+        })
+    }
+
+    pub fn strip_self_fields(&self) -> Self {
+        match self {
+            Ty::Refined(base, refs) => {
+                let inner = base.strip_self_fields();
+                let kept: Vec<TypeRefinement> = refs
+                    .iter()
+                    .filter(|r| !r.mentions_self_fields())
+                    .cloned()
+                    .collect();
+                if kept.is_empty() {
+                    inner
+                } else {
+                    Ty::Refined(Box::new(inner), kept)
+                }
+            }
+            Ty::Array(m) => Ty::Array(Box::new(Member {
+                mode: m.mode,
+                ty: m.ty.strip_self_fields(),
+            })),
+            Ty::Map(k, v) => Ty::Map(
+                Box::new(k.strip_self_fields()),
+                Box::new(Member {
+                    mode: v.mode,
+                    ty: v.ty.strip_self_fields(),
+                }),
+            ),
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .iter()
+                    .map(|m| Member {
+                        mode: m.mode,
+                        ty: m.ty.strip_self_fields(),
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn map_bound_exprs(&self, f: &mut impl FnMut(&BoundExpr) -> BoundExpr) -> Self {
+        match self {
+            Ty::Refined(base, refs) => Ty::Refined(
+                Box::new(base.map_bound_exprs(f)),
+                refs.iter().map(|r| r.map_bound_exprs(f)).collect(),
+            ),
+            Ty::Array(m) => Ty::Array(Box::new(Member {
+                mode: m.mode,
+                ty: m.ty.map_bound_exprs(f),
+            })),
+            Ty::Map(k, v) => Ty::Map(
+                Box::new(k.map_bound_exprs(f)),
+                Box::new(Member {
+                    mode: v.mode,
+                    ty: v.ty.map_bound_exprs(f),
+                }),
+            ),
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .iter()
+                    .map(|m| Member {
+                        mode: m.mode,
+                        ty: m.ty.map_bound_exprs(f),
+                    })
+                    .collect(),
+            ),
+            Ty::Record(fields, open) => Ty::Record(
+                fields
+                    .iter()
+                    .map(|(k, m)| {
+                        (
+                            k.clone(),
+                            Member {
+                                mode: m.mode,
+                                ty: m.ty.map_bound_exprs(f),
+                            },
+                        )
+                    })
+                    .collect(),
+                *open,
+            ),
+            Ty::Draft(inner) => Ty::Draft(Box::new(inner.map_bound_exprs(f))),
+            other => other.clone(),
+        }
+    }
+}
+
+impl TypeRefinement {
+    pub fn collect_self_fields(&self, out: &mut std::collections::HashSet<String>) {
+        match self {
+            Self::IntRange { lo, hi, .. } | Self::ArrayLen { lo, hi, .. } => {
+                if let Some(b) = lo {
+                    b.collect_self_fields(out);
+                }
+                if let Some(b) = hi {
+                    b.collect_self_fields(out);
+                }
+            }
+            Self::SingletonExpr(b) => b.collect_self_fields(out),
+            Self::ValueUnion(members) => {
+                for m in members {
+                    if let ValueUnionMember::IntRange { lo, hi, .. } = m {
+                        if let Some(b) = lo {
+                            b.collect_self_fields(out);
+                        }
+                        if let Some(b) = hi {
+                            b.collect_self_fields(out);
+                        }
+                    }
+                }
+            }
+            Self::Pred(pred) => {
+                pred.any_atom(&mut |a| {
+                    if let RefinementAtom::Bound(b) = a {
+                        b.collect_self_fields(out);
+                    }
+                    false
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub fn mentions_self_fields(&self) -> bool {
+        let mut set = std::collections::HashSet::new();
+        self.collect_self_fields(&mut set);
+        !set.is_empty()
+    }
+
+    pub fn map_bound_exprs(&self, f: &mut impl FnMut(&BoundExpr) -> BoundExpr) -> Self {
+        match self {
+            Self::IntRange { lo, hi, inclusive } => Self::IntRange {
+                lo: lo.as_ref().map(&mut *f),
+                hi: hi.as_ref().map(f),
+                inclusive: *inclusive,
+            },
+            Self::ArrayLen { lo, hi, inclusive } => Self::ArrayLen {
+                lo: lo.as_ref().map(&mut *f),
+                hi: hi.as_ref().map(f),
+                inclusive: *inclusive,
+            },
+            Self::SingletonExpr(b) => Self::SingletonExpr(f(b)),
+            Self::ValueUnion(members) => Self::ValueUnion(
+                members
+                    .iter()
+                    .map(|m| match m {
+                        ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                            ValueUnionMember::IntRange {
+                                lo: lo.as_ref().map(&mut *f),
+                                hi: hi.as_ref().map(&mut *f),
+                                inclusive: *inclusive,
+                            }
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+            Self::Pred(pred) => {
+                let mapped = pred
+                    .map_atoms(&mut |a| {
+                        Some(match a {
+                            RefinementAtom::Bound(b) => RefinementAtom::Bound(f(b)),
+                            other => other.clone(),
+                        })
+                    })
+                    .unwrap_or_else(|| pred.clone());
+                Self::Pred(mapped)
+            }
+            other => other.clone(),
         }
     }
 }

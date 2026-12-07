@@ -180,16 +180,28 @@ impl<'src, 'a> Printer<'src, 'a> {
                     self.arena.concat(&[p, lb, m, rb])
                 }
             }
-            Expr::Record { name, fields } => {
+            Expr::Record {
+                name,
+                fields,
+                spread,
+            } => {
                 let prefix = match name.as_ref() {
                     Some(p) => self.print_path(p),
                     None => self.arena.empty(),
                 };
                 let search_start = name.as_ref().map_or(span.start, |p| p.span.end);
-                let items: Vec<(Span, DocId)> = fields
+                let mut items: Vec<(Span, DocId)> = fields
                     .iter()
                     .map(|f| (f.name.span, self.print_value_field(f)))
                     .collect();
+                if let Some(spread_id) = spread {
+                    let dots = self.arena.text("..");
+                    let expr_doc = self.print_expr(spread_id);
+                    items.push((
+                        self.ast.expr(spread_id).span,
+                        self.arena.concat(&[dots, expr_doc]),
+                    ));
+                }
                 let body =
                     self.print_delimited_list(".{", "}", items, search_start, span.end, true);
                 self.arena.concat(&[prefix, body])

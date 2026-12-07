@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lang_hir::DefinitionId;
 use lang_syntax::syntax::{Mode, Pattern, PatternId};
@@ -279,8 +279,10 @@ impl Checker<'_> {
                 }
                 Ok(false)
             }
-            (Pattern::Record { fields, .. }, Value::Record(record)) => {
+            (Pattern::Record { fields, rest }, Value::Record(record)) => {
+                let mut matched = HashSet::new();
                 for field in fields {
+                    matched.insert(field.name.value.as_str());
                     let Some(value) = record.get(&field.name.value) else {
                         return Ok(false);
                     };
@@ -292,6 +294,16 @@ impl Checker<'_> {
                     } else if let Some(id) = self.resolve(field.name.span) {
                         bindings.bind(id, value, child.as_deref(), field.storage.mode);
                     }
+                }
+                if let Some(rest_name) = rest.binding()
+                    && let Some(id) = self.resolve(rest_name.span)
+                {
+                    let remaining: BTreeMap<String, Value> = record
+                        .iter()
+                        .filter(|(k, _)| !matched.contains(k.as_str()))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    bindings.bind(id, &Value::Record(remaining), None, Mode::Plain);
                 }
                 Ok(true)
             }

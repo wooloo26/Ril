@@ -252,9 +252,11 @@ impl Analyzer<'_> {
                     Datum::default()
                 }
             }
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
                 let mut record = Datum::source(span, Access::Mut, true);
+                let mut explicit_names = std::collections::HashSet::new();
                 for field in fields {
+                    explicit_names.insert(field.name.value.as_str());
                     let coordinate = Coordinate::Field(field.name.value.clone());
                     let field_span = field.value.map_or(field.name.span, |id| ast.expr(id).span);
                     let mut value = if let Some(expr) = field.value {
@@ -268,6 +270,49 @@ impl Analyzer<'_> {
                     let access = self.member_schema(span, &coordinate).0;
                     let value = self.receive_member(ctx, ledger, value, access, field_span);
                     record.members.insert(coordinate, value);
+                }
+                if let Some(spread_id) = spread {
+                    let spread_span = ast.expr(*spread_id).span;
+                    let mut base = self.expr(ctx, ledger, *spread_id);
+                    let mut spread_ty = self.ty(spread_span).clone();
+                    while let Ty::Refined(inner, _) = spread_ty {
+                        spread_ty = *inner;
+                    }
+                    if let Ty::Draft(inner) = spread_ty {
+                        spread_ty = *inner;
+                    }
+                    while let Ty::Refined(inner, _) = spread_ty {
+                        spread_ty = *inner;
+                    }
+                    let base_is_linear = self.program.is_must_consume(&spread_ty);
+                    if let Ty::Record(spread_fields, _) = &spread_ty {
+                        let mut any_linear_overwritten = false;
+                        for (fname, member) in spread_fields {
+                            if explicit_names.contains(fname.as_str()) {
+                                if self.program.is_must_consume(&member.ty) {
+                                    any_linear_overwritten = true;
+                                }
+                                continue;
+                            }
+                            let coordinate = Coordinate::Field(fname.clone());
+                            let mut child = self.project_observed(
+                                ctx,
+                                ledger,
+                                &base,
+                                (coordinate.clone(), member.mode.mode, spread_span),
+                            );
+                            if base.requires_new {
+                                child.requires_new = true;
+                            }
+                            let access = self.member_schema(span, &coordinate).0;
+                            let child =
+                                self.receive_member(ctx, ledger, child, access, spread_span);
+                            record.members.insert(coordinate, child);
+                        }
+                        if base_is_linear && !any_linear_overwritten {
+                            self.consume_linear(ctx, ledger, &mut base);
+                        }
+                    }
                 }
                 record
             }

@@ -308,7 +308,7 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
 -- Returns `Ok(index)` on match or `Err(insert_pos)` where a matching element would be inserted.
 pub fn binary_search_by<
     T,
->(xs: []T, via cmp: fn(T) @& -> Ordering) -> new !<int, int> |> InBounds<xs> {
+>(via xs: []T, via cmp: fn(T) @& -> Ordering) -> new !<int, int> |> InBounds<xs> {
     recur 0..Core::len(xs) as lo..hi {
         if lo < hi {
             let mid = lo + (hi - lo) / 2
@@ -360,7 +360,7 @@ pub fn extend<T>(mut dst: []T, via src: []T) -> () {
 }
 
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
-pub fn map<T, U>(xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
+pub fn map<T, U>(via xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
     let mut out: []U = []
     recur 0..Core::len(xs) as i {
         push(mut out, f(xs[i]))
@@ -372,15 +372,13 @@ pub fn map<T, U>(xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
 pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
     let mut out: []U = []
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            let ys = f(xs[i])
-            recur 0..Core::len(ys) as j {
-                push(mut out, ys[j])
-                recur(j + 1)
-            }
-            recur((i + 1)..n)
+    recur 0..Core::len(xs) as i {
+        let ys = f(xs[i])
+        recur 0..Core::len(ys) as j {
+            push(mut out, ys[j])
+            recur(j + 1)
         }
+        recur(i + 1)
     }
     out
 }
@@ -388,13 +386,11 @@ pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
 -- Applies `f` to each element of `xs`, keeping only `Some(v)` results in order.
 pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
     let mut out: []U = []
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            if let Some(y) = f(xs[i]) {
-                push(mut out, y)
-            }
-            recur((i + 1)..n)
+    recur 0..Core::len(xs) as i {
+        if let Some(y) = f(xs[i]) {
+            push(mut out, y)
         }
+        recur(i + 1)
     }
     out
 }
@@ -413,101 +409,87 @@ pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
 -- Returns a new array containing only the elements of `xs` for which `pred` returns `true`.
 pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new []T {
     let mut out: []T = []
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            let x = xs[i]
-            if pred(x) {
-                push(mut out, x)
-            }
-            recur((i + 1)..n)
+    recur 0..Core::len(xs) as i {
+        let x = xs[i]
+        if pred(x) {
+            push(mut out, x)
         }
+        recur(i + 1)
     }
     out
 }
 
 -- Reduces `xs` from left to right starting at `init`.
 pub fn fold<T, Acc>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> Acc) -> Acc {
-    recur 0..Core::len(xs) as i..n, init as acc {
-        if i < n && i < Core::len(xs) {
-            recur((i + 1)..n, f(acc, xs[i]))
-        } else {
-            acc
-        }
+    recur 0..Core::len(xs) as i, init as acc {
+        recur(i + 1, f(acc, xs[i]))
+    } else {
+        acc
     }
 }
 
 -- Reports whether `pred` returns `true` for at least one element of `xs`.
 pub fn any<T>(via xs: []T, via pred: fn(T) @& -> bool) -> bool {
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            if pred(xs[i]) {
-                true
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..Core::len(xs) as i {
+        if pred(xs[i]) {
+            true
         } else {
-            false
+            recur(i + 1)
         }
+    } else {
+        false
     }
 }
 
 -- Reports whether `pred` returns `true` for every element of `xs`.
 pub fn all<T>(via xs: []T, via pred: fn(T) @& -> bool) -> bool {
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            if !pred(xs[i]) {
-                false
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..Core::len(xs) as i {
+        if !pred(xs[i]) {
+            false
         } else {
-            true
+            recur(i + 1)
         }
+    } else {
+        true
     }
 }
 
 -- Returns the first element of `xs` for which `pred` returns `true`, or `None`.
 pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            let x = xs[i]
-            if pred(x) {
-                Some(x)
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..Core::len(xs) as i {
+        let x = xs[i]
+        if pred(x) {
+            Some(x)
         } else {
-            None
+            recur(i + 1)
         }
+    } else {
+        None
     }
 }
 
 -- Calls `f(x)` for each element of `xs` in order.
 pub fn each<T>(via xs: []T, via f: fn(T) @& -> ()) -> () {
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            f(xs[i])
-            recur((i + 1)..n)
-        }
+    recur 0..Core::len(xs) as i {
+        f(xs[i])
+        recur(i + 1)
     }
 }
 
 -- Calls `f(x)` for each element of `xs` in order, stopping at the first `Err(e)`.
 pub fn try_each<T, E>(via xs: []T, via f: fn(T) @& -> !<(), E>) -> new !<(), E> {
-    recur 0..Core::len(xs) as i..n {
-        if i < n && i < Core::len(xs) {
-            match f(xs[i]) {
-                Ok(()) -> recur((i + 1)..n)
-                Err(e) -> Err(e)
-            }
-        } else {
-            Ok(())
+    recur 0..Core::len(xs) as i {
+        match f(xs[i]) {
+            Ok(()) -> recur(i + 1)
+            Err(e) -> Err(e)
         }
+    } else {
+        Ok(())
     }
 }
 
 -- Calls `f(i, xs[i])` for each index `i` in `0..Len<xs>` and element of `xs` in order.
-pub fn each_indexed<T>(xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> ()) -> () {
+pub fn each_indexed<T>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> ()) -> () {
     recur 0..Core::len(xs) as i {
         f(i, xs[i])
         recur(i + 1)
@@ -526,4 +508,21 @@ pub fn build<T>(n |> Core::Nat, via f: fn(0..n) @& -> T) -> new [n]T {
         recur(i + 1)
     }
     out
+}
+
+-- Invokes `f(mut xs[i], mut xs[j])` with simultaneous exclusive mutable access to two
+-- statically distinct elements (`i != j`) of `xs`.
+pub fn with_pair_mut<
+    T,
+    R,
+>(
+    mut xs: [mut]T,
+    i |> Core::InBounds<xs>,
+    j |> Core::InBounds<xs>,
+    via f: fn(mut T, mut T) @& -> R,
+) -> R
+where
+    (i != j)
+{
+    f(mut xs[i], mut xs[j])
 }

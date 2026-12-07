@@ -32,15 +32,19 @@ impl Checker<'_> {
     ) {
         let ast = self.ast(file);
         let args: Vec<(Mode, ExprId)> = args.collect();
-        let length_preserving = match &ast.expr(callee).value {
-            Expr::Path(path) => self
-                .resolve(path.span)
-                .is_some_and(|id| self.is_length_preserving_callee(id)),
-            _ => false,
+        let callee_id = match &ast.expr(callee).value {
+            Expr::Path(path) => self.resolve(path.span),
+            _ => None,
         };
+        let length_preserving = callee_id.is_some_and(|id| self.is_length_preserving_callee(id));
+        let callee_sig = callee_id.and_then(|id| self.callables.get(&id));
         if !length_preserving {
-            for &(mode, value) in &args {
-                if matches!(mode, Mode::Mut | Mode::Shared) {
+            for (arg_idx, &(mode, value)) in args.iter().enumerate() {
+                let param_preserves_len = mode == Mode::Mut
+                    && callee_sig
+                        .and_then(|sig| sig.parameters.get(arg_idx))
+                        .is_some_and(|p| Self::is_exact_array_len_refinement(&p.ty));
+                if matches!(mode, Mode::Mut | Mode::Shared) && !param_preserves_len {
                     if let Some(id) = self.resolve_local_in(file, value) {
                         resized_colls.insert(id);
                         if self.locals.shared_live.contains(&id) {
@@ -274,18 +278,21 @@ impl Checker<'_> {
                 }
                 _ => false,
             });
-            if let (Some(ia), Some(va)) = (idx_atom, val_atom) {
+            if let (Some(ia), Some(va)) = (idx_atom.clone(), val_atom.clone()) {
                 dbm.add_store(&coll, ia, va);
             } else {
                 dbm.bump_arr_version(&coll);
             }
+            let push_val_atom = val_atom.or_else(|| {
+                let t = dbm.fresh_temp();
+                self.constrain_expr(dctx, dbm, &t, ve);
+                Some(t)
+            });
             self.invalidate_shared_aliases(env, &coll, false);
             env.flow
                 .refinements
                 .dbm
-                .assign_via_temp(len_atom.clone(), |d, t| {
-                    d.add_eq(t.clone(), len_atom, 1);
-                });
+                .bump_len_and_update_foralls_on_push(&coll, push_val_atom.as_ref());
             return;
         }
         self.writes_place_preserving_len(env, expr, cause_span);
@@ -335,6 +342,7 @@ impl Checker<'_> {
             } else {
                 dbm.bump_arr_version(&coll);
             }
+            dbm.on_array_permutation_foralls(&coll);
             self.invalidate_shared_aliases(env, &coll, true);
             return;
         }
@@ -542,7 +550,10 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         self.hir.is_stdlib_file(def.name.span.file)
             && self.hir.primitive_module(id) == Some("Array")
-            && matches!(def.name.value.as_str(), "sort" | "sort_by" | "reverse")
+            && matches!(
+                def.name.value.as_str(),
+                "sort" | "sort_by" | "reverse" | "with_pair_mut"
+            )
     }
 
     pub(crate) fn is_array_clear_callee(&self, id: DefinitionId) -> bool {
@@ -748,6 +759,10 @@ impl Checker<'_> {
                     }
                     _ => false,
                 });
+                env.flow
+                    .refinements
+                    .dbm
+                    .on_array_store_foralls(&root, None, None);
                 env.flow.refinements.dbm.bump_arr_version(&root);
             }
         } else {
@@ -764,6 +779,8 @@ impl Checker<'_> {
         if !self.locals.shared_live.contains(&target.root) {
             return;
         }
+        let mut protected = Vec::new();
+        let via_params = env.fn_ctx.via_param_defs.clone();
         env.flow.refinements.dbm.forget_matching(|a| match a {
             Atom::Val(p) => {
                 p.root != target.root
@@ -771,6 +788,14 @@ impl Checker<'_> {
                     && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
             }
             Atom::Len(p) => {
+                if !preserve_len
+                    && p.root != target.root
+                    && p.path.is_empty()
+                    && via_params.contains(&p.root)
+                {
+                    protected.push(p.root);
+                    return false;
+                }
                 !preserve_len
                     && p.root != target.root
                     && self.locals.live.contains(&p.root)
@@ -778,16 +803,28 @@ impl Checker<'_> {
             }
             _ => false,
         });
+        env.flow.refinements.protected_via_lens.extend(protected);
     }
 
     pub(crate) fn invalidate_live_proofs(&self, env: &mut Env) {
+        let mut protected = Vec::new();
+        let via_params = env.fn_ctx.via_param_defs.clone();
         env.flow.refinements.dbm.forget_matching(|a| match a {
-            Atom::Val(p) | Atom::Len(p) => {
+            Atom::Val(p) => {
+                self.locals.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+            }
+            Atom::Len(p) => {
+                if p.path.is_empty() && via_params.contains(&p.root) {
+                    protected.push(p.root);
+                    return false;
+                }
                 self.locals.live.contains(&p.root)
                     && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
             }
             _ => false,
         });
+        env.flow.refinements.protected_via_lens.extend(protected);
     }
 
     pub(crate) fn invalidate_live(
@@ -855,12 +892,20 @@ impl Checker<'_> {
         if !b.dbm.unsat {
             unpacked.extend(b.unpacked.iter().copied());
         }
+        let mut protected_via_lens = HashSet::new();
+        if !a.dbm.unsat {
+            protected_via_lens.extend(a.protected_via_lens.iter().copied());
+        }
+        if !b.dbm.unsat {
+            protected_via_lens.extend(b.protected_via_lens.iter().copied());
+        }
         Refinements {
             options,
             dbm,
             call_proofs: HashMap::new(),
             pop_pre_lens: HashMap::new(),
             unpacked,
+            protected_via_lens,
         }
     }
 }

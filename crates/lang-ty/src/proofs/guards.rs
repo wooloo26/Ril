@@ -47,7 +47,20 @@ impl Checker<'_> {
                     *slot = Some(ProofAstArg::Expr(*expr));
                 }
                 Some(syntax::GenericArg::Type(ty_id)) => {
-                    if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
+                    if let Type::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = self.ast(file).ty(*ty_id).value
+                    {
+                        *slot = Some(ProofAstArg::Range {
+                            lo: start,
+                            hi: end,
+                            inclusive,
+                        });
+                    } else if let Some((sub_id, _)) =
+                        self.unapplied_type_fn_in_type_arg(file, *ty_id)
+                    {
                         *slot = Some(ProofAstArg::TypeFnRef(sub_id));
                     }
                 }
@@ -119,7 +132,20 @@ impl Checker<'_> {
                     *slot = Some(ProofAstArg::Expr(*expr));
                 }
                 Some(syntax::GenericArg::Type(ty_id)) => {
-                    if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
+                    if let Type::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = self.ast(file).ty(*ty_id).value
+                    {
+                        *slot = Some(ProofAstArg::Range {
+                            lo: start,
+                            hi: end,
+                            inclusive,
+                        });
+                    } else if let Some((sub_id, _)) =
+                        self.unapplied_type_fn_in_type_arg(file, *ty_id)
+                    {
                         *slot = Some(ProofAstArg::TypeFnRef(sub_id));
                     }
                 }
@@ -546,6 +572,35 @@ impl Checker<'_> {
     ) -> Option<ProofArgVal> {
         let guard_arg = match guard_arg {
             ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
+            ProofAstArg::Range { lo, hi, inclusive } => {
+                let is_float = lo.into_iter().chain(hi).any(|b| {
+                    self.types
+                        .get(&self.ast(def_file).expr(b).span)
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                });
+                let lo_val = match lo {
+                    Some(e) => Some(Box::new(self.eval_guard_arg(
+                        def_file,
+                        ProofAstArg::Expr(e),
+                        mapping,
+                    )?)),
+                    None => None,
+                };
+                let hi_val = match hi {
+                    Some(e) => Some(Box::new(self.eval_guard_arg(
+                        def_file,
+                        ProofAstArg::Expr(e),
+                        mapping,
+                    )?)),
+                    None => None,
+                };
+                return Some(ProofArgVal::Range {
+                    lo: lo_val,
+                    hi: hi_val,
+                    inclusive,
+                    is_float,
+                });
+            }
             ProofAstArg::Expr(e) => e,
         };
         let ast = self.ast(def_file);

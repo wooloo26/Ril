@@ -147,7 +147,9 @@ impl Checker<'_> {
             crate::BoundExpr::Expr(file, expr) if *file == dctx.file => {
                 self.lower_proof_expr_to_lin(dctx, dbm, *expr)
             }
-            crate::BoundExpr::Expr(..) => None,
+            crate::BoundExpr::SelfField(..)
+            | crate::BoundExpr::SelfFieldLen(..)
+            | crate::BoundExpr::Expr(..) => None,
         }
     }
 
@@ -455,6 +457,15 @@ impl Checker<'_> {
                             self.relate_proofs(env, *expr, true);
                             env.ctx.file = prev_file;
                         }
+                        crate::TypeRefinement::Pred(pred) => {
+                            let (dctx, dbm) = env.split_dbm();
+                            if let Some(inst) =
+                                self.instantiate_refinement_pred_on_place(dctx, dbm, place, pred)
+                            {
+                                dbm.assume(&inst);
+                            }
+                            dbm.forget_temps();
+                        }
                     }
                 }
             }
@@ -478,5 +489,62 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn refinement_atom_to_dbm_atom(
+        &self,
+        dctx: crate::env::DbmCtx<'_>,
+        dbm: &mut Dbm,
+        place: &Place,
+        atom: &crate::RefinementAtom,
+    ) -> Option<Atom> {
+        match atom {
+            crate::RefinementAtom::SelfVal(steps) => {
+                let mut p = place.clone();
+                p.path.extend(steps.iter().cloned());
+                let a = Atom::Val(p);
+                dbm.ensure_atom(a.clone());
+                Some(a)
+            }
+            crate::RefinementAtom::SelfLen(steps) => {
+                let mut p = place.clone();
+                p.path.extend(steps.iter().cloned());
+                let a = Atom::Len(p);
+                dbm.ensure_atom(a.clone());
+                Some(a)
+            }
+            crate::RefinementAtom::Bound(b) => {
+                let lin = self.bound_expr_to_lin(dctx, dbm, b)?;
+                match lin {
+                    LinExpr::Const(0) => Some(Atom::Zero),
+                    LinExpr::Const(c) => {
+                        let t = dbm.fresh_temp();
+                        dbm.add_eq(t.clone(), Atom::Zero, c);
+                        Some(t)
+                    }
+                    LinExpr::Pos { atom, offset: 0 } => {
+                        dbm.ensure_atom(atom.clone());
+                        Some(atom)
+                    }
+                    LinExpr::Pos { atom, offset } => {
+                        let t = dbm.fresh_temp();
+                        dbm.add_eq(t.clone(), atom, offset);
+                        Some(t)
+                    }
+                    _ => None,
+                }
+            }
+            crate::RefinementAtom::Const(kc) => Some(Atom::KeyConst(kc.clone())),
+        }
+    }
+
+    pub(crate) fn instantiate_refinement_pred_on_place(
+        &self,
+        dctx: crate::env::DbmCtx<'_>,
+        dbm: &mut Dbm,
+        place: &Place,
+        pred: &ProofPred<crate::RefinementAtom>,
+    ) -> Option<ProofPred<Atom>> {
+        pred.map_atoms(&mut |a| self.refinement_atom_to_dbm_atom(dctx, dbm, place, a))
     }
 }

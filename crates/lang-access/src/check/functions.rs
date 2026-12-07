@@ -211,6 +211,26 @@ impl Analyzer<'_> {
                     "shared parameter must be retained",
                 );
             }
+            if param.mode == Mode::Via
+                && let Some(param_def) = self.definition(span)
+                && self
+                    .program
+                    .proofs
+                    .via_non_shared_required
+                    .get(&id)
+                    .is_some_and(|set| set.contains(&param_def))
+            {
+                self.mode_constraints.push(domains::ModeConstraint {
+                    owner: ctx.owner,
+                    conditions: Vec::new(),
+                    test: domains::ModeTest::NonShared(
+                        BTreeSet::from([crate::ModeExpression::Axis(Region::root(span))]),
+                        Code::E0520,
+                    ),
+                    span,
+                    message: "via parameter whose length is proved across an open call cannot accept ^mut",
+                });
+            }
         }
         let member_axes = member_axes(callable, &ctx.formals);
         self.register_member_axes(&member_axes);
@@ -1288,13 +1308,18 @@ impl GenericLinearityWalker<'_> {
                     self.walk_pattern(item);
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { fields, rest } => {
                 for field in fields {
                     if let Some(p) = field.pattern {
                         self.walk_pattern(p);
                     } else if let Some(id) = self.analyzer.definition(field.name.span) {
                         self.record_local_binding(id);
                     }
+                }
+                if let Some(rest_name) = rest.binding()
+                    && let Some(id) = self.analyzer.definition(rest_name.span)
+                {
+                    self.record_local_binding(id);
                 }
             }
             Pattern::Subset { binding, .. }
@@ -1473,13 +1498,16 @@ impl GenericLinearityWalker<'_> {
                     merge_read_sum(&mut reads, self.walk_expr(item));
                 }
             }
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
                 for f in fields {
                     if let Some(expr) = f.value {
                         merge_read_sum(&mut reads, self.walk_expr(expr));
                     } else if let Some(def_id) = self.analyzer.definition(f.name.span) {
                         *reads.entry(def_id).or_insert(0) += 1;
                     }
+                }
+                if let Some(spread_id) = spread {
+                    merge_read_sum(&mut reads, self.walk_expr(*spread_id));
                 }
             }
             Expr::Map(entries) => {

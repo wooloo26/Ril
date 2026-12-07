@@ -41,6 +41,9 @@ pub(super) struct Refinements {
     pub(super) pop_pre_lens: HashMap<Span, (Place, Atom)>,
     /// Locals/params of `sub`-sealed mutable-invariant ADTs currently unpacked after in-place field mutation.
     pub(super) unpacked: HashSet<DefinitionId>,
+    /// Enclosing `via` parameters whose top-level `Atom::Len` was optimistically preserved across
+    /// an open `@&` call or aliasing `^mut` write; any proof relying on them excludes `^mut` (`Input::Shared`).
+    pub(super) protected_via_lens: HashSet<DefinitionId>,
 }
 
 impl Checker<'_> {

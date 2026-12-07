@@ -36,15 +36,33 @@ impl Checker<'_> {
         });
         let prev_domain = env.flags.allow_domain;
         let prev_phase = env.ctx.phase;
+        let prev_sym = env.flags.allow_symbolic_type_arg;
         if is_type_fn {
             env.ctx.phase = Phase::TypeEval;
+            env.flags.allow_symbolic_type_arg = true;
         } else {
             env.flags.allow_domain = false;
         }
         let mut values = Vec::new();
         for (index, param) in params.iter().enumerate() {
+            let mut is_symbolic = false;
             let value = if let Some(arg) = args.get(index) {
-                self.generic_argument(env, param, arg, span)
+                if is_type_fn && let Some(sym) = self.try_symbolic_value_argument(env, param, arg) {
+                    is_symbolic = true;
+                    if let Some(param_id) = self.resolve(param.name.span) {
+                        local
+                            .generics_mut()
+                            .sym_values
+                            .insert(param_id, sym.clone());
+                        if let crate::env::SymVal::Bound(b) = &sym {
+                            let preds = self.lower_sym_param_guards(&local, param, b);
+                            local.generics_mut().sym_param_preds.extend(preds);
+                        }
+                    }
+                    GenericValue::Data(Value::Unit)
+                } else {
+                    self.generic_argument(env, param, arg, span)
+                }
             } else if let Some(default) = &param.default {
                 self.generic_argument(&mut local, param, default, span)
             } else {
@@ -55,19 +73,165 @@ impl Checker<'_> {
                 );
                 GenericValue::Type(Ty::Unknown)
             };
-            if let Some(param_id) = self.resolve(param.name.span) {
-                local.generics_mut().values.insert(param_id, value.clone());
+            if !is_symbolic {
+                if let Some(param_id) = self.resolve(param.name.span) {
+                    local.generics_mut().values.insert(param_id, value.clone());
+                }
+                if let GenericValue::Type(actual) = &value {
+                    let actual = self.normalize(actual);
+                    self.check_domain_bound(env, &mut local, param, &actual, span);
+                }
+                self.validate_static_checks(&mut local, param, &value, span);
             }
-            if let GenericValue::Type(actual) = &value {
-                let actual = self.normalize(actual);
-                self.check_domain_bound(env, &mut local, param, &actual, span);
-            }
-            self.validate_static_checks(&mut local, param, &value, span);
             values.push(value);
         }
         env.flags.allow_domain = prev_domain;
         env.ctx.phase = prev_phase;
+        env.flags.allow_symbolic_type_arg = prev_sym;
         (values, local)
+    }
+
+    fn try_symbolic_value_argument(
+        &mut self,
+        env: &Env,
+        param: &GenericParam,
+        arg: &GenericArg,
+    ) -> Option<crate::env::SymVal> {
+        if param.is_effect
+            || !param
+                .name
+                .value
+                .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        {
+            return None;
+        }
+        let expects_special = param.bound.first().is_some_and(|&bound| {
+            matches!(
+                &self.ast(param.name.span.file).ty(bound).value,
+                Type::Named(path)
+                    if path.segments.last().is_some_and(|seg| {
+                        matches!(seg.name.value.as_str(), "Type" | "Slot" | "Access")
+                    })
+            )
+        });
+        if expects_special {
+            return None;
+        }
+        match arg {
+            GenericArg::Value(expr) => {
+                // Ground constants still take the fast concrete path.
+                let mut meta_env = env.clone();
+                meta_env.ctx.phase = Phase::MetaValue;
+                if self.evaluate_static(&meta_env, *expr).is_ok() {
+                    return None;
+                }
+                let sym = self.lower_sym_val(env, *expr)?;
+                Some(sym)
+            }
+            GenericArg::Type(ty_id) => {
+                if let Type::Named(path) = &self.ast(env.ctx.file).ty(*ty_id).value
+                    && let Some(id) = self.resolve(path.span)
+                {
+                    if let Some(crate::env::SymVal::Bound(b)) = env.generics.sym_values.get(&id) {
+                        return Some(crate::env::SymVal::Bound(b.clone()));
+                    }
+                    if let Some(GenericValue::Data(_)) = env.generics.values.get(&id) {
+                        return None;
+                    }
+                    if self.hir.is_erased_index(id)
+                        || matches!(
+                            self.hir.definition(id).kind,
+                            DefinitionKind::Local | DefinitionKind::Generic
+                        )
+                    {
+                        return Some(crate::env::SymVal::Bound(crate::BoundExpr::Place(
+                            crate::dbm::Place::local(id),
+                            0,
+                        )));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_sym_param_guards(
+        &mut self,
+        local: &Env,
+        param: &GenericParam,
+        bound: &crate::BoundExpr,
+    ) -> Vec<crate::dbm::ProofPred<crate::RefinementAtom>> {
+        use crate::RefinementAtom;
+        use crate::dbm::ProofPred;
+        let mut out = Vec::new();
+        let subj = RefinementAtom::Bound(bound.clone());
+        let def_file = param.name.span.file;
+        let ast = self.ast(def_file);
+        for guard in &param.guards {
+            if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard) {
+                let gdef = self.hir.definition(tf_id);
+                if let Some(stmt) = gdef.stmt
+                    && let StmtKind::Type(decl) =
+                        &self.ast(gdef.name.span.file).stmt(stmt).value.kind
+                    && decl.kind == syntax::TypeKind::Alias
+                    && let TypeDefinition::Data(target_ty) = &decl.definition
+                {
+                    let mut alias_env = Env::new(gdef.name.span.file, gdef.scope);
+                    let resolved = self.type_expr(&mut alias_env, *target_ty);
+                    if let Ty::Refined(_, refs) = self.normalize(&resolved) {
+                        for r in refs {
+                            if let crate::TypeRefinement::IntRange { lo, hi, inclusive } = r {
+                                if let Some(crate::BoundExpr::Const(lo_c)) = lo
+                                    && let Some(neg) = lo_c.checked_neg()
+                                {
+                                    out.push(ProofPred::diff_le(None, Some(subj.clone()), neg));
+                                }
+                                if let Some(crate::BoundExpr::Const(hi_c)) = hi {
+                                    let b = if inclusive {
+                                        Some(hi_c)
+                                    } else {
+                                        hi_c.checked_sub(1)
+                                    };
+                                    if let Some(ub) = b {
+                                        out.push(ProofPred::diff_le(Some(subj.clone()), None, ub));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Also handle range bounds like `r: 0..` on value params.
+        for &b_ty in &param.bound {
+            if let Type::Range {
+                start,
+                end,
+                inclusive,
+            } = &ast.ty(b_ty).value
+            {
+                if let Some(s) = start
+                    && let crate::BoundExpr::Const(c) = self.lower_bound_expr(local, *s)
+                    && let Some(neg) = c.checked_neg()
+                {
+                    out.push(ProofPred::diff_le(None, Some(subj.clone()), neg));
+                }
+                if let Some(e) = end
+                    && let crate::BoundExpr::Const(c) = self.lower_bound_expr(local, *e)
+                {
+                    let ub = if *inclusive {
+                        Some(c)
+                    } else {
+                        c.checked_sub(1)
+                    };
+                    if let Some(ub) = ub {
+                        out.push(ProofPred::diff_le(Some(subj.clone()), None, ub));
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn generic_argument(

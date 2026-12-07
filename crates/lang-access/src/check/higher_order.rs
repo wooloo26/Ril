@@ -371,8 +371,9 @@ impl Analyzer<'_> {
                 let argument = Argument {
                     offers: Offer::of(*mode, value),
                     targets,
-                    callback_graph: can_supply_mode_callback(self.program, ty)
-                        .then(|| value.clone()),
+                    callback_graph: (can_supply_mode_callback(self.program, ty)
+                        || matches!(ty, Ty::Callable(_)))
+                    .then(|| value.clone()),
                     dependencies: value.root_dependencies().collect(),
                     existing: value
                         .roots

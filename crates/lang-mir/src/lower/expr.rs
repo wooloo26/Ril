@@ -179,26 +179,11 @@ impl<'a> Builder<'_, 'a> {
                 self.return_value(value)?;
                 Ok(self.register())
             }
-            Expr::Record { name, fields } => {
-                let mut provided = BTreeMap::new();
-                for field in fields {
-                    let value = if let Some(value) = field.value {
-                        self.expr(value)?
-                    } else {
-                        let def = self
-                            .global
-                            .resolve(field.name.span)
-                            .ok_or_else(|| self.unsupported(field.name.span, "record shorthand"))?;
-                        self.read(def, field.name.span)?
-                    };
-                    provided.insert(field.name.value.clone(), value);
-                }
-                if let Some(name) = name {
-                    self.defaults(name, &mut provided)?;
-                }
-                let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
-                Ok(self.build_record(provided, &f64_fields))
-            }
+            Expr::Record {
+                name,
+                fields,
+                spread,
+            } => self.lower_record_literal(fields, *spread, name.as_ref(), span),
             Expr::MappedRecord { name, value, .. } => {
                 let items =
                     self.global
@@ -577,6 +562,75 @@ impl<'a> Builder<'_, 'a> {
             }
         }
         out
+    }
+
+    pub(super) fn read_record_field(
+        &mut self,
+        record: Register,
+        record_ty: Option<&Ty>,
+        field: &str,
+    ) -> Register {
+        if let Some((slot, is_f64)) = self.record_field_info(record_ty, field) {
+            let idx = self.instruction(Instruction::RawU64(slot as u64));
+            if is_f64 {
+                let raw = self.runtime("lrt_record_get_f64", vec![record, idx]);
+                self.instruction(Instruction::BoxF64(raw))
+            } else {
+                self.runtime("lrt_record_get", vec![record, idx])
+            }
+        } else {
+            let key = self.string(field);
+            self.runtime("lrt_load", vec![record, key])
+        }
+    }
+
+    pub(super) fn lower_record_literal(
+        &mut self,
+        fields: &[lang_syntax::syntax::ValueField],
+        spread: Option<ExprId>,
+        defaults_path: Option<&lang_syntax::syntax::Path>,
+        span: Span,
+    ) -> Result<Register> {
+        let mut provided = BTreeMap::new();
+        for field in fields {
+            let value = if let Some(value) = field.value {
+                self.expr(value)?
+            } else {
+                let def = self
+                    .global
+                    .resolve(field.name.span)
+                    .ok_or_else(|| self.unsupported(field.name.span, "record shorthand"))?;
+                self.read(def, field.name.span)?
+            };
+            provided.insert(field.name.value.clone(), value);
+        }
+        if let Some(spread_id) = spread {
+            let spread_span = self.ast().expr(spread_id).span;
+            let mut base = self.expr(spread_id)?;
+            let raw_ty = self.global.typed.types.get(&spread_span).cloned();
+            let concrete_ty = raw_ty.as_ref().map(|t| self.concrete(t).erased_base());
+            if matches!(concrete_ty, Some(Ty::Draft(_))) {
+                base = self.draft(DraftOp::Read, vec![base]);
+            }
+            let mut peeled = concrete_ty;
+            while let Some(Ty::Draft(inner)) = peeled {
+                peeled = Some(inner.erased_base());
+            }
+            if let Some(Ty::Record(spread_fields, _)) = peeled {
+                for fname in spread_fields.keys() {
+                    if provided.contains_key(fname) {
+                        continue;
+                    }
+                    let val = self.read_record_field(base, raw_ty.as_ref(), fname);
+                    provided.insert(fname.clone(), val);
+                }
+            }
+        }
+        if let Some(path) = defaults_path {
+            self.defaults(path, &mut provided)?;
+        }
+        let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
+        Ok(self.build_record(provided, &f64_fields))
     }
 
     pub(super) fn build_record(

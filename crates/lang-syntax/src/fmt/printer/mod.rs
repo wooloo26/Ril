@@ -271,6 +271,14 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let r = self.arena.text(")");
                 self.arena.concat(&[l, e, r])
             }
+            crate::syntax::RefinementPred::Lambda { param, body, .. } => {
+                let l = self.arena.text("(\\");
+                let p = self.arena.owned(param.value.clone());
+                let arr = self.arena.text(" -> ");
+                let e = self.print_expr(*body);
+                let r = self.arena.text(")");
+                self.arena.concat(&[l, p, arr, e, r])
+            }
             crate::syntax::RefinementPred::Range {
                 start,
                 end,

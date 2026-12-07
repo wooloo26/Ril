@@ -37,11 +37,11 @@ impl Walk<'_> {
             Type::Option(id) => self.ty(*id),
             Type::Record { fields, tail } => {
                 let defaults = fields.iter().any(|field| field.default.is_some());
+                self.frames.push(Frame {
+                    synthetic_labels: true,
+                    ..Frame::default()
+                });
                 if defaults {
-                    self.frames.push(Frame {
-                        synthetic_labels: true,
-                        ..Frame::default()
-                    });
                     for field in fields {
                         if !self
                             .frames
@@ -78,13 +78,9 @@ impl Walk<'_> {
                         self.field_default = previous;
                     }
                     self.exposure = field_prev_exposure;
-                    if defaults {
-                        self.bind_name(&field.name, false);
-                    }
+                    self.bind_name(&field.name, false);
                 }
-                if defaults {
-                    self.frames.pop();
-                }
+                self.frames.pop();
                 if let Some(FieldTail::Named(name)) = tail {
                     self.resolve_name(name);
                 }

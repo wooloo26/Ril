@@ -16,6 +16,8 @@ pub(crate) struct MappedSpec {
     pub(crate) value: ExprId,
 }
 
+pub(super) type SpreadInfo = (ExprId, Span, Option<(BTreeMap<String, Member>, bool)>);
+
 pub(super) struct RecordSchema<'a> {
     pub(super) required: BTreeMap<String, Member>,
     pub(super) open: bool,
@@ -278,6 +280,7 @@ impl Checker<'_> {
         env: &mut Env,
         name: Option<&syntax::Path>,
         fields: &[ValueField],
+        spread: Option<ExprId>,
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
@@ -300,10 +303,12 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
+        let spread_info = spread.map(|spread_id| self.eval_record_spread(env, spread_id));
         if let Some(Ty::Record(required, open)) = data {
             self.record_literal_against_schema(
                 env,
                 fields,
+                spread_info,
                 RecordSchema {
                     required,
                     open,
@@ -320,23 +325,46 @@ impl Checker<'_> {
             );
             Ty::Unknown
         } else {
-            let fields = fields
-                .iter()
-                .map(|field| {
-                    let mut mode = self.member_mode(env, &field.storage);
-                    if mode == MemberMode::PLAIN {
-                        mode = self.literal_element_mode(env, field.value);
-                    }
-                    (
-                        field.name.value.clone(),
-                        Member {
-                            mode,
-                            ty: self.field_expr(env, field, None),
-                        },
-                    )
-                })
-                .collect();
-            Ty::Record(fields, false)
+            let mut out = BTreeMap::new();
+            let mut out_open = false;
+            if let Some((_, _, Some((spread_fields, spread_open)))) = spread_info {
+                out = spread_fields;
+                out_open = spread_open;
+            }
+            for field in fields {
+                let mut mode = self.member_mode(env, &field.storage);
+                if mode == MemberMode::PLAIN {
+                    mode = self.literal_element_mode(env, field.value);
+                }
+                let ty = self.field_expr(env, field, None);
+                out.insert(field.name.value.clone(), Member { mode, ty });
+            }
+            Ty::Record(out, out_open)
+        }
+    }
+
+    pub(super) fn eval_record_spread(&mut self, env: &mut Env, spread_id: ExprId) -> SpreadInfo {
+        let spread_span = self.ast(env.ctx.file).expr(spread_id).span;
+        let raw_ty = self.expr(env, spread_id, None);
+        let mut inner = self.normalize(&raw_ty);
+        while let Ty::Refined(base, _) = inner {
+            inner = self.normalize(&base);
+        }
+        if let Ty::Draft(base) = inner {
+            inner = self.normalize(&base);
+        }
+        while let Ty::Refined(base, _) = inner {
+            inner = self.normalize(&base);
+        }
+        match inner {
+            Ty::Record(spread_fields, spread_open) => {
+                (spread_id, spread_span, Some((spread_fields, spread_open)))
+            }
+            Ty::Unknown => (spread_id, spread_span, None),
+            _ => {
+                self.error(Code::E0301, spread_span, "record spread requires a record");
+                (spread_id, spread_span, None)
+            }
         }
     }
 
@@ -344,6 +372,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         fields: &[ValueField],
+        spread_info: Option<SpreadInfo>,
         schema: RecordSchema<'_>,
         span: Span,
     ) -> Ty {
@@ -353,20 +382,63 @@ impl Checker<'_> {
             named_schema,
             nominal_adt,
         } = schema;
-        let mut provided = BTreeMap::new();
+        let mut provided: HashSet<String> = HashSet::new();
+        let mut val_bounds: std::collections::HashMap<String, crate::BoundExpr> =
+            std::collections::HashMap::new();
+        let mut len_bounds: std::collections::HashMap<String, crate::BoundExpr> =
+            std::collections::HashMap::new();
+        let mut deferred_sigma: Vec<(Option<ExprId>, Span, Ty, Ty)> = Vec::new();
         for field in fields {
             let found = required.get_mut(&field.name.value);
             if found.is_none() && !open {
                 self.error(Code::E0302, field.name.span, "unexpected record field");
             }
             let ty = self.field_expr(env, field, found.as_ref().map(|m| &m.ty));
+            if let Some(val_expr) = field.value {
+                if let Some(p) = self.resolve_place(env, val_expr) {
+                    val_bounds.insert(
+                        field.name.value.clone(),
+                        crate::BoundExpr::Place(p.clone(), 0),
+                    );
+                    len_bounds.insert(field.name.value.clone(), crate::BoundExpr::Len(p, 0));
+                } else {
+                    if let Some(c) =
+                        self.const_int_in_dbm(env.dbm_ctx(), &env.flow.refinements.dbm, val_expr)
+                    {
+                        val_bounds.insert(field.name.value.clone(), crate::BoundExpr::Const(c));
+                    } else {
+                        val_bounds.insert(
+                            field.name.value.clone(),
+                            crate::BoundExpr::Expr(env.ctx.file, val_expr),
+                        );
+                    }
+                    if let Some(n) = self.literal_collection_len(env, val_expr) {
+                        len_bounds
+                            .insert(field.name.value.clone(), crate::BoundExpr::Const(n as i128));
+                    }
+                }
+            } else if let Some(def_id) = self.resolve(field.name.span) {
+                let p = crate::dbm::Place::local(def_id);
+                val_bounds.insert(
+                    field.name.value.clone(),
+                    crate::BoundExpr::Place(p.clone(), 0),
+                );
+                len_bounds.insert(field.name.value.clone(), crate::BoundExpr::Len(p, 0));
+            }
             if let Some(found) = found {
                 let fits = self.require(env, field.name.span, &ty, &found.ty);
                 if fits
                     && !env.flags.shadow
                     && Self::ty_contains_refinement(&self.normalize(&found.ty))
                 {
-                    if let Some(val_expr) = field.value {
+                    if found.ty.mentions_self_fields() {
+                        deferred_sigma.push((
+                            field.value,
+                            field.name.span,
+                            ty.clone(),
+                            found.ty.clone(),
+                        ));
+                    } else if let Some(val_expr) = field.value {
                         let val_span = self.ast(env.ctx.file).expr(val_expr).span;
                         self.verify_ty_refinements(
                             env,
@@ -415,15 +487,168 @@ impl Checker<'_> {
                     self.error(Code::E0357, field.name.span, "incompatible field mode");
                 }
             }
-            provided.insert(field.name.value.as_str(), ());
+            provided.insert(field.name.value.clone());
+        }
+        let spread_had_error = matches!(spread_info, Some((_, _, None)));
+        if let Some((spread_id, spread_span, Some((spread_fields, _)))) = spread_info {
+            let spread_place = self.resolve_place(env, spread_id);
+            for (fname, smem) in spread_fields {
+                if provided.contains(&fname) {
+                    continue;
+                }
+                let found = required.get_mut(&fname);
+                if found.is_none() {
+                    if !open {
+                        self.error(
+                            Code::E0302,
+                            spread_span,
+                            format!("unexpected record field {fname} from spread"),
+                        );
+                    } else {
+                        required.insert(fname.clone(), smem);
+                    }
+                    provided.insert(fname);
+                    continue;
+                }
+                if let Some(found) = found {
+                    let fits = self.require(env, spread_span, &smem.ty, &found.ty);
+                    if fits
+                        && !env.flags.shadow
+                        && Self::ty_contains_refinement(&self.normalize(&found.ty))
+                    {
+                        let mut dbm = env.flow.refinements.dbm.clone();
+                        let field_atom = if let Some(ref base_place) = spread_place {
+                            let mut sub = base_place.clone();
+                            sub.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            crate::dbm::Atom::Val(sub)
+                        } else {
+                            let tmp = crate::dbm::Atom::Temp(spread_span.start as u32);
+                            self.constrain_atom_from_ty(env.dbm_ctx(), &mut dbm, &tmp, &smem.ty);
+                            tmp
+                        };
+                        self.verify_ty_refinements_on_atom(
+                            env,
+                            &dbm,
+                            field_atom,
+                            Some(&smem.ty),
+                            &found.ty,
+                            crate::proofs::ProofReport {
+                                report_span: spread_span,
+                                guard_span: spread_span,
+                                msg_prefix: "spread field value does not satisfy refined type",
+                                failure_code: Code::E0323,
+                            },
+                        );
+                    }
+                    if fits && !named_schema && found.ty.has_via_members() && smem.ty != Ty::Never {
+                        found.ty = smem.ty.clone();
+                    }
+                    if !named_schema && found.mode.mode == Mode::Via {
+                        if smem.mode.variable != found.mode.variable {
+                            self.error(
+                                Code::E0357,
+                                spread_span,
+                                "incompatible field slot replaceability",
+                            );
+                        }
+                        found.mode = smem.mode;
+                    } else if !named_schema && found.mode.variable && !smem.mode.variable {
+                        self.error(
+                            Code::E0357,
+                            spread_span,
+                            "anonymous record literal does not synthesize var storage",
+                        );
+                    } else if smem.mode != MemberMode::PLAIN
+                        && smem.mode != found.mode
+                        && !(named_schema
+                            && !matches!(smem.mode.mode, Mode::Mut | Mode::Shared)
+                            && found.mode.mode == Mode::Plain)
+                    {
+                        self.error(Code::E0357, spread_span, "incompatible field mode");
+                    }
+                }
+                provided.insert(fname);
+            }
         }
         let defaults = self.record_defaults(&nominal_adt.cloned());
-        for field in required.keys() {
-            if !provided.contains_key(field.as_str()) && !defaults.contains(field) && !open {
-                self.error(Code::E0307, span, format!("missing record field {field}"));
+        if !spread_had_error {
+            for field in required.keys() {
+                if !provided.contains(field.as_str()) && !defaults.contains(field) && !open {
+                    self.error(Code::E0307, span, format!("missing record field {field}"));
+                }
+            }
+        }
+        for (val_expr_opt, field_span, ty, raw_found_ty) in deferred_sigma {
+            let inst_ty = raw_found_ty.instantiate_self_fields_map(&val_bounds, &len_bounds);
+            if let Some(val_expr) = val_expr_opt {
+                let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                self.verify_ty_refinements(
+                    env,
+                    val_expr,
+                    &inst_ty,
+                    val_span,
+                    "dependent record field does not satisfy refined type",
+                );
+            } else if let Some(def_id) = self.resolve(field_span) {
+                let dbm = env.flow.refinements.dbm.clone();
+                self.verify_ty_refinements_on_atom(
+                    env,
+                    &dbm,
+                    crate::dbm::Atom::Val(crate::dbm::Place::local(def_id)),
+                    Some(&ty),
+                    &inst_ty,
+                    crate::proofs::ProofReport {
+                        report_span: field_span,
+                        guard_span: field_span,
+                        msg_prefix: "dependent record field does not satisfy refined type",
+                        failure_code: Code::E0323,
+                    },
+                );
             }
         }
         Ty::Record(required, open)
+    }
+
+    pub(crate) fn check_sigma_frozen_field_mutation(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        report_span: Span,
+    ) {
+        let ast = self.ast(env.ctx.file);
+        let mut cur = expr;
+        loop {
+            match &ast.expr(cur).value {
+                Expr::Index { base, .. } => cur = *base,
+                Expr::Member {
+                    base,
+                    member: syntax::Member::Name(fname),
+                    safe: false,
+                } => {
+                    let base_span = ast.expr(*base).span;
+                    if let Some(base_ty) = self.types.get(&base_span).cloned() {
+                        let mut norm = self.normalize(&base_ty);
+                        while let Ty::Refined(inner, _) = norm {
+                            norm = self.normalize(&inner);
+                        }
+                        if let Ty::Draft(inner) = norm {
+                            norm = self.normalize(&inner);
+                        }
+                        if norm.sigma_referenced_fields().contains(&fname.value) {
+                            self.error(
+                                Code::E0406,
+                                report_span,
+                                "cannot mutate record field referenced by a dependent sibling field",
+                            );
+                            return;
+                        }
+                    }
+                    cur = *base;
+                }
+                Expr::Member { base, .. } => cur = *base,
+                _ => break,
+            }
+        }
     }
 
     pub(crate) fn record_defaults(&self, ty: &Option<Ty>) -> HashSet<String> {

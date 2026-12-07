@@ -747,8 +747,33 @@ impl<'p> Analyzer<'p> {
                     "argument authority overlaps an active handler hold",
                 );
             }
-            for (_, previous_mode, previous) in values.iter().take(i) {
-                for conflict in conflicts(value, *mode, previous, *previous_mode) {
+            for (prev_idx, (_, previous_mode, previous)) in values.iter().take(i).enumerate() {
+                let prev_span = value_spans.get(prev_idx).copied();
+                let strictly_exclusive_mut = |datum: &Datum| {
+                    !datum.roots.is_empty()
+                        && datum.roots.iter().all(|o| {
+                            o.mode == Access::Mut
+                                && !o.has_shared_boundary()
+                                && o.forwarded_mode().is_none()
+                        })
+                };
+                let skip_region = *mode == Mode::Mut
+                    && *previous_mode == Mode::Mut
+                    && prev_span.is_some_and(|ps| {
+                        self.program
+                            .proofs
+                            .disjoint_index_pairs
+                            .contains(&(argument_span, ps))
+                    })
+                    && strictly_exclusive_mut(value)
+                    && strictly_exclusive_mut(previous);
+                for conflict in super::super::super::flow::conflicts_with_disjoint_region(
+                    value,
+                    *mode,
+                    previous,
+                    *previous_mode,
+                    skip_region,
+                ) {
                     self.check_conflict(
                         ctx,
                         conflict,

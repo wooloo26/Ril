@@ -76,6 +76,8 @@ pub(super) struct CheckFlags {
     pub(super) checking_type_template: bool,
     pub(super) allow_open_record: bool,
     pub(super) allow_domain: bool,
+    pub(super) allow_concrete_via_callback: bool,
+    pub(super) allow_symbolic_type_arg: bool,
     pub(super) require_concrete_types: bool,
     pub(super) mode_scope: Option<bool>,
     pub(super) unrefined: Option<Span>,
@@ -92,6 +94,8 @@ impl Default for CheckFlags {
             checking_type_template: false,
             allow_open_record: false,
             allow_domain: false,
+            allow_concrete_via_callback: false,
+            allow_symbolic_type_arg: false,
             require_concrete_types: false,
             mode_scope: Some(false),
             unrefined: None,
@@ -107,6 +111,7 @@ impl Default for CheckFlags {
 pub(super) struct FnCtx {
     pub(super) current_fn: Option<DefinitionId>,
     pub(super) param_defs: HashSet<DefinitionId>,
+    pub(super) via_param_defs: HashSet<DefinitionId>,
     pub(super) expected_return: Option<Ty>,
     pub(super) inferred_return: Option<usize>,
     pub(super) return_scope: Option<Span>,
@@ -117,10 +122,19 @@ pub(super) struct FnCtx {
     pub(super) callback_param_sigs: HashMap<DefinitionId, (FileId, syntax::Signature)>,
 }
 
+/// Symbolic integer binding inside a type function evaluated over runtime/erased indices.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum SymVal {
+    Bound(super::BoundExpr),
+    Mul(Vec<super::BoundExpr>),
+}
+
 /// Generic parameter bindings and type-level refinements (shared via `Arc`).
 #[derive(Clone, Default)]
 pub(super) struct GenericEnv {
     pub(super) values: HashMap<DefinitionId, GenericValue>,
+    pub(super) sym_values: HashMap<DefinitionId, SymVal>,
+    pub(super) sym_param_preds: Vec<crate::dbm::ProofPred<crate::RefinementAtom>>,
     pub(super) domains: HashMap<DefinitionId, Vec<Ty>>,
     pub(super) dependent_bounds: Vec<(DefinitionId, Vec<syntax::TypeId>)>,
     pub(super) meta_keys: HashMap<DefinitionId, Ty>,

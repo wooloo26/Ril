@@ -70,6 +70,9 @@ pkg type KeyIn<key: C |> KeyType, c: C, C> -> bool
 -- Erased static-layer sum-type tag predicate asserting `x` currently holds constructor tag `tag`.
 pub type IsTag<x: T, tag: str, T> -> bool
 
+-- Erased static-layer universal container element predicate asserting every element of `xs` satisfies `p`.
+pub type All<xs: []T, p: type(T) -> bool, T> -> bool
+
 -- Static predicate that an `Option<T>` value holds `Some(...)`.
 pub type IsSome = \x: Option<T>, T -> IsTag<x, "Some">
 

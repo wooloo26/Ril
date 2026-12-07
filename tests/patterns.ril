@@ -274,3 +274,93 @@ fn area(s: Shape) -> int {
         Square(w) -> w * w
     }
 }
+
+-- @case record_spread_and_named_rest_runtime run-pass
+type Cfg = .{ host: str, port: int, tls: bool }
+fn main() -> () {
+    let base = .{ host: "localhost", port: 80, tls: false, tag: 7 }
+    let .{ tag, ..rest } = base
+    assert(tag == 7)
+    assert(rest.host == "localhost")
+    assert(rest.port == 80)
+    assert(!rest.tls)
+    let updated: Cfg = Cfg.{ port: 443, tls: true, ..rest }
+    assert(updated.host == "localhost")
+    assert(updated.port == 443)
+    assert(updated.tls)
+    let extra = .{ extra: 99, port: 8080, ..updated }
+    assert(extra.extra == 99)
+    assert(extra.port == 8080)
+    assert(extra.host == "localhost")
+}
+
+-- @case record_spread_linear_transfer_and_reuse_rejected compile-fail E0549 stage=access
+linear type Tok(int)
+fn drop_tok(t: Tok) -> int {
+    let Tok::(n) = t
+    n
+}
+fn bad() -> int {
+    let a = .{ tok: Tok::(1), x: 10 }
+    let b = .{ x: 20, ..a }
+    let _ = drop_tok(b.tok)
+    a.x
+}
+
+-- @case record_spread_linear_overwrite_rejected compile-fail E0625 stage=access
+linear type Tok(int)
+fn drop_tok(t: Tok) -> int {
+    let Tok::(n) = t
+    n
+}
+fn bad() -> int {
+    let a = .{ tok: Tok::(1), x: 10 }
+    let b = .{ tok: Tok::(2), ..a }
+    drop_tok(b.tok)
+}
+
+-- @case record_spread_mut_from_live_local_rejected compile-fail E0510 stage=access
+fn bad() -> () {
+    let mut base = .{ mut xs: [1, 2], n: 1 }
+    let mut next = .{ n: 2, ..base }
+    Array::push(mut next.xs, 3)
+}
+
+-- @case record_rest_ignores_fallible_result_rejected compile-fail E0720 stage=access
+fn make_res() -> new !<int, str> { Ok(1) }
+fn bad() -> int {
+    let rec = .{ a: 1, res: make_res() }
+    let .{ a, .. } = rec
+    a
+}
+
+-- @case record_rest_named_transfers_fallible_result compile-pass stage=access
+fn make_res() -> new !<int, str> { Ok(1) }
+fn good() -> int {
+    let rec = .{ a: 1, res: make_res() }
+    let .{ a, ..rest } = rec
+    match rest.res {
+        Ok(v) -> a + v
+        Err(_) -> a
+    }
+}
+
+-- @case record_rest_linear_from_ref_rejected compile-fail E0528 stage=access
+linear type Tok(int)
+fn bad(ref r: .{ tok: Tok, x: int }) -> int {
+    let ref .{ x, ..rest } = ref r
+    let _ = rest
+    x
+}
+
+-- @case record_rest_sealed_field_rejected compile-fail E0308
+sub Inner {
+    pub type Account(.{ id: int, sub secret: int })
+    pub fn make() -> Account { Account::(.{ id: 1, secret: 99 }) }
+}
+fn bad() -> int {
+    let a = Inner::make()
+    let Inner::Account::(.{ id, ..rest }) = a
+    let _ = rest
+    id
+}

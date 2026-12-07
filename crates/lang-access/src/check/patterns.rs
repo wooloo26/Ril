@@ -490,27 +490,47 @@ impl Analyzer<'_> {
                     self.bind(ctx, ledger, item, storage, child, site);
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { fields, rest } => {
                 let record_ty = self.ty(node.span).clone();
                 let record_is_linear = self.program.is_must_consume(&record_ty);
+                let rest_binding = rest.binding();
                 let mut all_must_consume_bound = true;
+                let mut rest_has_linear = false;
                 if let Ty::Record(schema_fields, _) = &record_ty {
                     for (fname, member) in schema_fields {
                         if self.program.is_must_consume(&member.ty) {
-                            let bound = fields.iter().any(|f| {
-                                f.name.value == *fname
-                                    && !f.pattern.is_some_and(|p| {
-                                        matches!(
-                                            self.ast(ctx.file).pattern(p).value,
-                                            Pattern::Wildcard
-                                        )
-                                    })
-                            });
-                            if !bound {
+                            let explicitly_mentioned =
+                                fields.iter().any(|f| f.name.value == *fname);
+                            if explicitly_mentioned {
+                                let bound = fields.iter().any(|f| {
+                                    f.name.value == *fname
+                                        && !f.pattern.is_some_and(|p| {
+                                            matches!(
+                                                self.ast(ctx.file).pattern(p).value,
+                                                Pattern::Wildcard
+                                            )
+                                        })
+                                });
+                                if !bound {
+                                    all_must_consume_bound = false;
+                                }
+                            } else if rest_binding.is_some() {
+                                rest_has_linear = true;
+                            } else {
                                 all_must_consume_bound = false;
                             }
                         }
                     }
+                }
+                if rest_has_linear
+                    && storage.mode != Mode::Plain
+                    && let Some(rest_name) = rest_binding
+                {
+                    self.error(
+                        Code::E0528,
+                        rest_name.span,
+                        "cannot extract linear fields into rest pattern through ref or mut access",
+                    );
                 }
                 if record_is_linear && storage.mode == Mode::Plain && all_must_consume_bound {
                     self.consume_linear(ctx, ledger, &mut value);
@@ -641,6 +661,66 @@ impl Analyzer<'_> {
                         );
                     }
                 }
+                if let Some(rest_name) = rest_binding {
+                    let decl = self.declaration(rest_name.span).unwrap_or(rest_name.span);
+                    let mut rest_datum = Datum::source(rest_name.span, Access::Mut, true);
+                    let matched: std::collections::HashSet<&str> =
+                        fields.iter().map(|f| f.name.value.as_str()).collect();
+                    if let Ty::Record(schema_fields, _) = &record_ty {
+                        for (fname, member) in schema_fields {
+                            if matched.contains(fname.as_str()) {
+                                continue;
+                            }
+                            let coordinate = Coordinate::Field(fname.clone());
+                            let mut child = self.project_observed(
+                                ctx,
+                                ledger,
+                                &value,
+                                (coordinate.clone(), member.mode.mode, rest_name.span),
+                            );
+                            if value.requires_new {
+                                child.requires_new = true;
+                            }
+                            let target_access = Access::from_mode(member.mode.mode);
+                            let child = self.receive_member(
+                                ctx,
+                                ledger,
+                                child,
+                                target_access,
+                                rest_name.span,
+                            );
+                            rest_datum.members.insert(coordinate, child);
+                        }
+                    }
+                    let rest_mode = storage.mode;
+                    let rest_access = Access::from_mode(rest_mode);
+                    for root in &mut rest_datum.roots {
+                        root.fix_mode(rest_access);
+                    }
+                    if record_is_linear && storage.mode == Mode::Plain && rest_has_linear {
+                        for root in &mut rest_datum.roots {
+                            root.dependencies.clear();
+                        }
+                        if rest_datum.all_linear().is_empty() {
+                            ledger.record_linear(&mut rest_datum, rest_name.span, false);
+                        }
+                    }
+                    if ctx.in_function {
+                        self.binding_scopes.insert(decl, ctx.scope);
+                    }
+                    rest_datum.transform(&mut |origin| {
+                        origin.dependencies.insert(decl.into());
+                    });
+                    ledger.slots.insert(
+                        decl,
+                        Slot {
+                            decl,
+                            variable: false,
+                            mode: rest_mode,
+                            value: rest_datum,
+                        },
+                    );
+                }
             }
             Pattern::Or(items) => {
                 let mut alternatives = Vec::new();
@@ -733,11 +813,14 @@ impl Analyzer<'_> {
                 .unwrap_or(&[])
                 .iter()
                 .any(|&item| Self::pattern_has_binding(ast, item)),
-            Pattern::Record { fields, .. } => fields.iter().any(|field| {
-                field
-                    .pattern
-                    .is_none_or(|p| Self::pattern_has_binding(ast, p))
-            }),
+            Pattern::Record { fields, rest } => {
+                rest.binding().is_some()
+                    || fields.iter().any(|field| {
+                        field
+                            .pattern
+                            .is_none_or(|p| Self::pattern_has_binding(ast, p))
+                    })
+            }
             Pattern::Subset { binding, .. }
             | Pattern::Typed {
                 pattern: binding, ..

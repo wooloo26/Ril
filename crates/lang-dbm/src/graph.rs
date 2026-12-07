@@ -14,6 +14,16 @@ use crate::{
     tnum::Tnum,
 };
 
+/// Quantified container element invariant:
+/// `∀ i ∈ [lo, hi), pred[QuantElem -> container[i], QuantIdx -> i]`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForallFact<R> {
+    pub container: crate::path::Place<R>,
+    pub lo: Atom<R>,
+    pub hi: Atom<R>,
+    pub pred: ProofPred<Atom<R>>,
+}
+
 /// Sparse Potential-Maintained Difference Graph over `{Zero} ∪ active integer/length atoms`,
 /// augmented with canonical disequalities `(u, v, k)` (`u - v != k`, `u < v`),
 /// sum bounds, 3-variable difference equalities, container membership facts, and boolean facts.
@@ -49,8 +59,8 @@ pub struct Dbm<R> {
     pub(crate) simplex_cache: Option<Arc<DualSimplex>>,
     /// Layer 0 dedicated EUF congruence-closure + versioned McCarthy `Select`/`Store` table.
     pub(crate) euf: EufTable<R>,
-    /// Layer 3 targeted 2D stride / rectangle product bounds `(a, b, rhs)` with `a <= b`: `a * b <= rhs`.
-    pub(crate) mul_le: HashSet<(usize, usize, usize)>,
+    /// Layer 3 targeted ND stride / product bounds `(factors, rhs)` with sorted `factors` (`2 <= len <= 4`): `Π factors <= rhs`.
+    pub(crate) mul_le: HashSet<(Vec<usize>, usize)>,
     /// Recorded product equalities `target == a * b` for 2D stride indexing (`row = y * stride; row + x`).
     pub(crate) prod_eq: HashMap<Atom<R>, (Atom<R>, Atom<R>)>,
     /// Isolated IEEE-754 `f64` classification / interval facts per atom.
@@ -59,6 +69,8 @@ pub struct Dbm<R> {
     pub(crate) float_rel: HashSet<(Atom<R>, Atom<R>, bool)>,
     /// Infinite-prefix signed known-bits (`Tnum`) abstractions per integer atom.
     pub(crate) tnum: HashMap<Atom<R>, Tnum>,
+    /// Quantified container element invariants (`All<xs, P>` / element refinements).
+    pub(crate) foralls: Vec<ForallFact<R>>,
     /// Bounded disjunctive clauses retained for unit propagation and depth-1 case splitting.
     pub(crate) clauses: Vec<Vec<ProofPred<Atom<R>>>>,
     pub unsat: bool,
@@ -97,6 +109,7 @@ impl<R: RootId> Dbm<R> {
             float_facts: HashMap::new(),
             float_rel: HashSet::new(),
             tnum: HashMap::new(),
+            foralls: Vec::new(),
             clauses: Vec::new(),
             unsat: false,
             next_temp: 0,
@@ -699,6 +712,16 @@ impl<R: RootId> Dbm<R> {
                     self.add_is_tag(target.clone(), tag.clone());
                 }
             }
+            ProofPred::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => {
+                if let Atom::Val(place) = container {
+                    self.add_forall(place.clone(), lo.clone(), hi.clone(), (**pred).clone());
+                }
+            }
             ProofPred::LinLe { terms, bound } => {
                 self.add_lin_le(terms, *bound);
             }
@@ -706,6 +729,17 @@ impl<R: RootId> Dbm<R> {
                 if !*negated {
                     self.add_mul_le(a.clone(), b.clone(), rhs.clone());
                 } else if self.entails_mul_le(a, b, rhs) {
+                    self.unsat = true;
+                }
+            }
+            ProofPred::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                if !*negated {
+                    self.add_mul_eq(factors, rhs.clone());
+                } else if self.entails_mul_eq(factors, rhs) {
                     self.unsat = true;
                 }
             }
@@ -952,12 +986,38 @@ impl<R: RootId> Dbm<R> {
                     self.entails_mul_le(a, b, rhs)
                 }
             }
+            ProofPred::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                if *negated {
+                    false
+                } else {
+                    self.entails_mul_eq(factors, rhs)
+                }
+            }
             ProofPred::FloatBound {
                 atom,
                 constraint,
                 rhs,
                 negated,
             } => self.entails_float_bound(atom, *constraint, rhs.as_ref(), *negated),
+            ProofPred::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => {
+                if self.entails_le(hi, lo, 0) {
+                    return true;
+                }
+                if let Atom::Val(place) = container {
+                    self.entails_forall(place, lo, hi, pred)
+                } else {
+                    false
+                }
+            }
             ProofPred::And(ps) => ps.iter().all(|p| self.entails_direct(p)),
             ProofPred::Or(ps) => {
                 if ps.iter().any(|p| self.entails_direct(p)) {
@@ -1000,7 +1060,9 @@ impl<R: RootId> Dbm<R> {
             | ProofPred::IsTag { .. }
             | ProofPred::LinLe { .. }
             | ProofPred::MulLe { .. }
-            | ProofPred::FloatBound { .. } => {
+            | ProofPred::MulEq { .. }
+            | ProofPred::FloatBound { .. }
+            | ProofPred::Forall { .. } => {
                 *budget -= 1;
                 let mut copy = self.clone();
                 copy.assume(neg_pred);
@@ -1512,18 +1574,28 @@ impl<R: RootId> Dbm<R> {
         }
         out.euf = EufTable::join(&a.euf, &b.euf);
         for (src, other) in [(a, b), (b, a)] {
-            for &(su, sv, sw) in &src.mul_le {
-                if let (Some(at_u), Some(at_v), Some(at_w)) =
-                    (src.atoms.get(su), src.atoms.get(sv), src.atoms.get(sw))
-                    && let (Some(&ou), Some(&ov), Some(&ow)) = (
-                        out.index.get(at_u),
-                        out.index.get(at_v),
-                        out.index.get(at_w),
-                    )
-                    && other.entails_mul_le(at_u, at_v, at_w)
+            for (sf, sw) in &src.mul_le {
+                let mut at_f = Vec::with_capacity(sf.len());
+                let mut out_f = Vec::with_capacity(sf.len());
+                let mut ok = true;
+                for &si in sf {
+                    if let Some(at) = src.atoms.get(si)
+                        && let Some(&oi) = out.index.get(at)
+                    {
+                        at_f.push(at.clone());
+                        out_f.push(oi);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok
+                    && let Some(at_w) = src.atoms.get(*sw)
+                    && let Some(&ow) = out.index.get(at_w)
+                    && other.entails_mul_le_n(&at_f, at_w)
                 {
-                    let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
-                    out.mul_le.insert((x, y, ow));
+                    out_f.sort_unstable();
+                    out.mul_le.insert((out_f, ow));
                 }
             }
         }
@@ -1570,6 +1642,26 @@ impl<R: RootId> Dbm<R> {
         for (k, v) in &a.prod_eq {
             if b.prod_eq.get(k) == Some(v) {
                 out.prod_eq.insert(k.clone(), v.clone());
+            }
+        }
+        for fa in &a.foralls {
+            if b.entails_forall(&fa.container, &fa.lo, &fa.hi, &fa.pred) {
+                out.add_forall(
+                    fa.container.clone(),
+                    fa.lo.clone(),
+                    fa.hi.clone(),
+                    fa.pred.clone(),
+                );
+            }
+        }
+        for fb in &b.foralls {
+            if a.entails_forall(&fb.container, &fb.lo, &fb.hi, &fb.pred) {
+                out.add_forall(
+                    fb.container.clone(),
+                    fb.lo.clone(),
+                    fb.hi.clone(),
+                    fb.pred.clone(),
+                );
             }
         }
         out
@@ -1670,13 +1762,24 @@ impl<R: RootId> Dbm<R> {
                 return false;
             }
         }
-        for &(a, b, r) in &sup.mul_le {
-            let (Some(aa), Some(ab), Some(ar)) =
-                (sup.atoms.get(a), sup.atoms.get(b), sup.atoms.get(r))
-            else {
+        for (pf, pr) in &sup.mul_le {
+            let mut at_f = Vec::with_capacity(pf.len());
+            let mut ok = true;
+            for &pi in pf {
+                if let Some(at) = sup.atoms.get(pi) {
+                    at_f.push(at.clone());
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let Some(ar) = sup.atoms.get(*pr) else {
                 continue;
             };
-            if !sub.entails_mul_le(aa, ab, ar) {
+            if !sub.entails_mul_le_n(&at_f, ar) {
                 return false;
             }
         }
@@ -1744,6 +1847,11 @@ impl<R: RootId> Dbm<R> {
         }
         for clause in &sup.clauses {
             if !sub.clauses.contains(clause) && !clause.iter().any(|d| sub.entails_direct(d)) {
+                return false;
+            }
+        }
+        for f in &sup.foralls {
+            if !sub.entails_forall(&f.container, &f.lo, &f.hi, &f.pred) {
                 return false;
             }
         }
@@ -1921,15 +2029,28 @@ impl<R: RootId> Dbm<R> {
                 out.tag_ne.insert((at.clone(), tag.clone()));
             }
         }
-        for &(pa, pb, pr) in &prev.mul_le {
-            if let (Some(aa), Some(ab), Some(ar)) =
-                (prev.atoms.get(pa), prev.atoms.get(pb), prev.atoms.get(pr))
-                && let (Some(&oa), Some(&ob), Some(&or)) =
-                    (out.index.get(aa), out.index.get(ab), out.index.get(ar))
-                && next.entails_mul_le(aa, ab, ar)
+        for (pf, pr) in &prev.mul_le {
+            let mut at_f = Vec::with_capacity(pf.len());
+            let mut out_f = Vec::with_capacity(pf.len());
+            let mut ok = true;
+            for &pi in pf {
+                if let Some(at) = prev.atoms.get(pi)
+                    && let Some(&oi) = out.index.get(at)
+                {
+                    at_f.push(at.clone());
+                    out_f.push(oi);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok
+                && let Some(ar) = prev.atoms.get(*pr)
+                && let Some(&or) = out.index.get(ar)
+                && next.entails_mul_le_n(&at_f, ar)
             {
-                let (x, y) = if oa <= ob { (oa, ob) } else { (ob, oa) };
-                out.mul_le.insert((x, y, or));
+                out_f.sort_unstable();
+                out.mul_le.insert((out_f, or));
             }
         }
         for (k, v) in &prev.prod_eq {
@@ -1958,6 +2079,16 @@ impl<R: RootId> Dbm<R> {
         for (at, &tp) in &prev.tnum {
             if next.tnum.get(at) == Some(&tp) && !tp.is_top() {
                 out.tnum.insert(at.clone(), tp);
+            }
+        }
+        for f in &prev.foralls {
+            if next.entails_forall(&f.container, &f.lo, &f.hi, &f.pred) {
+                out.add_forall(
+                    f.container.clone(),
+                    f.lo.clone(),
+                    f.hi.clone(),
+                    f.pred.clone(),
+                );
             }
         }
         out
@@ -2018,6 +2149,14 @@ impl<R: RootId> Dbm<R> {
                 }
             }
         }
+        for f in &other.foralls {
+            self.add_forall(
+                f.container.clone(),
+                f.lo.clone(),
+                f.hi.clone(),
+                f.pred.clone(),
+            );
+        }
     }
 
     /// Existential projection: forgets all constraints on `atom` while preserving all
@@ -2042,6 +2181,17 @@ impl<R: RootId> Dbm<R> {
         self.float_rel
             .retain(|(lo, hi, _)| lo != atom && hi != atom);
         self.tnum.remove(atom);
+        self.foralls.retain(|f| {
+            let ca = Atom::Val(f.container.clone());
+            ca != *atom
+                && !Self::same_container_atom(&ca, atom)
+                && f.lo != *atom
+                && f.hi != *atom
+                && !f.pred.any_atom(&mut |a| {
+                    !matches!(a, Atom::QuantElem | Atom::QuantIdx)
+                        && (a == atom || Self::same_container_atom(a, atom))
+                })
+        });
         self.clauses.retain(|cl| {
             !cl.iter()
                 .any(|p| p.any_atom(&mut |a| a == atom || Self::same_container_atom(a, atom)))
@@ -2059,7 +2209,7 @@ impl<R: RootId> Dbm<R> {
             .retain(|(terms, _)| !terms.iter().any(|&(v, _)| v == idx));
         self.simplex_cache = None;
         self.mul_le
-            .retain(|&(a, b, r)| a != idx && b != idx && r != idx);
+            .retain(|(fs, r)| *r != idx && !fs.contains(&idx));
         if matches!(atom, Atom::Len(_)) {
             self.add_le_idx(0, idx, 0);
         }
@@ -2079,13 +2229,6 @@ impl<R: RootId> Dbm<R> {
         self.tag_eq.retain(|a, _| !pred(a));
         self.tag_ne.retain(|(a, _)| !pred(a));
         self.euf.forget_matching(&mut pred);
-        self.prod_eq
-            .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
-        self.float_facts.retain(|a, _| !pred(a));
-        self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
-        self.tnum.retain(|a, _| !pred(a));
-        self.clauses
-            .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
         let mut remove_indices = Vec::new();
         let mut keep = Vec::new();
         for (i, atom) in self.atoms.iter().enumerate() {
@@ -2095,27 +2238,81 @@ impl<R: RootId> Dbm<R> {
                 remove_indices.push(i);
             }
         }
-        if remove_indices.is_empty() {
-            return;
-        }
         // Before eliminating removed vertices, record exact substitutions `removed == kept + delta`
-        // so `lin_le` constraints referencing temporary expression atoms (like `len(xs) - 1`) survive.
+        // so `lin_le`, `mul_le`, and `prod_eq` referencing temporary atoms (like `a.rows * b.cols`) survive.
         let mut exact_subst: HashMap<usize, (usize, i128)> = HashMap::new();
-        if !self.lin_le.is_empty() {
+        let mut exact_eq_atom: HashMap<Atom<R>, Atom<R>> = HashMap::new();
+        if !remove_indices.is_empty()
+            && (!self.lin_le.is_empty() || !self.mul_le.is_empty() || !self.prod_eq.is_empty())
+        {
             for &ridx in &remove_indices {
-                if self
+                let in_lin = self
                     .lin_le
                     .iter()
-                    .any(|(terms, _)| terms.iter().any(|&(v, _)| v == ridx))
-                {
+                    .any(|(terms, _)| terms.iter().any(|&(v, _)| v == ridx));
+                let in_mul = self
+                    .mul_le
+                    .iter()
+                    .any(|(fs, r)| *r == ridx || fs.contains(&ridx));
+                let in_prod = self.atoms.get(ridx).is_some_and(|at| {
+                    self.prod_eq
+                        .iter()
+                        .any(|(k, (a, b))| k == at || a == at || b == at)
+                });
+                if in_lin || in_mul || in_prod {
+                    let mut best_any: Option<(usize, i128)> = None;
+                    let mut best_zero: Option<usize> = None;
                     for &kidx in &keep {
                         if let Some(delta) = self.exact_diff(ridx, kidx) {
-                            exact_subst.insert(ridx, (kidx, delta));
-                            break;
+                            if best_any.is_none() {
+                                best_any = Some((kidx, delta));
+                            }
+                            if delta == 0 && kidx != 0 {
+                                best_zero = Some(kidx);
+                                break;
+                            }
                         }
+                    }
+                    if let Some(kidx) = best_zero {
+                        exact_subst.insert(ridx, (kidx, 0));
+                        if let (Some(ra), Some(ka)) = (self.atoms.get(ridx), self.atoms.get(kidx)) {
+                            exact_eq_atom.insert(ra.clone(), ka.clone());
+                        }
+                    } else if let Some((kidx, delta)) = best_any {
+                        exact_subst.insert(ridx, (kidx, delta));
                     }
                 }
             }
+        }
+        if !exact_eq_atom.is_empty() && !self.prod_eq.is_empty() {
+            let old_prod = std::mem::take(&mut self.prod_eq);
+            for (k, (a, b)) in old_prod {
+                let nk = exact_eq_atom.get(&k).cloned().unwrap_or(k);
+                let na = exact_eq_atom.get(&a).cloned().unwrap_or(a);
+                let nb = exact_eq_atom.get(&b).cloned().unwrap_or(b);
+                if !pred(&nk) && !pred(&na) && !pred(&nb) {
+                    self.prod_eq.insert(nk, (na, nb));
+                }
+            }
+        } else {
+            self.prod_eq
+                .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
+        }
+        self.float_facts.retain(|a, _| !pred(a));
+        self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
+        self.tnum.retain(|a, _| !pred(a));
+        self.foralls.retain(|f| {
+            !pred(&Atom::Val(f.container.clone()))
+                && !pred(&f.lo)
+                && !pred(&f.hi)
+                && !f
+                    .pred
+                    .any_atom(&mut |a| !matches!(a, Atom::QuantElem | Atom::QuantIdx) && pred(a))
+        });
+        self.clauses
+            .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
+        if remove_indices.is_empty() {
+            return;
         }
         for idx in remove_indices {
             self.eliminate_vertex(idx);
@@ -2209,12 +2406,31 @@ impl<R: RootId> Dbm<R> {
             }
         }
         let mut new_mul_le = HashSet::new();
-        for &(oa, ob, or) in &self.mul_le {
-            if let (Some(Some(na)), Some(Some(nb)), Some(Some(nr))) =
-                (remap.get(oa), remap.get(ob), remap.get(or))
-            {
-                let (x, y) = if na <= nb { (*na, *nb) } else { (*nb, *na) };
-                new_mul_le.insert((x, y, *nr));
+        let remap_exact = |ov: usize| -> Option<usize> {
+            if let Some(Some(nv)) = remap.get(ov).copied() {
+                Some(nv)
+            } else if let Some(&(kold, 0)) = exact_subst.get(&ov) {
+                remap.get(kold).copied().flatten()
+            } else {
+                None
+            }
+        };
+        for (of, or) in &self.mul_le {
+            if let Some(nr) = remap_exact(*or) {
+                let mut nf = Vec::with_capacity(of.len());
+                let mut ok = true;
+                for &oi in of {
+                    if let Some(ni) = remap_exact(oi) {
+                        nf.push(ni);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    nf.sort_unstable();
+                    new_mul_le.insert((nf, nr));
+                }
             }
         }
         self.atoms = new_atoms;
@@ -2278,6 +2494,14 @@ impl<R: RootId> Dbm<R> {
         self.float_facts.retain(|a, _| !pred(a));
         self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
         self.tnum.retain(|a, _| !pred(a));
+        self.foralls.retain(|f| {
+            !pred(&Atom::Val(f.container.clone()))
+                && !pred(&f.lo)
+                && !pred(&f.hi)
+                && !f
+                    .pred
+                    .any_atom(&mut |a| !matches!(a, Atom::QuantElem | Atom::QuantIdx) && pred(a))
+        });
         self.clauses
             .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
         let targets: Vec<Atom<R>> = self
@@ -2424,6 +2648,18 @@ fn preds_entail_rec<R: RootId>(
                     return true;
                 }
             }
+            ProofPred::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                if !negated {
+                    dbm.add_mul_eq(&factors, rhs);
+                } else if dbm.entails_mul_eq(&factors, &rhs) {
+                    dbm.unsat = true;
+                    return true;
+                }
+            }
             ProofPred::FloatBound {
                 atom,
                 constraint,
@@ -2433,6 +2669,16 @@ fn preds_entail_rec<R: RootId>(
                 dbm.add_float_bound(atom, constraint, rhs.as_ref(), negated);
                 if dbm.unsat {
                     return true;
+                }
+            }
+            ProofPred::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => {
+                if let Atom::Val(place) = container {
+                    dbm.add_forall(place, lo, hi, *pred);
                 }
             }
             ProofPred::And(items) => {

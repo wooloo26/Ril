@@ -48,7 +48,7 @@ impl Walk<'_> {
                     self.bind_pattern_in(arg, alias, seen);
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { fields, rest } => {
                 for field in fields {
                     self.storage(&field.storage);
                     if let Some(pattern) = field.pattern {
@@ -56,6 +56,9 @@ impl Walk<'_> {
                     } else {
                         self.bind_pattern_name(&field.name, alias, seen);
                     }
+                }
+                if let Some(rest_name) = rest.binding() {
+                    self.bind_pattern_name(rest_name, alias, seen);
                 }
             }
             Pattern::Subset { ty, binding } => {
@@ -148,13 +151,18 @@ impl Walk<'_> {
                     self.reserve_pattern_in(arg, seen);
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { fields, rest } => {
                 for field in fields {
                     if let Some(pattern) = field.pattern {
                         self.reserve_pattern_in(pattern, seen);
                     } else if seen.insert(field.name.value.clone()) {
                         self.declare(&field.name, DefinitionKind::Local, None, true);
                     }
+                }
+                if let Some(rest_name) = rest.binding()
+                    && seen.insert(rest_name.value.clone())
+                {
+                    self.declare(rest_name, DefinitionKind::Local, None, true);
                 }
             }
             Pattern::Subset { binding, .. }

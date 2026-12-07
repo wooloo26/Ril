@@ -162,7 +162,16 @@ impl Checker<'_> {
                     );
                     return Ty::Unknown;
                 }
-                self.project(env, member, &receiver, span, false)
+                let projected = self.project(env, member, &receiver, span, false);
+                if projected.mentions_self_fields() {
+                    if let Some(base_place) = self.resolve_place(env, *base) {
+                        projected.instantiate_self_fields(&base_place)
+                    } else {
+                        projected.strip_self_fields()
+                    }
+                } else {
+                    projected
+                }
             }
             Expr::Raw(base) => {
                 let base_ty = self.expr(env, *base, None);
@@ -232,9 +241,11 @@ impl Checker<'_> {
             Expr::DynamicMember { path, member, args } => {
                 self.dynamic_member(env, path, *member, args.as_deref(), expected, span)
             }
-            Expr::Record { name, fields } => {
-                self.record(env, name.as_ref(), fields, expected, span)
-            }
+            Expr::Record {
+                name,
+                fields,
+                spread,
+            } => self.record(env, name.as_ref(), fields, *spread, expected, span),
             Expr::MappedRecord {
                 name,
                 storage,

@@ -279,7 +279,9 @@ impl Checker<'_> {
                     });
                 let partial_record_item = match items.as_slice() {
                     [only] => match &self.ast(env.ctx.file).pattern(*only).value {
-                        Pattern::Record { fields, rest: true } => Some(fields.clone()),
+                        Pattern::Record { fields, rest } if rest.is_present() => {
+                            Some((fields.clone(), rest.clone()))
+                        }
                         _ => None,
                     },
                     _ => None,
@@ -288,12 +290,31 @@ impl Checker<'_> {
                     && adt.kind == AdtKind::Nominal
                     && !self.is_fully_accessible_in(adt, env.ctx.scope)
                 {
-                    if let Some(rec_fields) = &partial_record_item
+                    if let Some((rec_fields, rec_rest)) = &partial_record_item
                         && adt.is_payload_accessible_in(self.hir, env.ctx.scope)
                     {
+                        let mut matched = HashSet::new();
                         for field in rec_fields {
+                            matched.insert(field.name.value.as_str());
                             if !self.is_field_accessible_in(adt, &field.name.value, env.ctx.scope) {
                                 self.error(Code::E0308, field.name.span, "field is sealed");
+                            }
+                        }
+                        if let Some(rest_name) = rec_rest.binding()
+                            && let Some(rep) = self.representation(env, adt)
+                            && let Ty::Record(rep_fields, _) = self.normalize(&rep).erased_base()
+                        {
+                            for fname in rep_fields.keys() {
+                                if !matched.contains(fname.as_str())
+                                    && !self.is_field_accessible_in(adt, fname, env.ctx.scope)
+                                {
+                                    self.error(
+                                        Code::E0308,
+                                        rest_name.span,
+                                        "rest pattern cannot capture sealed fields",
+                                    );
+                                    break;
+                                }
                             }
                         }
                     } else {
@@ -330,7 +351,7 @@ impl Checker<'_> {
                             );
                         }
                     }
-                    if !rest && !open && seen_fields.len() != known.len() {
+                    if !rest.is_present() && !open && seen_fields.len() != known.len() {
                         self.error(
                             Code::E0307,
                             node.span,
@@ -354,6 +375,14 @@ impl Checker<'_> {
                         } else {
                             self.define_name(&field.name, ty.clone());
                         }
+                    }
+                    if let Some(rest_name) = rest.binding() {
+                        let remaining = known
+                            .iter()
+                            .filter(|(k, _)| !seen_fields.contains(k.as_str()))
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        self.define_name(rest_name, Ty::Record(remaining, open));
                     }
                 } else if normalized != Ty::Unknown {
                     self.error(Code::E0301, node.span, "record pattern requires a record");
@@ -426,7 +455,7 @@ impl Checker<'_> {
                     self.collect_pattern_binding_modes(env, item, out);
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { fields, rest } => {
                 for field in fields {
                     if let Some(pattern) = field.pattern {
                         self.collect_pattern_binding_modes(env, pattern, out);
@@ -436,6 +465,9 @@ impl Checker<'_> {
                             (field.storage.variable, field.storage.mode),
                         );
                     }
+                }
+                if let Some(rest_name) = rest.binding() {
+                    out.insert(rest_name.value.clone(), (false, Mode::Plain));
                 }
             }
             Pattern::Subset { binding, .. }

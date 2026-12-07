@@ -329,6 +329,11 @@ pub struct StateClause {
 pub enum RefinementPred {
     Named(Path),
     Expr(ExprId),
+    Lambda {
+        param: Name,
+        body: ExprId,
+        span: Span,
+    },
     Range {
         start: Option<ExprId>,
         end: Option<ExprId>,
@@ -341,7 +346,7 @@ impl RefinementPred {
     pub fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Named(path) => Some(path),
-            Self::Expr(_) | Self::Range { .. } => None,
+            Self::Expr(_) | Self::Lambda { .. } | Self::Range { .. } => None,
         }
     }
 
@@ -349,7 +354,7 @@ impl RefinementPred {
         match self {
             Self::Named(path) => path.span,
             Self::Expr(expr) => ast.expr(*expr).span,
-            Self::Range { span, .. } => *span,
+            Self::Lambda { span, .. } | Self::Range { span, .. } => *span,
         }
     }
 }
@@ -807,6 +812,7 @@ pub enum Expr {
     Record {
         name: Option<Path>,
         fields: Vec<ValueField>,
+        spread: Option<ExprId>,
     },
     MappedRecord {
         name: Option<Path>,
@@ -875,6 +881,27 @@ pub struct PatternField {
     pub pattern: Option<PatternId>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub enum RecordRest {
+    #[default]
+    None,
+    Ignore,
+    Bind(Name),
+}
+
+impl RecordRest {
+    pub fn is_present(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn binding(&self) -> Option<&Name> {
+        match self {
+            Self::Bind(name) => Some(name),
+            Self::None | Self::Ignore => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Pattern {
     Wildcard,
@@ -892,7 +919,7 @@ pub enum Pattern {
     Wrap(Path, Vec<PatternId>),
     Record {
         fields: Vec<PatternField>,
-        rest: bool,
+        rest: RecordRest,
     },
     Range {
         start: Option<ExprId>,

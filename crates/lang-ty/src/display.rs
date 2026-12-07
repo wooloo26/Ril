@@ -46,6 +46,13 @@ impl fmt::Display for Display<'_> {
                 }
                 if self.qualified {
                     f.write_str(&self.hir.export_name(adt.definition))?;
+                } else if let Some(owner) = self.hir.type_where_owner(adt.definition) {
+                    write!(
+                        f,
+                        "{}::{}",
+                        self.hir.definition(owner).name.value,
+                        self.hir.definition(adt.definition).name.value
+                    )?;
                 } else {
                     f.write_str(&self.hir.definition(adt.definition).name.value)?;
                 }
@@ -207,6 +214,24 @@ impl fmt::Display for Display<'_> {
                         }
                         BoundExpr::EntryLen(p, _) => {
                             format!("Len<Pre<{}>>", self.hir.definition(p.root).name.value)
+                        }
+                        BoundExpr::SelfField(name, off) => {
+                            if *off > 0 {
+                                format!("{name} + {off}")
+                            } else if *off < 0 {
+                                format!("{name} - {}", off.unsigned_abs())
+                            } else {
+                                name.clone()
+                            }
+                        }
+                        BoundExpr::SelfFieldLen(name, off) => {
+                            if *off > 0 {
+                                format!("Len<{name}> + {off}")
+                            } else if *off < 0 {
+                                format!("Len<{name}> - {}", off.unsigned_abs())
+                            } else {
+                                format!("Len<{name}>")
+                            }
                         }
                         BoundExpr::Expr(..) => "...".to_owned(),
                     }

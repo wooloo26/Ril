@@ -64,7 +64,8 @@ impl Checker<'_> {
                     let idx_atom = self
                         .key_expr_to_atom(dctx, dbm, *index)
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *index));
-                    dbm.add_select(&base_place, idx_atom, target.clone());
+                    dbm.add_select(&base_place, idx_atom.clone(), target.clone());
+                    dbm.instantiate_foralls_at(&base_place, &idx_atom, target);
                 }
             }
             if let Some(expr_ty) = self
@@ -290,17 +291,55 @@ impl Checker<'_> {
                                     for cap in dbm.find_mul_le_for_stride(&f1, &f2) {
                                         dbm.add_le(target.clone(), cap, -1);
                                     }
+                                    dbm.apply_nd_stride_step(target, &f1, &f2);
                                 }
                                 // Case 2: `f2` is `y`, `f1` is `stride`.
                                 if dbm.is_nonneg(&f2) && dbm.entails_le(off, &f1, -1) {
                                     for cap in dbm.find_mul_le_for_stride(&f2, &f1) {
                                         dbm.add_le(target.clone(), cap, -1);
                                     }
+                                    dbm.apply_nd_stride_step(target, &f2, &f1);
                                 }
                             }
                         };
                         try_stride(dbm, &a, &b);
                         try_stride(dbm, &b, &a);
+                        // Flat ND stride factoring: `z * (r * c) + y * c == (z * r + y) * c`
+                        // so subsequent `+ x` (`0 <= x < c`) triggers the inductive stride lemma.
+                        let try_factor_stride = |dbm: &mut Dbm, big: &Atom, small: &Atom| {
+                            let Some((bf1, bf2)) = dbm.find_prod_eq(big) else {
+                                return;
+                            };
+                            let Some((sf1, sf2)) = dbm.find_prod_eq(small) else {
+                                return;
+                            };
+                            for (z, prod_rc) in [(&bf1, &bf2), (&bf2, &bf1)] {
+                                let Some((p1, p2)) = dbm.find_prod_eq(prod_rc) else {
+                                    continue;
+                                };
+                                for (r, c) in [(&p1, &p2), (&p2, &p1)] {
+                                    for (y, sc) in [(&sf1, &sf2), (&sf2, &sf1)] {
+                                        if dbm.entails_le(c, sc, 0)
+                                            && dbm.entails_le(sc, c, 0)
+                                            && dbm.is_nonneg(z)
+                                            && dbm.is_nonneg(y)
+                                            && dbm.entails_le(y, r, -1)
+                                        {
+                                            let t_zy = dbm.fresh_temp();
+                                            dbm.add_le(Atom::Zero, t_zy.clone(), 0);
+                                            for cap in dbm.find_mul_le_for_stride(z, r) {
+                                                dbm.add_le(t_zy.clone(), cap, -1);
+                                            }
+                                            dbm.apply_nd_stride_step(&t_zy, z, r);
+                                            dbm.add_prod_eq(target.clone(), t_zy, c.clone());
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        try_factor_stride(dbm, &a, &b);
+                        try_factor_stride(dbm, &b, &a);
                     }
                 }
                 "-" => {
@@ -373,16 +412,21 @@ impl Checker<'_> {
                     } else if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
                         dbm.add_le(Atom::Zero, target.clone(), 0);
                     }
+                    if let Some(existing) = dbm.find_prod_target(&a, &b) {
+                        dbm.add_eq(target.clone(), existing, 0);
+                    }
                     dbm.add_prod_eq(target.clone(), a.clone(), b.clone());
                     if dbm.is_nonneg(&a) && dbm.is_pos(&b) {
                         for cap in dbm.find_mul_le_for_stride(&a, &b) {
                             dbm.add_le(target.clone(), cap, -1);
                         }
+                        dbm.apply_nd_stride_step(target, &a, &b);
                     }
                     if dbm.is_nonneg(&b) && dbm.is_pos(&a) {
                         for cap in dbm.find_mul_le_for_stride(&b, &a) {
                             dbm.add_le(target.clone(), cap, -1);
                         }
+                        dbm.apply_nd_stride_step(target, &b, &a);
                     }
                     if dbm.is_nonzero(&a) && dbm.is_nonzero(&b) {
                         dbm.add_ne(target.clone(), Atom::Zero, 0);
@@ -761,7 +805,11 @@ impl Checker<'_> {
                     let idx_atom = self
                         .key_expr_to_atom(dctx, dbm, *index)
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *index));
-                    dbm.add_select(&base_place, idx_atom, target.clone());
+                    dbm.add_select(&base_place, idx_atom.clone(), target.clone());
+                    dbm.instantiate_foralls_at(&base_place, &idx_atom, target);
+                }
+                if let Some(elem_ty) = self.types.get(&ast.expr(expr).span).cloned() {
+                    self.constrain_atom_from_ty(dctx, dbm, target, &elem_ty);
                 }
             }
             Expr::If {
@@ -1112,6 +1160,83 @@ impl Checker<'_> {
                                     rhs: Some(rhs),
                                     negated: false,
                                 });
+                            }
+                        }
+                        crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            if let Atom::Val(place) = target {
+                                let len_subj = LinExpr::Pos {
+                                    atom: Atom::Len(place.clone()),
+                                    offset: 0,
+                                };
+                                if let Some(lo_b) = lo
+                                    && let Some(lo_lin) = self.bound_expr_to_lin(dctx, dbm, lo_b)
+                                    && let Some(pred) =
+                                        LinExpr::compare("<=", lo_lin, len_subj.clone())
+                                {
+                                    dbm.assume(&pred);
+                                }
+                                if let Some(hi_b) = hi
+                                    && let Some(hi_lin) = self.bound_expr_to_lin(dctx, dbm, hi_b)
+                                    && let Some(pred) = LinExpr::compare(
+                                        if *inclusive { "<=" } else { "<" },
+                                        len_subj,
+                                        hi_lin,
+                                    )
+                                {
+                                    dbm.assume(&pred);
+                                }
+                            }
+                        }
+                        crate::TypeRefinement::ValueUnion(members) => {
+                            let mut disj = Vec::new();
+                            for m in members {
+                                match m {
+                                    crate::ValueUnionMember::Literal(Value::Int(n)) => {
+                                        if let Some(c) = n.to_i128() {
+                                            disj.push(crate::dbm::ProofPred::diff_eq(
+                                                Some(target.clone()),
+                                                None,
+                                                c,
+                                            ));
+                                        }
+                                    }
+                                    crate::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let mut parts = Vec::new();
+                                        if let Some(lo_b) = lo
+                                            && let Some(lo_lin) =
+                                                self.bound_expr_to_lin(dctx, dbm, lo_b)
+                                            && let Some(p) =
+                                                LinExpr::compare("<=", lo_lin, subj.clone())
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if let Some(hi_b) = hi
+                                            && let Some(hi_lin) =
+                                                self.bound_expr_to_lin(dctx, dbm, hi_b)
+                                            && let Some(p) = LinExpr::compare(
+                                                if *inclusive { "<=" } else { "<" },
+                                                subj.clone(),
+                                                hi_lin,
+                                            )
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if !parts.is_empty() {
+                                            disj.push(crate::dbm::ProofPred::and(parts));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !disj.is_empty() && disj.len() == members.len() {
+                                dbm.assume(&crate::dbm::ProofPred::or(disj));
+                            }
+                        }
+                        crate::TypeRefinement::SingletonExpr(bound) => {
+                            if let Some(lin) = self.bound_expr_to_lin(dctx, dbm, bound)
+                                && let Some(p) = LinExpr::compare("==", subj.clone(), lin)
+                            {
+                                dbm.assume(&p);
                             }
                         }
                         _ => {}
