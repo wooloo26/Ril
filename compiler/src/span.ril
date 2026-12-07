@@ -43,8 +43,13 @@ pub fn make_span(file: FileId, start: int, end: int) -> new Span {
     Span.{ file, start, end }
 }
 
+-- Returns a fresh detached copy of `s` (all fields are value types, so zero provenance).
+pub fn copy_span(via s: Span) -> new Span {
+    Span.{ file: s.file, start: s.start, end: s.end }
+}
+
 -- Joins two spans from the same file into their minimal covering span.
-pub fn join(a: Span, b: Span) -> new Span {
+pub fn join(via a: Span, via b: Span) -> new Span {
     Span.{
         file: a.file,
         start: if a.start < b.start { a.start } else { b.start },

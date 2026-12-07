@@ -66,10 +66,20 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
             Ty::Record(fields, _) => fields
                 .values()
                 .any(|member| visit(program, scope, &member.ty, active)),
+            Ty::Adt(adt)
+                if adt.arguments.is_empty()
+                    && program.adts.non_generic_known.contains(&adt.definition)
+                    && !program
+                        .adts
+                        .non_generic_may_carry_result
+                        .contains(&adt.definition) =>
+            {
+                false
+            }
             Ty::Adt(adt) if active.insert(adt.definition) => {
                 let visible = adt.is_payload_accessible_in(&program.hir, scope);
                 let result = visible
-                    && if let Some(layout) = program.nominal_layout(adt) {
+                    && if let Some(layout) = program.nominal_layout_ref(adt) {
                         match layout.erased_base() {
                             Ty::Record(fields, _) => fields.iter().any(|(name, member)| {
                                 program.is_field_accessible_in(adt, name, scope)
@@ -77,7 +87,7 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
                             }),
                             _ => visit(program, scope, &layout, active),
                         }
-                    } else if let Some(variants) = program.sum_variants_instantiated(adt) {
+                    } else if let Some(variants) = program.sum_variants_ref(adt) {
                         variants
                             .values()
                             .flatten()
@@ -85,7 +95,9 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
                     } else {
                         false
                     };
-                active.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    active.remove(&adt.definition);
+                }
                 result
             }
             _ => false,

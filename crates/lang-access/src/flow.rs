@@ -193,7 +193,7 @@ impl Region {
         matches!(member, Coordinate::ArrayTail(_)).then_some(parent)
     }
 
-    fn allocation_root(&self) -> Self {
+    pub(crate) fn allocation_root(&self) -> Self {
         let mut root = self.clone();
         root.selection.clear();
         root

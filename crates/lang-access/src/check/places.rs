@@ -461,7 +461,9 @@ impl<'a> Analyzer<'a> {
         if ctx.reachable
             && ctx.runtime
             && !ctx.probing_defer
-            && ledger.storage_flow.is_some()
+            && ledger.storage_flow.as_ref().is_some_and(|flow| {
+                flow.has_deferred_writes() || base.origins().any(|o| o.storage_read.is_some())
+            })
             && !self.program.is_value(self.ty(span))
             && !selected.roots.is_empty()
         {

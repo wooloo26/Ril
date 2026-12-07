@@ -431,6 +431,29 @@ fn analyze_with_mode_impl(
     mode: super::AnalysisMode,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
+    const ACCESS_STACK_BYTES: usize = 32 * 1024 * 1024;
+    std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .name("lang-access".to_owned())
+            .stack_size(ACCESS_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                analyze_with_mode_inner(program, imports, mode, prune_unreachable_stdlib)
+            }) {
+            Ok(handle) => match handle.join() {
+                Ok(result) => result,
+                Err(payload) => std::panic::resume_unwind(payload),
+            },
+            Err(_) => analyze_with_mode_inner(program, imports, mode, prune_unreachable_stdlib),
+        }
+    })
+}
+
+fn analyze_with_mode_inner(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+    mode: super::AnalysisMode,
+    prune_unreachable_stdlib: bool,
+) -> (Analysis, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let mut analyzer =
         storage::solve_recursive_storage(program, imports, reachable_stdlib.as_ref());

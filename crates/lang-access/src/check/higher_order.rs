@@ -245,12 +245,21 @@ fn can_supply_callback(
         Ty::Map(key, item) => visit(key) || visit(&item.ty),
         Ty::Draft(item) | Ty::Refined(item, _) => visit(item),
         Ty::Adt(adt) if let Some(program) = program => {
+            if adt.arguments.is_empty()
+                && program.adts.non_generic_known.contains(&adt.definition)
+                && !program
+                    .adts
+                    .non_generic_carries_callable
+                    .contains(&adt.definition)
+            {
+                return false;
+            }
             if !active.insert(adt.definition) {
                 return false;
             }
-            let result = if let Some(layout) = program.nominal_layout(adt) {
+            let result = if let Some(layout) = program.nominal_layout_ref(adt) {
                 can_supply_callback(&layout, accepts, Some(program), active)
-            } else if let Some(variants) = program.sum_variants_instantiated(adt) {
+            } else if let Some(variants) = program.sum_variants_ref(adt) {
                 variants
                     .values()
                     .flatten()
@@ -258,7 +267,9 @@ fn can_supply_callback(
             } else {
                 true
             };
-            active.remove(&adt.definition);
+            if !adt.arguments.is_empty() {
+                active.remove(&adt.definition);
+            }
             result
         }
         Ty::Adt(_) => true,

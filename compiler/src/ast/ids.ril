@@ -1,0 +1,126 @@
+-- Typed arena node identifiers and shared AST scalar enumerations.
+
+use pkg/span::(Span)
+
+-- Typed index into `Ast.exprs`.
+pub type ExprId(int)
+
+-- Typed index into `Ast.types`.
+pub type TypeId(int)
+
+-- Typed index into `Ast.patterns`.
+pub type PatternId(int)
+
+-- Typed index into `Ast.statements`.
+pub type StmtId(int)
+
+-- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
+pub type Spanned<
+    T,
+>(.{
+    value: T,
+    span: Span,
+})
+
+-- Spanned identifier text.
+pub type Name = Spanned<str>
+
+-- Declaration visibility modifier.
+pub type Visibility {
+    Private
+    Package
+    Public
+}
+
+-- Representation visibility modifier (`sub` / `pkg` / transparent).
+pub type RepVisibility {
+    Transparent
+    Package
+    Sub
+}
+
+-- Access mode modifier.
+pub type Mode {
+    Plain
+    Ref
+    Mut
+    Shared
+    New
+    Via
+    Infer
+}
+
+-- State/provenance clause kind (`&^mut`, `&capture`, `&up`, `&return`).
+pub type StateKind {
+    Share
+    Capture
+    Environment
+    Return
+}
+
+-- Type declaration flavor (alias vs nominal).
+pub type TypeKind {
+    Alias
+    Nominal
+}
+
+-- Compile-time embedded resource flavor (`str` vs `bytes`).
+pub type ResourceKind {
+    Str
+    Bytes
+}
+
+-- Literal token category.
+pub type LiteralKind {
+    Bool
+    Int
+    Char
+    F64
+    String
+    RawString
+    Bytes
+    RawBytes
+}
+
+-- Literal AST payload.
+pub type Literal = .{
+    kind: LiteralKind,
+    text: str,
+}
+
+-- Control-flow transfer keyword (`return`).
+pub type Transfer {
+    Return
+}
+
+-- Constructs a `Spanned<T>`.
+pub fn spanned<T>(value: T, span: Span) &return(value, span) -> new Spanned<T> {
+    Spanned<T>::(.{ value, span })
+}
+
+-- Returns `true` if `vis` seals representation outside its defining boundary.
+pub fn rep_is_sealed(vis: RepVisibility) -> bool {
+    vis != RepVisibility::Transparent
+}
+
+-- Returns the keyword spelling of `vis`, or `None` for transparent.
+pub fn rep_as_str(vis: RepVisibility) -> new ?str {
+    match vis {
+        RepVisibility::Transparent -> None
+        RepVisibility::Package -> Some("pkg")
+        RepVisibility::Sub -> Some("sub")
+    }
+}
+
+-- Returns the keyword spelling of `mode`, or `None` for `Mode::Plain`.
+pub fn mode_as_str(mode: Mode) -> new ?str {
+    match mode {
+        Mode::Plain -> None
+        Mode::Ref -> Some("ref")
+        Mode::Mut -> Some("mut")
+        Mode::Shared -> Some("^mut")
+        Mode::New -> Some("new")
+        Mode::Via -> Some("via")
+        Mode::Infer -> Some("infer")
+    }
+}

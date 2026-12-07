@@ -1,0 +1,229 @@
+-- Flat arena-allocated AST storage with transactional rollback and navigation helpers.
+
+use std/array
+use pkg/ast/ids
+use pkg/ast/ids::(ExprId, PatternId, Spanned, StmtId, TypeId)
+use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)
+use pkg/span::(Span)
+
+-- Saved arena lengths for speculative parser rollback (`checkpoint` / `rollback`).
+pub type AstLen = .{
+    exprs: int,
+    types: int,
+    patterns: int,
+    statements: int,
+    grouped: int,
+    synthetic: int,
+}
+
+-- Arena-allocated syntax tree for a single Ril source file (nominal record for O(1) type identity).
+pub type Ast(.{
+    mut exprs: []Spanned<Expr>,
+    mut types: []Spanned<TypeNode>,
+    mut patterns: []Spanned<Pattern>,
+    mut statements: []Spanned<Stmt>,
+    mut grouped: []int,
+    mut synthetic: []int,
+    mut items: []StmtId,
+})
+
+-- Creates an empty `Ast` arena.
+pub fn empty() -> new Ast {
+    Ast::(
+        .{
+            exprs: [],
+            types: [],
+            patterns: [],
+            statements: [],
+            grouped: [],
+            synthetic: [],
+            items: [],
+        },
+    )
+}
+
+-- Snapshots current arena sizes for rollback.
+pub fn snapshot_len(via ast: Ast) -> new AstLen {
+    AstLen.{
+        exprs: len(ref ast.exprs),
+        types: len(ref ast.types),
+        patterns: len(ref ast.patterns),
+        statements: len(ref ast.statements),
+        grouped: len(ref ast.grouped),
+        synthetic: len(ref ast.synthetic),
+    }
+}
+
+fn pop_to<T>(mut xs: []T, target: int) -> () {
+    let cur = len(ref xs)
+    if cur > target {
+        let count = cur - target
+        recur 0..count as i {
+            let _ = Array::pop(mut xs)
+            recur(i + 1)
+        }
+    }
+}
+
+-- Rolls the arena back to `saved`.
+pub fn truncate(mut ast: Ast, saved: AstLen) -> () {
+    pop_to(mut ast.exprs, saved.exprs)
+    pop_to(mut ast.types, saved.types)
+    pop_to(mut ast.patterns, saved.patterns)
+    pop_to(mut ast.statements, saved.statements)
+    pop_to(mut ast.grouped, saved.grouped)
+    pop_to(mut ast.synthetic, saved.synthetic)
+}
+
+-- Allocates a new expression node and returns its `ExprId`.
+pub fn add_expr(mut ast: Ast, span: Span, value: Expr) -> ExprId {
+    let id = len(ref ast.exprs)
+    Array::push(mut ast.exprs, Ids::spanned(value, span))
+    ExprId::(id)
+}
+
+-- Allocates a new type node and returns its `TypeId`.
+pub fn add_ty(mut ast: Ast, span: Span, value: TypeNode) -> TypeId {
+    let id = len(ref ast.types)
+    Array::push(mut ast.types, Ids::spanned(value, span))
+    TypeId::(id)
+}
+
+-- Allocates a new pattern node and returns its `PatternId`.
+pub fn add_pattern(mut ast: Ast, span: Span, value: Pattern) -> PatternId {
+    let id = len(ref ast.patterns)
+    Array::push(mut ast.patterns, Ids::spanned(value, span))
+    PatternId::(id)
+}
+
+-- Allocates a new statement node and returns its `StmtId`.
+pub fn add_stmt(mut ast: Ast, span: Span, value: Stmt) -> StmtId {
+    let id = len(ref ast.statements)
+    Array::push(mut ast.statements, Ids::spanned(value, span))
+    StmtId::(id)
+}
+
+-- Replaces an existing statement node in place.
+pub fn set_stmt(mut ast: Ast, id: StmtId, node: Spanned<Stmt>) -> () {
+    let idx = id::_
+    if in(idx, 0..len(ref ast.statements)) {
+        ast.statements[idx] = node
+    }
+}
+
+-- Looks up an expression node by `id`.
+pub fn expr(via ast: Ast, id: ExprId) -> Spanned<Expr> {
+    let idx = id::_
+    assert(in(idx, 0..len(ref ast.exprs)))
+    ast.exprs[idx]
+}
+
+-- Looks up a type node by `id`.
+pub fn ty(via ast: Ast, id: TypeId) -> Spanned<TypeNode> {
+    let idx = id::_
+    assert(in(idx, 0..len(ref ast.types)))
+    ast.types[idx]
+}
+
+-- Looks up a pattern node by `id`.
+pub fn pattern(via ast: Ast, id: PatternId) -> Spanned<Pattern> {
+    let idx = id::_
+    assert(in(idx, 0..len(ref ast.patterns)))
+    ast.patterns[idx]
+}
+
+-- Looks up a statement node by `id`.
+pub fn stmt(via ast: Ast, id: StmtId) -> Spanned<Stmt> {
+    let idx = id::_
+    assert(in(idx, 0..len(ref ast.statements)))
+    ast.statements[idx]
+}
+
+-- Allocates a parenthesized clone of `inner` and marks it grouped.
+pub fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
+    let inner_val = expr(ref ast, inner).value
+    let id = add_expr(mut ast, span, inner_val)
+    Array::push(mut ast.grouped, id::_)
+    id
+}
+
+-- Reports whether `id` was explicitly parenthesized in source.
+pub fn is_grouped(via ast: Ast, id: ExprId) -> bool {
+    let target = id::_
+    recur 0..len(ref ast.grouped) as i {
+        if ast.grouped[i] == target {
+            true
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
+}
+
+-- Marks `id` as compiler-synthesized (e.g. desugared `with` body).
+pub fn mark_synthetic(mut ast: Ast, id: ExprId) -> () {
+    Array::push(mut ast.synthetic, id::_)
+}
+
+-- Reports whether `id` was synthesized.
+pub fn is_synthetic(via ast: Ast, id: ExprId) -> bool {
+    let target = id::_
+    recur 0..len(ref ast.synthetic) as i {
+        if ast.synthetic[i] == target {
+            true
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
+}
+
+-- Reports whether any synthetic expression has span `sp`.
+pub fn is_synthetic_span(via ast: Ast, sp: Span) -> bool {
+    let n = len(ref ast.synthetic)
+    recur 0..n as i {
+        let id = ExprId::(ast.synthetic[i])
+        if expr(ast, id).span == sp {
+            true
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
+}
+
+-- Returns the span of a `RefinementPred`.
+pub fn refinement_pred_span(via ast: Ast, pred: RefinementPred) -> Span {
+    match pred {
+        RefinementPred::Named(p) -> p.span
+        RefinementPred::ExprPred(e) -> expr(ast, e).span
+        RefinementPred::Lambda(_, _, sp) -> sp
+        RefinementPred::RangePred(_, _, _, sp) -> sp
+    }
+}
+
+-- Splits slice pattern items into `(before, rest, after)` around `Pattern::Rest`.
+pub fn slice_parts(
+    via ast: Ast,
+    items: []PatternId,
+) &return(items) -> new ([]PatternId, ?PatternId, []PatternId) {
+    let n = len(items)
+    let found = recur 0..n as i {
+        let Pattern::Rest(_) = pattern(ast, items[i]).value else {
+            recur(i + 1)
+        }
+        Some(i)
+    } else {
+        None
+    }
+    let Some(idx) = found else {
+        return (items, None, [])
+    }
+    if !in(idx, 0..n) {
+        return (items, None, [])
+    }
+    (items[0..idx], Some(items[idx]), items[(idx + 1)..n])
+}

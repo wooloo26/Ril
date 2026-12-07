@@ -1,0 +1,61 @@
+-- Public entry points for the self-hosted Ril v0.1.0 parser.
+
+use std/array
+use pkg/ast/arena::(Ast)
+use pkg/diag::(Diagnostic)
+use pkg/parser/core
+use pkg/parser/cursor
+use pkg/parser/cursor::(FileKind)
+use pkg/parser/state
+use pkg/parser/state::(DeclContext)
+use pkg/span::(SourceFile)
+use pkg/token::(Token)
+
+-- Result of parsing with error recovery enabled.
+pub type ParseOutput = .{
+    ast: Ast,
+    diagnostics: []Diagnostic,
+}
+
+-- Infers `FileKind::Executable` vs `FileKind::Module` from top-level tokens.
+pub fn infer_file_kind(via source: SourceFile, via tokens: []Token) -> new FileKind {
+    Cursor::infer_file_kind(source, tokens)
+}
+
+-- Parses a tokenized source file strictly, returning the first syntax error on failure.
+pub fn parse(source: SourceFile, tokens: []Token, kind: FileKind) -> new !<Ast, Diagnostic> {
+    let context = if kind == FileKind::Snippet {
+        DeclContext::Snippet
+    } else {
+        DeclContext::Module
+    }
+    let done = {
+        let mut p = State::new_parser(source, tokens, kind, false)
+        let items = Core::parse_sequence(mut p, None, context)?
+        Array::extend(mut p.ast.items, items)
+        p
+    }
+    Ok(done.ast)
+}
+
+-- Parses a tokenized source file with error recovery, collecting all diagnostics.
+pub fn parse_with_recovery(
+    source: SourceFile,
+    tokens: []Token,
+    kind: FileKind,
+) -> new ParseOutput {
+    let context = if kind == FileKind::Snippet {
+        DeclContext::Snippet
+    } else {
+        DeclContext::Module
+    }
+    let done = {
+        let mut p = State::new_parser(source, tokens, kind, true)
+        match Core::parse_sequence(mut p, None, context) {
+            Ok(items) -> Array::extend(mut p.ast.items, items)
+            Err(diag) -> Array::push(mut p.diagnostics, diag)
+        }
+        p
+    }
+    ParseOutput.{ ast: done.ast, diagnostics: done.diagnostics }
+}

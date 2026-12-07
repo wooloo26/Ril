@@ -414,6 +414,13 @@ impl Analyzer<'_> {
             if implicit && inner.reachable {
                 closure.returns.push(output.clone());
             }
+            if closure
+                .storage_flow
+                .as_ref()
+                .is_some_and(|flow| flow.is_redundant(&closure.returns, &closure.updates))
+            {
+                closure.storage_flow = None;
+            }
             seal_call_allocations(
                 &mut self.callback_results,
                 closure

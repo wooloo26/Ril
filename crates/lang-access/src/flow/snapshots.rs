@@ -122,7 +122,134 @@ impl Datum {
         1 + self.roots.len() + self.members.values().map(Self::size).sum::<usize>()
     }
 
-    pub(crate) fn is_pure_fresh_return(&self, allow_internal_reads: bool) -> bool {
+    pub(crate) fn is_plain_immutable(&self) -> bool {
+        !self.result_fresh
+            && self.results().is_empty()
+            && !self.creates_environment()
+            && !self.has_significant_array_layout(true)
+            && self.all_linear().is_empty()
+            && self.latent_effects.is_empty()
+            && self.latent_operations.is_empty()
+            && self.latent_effect_vars.is_empty()
+            && !self.latent_open_effect
+            && !self.latent_direct_open_effect
+            && !self.live_callable_state
+            && !self.uses_ctl_handler
+            && self.invocations.is_empty()
+            && self.capture_paths.is_empty()
+            && self
+                .roots
+                .iter()
+                .all(|r| r.mode == Access::Immutable && r.variant.is_none())
+            && self.origins().all(|origin| {
+                (origin.mode == Access::Immutable || (origin.new && !origin.call_scoped_access))
+                    && !origin.inherits_mode
+                    && origin.reception.is_empty()
+                    && origin.callback_result.is_none()
+                    && origin.snapshot_provider.is_none()
+                    && origin.storage_read.is_none()
+                    && origin.confined.is_none()
+                    && origin.capture.is_none()
+                    && !origin.draft
+            })
+    }
+
+    pub(crate) fn try_compact_immutable(&mut self, is_external: impl Fn(Span) -> bool) -> bool {
+        if (self.members.is_empty() && self.roots.is_empty()) || !self.is_plain_immutable() {
+            return false;
+        }
+        let has_external = self
+            .origins()
+            .any(|origin| !origin.new && is_external(origin.region.source));
+        if has_external {
+            return false;
+        }
+        let mut changed = !self.members.is_empty();
+        self.members.clear();
+        let mut by_kind: BTreeMap<(RegionInstance, bool, bool), Origin> = BTreeMap::new();
+        let orig_len = self.roots.len();
+        for mut origin in std::mem::take(&mut self.roots) {
+            if !origin.branches.is_empty()
+                || !origin.anchor_scopes.is_empty()
+                || origin.variant.is_some()
+                || !origin.dependencies.is_empty()
+                || !origin.region.selection.is_empty()
+                || origin.array_extent.is_some()
+                || origin.from_variable
+                || origin.explicit_share
+                || origin.clone_member
+            {
+                changed = true;
+            }
+            origin.branches.clear();
+            origin.anchor_scopes.clear();
+            origin.variant = None;
+            origin.dependencies.clear();
+            origin.region.selection.clear();
+            origin.array_extent = None;
+            origin.from_variable = false;
+            origin.explicit_share = false;
+            origin.clone_member = false;
+            let key = (origin.region.instance, origin.new, origin.detached_snapshot);
+            by_kind
+                .entry(key)
+                .and_modify(|existing| {
+                    if origin < *existing {
+                        *existing = origin.clone();
+                    }
+                })
+                .or_insert(origin);
+        }
+        let compacted: Vec<Origin> = by_kind.into_values().collect();
+        if compacted.len() != orig_len {
+            changed = true;
+        }
+        self.roots = compacted;
+        changed
+    }
+
+    pub(crate) fn compact_immutable_subtrees(&mut self, is_external: impl Fn(Span) -> bool + Copy) {
+        if self.try_compact_immutable(is_external) {
+            return;
+        }
+        for member in self.members.values_mut() {
+            member.compact_immutable_subtrees(is_external);
+        }
+    }
+
+    pub(crate) fn is_pure_fresh_update(&self, is_external: impl Fn(Span) -> bool) -> bool {
+        !self.creates_environment()
+            && !self.has_significant_array_layout(true)
+            && self.all_linear().is_empty()
+            && self.latent_effects.is_empty()
+            && self.latent_operations.is_empty()
+            && self.latent_effect_vars.is_empty()
+            && !self.latent_open_effect
+            && !self.latent_direct_open_effect
+            && !self.live_callable_state
+            && !self.uses_ctl_handler
+            && self.invocations.is_empty()
+            && self.capture_paths.is_empty()
+            && self.origins().all(|origin| {
+                !is_external(origin.region.source)
+                    && origin.callback_result.is_none()
+                    && origin.snapshot_provider.is_none()
+                    && origin.storage_read.is_none()
+                    && origin.confined.is_none()
+                    && origin.entry_graph.is_none()
+                    && origin.capture.is_none()
+                    && !origin.call_scoped_access
+                    && !origin.inherits_mode
+                    && origin.reception.is_empty()
+                    && (origin.new || origin.mode == Access::Immutable)
+            })
+    }
+
+    pub(crate) fn is_pure_fresh_return(
+        &self,
+        allow_internal_reads: bool,
+        is_external: impl Fn(Span) -> bool,
+    ) -> bool {
         self.requires_new
             && !self.creates_environment()
             && !self.has_significant_array_layout(true)
@@ -138,7 +265,7 @@ impl Datum {
             && self.invocations.is_empty()
             && self.capture_paths.is_empty()
             && self.origins().all(|origin| {
-                (allow_internal_reads || origin.region.instance != RegionInstance::Source)
+                (allow_internal_reads || !is_external(origin.region.source))
                     && origin.callback_result.is_none()
                     && origin.snapshot_provider.is_none()
                     && (allow_internal_reads || origin.storage_read.is_none())
@@ -691,7 +818,13 @@ impl Ledger {
             {
                 return;
             }
-            let value = self.snapshot_call_graph(value);
+            let mut value = self.snapshot_call_graph(value);
+            if matches!(target, StorageTarget::Entry(_)) {
+                let formals = &self.storage_formals;
+                let captures = &self.storage_captures;
+                let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
+                value.compact_immutable_subtrees(is_external);
+            }
             if let Some(flow) = &mut self.storage_flow {
                 flow.push(StorageAction::Write(
                     target,
@@ -800,21 +933,52 @@ impl Ledger {
         ancestors: &mut BTreeSet<(Region, Access)>,
     ) -> Datum {
         let mut snapshot = value.clone();
-        let regions: BTreeSet<_> = value
+        let can_observe_writes = |root: &Origin| {
+            !root.detached_snapshot
+                && (root.mode != Access::Immutable
+                    || root.inherits_mode
+                    || root.forwarded_mode().is_some())
+        };
+        let write_regions: BTreeSet<_> = value
             .roots
             .iter()
-            .filter(|root| !root.detached_snapshot)
+            .filter(|root| can_observe_writes(root))
             .map(|root| (root.region.clone(), root.mode))
             .filter(|root| !ancestors.contains(root))
             .collect();
+        let loop_regions: BTreeSet<_> = if self.loop_members.is_empty() {
+            BTreeSet::new()
+        } else {
+            value
+                .roots
+                .iter()
+                .filter(|root| !root.detached_snapshot)
+                .map(|root| (root.region.clone(), root.mode))
+                .filter(|root| !ancestors.contains(root))
+                .collect()
+        };
+        let regions: BTreeSet<_> = write_regions.union(&loop_regions).cloned().collect();
         ancestors.extend(regions.iter().cloned());
         let mut coordinates: BTreeSet<_> = value.members.keys().cloned().collect();
-        for key in self.replacements.keys().chain(self.loop_members.keys()) {
-            for (region, _) in &regions {
-                if key.overlaps(region)
-                    && let Some(coordinate) = key.selection.get(region.selection.len())
-                {
-                    coordinates.insert(coordinate.clone());
+        if !write_regions.is_empty() {
+            for key in self.replacements.keys() {
+                for (region, _) in &write_regions {
+                    if key.overlaps(region)
+                        && let Some(coordinate) = key.selection.get(region.selection.len())
+                    {
+                        coordinates.insert(coordinate.clone());
+                    }
+                }
+            }
+        }
+        if !loop_regions.is_empty() {
+            for key in self.loop_members.keys() {
+                for (region, _) in &loop_regions {
+                    if key.overlaps(region)
+                        && let Some(coordinate) = key.selection.get(region.selection.len())
+                    {
+                        coordinates.insert(coordinate.clone());
+                    }
                 }
             }
         }
@@ -823,7 +987,15 @@ impl Ledger {
                 value,
                 coordinate.clone(),
                 Mode::Mut,
-                |root| regions.contains(&(root.region.clone(), root.mode)),
+                |root| {
+                    let key = (root.region.clone(), root.mode);
+                    write_regions.contains(&key)
+                        || (loop_regions.contains(&key)
+                            && self
+                                .loop_members
+                                .keys()
+                                .any(|target| target.overlaps(&root.region)))
+                },
                 // A symbolic root already represents its entry graph. During
                 // a snapshot, invent a path only to reach a tracked store.
                 |region| {

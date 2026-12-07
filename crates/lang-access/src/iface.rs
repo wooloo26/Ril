@@ -1158,7 +1158,9 @@ fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
                         .nominal_layout(adt)
                         .is_none_or(|rep| walk(program, &rep, seen))
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 res
             }
             _ => true,
@@ -1192,7 +1194,9 @@ fn compute_equatable(program: &TypedProgram, ty: &Ty) -> bool {
                         .nominal_layout(adt)
                         .is_none_or(|rep| walk(program, &rep, seen))
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 res
             }
             _ => true,
@@ -1229,7 +1233,9 @@ fn compute_clonable(program: &TypedProgram, ty: &Ty) -> bool {
                         .nominal_layout(adt)
                         .is_none_or(|rep| walk(program, &rep, seen))
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 res
             }
             _ => true,
@@ -1273,7 +1279,9 @@ fn compute_meta_exportable(program: &TypedProgram, ty: &Ty) -> bool {
                         .nominal_layout(adt)
                         .is_none_or(|rep| walk(program, &rep, seen))
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 res
             }
             _ => true,
@@ -1310,7 +1318,9 @@ fn compute_has_live_members(program: &TypedProgram, ty: &Ty) -> bool {
                         .nominal_layout(adt)
                         .is_some_and(|rep| walk(program, &rep, seen))
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 res
             }
             _ => false,

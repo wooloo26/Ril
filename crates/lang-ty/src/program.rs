@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
@@ -100,6 +101,10 @@ pub struct AdtTables {
     pub(crate) record_adts: HashSet<DefinitionId>,
     pub field_visibilities: HashMap<DefinitionId, BTreeMap<String, RepVisibility>>,
     pub mutable_invariant_adts: HashSet<DefinitionId>,
+    pub non_generic_known: HashSet<DefinitionId>,
+    pub non_generic_must_consume: HashSet<DefinitionId>,
+    pub non_generic_may_carry_result: HashSet<DefinitionId>,
+    pub non_generic_carries_callable: HashSet<DefinitionId>,
 }
 
 /// Cross-package `.rili` imported type metadata passed before type checking.
@@ -419,10 +424,12 @@ impl TypedProgram {
                     }
                 }
                 if seen.insert(adt.definition) {
-                    if let Some(rep) = self.nominal_layout(adt) {
+                    if let Some(rep) = self.nominal_layout_ref(adt) {
                         self.collect_type_params_inner(&rep, out, seen);
                     }
-                    seen.remove(&adt.definition);
+                    if !adt.arguments.is_empty() {
+                        seen.remove(&adt.definition);
+                    }
                 }
             }
             _ => {}
@@ -430,7 +437,7 @@ impl TypedProgram {
     }
 
     pub fn is_must_consume(&self, ty: &Ty) -> bool {
-        self.is_must_consume_inner(ty, &mut Vec::new())
+        self.is_must_consume_inner(ty, &mut Vec::new(), &mut HashSet::new())
     }
 
     pub fn type_param_in_must_consume_position(&self, ty: &Ty, target: DefinitionId) -> bool {
@@ -439,19 +446,26 @@ impl TypedProgram {
             ty: &Ty,
             target: DefinitionId,
             active: &mut Vec<Arc<Adt>>,
+            visited: &mut HashSet<DefinitionId>,
         ) -> bool {
             match ty {
                 Ty::Param(id) => *id == target,
                 Ty::Callable(_) => false,
-                Ty::Array(item) => walk(program, &item.ty, target, active),
+                Ty::Array(item) => walk(program, &item.ty, target, active, visited),
                 Ty::Map(k, v) => {
-                    walk(program, k, target, active) || walk(program, &v.ty, target, active)
+                    walk(program, k, target, active, visited)
+                        || walk(program, &v.ty, target, active, visited)
                 }
-                Ty::Tuple(items) => items.iter().any(|m| walk(program, &m.ty, target, active)),
+                Ty::Tuple(items) => items
+                    .iter()
+                    .any(|m| walk(program, &m.ty, target, active, visited)),
                 Ty::Record(fields, _) => fields
                     .values()
-                    .any(|m| walk(program, &m.ty, target, active)),
+                    .any(|m| walk(program, &m.ty, target, active, visited)),
                 Ty::Adt(adt) => {
+                    if adt.arguments.is_empty() && !visited.insert(adt.definition) {
+                        return false;
+                    }
                     if active
                         .iter()
                         .rev()
@@ -467,17 +481,19 @@ impl TypedProgram {
                         indices.iter().any(|&i| {
                             matches!(
                                 adt.arguments.get(i),
-                                Some(GenericValue::Type(inner)) if walk(program, inner, target, active)
+                                Some(GenericValue::Type(inner))
+                                    if walk(program, inner, target, active, visited)
                             )
                         })
                     } else if adt.kind == AdtKind::Nominal {
                         program
-                            .nominal_layout(adt)
-                            .is_some_and(|rep| walk(program, &rep, target, active))
-                    } else if let Some(payloads) = program.sum_variant_payloads_instantiated(adt) {
-                        payloads
-                            .iter()
-                            .any(|payload| walk(program, payload, target, active))
+                            .nominal_layout_ref(adt)
+                            .is_some_and(|rep| walk(program, &rep, target, active, visited))
+                    } else if let Some(variants) = program.sum_variants_ref(adt) {
+                        variants
+                            .values()
+                            .flatten()
+                            .any(|payload| walk(program, payload, target, active, visited))
                     } else {
                         false
                     };
@@ -487,10 +503,15 @@ impl TypedProgram {
                 _ => false,
             }
         }
-        walk(self, ty, target, &mut Vec::new())
+        walk(self, ty, target, &mut Vec::new(), &mut HashSet::new())
     }
 
-    fn is_must_consume_inner(&self, ty: &Ty, active: &mut Vec<Arc<Adt>>) -> bool {
+    fn is_must_consume_inner(
+        &self,
+        ty: &Ty,
+        active: &mut Vec<Arc<Adt>>,
+        visited: &mut HashSet<DefinitionId>,
+    ) -> bool {
         match ty {
             Ty::Callable(c) => c.is_ctl,
             Ty::Adt(adt) => {
@@ -499,6 +520,13 @@ impl TypedProgram {
                     || self.adts.sum_must_consume.contains(&adt.definition)
                 {
                     return true;
+                }
+                if adt.arguments.is_empty() && self.adts.non_generic_known.contains(&adt.definition)
+                {
+                    return self.adts.non_generic_must_consume.contains(&adt.definition);
+                }
+                if adt.arguments.is_empty() && !visited.insert(adt.definition) {
+                    return false;
                 }
                 if active
                     .iter()
@@ -509,46 +537,58 @@ impl TypedProgram {
                     return false;
                 }
                 active.push(Arc::clone(adt));
-                let result = if let Some(indices) =
-                    self.imported.must_consume_params.get(&adt.definition)
-                {
-                    indices.iter().any(|&i| {
+                let result =
+                    if let Some(indices) = self.imported.must_consume_params.get(&adt.definition) {
+                        indices.iter().any(|&i| {
                             matches!(
                                 adt.arguments.get(i),
-                                Some(GenericValue::Type(inner)) if self.is_must_consume_inner(inner, active)
+                                Some(GenericValue::Type(inner))
+                                    if self.is_must_consume_inner(inner, active, visited)
                             )
                         })
-                } else if adt.kind == AdtKind::Nominal {
-                    self.nominal_layout(adt)
-                        .is_some_and(|rep| self.is_must_consume_inner(&rep, active))
-                } else if let Some(payloads) = self.sum_variant_payloads_instantiated(adt) {
-                    payloads
-                        .iter()
-                        .any(|payload| self.is_must_consume_inner(payload, active))
-                } else {
-                    false
-                };
+                    } else if adt.kind == AdtKind::Nominal {
+                        self.nominal_layout_ref(adt)
+                            .is_some_and(|rep| self.is_must_consume_inner(&rep, active, visited))
+                    } else if let Some(variants) = self.sum_variants_ref(adt) {
+                        variants
+                            .values()
+                            .flatten()
+                            .any(|payload| self.is_must_consume_inner(payload, active, visited))
+                    } else {
+                        false
+                    };
                 active.pop();
                 result
             }
-            Ty::Refined(base, _) => self.is_must_consume_inner(base, active),
-            Ty::Array(item) => self.is_must_consume_inner(&item.ty, active),
+            Ty::Refined(base, _) => self.is_must_consume_inner(base, active, visited),
+            Ty::Array(item) => self.is_must_consume_inner(&item.ty, active, visited),
             Ty::Map(key, item) => {
-                self.is_must_consume_inner(key, active)
-                    || self.is_must_consume_inner(&item.ty, active)
+                self.is_must_consume_inner(key, active, visited)
+                    || self.is_must_consume_inner(&item.ty, active, visited)
             }
             Ty::Tuple(items) => items
                 .iter()
-                .any(|item| self.is_must_consume_inner(&item.ty, active)),
+                .any(|item| self.is_must_consume_inner(&item.ty, active, visited)),
             Ty::Record(fields, _) => fields
                 .values()
-                .any(|item| self.is_must_consume_inner(&item.ty, active)),
+                .any(|item| self.is_must_consume_inner(&item.ty, active, visited)),
             _ => false,
         }
     }
 
+    pub fn sum_variants_ref(&self, adt: &Adt) -> Option<Cow<'_, BTreeMap<String, Vec<Ty>>>> {
+        let variants = self.adts.sum_variant_payloads.get(&adt.definition)?;
+        if adt.arguments.is_empty() {
+            return Some(Cow::Borrowed(variants));
+        }
+        self.sum_variants_instantiated(adt).map(Cow::Owned)
+    }
+
     pub fn sum_variants_instantiated(&self, adt: &Adt) -> Option<BTreeMap<String, Vec<Ty>>> {
         let variants = self.adts.sum_variant_payloads.get(&adt.definition)?;
+        if adt.arguments.is_empty() {
+            return Some(variants.clone());
+        }
         let definition = self.hir.definition(adt.definition);
         let ast = &self.hir.file(definition.name.span.file).ast;
         let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(definition.stmt?).value.kind
@@ -607,8 +647,19 @@ impl TypedProgram {
         param.callable_mode_with(is_value)
     }
 
+    pub fn nominal_layout_ref(&self, adt: &Adt) -> Option<Cow<'_, Ty>> {
+        let layout = self.adts.nominal_layouts.get(&adt.definition)?;
+        if adt.arguments.is_empty() {
+            return Some(Cow::Borrowed(layout));
+        }
+        self.nominal_layout(adt).map(Cow::Owned)
+    }
+
     pub fn nominal_layout(&self, adt: &Adt) -> Option<Ty> {
         let layout = self.adts.nominal_layouts.get(&adt.definition)?;
+        if adt.arguments.is_empty() {
+            return Some(layout.clone());
+        }
         let definition = self.hir.definition(adt.definition);
         let ast = &self.hir.file(definition.name.span.file).ast;
         let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(definition.stmt?).value.kind
@@ -680,6 +731,142 @@ impl TypedProgram {
             vec![label.to_owned()]
         } else {
             leaves
+        }
+    }
+
+    pub(crate) fn precompute_adt_predicates(&mut self) {
+        let mut candidates: Vec<DefinitionId> = self
+            .adts
+            .nominal_layouts
+            .keys()
+            .chain(self.adts.sum_variant_payloads.keys())
+            .copied()
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let non_generic: Vec<(DefinitionId, bool)> = candidates
+            .into_iter()
+            .filter_map(|id| {
+                let def = self.hir.definition(id);
+                let stmt = def.stmt?;
+                match &self.hir.file(def.name.span.file).ast.stmt(stmt).value.kind {
+                    lang_syntax::syntax::StmtKind::Type(decl) if decl.generics.is_empty() => {
+                        Some((id, decl.is_linear))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let mut must_consume = HashSet::new();
+        let mut may_carry_result = HashSet::new();
+        let mut carries_callable = HashSet::new();
+        for &(id, is_linear) in &non_generic {
+            let dummy = Adt {
+                definition: id,
+                kind: if self.adts.nominal_layouts.contains_key(&id) {
+                    AdtKind::Nominal
+                } else {
+                    AdtKind::Sum
+                },
+                rep_vis: RepVisibility::Transparent,
+                is_linear,
+                defining_scope: self.hir.definition(id).scope,
+                visibility: lang_syntax::syntax::Visibility::Public,
+                arguments: Vec::new(),
+            };
+            let ty = Ty::Adt(Arc::new(dummy));
+            if self.is_must_consume(&ty) {
+                must_consume.insert(id);
+            }
+            if self.ty_may_carry_result_any_scope(&ty, &mut HashSet::new()) {
+                may_carry_result.insert(id);
+            }
+            if self.ty_may_carry_callable(&ty, &mut HashSet::new()) {
+                carries_callable.insert(id);
+            }
+        }
+        self.adts.non_generic_must_consume = must_consume;
+        self.adts.non_generic_may_carry_result = may_carry_result;
+        self.adts.non_generic_carries_callable = carries_callable;
+        self.adts.non_generic_known = non_generic.into_iter().map(|(id, _)| id).collect();
+    }
+
+    fn ty_may_carry_result_any_scope(&self, ty: &Ty, visited: &mut HashSet<DefinitionId>) -> bool {
+        if ty.is_result(&self.hir) {
+            return true;
+        }
+        match ty {
+            Ty::Refined(base, _) => self.ty_may_carry_result_any_scope(base, visited),
+            Ty::Array(m) => self.ty_may_carry_result_any_scope(&m.ty, visited),
+            Ty::Map(k, m) => {
+                self.ty_may_carry_result_any_scope(k, visited)
+                    || self.ty_may_carry_result_any_scope(&m.ty, visited)
+            }
+            Ty::Tuple(ms) => ms
+                .iter()
+                .any(|m| self.ty_may_carry_result_any_scope(&m.ty, visited)),
+            Ty::Record(fs, _) => fs
+                .values()
+                .any(|m| self.ty_may_carry_result_any_scope(&m.ty, visited)),
+            Ty::Adt(adt) if visited.insert(adt.definition) => {
+                let res = if let Some(layout) = self.nominal_layout_ref(adt) {
+                    self.ty_may_carry_result_any_scope(&layout, visited)
+                } else if let Some(variants) = self.sum_variants_ref(adt) {
+                    variants
+                        .values()
+                        .flatten()
+                        .any(|p| self.ty_may_carry_result_any_scope(p, visited))
+                } else {
+                    false
+                };
+                if !adt.arguments.is_empty() {
+                    visited.remove(&adt.definition);
+                }
+                res
+            }
+            _ => false,
+        }
+    }
+
+    fn ty_may_carry_callable(&self, ty: &Ty, visited: &mut HashSet<DefinitionId>) -> bool {
+        match ty {
+            Ty::Callable(_) | Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                true
+            }
+            Ty::Record(fs, open) => {
+                *open
+                    || fs
+                        .values()
+                        .any(|f| self.ty_may_carry_callable(&f.ty, visited))
+            }
+            Ty::Tuple(fs) => fs
+                .iter()
+                .any(|f| self.ty_may_carry_callable(&f.ty, visited)),
+            Ty::Array(m) => self.ty_may_carry_callable(&m.ty, visited),
+            Ty::Map(k, m) => {
+                self.ty_may_carry_callable(k, visited) || self.ty_may_carry_callable(&m.ty, visited)
+            }
+            Ty::Draft(inner) | Ty::Refined(inner, _) => self.ty_may_carry_callable(inner, visited),
+            Ty::Adt(adt) => {
+                if !visited.insert(adt.definition) {
+                    return false;
+                }
+                let res = if let Some(layout) = self.nominal_layout_ref(adt) {
+                    self.ty_may_carry_callable(&layout, visited)
+                } else if let Some(variants) = self.sum_variants_ref(adt) {
+                    variants
+                        .values()
+                        .flatten()
+                        .any(|p| self.ty_may_carry_callable(p, visited))
+                } else {
+                    true
+                };
+                if !adt.arguments.is_empty() {
+                    visited.remove(&adt.definition);
+                }
+                res
+            }
+            _ => false,
         }
     }
 

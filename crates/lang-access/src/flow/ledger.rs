@@ -58,10 +58,14 @@ impl Ledger {
             age_value(datum);
             datum.fold_old_allocations(&mut self.loop_members);
         }
+        let formals = self.storage_formals.clone();
+        let captures = self.storage_captures.clone();
+        let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
         for (mut slot, mut member) in std::mem::take(&mut self.loop_members) {
             slot.age_allocation(local(slot.source));
             age_value(&mut member);
             member.fold_old_allocations(&mut self.loop_members);
+            member.compact_immutable_subtrees(is_external);
             merge_member(&mut self.loop_members, slot, member);
         }
         for (mut region, mut update) in std::mem::take(&mut self.replacements) {
@@ -69,6 +73,7 @@ impl Ledger {
             update.definite &= !region.summarized();
             age_value(&mut update.value);
             update.value.fold_old_allocations(&mut self.loop_members);
+            update.value.compact_immutable_subtrees(is_external);
             self.replacements
                 .entry(region)
                 .and_modify(|prior| {
@@ -80,10 +85,12 @@ impl Ledger {
         for update in self.capture_updates.values_mut() {
             age_value(&mut update.value);
             update.value.fold_old_allocations(&mut self.loop_members);
+            update.value.compact_immutable_subtrees(is_external);
         }
         for sample in self.storage_samples.values_mut() {
             age_value(sample);
             sample.fold_old_allocations(&mut self.loop_members);
+            sample.compact_immutable_subtrees(is_external);
         }
         if self.storage_flow != entry.storage_flow
             && let Some(flow) = &mut self.storage_flow
@@ -245,12 +252,16 @@ impl Ledger {
                 .collect()
         };
         self.merge_pending_paths(prior, &alternatives);
+        let formals = &self.storage_formals;
+        let captures = &self.storage_captures;
+        let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
         for (id, slot) in &mut self.slots {
-            if let Some(value) = alternatives
+            if let Some(mut value) = alternatives
                 .iter()
                 .filter_map(|branch| branch.slots.get(id).map(|slot| slot.value.clone()))
                 .reduce(Datum::joined)
             {
+                value.compact_immutable_subtrees(is_external);
                 slot.value = value;
             }
         }
@@ -281,12 +292,19 @@ impl Ledger {
         self.capture_updates = if alternatives.is_empty() {
             prior.capture_updates.clone()
         } else {
-            Self::join_updates(
+            let mut merged = Self::join_updates(
                 alternatives
                     .iter()
                     .map(|branch| &branch.capture_updates)
                     .collect(),
-            )
+            );
+            let formals = &self.storage_formals;
+            let captures = &self.storage_captures;
+            let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
+            for update in merged.values_mut() {
+                update.value.compact_immutable_subtrees(is_external);
+            }
+            merged
         };
         self.drafts = prior
             .drafts
@@ -318,6 +336,12 @@ impl Ledger {
             let mut members = BTreeMap::new();
             for (slot, member) in alternatives.iter().flat_map(|branch| &branch.loop_members) {
                 merge_member(&mut members, slot.clone(), member.clone());
+            }
+            let formals = &self.storage_formals;
+            let captures = &self.storage_captures;
+            let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
+            for member in members.values_mut() {
+                member.compact_immutable_subtrees(is_external);
             }
             members
         };
@@ -374,12 +398,19 @@ impl Ledger {
             self.replacements.clone_from(&prior.replacements);
             return;
         }
-        self.replacements = Self::join_updates(
+        let mut merged = Self::join_updates(
             alternatives
                 .iter()
                 .map(|branch| &branch.replacements)
                 .collect(),
         );
+        let formals = &self.storage_formals;
+        let captures = &self.storage_captures;
+        let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
+        for update in merged.values_mut() {
+            update.value.compact_immutable_subtrees(is_external);
+        }
+        self.replacements = merged;
     }
 
     pub(crate) fn join_updates(
@@ -480,9 +511,11 @@ impl Ledger {
             || slot.capture_paths.keys().any(|path| {
                 self.capture_owner == Some(path.owner) && path.region.append_parent().is_some()
             });
-        // The first relative append needs its own ordered step. Capture
-        // preceding transfers before adding the append to the ledger.
-        if publishes && tracked_append && self.storage_flow.is_none() {
+        // The first relative append needs its own ordered step when it carries
+        // results, linearity, or live authority. Plain immutable elements are
+        // summarized directly by the replacement map without building a trace.
+        if publishes && tracked_append && self.storage_flow.is_none() && !value.is_plain_immutable()
+        {
             self.storage_flow = Some(self.storage_prefix());
         }
         let mut writes = BTreeMap::new();
@@ -561,6 +594,12 @@ impl Ledger {
                     &value,
                     strong_store,
                 );
+                if let Some(entry) = self.capture_updates.get_mut(&path.region) {
+                    let formals = &self.storage_formals;
+                    let captures = &self.storage_captures;
+                    let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
+                    entry.value.compact_immutable_subtrees(is_external);
+                }
                 if let Some(parent) = path.region.append_parent() {
                     if !captured_append_covered {
                         let single_append = definite
@@ -659,7 +698,13 @@ impl Ledger {
     }
 
     pub(super) fn replace_region(&mut self, region: &Region, value: &Datum, definite: bool) {
+        let formals = &self.storage_formals;
+        let captures = &self.storage_captures;
+        let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
         Self::record_replacement(&mut self.replacements, region, value, definite);
+        if let Some(entry) = self.replacements.get_mut(region) {
+            entry.value.compact_immutable_subtrees(is_external);
+        }
     }
 
     pub(super) fn record_replacement(

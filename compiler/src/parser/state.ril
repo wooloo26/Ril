@@ -1,0 +1,719 @@
+-- Core parser state, transactional checkpoint/rollback, and shared delimiter, layout,
+-- mode, operator, and identifier parsing primitives.
+
+use std/array
+use pkg/ast/arena
+use pkg/ast/arena::(Ast, AstLen)
+use pkg/ast/ids::(Mode, Name)
+use pkg/ast/ids
+use pkg/diag
+use pkg/diag::(Code, Diagnostic)
+use pkg/parser/cursor
+use pkg/parser/cursor::(FileKind, TokenCursor)
+use pkg/span::(SourceFile, Span)
+use pkg/span as SpanMod
+use pkg/token
+use pkg/token::(IdentKind, Kind, Kw, Token, Word)
+
+-- Generic-argument angle disambiguation mode for path parsing.
+pub type Angle {
+    TypeAngle
+    ExprAngle
+    NoAngle
+}
+
+-- Active delimiter layout mode (`List` skips newlines implicitly; `Block` does not).
+pub type Layout {
+    List
+    Block
+}
+
+-- Statement sequence parsing context.
+pub type DeclContext {
+    Module
+    Sub
+    Snippet
+    Block
+    BlockWhere
+    GuardWhere
+    SignatureWhere
+    LoopWhere
+}
+
+-- Open delimiter stack frame.
+pub type Delimiter = .{
+    close: str,
+    opening: Span,
+    layout: Layout,
+}
+
+-- Context flags governing expression parsing.
+pub type ExprContext = .{
+    angle: bool,
+    stop_at_as: bool,
+    allow_range: bool,
+    in_range: bool,
+    slice: bool,
+    static_only: bool,
+}
+
+-- Default expression context.
+pub fn default_expr_ctx() -> new ExprContext {
+    ExprContext.{
+        angle: false,
+        stop_at_as: false,
+        allow_range: false,
+        in_range: false,
+        slice: false,
+        static_only: false,
+    }
+}
+
+-- Truncates the open delimiter stack back to `depth` during error recovery.
+pub fn truncate_delimiters(mut p: Parser, depth: int) -> () {
+    pop_to_len(mut p.delimiters, depth)
+}
+
+-- Saved parser snapshot for speculative rollback.
+pub type AstCheckpoint = .{
+    pos: int,
+    last: Span,
+    delimiters: int,
+    ast: AstLen,
+    diagnostics: int,
+    recover: bool,
+}
+
+-- Mutable parser state for a single source file (nominal record for O(1) type identity).
+pub type Parser(.{
+    source: SourceFile,
+    tokens: []Token,
+    mut cur: TokenCursor,
+    mut ast: Ast,
+    mut delimiters: []Delimiter,
+    var last: Span,
+    kind: FileKind,
+    var depth: int,
+    var recover: bool,
+    var allow_record_field_vis: bool,
+    mut diagnostics: []Diagnostic,
+})
+
+-- Creates a new `Parser` initialized at token index `0`.
+pub fn new_parser(
+    source: SourceFile,
+    tokens: []Token,
+    kind: FileKind,
+    recover: bool,
+) &return(source, tokens, kind) -> new Parser {
+    Parser::(
+        .{
+            source,
+            tokens,
+            cur: Cursor::make_cursor(tokens),
+            ast: Arena::empty(),
+            delimiters: [],
+            last: SpanMod::span(source, 0, 0),
+            kind,
+            depth: 0,
+            recover,
+            allow_record_field_vis: false,
+            diagnostics: [],
+        },
+    )
+}
+
+-- Saves a speculative rollback checkpoint and temporarily disables error recovery.
+pub fn checkpoint(mut p: Parser) -> new AstCheckpoint {
+    let prev_recover = p.recover
+    p.recover = false
+    AstCheckpoint.{
+        pos: Cursor::pos(ref p.cur),
+        last: SpanMod::copy_span(p.last),
+        delimiters: len(ref p.delimiters),
+        ast: Arena::snapshot_len(ref p.ast),
+        diagnostics: len(ref p.diagnostics),
+        recover: prev_recover,
+    }
+}
+
+-- Commits a speculative parse, restoring the prior recovery flag.
+pub fn commit(mut p: Parser, cp: AstCheckpoint) -> () {
+    p.recover = cp.recover
+}
+
+fn pop_to_len<T>(mut xs: []T, target: int) -> () {
+    let cur = len(ref xs)
+    if cur > target {
+        let count = cur - target
+        recur 0..count as i {
+            let _ = Array::pop(mut xs)
+            recur(i + 1)
+        }
+    }
+}
+
+-- Rolls back cursor, delimiters, AST arena, diagnostics, and recovery flag to `cp`.
+pub fn rollback(mut p: Parser, cp: AstCheckpoint) -> () {
+    Cursor::set_pos(mut p.cur, cp.pos)
+    p.last = cp.last
+    pop_to_len(mut p.delimiters, cp.delimiters)
+    Arena::truncate(mut p.ast, cp.ast)
+    pop_to_len(mut p.diagnostics, cp.diagnostics)
+    p.recover = cp.recover
+}
+
+-- Returns the token at absolute index `idx`, or `None`.
+pub fn token_at(via p: Parser, idx: int) &return(p) -> new ?Token {
+    if in(idx, 0..len(p.tokens)) {
+        Some(p.tokens[idx])
+    } else {
+        None
+    }
+}
+
+-- Returns the current token at cursor position (or synthetic `Eof`).
+pub fn current(via p: Parser) &return(p) -> new Token {
+    let idx = Cursor::pos(ref p.cur)
+    if in(idx, 0..len(p.tokens)) {
+        let tok = p.tokens[idx]
+        Token.{ kind: tok.kind, span: SpanMod::copy_span(tok.span), tight_left: tok.tight_left }
+    } else {
+        let end = len(p.source.data)
+        Token.{
+            kind: Kind::Eof,
+            span: SpanMod::span(p.source, end, end),
+            tight_left: false,
+        }
+    }
+}
+
+-- Returns the token at `pos + offset`, or `None`.
+pub fn peek_token(via p: Parser, offset: int) &return(p) -> new ?Token {
+    let idx = Cursor::pos(ref p.cur) + offset
+    if in(idx, 0..len(p.tokens)) {
+        Some(p.tokens[idx])
+    } else {
+        None
+    }
+}
+
+-- Returns the source text of the current token.
+pub fn text(via p: Parser) -> str {
+    Token::token_text(p.source, current(p))
+}
+
+-- Returns the source text of the next token (`pos + 1`), or `""`.
+pub fn next_text(via p: Parser) -> str {
+    match peek_token(p, 1) {
+        Some(tok) -> Token::token_text(p.source, tok)
+        None -> ""
+    }
+}
+
+-- Reports whether the current token has kind `k`.
+pub fn at_kind(via p: Parser, k: Kind) -> bool {
+    current(p).kind == k
+}
+
+-- Reports whether the current token has kind `k` and is tightly attached on the left.
+pub fn tight_kind(via p: Parser, k: Kind) -> bool {
+    let tok = current(p)
+    tok.kind == k && tok.tight_left
+}
+
+-- Reports whether the next two tokens are `a` followed tightly by `b`.
+pub fn at_glue(via p: Parser, a: Kind, b: Kind) -> bool {
+    Cursor::cursor_glue_at(ref p.cur, 0, a, b)
+}
+
+-- Reports whether the next three tokens are `a`, tight `b`, tight `c`.
+pub fn at_glue3(via p: Parser, a: Kind, b: Kind, c: Kind) -> bool {
+    if !at_glue(p, a, b) {
+        return false
+    }
+    match peek_token(p, 2) {
+        Some(t) -> t.kind == c && t.tight_left
+        None -> false
+    }
+}
+
+-- Reports whether the cursor is at `^mut`.
+pub fn at_shared_mut(via p: Parser) -> bool {
+    at_glue(p, Kind::Caret, Kind::Keyword(Kw::Mut))
+}
+
+-- Reports whether the current token's text equals `want` (excluding string chunks / interpolation ends).
+pub fn is_text(via p: Parser, want: str) -> bool {
+    let tok = current(p)
+    if tok.kind == Kind::StringChunk || tok.kind == Kind::InterpolationEnd {
+        return false
+    }
+    Token::token_text(p.source, tok) == want
+}
+
+-- Reports whether `is_text(p, want)` holds and the token is tightly attached on the left.
+pub fn tight_text(via p: Parser, want: str) -> bool {
+    is_text(p, want) && current(p).tight_left
+}
+
+-- Consumes the current token (stopping at `Eof`) and returns its fresh detached `Span`.
+pub fn bump_span(mut p: Parser) -> new Span {
+    let idx = Cursor::pos(ref p.cur)
+    if in(idx, 0..len(p.tokens)) {
+        let tok = p.tokens[idx]
+        let sp = SpanMod::copy_span(tok.span)
+        if tok.kind != Kind::Eof {
+            p.last = sp
+            Cursor::advance(mut p.cur)
+        }
+        SpanMod::copy_span(sp)
+    } else {
+        let end = len(p.source.data)
+        SpanMod::span(p.source, end, end)
+    }
+}
+
+-- Consumes the current token (stopping at `Eof`) and returns its text and fresh `Span`.
+pub fn bump_text_span(mut p: Parser) -> new (str, Span) {
+    let sp = bump_span(mut p)
+    (SpanMod::slice_span(p.source, sp), sp)
+}
+
+-- Consumes `count` tokens (`count >= 1`) and returns their joined span.
+pub fn bump_tokens(mut p: Parser, count |> 1..) -> new Span {
+    let first = bump_span(mut p)
+    let last_sp = recur 1..count as i, first as acc {
+        recur(i + 1, bump_span(mut p))
+    } else {
+        acc
+    }
+    SpanMod::join(first, last_sp)
+}
+
+-- Consumes the current token if its kind is `k`.
+pub fn eat_kind(mut p: Parser, k: Kind) -> bool {
+    if at_kind(ref p, k) {
+        let _ = bump_span(mut p)
+        true
+    } else {
+        false
+    }
+}
+
+-- Consumes the current token if `is_text(p, want)`.
+pub fn eat_text(mut p: Parser, want: str) -> bool {
+    if is_text(ref p, want) {
+        let _ = bump_span(mut p)
+        true
+    } else {
+        false
+    }
+}
+
+-- Consumes tight pair `(a, b)` and returns its joined span.
+pub fn eat_glue(mut p: Parser, a: Kind, b: Kind) -> new ?Span {
+    if at_glue(ref p, a, b) {
+        Some(bump_tokens(mut p, 2))
+    } else {
+        None
+    }
+}
+
+-- Consumes `^mut` and returns its joined span.
+pub fn eat_shared_mut(mut p: Parser) -> new ?Span {
+    eat_glue(mut p, Kind::Caret, Kind::Keyword(Kw::Mut))
+}
+
+-- Skips zero or more `Kind::Newline` tokens.
+pub fn skip_lines(mut p: Parser) -> () {
+    let start = Cursor::pos(ref p.cur)
+    let end = Cursor::skip_newlines_from(ref p.cur, start)
+    if end > start {
+        if in(end - 1, 0..len(p.tokens)) {
+            p.last = SpanMod::copy_span(p.tokens[end - 1].span)
+        }
+        Cursor::set_pos(mut p.cur, end)
+    }
+}
+
+-- Skips newlines when inside a `Layout::List` delimiter.
+pub fn layout(mut p: Parser) -> () {
+    let n = len(ref p.delimiters)
+    if n > 0 && p.delimiters[n - 1].layout == Layout::List {
+        skip_lines(mut p)
+    }
+}
+
+-- Skips newlines if the first non-newline token satisfies `accepts(p, idx)`.
+pub fn continue_lines(mut p: Parser, via accepts: fn(ref Parser, int) @& -> bool) -> () {
+    if !at_kind(ref p, Kind::Newline) {
+        return ()
+    }
+    let next_idx = Cursor::skip_newlines_from(ref p.cur, Cursor::pos(ref p.cur))
+    if accepts(ref p, next_idx) {
+        skip_lines(mut p)
+    }
+}
+
+-- Consumes one or more `;` or newline separators, returning `true` if any were consumed.
+pub fn separators(mut p: Parser) -> bool {
+    let initial = Cursor::pos(ref p.cur)
+    -- lint: allow(may_diverge) -- cursor strictly advances by 1 token per iteration
+    recur {
+        if at_kind(ref p, Kind::Semi) || at_kind(ref p, Kind::Newline) {
+            let _ = bump_span(mut p)
+            recur()
+        }
+    }
+    Cursor::pos(ref p.cur) != initial
+}
+
+-- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
+pub fn peek_binary_op(via p: Parser) -> new ?(str, int) {
+    match {
+        at_glue3(p, Kind::Lt, Kind::Lt, Kind::Eq) -> return Some(("<<=", 3))
+        at_glue3(p, Kind::Gt, Kind::Gt, Kind::Eq) -> return Some((">>=", 3))
+        at_glue(p, Kind::Lt, Kind::Lt) -> return Some(("<<", 2))
+        at_glue(p, Kind::Gt, Kind::Gt) -> return Some((">>", 2))
+        at_glue(p, Kind::Lt, Kind::Eq) -> return Some(("<=", 2))
+        at_glue(p, Kind::Gt, Kind::Eq) -> return Some((">=", 2))
+        at_glue(p, Kind::Question, Kind::Question) -> return Some(("??", 2))
+        _ -> ()
+    }
+    let op = match current(p).kind {
+        Kind::PipePipe -> "||"
+        Kind::AmpAmp -> "&&"
+        Kind::Pipe -> "|"
+        Kind::Caret if !at_shared_mut(p) -> "^"
+        Kind::Amp -> "&"
+        Kind::EqEq -> "=="
+        Kind::BangEq -> "!="
+        Kind::Lt -> "<"
+        Kind::Gt -> ">"
+        Kind::Plus -> "+"
+        Kind::Minus -> "-"
+        Kind::Star -> "*"
+        Kind::Slash -> "/"
+        Kind::Percent -> "%"
+        Kind::Eq -> "="
+        Kind::PlusEq -> "+="
+        Kind::MinusEq -> "-="
+        Kind::StarEq -> "*="
+        Kind::SlashEq -> "/="
+        Kind::PercentEq -> "%="
+        Kind::AmpEq -> "&="
+        Kind::PipeEq -> "|="
+        Kind::CaretEq -> "^="
+        Kind::DotDot -> ".."
+        Kind::DotDotEq -> "..="
+        Kind::PipeGt -> "|>"
+        Kind::Keyword(Kw::As) -> "as"
+        _ -> return None
+    }
+    Some((op, 1))
+}
+
+-- Constructs a diagnostic at `sp`.
+pub fn make_error(code: Code, sp: Span, message: str) &return(code, sp) -> new Diagnostic {
+    Diag::error(code, sp, message)
+}
+
+-- Produces an unexpected-token / unclosed-delimiter / mismatched-delimiter diagnostic.
+pub fn unexpected(via p: Parser, message: str) -> new Diagnostic {
+    let tok = current(p)
+    let tok_sp = SpanMod::copy_span(tok.span)
+    let dn = len(ref p.delimiters)
+    if tok.kind == Kind::Eof {
+        if dn > 0 {
+            let d = p.delimiters[dn - 1]
+            let open_sp = SpanMod::copy_span(d.opening)
+            return Diag::error(Code::E0122, open_sp, "unclosed delimiter, expected {d.close}")
+        }
+        return Diag::error(Code::E0121, tok_sp, message)
+    }
+    let is_close = tok.kind == Kind::RightParen || tok.kind == Kind::RightBracket ||
+        tok.kind == Kind::RightBrace
+    if is_close {
+        let tok_txt = text(p)
+        let matches_top = dn > 0 && p.delimiters[dn - 1].close == tok_txt
+        if !matches_top {
+            return Diag::error(Code::E0123, tok_sp, "mismatched closing delimiter {tok_txt}")
+        }
+    }
+    Diag::error(Code::E0120, tok_sp, message)
+}
+
+-- Requires the current token to have exact text `want`, emitting `E0124` for missing `->`/`=`/`:`.
+pub fn require_text(mut p: Parser, want: str) -> new !<Span, Diagnostic> {
+    if is_text(ref p, want) {
+        return Ok(bump_span(mut p))
+    }
+    let msg = "expected \"{want}\""
+    let diag = unexpected(ref p, msg)
+    if diag.code == Code::E0120 && (want == "->" || want == "=" || want == ":") {
+        let sp = SpanMod::copy_span(current(ref p).span)
+        return Err(Diag::error(Code::E0124, sp, msg))
+    }
+    Err(diag)
+}
+
+-- Opens a balanced delimiter and pushes it onto the delimiter stack.
+pub fn open_delim(
+    mut p: Parser,
+    open_txt: str,
+    close_txt: str,
+    lay: Layout,
+) -> new !<Span, Diagnostic> {
+    let opening = require_text(mut p, open_txt)?
+    Array::push(
+        mut p.delimiters,
+        Delimiter.{ close: close_txt, opening: SpanMod::copy_span(opening), layout: lay },
+    )
+    Ok(opening)
+}
+
+-- Opens a glued `!<` result type angle delimiter.
+pub fn open_result_angle(mut p: Parser) -> new !<Span, Diagnostic> {
+    let Some(opening) = eat_glue(mut p, Kind::Bang, Kind::Lt) else {
+        return Err(unexpected(ref p, "expected \"!<\""))
+    }
+    Array::push(
+        mut p.delimiters,
+        Delimiter.{ close: ">", opening: SpanMod::copy_span(opening), layout: Layout::List },
+    )
+    Ok(opening)
+}
+
+-- Reports whether the cursor is at the closing delimiter `close_txt`.
+pub fn at_end(via p: Parser, close_txt: str) -> bool {
+    if close_txt == ">" {
+        at_kind(p, Kind::Gt)
+    } else {
+        is_text(p, close_txt)
+    }
+}
+
+-- Closes a balanced delimiter and pops it from the delimiter stack.
+pub fn close_delim(mut p: Parser, close_txt: str) -> new !<(), Diagnostic> {
+    let _ = require_text(mut p, close_txt)?
+    let _ = Array::pop(mut p.delimiters)
+    Ok(())
+}
+
+-- Parses a comma-separated list terminated by `close_txt`, allowing trailing commas and newlines.
+pub fn parse_list<
+    T,
+>(
+    mut p: Parser,
+    close_txt: str,
+    via parse_item: fn(mut Parser) @& -> !<T, Diagnostic>,
+) -> infer !<[]T, Diagnostic> {
+    let mut out: []T = []
+    skip_lines(mut p)
+    -- lint: allow(may_diverge) -- each iteration parses a non-empty item or exits on close delimiter
+    recur {
+        if !at_end(ref p, close_txt) {
+            let item = parse_item(mut p)?
+            Array::push(mut out, item)
+            skip_lines(mut p)
+            if eat_kind(mut p, Kind::Comma) {
+                skip_lines(mut p)
+                recur()
+            }
+        }
+    }
+    close_delim(mut p, close_txt)?
+    Ok(out)
+}
+
+-- Enforces the 96-level recursion nesting limit; pair with `defer { State::exit_nested(mut p) }`.
+pub fn enter_nested(mut p: Parser) -> new !<(), Diagnostic> {
+    if p.depth == 96 {
+        return Err(unexpected(ref p, "source nesting exceeds the parser limit"))
+    }
+    p.depth += 1
+    Ok(())
+}
+
+-- Decrements the recursion nesting counter after `enter_nested`.
+pub fn exit_nested(mut p: Parser) -> () {
+    p.depth -= 1
+}
+
+-- Converts a span inside `p.source` to an owned `Name` (`Spanned<str>`).
+pub fn owned_name_from_span(via p: Parser, via sp: Span) -> new Name {
+    let detached = SpanMod::copy_span(sp)
+    Ids::spanned(SpanMod::slice_span(p.source, detached), detached)
+}
+
+-- Parses an identifier optionally constrained to `role` and/or `_`.
+pub fn parse_name(mut p: Parser, role: ?Word, wildcard: bool) -> new !<Name, Diagnostic> {
+    let tok = current(ref p)
+    let tok_sp = SpanMod::copy_span(tok.span)
+    if tok.kind == Kind::Bool {
+        return Err(Diag::error(Code::E0113, tok_sp, "reserved identifier"))
+    }
+    let Some(wkind) = Token::kind_word(tok.kind) else {
+        return Err(unexpected(ref p, "expected identifier"))
+    }
+    if wkind == Word::Keyword || wkind == Word::Primitive {
+        return Err(Diag::error(Code::E0113, tok_sp, "reserved identifier"))
+    }
+    let role_ok = match role {
+        Some(r) -> r == wkind
+        None -> true
+    }
+    let ok = (role_ok && wkind != Word::Wildcard) || (wildcard && wkind == Word::Wildcard)
+    if !ok {
+        return Err(
+            Diag::error(
+                Code::E0101,
+                tok_sp,
+                "identifier casing does not match its declaration",
+            ),
+        )
+    }
+    let _ = bump_span(mut p)
+    Ok(owned_name_from_span(ref p, tok_sp))
+}
+
+fn valid_after_expr_generic(via p: Parser, after_idx: int) -> bool {
+    let Some(next) = token_at(p, after_idx) else {
+        return true
+    }
+    match next.kind {
+        Kind::Eq if next.tight_left -> false
+        Kind::Ident(_) |
+        Kind::Primitive(_) |
+        Kind::Int |
+        Kind::Char |
+        Kind::Float |
+        Kind::Bool |
+        Kind::StringStart |
+        Kind::RawString |
+        Kind::Bytes |
+        Kind::RawBytes |
+        Kind::Bang |
+        Kind::Tilde |
+        Kind::DotDotDot ->
+            false
+        Kind::Keyword(kw) if kw != Kw::As && kw != Kw::Else && kw != Kw::Where -> false
+        Kind::LeftParen | Kind::LeftBracket | Kind::DotLeftBrace if !next.tight_left -> false
+        _ -> true
+    }
+}
+
+-- Scans forward from the current `<` token to determine whether it closes a valid expression generic list.
+pub fn matching_angle(via p: Parser) -> bool {
+    let start_pos = Cursor::pos(ref p.cur)
+    let total = len(p.tokens)
+    var depth = 0
+    let mut groups: []Kind = []
+    recur start_pos..total as idx {
+        let tok = p.tokens[idx]
+        match tok.kind {
+            Kind::LeftParen -> Array::push(mut groups, Kind::RightParen)
+            Kind::LeftBracket -> Array::push(mut groups, Kind::RightBracket)
+            Kind::DotLeftBrace | Kind::LeftBrace -> Array::push(mut groups, Kind::RightBrace)
+            Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
+                if Array::pop(mut groups) != Some(tok.kind) {
+                    return false
+                }
+            }
+            _ if len(ref groups) > 0 -> ()
+            Kind::Lt if idx == start_pos || tok.tight_left -> {
+                depth += 1
+            }
+            Kind::Gt if depth > 0 -> {
+                depth -= 1
+                if depth == 0 {
+                    return valid_after_expr_generic(p, idx + 1)
+                }
+            }
+            Kind::Semi | Kind::Eof -> return false
+            _ -> ()
+        }
+        recur(idx + 1)
+    }
+    false
+}
+
+-- Reports whether `peek_token(p, offset)` is `(`, `[`, or `_` (terminating a `::` path chain).
+pub fn is_colon_colon_stop(via p: Parser, offset: int) -> bool {
+    match peek_token(p, offset) {
+        Some(t) ->
+            t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
+                t.kind == Kind::Ident(IdentKind::Wildcard)
+        None -> false
+    }
+}
+
+fn mode_in_list(m: Mode, allowed: []Mode) -> bool {
+    recur 0..len(allowed) as i {
+        if allowed[i] == m {
+            true
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
+}
+
+fn fresh_mode(m: Mode) -> new Mode {
+    match m {
+        Mode::Plain -> Mode::Plain
+        Mode::Ref -> Mode::Ref
+        Mode::Mut -> Mode::Mut
+        Mode::Shared -> Mode::Shared
+        Mode::New -> Mode::New
+        Mode::Via -> Mode::Via
+        Mode::Infer -> Mode::Infer
+    }
+}
+
+-- Parses an optional access mode in `allowed`, returning `(mode, span)`.
+pub fn parse_mode_spanned(mut p: Parser, allowed: []Mode) -> new (Mode, ?Span) {
+    if at_shared_mut(ref p) {
+        if mode_in_list(Mode::Shared, allowed) {
+            return (Mode::Shared, eat_shared_mut(mut p))
+        }
+        return (Mode::Plain, None)
+    }
+    let candidate = match current(ref p).kind {
+        Kind::Keyword(Kw::Mut) -> Mode::Mut
+        Kind::Keyword(Kw::Ref) -> Mode::Ref
+        Kind::Keyword(Kw::New) -> Mode::New
+        Kind::Keyword(Kw::Via) -> Mode::Via
+        Kind::Keyword(Kw::Infer) -> Mode::Infer
+        _ -> Mode::Plain
+    }
+    if candidate != Mode::Plain && mode_in_list(candidate, allowed) {
+        let sp = bump_span(mut p)
+        (fresh_mode(candidate), Some(sp))
+    } else {
+        (Mode::Plain, None)
+    }
+}
+
+-- Parses an optional access mode in `allowed`.
+pub fn parse_mode(mut p: Parser, allowed: []Mode) -> new Mode {
+    let (m, _) = parse_mode_spanned(mut p, allowed)
+    fresh_mode(m)
+}
+
+-- Reports whether the current token starts a Pascal/Constant mode path identifier.
+pub fn is_mode_ident(via p: Parser) -> bool {
+    let is_pascal_or_const = match current(p).kind {
+        Kind::Ident(IdentKind::Pascal) | Kind::Ident(IdentKind::Constant) -> true
+        _ -> false
+    }
+    if !is_pascal_or_const {
+        return false
+    }
+    match peek_token(p, 1) {
+        Some(t) -> t.kind != Kind::Colon && t.kind != Kind::RightBrace
+        None -> true
+    }
+}

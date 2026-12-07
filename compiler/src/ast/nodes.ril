@@ -1,0 +1,496 @@
+-- Complete Ril v0.1.0 AST node definitions (1:1 mirror of `lang-syntax::syntax`).
+
+use pkg/ast/ids::(
+    ExprId,
+    Literal,
+    Mode,
+    Name,
+    PatternId,
+    RepVisibility,
+    ResourceKind,
+    StateKind,
+    StmtId,
+    Transfer,
+    TypeId,
+    TypeKind,
+    Visibility,
+)
+use pkg/span::(Span)
+
+-- Qualified path `A::B<T>::c` (nominal record to break `Path -> Segment -> GenericArg -> Storage -> Path` alias cycles).
+pub type Path(.{
+    segments: []Segment,
+    span: Span,
+})
+
+-- Constructs a `Path`.
+pub fn make_path(segments: []Segment, span: Span) &return(segments, span) -> new Path {
+    Path::(.{ segments, span })
+}
+
+-- Single path segment with optional generic arguments.
+pub type Segment(.{
+    name: Name,
+    arguments: []GenericArg,
+})
+
+-- Constructs a `Segment`.
+pub fn make_segment(name: Name, arguments: []GenericArg) &return(name, arguments) -> new Segment {
+    Segment::(.{ name, arguments })
+}
+
+-- Generic argument inside `<...>`.
+pub type GenericArg {
+    TypeArg(TypeId)
+    ValueArg(ExprId)
+    ModeArg(Storage)
+    EffectArg([]Path, Span)
+}
+
+-- Generic parameter declaration.
+pub type GenericParam = .{
+    name: Name,
+    is_effect: bool,
+    direct_only: bool,
+    bound: []TypeId,
+    guards: []Path,
+    default: ?GenericArg,
+}
+
+-- Storage / binding mode descriptor.
+pub type Storage(.{
+    variable: bool,
+    mode: Mode,
+    slot_path: ?Path,
+    mode_path: ?Path,
+    slot_expr: ?ExprId,
+    access_expr: ?ExprId,
+    bind_slot: bool,
+    bind_mode: bool,
+    keyword_span: ?Span,
+    mode_span: ?Span,
+})
+
+-- Returns a default plain immutable `Storage`.
+pub fn plain_storage() -> new Storage {
+    Storage::(
+        .{
+            variable: false,
+            mode: Mode::Plain,
+            slot_path: None,
+            mode_path: None,
+            slot_expr: None,
+            access_expr: None,
+            bind_slot: false,
+            bind_mode: false,
+            keyword_span: None,
+            mode_span: None,
+        },
+    )
+}
+
+-- Reports whether `st` carries no storage or mode qualifiers.
+pub fn storage_is_plain(via st: Storage) -> bool {
+    !st.variable && st.mode == Mode::Plain && st.slot_path == None && st.mode_path == None &&
+        st.slot_expr == None &&
+        st.access_expr == None &&
+        !st.bind_slot &&
+        !st.bind_mode
+}
+
+-- Call or wrap argument.
+pub type Argument = .{
+    name: ?Name,
+    mode: Mode,
+    mode_span: ?Span,
+    pipe_span: ?Span,
+    value: ExprId,
+}
+
+-- Function or closure parameter.
+pub type Parameter = .{
+    name: ?Name,
+    pattern: ?PatternId,
+    is_meta: bool,
+    mode: Mode,
+    mode_span: ?Span,
+    ty: ?TypeId,
+    guards: []Path,
+    default: ?ExprId,
+}
+
+-- Effect and state obligation clauses on a callable signature.
+pub type Obligations = .{
+    effects: []Path,
+    effect_spans: []Span,
+    open_effects: bool,
+    direct_open_effects: bool,
+    state: []StateClause,
+    open_state: bool,
+}
+
+-- Returns an empty closed `Obligations`.
+pub fn empty_obligations() -> new Obligations {
+    Obligations.{
+        effects: [],
+        effect_spans: [],
+        open_effects: false,
+        direct_open_effects: false,
+        state: [],
+        open_state: false,
+    }
+}
+
+-- Single state clause (`&^mut`, `&capture`, `&up(...)`, `&return(...)`).
+pub type StateClause = .{
+    kind: StateKind,
+    bindings: [](Storage, Path),
+    span: Span,
+}
+
+-- Predicate inside `|>` refinement or `where` proof.
+pub type RefinementPred {
+    Named(Path)
+    ExprPred(ExprId)
+    Lambda(Name, ExprId, Span)
+    RangePred(?ExprId, ?ExprId, bool, Span)
+}
+
+-- Length expression or pattern inside `[len]T`.
+pub type ArrayLen {
+    ExprLen(ExprId)
+    RangeLen(?ExprId, ?ExprId, bool)
+    PatternBinding(Name)
+    PatternWildcard
+}
+
+-- Single `where` proof clause (`where (p)` or `where exit (p)`).
+pub type WhereProof = .{
+    is_exit: bool,
+    pred: RefinementPred,
+    span: Span,
+}
+
+-- Callable signature (`(params) @E &S -> mode T`).
+pub type Signature = .{
+    is_ctl: bool,
+    params: []Parameter,
+    params_close_span: Span,
+    obligations: Obligations,
+    arrow_span: Span,
+    result_mode: Mode,
+    result_mode_span: ?Span,
+    result_sources: []Name,
+    result: ?TypeId,
+    guards: []Path,
+    where_proofs: []WhereProof,
+}
+
+-- `where` invariants and helper declarations attached to a `recur` loop.
+pub type LoopSpec = .{
+    invariants: []WhereProof,
+    helpers: []StmtId,
+}
+
+-- Returns an empty `LoopSpec`.
+pub fn empty_loop_spec() -> new LoopSpec {
+    LoopSpec.{ invariants: [], helpers: [] }
+}
+
+-- Function or `ctl` operation declaration.
+pub type Function = .{
+    name: Name,
+    is_meta: bool,
+    generics: []GenericParam,
+    signature: Signature,
+    helpers: []StmtId,
+    body: ?ExprId,
+}
+
+-- `type` declaration.
+pub type TypeDecl = .{
+    name: Name,
+    kind: TypeKind,
+    rep_vis: RepVisibility,
+    is_linear: bool,
+    generics: []GenericParam,
+    definition: TypeDefinition,
+    guards: []Path,
+}
+
+-- Right-hand side of a `type` declaration.
+pub type TypeDefinition {
+    Data(TypeId)
+    TypeFunction([]GenericParam, ExprId)
+    BuiltinFunction([]GenericParam, TypeId)
+    Sum([]Variant)
+    Unit
+    Sealed
+}
+
+-- Variant or spread inside a sum type declaration.
+pub type Variant {
+    Constructor(Name, ?[]TypeId, []ExprId)
+    Spread(TypeId)
+}
+
+-- `use` import declaration.
+pub type Import = .{
+    file: ?[]Name,
+    modules: []Name,
+    target: ImportTarget,
+}
+
+-- Target clause of a `use` declaration.
+pub type ImportTarget {
+    Module(?Name)
+    Items([](Name, ?Name))
+    Glob
+}
+
+-- Effect handler binding (`[ctl] Eff::op = [mode] expr`).
+pub type Handler = .{
+    is_ctl: bool,
+    operation: Path,
+    mode: Mode,
+    mode_span: ?Span,
+    value: ExprId,
+}
+
+-- Top-level or block statement.
+pub type Stmt = .{
+    visibility: Visibility,
+    attrs: []ExprId,
+    kind: StmtKind,
+}
+
+-- Compile-time `use "path" as NAME: str|bytes` declaration.
+pub type ResourceDecl = .{
+    path_raw: str,
+    path_span: Span,
+    name: Name,
+    kind: ResourceKind,
+}
+
+-- `let` / `var` / `meta let` binding statement.
+pub type Binding = .{
+    storage: Storage,
+    pattern: PatternId,
+    ty: ?TypeId,
+    guards: []Path,
+    value: ?ExprId,
+    fallback: ?ExprId,
+    is_meta: bool,
+}
+
+-- Statement payload (12 variants).
+pub type StmtKind {
+    Function(Function)
+    TypeDeclStmt(TypeDecl)
+    Effect(Name, []GenericParam, []StmtId, []TypeId)
+    Sub(Name, []StmtId)
+    Import(Import)
+    Resource(ResourceDecl)
+    Binding(Binding)
+    Defer(ExprId)
+    With(Handler)
+    WithExpr(ExprId, ExprId)
+    ExprStmt(ExprId)
+    Error
+}
+
+-- Field inside a record type `.{ ... }`.
+pub type TypeField = .{
+    name: Name,
+    visibility: RepVisibility,
+    storage: Storage,
+    ty: TypeId,
+    default: ?ExprId,
+    attrs: []ExprId,
+}
+
+-- Open or named rest tail in a record type pattern (`..` or `..R`).
+pub type FieldTail {
+    Open
+    Named(Name)
+}
+
+-- Variant entry inside a sum type pattern.
+pub type SumVariantPattern = .{
+    name: Name,
+    payload: ?[]TypeId,
+}
+
+-- Member projection target (`.field`, `.0`, `.(expr)`).
+pub type Member {
+    Name(Name)
+    Index(Name)
+    Computed(ExprId)
+}
+
+-- Type AST node (28 variants, 1:1 with `lang_syntax::syntax::Type`).
+pub type TypeNode {
+    PatternBinding(Name)
+    PatternWildcard
+    PatternLiteral(Literal)
+    Named(Path)
+    Unit
+    Tuple([](Storage, TypeId))
+    TupleAny
+    ArrayTy(Storage, TypeId)
+    MapTy(TypeId, Storage, TypeId)
+    ResultTy(TypeId, TypeId)
+    OptionTy(TypeId)
+    Record([]TypeField, ?FieldTail)
+    Mapped(Storage, PatternId, ExprId, TypeId)
+    MappedTuple(Storage, PatternId, ExprId, TypeId)
+    Callable(Signature)
+    TypeFn(bool, []TypeId, TypeId)
+    CallablePattern(bool, bool, [](Mode, TypeId), Obligations, ?Mode, TypeId)
+    Unquote(ExprId)
+    Project(TypeId, Member)
+    Raw(TypeId)
+    NominalPattern(?Name, TypeId)
+    SumPattern(?Name, []SumVariantPattern, bool)
+    TypeSet([]TypeId)
+    Refined(?TypeId, []RefinementPred)
+    RangeTy(?ExprId, ?ExprId, bool)
+    SizedArray(Storage, ArrayLen, TypeId)
+    LiteralTy(Literal)
+    StaticExpr(ExprId)
+}
+
+-- Segment of an interpolated string literal.
+pub type StringPart {
+    Text(str)
+    Interpolation(ExprId)
+}
+
+-- Arm of a value `match` expression.
+pub type MatchArm = .{
+    pattern: PatternId,
+    guard: ?Condition,
+    body: ExprId,
+}
+
+-- Arm of a guard `match { ... }` expression.
+pub type GuardArm {
+    Wildcard(ExprId)
+    Cond(Condition, ExprId)
+}
+
+-- Slot initializer in `recur init as pat`.
+pub type RecurInit = .{
+    value: ExprId,
+    mode: Mode,
+    mode_span: ?Span,
+    pattern: PatternId,
+}
+
+-- Argument in a `recur(...)` jump.
+pub type RecurArg = .{
+    name: ?Name,
+    mode: Mode,
+    mode_span: ?Span,
+    value: ExprId,
+}
+
+-- Element of an `if` / `match` guard condition chain (`cond && let pat = val`).
+pub type ConditionItem {
+    ExprCond(ExprId)
+    LetCond(Mode, PatternId, ExprId, Span)
+}
+
+-- Condition chain with covering span.
+pub type Condition = .{
+    items: []ConditionItem,
+    span: Span,
+}
+
+-- Right-hand target of `in(x, target)`.
+pub type InTarget {
+    RangeTarget(?ExprId, ?ExprId, bool, Span)
+    ExprTarget(ExprId)
+}
+
+-- Field initializer in a record literal `.{ x, y: 1 }`.
+pub type ValueField = .{
+    name: Name,
+    storage: Storage,
+    value: ?ExprId,
+}
+
+-- Expression AST node (34 variants, 1:1 with `lang_syntax::syntax::Expr`).
+pub type Expr {
+    PathExpr(Path)
+    Unit
+    LiteralExpr(Literal)
+    Interpolated([]StringPart)
+    Block([]StmtId, []StmtId)
+    WithBlock([]Handler, []StmtId, []StmtId)
+    Unary(Name, ExprId)
+    Binary(Name, ExprId, ExprId)
+    Cast(ExprId, TypeId)
+    Pipeline(ExprId, Span, Mode, ?Span, ExprId, bool)
+    InExpr(ExprId, InTarget, ?Span)
+    MemberExpr(ExprId, Member, bool)
+    Raw(ExprId)
+    Index(ExprId, ExprId, bool)
+    RangeExpr(?ExprId, ?ExprId, bool)
+    Call(ExprId, []Argument)
+    Wrap(Path, []Argument)
+    DynamicMember(Path, ExprId, ?[]Argument)
+    Record(?Path, []ValueField, ?ExprId)
+    MappedRecord(?Path, Storage, PatternId, ExprId, ExprId)
+    ArrayExpr([]ExprId)
+    TupleExpr([]ExprId)
+    MappedTuple(PatternId, ExprId, ExprId)
+    MapExpr([](ExprId, ExprId))
+    Quote(TypeId)
+    MetaExpr(ExprId)
+    MetaBlock([]Name, ExprId)
+    IfExpr(bool, Condition, ExprId, ?ExprId)
+    RecurLoop([]RecurInit, LoopSpec, ExprId, ?ExprId)
+    RecurJump([]RecurArg)
+    MatchExpr(bool, Mode, ExprId, []MatchArm)
+    GuardMatch(bool, []GuardArm, []StmtId)
+    Closure([]Parameter, Obligations, ExprId)
+    Accessor([](bool, Member))
+    TransferExpr(Transfer, ?ExprId)
+    Hole
+}
+
+-- Field inside a record pattern `.{ a, b: pat }`.
+pub type PatternField = .{
+    name: Name,
+    storage: Storage,
+    pattern: ?PatternId,
+}
+
+-- Rest tail of a record pattern (`..` or `..rest`).
+pub type RecordRest {
+    Absent
+    Ignore
+    Bind(Name)
+}
+
+-- Pattern AST node (17 variants, 1:1 with `lang_syntax::syntax::Pattern`).
+pub type Pattern {
+    Wildcard
+    Unit
+    Binding(Storage, Name)
+    LiteralPat(Literal)
+    Or([]PatternId)
+    TuplePat([]PatternId)
+    Slice(bool, []PatternId)
+    Rest(?Name)
+    Constructor(Path, ?[]PatternId)
+    Wrap(Path, []PatternId)
+    RecordPat([]PatternField, RecordRest)
+    RangePat(?ExprId, ?ExprId, bool)
+    RangeBind(Name, Name, bool)
+    Subset(TypeId, PatternId)
+    Typed(PatternId, TypeId)
+    TypePat(TypeId)
+    TypeBinding(Name)
+}

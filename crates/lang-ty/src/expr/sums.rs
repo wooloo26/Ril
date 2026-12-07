@@ -66,6 +66,41 @@ impl<'a> Checker<'a> {
     }
 
     pub(crate) fn sum_variants(&mut self, adt: &Adt) -> BTreeMap<String, Vec<Ty>> {
+        if let Some(cached) = self.adts.sum_variant_payloads.get(&adt.definition) {
+            if adt.arguments.is_empty() {
+                return cached.clone();
+            }
+            let def = self.hir.definition(adt.definition);
+            if let Some(stmt) = def.stmt
+                && let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind
+                && adt
+                    .arguments
+                    .iter()
+                    .all(|a| matches!(a, crate::GenericValue::Type(_)))
+            {
+                let args: std::collections::HashMap<DefinitionId, crate::GenericValue> = decl
+                    .generics
+                    .iter()
+                    .zip(&adt.arguments)
+                    .filter_map(|(param, value)| {
+                        let id = self.hir.resolve(param.name.span)?.definition()?;
+                        Some((id, value.clone()))
+                    })
+                    .collect();
+                return cached
+                    .iter()
+                    .map(|(name, payloads)| {
+                        (
+                            name.clone(),
+                            payloads
+                                .iter()
+                                .map(|ty| crate::check::substitute(ty, &args))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+            }
+        }
         let span = self.hir.definition(adt.definition).name.span;
         self.sum_variant_shapes(adt, &mut HashSet::new(), span)
             .into_iter()

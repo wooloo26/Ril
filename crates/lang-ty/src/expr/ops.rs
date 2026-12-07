@@ -623,7 +623,9 @@ impl Checker<'_> {
                 } else {
                     true
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 result
             }
             _ => true,

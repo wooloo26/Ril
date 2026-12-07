@@ -237,26 +237,35 @@ impl Checker<'_> {
     }
 
     pub(crate) fn is_must_consume_ty(&mut self, env: &Env, ty: &Ty) -> bool {
-        self.is_must_consume_ty_inner(env, ty)
+        let mut visited = HashSet::new();
+        self.is_must_consume_ty_inner(env, ty, &mut visited)
     }
 
-    fn is_must_consume_ty_inner(&mut self, env: &Env, ty: &Ty) -> bool {
+    fn is_must_consume_ty_inner(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        visited: &mut HashSet<DefinitionId>,
+    ) -> bool {
         match self.normalize(ty) {
             Ty::Callable(c) => c.is_ctl,
-            Ty::Array(member) => self.is_must_consume_ty_inner(env, &member.ty),
+            Ty::Array(member) => self.is_must_consume_ty_inner(env, &member.ty, visited),
             Ty::Map(key, member) => {
-                self.is_must_consume_ty_inner(env, &key)
-                    || self.is_must_consume_ty_inner(env, &member.ty)
+                self.is_must_consume_ty_inner(env, &key, visited)
+                    || self.is_must_consume_ty_inner(env, &member.ty, visited)
             }
             Ty::Tuple(items) => items
                 .iter()
-                .any(|item| self.is_must_consume_ty_inner(env, &item.ty)),
+                .any(|item| self.is_must_consume_ty_inner(env, &item.ty, visited)),
             Ty::Record(fields, _) => fields
                 .values()
-                .any(|field| self.is_must_consume_ty_inner(env, &field.ty)),
+                .any(|field| self.is_must_consume_ty_inner(env, &field.ty, visited)),
             Ty::Adt(adt) => {
                 if adt.is_linear || self.imported.must_consume.contains(&adt.definition) {
                     return true;
+                }
+                if adt.arguments.is_empty() && !visited.insert(adt.definition) {
+                    return false;
                 }
                 if let Some(params) = self
                     .imported
@@ -266,7 +275,8 @@ impl Checker<'_> {
                     && params.into_iter().any(|idx| {
                         matches!(
                             adt.arguments.get(idx),
-                            Some(GenericValue::Type(arg)) if self.is_must_consume_ty_inner(env, arg)
+                            Some(GenericValue::Type(arg))
+                                if self.is_must_consume_ty_inner(env, arg, visited)
                         )
                     })
                 {
@@ -287,10 +297,10 @@ impl Checker<'_> {
                     self.sum_variants(&adt)
                         .values()
                         .flatten()
-                        .any(|payload| self.is_must_consume_ty_inner(env, payload))
+                        .any(|payload| self.is_must_consume_ty_inner(env, payload, visited))
                 } else {
                     self.representation(env, &adt)
-                        .is_some_and(|rep| self.is_must_consume_ty_inner(env, &rep))
+                        .is_some_and(|rep| self.is_must_consume_ty_inner(env, &rep, visited))
                 };
                 self.guards.must_consume_active.pop();
                 result
@@ -345,7 +355,9 @@ impl Checker<'_> {
                 } else {
                     true
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 result
             }
             _ => true,
@@ -402,7 +414,9 @@ impl Checker<'_> {
                 } else {
                     true
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 result
             }
             Ty::Refined(base, _) => self.meta_exportable(env, &base, seen),

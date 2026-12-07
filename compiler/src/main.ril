@@ -1,4 +1,4 @@
--- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `check-corpus`).
+-- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `parse`, `parse-check`).
 
 use std/array
 use std/env
@@ -10,6 +10,7 @@ use std/string
 use pkg/cst
 use pkg/diag
 use pkg/lexer
+use pkg/parser/mod as Parser
 use pkg/span as SpanMod
 use pkg/token
 
@@ -129,9 +130,120 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
     if failed > 0 { 1 } else { 0 }
 }
 
+fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
+    let Ok(raw) = Fs::read_bytes(file_path) else {
+        Io::eprintln("error: failed to read {file_path}")
+        return 2
+    }
+    let id = SpanMod::file_id_from_path(file_path)
+    let Ok(src) = SpanMod::from_bytes(id, file_path, raw) else {
+        Io::eprintln("error: invalid UTF-8 or BOM in {file_path}")
+        return 1
+    }
+    let lex_out = Lexer::lex_with_recovery(src)
+    if len(lex_out.diagnostics) > 0 {
+        recur 0..len(lex_out.diagnostics) as i {
+            let d = lex_out.diagnostics[i]
+            Io::eprintln("LEX_ERR {file_path}: {Diag::code_str(d.code)} {d.message}")
+            recur(i + 1)
+        }
+        return 1
+    }
+    let kind = Parser::infer_file_kind(src, lex_out.tokens)
+    match Parser::parse(src, lex_out.tokens, kind) {
+        Ok(ast) -> {
+            let ni = len(ast.items)
+            let ne = len(ast.exprs)
+            let nt = len(ast.types)
+            let np = len(ast.patterns)
+            let ns = len(ast.statements)
+            Io::println("ok: {ni} items, {ne} exprs, {nt} types, {np} patterns, {ns} stmts")
+            0
+        }
+        Err(d) -> {
+            let (line, col) = match SpanMod::location(src, d.span.start) {
+                Some(loc) -> (loc.line, loc.column)
+                None -> (0, 0)
+            }
+            Io::eprintln(
+                "PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d.code)} {d.message}",
+            )
+            1
+        }
+    }
+}
+
+fn cmd_parse_check(paths: []str) @Fs::Read @Io::Ops -> int {
+    let mut files: []str = []
+    recur 0..len(paths) as i {
+        let p = paths[i]
+        match {
+            String::ends_with(p, ".ril") -> Array::push(mut files, p)
+            _ -> {
+                if let Err(msg) = collect_ril_files(p, mut files) {
+                    Io::eprintln("error: {msg}")
+                    return 2
+                }
+            }
+        }
+        recur(i + 1)
+    }
+    Array::sort(mut files)
+    var checked = 0
+    var failed = 0
+    recur 0..len(ref files) as i {
+        if check_single_parse_file(files[i]) {
+            checked += 1
+        } else {
+            failed += 1
+        }
+        recur(i + 1)
+    }
+    Io::println("parse-check: {checked} ok, {failed} failed")
+    if failed > 0 { 1 } else { 0 }
+}
+
+fn check_single_parse_file(f: str) @Fs::Read @Io::Ops -> bool {
+    let raw = match Fs::read_bytes(f) {
+        Ok(b) -> b
+        Err(msg) -> {
+            Io::eprintln("READ_ERR {f}: {msg}")
+            return false
+        }
+    }
+    let id = SpanMod::file_id_from_path(f)
+    let src = match SpanMod::from_bytes(id, f, raw) {
+        Ok(s) -> s
+        Err(err) -> {
+            Io::eprintln("ENC_ERR {f}: {err.message}")
+            return false
+        }
+    }
+    let lex_out = Lexer::lex_with_recovery(src)
+    if len(lex_out.diagnostics) > 0 {
+        let d = lex_out.diagnostics[0]
+        Io::eprintln("LEX_ERR {f}: {Diag::code_str(d.code)} {d.message}")
+        return false
+    }
+    let kind = Parser::infer_file_kind(src, lex_out.tokens)
+    match Parser::parse(src, lex_out.tokens, kind) {
+        Ok(_) -> true
+        Err(d) -> {
+            let (line, col) = match SpanMod::location(src, d.span.start) {
+                Some(loc) -> (loc.line, loc.column)
+                None -> (0, 0)
+            }
+            Io::eprintln("PARSE_ERR {f}:{line}:{col}: {Diag::code_str(d.code)} {d.message}")
+            false
+        }
+    }
+}
+
 fn run_cli(args: []str) @Fs::Read @Io::Ops -> int {
     if len(args) < 2 {
-        Io::eprintln("usage: compiler <lex <file> | cst-check <paths...>>")
+        Io::eprintln(
+            "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...>>",
+        )
         return 2
     }
     match args[1] {
@@ -149,6 +261,21 @@ fn run_cli(args: []str) @Fs::Read @Io::Ops -> int {
                 ["std", "examples", "tools", "compiler"]
             }
             cmd_cst_check(targets)
+        }
+        "parse" -> {
+            if len(args) < 3 {
+                Io::eprintln("usage: compiler parse <file>")
+                return 2
+            }
+            cmd_parse(args[2])
+        }
+        "parse-check" -> {
+            let targets = if len(args) > 2 {
+                args[2..]
+            } else {
+                ["std", "examples", "tools", "compiler"]
+            }
+            cmd_parse_check(targets)
         }
         other -> {
             Io::eprintln("unknown subcommand: {other}")

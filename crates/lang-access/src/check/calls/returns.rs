@@ -494,6 +494,9 @@ impl Analyzer<'_> {
         receiver: &Datum,
         entry: &CallEntry<'_>,
     ) -> Option<Datum> {
+        if receiver.roots.is_empty() {
+            return None;
+        }
         let mut outputs = Vec::new();
         for target in &receiver.roots {
             let span = snapshot_invocations::known_provider(target)?;
@@ -534,7 +537,12 @@ impl Analyzer<'_> {
                 continue;
             }
             self.function(fun, entry.ledger);
-            let mut result = self.return_template(fun, entry)?;
+            let Some(mut result) = self.return_template(fun, entry) else {
+                if self.recursive_storage.contains_key(&fun.name.span) {
+                    continue;
+                }
+                return None;
+            };
             if matches!(fun.signature.result_mode, Mode::Ref | Mode::Shared) {
                 result.requires_new = false;
                 for root in &mut result.roots {
@@ -544,6 +552,11 @@ impl Analyzer<'_> {
             }
             outputs.push(result);
         }
-        outputs.into_iter().reduce(Datum::joined)
+        Some(
+            outputs
+                .into_iter()
+                .reduce(Datum::joined)
+                .unwrap_or_default(),
+        )
     }
 }

@@ -422,3 +422,45 @@ fn generational_immix_minor_gc_and_write_barrier() {
     gc.collect(Vec::new());
     assert_eq!(gc.live_objects(), 0);
 }
+
+#[test]
+fn minor_gc_chaining_to_major_gc_preserves_additional_roots() {
+    let mut gc = GcRuntime::new(false);
+    // Keep enough pinned nursery survivors so that minor GC promotion pushes
+    // `old_malloc_bytes + old_immix_bytes` over `next_major_gc_bytes` and chains
+    // directly into `collect_major(additional)`.
+    let keep = gc.alloc_array(Vec::new());
+    gc.pin(keep);
+
+    let rounds = if cfg!(miri) { 400 } else { 90_000 };
+    for i in 0..rounds {
+        let node = gc.alloc_f64((i as f64).to_bits());
+        if i % 8 == 0
+            && let Some(ObjMut::Array(items)) = gc.object_mut(keep)
+        {
+            items.push(node);
+            gc.write_barrier(keep, node);
+        }
+        // Unrooted Old-Gen `Bytes` wrapped immediately in young `Tag1`: if `alloc_tag1`
+        // triggers `collect_minor` -> `collect_major`, `payload` must remain live!
+        let payload = gc.alloc(Object::Bytes(std::borrow::Cow::Owned(vec![
+            b'r', b'i', b'l',
+        ])));
+        let wrapped = gc.alloc_tag1(crate::gc::TAG_SOME, payload);
+        let Some(ObjRef::Tag1 {
+            tag: crate::gc::TAG_SOME,
+            payload: inner,
+        }) = gc.object(wrapped)
+        else {
+            panic!("wrapped Tag1 corrupted at step {i}");
+        };
+        assert!(
+            matches!(gc.object(inner), Some(ObjRef::Bytes(b)) if b == b"ril"),
+            "additional root was swept during minor->major GC chain at step {i}"
+        );
+    }
+
+    gc.unpin(keep);
+    gc.collect(Vec::new());
+    assert_eq!(gc.live_objects(), 0);
+}

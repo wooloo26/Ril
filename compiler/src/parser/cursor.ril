@@ -1,0 +1,215 @@
+-- Token stream cursor with `sub`-sealed Pack/Unpack bounds invariant, `FileKind`, and lookahead helpers.
+
+use std/array
+use pkg/span::(SourceFile)
+use pkg/span as SpanMod
+use pkg/token
+use pkg/token::(IdentKind, Kind, Kw, Token)
+
+-- Source file syntactic role.
+pub type FileKind {
+    Module
+    Interface
+    Executable
+    Snippet
+}
+
+-- Mutable token cursor (`SharedObject`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
+pub type TokenCursor(sub .{ tokens: []Token, var pos: int = 0 } |> (0 <= pos && pos <= Len<tokens>))
+
+-- Creates a `TokenCursor` starting at token index `0`.
+pub fn make_cursor(tokens: []Token) &return(tokens) -> new TokenCursor {
+    TokenCursor::(.{ tokens })
+}
+
+-- Returns the current token index of `c`.
+pub fn pos(via c: TokenCursor) -> |> Nat {
+    c::_.pos
+}
+
+-- Returns total number of tokens in `c`.
+pub fn token_len(via c: TokenCursor) -> |> Nat {
+    len(ref c::_.tokens)
+}
+
+-- Sets the token index of `c` (clamped to `0..=len`).
+pub fn set_pos(mut c: TokenCursor, target: int) -> () {
+    let n = len(ref c::_.tokens)
+    let clamped = match {
+        target < 0 -> 0
+        target > n -> n
+        _ -> target
+    }
+    c::_.pos = clamped
+}
+
+-- Returns the token at `pos + offset`, or `None` if out of bounds.
+pub fn peek_at(via c: TokenCursor, offset: int) &return(c) -> new ?Token {
+    let idx = c::_.pos + offset
+    if in(idx, 0..len(ref c::_.tokens)) {
+        Some(c::_.tokens[idx])
+    } else {
+        None
+    }
+}
+
+-- Returns the token at `pos`, or a synthetic `Eof` token at end of `source`.
+pub fn current(via c: TokenCursor, via source: SourceFile) &return(c) -> new Token {
+    match peek_at(c, 0) {
+        Some(tok) -> Token.{ kind: tok.kind, span: tok.span, tight_left: tok.tight_left }
+        None -> {
+            let end = len(source.data)
+            Token.{
+                kind: Kind::Eof,
+                span: SpanMod::span(source, end, end),
+                tight_left: false,
+            }
+        }
+    }
+}
+
+-- Advances `c` by 1 token if not at EOF.
+pub fn advance(mut c: TokenCursor) -> () {
+    let n = len(ref c::_.tokens)
+    let cur = c::_.pos
+    if cur < n {
+        c::_.pos = cur + 1
+    }
+}
+
+-- Returns the token at absolute index `idx`, or `None`.
+pub fn token_at(via c: TokenCursor, idx: int) &return(c) -> new ?Token {
+    if in(idx, 0..len(ref c::_.tokens)) {
+        Some(c::_.tokens[idx])
+    } else {
+        None
+    }
+}
+
+-- Reports whether `tokens[idx]` is `a` followed tightly by `b` at `tokens[idx + 1]`.
+pub fn is_glue_at(via tokens: []Token, idx: int, a: Kind, b: Kind) -> bool {
+    let n = len(tokens)
+    if !in(idx, 0..n) || idx + 1 >= n {
+        return false
+    }
+    tokens[idx].kind == a && tokens[idx + 1].kind == b && tokens[idx + 1].tight_left
+}
+
+-- Reports whether cursor `c` at `pos + offset` has `a` followed tightly by `b`.
+pub fn cursor_glue_at(via c: TokenCursor, offset: int, a: Kind, b: Kind) -> bool {
+    is_glue_at(ref c::_.tokens, c::_.pos + offset, a, b)
+}
+
+-- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
+pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> |> Nat {
+    let n = len(ref c::_.tokens)
+    let start = if idx < 0 { 0 } else { idx }
+    recur start..n as i {
+        if c::_.tokens[i].kind == Kind::Newline {
+            recur(i + 1)
+        }
+        i
+    } else {
+        n
+    }
+}
+
+-- Token-level detection of whether a source file defines a top-level ordinary `fn main`.
+pub fn infer_file_kind(via source: SourceFile, via tokens: []Token) -> new FileKind {
+    var brace_depth = 0
+    var paren_depth = 0
+    var prev_was_meta = false
+    let mut where_needs_body: []bool = []
+    var saw_where_type_decl = false
+    let n = len(tokens)
+    recur 0..n as i {
+        let tok = tokens[i]
+        let at_top = brace_depth == 0 && paren_depth == 0
+        match tok.kind {
+            Kind::Newline | Kind::Semi -> {
+                prev_was_meta = false
+                if at_top {
+                    saw_where_type_decl = false
+                }
+            }
+            Kind::LeftParen | Kind::LeftBracket -> {
+                if at_top {
+                    saw_where_type_decl = false
+                }
+                paren_depth += 1
+                prev_was_meta = false
+            }
+            Kind::RightParen | Kind::RightBracket -> {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+                prev_was_meta = false
+            }
+            Kind::LeftBrace -> {
+                let wn = len(ref where_needs_body)
+                if at_top && wn > 0 {
+                    match {
+                        saw_where_type_decl -> {
+                            saw_where_type_decl = false
+                        }
+                        where_needs_body[wn - 1] -> {
+                            where_needs_body[wn - 1] = false
+                        }
+                        _ -> {
+                            let _ = Array::pop(mut where_needs_body)
+                        }
+                    }
+                }
+                brace_depth += 1
+                prev_was_meta = false
+            }
+            Kind::DotLeftBrace -> {
+                brace_depth += 1
+                prev_was_meta = false
+            }
+            Kind::RightBrace -> {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                prev_was_meta = false
+            }
+            Kind::Eq if at_top -> {
+                saw_where_type_decl = false
+                prev_was_meta = false
+            }
+            Kind::Keyword(Kw::Where) if at_top -> {
+                Array::push(mut where_needs_body, false)
+                saw_where_type_decl = false
+                prev_was_meta = false
+            }
+            Kind::Keyword(Kw::TypeKw) if at_top && len(ref where_needs_body) > 0 -> {
+                saw_where_type_decl = true
+                prev_was_meta = false
+            }
+            Kind::Keyword(Kw::Meta) if at_top -> {
+                prev_was_meta = true
+            }
+            Kind::Keyword(Kw::Fn) if at_top -> {
+                if i + 1 < n && tokens[i + 1].kind == Kind::Ident(IdentKind::Value) {
+                    let wn = len(ref where_needs_body)
+                    match {
+                        wn > 0 -> {
+                            where_needs_body[wn - 1] = true
+                            saw_where_type_decl = false
+                        }
+                        !prev_was_meta &&
+                            Token::token_text(source, tokens[i + 1]) ==
+                                "main" -> return FileKind::Executable
+                        _ -> ()
+                    }
+                }
+                prev_was_meta = false
+            }
+            _ -> {
+                prev_was_meta = false
+            }
+        }
+        recur(i + 1)
+    }
+    FileKind::Module
+}

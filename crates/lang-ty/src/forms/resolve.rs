@@ -601,45 +601,47 @@ impl Checker<'_> {
     fn member(&mut self, env: &mut Env, mode: &syntax::Storage, ty: TypeId) -> Member {
         let typed = self.type_expr(env, ty);
         let mode = self.member_mode(env, mode);
-        let span = self.ast(env.ctx.file).ty(ty).span;
-        if self.is_ctl_ty(env, &typed) {
-            if mode.variable {
+        if mode.variable || mode.mode != Mode::Plain {
+            let span = self.ast(env.ctx.file).ty(ty).span;
+            if self.is_ctl_ty(env, &typed) {
+                if mode.variable {
+                    self.error(
+                        Code::E0532,
+                        span,
+                        "ctl continuation cannot be stored in a reassignable var member",
+                    );
+                } else if mode.mode != Mode::Plain {
+                    self.error(
+                        Code::E0356,
+                        span,
+                        "ctl continuation is linear and cannot carry a member access mode",
+                    );
+                }
+            } else if self.is_must_consume_ty(env, &typed) {
+                if mode.variable {
+                    self.error(
+                        Code::E0532,
+                        span,
+                        "must-consume member cannot be stored in a reassignable var slot",
+                    );
+                } else if mode.mode != Mode::Plain {
+                    self.error(
+                        Code::E0356,
+                        span,
+                        "must-consume member cannot carry a member access mode",
+                    );
+                }
+            } else if matches!(mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+                && self.is_value_ty(env, &typed)
+            {
                 self.error(
-                    Code::E0532,
+                    Code::E0402,
                     span,
-                    "ctl continuation cannot be stored in a reassignable var member",
+                    "value-type members cannot carry live access",
                 );
-            } else if mode.mode != Mode::Plain {
-                self.error(
-                    Code::E0356,
-                    span,
-                    "ctl continuation is linear and cannot carry a member access mode",
-                );
+            } else if mode.mode == Mode::Via && self.is_value_only_ty(env, &typed) {
+                self.error(Code::E0550, span, "via is redundant on a value-type member");
             }
-        } else if self.is_must_consume_ty(env, &typed) {
-            if mode.variable {
-                self.error(
-                    Code::E0532,
-                    span,
-                    "must-consume member cannot be stored in a reassignable var slot",
-                );
-            } else if mode.mode != Mode::Plain {
-                self.error(
-                    Code::E0356,
-                    span,
-                    "must-consume member cannot carry a member access mode",
-                );
-            }
-        } else if matches!(mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-            && self.is_value_ty(env, &typed)
-        {
-            self.error(
-                Code::E0402,
-                span,
-                "value-type members cannot carry live access",
-            );
-        } else if mode.mode == Mode::Via && self.is_value_only_ty(env, &typed) {
-            self.error(Code::E0550, span, "via is redundant on a value-type member");
         }
         Member { mode, ty: typed }
     }

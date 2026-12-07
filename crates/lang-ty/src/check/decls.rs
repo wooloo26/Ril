@@ -729,7 +729,15 @@ impl Checker<'_> {
                         if decl.kind == lang_syntax::syntax::TypeKind::Alias {
                             local.flags.allow_domain = true;
                         }
+                        let nominal_id = (decl.kind == lang_syntax::syntax::TypeKind::Nominal)
+                            .then(|| self.resolve(decl.name.span))
+                            .flatten();
+                        let inserted_rep =
+                            nominal_id.is_some_and(|id| self.guards.rep_active.insert(id));
                         let representation = self.type_expr(&mut local, *ty);
+                        if inserted_rep && let Some(id) = nominal_id {
+                            self.guards.rep_active.remove(&id);
+                        }
                         local.flags.allow_domain = prev_domain;
                         if !local.flags.shadow {
                             self.check_stable_refinements(

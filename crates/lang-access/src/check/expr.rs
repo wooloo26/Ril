@@ -793,24 +793,33 @@ impl Analyzer<'_> {
                 Ty::Tuple(items) => items.iter().any(|m| walk(program, &m.ty, seen)),
                 Ty::Record(fields, _) => fields.values().any(|m| walk(program, &m.ty, seen)),
                 Ty::Adt(adt) => {
+                    if adt.arguments.is_empty()
+                        && program.adts.non_generic_known.contains(&adt.definition)
+                        && !program
+                            .adts
+                            .non_generic_carries_callable
+                            .contains(&adt.definition)
+                    {
+                        return false;
+                    }
                     if !seen.insert(adt.definition) {
                         return false;
                     }
                     let res = program
-                        .nominal_layout(adt)
+                        .nominal_layout_ref(adt)
                         .is_some_and(|rep| walk(program, &rep, seen))
                         || adt.arguments.iter().any(|arg| {
                             matches!(arg, lang_ty::GenericValue::Type(inner) if walk(program, inner, seen))
                         })
-                        || program.hir.definitions().any(|(vid, def)| {
-                            def.kind == DefinitionKind::Variant(adt.definition)
-                                && program.callables.get(&vid).is_some_and(|sig| {
-                                    sig.parameters
-                                        .iter()
-                                        .any(|p| walk(program, &p.ty, seen))
-                                })
+                        || program.sum_variants_ref(adt).is_some_and(|variants| {
+                            variants
+                                .values()
+                                .flatten()
+                                .any(|p| walk(program, p, seen))
                         });
-                    seen.remove(&adt.definition);
+                    if !adt.arguments.is_empty() {
+                        seen.remove(&adt.definition);
+                    }
                     res
                 }
                 _ => false,

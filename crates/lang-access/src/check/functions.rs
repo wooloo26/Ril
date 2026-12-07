@@ -11,7 +11,7 @@ impl Analyzer<'_> {
         let Some(id) = self.definition(fun.name.span) else {
             return;
         };
-        if !self.done.insert(id) {
+        if self.done.contains(&id) {
             return;
         }
         let Some(callable) = self.program.callables.get(&id) else {
@@ -20,7 +20,7 @@ impl Analyzer<'_> {
         let Some(body) = fun.body else {
             return;
         };
-        let mut ctx = Context::new(fun.name.span);
+        let mut ctx = Box::new(Context::new(fun.name.span));
         if let Some(statement) = self.program.hir.definition(id).stmt {
             ctx.scope = self.ast(ctx.file).stmt(statement).span;
         }
@@ -31,18 +31,19 @@ impl Analyzer<'_> {
                     && ctx.scope.end <= scope.end
             })
         });
+        self.done.insert(id);
         let filtered_outer;
         let outer = if is_nested {
             outer
         } else {
-            let mut clean = Ledger::default();
+            let mut clean = Box::new(Ledger::default());
             for (&decl, slot) in &outer.slots {
                 if decl.file == ctx.file && !self.binding_scopes.contains_key(&decl) {
                     clean.slots.insert(decl, slot.clone());
                 }
             }
             filtered_outer = clean;
-            &filtered_outer
+            &*filtered_outer
         };
         ctx.in_function = true;
         ctx.set_caller_storage(outer);
@@ -97,7 +98,7 @@ impl Analyzer<'_> {
         }
         let captures: BTreeSet<_> = capture_modes.keys().copied().collect();
         ctx.capture_modes = Some(capture_modes);
-        let mut ledger = outer.clone();
+        let mut ledger = Box::new(outer.clone());
         ledger.enter_capture_storage(ctx.owner, &ctx.formals, |binding| {
             captures.contains(&binding)
         });
@@ -329,25 +330,57 @@ impl Analyzer<'_> {
             mut updates,
             flow: mut storage_flow,
         } = storage::StorageExit::join(&exits);
+        if storage_flow
+            .as_ref()
+            .is_some_and(|flow| flow.is_redundant(&ctx.return_values, &updates))
+        {
+            storage_flow = None;
+        }
         let returned_new = !ctx.return_values.is_empty()
             && ctx.return_values.iter().all(|value| value.requires_new);
         let all_value_params = callable
             .parameters
             .iter()
             .all(|p| p.mode == Mode::Plain && self.program.is_value(&p.ty));
+        let mut update_regions: BTreeSet<Region> = updates
+            .values()
+            .flat_map(|u| {
+                u.value
+                    .origins()
+                    .filter(|o| o.mode.writes())
+                    .map(|o| o.region.allocation_root())
+            })
+            .chain(
+                storage_flow
+                    .iter()
+                    .flat_map(StorageFlow::values)
+                    .flat_map(|v| {
+                        v.origins()
+                            .filter(|o| o.mode.writes())
+                            .map(|o| o.region.allocation_root())
+                    }),
+            )
+            .collect();
+        let is_external = |source: Span| {
+            ctx.formals.contains(&Some(source))
+                || ctx.caller_slots.contains(&source)
+                || captures.contains(&source)
+        };
         if ctx.expected == Mode::New
             && returned_new
             && return_sources.is_empty()
             && ctx.via.is_empty()
             && member_axes.is_empty()
             && captures.is_empty()
-            && updates.is_empty()
-            && storage_flow.is_none()
-            && ctx.return_values.iter().map(Datum::size).sum::<usize>() > 16
-            && ctx
-                .return_values
-                .iter()
-                .all(|d| d.is_pure_fresh_return(all_value_params))
+            && ctx.return_values.iter().all(|d| {
+                d.members.values().all(|m| m.results().is_empty())
+                    && d.is_pure_fresh_return(all_value_params, is_external)
+            })
+            && ctx.return_values.iter().all(|d| {
+                d.origins().all(|o| {
+                    !o.mode.writes() || !update_regions.contains(&o.region.allocation_root())
+                })
+            })
         {
             let root_access = ctx
                 .return_values
@@ -356,6 +389,60 @@ impl Analyzer<'_> {
                 .max()
                 .unwrap_or(Access::Immutable);
             ctx.return_values = vec![Datum::source(ctx.owner, root_access, true)];
+        }
+        if storage_flow.is_none() {
+            for ret in &mut ctx.return_values {
+                ret.compact_immutable_subtrees(is_external);
+            }
+        }
+        if storage_flow.is_none() && !updates.is_empty() {
+            let return_regions: BTreeSet<Region> = ctx
+                .return_values
+                .iter()
+                .flat_map(|d| {
+                    d.origins()
+                        .filter(|o| o.mode.writes())
+                        .map(|o| o.region.allocation_root())
+                })
+                .collect();
+            let mut region_counts: BTreeMap<Region, usize> = BTreeMap::new();
+            for update in updates.values() {
+                let mut seen_here = BTreeSet::new();
+                for o in update.value.origins().filter(|o| o.mode.writes()) {
+                    let root = o.region.allocation_root();
+                    if seen_here.insert(root.clone()) {
+                        *region_counts.entry(root).or_default() += 1;
+                    }
+                }
+            }
+            for update in updates.values_mut() {
+                update.value.compact_immutable_subtrees(is_external);
+                if update.value.size() > 16
+                    && update.value.results().is_empty()
+                    && update.value.is_pure_fresh_update(is_external)
+                    && update.value.origins().all(|o| {
+                        if !o.mode.writes() {
+                            return true;
+                        }
+                        let root = o.region.allocation_root();
+                        !return_regions.contains(&root)
+                            && region_counts.get(&root).copied().unwrap_or(0) <= 1
+                    })
+                {
+                    let root_access = update
+                        .value
+                        .roots
+                        .iter()
+                        .map(|r| r.mode)
+                        .max()
+                        .unwrap_or(Access::Immutable);
+                    let pubs = std::mem::take(&mut update.value.publications);
+                    let mut compact = Datum::source(ctx.owner, root_access, true);
+                    compact.publications = pubs;
+                    update.value = compact;
+                }
+            }
+            update_regions.clear();
         }
         calls::seal_call_allocations(
             &mut self.callback_results,

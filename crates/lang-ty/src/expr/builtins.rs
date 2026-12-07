@@ -1,6 +1,9 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
-use lang_hir::{DefinitionKind, Intrinsic, StdType};
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, StdType};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, Mode};
 
@@ -12,6 +15,7 @@ use crate::{
 #[derive(Default)]
 struct CloneProof {
     active: Vec<Arc<Adt>>,
+    visited: HashSet<DefinitionId>,
     unresolved: bool,
 }
 
@@ -148,6 +152,9 @@ impl Checker<'_> {
             Ty::Adt(adt) => {
                 if adt.is_linear {
                     return true;
+                }
+                if !root && adt.arguments.is_empty() && !proof.visited.insert(adt.definition) {
+                    return false;
                 }
                 if proof
                     .active

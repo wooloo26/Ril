@@ -662,13 +662,46 @@ impl Checker<'_> {
     }
 
     pub(crate) fn representation(&mut self, _env: &Env, adt: &Adt) -> Option<Ty> {
+        if let Some(layout) = self.adts.nominal_layouts.get(&adt.definition) {
+            if adt.arguments.is_empty() {
+                let rep = layout.clone();
+                return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
+            }
+            let def = self.hir.definition(adt.definition);
+            if let Some(stmt) = def.stmt
+                && let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind
+                && adt
+                    .arguments
+                    .iter()
+                    .all(|a| matches!(a, GenericValue::Type(_)))
+            {
+                let args: HashMap<DefinitionId, GenericValue> = decl
+                    .generics
+                    .iter()
+                    .zip(&adt.arguments)
+                    .filter_map(|(param, value)| {
+                        let id = self.hir.resolve(param.name.span)?.definition()?;
+                        Some((id, value.clone()))
+                    })
+                    .collect();
+                let rep = crate::check::substitute(layout, &args);
+                return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
+            }
+        }
+        if !self.guards.rep_active.insert(adt.definition) {
+            return None;
+        }
         let mut scope = self.instantiate_adt(adt);
         let def = self.hir.definition(adt.definition);
-        let stmt = def.stmt?;
-        let StmtKind::Type(decl) = &self.ast(scope.ctx.file).stmt(stmt).value.kind else {
+        let Some(stmt) = def.stmt else {
+            self.guards.rep_active.remove(&adt.definition);
             return None;
         };
-        match decl.definition {
+        let StmtKind::Type(decl) = &self.ast(scope.ctx.file).stmt(stmt).value.kind else {
+            self.guards.rep_active.remove(&adt.definition);
+            return None;
+        };
+        let out = match decl.definition {
             TypeDefinition::Data(ty) => {
                 self.nominal_fields(&mut scope, decl);
                 let rep = self.type_expr(&mut scope, ty);
@@ -677,7 +710,9 @@ impl Checker<'_> {
             TypeDefinition::Unit => Some(Ty::Unit),
             TypeDefinition::Sealed => None,
             _ => None,
-        }
+        };
+        self.guards.rep_active.remove(&adt.definition);
+        out
     }
 
     pub(crate) fn validate_generic_uses(

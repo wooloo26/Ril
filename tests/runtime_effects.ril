@@ -610,8 +610,9 @@ eff Fail { ctl raise(code: int) -> never }
 eff Ask { ctl next(x: int) -> int }
 eff Stop { ctl halt(v: int) -> () }
 eff Step { ctl pause() -> () }
+eff Log { fn record(msg: str) -> () }
 
-type Suspended { Done(int); Paused(ctl() @Fail -> new Suspended) }
+type Suspended { Done(int); Paused(ctl() @Fail @Log -> new Suspended) }
 
 fn main() -> () {
     let mut trace: []str = []
@@ -649,9 +650,10 @@ fn main() -> () {
     let mut cross_trace: []str = []
     let cross = with {
         ctl Fail::raise = \code -> code + 100
+        Log::record = \msg -> Array::push(mut cross_trace, msg)
         let s = with {
             ctl Step::pause = \k -> Suspended::Paused(k)
-            defer Array::push(mut cross_trace, "inner_defer")
+            defer Log::record("inner_defer")
             Step::pause()
             Fail::raise(7)
             Suspended::Done(0)

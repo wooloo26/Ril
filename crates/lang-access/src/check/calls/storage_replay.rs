@@ -277,7 +277,10 @@ impl Analyzer<'_> {
                 }
                 after.remember_return_graph(&base, entry.span);
                 let mut selected = after.project_schema(&base, coordinate.clone(), *mode);
-                if after.storage_flow.is_some() && !selected.roots.is_empty() {
+                if after.storage_flow.as_ref().is_some_and(|flow| {
+                    flow.has_deferred_writes() || base.origins().any(|o| o.storage_read.is_some())
+                }) && !selected.roots.is_empty()
+                {
                     let forwarded = self.storage_read_index(ReadSite::Forwarded(
                         entry.span,
                         entry.invocation.to_vec(),

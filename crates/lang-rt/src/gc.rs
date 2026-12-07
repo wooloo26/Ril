@@ -1888,7 +1888,7 @@ impl GcRuntime {
         }
 
         if self.old_malloc_bytes.saturating_add(self.old_immix_bytes) >= self.next_major_gc_bytes {
-            self.collect_major(&[]);
+            self.collect_major(additional);
         }
     }
 

@@ -72,6 +72,35 @@ impl StorageFlow {
         }
     }
 
+    pub(crate) fn is_redundant(
+        &self,
+        returns: &[Datum],
+        updates: &BTreeMap<Region, Replacement>,
+    ) -> bool {
+        let needs_flow = |action: &StorageAction| match action {
+            StorageAction::Invoke(_)
+            | StorageAction::Derive { .. }
+            | StorageAction::Clone { .. }
+            | StorageAction::Write(StorageTarget::Observed { .. }, _) => true,
+            StorageAction::Write(StorageTarget::Entry(region), update) => {
+                region.append_parent().is_some() && !update.value.is_plain_immutable()
+            }
+            StorageAction::Read { .. } => false,
+        };
+        let has_deferred = match self {
+            Self::Paths(paths) => paths.iter().flatten().any(needs_flow),
+            Self::Interleaved(actions) => actions.iter().any(needs_flow),
+        };
+        if has_deferred {
+            return false;
+        }
+        let references_read = |datum: &Datum| datum.origins().any(|o| o.storage_read.is_some());
+        !returns.iter().any(references_read)
+            && !updates
+                .values()
+                .any(|update| references_read(&update.value))
+    }
+
     pub(crate) fn writes(updates: BTreeMap<Region, Replacement>) -> Self {
         Self::Paths(vec![
             updates

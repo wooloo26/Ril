@@ -217,6 +217,7 @@ fn check_impl(
         return (program, diagnostics);
     }
     program.boxed_var_captures = super::captures::collect_boxed_var_captures(&program.hir);
+    program.precompute_adt_predicates();
     (program, diagnostics)
 }
 
@@ -239,6 +240,7 @@ pub(super) struct LocalAuthoritySets {
 #[derive(Default)]
 pub(super) struct RecursionGuards {
     pub(super) resolving: HashSet<DefinitionId>,
+    pub(super) rep_active: HashSet<DefinitionId>,
     pub(super) must_consume_active: Vec<Arc<super::Adt>>,
     pub(super) checked: HashSet<DefinitionId>,
     pub(super) schemes: HashSet<DefinitionId>,
@@ -941,7 +943,9 @@ impl<'a> Checker<'a> {
                         }
                     }
                 };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 res
             }
             _ => false,
@@ -1021,7 +1025,9 @@ impl<'a> Checker<'a> {
                             })
                         }
                     };
-                seen.remove(&adt.definition);
+                if !adt.arguments.is_empty() {
+                    seen.remove(&adt.definition);
+                }
                 body_ok
             }
             Ty::Callable(_)
