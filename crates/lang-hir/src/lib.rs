@@ -272,7 +272,7 @@ struct Entry {
     visibility: Visibility,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Target {
     Def(DefinitionId),
     Module(ScopeId),

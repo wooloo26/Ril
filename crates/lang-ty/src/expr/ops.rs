@@ -474,6 +474,7 @@ impl Checker<'_> {
         if !equality || !matches!((&a, &b), (Ty::TypeValue(_), Ty::TypeValue(_))) {
             self.require(env, op.span, &b, &a);
         }
+        let a = self.normalize(&a);
         match base {
             "" => {}
             "+" | "-" | "*" | "/" | "%" => {

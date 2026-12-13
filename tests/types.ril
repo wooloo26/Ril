@@ -557,3 +557,46 @@ pub fn f(m: [str: []int]) -> () {
         -- ^ E0323
     }
 }
+
+-- @case deferred_empty_array_and_map_inference_compile_pass compile-pass unit=lib
+pub fn infer_containers() -> (int, int, ?int) {
+    let mut xs = []
+    Array::push(mut xs, 10)
+    let mut m = [:]
+    m["k"] = 5
+    if in("k", ref m) {
+        m["k"] += 2
+    }
+    var opt = None
+    opt = Some(42)
+    (len(ref xs), len(ref m), opt)
+}
+
+-- @case deferred_unconstrained_empty_array_is_e0344 compile-fail E0344 unit=lib
+pub fn bad_empty_array() -> int {
+    let mut xs = []
+    -- ^ E0344
+    len(ref xs)
+}
+
+-- @case deferred_unconstrained_empty_map_is_e0344 compile-fail E0344 unit=lib
+pub fn bad_empty_map() -> int {
+    let mut m = [:]
+    -- ^ E0344
+    len(ref m)
+}
+
+-- @case deferred_empty_map_invalid_key_is_e0328 compile-fail E0328 unit=lib
+pub fn bad_map_key() -> int {
+    let mut m = [:]
+    -- ^ E0328
+    m[1.5] = 1
+    len(ref m)
+}
+
+-- @case deferred_closure_returning_empty_array_compile_pass compile-pass unit=lib
+pub fn closure_empty_array() -> new []int {
+    let make = \-> []
+    let xs: []int = make()
+    clone(xs)
+}

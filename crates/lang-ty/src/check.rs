@@ -90,9 +90,12 @@ fn check_impl(
                 ck.collect_export_proofs(file.id, fn_id, fun);
                 continue;
             }
+            let infer_mark = ck.pending_infer_checks.len();
             ck.statement(&mut env, item, false);
+            ck.drain_pending_infer_checks(infer_mark);
         }
     }
+    ck.drain_pending_infer_checks(0);
     for (env, ty, span) in std::mem::take(&mut ck.pending_clone_checks) {
         ck.check_clone(&env, &ty, span, false);
     }
@@ -263,6 +266,12 @@ pub(super) struct ProofScratch {
     pub(super) pending_handler_proofs: Option<PendingHandlerProofs>,
 }
 
+pub(super) enum PendingInferCheck {
+    EmptyArray { elem: Ty, span: Span },
+    EmptyMap { key: Ty, val: Ty, span: Span },
+    MapKey { env: Box<Env>, key: Ty, span: Span },
+}
+
 pub(super) struct Checker<'a> {
     pub(super) hir: &'a Program,
     pub(super) diagnostics: Vec<Diagnostic>,
@@ -288,6 +297,7 @@ pub(super) struct Checker<'a> {
     pub(super) proof_scratch: ProofScratch,
     pub(super) implicit_exits: Vec<ImplicitExits>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
+    pub(super) pending_infer_checks: Vec<PendingInferCheck>,
     pub(super) budget: u64,
 }
 
@@ -325,7 +335,54 @@ impl<'a> Checker<'a> {
             proof_scratch: ProofScratch::default(),
             implicit_exits: Vec::new(),
             pending_clone_checks: Vec::new(),
+            pending_infer_checks: Vec::new(),
             budget: budget.unwrap_or(DEFAULT_BUDGET),
+        }
+    }
+
+    pub(super) fn contains_infer(&self, ty: &Ty) -> bool {
+        let norm = self.normalize(ty);
+        let mut found = false;
+        transform(&norm, &mut |part| {
+            if matches!(part, Ty::Infer(_)) {
+                found = true;
+            }
+            None
+        });
+        found
+    }
+
+    pub(super) fn drain_pending_infer_checks(&mut self, start: usize) {
+        let checks: Vec<_> = self.pending_infer_checks.drain(start..).collect();
+        for check in checks {
+            match check {
+                PendingInferCheck::EmptyArray { elem, span } => {
+                    if self.contains_infer(&elem) {
+                        self.error(
+                            Code::E0344,
+                            span,
+                            "empty array requires an expected element type",
+                        );
+                    }
+                }
+                PendingInferCheck::EmptyMap { key, val, span } => {
+                    if self.contains_infer(&key) || self.contains_infer(&val) {
+                        self.error(
+                            Code::E0344,
+                            span,
+                            "empty map requires expected key and value types",
+                        );
+                    }
+                }
+                PendingInferCheck::MapKey { env, key, span } => {
+                    let norm_k = self.normalize(&key);
+                    if !self.contains_infer(&norm_k)
+                        && !self.eligible_key(&env, &norm_k, &mut HashSet::new())
+                    {
+                        self.error(Code::E0328, span, "invalid map key type");
+                    }
+                }
+            }
         }
     }
 

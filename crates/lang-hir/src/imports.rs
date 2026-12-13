@@ -10,7 +10,7 @@ use lang_source::{
 
 use lang_syntax::syntax::{Import, ImportTarget, Name, StmtId, StmtKind, Visibility};
 
-use super::{Entry, Program, ScopeId, Target, module_name};
+use super::{Entry, Program, ScopeId, Target, module_key, module_name};
 
 impl Program {
     pub(super) fn load_imports(
@@ -18,7 +18,9 @@ impl Program {
         mut pending: Vec<(ScopeId, StmtId)>,
         errors: &mut Vec<Diagnostic>,
     ) {
-        while !pending.is_empty() {
+        let mut active_globs: Vec<(ScopeId, StmtId)> = Vec::new();
+        let mut reported_glob_conflicts: BTreeSet<(ScopeId, String)> = BTreeSet::new();
+        loop {
             let mut retry = Vec::new();
             let mut missing = Vec::new();
             let mut changed = false;
@@ -28,11 +30,13 @@ impl Program {
                 let StmtKind::Import(import) = &stmt.value.kind else {
                     continue;
                 };
+                let is_glob = matches!(import.target, ImportTarget::Glob);
                 let vis = stmt.value.visibility;
                 let import_span = self.import_span(import);
                 match self.import_targets(scope, import) {
                     Ok((target_namespace, targets)) => {
                         self.record_package_edge(scope, target_namespace, import_span);
+                        let mut inserted_any = false;
                         for (name, entry) in targets {
                             if vis > entry.visibility {
                                 errors.push(Diagnostic::error(
@@ -48,16 +52,63 @@ impl Program {
                                     visibility: vis,
                                 },
                             ) {
-                                errors.push(err);
+                                if !is_glob
+                                    || reported_glob_conflicts.insert((scope, name.value.clone()))
+                                {
+                                    errors.push(err);
+                                }
+                            } else {
+                                inserted_any = true;
                             }
                         }
-                        changed = true;
+                        if is_glob {
+                            active_globs.push((scope, id));
+                            if inserted_any {
+                                changed = true;
+                            }
+                        } else {
+                            changed = true;
+                        }
                     }
                     Err(err) if err.code == Some(Code::E0209) => {
                         retry.push((scope, id));
                         missing.push(err);
                     }
                     Err(err) => errors.push(err),
+                }
+            }
+            for &(scope, id) in &active_globs {
+                let file = self.scope(scope).file;
+                let stmt = self.file(file).ast.stmt(id);
+                let StmtKind::Import(import) = &stmt.value.kind else {
+                    continue;
+                };
+                let vis = stmt.value.visibility;
+                if let Ok((_, targets)) = self.import_targets(scope, import) {
+                    for (name, entry) in targets {
+                        if vis > entry.visibility {
+                            if reported_glob_conflicts.insert((scope, name.value.clone())) {
+                                errors.push(Diagnostic::error(
+                                    Code::E0201,
+                                    name.span,
+                                    "import visibility would widen the target visibility",
+                                ));
+                            }
+                        } else if let Err(err) = self.insert(
+                            scope,
+                            &name,
+                            Entry {
+                                target: entry.target,
+                                visibility: vis,
+                            },
+                        ) {
+                            if reported_glob_conflicts.insert((scope, name.value.clone())) {
+                                errors.push(err);
+                            }
+                        } else {
+                            changed = true;
+                        }
+                    }
                 }
             }
             if !changed {
@@ -112,33 +163,114 @@ impl Program {
             }
         }
 
-        // File-level module DAG cycle check (covers intra-package modules & stdlib).
-        fn dfs_file(
+        // Directory-scoped module cycle check: files within the same directory may form
+        // strongly connected components (cycles), while any cycle crossing directory
+        // boundaries is rejected with E0208.
+        fn dir_key(path: &std::path::Path) -> PathBuf {
+            let normalized = module_key(path);
+            normalized
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default()
+        }
+
+        // Tarjan SCC on the file-level module graph.
+        struct Tarjan<'a> {
+            edges: &'a BTreeMap<lang_source::span::FileId, Vec<(lang_source::span::FileId, Span)>>,
+            index: usize,
+            indices: BTreeMap<lang_source::span::FileId, usize>,
+            lowlink: BTreeMap<lang_source::span::FileId, usize>,
+            stack: Vec<lang_source::span::FileId>,
+            on_stack: BTreeSet<lang_source::span::FileId>,
+            sccs: Vec<Vec<lang_source::span::FileId>>,
+        }
+
+        impl Tarjan<'_> {
+            fn strongconnect(&mut self, v: lang_source::span::FileId) {
+                self.indices.insert(v, self.index);
+                self.lowlink.insert(v, self.index);
+                self.index += 1;
+                self.stack.push(v);
+                self.on_stack.insert(v);
+
+                if let Some(neighbors) = self.edges.get(&v) {
+                    for &(w, _) in neighbors {
+                        if !self.indices.contains_key(&w) {
+                            self.strongconnect(w);
+                            if let Some(low_w) = self.lowlink.get(&w).copied()
+                                && let Some(low_v) = self.lowlink.get_mut(&v)
+                            {
+                                *low_v = (*low_v).min(low_w);
+                            }
+                        } else if self.on_stack.contains(&w)
+                            && let Some(idx_w) = self.indices.get(&w).copied()
+                            && let Some(low_v) = self.lowlink.get_mut(&v)
+                        {
+                            *low_v = (*low_v).min(idx_w);
+                        }
+                    }
+                }
+
+                if self.lowlink.get(&v) == self.indices.get(&v) {
+                    let mut scc = Vec::new();
+                    while let Some(w) = self.stack.pop() {
+                        self.on_stack.remove(&w);
+                        scc.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    self.sccs.push(scc);
+                }
+            }
+        }
+
+        let mut tarjan = Tarjan {
+            edges: &self.module_edges,
+            index: 0,
+            indices: BTreeMap::new(),
+            lowlink: BTreeMap::new(),
+            stack: Vec::new(),
+            on_stack: BTreeSet::new(),
+            sccs: Vec::new(),
+        };
+        for &file in self.module_edges.keys() {
+            if !tarjan.indices.contains_key(&file) {
+                tarjan.strongconnect(file);
+            }
+        }
+
+        fn dfs_cross_dir_scc(
             program: &Program,
             node: lang_source::span::FileId,
-            edges: &BTreeMap<lang_source::span::FileId, Vec<(lang_source::span::FileId, Span)>>,
+            members: &BTreeSet<lang_source::span::FileId>,
             colors: &mut BTreeMap<lang_source::span::FileId, Color>,
             reported: &mut BTreeSet<(lang_source::span::FileId, lang_source::span::FileId)>,
             errors: &mut Vec<Diagnostic>,
         ) {
             colors.insert(node, Color::Visiting);
-            if let Some(neighbors) = edges.get(&node) {
+            if let Some(neighbors) = program.module_edges.get(&node) {
                 for &(next, span) in neighbors {
+                    if !members.contains(&next) {
+                        continue;
+                    }
                     match colors.get(&next).copied() {
                         Some(Color::Visiting) => {
                             if reported.insert((node, next)) {
-                                let from_name = program.file(node).path.display();
-                                let to_name = program.file(next).path.display();
+                                let from_dir = dir_key(&program.file(node).path);
+                                let to_dir = dir_key(&program.file(next).path);
                                 errors.push(Diagnostic::error(
                                     Code::E0208,
                                     span,
                                     format!(
-                                        "cyclic module dependency involving {from_name} and {to_name}"
+                                        "cyclic cross-directory module dependency involving {} and {}",
+                                        from_dir.display(),
+                                        to_dir.display()
                                     ),
                                 ));
                             }
                         }
-                        None => dfs_file(program, next, edges, colors, reported, errors),
+                        None => dfs_cross_dir_scc(program, next, members, colors, reported, errors),
                         Some(Color::Done) => {}
                     }
                 }
@@ -146,18 +278,24 @@ impl Program {
             colors.insert(node, Color::Done);
         }
 
-        let mut file_colors = BTreeMap::new();
-        let mut file_reported = BTreeSet::new();
-        for &file in self.module_edges.keys() {
-            if !file_colors.contains_key(&file) {
-                dfs_file(
-                    self,
-                    file,
-                    &self.module_edges,
-                    &mut file_colors,
-                    &mut file_reported,
-                    errors,
-                );
+        for scc in tarjan.sccs {
+            if scc.len() < 2 {
+                continue;
+            }
+            let dirs: BTreeSet<PathBuf> =
+                scc.iter().map(|&f| dir_key(&self.file(f).path)).collect();
+            if dirs.len() < 2 {
+                continue;
+            }
+            let members: BTreeSet<_> = scc.into_iter().collect();
+            let mut ordered: Vec<_> = members.iter().copied().collect();
+            ordered.sort_by(|a, b| self.file(*a).path.cmp(&self.file(*b).path));
+            let mut colors = BTreeMap::new();
+            let mut reported = BTreeSet::new();
+            for file in ordered {
+                if !colors.contains_key(&file) {
+                    dfs_cross_dir_scc(self, file, &members, &mut colors, &mut reported, errors);
+                }
             }
         }
     }
@@ -307,6 +445,21 @@ impl Program {
             ImportTarget::Glob => {
                 for (name, entry) in &self.scope(namespace).names {
                     if self.namespace(entry.target) == Some(scope) {
+                        continue;
+                    }
+                    if matches!(
+                        entry.target,
+                        Target::Def(def_id) | Target::TypeAndModule(def_id, _)
+                            if self.definition(def_id).scope == scope
+                    ) {
+                        continue;
+                    }
+                    if self
+                        .scope(scope)
+                        .names
+                        .get(name)
+                        .is_some_and(|existing| existing.target == entry.target)
+                    {
                         continue;
                     }
                     if self.visible(namespace, scope, entry.visibility) {

@@ -344,6 +344,7 @@ impl Checker<'_> {
         self.validate_implicit_indices(&local, local.ctx.file, &fun.signature);
         self.collect_export_proofs(local.ctx.file, id, fun);
         if let Some(body) = fun.body {
+            let infer_mark = self.pending_infer_checks.len();
             let prev_captured = std::mem::take(&mut self.locals.captured_locals);
             self.collect_captured_locals(local.ctx.file, body, &fun.helpers);
             local.fn_ctx_mut().current_fn = Some(id);
@@ -391,6 +392,7 @@ impl Checker<'_> {
                 );
             }
             self.locals.captured_locals = prev_captured;
+            self.drain_pending_infer_checks(infer_mark);
         }
     }
 
@@ -550,6 +552,7 @@ impl Checker<'_> {
                         "static refinement '|>' cannot be tested in 'let ... else'; use 'if in(...)' or a runtime predicate function",
                     );
                 }
+                let binding_infer_mark = self.pending_infer_checks.len();
                 let inferred = match (value, &expect) {
                     (Some(expr), Some(ty)) => {
                         let res = self.receive(local, *expr, ty);
@@ -690,6 +693,7 @@ impl Checker<'_> {
                 if !storage.variable
                     && storage.mode == Mode::Plain
                     && ty.is_none()
+                    && self.pending_infer_checks.len() == binding_infer_mark
                     && value.is_some_and(|value| {
                         matches!(
                             self.ast(local.ctx.file).expr(value).value,
@@ -714,7 +718,9 @@ impl Checker<'_> {
                 {
                     let mut sub = Env::new(env.ctx.file, scope);
                     for &item in items {
+                        let infer_mark = self.pending_infer_checks.len();
                         self.statement(&mut sub, item, false);
+                        self.drain_pending_infer_checks(infer_mark);
                     }
                 }
             }
@@ -1356,7 +1362,9 @@ impl Checker<'_> {
                     self.error(Code::E0207, span, "recursive initialization");
                     return Ty::Unknown;
                 }
+                let infer_mark = self.pending_infer_checks.len();
                 self.statement(&mut Env::new(def.name.span.file, def.scope), stmt, false);
+                self.drain_pending_infer_checks(infer_mark);
                 self.guards.constants.remove(&id);
                 self.bindings.get(&id).cloned().unwrap_or(Ty::Unknown)
             }

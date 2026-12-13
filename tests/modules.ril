@@ -213,18 +213,18 @@ pub fn work() -> int {
     helper()
 }
 
--- @case same_package_mutual_module_imports_rejected compile-fail E0208 unit=lib
+-- @case cross_directory_mutual_module_imports_rejected compile-fail E0208 unit=lib
 -- @file pkg/main.ril
-use pkg/even
+use pkg/a/even
 pub fn check(n: int) -> bool { Even::is_even(n) }
--- @file pkg/even.ril
-use pkg/odd
--- ^ E0208
+-- @file pkg/a/even.ril
+use pkg/b/odd
 pub fn is_even(n: int) -> bool {
     if n == 0 { true } else { Odd::is_odd(n - 1) }
 }
--- @file pkg/odd.ril
-use pkg/even
+-- @file pkg/b/odd.ril
+use pkg/a/even
+-- ^ E0208
 pub fn is_odd(n: int) -> bool {
     if n == 0 { false } else { Even::is_even(n - 1) }
 }
@@ -300,3 +300,48 @@ pub fn run_bail() -> int {
     with ctl Bail::stop = \-> 99
     Bail::stop()
 }
+
+-- @case same_directory_mutual_module_imports_allowed compile-pass unit=lib
+-- @file pkg/main.ril
+use pkg/even
+pub fn check(n: int) -> bool { Even::is_even(n) }
+-- @file pkg/even.ril
+use pkg/odd
+pub fn is_even(n: int) -> bool {
+    if n == 0 { true } else { Odd::is_odd(n - 1) }
+}
+-- @file pkg/odd.ril
+use pkg/even
+pub fn is_odd(n: int) -> bool {
+    if n == 0 { false } else { Even::is_even(n - 1) }
+}
+
+-- @case same_directory_mutual_glob_reexports_allowed compile-pass unit=lib
+-- @file pkg/main.ril
+use pkg/a
+pub fn sum() -> int { A::fa() + A::fb() }
+-- @file pkg/a.ril
+pub use pkg/b::*
+pub fn fa() -> int { 1 }
+-- @file pkg/b.ril
+pub use pkg/a::*
+pub fn fb() -> int { 2 }
+
+-- @case three_directory_cycle_rejected compile-fail E0208 unit=lib
+-- @file pkg/main.ril
+use pkg/d1/x
+pub fn run() -> int { X::f() }
+-- @file pkg/d1/x.ril
+use pkg/d2/y
+pub fn f() -> int { Y::g() }
+pub fn base() -> int { 1 }
+-- @file pkg/d2/y.ril
+use pkg/d3/z
+pub fn g() -> int { Z::h() }
+-- @file pkg/d3/z.ril
+use pkg/d1/x2
+pub fn h() -> int { X2::k() }
+-- @file pkg/d1/x2.ril
+use pkg/d1/x
+-- ^ E0208
+pub fn k() -> int { X::base() }

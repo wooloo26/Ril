@@ -282,12 +282,12 @@ impl Checker<'_> {
                 } else {
                     self.inferred_element(env, items.first().copied())
                 };
-                if items.is_empty() && expected.is_none() {
-                    self.error(
-                        Code::E0344,
-                        span,
-                        "empty array requires an expected element type",
-                    );
+                if items.is_empty() && !env.flags.shadow && self.contains_infer(&member.ty) {
+                    self.pending_infer_checks
+                        .push(crate::check::PendingInferCheck::EmptyArray {
+                            elem: member.ty.clone(),
+                            span,
+                        });
                 }
                 for &item in items {
                     self.receive_literal_element(env, item, &mut member);
@@ -349,18 +349,32 @@ impl Checker<'_> {
                         self.inferred_element(env, items.first().map(|(_, value)| *value)),
                     ),
                 };
-                if items.is_empty() && expected.is_none() {
-                    self.error(
-                        Code::E0344,
-                        span,
-                        "empty map requires expected key and value types",
-                    );
+                if items.is_empty()
+                    && !env.flags.shadow
+                    && (self.contains_infer(&key) || self.contains_infer(&member.ty))
+                {
+                    self.pending_infer_checks
+                        .push(crate::check::PendingInferCheck::EmptyMap {
+                            key: key.clone(),
+                            val: member.ty.clone(),
+                            span,
+                        });
                 }
                 for &(k, v) in items {
                     self.expect(env, k, &key);
                     self.receive_literal_element(env, v, &mut member);
                 }
-                if !self.eligible_key(env, &self.normalize(&key), &mut HashSet::new()) {
+                let norm_key = self.normalize(&key);
+                if self.contains_infer(&norm_key) {
+                    if !env.flags.shadow {
+                        self.pending_infer_checks
+                            .push(crate::check::PendingInferCheck::MapKey {
+                                env: Box::new(env.clone()),
+                                key: key.clone(),
+                                span,
+                            });
+                    }
+                } else if !self.eligible_key(env, &norm_key, &mut HashSet::new()) {
                     self.error(Code::E0328, span, "invalid map key type");
                 }
                 Ty::Map(Box::new(key), Box::new(member))
