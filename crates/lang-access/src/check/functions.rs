@@ -55,6 +55,13 @@ impl Analyzer<'_> {
             .iter()
             .map(|p| p.name.as_ref().map(|name| name.span))
             .collect();
+        ctx.plain_formals = fun
+            .signature
+            .params
+            .iter()
+            .filter(|p| p.mode == Mode::Plain)
+            .filter_map(|p| p.name.as_ref().map(|name| name.span))
+            .collect();
         ctx.returns = fun
             .signature
             .result_sources
@@ -379,7 +386,7 @@ impl Analyzer<'_> {
             && captures.is_empty()
             && ctx.return_values.iter().all(|d| {
                 d.members.values().all(|m| m.results().is_empty())
-                    && d.is_pure_fresh_return(all_value_params, is_external)
+                    && d.is_compactable_fresh_return(all_value_params, is_external)
             })
             && ctx.return_values.iter().all(|d| {
                 d.origins().all(|o| {
@@ -393,7 +400,27 @@ impl Analyzer<'_> {
                 .flat_map(|v| v.roots.iter().map(|r| r.mode))
                 .max()
                 .unwrap_or(Access::Immutable);
-            ctx.return_values = vec![Datum::source(ctx.owner, root_access, true)];
+            if ctx
+                .return_values
+                .iter()
+                .all(|d| d.is_pure_fresh_return(all_value_params, is_external))
+            {
+                ctx.return_values = vec![Datum::source(ctx.owner, root_access, true)];
+            } else if ctx.return_values.len() > 1
+                || ctx.return_values.iter().all(|d| {
+                    d.members.is_empty()
+                        || d.size() > 8
+                        || d.members
+                            .values()
+                            .all(|m| m.origins().any(|o| !o.new || o.opaque_new))
+                })
+            {
+                let mut compact = Datum::opaque_new(ctx.owner);
+                for root in &mut compact.roots {
+                    root.mode = root_access;
+                }
+                ctx.return_values = vec![compact];
+            }
         }
         if storage_flow.is_none() {
             for ret in &mut ctx.return_values {
@@ -449,6 +476,18 @@ impl Analyzer<'_> {
             }
             update_regions.clear();
         }
+        let return_count = ctx
+            .return_values
+            .iter()
+            .filter(|value| {
+                ctx.expected != Mode::Plain
+                    || !value.results().is_empty()
+                    || value.has_array_layout()
+            })
+            .count();
+        let mut capture_spans = captures.clone();
+        capture_spans.extend(&ctx.caller_slots);
+        capture_spans.extend(&ctx.caller_sources);
         calls::seal_call_allocations(
             &mut self.callback_results,
             ctx.return_values
@@ -461,6 +500,9 @@ impl Analyzer<'_> {
                 .chain(updates.values_mut().map(|update| &mut update.value))
                 .chain(storage_flow.iter_mut().flat_map(StorageFlow::values_mut)),
             body_span,
+            &ctx.formals,
+            return_count,
+            &capture_spans,
         );
         let (has_holes, has_pruned_meta) = self.scan_body_flags(ctx.file, body);
         let outer_slots = outer
@@ -1193,6 +1235,15 @@ impl Analyzer<'_> {
         let mut return_contained_set = BTreeSet::new();
         for entry in &fun.return_sources {
             if entry.result_path.is_empty() {
+                continue;
+            }
+            if entry.access == Access::Immutable
+                && fun
+                    .declared
+                    .parameters
+                    .get(entry.formal)
+                    .is_some_and(|p| p.mode == Mode::Plain)
+            {
                 continue;
             }
             if let Some(Some(formal_span)) = fun.formals.get(entry.formal)

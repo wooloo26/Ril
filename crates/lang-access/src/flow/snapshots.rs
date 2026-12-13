@@ -4,16 +4,40 @@ impl Datum {
     pub(crate) fn mark_call_allocations<'d>(
         values: impl Iterator<Item = &'d mut Self>,
         body: Span,
+        formals: &[Option<Span>],
+        return_count: usize,
+        captures: &BTreeSet<Span>,
     ) {
         let values: Vec<_> = values.collect();
         let mut regions = BTreeMap::<Region, BTreeSet<_>>::new();
+        let mut force_mark = false;
         for (output, value) in values.iter().enumerate() {
+            let is_return_value = output < return_count;
+            let value_requires_new = value.requires_new;
             value.visit_origins(&mut Vec::new(), &mut |path, origin| {
                 let source = origin.region.source;
-                if origin.region.instance != RegionInstance::Source
-                    && source.file == body.file
+                let in_body = source.file == body.file
                     && source.start >= body.start
-                    && source.end <= body.end
+                    && source.end <= body.end;
+                let is_formal = formals.contains(&Some(source));
+                let is_capture = captures.contains(&source) || origin.capture.is_some();
+                let non_formal_existing = is_return_value
+                    && value_requires_new
+                    && !origin.new
+                    && !path.is_empty()
+                    && !is_formal
+                    && !is_capture
+                    && (origin.region.instance == RegionInstance::Source || !in_body)
+                    && origin.callback_result.is_none()
+                    && origin.snapshot_provider.is_none();
+                let needs_opaque_mark = is_return_value
+                    && value_requires_new
+                    && (origin.opaque_new || non_formal_existing);
+                if needs_opaque_mark {
+                    force_mark = true;
+                }
+                if (origin.region.instance != RegionInstance::Source && in_body)
+                    || (needs_opaque_mark && origin.callback_result.is_none())
                 {
                     regions.entry(origin.region.clone()).or_default().insert((
                         output,
@@ -24,9 +48,10 @@ impl Datum {
                 }
             });
         }
-        if !values
-            .iter()
-            .any(|value| value.has_array_layout() || value.creates_environment())
+        if !force_mark
+            && !values
+                .iter()
+                .any(|value| value.has_array_layout() || value.creates_environment())
             && !regions.iter().any(|(region, occurrences)| {
                 region.summarized()
                     || region.returned.is_some()
@@ -74,6 +99,7 @@ impl Datum {
                         qualified: node.requires_new,
                         summarized,
                         clone_member: origin.clone_member,
+                        opaque_new: origin.opaque_new,
                         array_len: node.array_len,
                         array_extent: origin.array_extent,
                     });
@@ -166,7 +192,7 @@ impl Datum {
         }
         let mut changed = !self.members.is_empty();
         self.members.clear();
-        let mut by_kind: BTreeMap<(RegionInstance, bool, bool), Origin> = BTreeMap::new();
+        let mut by_kind: BTreeMap<(RegionInstance, bool, bool, bool), Origin> = BTreeMap::new();
         let orig_len = self.roots.len();
         for mut origin in std::mem::take(&mut self.roots) {
             if !origin.branches.is_empty()
@@ -190,7 +216,12 @@ impl Datum {
             origin.from_variable = false;
             origin.explicit_share = false;
             origin.clone_member = false;
-            let key = (origin.region.instance, origin.new, origin.detached_snapshot);
+            let key = (
+                origin.region.instance,
+                origin.new,
+                origin.opaque_new,
+                origin.detached_snapshot,
+            );
             by_kind
                 .entry(key)
                 .and_modify(|existing| {
@@ -246,6 +277,17 @@ impl Datum {
     }
 
     pub(crate) fn is_pure_fresh_return(
+        &self,
+        allow_internal_reads: bool,
+        is_external: impl Fn(Span) -> bool,
+    ) -> bool {
+        self.is_compactable_fresh_return(allow_internal_reads, is_external)
+            && self
+                .origins()
+                .all(|origin| !origin.opaque_new && origin.new)
+    }
+
+    pub(crate) fn is_compactable_fresh_return(
         &self,
         allow_internal_reads: bool,
         is_external: impl Fn(Span) -> bool,

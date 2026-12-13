@@ -157,6 +157,7 @@ fn exported_summaries_and_via_domains_agree_with_lean() {
         qualified: false,
         summarized: true,
         clone_member: false,
+        opaque_new: false,
         array_len: None,
         array_extent: None,
     };

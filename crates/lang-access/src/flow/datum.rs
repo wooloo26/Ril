@@ -20,6 +20,7 @@ impl Datum {
                 return_allocation: None,
                 reception: Vec::new(),
                 new,
+                opaque_new: false,
                 explicit_share: false,
                 from_variable: false,
                 call_scoped_access: false,
@@ -35,6 +36,14 @@ impl Datum {
             requires_new: new,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn opaque_new(span: Span) -> Self {
+        let mut datum = Self::source(span, Access::Mut, true);
+        for root in &mut datum.roots {
+            root.opaque_new = true;
+        }
+        datum
     }
 
     pub(crate) fn origins(&self) -> Box<dyn Iterator<Item = &Origin> + '_> {
@@ -136,6 +145,8 @@ impl Datum {
     }
 
     pub(crate) fn joined(mut self, mut other: Self) -> Self {
+        let self_empty = self.roots.is_empty() && self.members.is_empty();
+        let other_empty = other.roots.is_empty() && other.members.is_empty();
         if self.requires_new
             && !other.requires_new
             && !other.roots.is_empty()
@@ -211,7 +222,11 @@ impl Datum {
         if self.map_keys != other.map_keys {
             self.map_keys = None;
         }
-        self.requires_new &= other.requires_new;
+        self.requires_new = match (self_empty, other_empty) {
+            (true, false) => other.requires_new,
+            (false, true) => self.requires_new,
+            _ => self.requires_new && other.requires_new,
+        };
         self.latent_effects.append(&mut other.latent_effects);
         self.latent_operations.append(&mut other.latent_operations);
         self.latent_effect_vars
@@ -330,8 +345,16 @@ impl Datum {
                     origin.project_mode(mode);
                     // The schema of an opaque member selection can expose authority
                     // which survived the transfer of its enclosing new object.
-                    if matches!(mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                    // Similarly, an opaque `-> new` return may contain existing immutable
+                    // values in plain members, so projecting a `Mode::Plain` member cannot
+                    // treat the child as freshly allocated `new`.
+                    if mode == Mode::Plain && origin.opaque_new {
+                        origin.mode = Access::Immutable;
                         origin.new = false;
+                        origin.opaque_new = false;
+                    } else if matches!(mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                        origin.new = false;
+                        origin.opaque_new = false;
                     }
                 }
                 origin

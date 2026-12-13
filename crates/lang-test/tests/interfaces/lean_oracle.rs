@@ -377,7 +377,7 @@ fn scoped_resource_examples_agree_with_lean() -> Result<(), Box<dyn std::error::
 #[test]
 #[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn summary_signatures_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    check_access_examples("summary-signatures", 21)
+    check_access_examples("summary-signatures", 23)
 }
 
 #[test]

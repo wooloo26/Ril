@@ -870,8 +870,15 @@ fn make(offset: int) -> fn(int) -> int { \number -> number + offset }
 fn make() &capture -> fn(int) -> int { \number -> number + 1 }
 -- ^ E0529
 
--- @case immutable_return_source_requires_a_contained_dependency compile-fail E0510
+-- @case immutable_return_source_omits_contained_dependency compile-pass
 fn pack(source: Cell) -> new (Cell, int) { (source, 0) }
+
+-- @case immutable_return_source_accepts_explicit_contained_dependency compile-pass
+fn pack(source: Cell) &return(source) -> new (Cell, int) { (source, 0) }
+
+-- @case live_return_source_requires_a_contained_dependency compile-fail E0510
+type View = .{ ref item: Cell }
+fn pack(ref source: Cell) -> new View { View.{ ref item: ref source } }
 -- ^ E0510
 
 -- @case retaining_a_writer_compiles_with_shared_clause compile-pass
@@ -4125,4 +4132,99 @@ fn run_with_ctl(flag: bool) -> Span {
     }
     let end = Pick::pick()
     Span::(.{ start: 1, end })
+}
+
+-- @case plain_let_return_omission_still_blocks_direct_mut_retarget compile-fail E0522
+type Wrap = .{ a: Cell }
+fn wrap(c: Cell) -> new Wrap { Wrap.{ a: c } }
+fn bad(c: Cell) -> int {
+    let mut w: .{ mut a: Cell } = wrap(c)
+    --                            ^ E0522
+    w.a.count += 1
+    c.count
+}
+
+-- @case opaque_new_blocks_hof_retarget_escape compile-fail E0522
+fn wrap(c: Cell) -> new []Cell { [c] }
+fn apply(cb: fn(Cell) -> new []Cell, c: Cell) -> int {
+    let mut w: [mut]Cell = cb(c)
+    --                     ^ E0522
+    if len(ref w) > 0 {
+        w[0].count += 1
+    }
+    c.count
+}
+fn run(c: Cell) -> int { apply(wrap, c) }
+
+-- @case opaque_new_blocks_hof_project_opaque_escape compile-fail E0520
+fn wrap(c: Cell) -> new []Cell { [c] }
+fn apply(cb: fn(Cell) -> new []Cell, c: Cell) -> int {
+    let arr = cb(c)
+    if len(arr) > 0 {
+        let mut elem = arr[0]
+        elem.count += 1
+    }
+    c.count
+}
+fn run(c: Cell) -> int { apply(wrap, c) }
+
+-- @case opaque_new_blocks_with_handler_escape compile-fail E0522
+eff Make {
+    fn wrap(c: Cell) -> new []Cell
+}
+fn do_bad(c: Cell) @Make -> int {
+    let mut w: [mut]Cell = Make::wrap(c)
+    --                     ^ E0522
+    if len(ref w) > 0 {
+        w[0].count += 1
+    }
+    c.count
+}
+fn run(c: Cell) -> int {
+    with Make::wrap = \x -> [x]
+    do_bad(c)
+}
+
+-- @case opaque_new_blocks_array_pop_immutable_mutation compile-fail E0520
+fn bad() -> int {
+    let shared = [1, 2]
+    let mut outer: [][]int = [shared]
+    let popped = Array::pop(mut outer)
+    match popped {
+        Some(mut inner) -> {
+            Array::push(mut inner, 3)
+            len(ref inner)
+        }
+        None -> 0
+    }
+}
+
+-- @case global_constant_inside_new_return_blocks_retarget compile-fail E0522
+let global_items: []int = [1, 2, 3]
+type Holder = .{ items: []int }
+fn leak() -> new Holder { Holder.{ items: global_items } }
+fn bad() -> int {
+    let mut h: .{ mut items: []int } = leak()
+    --                                 ^ E0522
+    Array::push(mut h.items, 4)
+    len(global_items)
+}
+
+-- @case generic_array_extend_and_map_pruning_for_value_and_let_type compile-pass
+let type Span(.{ start: int, end: int })
+fn copy_ints(ref src: []int) -> new []int {
+    let mut dst: []int = []
+    Array::extend(mut dst, ref src)
+    dst
+}
+fn copy_spans(ref src: []Span) -> new []Span {
+    let mut dst: []Span = []
+    Array::extend(mut dst, ref src)
+    dst
+}
+fn map_keys_and_get_or(ref m: [Span: Span], fallback: Span) -> new ([]Span, [](Span, Span), Span) {
+    let ks = Map::keys(ref m)
+    let es = Map::entries(ref m)
+    let v = Map::get_or(ref m, fallback, fallback)
+    (ks, es, v)
 }

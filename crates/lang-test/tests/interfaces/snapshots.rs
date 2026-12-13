@@ -767,3 +767,74 @@ fn observe() -> int {{
         }
     }
 }
+
+#[test]
+fn opaque_new_and_omitted_plain_return_sources_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub let type Boxed(.{ items: []int })
+pub type Wrap = .{ items: []int }
+let global_items = [1, 2, 3]
+pub fn wrap_global() -> new Wrap {
+    Wrap.{ items: global_items }
+}
+pub fn wrap_plain(xs: []int) -> new Wrap {
+    Wrap.{ items: xs }
+}
+pub fn wrap_let_type(b: Boxed) -> new Wrap {
+    Wrap.{ items: b.items }
+}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/opaque.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let interface = Driver.interface(&provider).unwrap().encode().unwrap();
+    let decoded = Interface::decode(&interface).unwrap();
+    let wrap_global = &decoded.functions["pkg/opaque.ril::wrap_global"];
+    assert!(
+        wrap_global
+            .summary
+            .return_allocations
+            .iter()
+            .any(|alloc| alloc.opaque_new || (!alloc.new && !alloc.path.is_empty())),
+        "wrap_global should publish opaque_new or non-new allocation on embedded global_items member: {:?}",
+        wrap_global.summary.return_allocations
+    );
+    let wrap_plain = &decoded.functions["pkg/opaque.ril::wrap_plain"];
+    assert_eq!(wrap_plain.summary.return_sources.len(), 1);
+
+    for (mount, bytes) in [
+        ("library/opaque.ril", source.as_slice()),
+        ("library/opaque.rili", interface.as_slice()),
+    ] {
+        for (name, call) in [
+            ("global", "Opaque::wrap_global()"),
+            ("plain", "Opaque::wrap_plain([1, 2])"),
+            (
+                "let_type",
+                "Opaque::wrap_let_type(Opaque::Boxed::(.{ items: [1, 2] }))",
+            ),
+        ] {
+            let mut client = VirtualPackage::new(Unit::Lib);
+            client.insert(mount.into(), bytes.to_vec());
+            client.insert(
+                client.entry.clone(),
+                format!(
+                    "use library/opaque\nfn bad() -> int {{\n    let mut w: .{{ mut items: []int }} = {call}\n    Array::push(mut w.items, 9)\n    w.items[0]\n}}\n"
+                )
+                .into_bytes(),
+            );
+            let checked = Driver.check(&client, Stage::Access);
+            assert!(
+                checked
+                    .result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == Some(Code::E0522)),
+                "{mount} ({name}): {:?}",
+                checked.result.diagnostics
+            );
+        }
+    }
+}

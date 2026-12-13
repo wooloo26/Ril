@@ -1194,6 +1194,7 @@ impl<'p> Analyzer<'p> {
                         for root in &mut result.roots {
                             root.mode = Access::Mut;
                             root.new = true;
+                            root.opaque_new = true;
                         }
                         result.requires_new = true;
                     }
@@ -1207,7 +1208,7 @@ impl<'p> Analyzer<'p> {
                 return result;
             }
             if sig.result_mode == Mode::New {
-                return Datum::source(span, Access::Mut, true);
+                return Datum::opaque_new(span);
             }
         }
         self.snapshot_value(span)

@@ -98,6 +98,9 @@ pub(super) fn seal_call_allocations<'d>(
     pool: &mut Vec<CallbackResult>,
     outputs: impl Iterator<Item = &'d mut Datum>,
     body: Span,
+    formals: &[Option<Span>],
+    return_count: usize,
+    captures: &BTreeSet<Span>,
 ) {
     let mut outputs: Vec<_> = outputs.collect();
     let references = |value: &Datum| {
@@ -124,6 +127,9 @@ pub(super) fn seal_call_allocations<'d>(
             .map(|value| &mut **value)
             .chain(callbacks.values_mut().flat_map(CallbackResult::values_mut)),
         body,
+        formals,
+        return_count,
+        captures,
     );
     let ordinals: BTreeMap<_, _> = callbacks
         .values()

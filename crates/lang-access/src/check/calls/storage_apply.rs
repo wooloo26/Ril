@@ -147,13 +147,16 @@ impl<'program> Analyzer<'program> {
             };
 
             let value = self.project_entry_path(entry.ledger, actual, ty, parent);
-            let stored =
+            let mut stored =
                 self.instantiate_return(&formals, &via, entry, &update.value, &mut output_path);
             let coordinate = if matches!(member, Coordinate::ArrayTail(_)) {
                 ledger.append_coordinate(&value, update.definite)
             } else {
                 member.clone()
             };
+            if let Some(target_ty) = self.member_ty_along(ty, parent, &coordinate) {
+                self.prune_immutable_members(&target_ty, &mut stored, entry.span);
+            }
             if parent.is_empty()
                 && ctx.reachable
                 && let Some(schema) = self.schema_member(ty, &coordinate)
@@ -202,6 +205,210 @@ impl<'program> Analyzer<'program> {
             .insert(ctx.owner, place.roots.iter().any(|origin| !origin.new));
         ledger.replace_member(place, stored, definite);
         !place.roots.is_empty()
+    }
+
+    pub(super) fn member_ty_along(
+        &self,
+        base_ty: &Ty,
+        parent: &[Coordinate],
+        coordinate: &Coordinate,
+    ) -> Option<Ty> {
+        let mut cur = base_ty.clone();
+        for step in parent {
+            cur = match (&cur, step) {
+                (Ty::Map(k, _), Coordinate::MapKey) => (**k).clone(),
+                _ => self.schema_member(&cur, step)?.ty,
+            };
+        }
+        match (&cur, coordinate) {
+            (Ty::Map(k, _), Coordinate::MapKey) => Some((**k).clone()),
+            _ => Some(self.schema_member(&cur, coordinate)?.ty),
+        }
+    }
+
+    fn is_prunable_value(&self, ty: &Ty) -> bool {
+        let unwrapped = self.program.unwrap_wrapper(ty).erased_base();
+        !matches!(unwrapped, Ty::Callable(_))
+            && self.program.is_value(ty)
+            && !self.program.is_must_consume(ty)
+    }
+
+    fn clear_prunable_value_datum(datum: &mut Datum) {
+        if datum.results.is_empty()
+            && datum.linear.is_empty()
+            && datum.environments.is_empty()
+            && datum.invocations.is_empty()
+            && !datum.live_callable_state
+            && datum.roots.iter().all(|r| r.snapshot_provider.is_none())
+        {
+            datum.roots.clear();
+            datum.members.clear();
+            datum.requires_new = false;
+        }
+    }
+
+    pub(super) fn prune_observed_store(
+        &self,
+        parent: &Datum,
+        coordinate: &Coordinate,
+        stored: &mut Datum,
+        span: Span,
+    ) {
+        if parent.roots.is_empty()
+            || stored
+                .origins()
+                .any(|origin| origin.draft || origin.confined.is_some())
+        {
+            return;
+        }
+        let mut target_tys = Vec::with_capacity(parent.roots.len());
+        for root in &parent.roots {
+            let Some(base_ty) = self
+                .program
+                .types
+                .get(&root.region.source)
+                .cloned()
+                .or_else(|| {
+                    self.definition(root.region.source)
+                        .and_then(|id| self.program.bindings.get(&id).cloned())
+                })
+            else {
+                return;
+            };
+            let Some(target_ty) =
+                self.member_ty_along(&base_ty, &root.region.selection, coordinate)
+            else {
+                return;
+            };
+            target_tys.push(target_ty);
+        }
+        if let [only] = target_tys.as_slice() {
+            self.prune_immutable_members(only, stored, span);
+        } else if target_tys.iter().all(|t| self.is_prunable_value(t)) {
+            Self::clear_prunable_value_datum(stored);
+        } else if target_tys
+            .iter()
+            .all(|t| self.program.is_detachable_let_type(t))
+        {
+            let mut detached = Datum::source(span, Access::Immutable, false);
+            if let Some(variant) = stored.known_variant() {
+                detached.set_variant(variant);
+            }
+            *stored = detached;
+        }
+    }
+
+    pub(super) fn prune_immutable_members(&self, ty: &Ty, datum: &mut Datum, span: Span) {
+        if datum.roots.is_empty() && datum.members.is_empty() {
+            return;
+        }
+        if datum
+            .origins()
+            .any(|origin| origin.draft || origin.confined.is_some())
+        {
+            return;
+        }
+        let ty = ty.base_ty();
+        if self.is_prunable_value(ty) {
+            Self::clear_prunable_value_datum(datum);
+            return;
+        }
+        if self.program.is_detachable_let_type(ty) {
+            let mut detached = Datum::source(span, Access::Immutable, false);
+            if let Some(variant) = datum.known_variant() {
+                detached.set_variant(variant);
+            }
+            *datum = detached;
+            return;
+        }
+        if datum.members.is_empty() {
+            return;
+        }
+        match ty {
+            Ty::Array(elem) => {
+                for member in datum.members.values_mut() {
+                    self.prune_immutable_members(&elem.ty, member, span);
+                }
+            }
+            Ty::Map(k, v) => {
+                for (coord, member) in &mut datum.members {
+                    if matches!(coord, Coordinate::MapKey) {
+                        self.prune_immutable_members(k, member, span);
+                    } else {
+                        self.prune_immutable_members(&v.ty, member, span);
+                    }
+                }
+            }
+            Ty::Tuple(items) => {
+                for (coord, member) in &mut datum.members {
+                    if let Coordinate::Index(idx) = coord
+                        && let Ok(i) = idx.parse::<usize>()
+                        && let Some(item) = items.get(i)
+                    {
+                        self.prune_immutable_members(&item.ty, member, span);
+                    }
+                }
+            }
+            Ty::Record(fields, _) => {
+                for (coord, member) in &mut datum.members {
+                    if let Coordinate::Field(name) = coord
+                        && let Some(field) = fields.get(name)
+                    {
+                        self.prune_immutable_members(&field.ty, member, span);
+                    }
+                }
+            }
+            Ty::Adt(adt) => match adt.kind {
+                lang_ty::AdtKind::Nominal => {
+                    if let Some(rep) = self.program.nominal_layout(adt) {
+                        self.prune_immutable_members(&rep, datum, span);
+                    }
+                }
+                lang_ty::AdtKind::Sum => {
+                    let known_variant = datum.known_variant().map(str::to_owned);
+                    let Some(variants) = self.program.sum_variants_ref(adt) else {
+                        return;
+                    };
+                    for (coord, member) in &mut datum.members {
+                        let Coordinate::Index(idx) = coord else {
+                            continue;
+                        };
+                        let Ok(i) = idx.parse::<usize>() else {
+                            continue;
+                        };
+                        if let Some(ref vname) = known_variant {
+                            if let Some(payload) = variants.get(vname).and_then(|ps| ps.get(i)) {
+                                self.prune_immutable_members(payload, member, span);
+                            }
+                            continue;
+                        }
+                        let matching: Vec<&Ty> =
+                            variants.values().filter_map(|ps| ps.get(i)).collect();
+                        if matching.is_empty() {
+                            continue;
+                        }
+                        if let [only] = matching.as_slice() {
+                            self.prune_immutable_members(only, member, span);
+                        } else if matching.iter().all(|t| self.is_prunable_value(t)) {
+                            Self::clear_prunable_value_datum(member);
+                        } else if matching
+                            .iter()
+                            .all(|t| self.program.is_detachable_let_type(t))
+                            && !member
+                                .origins()
+                                .any(|origin| origin.draft || origin.confined.is_some())
+                        {
+                            let mut detached = Datum::source(span, Access::Immutable, false);
+                            if let Some(v) = member.known_variant() {
+                                detached.set_variant(v);
+                            }
+                            *member = detached;
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
     }
 
     pub(super) fn closure_storage(

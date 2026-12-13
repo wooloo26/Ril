@@ -81,8 +81,12 @@ def signatureCases : List (String × Bool × Bool) :=
       exact pureLocalReadSummary pureLocalReadSummary, false),
    ("a_named_helper_cannot_declare_an_unused_pure_capture", exact pureLocalReadSummary emptySummary, false),
    ("a_module_constant_needs_no_captured_state_clause", exact emptySummary moduleReadSummary, true),
-   ("immutable_return_source_requires_a_contained_dependency",
-      exact emptySummary { emptySummary with contained := [parameterCapture] }, false),
+   ("immutable_return_source_omits_contained_dependency",
+      exact emptySummary { emptySummary with contained := [parameterCapture] }, true),
+   ("immutable_return_source_accepts_explicit_contained_dependency",
+      exact { emptySummary with contained := [parameterCapture] } { emptySummary with contained := [parameterCapture] }, true),
+   ("live_return_source_requires_a_contained_dependency",
+      exact emptySummary { emptySummary with contained := [saved] }, false),
    ("exact_io_asserted", exact effects effects, true),
    ("missing_io", exact emptySummary effects, false),
    ("a_named_function_cannot_declare_an_unused_effect", exact effects emptySummary, false),
@@ -188,9 +192,11 @@ def examples : List (String × Bool) :=
       Summary.exactSignature pureTable
         { emptySummary with writes := [liveVar, liveVar], effects := [6, 7] }
         { emptySummary with writes := [liveVar], effects := [7, 6, 7] }),
-   ("named fn signature: return and effect rows remain exact",
+   ("named fn signature: return and effect rows remain exact for live sources while pure contained sources may omit &return",
       !Summary.exactSignature pureTable emptySummary { emptySummary with rootReturn := [saved] } &&
-      !Summary.exactSignature pureTable emptySummary { emptySummary with contained := [pureConst] } &&
+      !Summary.exactSignature pureTable emptySummary { emptySummary with contained := [saved] } &&
+      Summary.exactSignature pureTable emptySummary { emptySummary with contained := [pureConst] } &&
+      !Summary.exactSignature pureTable { emptySummary with contained := [pureConst] } emptySummary &&
       !Summary.exactSignature pureTable emptySummary { emptySummary with effects := [6] })] ++
   (signatureCases.map fun (name, verdict, expected) => (name, verdict == expected))
 

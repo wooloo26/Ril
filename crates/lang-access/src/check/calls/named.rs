@@ -642,12 +642,16 @@ impl<'program> Analyzer<'program> {
                         root.new = false;
                     }
                 }
+                if !fun.generics.is_empty() {
+                    let result_ty = self.ty(span).clone();
+                    self.prune_immutable_members(&result_ty, &mut result, span);
+                }
                 return result;
             }
         }
         let sources = self.declared_sources(&fun.signature);
         let mut result = match fun.signature.result_mode {
-            Mode::New => Datum::source(span, Access::Mut, true),
+            Mode::New => Datum::opaque_new(span),
             Mode::Ref | Mode::Shared => {
                 let selected = fun
                     .signature

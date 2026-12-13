@@ -429,6 +429,12 @@ impl Analyzer<'_> {
             {
                 closure.storage_flow = None;
             }
+            let closure_captures: BTreeSet<Span> = closure
+                .captures
+                .iter()
+                .map(|&(binding, _)| binding)
+                .collect();
+            let return_count = closure.returns.len();
             seal_call_allocations(
                 &mut self.callback_results,
                 closure
@@ -442,6 +448,9 @@ impl Analyzer<'_> {
                             .flat_map(StorageFlow::values_mut),
                     ),
                 body_span,
+                &closure.formals,
+                return_count,
+                &closure_captures,
             );
         }
         if output.origins().any(|origin| origin.draft) {

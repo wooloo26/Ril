@@ -4,7 +4,7 @@ use lang_ty::reception;
 impl Analyzer<'_> {
     pub(super) fn retarget(value: &mut Datum, path: &[reception::Step], mode: Access) -> bool {
         let Some((step, rest)) = path.split_first() else {
-            if value.roots.iter().any(|root| !root.new) {
+            if value.roots.iter().any(|root| !root.new || root.opaque_new) {
                 return false;
             }
             for root in &mut value.roots {
@@ -18,7 +18,7 @@ impl Analyzer<'_> {
             reception::Step::Position(index) => Coordinate::Index(index.to_string()),
             reception::Step::Elements => {
                 return if value.members.is_empty() {
-                    value.roots.iter().all(|root| root.new)
+                    value.roots.iter().all(|root| root.new && !root.opaque_new)
                 } else {
                     value
                         .members
@@ -30,7 +30,9 @@ impl Analyzer<'_> {
         if let Some(member) = value.members.get_mut(&coordinate) {
             Self::retarget(member, rest, mode)
         } else {
-            value.origins().all(|origin| origin.new)
+            value
+                .origins()
+                .all(|origin| origin.new && !origin.opaque_new)
         }
     }
 
@@ -1144,9 +1146,12 @@ impl Analyzer<'_> {
             .map(|origin| (origin.mode, origin.region.source))
             .collect();
         if ctx.expected != Mode::Infer
-            && actual
-                .iter()
-                .any(|source| !ctx.declared_contained.contains(source))
+            && actual.iter().any(|source| {
+                let (mode, decl) = *source;
+                let omit_plain_immutable =
+                    mode == Access::Immutable && ctx.plain_formals.contains(&decl);
+                !omit_plain_immutable && !ctx.declared_contained.contains(source)
+            })
         {
             self.error(Code::E0510, ctx.owner, "missing contained return source");
         }

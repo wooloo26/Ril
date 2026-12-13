@@ -397,6 +397,8 @@ pub struct ReturnAllocation {
     pub summarized: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clone_member: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opaque_new: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_len: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -447,7 +447,9 @@ impl<'program> Analyzer<'program> {
             },
             ty,
         );
-        self.instantiate_return(formals, via, entry, &template, &mut Vec::new())
+        let mut result = self.instantiate_return(formals, via, entry, &template, &mut Vec::new());
+        self.prune_immutable_members(ty, &mut result, entry.span);
+        result
     }
 
     pub(in crate::check) fn charge_imported_effects(
@@ -611,6 +613,7 @@ impl<'program> Analyzer<'program> {
                 });
                 root.array_extent = allocation.array_extent;
                 root.clone_member = allocation.clone_member;
+                root.opaque_new = allocation.opaque_new;
             }
             self.exported_path(&mut value, &allocation.path, ty, owner, false)
                 .roots

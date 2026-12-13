@@ -63,12 +63,36 @@ impl StorageFlow {
         let deferred = |action: &StorageAction| {
             matches!(
                 action,
-                StorageAction::Invoke(_) | StorageAction::Derive { .. }
+                StorageAction::Invoke(_)
+                    | StorageAction::Derive { .. }
+                    | StorageAction::Write(StorageTarget::Observed { .. }, _)
             )
         };
         match self {
             Self::Paths(paths) => paths.iter().flatten().any(deferred),
             Self::Interleaved(actions) => actions.iter().any(deferred),
+        }
+    }
+
+    pub(crate) fn has_deferred_writes_for(&self, base: &Datum) -> bool {
+        if self.has_deferred_writes() {
+            return true;
+        }
+        let matches_base = |action: &StorageAction| match action {
+            StorageAction::Write(StorageTarget::Entry(region), update) => {
+                !update.value.is_plain_immutable()
+                    && region.append_parent().is_some_and(|parent| {
+                        base.roots.iter().any(|root| {
+                            root.region.source == region.source
+                                && root.region.selection.as_slice() == parent
+                        })
+                    })
+            }
+            _ => false,
+        };
+        match self {
+            Self::Paths(paths) => paths.iter().flatten().any(matches_base),
+            Self::Interleaved(actions) => actions.iter().any(matches_base),
         }
     }
 

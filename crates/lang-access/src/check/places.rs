@@ -524,7 +524,8 @@ impl<'a> Analyzer<'a> {
             && ctx.runtime
             && !ctx.probing_defer
             && ledger.storage_flow.as_ref().is_some_and(|flow| {
-                flow.has_deferred_writes() || base.origins().any(|o| o.storage_read.is_some())
+                flow.has_deferred_writes_for(base)
+                    || base.origins().any(|o| o.storage_read.is_some())
             })
             && !self.program.is_value(projected_ty)
             && !selected.roots.is_empty()

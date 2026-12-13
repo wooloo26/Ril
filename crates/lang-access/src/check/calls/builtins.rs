@@ -197,15 +197,17 @@ impl Analyzer<'_> {
                     );
                 }
                 let mut result = Datum::source(span, Access::Mut, true);
-                let fresh = first.is_some_and(|value| value.result_fresh)
-                    || syntax.first().is_some_and(|arg| {
-                        matches!(
-                            self.ty(self.ast(ctx.file).expr(arg.value).span),
-                            Ty::Callable(sig) if sig.result_mode == Mode::New
-                        )
-                    });
-                let payload = if fresh {
+                let known_fresh = first.is_some_and(|value| value.result_fresh);
+                let sig_fresh = syntax.first().is_some_and(|arg| {
+                    matches!(
+                        self.ty(self.ast(ctx.file).expr(arg.value).span),
+                        Ty::Callable(sig) if sig.result_mode == Mode::New
+                    )
+                });
+                let payload = if known_fresh {
                     Datum::source(span, Access::Mut, true)
+                } else if sig_fresh {
+                    Datum::opaque_new(span)
                 } else {
                     self.snapshot_value(span)
                 };
@@ -223,6 +225,8 @@ impl Analyzer<'_> {
                     key_datum.clear_linear();
                     out.members.insert(Coordinate::Dynamic, key_datum);
                 }
+                let out_ty = self.ty(span).clone();
+                self.prune_immutable_members(&out_ty, &mut out, span);
                 return out;
             }
             Some(Intrinsic::MapEntries) => {
@@ -258,6 +262,8 @@ impl Analyzer<'_> {
                     }
                     out.results.extend(map_datum.results.clone());
                 }
+                let out_ty = self.ty(span).clone();
+                self.prune_immutable_members(&out_ty, &mut out, span);
                 return out;
             }
             _ => {}
@@ -266,7 +272,26 @@ impl Analyzer<'_> {
             && (!self.program.is_value(self.ty(span))
                 || self.program.is_must_consume(self.ty(span)))
         {
-            return Datum::source(span, Access::Mut, true);
+            let extracts_writable_member = matches!(
+                intrinsic,
+                Some(
+                    Intrinsic::ArrayPop
+                        | Intrinsic::MapRemove
+                        | Intrinsic::MapReplace
+                        | Intrinsic::MapPopEntry,
+                )
+            ) && syntax.first().is_some_and(|arg| {
+                let container_ty = self.ty(self.ast(ctx.file).expr(arg.value).span);
+                matches!(
+                    self.schema_mode(container_ty, &Coordinate::Dynamic).0,
+                    Mode::Mut | Mode::Shared
+                )
+            });
+            return if extracts_writable_member {
+                Datum::source(span, Access::Mut, true)
+            } else {
+                Datum::opaque_new(span)
+            };
         }
         self.snapshot_value(span)
     }

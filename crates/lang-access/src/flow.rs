@@ -253,6 +253,9 @@ pub(super) struct Origin {
     pub return_allocation: Option<AllocationIdentity>,
     pub reception: Vec<Reception>,
     pub new: bool,
+    // A `-> new` return from an opaque/indirect/primitive boundary whose members
+    // may contain existing immutable values (forbids retarget and plain-member `new`).
+    pub opaque_new: bool,
     // A marker on this expression, independent of the source's existing access.
     pub explicit_share: bool,
     // A direct read of a replaceable slot cannot anchor a ref binding.

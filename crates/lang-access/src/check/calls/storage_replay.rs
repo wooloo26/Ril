@@ -39,7 +39,7 @@ impl Analyzer<'_> {
         let deferred_writes = ledger
             .storage_flow
             .as_ref()
-            .is_some_and(StorageFlow::has_deferred_writes);
+            .is_some_and(|flow| flow.has_deferred_writes_for(&base));
         if ctx.in_function
             && ctx.runtime
             && ctx.reachable
@@ -168,7 +168,7 @@ impl Analyzer<'_> {
                     // This read may not have run yet on a widened trace.
                     return true;
                 };
-                let value = self.instantiate_return(
+                let mut value = self.instantiate_return(
                     &storage.formals,
                     &storage.via,
                     entry,
@@ -180,6 +180,7 @@ impl Analyzer<'_> {
                 } else {
                     member.clone()
                 };
+                self.prune_observed_store(&parent, &coordinate, &mut value, entry.span);
                 let place = parent.slot_projection(coordinate);
                 self.apply_storage_member(
                     ctx,
@@ -278,7 +279,8 @@ impl Analyzer<'_> {
                 after.remember_return_graph(&base, entry.span);
                 let mut selected = after.project_schema(&base, coordinate.clone(), *mode);
                 if after.storage_flow.as_ref().is_some_and(|flow| {
-                    flow.has_deferred_writes() || base.origins().any(|o| o.storage_read.is_some())
+                    flow.has_deferred_writes_for(&base)
+                        || base.origins().any(|o| o.storage_read.is_some())
                 }) && !selected.roots.is_empty()
                 {
                     let forwarded = self.storage_read_index(ReadSite::Forwarded(
