@@ -9,11 +9,11 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Token, Trivia, TriviaKind, Word)
 
 -- Complete lexing result with tokens, trivia, and accumulated diagnostics.
-pub type LexOutput = .{
+pub let type LexOutput(.{
     tokens: []Token,
     trivia: []Trivia,
     diagnostics: []Diagnostic,
-}
+})
 
 type LexMode {
     String(int)
@@ -250,29 +250,6 @@ fn scan_number(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
     Ok()
 }
 
-fn scan_escape_unicode(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
-    let data = st.cur.data
-    let n = len(data)
-    let start_pos = Bytes::pos(ref st.cur)
-    let (end_pos, digits, value) = recur start_pos..n as p, 0 as count, 0 as acc {
-        if is_hex_digit(data[p]) {
-            let d = hex_val(data[p])
-            recur(p + 1, count + 1, acc * 16 + d)
-        }
-        (p, count, acc)
-    } else {
-        (n, count, acc)
-    }
-    if in(end_pos, 0..=len(st.cur.data)) {
-        Bytes::set_pos(mut st.cur, end_pos)
-    }
-    let closed = Bytes::eat_byte(mut st.cur, '}')
-    if !closed || !in(digits, 1..=6) || String::from_scalar(value) == None {
-        return Err(make_err(ref st, Code::E0109, start, "invalid Unicode scalar escape"))
-    }
-    Ok()
-}
-
 fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> new !<(), Diagnostic> {
     let code = if kind == EscapeKind::Bytes { Code::E0110 } else { Code::E0108 }
     let cp = bump_scalar(mut st)
@@ -295,23 +272,43 @@ fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> new !<(), Di
         return Ok()
     }
     if cp == 'u' && kind != EscapeKind::Bytes && Bytes::eat_byte(mut st.cur, '{') {
-        return scan_escape_unicode(mut st, start)
+        return scan_unicode()
     }
     Err(make_err(ref st, code, start, "invalid escape"))
-}
-
-fn build_raw_end(hashes: int) -> bytes {
-    let mut parts: []str = ["\""]
-    recur 0..hashes as i {
-        Array::push(mut parts, "#")
-        recur(i + 1)
+where
+    fn scan_unicode() &up(mut st) -> new !<(), Diagnostic> {
+        let data = st.cur.data
+        let n = len(data)
+        let start_pos = Bytes::pos(ref st.cur)
+        let (end_pos, digits, value) = recur start_pos..n as p, 0 as count, 0 as acc {
+            if is_hex_digit(data[p]) {
+                let d = hex_val(data[p])
+                recur(p + 1, count + 1, acc * 16 + d)
+            }
+            (p, count, acc)
+        } else {
+            (n, count, acc)
+        }
+        if in(end_pos, 0..=len(st.cur.data)) {
+            Bytes::set_pos(mut st.cur, end_pos)
+        }
+        let closed = Bytes::eat_byte(mut st.cur, '}')
+        if !closed || !in(digits, 1..=6) || String::from_scalar(value) == None {
+            return Err(make_err(ref st, Code::E0109, start, "invalid Unicode scalar escape"))
+        }
+        Ok()
     }
-    String::encode_utf8(String::join(ref parts, ""))
 }
 
-fn scan_raw(mut st: LexerState, start: int, hashes: int, is_bytes: bool) -> new !<(), Diagnostic> {
-    let end_pat = build_raw_end(hashes)
-    recur @diverge {
+fn scan_raw(
+    mut st: LexerState,
+    start: int,
+    hashes |> Nat,
+    is_bytes: bool,
+) -> new !<(), Diagnostic> {
+    let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
+    let max_steps = len(st.source.data) - Bytes::pos(ref st.cur) + 1
+    recur 0..max_steps as step {
         if Bytes::is_eof(ref st.cur) {
             return Err(make_err(ref st, Code::E0107, start, "unterminated raw literal"))
         }
@@ -327,12 +324,14 @@ fn scan_raw(mut st: LexerState, start: int, hashes: int, is_bytes: bool) -> new 
         if is_bytes && !(cp == '\t' || cp == '\n' || in(cp, ' '..='~')) {
             return Err(make_err(ref st, Code::E0110, offset, "invalid raw byte character"))
         }
-        recur()
+        recur(step + 1)
     }
+    Err(make_err(ref st, Code::E0107, start, "unterminated raw literal"))
 }
 
 fn scan_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
-    recur @diverge {
+    let max_steps = len(st.source.data) - Bytes::pos(ref st.cur) + 1
+    recur 0..max_steps as step {
         let offset = Bytes::pos(ref st.cur)
         if Bytes::is_eof(ref st.cur) {
             return Err(make_err(ref st, Code::E0107, start, "unterminated byte literal"))
@@ -341,9 +340,9 @@ fn scan_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
         match {
             cp == '"' -> {
                 emit(mut st, Kind::Bytes, start)
-                Ok()
+                return Ok()
             }
-            cp == '\n' || cp == '\r' -> Err(make_err(
+            cp == '\n' || cp == '\r' -> return Err(make_err(
                 ref st,
                 Code::E0107,
                 start,
@@ -351,12 +350,13 @@ fn scan_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
             ))
             cp == '\\' -> {
                 scan_escape(mut st, offset, EscapeKind::Bytes)?
-                recur()
+                recur(step + 1)
             }
-            in(cp, ' '..='~') -> recur()
-            _ -> Err(make_err(ref st, Code::E0110, offset, "invalid byte character"))
+            in(cp, ' '..='~') -> recur(step + 1)
+            _ -> return Err(make_err(ref st, Code::E0110, offset, "invalid byte character"))
         }
     }
+    Err(make_err(ref st, Code::E0107, start, "unterminated byte literal"))
 }
 
 fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
@@ -394,7 +394,8 @@ fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
     if next_cp < 0 || next_cp == '\n' || next_cp == '\r' {
         return Err(make_err(ref st, Code::E0107, start, "unterminated character literal"))
     }
-    recur @diverge {
+    let max_steps = len(st.source.data) - Bytes::pos(ref st.cur) + 1
+    recur 0..max_steps as step {
         let (c, _) = peek_cp(ref st)
         if c < 0 || c == '\n' || c == '\r' {
             return Err(make_err(
@@ -406,20 +407,27 @@ fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
         }
         let _ = bump_scalar(mut st)
         if c != '\'' {
-            recur()
+            recur(step + 1)
         }
-        Err(make_err(
+        return Err(make_err(
             ref st,
             Code::E0107,
             start,
             "character literal must contain a single Unicode scalar",
         ))
     }
+    Err(make_err(
+        ref st,
+        Code::E0107,
+        start,
+        "character literal must contain a single Unicode scalar",
+    ))
 }
 
 fn scan_string_mode(mut st: LexerState) -> new !<(), Diagnostic> {
     let chunk = Bytes::pos(ref st.cur)
-    recur @diverge {
+    let max_steps = len(st.source.data) - chunk + 1
+    recur 0..max_steps as step {
         if Bytes::is_eof(ref st.cur) {
             let start = match top_mode(ref st) {
                 Some(LexMode::String(s)) -> s
@@ -435,43 +443,44 @@ fn scan_string_mode(mut st: LexerState) -> new !<(), Diagnostic> {
                     Some(LexMode::String(s)) -> s
                     _ -> chunk
                 }
-                Err(make_err(ref st, Code::E0107, start, "unterminated string"))
+                return Err(make_err(ref st, Code::E0107, start, "unterminated string"))
             }
             cp == '"' -> {
                 emit_chunk(mut st, chunk)
                 Bytes::advance(mut st.cur, 1)
                 emit(mut st, Kind::StringEnd, offset)
                 let _ = Array::pop(mut st.modes)
-                Ok()
+                return Ok()
             }
             cp == '\\' -> {
                 Bytes::advance(mut st.cur, 1)
                 scan_escape(mut st, offset, EscapeKind::String)?
-                recur()
+                recur(step + 1)
             }
             cp == '{' -> {
                 if Bytes::eat(mut st.cur, bytes"{{") {
-                    recur()
+                    recur(step + 1)
                 }
                 emit_chunk(mut st, chunk)
                 Bytes::advance(mut st.cur, 1)
                 emit(mut st, Kind::InterpolationStart, offset)
                 Array::push(mut st.modes, LexMode::Interpolation(offset, 0, false))
-                Ok()
+                return Ok()
             }
             cp == '}' -> {
                 if Bytes::eat(mut st.cur, bytes"}}") {
-                    recur()
+                    recur(step + 1)
                 }
                 Bytes::advance(mut st.cur, 1)
-                Err(make_err(ref st, Code::E0112, offset, "unmatched interpolation brace"))
+                return Err(make_err(ref st, Code::E0112, offset, "unmatched interpolation brace"))
             }
             _ -> {
                 let _ = bump_scalar(mut st)
-                recur()
+                recur(step + 1)
             }
         }
     }
+    Err(make_err(ref st, Code::E0107, chunk, "unterminated string"))
 }
 
 fn scan_ident_or_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
@@ -602,10 +611,6 @@ fn update_interpolation_mode(mut st: LexerState, start: int, cp: int) -> new !<b
     Ok(false)
 }
 
-fn is_space_or_tab(b: int) -> bool {
-    b == ' ' || b == '\t'
-}
-
 fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
     let start = Bytes::pos(ref st.cur)
     if Bytes::is_eof(ref st.cur) {
@@ -613,7 +618,7 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
     }
     let (cp, _) = peek_cp(ref st)
     if cp == ' ' || cp == '\t' {
-        Bytes::skip_while(mut st.cur, is_space_or_tab)
+        Bytes::skip_while(mut st.cur, \b -> b == ' ' || b == '\t')
         Array::push(
             mut st.trivia,
             Trivia::(.{
@@ -712,8 +717,9 @@ fn recover_after_error(mut st: LexerState, before: int) -> () {
 }
 
 -- Lexes `source` with full error recovery, returning tokens, trivia, and diagnostics.
-pub fn lex_with_recovery(source: SourceFile) -> new LexOutput {
+pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
     let mut diagnostics: []Diagnostic = []
+    let max_steps = 2 * len(source.data) + 1
     let final_st = {
         let mut st = LexerState.{
             source,
@@ -722,19 +728,21 @@ pub fn lex_with_recovery(source: SourceFile) -> new LexOutput {
             trivia: [],
             modes: [],
         }
-        recur @diverge {
+        recur 0..max_steps as step {
             if !Bytes::is_eof(ref st.cur) {
                 let before = Bytes::pos(ref st.cur)
-                let step = match top_mode(ref st) {
+                let res = match top_mode(ref st) {
                     Some(LexMode::String(_)) -> scan_string_mode(mut st)
                     _ -> scan_code_mode(mut st)
                 }
-                if let Err(diag) = step {
+                if let Err(diag) = res {
                     Array::push(mut diagnostics, diag)
                     recover_after_error(mut st, before)
                 }
-                recur()
+                recur(step + 1)
             }
+        } else {
+            ()
         }
         let open_modes = len(ref st.modes)
         recur 0..open_modes as i {
@@ -750,11 +758,11 @@ pub fn lex_with_recovery(source: SourceFile) -> new LexOutput {
         emit(mut st, Kind::Eof, Bytes::pos(ref st.cur))
         st
     }
-    LexOutput.{
+    LexOutput::(.{
         tokens: final_st.tokens,
         trivia: final_st.trivia,
         diagnostics,
-    }
+    })
 }
 
 -- Lexes `source`, returning the first diagnostic on lexical failure.
