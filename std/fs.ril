@@ -196,46 +196,34 @@ pub fn copy_file(src: str, dst: str) @Ops -> new !<(), str> {
 }
 
 -- Recursively copies directory `src` into `dst` (`@Fs::Ops`).
--- lint: allow(may_abort, may_diverge) -- bounded by host directory tree depth (symlinks skipped)
 pub fn copy_dir_all(src: str, dst: str) @Ops -> new !<(), str> {
-    Write::create_dir_all(dst)?
-    let entries = Read::read_dir(src)?
-    recur 0..Core::len(entries) as i {
-        let entry = entries[i]
-        let from = Path::join(src, entry.name)
-        let to = Path::join(dst, entry.name)
-        match entry.kind {
-            FileKind::Dir -> copy_dir_all(from, to)?
-            FileKind::File -> copy_file(from, to)?
-            _ -> ()
+    let mut work: [](str, str) = [(src, dst)]
+    recur @diverge {
+        let Some(cur_src, cur_dst) = Array::pop(mut work) else {
+            return Ok()
         }
-        recur(i + 1)
-    }
-    Ok()
-}
-
--- lint: allow(may_abort, may_diverge) -- bounded by host directory tree depth (symlinks skipped)
-fn walk_into(
-    dir: str,
-    via should_skip_dir: fn(str) @& -> bool,
-    mut out: []str,
-) @Read -> new !<(), str> {
-    let entries = Read::read_dir(dir)?
-    recur 0..Core::len(entries) as i {
-        let entry = entries[i]
-        let full = Path::join(dir, entry.name)
-        match entry.kind {
-            FileKind::Dir -> {
-                if !should_skip_dir(entry.name) {
-                    walk_into(full, should_skip_dir, mut out)?
-                }
+        Write::create_dir_all(cur_dst)?
+        let entries = Read::read_dir(cur_src)?
+        let mut subdirs: [](str, str) = []
+        recur 0..Core::len(entries) as i {
+            let entry = entries[i]
+            let from = Path::join(cur_src, entry.name)
+            let to = Path::join(cur_dst, entry.name)
+            match entry.kind {
+                FileKind::Dir -> Array::push(mut subdirs, (from, to))
+                FileKind::File -> copy_file(from, to)?
+                _ -> ()
             }
-            FileKind::File -> Array::push(mut out, full)
-            _ -> ()
+            recur(i + 1)
         }
-        recur(i + 1)
+        recur (Core::len(ref subdirs) - 1) as si {
+            if in(si, 0..Core::len(ref subdirs)) {
+                Array::push(mut work, subdirs[si])
+                recur(si - 1)
+            }
+        }
+        recur()
     }
-    Ok()
 }
 
 -- Recursively collects all regular file paths under `root`, pruning directories where
@@ -245,8 +233,35 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[
         return Ok([Path::normalize(root)])
     }
     let mut out: []str = []
-    walk_into(root, should_skip_dir, mut out)?
-    Ok(out)
+    let mut work: []str = [root]
+    recur @diverge {
+        let Some(dir) = Array::pop(mut work) else {
+            return Ok(out)
+        }
+        let entries = Read::read_dir(dir)?
+        let mut subdirs: []str = []
+        recur 0..Core::len(entries) as i {
+            let entry = entries[i]
+            let full = Path::join(dir, entry.name)
+            match entry.kind {
+                FileKind::Dir -> {
+                    if !should_skip_dir(entry.name) {
+                        Array::push(mut subdirs, full)
+                    }
+                }
+                FileKind::File -> Array::push(mut out, full)
+                _ -> ()
+            }
+            recur(i + 1)
+        }
+        recur (Core::len(ref subdirs) - 1) as si {
+            if in(si, 0..Core::len(ref subdirs)) {
+                Array::push(mut work, subdirs[si])
+                recur(si - 1)
+            }
+        }
+        recur()
+    }
 }
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
@@ -293,16 +308,16 @@ pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E -> i
 
 -- Executes `action` with `Fs::Ops` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Read::read_bytes = read_bytes_raw
-    with Read::read_dir = read_dir_host
-    with Read::metadata = metadata_host
-    with Read::canonicalize = canonicalize_raw
     with Write::write_bytes = write_bytes_raw
     with Write::create_dir_all = create_dir_all_raw
     with Write::remove_file = remove_file_raw
     with Write::remove_dir_all = remove_dir_all_raw
     with Write::rename = rename_raw
-    action()
+    with_read_host(action)
+}
+
+fn dir_prefix(norm: str) -> str {
+    if norm == "/" { "/" } else { "{norm}/" }
 }
 
 -- Executes `action` against a deterministic in-memory virtual filesystem without `@io`.
@@ -323,125 +338,15 @@ pub fn with_memory<
     }
     let ^mut store = base
     let res = with {
-        Read::read_bytes = \p -> {
-            let norm = Path::normalize(p)
-            match store?[norm] {
-                Some(data) -> Ok(data)
-                None -> Err("not found: {p}")
-            }
-        }
-        Read::read_dir = \p -> {
-            let norm = Path::normalize(p)
-            let prefix = match norm {
-                "." | "" -> ""
-                "/" -> "/"
-                _ -> "{norm}/"
-            }
-            let mut seen: Set<str> = Set::empty<str>()
-            let mut entries: []DirEntry = []
-            let ks = Map::keys(ref store)
-            recur 0..Core::len(ks) as i {
-                let k = ks[i]
-                let rel = if prefix == "" {
-                    Some(k)
-                } else {
-                    String::strip_prefix(k, prefix)
-                }
-                if let Some(rest) = rel && rest != "" {
-                    match String::split_once(rest, "/") {
-                        Some(dir_name, _) -> {
-                            if !in(dir_name, seen) {
-                                Set::insert(mut seen, dir_name)
-                                Array::push(
-                                    mut entries,
-                                    DirEntry.{ name: dir_name, kind: FileKind::Dir },
-                                )
-                            }
-                        }
-                        None -> {
-                            if !in(rest, seen) {
-                                Set::insert(mut seen, rest)
-                                Array::push(
-                                    mut entries,
-                                    DirEntry.{ name: rest, kind: FileKind::File },
-                                )
-                            }
-                        }
-                    }
-                }
-                recur(i + 1)
-            }
-            Ok(entries)
-        }
-        Read::metadata = \p -> {
-            let norm = Path::normalize(p)
-            match store?[norm] {
-                Some(data) ->
-                    Ok(Metadata.{
-                        kind: FileKind::File,
-                        size: Core::len(data),
-                        readonly: false,
-                        modified_ms: 0,
-                    })
-                None -> {
-                    let prefix = if norm == "/" { "/" } else { "{norm}/" }
-                    let ks = Map::keys(ref store)
-                    let has_child = recur 0..Core::len(ks) as i {
-                        if String::starts_with(ks[i], prefix) {
-                            true
-                        } else {
-                            recur(i + 1)
-                        }
-                    } else {
-                        false
-                    }
-                    if has_child {
-                        Ok(Metadata.{
-                            kind: FileKind::Dir,
-                            size: 0,
-                            readonly: false,
-                            modified_ms: 0,
-                        })
-                    } else {
-                        Err("not found: {p}")
-                    }
-                }
-            }
-        }
+        Read::read_bytes = mem_read_bytes
+        Read::read_dir = mem_read_dir
+        Read::metadata = mem_metadata
         Read::canonicalize = \p -> Ok(Path::normalize(p))
-        Write::write_bytes = \p, data -> {
-            Map::insert(mut store, Path::normalize(p), data)
-            Ok()
-        }
+        Write::write_bytes = mem_write_bytes
         Write::create_dir_all = \_ -> Ok()
-        Write::remove_file = \p -> {
-            match Map::remove(mut store, Path::normalize(p)) {
-                Some(_) -> Ok()
-                None -> Err("not found: {p}")
-            }
-        }
-        Write::remove_dir_all = \p -> {
-            let norm = Path::normalize(p)
-            let prefix = if norm == "/" { "/" } else { "{norm}/" }
-            let ks = Map::keys(ref store)
-            recur 0..Core::len(ks) as i {
-                let k = ks[i]
-                if k == norm || String::starts_with(k, prefix) {
-                    let _ = Map::remove(mut store, k)
-                }
-                recur(i + 1)
-            }
-            Ok()
-        }
-        Write::rename = \src, dst -> {
-            match Map::remove(mut store, Path::normalize(src)) {
-                Some(data) -> {
-                    Map::insert(mut store, Path::normalize(dst), data)
-                    Ok()
-                }
-                None -> Err("not found: {src}")
-            }
-        }
+        Write::remove_file = mem_remove_file
+        Write::remove_dir_all = mem_remove_dir_all
+        Write::rename = mem_rename
         action()
     }
     let mut final_files: [str: bytes] = [:]
@@ -452,4 +357,106 @@ pub fn with_memory<
         recur(i + 1)
     }
     (res, final_files)
+where
+    fn mem_read_bytes(p: str) &up(^mut store) -> new !<bytes, str> {
+        match store?[Path::normalize(p)] {
+            Some(data) -> Ok(data)
+            None -> Err("not found: {p}")
+        }
+    }
+
+    fn mem_read_dir(p: str) &up(^mut store) -> new !<[]DirEntry, str> {
+        let norm = Path::normalize(p)
+        let prefix = match norm {
+            "." | "" -> ""
+            _ -> dir_prefix(norm)
+        }
+        let mut seen: Set<str> = Set::empty<str>()
+        let mut entries: []DirEntry = []
+        let ks = Map::keys(ref store)
+        recur 0..Core::len(ks) as i {
+            let k = ks[i]
+            let rel = if prefix == "" {
+                Some(k)
+            } else {
+                String::strip_prefix(k, prefix)
+            }
+            if let Some(rest) = rel && rest != "" {
+                let (name, kind) = match String::split_once(rest, "/") {
+                    Some(dir_name, _) -> (dir_name, FileKind::Dir)
+                    None -> (rest, FileKind::File)
+                }
+                if !in(name, seen) {
+                    Set::insert(mut seen, name)
+                    Array::push(mut entries, DirEntry.{ name, kind })
+                }
+            }
+            recur(i + 1)
+        }
+        Ok(entries)
+    }
+
+    fn mem_metadata(p: str) &up(^mut store) -> new !<Metadata, str> {
+        let norm = Path::normalize(p)
+        match store?[norm] {
+            Some(data) ->
+                Ok(Metadata.{
+                    kind: FileKind::File,
+                    size: Core::len(data),
+                    readonly: false,
+                    modified_ms: 0,
+                })
+            None -> {
+                let prefix = dir_prefix(norm)
+                let ks = Map::keys(ref store)
+                let has_child = Array::any(ks, \k -> String::starts_with(k, prefix))
+                if has_child {
+                    Ok(Metadata.{
+                        kind: FileKind::Dir,
+                        size: 0,
+                        readonly: false,
+                        modified_ms: 0,
+                    })
+                } else {
+                    Err("not found: {p}")
+                }
+            }
+        }
+    }
+
+    fn mem_write_bytes(p: str, data: bytes) &up(^mut store) -> new !<(), str> {
+        Map::insert(mut store, Path::normalize(p), data)
+        Ok()
+    }
+
+    fn mem_remove_file(p: str) &up(^mut store) -> new !<(), str> {
+        match Map::remove(mut store, Path::normalize(p)) {
+            Some(_) -> Ok()
+            None -> Err("not found: {p}")
+        }
+    }
+
+    fn mem_remove_dir_all(p: str) &up(^mut store) -> new !<(), str> {
+        let norm = Path::normalize(p)
+        let prefix = dir_prefix(norm)
+        let ks = Map::keys(ref store)
+        recur 0..Core::len(ks) as i {
+            let k = ks[i]
+            if k == norm || String::starts_with(k, prefix) {
+                let _ = Map::remove(mut store, k)
+            }
+            recur(i + 1)
+        }
+        Ok()
+    }
+
+    fn mem_rename(src: str, dst: str) &up(^mut store) -> new !<(), str> {
+        match Map::remove(mut store, Path::normalize(src)) {
+            Some(data) -> {
+                Map::insert(mut store, Path::normalize(dst), data)
+                Ok()
+            }
+            None -> Err("not found: {src}")
+        }
+    }
 }

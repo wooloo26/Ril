@@ -1,7 +1,7 @@
 -- Standard Regex module: pure-Ril linear-time Thompson NFA regular expression engine.
 
 use std/array
-use std/core::(Err, Ok, Some, len)
+use std/core::(Err, Nat, Ok, Rank, Some, len)
 use std/string
 
 type CharRange = .{ lo: int, hi: int }
@@ -18,7 +18,7 @@ type Inst {
 }
 
 -- Compiled linear-time NFA regular expression (`O(N * M)` matching, immune to catastrophic backtracking).
-pub type Regex(sub .{
+pub let type Regex(sub .{
     insts: []Inst,
     ignore_case: bool,
 })
@@ -55,32 +55,31 @@ fn lower_ascii(b: int) -> int {
     }
 }
 
+fn ws_ranges() -> new []CharRange {
+    [CharRange.{ lo: '\t', hi: '\r' }, CharRange.{ lo: ' ', hi: ' ' }]
+}
+
+fn digit_ranges() -> new []CharRange {
+    [CharRange.{ lo: '0', hi: '9' }]
+}
+
+fn word_ranges() -> new []CharRange {
+    [
+        CharRange.{ lo: '0', hi: '9' },
+        CharRange.{ lo: 'A', hi: 'Z' },
+        CharRange.{ lo: '_', hi: '_' },
+        CharRange.{ lo: 'a', hi: 'z' },
+    ]
+}
+
 fn escape_node(esc: int) -> new Node {
     match esc {
-        's' -> Node::Cls(false, [CharRange.{ lo: '\t', hi: '\r' }, CharRange.{ lo: ' ', hi: ' ' }])
-        'S' -> Node::Cls(true, [CharRange.{ lo: '\t', hi: '\r' }, CharRange.{ lo: ' ', hi: ' ' }])
-        'd' -> Node::Cls(false, [CharRange.{ lo: '0', hi: '9' }])
-        'D' -> Node::Cls(true, [CharRange.{ lo: '0', hi: '9' }])
-        'w' ->
-            Node::Cls(
-                false,
-                [
-                    CharRange.{ lo: '0', hi: '9' },
-                    CharRange.{ lo: 'A', hi: 'Z' },
-                    CharRange.{ lo: '_', hi: '_' },
-                    CharRange.{ lo: 'a', hi: 'z' },
-                ],
-            )
-        'W' ->
-            Node::Cls(
-                true,
-                [
-                    CharRange.{ lo: '0', hi: '9' },
-                    CharRange.{ lo: 'A', hi: 'Z' },
-                    CharRange.{ lo: '_', hi: '_' },
-                    CharRange.{ lo: 'a', hi: 'z' },
-                ],
-            )
+        's' -> Node::Cls(false, ws_ranges())
+        'S' -> Node::Cls(true, ws_ranges())
+        'd' -> Node::Cls(false, digit_ranges())
+        'D' -> Node::Cls(true, digit_ranges())
+        'w' -> Node::Cls(false, word_ranges())
+        'W' -> Node::Cls(true, word_ranges())
         'n' -> Node::Lit('\n')
         'r' -> Node::Lit('\r')
         't' -> Node::Lit('\t')
@@ -109,12 +108,15 @@ fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
                 cur += 1
                 match esc {
                     's' -> {
-                        Array::push(mut ranges, CharRange.{ lo: '\t', hi: '\r' })
-                        Array::push(mut ranges, CharRange.{ lo: ' ', hi: ' ' })
+                        Array::extend(mut ranges, ws_ranges())
                         recur(cur)
                     }
                     'd' -> {
-                        Array::push(mut ranges, CharRange.{ lo: '0', hi: '9' })
+                        Array::extend(mut ranges, digit_ranges())
+                        recur(cur)
+                    }
+                    'w' -> {
+                        Array::extend(mut ranges, word_ranges())
                         recur(cur)
                     }
                     'n' -> lo = '\n'
@@ -175,92 +177,86 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     var mut cur_seq: []int = []
     let n = len(pat)
 
-    recur @diverge 0 as pos {
-        if in(pos, 0..n) {
-            let ch = pat[pos]
-            match ch {
-                '(' -> {
-                    Array::push(mut alt_stack, cur_alts[0..len(ref cur_alts)])
-                    Array::push(mut seq_stack, cur_seq[0..len(ref cur_seq)])
-                    cur_alts = []
-                    cur_seq = []
-                    let next_pos = pos + 1
-                    if next_pos >= 0 && next_pos + 1 < n && pat[next_pos] == '?' &&
-                        pat[next_pos + 1] == ':' {
-                        recur(next_pos + 2)
+    recur 0..n as pos {
+        let ch = pat[pos]
+        match ch {
+            '(' -> {
+                Array::push(mut alt_stack, cur_alts[0..len(ref cur_alts)])
+                Array::push(mut seq_stack, cur_seq[0..len(ref cur_seq)])
+                cur_alts = []
+                cur_seq = []
+                let next_pos = pos + 1
+                if next_pos + 1 < n && pat[next_pos] == '?' && pat[next_pos + 1] == ':' {
+                    recur(next_pos + 2)
+                }
+                recur(next_pos)
+            }
+            '|' -> {
+                let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+                Array::push(mut cur_alts, seq_id)
+                cur_seq = []
+                recur(pos + 1)
+            }
+            ')' -> {
+                let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+                Array::push(mut cur_alts, seq_id)
+                let group_id = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
+                match (Array::pop(mut alt_stack), Array::pop(mut seq_stack)) {
+                    (Some(parent_alts), Some(parent_seq)) -> {
+                        cur_alts = []
+                        Array::extend(mut cur_alts, parent_alts)
+                        cur_seq = []
+                        Array::extend(mut cur_seq, parent_seq)
+                        Array::push(mut cur_seq, group_id)
                     }
+                    _ -> return Err("unexpected ')' in regex at byte {pos}")
+                }
+                recur(pos + 1)
+            }
+            '*' | '+' | '?' -> {
+                let slen = len(ref cur_seq)
+                if slen == 0 {
+                    return Err("nothing to repeat in regex at byte {pos}")
+                }
+                let target = cur_seq[slen - 1]
+                let wrapped = match ch {
+                    '*' -> push_node(mut nodes, Node::Star(target))
+                    '+' -> push_node(mut nodes, Node::Plus(target))
+                    _ -> push_node(mut nodes, Node::Quest(target))
+                }
+                cur_seq[slen - 1] = wrapped
+                recur(pos + 1)
+            }
+            '[' -> {
+                let (cls_node, next_pos) = parse_class(pat, pos)?
+                emit_atom(cls_node)
+                if next_pos > pos {
                     recur(next_pos)
                 }
-                '|' -> {
-                    let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
-                    Array::push(mut cur_alts, seq_id)
-                    cur_seq = []
-                    recur(pos + 1)
+                recur(pos + 1)
+            }
+            '.' -> {
+                emit_atom(Node::Dot)
+                recur(pos + 1)
+            }
+            '^' -> {
+                emit_atom(Node::Start)
+                recur(pos + 1)
+            }
+            '$' -> {
+                emit_atom(Node::End)
+                recur(pos + 1)
+            }
+            '\\' -> {
+                if pos + 1 >= n {
+                    return Err("trailing '\\' in regex")
                 }
-                ')' -> {
-                    let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
-                    Array::push(mut cur_alts, seq_id)
-                    let group_id = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
-                    match (Array::pop(mut alt_stack), Array::pop(mut seq_stack)) {
-                        (Some(parent_alts), Some(parent_seq)) -> {
-                            cur_alts = []
-                            Array::extend(mut cur_alts, parent_alts)
-                            cur_seq = []
-                            Array::extend(mut cur_seq, parent_seq)
-                            Array::push(mut cur_seq, group_id)
-                        }
-                        _ -> return Err("unexpected ')' in regex at byte {pos}")
-                    }
-                    recur(pos + 1)
-                }
-                '*' | '+' | '?' -> {
-                    let slen = len(ref cur_seq)
-                    if slen == 0 {
-                        return Err("nothing to repeat in regex at byte {pos}")
-                    }
-                    let target = cur_seq[slen - 1]
-                    let wrapped = match ch {
-                        '*' -> push_node(mut nodes, Node::Star(target))
-                        '+' -> push_node(mut nodes, Node::Plus(target))
-                        _ -> push_node(mut nodes, Node::Quest(target))
-                    }
-                    cur_seq[slen - 1] = wrapped
-                    recur(pos + 1)
-                }
-                '[' -> {
-                    let (cls_node, next_pos) = parse_class(pat, pos)?
-                    let id = push_node(mut nodes, cls_node)
-                    Array::push(mut cur_seq, id)
-                    recur(next_pos)
-                }
-                '.' -> {
-                    let id = push_node(mut nodes, Node::Dot)
-                    Array::push(mut cur_seq, id)
-                    recur(pos + 1)
-                }
-                '^' -> {
-                    let id = push_node(mut nodes, Node::Start)
-                    Array::push(mut cur_seq, id)
-                    recur(pos + 1)
-                }
-                '$' -> {
-                    let id = push_node(mut nodes, Node::End)
-                    Array::push(mut cur_seq, id)
-                    recur(pos + 1)
-                }
-                '\\' -> {
-                    if pos + 1 >= n {
-                        return Err("trailing '\\' in regex")
-                    }
-                    let id = push_node(mut nodes, escape_node(pat[pos + 1]))
-                    Array::push(mut cur_seq, id)
-                    recur(pos + 2)
-                }
-                _ -> {
-                    let id = push_node(mut nodes, Node::Lit(ch))
-                    Array::push(mut cur_seq, id)
-                    recur(pos + 1)
-                }
+                emit_atom(escape_node(pat[pos + 1]))
+                recur(pos + 2)
+            }
+            _ -> {
+                emit_atom(Node::Lit(ch))
+                recur(pos + 1)
             }
         }
     }
@@ -272,13 +268,19 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     Array::push(mut cur_alts, last_seq)
     let root = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
     Ok(nodes, root)
+where
+    fn emit_atom(node: Node) &up(mut nodes, mut cur_seq) -> () {
+        let id = push_node(mut nodes, node)
+        Array::push(mut cur_seq, id)
+    }
 }
 
 fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
     let mut out: []Inst = []
     let mut work: []EmitOp = [EmitOp::Visit(root)]
+    let max_steps = 4 * len(nodes) + 4
 
-    recur @diverge {
+    recur 0..max_steps as step {
         if let Some(op) = Array::pop(mut work) {
             match op {
                 EmitOp::Visit(id) -> emit_visit(id)
@@ -317,8 +319,10 @@ fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
                     Array::push(mut out, Inst::Split(body_start, end_idx))
                 }
             }
-            recur()
+            recur(step + 1)
         }
+    } else {
+        ()
     }
 
     Array::push(mut out, Inst::Match)
@@ -480,54 +484,59 @@ pub fn is_match(re: Regex, text: str) -> bool {
         false
     }
 where
-    fn push_stack(val: int, sp: int) &up(mut stack) -> int {
+    fn push_stack(val: int, sp |> Nat) &up(mut stack) -> () {
         if in(sp, 0..len(ref stack)) {
             stack[sp] = val
         } else {
             Array::push(mut stack, val)
         }
-        sp + 1
     }
 
     fn add_state(start_pc: int, pos: int, mut list: []int) &up(mut visited, mut stack, gen) -> () {
-        let init_sp = push_stack(start_pc, 0)
-        recur @diverge init_sp as sp {
+        push_stack(start_pc, 0)
+        recur 1 as sp, n_insts as rem
+        where
+            (sp >= 0)
+            (rem >= 0)
+            Rank<2 * rem + sp>
+        {
             if sp > 0 && sp - 1 < len(ref stack) {
                 let next_sp = sp - 1
                 let pc = stack[next_sp]
-                if !in(pc, 0..len(insts)) || pc >= len(ref visited) {
-                    recur(next_sp)
-                }
-                if visited[pc] == gen {
-                    recur(next_sp)
+                if !in(pc, 0..len(insts)) || pc >= len(ref visited) || visited[pc] == gen ||
+                    rem == 0 {
+                    recur(next_sp, rem)
                 }
                 visited[pc] = gen
-                let updated_sp = match insts[pc] {
-                    Inst::Jmp(target) -> push_stack(target, next_sp)
+                match insts[pc] {
+                    Inst::Jmp(target) -> {
+                        push_stack(target, next_sp)
+                        recur(next_sp + 1, rem - 1)
+                    }
                     Inst::Split(a, b) -> {
-                        let s1 = push_stack(b, next_sp)
-                        push_stack(a, s1)
+                        push_stack(b, next_sp)
+                        push_stack(a, next_sp + 1)
+                        recur(next_sp + 2, rem - 1)
                     }
                     Inst::AnchorStart -> {
                         if pos == 0 {
                             push_stack(pc + 1, next_sp)
-                        } else {
-                            next_sp
+                            recur(next_sp + 1, rem - 1)
                         }
+                        recur(next_sp, rem - 1)
                     }
                     Inst::AnchorEnd -> {
                         if pos == n {
                             push_stack(pc + 1, next_sp)
-                        } else {
-                            next_sp
+                            recur(next_sp + 1, rem - 1)
                         }
+                        recur(next_sp, rem - 1)
                     }
                     _ -> {
                         Array::push(mut list, pc)
-                        next_sp
+                        recur(next_sp, rem - 1)
                     }
                 }
-                recur(updated_sp)
             }
         }
     }
@@ -549,7 +558,7 @@ where
                         }
                     }
                     Inst::Any -> {
-                        if b != 10 {
+                        if b != '\n' {
                             add_state(pc + 1, pos + 1, mut nxt)
                         }
                     }
