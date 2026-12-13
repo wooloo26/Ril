@@ -1,0 +1,99 @@
+-- Pure in-memory unit tests for `tools/formal_check` audit logic (zero `@io`).
+
+use std/fs
+use std/io
+use std/process
+use std/testing::(Test, contains, eq, err, ok)
+use pkg/audit
+
+meta(Test)
+fn extracts_audited_modules_and_verifies_imports() -> () {
+    let output = String::join(
+        [
+            "Audit module: AccessModel (12 decls)",
+            "Audit module: AccessModel.Core",
+            "Audit module: Audit",
+            "Audit passed: 3 modules",
+        ],
+        "\n",
+    )
+    let mods = Audit::extract_audited_modules(output)
+    eq(in("AccessModel", mods), true)
+    eq(in("AccessModel.Core", mods), true)
+    eq(in("Audit", mods), true)
+
+    let files_ok: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
+    let (res_ok, _) = Fs::with_memory(files_ok, \-> Audit::verify_imports(output, "/formal"))
+    let () = ok(res_ok)
+
+    let files_missing: [str: bytes] = [
+        "/formal/AccessModel/Core.lean": bytes"def x := 0",
+        "/formal/AccessModel/Orphan.lean": bytes"def y := 1",
+    ]
+    let (res_bad, _) = Fs::with_memory(files_missing, \-> Audit::verify_imports(output, "/formal"))
+    contains(err(res_bad), "AccessModel.Orphan")
+}
+
+meta(Test)
+fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
+    let init_files: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
+    let ((res, cap), _) = Fs::with_memory(init_files, \-> {
+        Process::with_fake(
+            \cmd -> {
+                let arg_line = String::join(cmd.args, " ")
+                match {
+                    arg_line == "build" || arg_line == "exe access-check" -> Ok(Process::Output.{
+                        status: 0,
+                        signal: None,
+                        timed_out: false,
+                        stdout: bytes"ok\n",
+                        stderr: bytes"",
+                    })
+                    String::contains(
+                        arg_line,
+                        "Entry_AccessModel.AuditTailProbe.Probe.lean",
+                    ) -> Ok(Process::Output.{
+                        status: 1,
+                        signal: None,
+                        timed_out: false,
+                        stdout: bytes"",
+                        stderr: bytes"Unproved project axiom: OutsideModel.afterAudit\n",
+                    })
+                    String::contains(arg_line, "Entry_Audit.lean") -> Ok(Process::Output.{
+                        status: 0,
+                        signal: None,
+                        timed_out: false,
+                        stdout: bytes"Audit module: AccessModel\nAudit module: AccessModel.Core\nAudit module: Audit\nAudit passed:\n",
+                        stderr: bytes"",
+                    })
+                    String::contains(arg_line, "Entry_Main.lean") -> Ok(Process::Output.{
+                        status: 0,
+                        signal: None,
+                        timed_out: false,
+                        stdout: bytes"Audit module: AccessModel\nAudit module: AccessModel.Core\nAudit module: Main\nAudit passed:\n",
+                        stderr: bytes"",
+                    })
+                    String::contains(arg_line, "AuditTailProbe/Probe.lean") -> Ok(Process::Output.{
+                        status: 0,
+                        signal: None,
+                        timed_out: false,
+                        stdout: bytes"Audit passed:\n",
+                        stderr: bytes"",
+                    })
+                    String::contains(arg_line, "Probe_") -> Ok(Process::Output.{
+                        status: 1,
+                        signal: None,
+                        timed_out: false,
+                        stdout: bytes"",
+                        stderr: bytes"Unproved project axiom; Forbidden axiom sorryAx; Unsafe project declaration; Native implementation replacement\n",
+                    })
+                    _ -> Err("unexpected lake args: {arg_line}")
+                }
+            },
+            \-> Io::with_capture(\-> Audit::run_all("/formal", "/tmp/scratch")),
+        )
+    })
+    let () = ok(res)
+    contains(cap.stdout, "PASS audit rejects declaration after source-local audit")
+    contains(cap.stdout, "PASS audit rejects unaudited source module")
+}
