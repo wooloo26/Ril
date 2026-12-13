@@ -1431,6 +1431,13 @@ impl GenericLinearityWalker<'_> {
         let node = self.ast.pattern(pat);
         match &node.value {
             Pattern::Wildcard => self.mark_drop(self.analyzer.ty(node.span)),
+            Pattern::Rest(None) => {
+                if let Some(skipped) = self.analyzer.program.rest_pattern_skipped.get(&node.span) {
+                    for ty in skipped {
+                        self.mark_drop(ty);
+                    }
+                }
+            }
             Pattern::Binding(_, name) => {
                 if let Some(id) = self.analyzer.definition(name.span) {
                     self.record_local_binding(id);

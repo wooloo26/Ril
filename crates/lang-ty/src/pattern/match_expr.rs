@@ -349,7 +349,7 @@ impl Checker<'_> {
         input: &Ty,
     ) -> (bool, HashSet<String>) {
         match &self.ast(env.ctx.file).pattern(pattern).value {
-            Pattern::Binding(..) | Pattern::Wildcard => (true, HashSet::new()),
+            Pattern::Binding(..) | Pattern::Wildcard | Pattern::Rest(_) => (true, HashSet::new()),
             Pattern::Unit => (input == &Ty::Unit, HashSet::from(["()".into()])),
             Pattern::Literal(literal) => (false, HashSet::from([literal.text.clone()])),
             Pattern::Constructor(path, parts)
@@ -420,7 +420,7 @@ impl Checker<'_> {
 
     pub(crate) fn irrefutable(&self, env: &Env, pattern: PatternId) -> bool {
         match &self.ast(env.ctx.file).pattern(pattern).value {
-            Pattern::Wildcard | Pattern::Binding(..) | Pattern::Unit => true,
+            Pattern::Wildcard | Pattern::Binding(..) | Pattern::Unit | Pattern::Rest(_) => true,
             Pattern::Tuple(items) | Pattern::Wrap(_, items) => {
                 items.iter().all(|&item| self.irrefutable(env, item))
             }

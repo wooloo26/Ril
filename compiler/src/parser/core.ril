@@ -163,7 +163,9 @@ fn parse_path(
                 let after_nl = Cursor::skip_newlines_from(ref p.cur, Cursor::pos(ref p.cur))
                 let is_cc = is_token_kind_at(ref p, after_nl, Kind::ColonColon)
                 let stop_after = match State::token_at(ref p, after_nl + 1) {
-                    Some(t) ->
+                    Some(
+                        t,
+                    ) ->
                         t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
                             t.kind == Kind::Ident(IdentKind::Wildcard)
                     None -> false
@@ -279,10 +281,14 @@ fn parse_pattern_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Diagnos
         allow_typed: ctx.allow_typed,
         allow_range_bind: false,
     }
+    State::layout(mut p)
+    State::continue_lines(mut p, \ref pr, idx -> is_token_kind_at(ref pr, idx, Kind::Pipe))
     recur @diverge {
         if State::eat_text(mut p, "|") {
             State::skip_lines(mut p)
             Array::push(mut alts, parse_pattern_atom_ctx(mut p, alt_ctx)?)
+            State::layout(mut p)
+            State::continue_lines(mut p, \ref pr, idx -> is_token_kind_at(ref pr, idx, Kind::Pipe))
             recur()
         }
     }
@@ -374,26 +380,33 @@ fn is_pattern_storage_start(via p: Parser) -> bool {
         return true
     }
     match State::current(p).kind {
-        Kind::Keyword(Kw::Var) |
-        Kind::Keyword(Kw::Mut) |
-        Kind::Keyword(Kw::Ref) |
-        Kind::Keyword(Kw::Via) ->
-            true
+        Kind::Keyword(Kw::Var)
+        | Kind::Keyword(Kw::Mut)
+        | Kind::Keyword(Kw::Ref)
+        | Kind::Keyword(Kw::Via) -> true
         _ -> false
     }
 }
 
 fn is_pattern_literal_kind(k: Kind) -> bool {
     match k {
-        Kind::Int |
-        Kind::Char |
-        Kind::Float |
-        Kind::Bool |
-        Kind::RawString |
-        Kind::Bytes |
-        Kind::RawBytes ->
-            true
+        Kind::Int
+        | Kind::Char
+        | Kind::Float
+        | Kind::Bool
+        | Kind::RawString
+        | Kind::Bytes
+        | Kind::RawBytes -> true
         _ -> false
+    }
+}
+
+fn parse_positional_pattern_item(mut p: Parser) -> new !<PatternId, Diagnostic> {
+    if State::is_text(ref p, "..") && !Lookahead::is_range_pattern(ref p) {
+        let sp = State::bump_span(mut p)
+        Ok(Arena::add_pattern(mut p.ast, sp, Pattern::Rest(None)))
+    } else {
+        parse_pattern(mut p, true)
     }
 }
 
@@ -421,12 +434,20 @@ fn parse_pascal_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
                 )
             }
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-            let items = State::parse_list(mut p, ")", \mut pr -> parse_pattern(mut pr, true))?
+            let items = State::parse_list(
+                mut p,
+                ")",
+                \mut pr -> parse_positional_pattern_item(mut pr),
+            )?
             Ok(Pattern::Wrap(path, items))
         }
         State::tight_text(ref p, "(") -> {
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-            let items = State::parse_list(mut p, ")", \mut pr -> parse_pattern(mut pr, true))?
+            let items = State::parse_list(
+                mut p,
+                ")",
+                \mut pr -> parse_positional_pattern_item(mut pr),
+            )?
             Ok(Pattern::Constructor(path, Some(items)))
         }
         State::tight_text(
@@ -478,11 +499,18 @@ fn parse_pattern_atom_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Di
         }
         tok_txt == "(" -> {
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-            let children = State::parse_list(mut p, ")", \mut pr -> parse_pattern(mut pr, true))?
+            let children = State::parse_list(
+                mut p,
+                ")",
+                \mut pr -> parse_positional_pattern_item(mut pr),
+            )?
             let n_ch = len(children)
             match {
                 n_ch == 0 -> Pattern::Unit
-                n_ch == 1 -> Arena::pattern(ref p.ast, children[0]).value
+                n_ch == 1 -> match Arena::pattern(ref p.ast, children[0]).value {
+                    Pattern::Rest(_) -> Pattern::TuplePat(children)
+                    other -> other
+                }
                 _ -> Pattern::TuplePat(children)
             }
         }
@@ -530,7 +558,9 @@ fn parse_pattern_atom_fallback(
     let k = State::current(ref p).kind
     match k {
         Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern(mut p)
-        Kind::Ident(IdentKind::Constant) ->
+        Kind::Ident(
+            IdentKind::Constant,
+        ) ->
             Err(
                 Diag::error(
                     Code::E0103,
@@ -562,8 +592,8 @@ fn parse_pattern_atom_fallback(
                     )
             }
         }
-        _ if State::is_text(ref p, "-") || is_pattern_literal_kind(k) ->
-            Ok(Pattern::LiteralPat(parse_pattern_literal(mut p)?))
+        _ if State::is_text(ref p, "-") ||
+            is_pattern_literal_kind(k) -> Ok(Pattern::LiteralPat(parse_pattern_literal(mut p)?))
         Kind::Keyword(_) | Kind::Primitive(_) -> {
             let _ = State::parse_name(mut p, Some(Word::Value), false)?
             Err(State::unexpected(ref p, "expected pattern"))
@@ -920,11 +950,10 @@ fn is_bracket_storage_start(via p: Parser) -> bool {
         return true
     }
     match State::current(p).kind {
-        Kind::Keyword(Kw::Mut) |
-        Kind::Keyword(Kw::Ref) |
-        Kind::Keyword(Kw::Via) |
-        Kind::Keyword(Kw::Var) ->
-            true
+        Kind::Keyword(Kw::Mut)
+        | Kind::Keyword(Kw::Ref)
+        | Kind::Keyword(Kw::Via)
+        | Kind::Keyword(Kw::Var) -> true
         _ -> false
     }
 }
@@ -967,7 +996,9 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
     }
     if pattern && State::is_text(ref p, "let") {
         let next_is_value = match State::peek_token(ref p, 1) {
-            Some(tok) ->
+            Some(
+                tok,
+            ) ->
                 tok.kind == Kind::Ident(IdentKind::Value) ||
                     tok.kind == Kind::Ident(IdentKind::Wildcard)
             None -> false
@@ -1396,10 +1427,9 @@ fn parse_type_fn_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
 
 fn is_mapped_mode_ident(via p: Parser) -> bool {
     match State::current(p).kind {
-        Kind::Ident(IdentKind::Value) |
-        Kind::Ident(IdentKind::Pascal) |
-        Kind::Ident(IdentKind::Constant) ->
-            true
+        Kind::Ident(IdentKind::Value)
+        | Kind::Ident(IdentKind::Pascal)
+        | Kind::Ident(IdentKind::Constant) -> true
         _ -> false
     }
 }
@@ -1787,19 +1817,18 @@ fn parse_mapped_mode_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
 
 fn is_type_storage_pat_stop(k: Kind) -> bool {
     match k {
-        Kind::RightBracket |
-        Kind::Comma |
-        Kind::RightParen |
-        Kind::Gt |
-        Kind::RightBrace |
-        Kind::Semi |
-        Kind::Colon |
-        Kind::Pipe |
-        Kind::Arrow |
-        Kind::Dot |
-        Kind::Newline |
-        Kind::Eof ->
-            true
+        Kind::RightBracket
+        | Kind::Comma
+        | Kind::RightParen
+        | Kind::Gt
+        | Kind::RightBrace
+        | Kind::Semi
+        | Kind::Colon
+        | Kind::Pipe
+        | Kind::Arrow
+        | Kind::Dot
+        | Kind::Newline
+        | Kind::Eof -> true
         _ -> false
     }
 }
@@ -1902,8 +1931,9 @@ fn parse_type_storage(
     let (mode, mode_span) = State::parse_mode_spanned(mut p, storage_modes())
     let cur_k = State::current(ref p).kind
     let next_is_bracket_follow = match State::peek_token(ref p, 1) {
-        Some(t) ->
-            t.kind == Kind::RightBracket || t.kind == Kind::Semi || t.kind == Kind::ColonColon
+        Some(
+            t,
+        ) -> t.kind == Kind::RightBracket || t.kind == Kind::Semi || t.kind == Kind::ColonColon
         None -> false
     }
     let mode_path = match {
@@ -1995,11 +2025,10 @@ fn is_generic_mode_start(via p: Parser) -> bool {
         return true
     }
     match State::current(p).kind {
-        Kind::Keyword(Kw::Let) |
-        Kind::Keyword(Kw::Var) |
-        Kind::Keyword(Kw::Mut) |
-        Kind::Keyword(Kw::Ref) ->
-            true
+        Kind::Keyword(Kw::Let)
+        | Kind::Keyword(Kw::Var)
+        | Kind::Keyword(Kw::Mut)
+        | Kind::Keyword(Kw::Ref) -> true
         _ -> false
     }
 }
@@ -2097,8 +2126,11 @@ fn is_likely_value_expr_type(via p: Parser, id: TypeId) -> bool {
                 true
             }
         }
-        TypeNode::MapTy(k, _, v) ->
-            is_likely_value_expr_type(p, k) && is_likely_value_expr_type(p, v)
+        TypeNode::MapTy(
+            k,
+            _,
+            v,
+        ) -> is_likely_value_expr_type(p, k) && is_likely_value_expr_type(p, v)
         _ -> false
     }
 }
@@ -2260,32 +2292,40 @@ fn precedence(op: str) -> new ?(int, Assoc) {
         "&&" -> Some(4, Assoc::Left)
         "||" -> Some(3, Assoc::Left)
         "??" -> Some(2, Assoc::Right)
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ->
-            Some(1, Assoc::Non)
+        "="
+        | "+="
+        | "-="
+        | "*="
+        | "/="
+        | "%="
+        | "&="
+        | "|="
+        | "^="
+        | "<<="
+        | ">>=" -> Some(1, Assoc::Non)
         _ -> None
     }
 }
 
 fn is_static_forbidden_op(op: str) -> bool {
     match op {
-        "|" |
-        ".." |
-        "..=" |
-        "|>" |
-        "as" |
-        "??" |
-        "=" |
-        "+=" |
-        "-=" |
-        "*=" |
-        "/=" |
-        "%=" |
-        "&=" |
-        "|=" |
-        "^=" |
-        "<<=" |
-        ">>=" ->
-            true
+        "|"
+        | ".."
+        | "..="
+        | "|>"
+        | "as"
+        | "??"
+        | "="
+        | "+="
+        | "-="
+        | "*="
+        | "/="
+        | "%="
+        | "&="
+        | "|="
+        | "^="
+        | "<<="
+        | ">>=" -> true
         _ -> false
     }
 }
@@ -2418,7 +2458,10 @@ fn parse_expr_tail(
                 if op_str == "??" {
                     let rnode = Arena::expr(ref p.ast, right)
                     match rnode.value {
-                        Expr::TransferExpr(_, _) ->
+                        Expr::TransferExpr(
+                            _,
+                            _,
+                        ) ->
                             return Err(
                                 Diag::error(
                                     Code::E0120,
@@ -2735,14 +2778,13 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
 
 fn is_expr_literal_kind(k: Kind) -> bool {
     match k {
-        Kind::Int |
-        Kind::Char |
-        Kind::Float |
-        Kind::Bool |
-        Kind::RawString |
-        Kind::Bytes |
-        Kind::RawBytes ->
-            true
+        Kind::Int
+        | Kind::Char
+        | Kind::Float
+        | Kind::Bool
+        | Kind::RawString
+        | Kind::Bytes
+        | Kind::RawBytes -> true
         _ -> false
     }
 }
@@ -2775,10 +2817,11 @@ fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> 
             Kind::Keyword(Kw::In) -> parse_in_expr(mut p)?
             Kind::StringStart -> return parse_string(mut p)
             _ if is_expr_literal_kind(k) -> Expr::LiteralExpr(parse_literal(mut p)?)
-            Kind::Ident(IdentKind::Pascal) |
-            Kind::Ident(IdentKind::Constant) |
-            Kind::Ident(IdentKind::Value) ->
-                Expr::PathExpr(parse_path(mut p, Angle::ExprAngle, false)?)
+            Kind::Ident(IdentKind::Pascal)
+            | Kind::Ident(IdentKind::Constant)
+            | Kind::Ident(
+                IdentKind::Value,
+            ) -> Expr::PathExpr(parse_path(mut p, Angle::ExprAngle, false)?)
             _ -> return Err(State::unexpected(ref p, "expected static expression"))
         }
         return Ok(Arena::add_expr(mut p.ast, join_last(ref p, start), expr))
@@ -2892,7 +2935,9 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     var allow_diverge = false
     if State::at_kind(ref p, Kind::At) {
         let is_tight_diverge = match State::peek_token(ref p, 1) {
-            Some(t) ->
+            Some(
+                t,
+            ) ->
                 t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
                     Token::token_text(p.source, t) == "diverge"
             None -> false
@@ -2980,7 +3025,9 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
             Ok(Arena::expr(ref p.ast, id).value)
         }
         _ if is_expr_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal(mut p)?))
-        Kind::Ident(IdentKind::Wildcard) ->
+        Kind::Ident(
+            IdentKind::Wildcard,
+        ) ->
             Err(
                 Diag::error(
                     Code::E0120,
@@ -2988,7 +3035,9 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
                     "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
                 ),
             )
-        Kind::Keyword(Kw::Let) ->
+        Kind::Keyword(
+            Kw::Let,
+        ) ->
             Err(
                 Diag::error(
                     Code::E0120,
@@ -2996,10 +3045,10 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
                     "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
                 ),
             )
-        Kind::Ident(IdentKind::Pascal) |
-        Kind::Ident(IdentKind::Constant) |
-        Kind::Ident(IdentKind::Value) |
-        Kind::Primitive(_) -> {
+        Kind::Ident(IdentKind::Pascal)
+        | Kind::Ident(IdentKind::Constant)
+        | Kind::Ident(IdentKind::Value)
+        | Kind::Primitive(_) -> {
             let path = parse_path(mut p, Angle::ExprAngle, true)?
             if State::is_text(ref p, "::") && State::next_text(ref p) == "(" {
                 if !State::tight_text(ref p, "::") {
@@ -3230,8 +3279,11 @@ fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
     )?
     let node = Arena::expr(ref p.ast, expr)
     match node.value {
-        Expr::RangeExpr(start, end, inclusive) ->
-            Ok(InTarget::RangeTarget(start, end, inclusive, node.span))
+        Expr::RangeExpr(
+            start,
+            end,
+            inclusive,
+        ) -> Ok(InTarget::RangeTarget(start, end, inclusive, node.span))
         _ -> Ok(InTarget::ExprTarget(expr))
     }
 }
@@ -3723,8 +3775,9 @@ fn pattern_var_span(via p: Parser, id: PatternId) -> new ?Span {
     let node = Arena::pattern(ref p.ast, id)
     match node.value {
         Pattern::Binding(storage, _) if storage.variable -> Some(storage.keyword_span ?? node.span)
-        Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
-            pattern_list_var_span(p, items)
+        Pattern::TuplePat(items)
+        | Pattern::Wrap(_, items)
+        | Pattern::Or(items) -> pattern_list_var_span(p, items)
         Pattern::Slice(_, elems) -> pattern_list_var_span(p, elems)
         Pattern::Constructor(_, Some(items)) -> pattern_list_var_span(p, items)
         Pattern::RecordPat(fields, _) -> {
@@ -3924,12 +3977,11 @@ fn sync_statement(mut p: Parser, close: ?str, context: DeclContext) -> () {
 
 fn is_local_decl_context(context: DeclContext) -> bool {
     match context {
-        DeclContext::Block |
-        DeclContext::BlockWhere |
-        DeclContext::GuardWhere |
-        DeclContext::SignatureWhere |
-        DeclContext::LoopWhere ->
-            true
+        DeclContext::Block
+        | DeclContext::BlockWhere
+        | DeclContext::GuardWhere
+        | DeclContext::SignatureWhere
+        | DeclContext::LoopWhere -> true
         _ -> false
     }
 }
@@ -3975,7 +4027,9 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
         let _ = State::bump_span(mut p)
     }
     let combined_let_linear = match State::peek_token(ref p, 2) {
-        Some(t) ->
+        Some(
+            t,
+        ) ->
             t.kind == Kind::Keyword(Kw::TypeKw) &&
                 ((State::at_kind(ref p, Kind::Keyword(Kw::Let)) &&
                     State::next_text(ref p) == "linear") ||
@@ -4078,7 +4132,9 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
         cur_t == "eff" -> parse_effect(mut p)?
         cur_t == "use" -> {
             let is_res = match State::peek_token(ref p, 1) {
-                Some(t) ->
+                Some(
+                    t,
+                ) ->
                     t.kind == Kind::StringStart || t.kind == Kind::RawString ||
                         t.kind == Kind::Bytes ||
                         t.kind == Kind::RawBytes
@@ -4124,9 +4180,13 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
         _ -> return Err(State::unexpected(ref p, "expected a declaration"))
     }
     let forbids_attrs = match kind {
-        StmtKind::Binding(_) | StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Defer(_) ->
-            true
-        StmtKind::TypeDeclStmt(decl) ->
+        StmtKind::Binding(_)
+        | StmtKind::Import(_)
+        | StmtKind::Resource(_)
+        | StmtKind::Defer(_) -> true
+        StmtKind::TypeDeclStmt(
+            decl,
+        ) ->
             decl.kind == TypeKind::Alias &&
                 match decl.definition {
                     TypeDefinition::Sum(_) -> false
@@ -4527,11 +4587,10 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                 recur()
             }
             let is_eff = match cur_tok.kind {
-                Kind::Ident(IdentKind::Value) |
-                Kind::Ident(IdentKind::Pascal) |
-                Kind::Ident(IdentKind::Constant) |
-                Kind::Primitive(_) ->
-                    true
+                Kind::Ident(IdentKind::Value)
+                | Kind::Ident(IdentKind::Pascal)
+                | Kind::Ident(IdentKind::Constant)
+                | Kind::Primitive(_) -> true
                 _ -> false
             }
             if is_eff && cur_tok.tight_left {
@@ -4563,10 +4622,12 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                 cur_tok.tight_left -> {
                     let k: ?StateKind = match cur_tok.kind {
                         Kind::Keyword(Kw::Return) -> Some(StateKind::Return)
-                        Kind::Ident(IdentKind::Value) if State::text(ref p) == "capture" ->
-                            Some(StateKind::Capture)
-                        Kind::Ident(IdentKind::Value) if State::text(ref p) == "up" ->
-                            Some(StateKind::Environment)
+                        Kind::Ident(
+                            IdentKind::Value,
+                        ) if State::text(ref p) == "capture" -> Some(StateKind::Capture)
+                        Kind::Ident(
+                            IdentKind::Value,
+                        ) if State::text(ref p) == "up" -> Some(StateKind::Environment)
                         _ -> None
                     }
                     if k != None {
@@ -5145,7 +5206,11 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
         guard_pipe_span
     }
     match first_guard_sp {
-        Some(fsp) if variable || mode != Mode::Plain ->
+        Some(
+            fsp,
+        ) if variable ||
+            mode !=
+                Mode::Plain ->
             return Err(
                 Diag::error(
                     Code::E0120,
@@ -5196,8 +5261,9 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
             }
             guards = []
             let (sp, base_opt) = match ty {
-                Some(base_ty) ->
-                    (SpanMod::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
+                Some(
+                    base_ty,
+                ) -> (SpanMod::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
                 None -> (SpanMod::join(first_sp, end_sp), None)
             }
             ty = Some(Arena::add_ty(mut p.ast, sp, TypeNode::Refined(base_opt, preds)))

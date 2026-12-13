@@ -499,20 +499,40 @@ impl Analyzer<'_> {
             Pattern::Binding(..) | Pattern::Wildcard | Pattern::Rest(_) | Pattern::Unit => {
                 certain()
             }
-            Pattern::Wrap(_, payload) => match payload.as_slice() {
-                [] => certain(),
-                [inner] => self.pattern_tests(ctx, ledger, *inner, value),
-                many => many
-                    .iter()
-                    .enumerate()
-                    .fold(certain(), |tests, (index, &id)| {
-                        tests.and(|| {
-                            let coordinate = Coordinate::Index(index.to_string());
-                            let (mode, _) = self.schema_mode(self.ty(node.span), &coordinate);
-                            child(id, coordinate, mode)
-                        })
-                    }),
-            },
+            Pattern::Wrap(_, payload) => {
+                let (before, rest, after) = ast.slice_parts(payload);
+                let skipped = rest
+                    .and_then(|r| self.program.rest_pattern_skipped.get(&ast.pattern(r).span))
+                    .map_or(0, Vec::len);
+                let total_arity = before.len() + skipped + after.len();
+                match total_arity {
+                    0 => certain(),
+                    1 => before
+                        .first()
+                        .or_else(|| after.first())
+                        .map_or_else(certain, |&inner| {
+                            self.pattern_tests(ctx, ledger, inner, value)
+                        }),
+                    _ => before
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .chain(
+                            after
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .map(|(j, id)| (before.len() + skipped + j, id)),
+                        )
+                        .fold(certain(), |tests, (index, id)| {
+                            tests.and(|| {
+                                let coordinate = Coordinate::Index(index.to_string());
+                                let (mode, _) = self.schema_mode(self.ty(node.span), &coordinate);
+                                child(id, coordinate, mode)
+                            })
+                        }),
+                }
+            }
             Pattern::Constructor(path, payload) => {
                 if payload.is_none() && self.program.subset_tags.contains_key(&node.span) {
                     return uncertain();
@@ -532,25 +552,62 @@ impl Analyzer<'_> {
                 } else {
                     PatternTests::test(tag, Inspections::new())
                 };
-                payload
+                let Some(items) = payload.as_deref() else {
+                    return tests;
+                };
+                let (before, rest, after) = ast.slice_parts(items);
+                let skipped = rest
+                    .and_then(|r| self.program.rest_pattern_skipped.get(&ast.pattern(r).span))
+                    .map_or(0, Vec::len);
+                let packed_tuple = self.program.packed_tuple_patterns.contains(&node.span);
+                let source = if packed_tuple {
+                    ledger.project_schema(
+                        value,
+                        Coordinate::Index("0".to_owned()),
+                        Access::Immutable.as_mode(),
+                    )
+                } else {
+                    value.clone()
+                };
+                before
                     .iter()
-                    .flatten()
+                    .copied()
                     .enumerate()
-                    .fold(tests, |tests, (index, &id)| {
+                    .chain(
+                        after
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(j, id)| (before.len() + skipped + j, id)),
+                    )
+                    .fold(tests, |tests, (index, id)| {
                         tests.and(|| {
-                            child(
-                                id,
+                            let projected = ledger.project_schema(
+                                &source,
                                 Coordinate::Index(index.to_string()),
                                 Access::Immutable.as_mode(),
-                            )
+                            );
+                            self.pattern_tests(ctx, ledger, id, &projected)
                         })
                     })
             }
             Pattern::Tuple(items) => {
-                items
+                let (before, rest, after) = ast.slice_parts(items);
+                let skipped = rest
+                    .and_then(|r| self.program.rest_pattern_skipped.get(&ast.pattern(r).span))
+                    .map_or(0, Vec::len);
+                before
                     .iter()
+                    .copied()
                     .enumerate()
-                    .fold(certain(), |tests, (index, &id)| {
+                    .chain(
+                        after
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(j, id)| (before.len() + skipped + j, id)),
+                    )
+                    .fold(certain(), |tests, (index, id)| {
                         tests.and(|| {
                             let coordinate = Coordinate::Index(index.to_string());
                             let (mode, _) = self.schema_mode(self.ty(node.span), &coordinate);

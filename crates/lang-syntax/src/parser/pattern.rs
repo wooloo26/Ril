@@ -117,9 +117,13 @@ impl Parser<'_> {
                 allow_range_bind: false,
                 ..ctx
             };
+            p.layout();
+            p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Pipe));
             while p.eat("|") {
                 p.skip_lines();
                 alternatives.push(p.pattern_atom_ctx(alt_ctx)?);
+                p.layout();
+                p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Pipe));
             }
             if alternatives.is_empty() {
                 return Ok(first);
@@ -128,6 +132,15 @@ impl Parser<'_> {
             let span = p.ast.pattern(first).span.join(p.last);
             Ok(p.ast.add_pattern(span, Pattern::Or(alternatives)))
         })
+    }
+
+    fn positional_pattern_item(&mut self) -> Result<PatternId> {
+        if self.is("..") && !self.lookahead_is_range_pattern() {
+            let span = self.bump().span;
+            Ok(self.ast.add_pattern(span, Pattern::Rest(None)))
+        } else {
+            self.pattern(true)
+        }
     }
 
     fn pattern_atom(&mut self, modified: bool) -> Result<PatternId> {
@@ -212,10 +225,13 @@ impl Parser<'_> {
             }
             "(" => {
                 self.open("(", ")", Layout::List)?;
-                let mut children = self.list(")", |p| p.pattern(true))?;
+                let mut children = self.list(")", Self::positional_pattern_item)?;
                 match children.len() {
                     0 => Pattern::Unit,
-                    1 => {
+                    1 if children.first().is_some_and(|&id| {
+                        !matches!(self.ast.pattern(id).value, Pattern::Rest(_))
+                    }) =>
+                    {
                         let id = children
                             .pop()
                             .unwrap_or_else(|| lang_source::ice!("missing grouped pattern"));
@@ -276,10 +292,13 @@ impl Parser<'_> {
                             ));
                         }
                         self.open("(", ")", Layout::List)?;
-                        Pattern::Wrap(path, self.list(")", |p| p.pattern(true))?)
+                        Pattern::Wrap(path, self.list(")", Self::positional_pattern_item)?)
                     } else if self.tight("(") {
                         self.open("(", ")", Layout::List)?;
-                        Pattern::Constructor(path, Some(self.list(")", |p| p.pattern(true))?))
+                        Pattern::Constructor(
+                            path,
+                            Some(self.list(")", Self::positional_pattern_item)?),
+                        )
                     } else if self.tight(".{") {
                         return Err(self.error(
                             Code::E0120,

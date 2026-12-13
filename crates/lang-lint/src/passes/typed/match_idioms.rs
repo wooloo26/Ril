@@ -46,7 +46,10 @@ fn is_ctor_unit_identity_arm(
     items.is_empty()
         || (items.len() == 1
             && items.first().is_some_and(|&item| {
-                matches!(ast.pattern(item).value, Pattern::Unit | Pattern::Wildcard)
+                matches!(
+                    ast.pattern(item).value,
+                    Pattern::Unit | Pattern::Wildcard | Pattern::Rest(None)
+                )
             }))
 }
 
@@ -137,9 +140,12 @@ fn is_err_wildcard_pattern(ast: &Ast, pat_id: lang_syntax::syntax::PatternId) ->
     };
     p.segments.last().is_some_and(|s| s.name.value == "Err")
         && items.len() == 1
-        && items
-            .first()
-            .is_some_and(|&item| matches!(ast.pattern(item).value, Pattern::Wildcard))
+        && items.first().is_some_and(|&item| {
+            matches!(
+                ast.pattern(item).value,
+                Pattern::Wildcard | Pattern::Rest(None)
+            )
+        })
 }
 
 pub(super) fn is_let_else_fallback_arm_pattern(

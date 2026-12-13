@@ -41,7 +41,7 @@ impl Builder<'_, '_> {
     ) -> Result<()> {
         let node = self.ast().pattern(id);
         match &node.value {
-            Pattern::Binding(..) | Pattern::Wildcard | Pattern::Unit => {
+            Pattern::Binding(..) | Pattern::Wildcard | Pattern::Unit | Pattern::Rest(None) => {
                 self.terminate(Terminator::Jump(yes, Vec::new()));
             }
             Pattern::Literal(syntax) => {
@@ -55,11 +55,24 @@ impl Builder<'_, '_> {
                     no,
                 });
             }
-            Pattern::Wrap(_, items) => match items.as_slice() {
-                [] => self.terminate(Terminator::Jump(yes, Vec::new())),
-                [inner] => self.test_pattern(*inner, value, yes, no)?,
-                many => self.test_parts(many, value, yes, no)?,
-            },
+            Pattern::Wrap(_, items) => {
+                let (before, rest, after) = self.ast().slice_parts(items);
+                let skipped = rest
+                    .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+                    .unwrap_or(0);
+                let total_arity = before.len() + skipped + after.len();
+                match total_arity {
+                    0 => self.terminate(Terminator::Jump(yes, Vec::new())),
+                    1 => {
+                        if let Some(&inner) = before.first().or_else(|| after.first()) {
+                            self.test_pattern(inner, value, yes, no)?;
+                        } else {
+                            self.terminate(Terminator::Jump(yes, Vec::new()));
+                        }
+                    }
+                    _ => self.test_parts(items, value, yes, no)?,
+                }
+            }
             Pattern::Constructor(path, payload) => {
                 if payload.is_none() && self.global.typed.subset_tags.contains_key(&node.span) {
                     return self.test_subset_tags(node.span, value, yes, no);
@@ -223,14 +236,45 @@ impl Builder<'_, '_> {
         yes: BlockId,
         no: BlockId,
     ) -> Result<()> {
-        for (index, &item) in items.iter().enumerate() {
+        let (before, rest, after) = self.ast().slice_parts(items);
+        let skipped = rest
+            .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+            .unwrap_or(0);
+        for (index, &item) in before.iter().enumerate() {
             let key = self.integer(&index.to_string());
-            let value = self.runtime("lrt_load", vec![value, key]);
+            let slot = self.runtime("lrt_load", vec![value, key]);
             let next = self.block(0);
-            self.test_pattern(item, value, next, no)?;
+            self.test_pattern(item, slot, next, no)?;
+            self.current = Some(next);
+        }
+        let tail_start = before.len() + skipped;
+        for (j, &item) in after.iter().enumerate() {
+            let key = self.integer(&(tail_start + j).to_string());
+            let slot = self.runtime("lrt_load", vec![value, key]);
+            let next = self.block(0);
+            self.test_pattern(item, slot, next, no)?;
             self.current = Some(next);
         }
         self.terminate(Terminator::Jump(yes, Vec::new()));
+        Ok(())
+    }
+
+    pub(super) fn bind_parts(&mut self, items: &[PatternId], value: Register) -> Result<()> {
+        let (before, rest, after) = self.ast().slice_parts(items);
+        let skipped = rest
+            .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+            .unwrap_or(0);
+        for (index, &item) in before.iter().enumerate() {
+            let key = self.integer(&index.to_string());
+            let next = self.runtime("lrt_load", vec![value, key]);
+            self.bind(item, next)?;
+        }
+        let tail_start = before.len() + skipped;
+        for (j, &item) in after.iter().enumerate() {
+            let key = self.integer(&(tail_start + j).to_string());
+            let next = self.runtime("lrt_load", vec![value, key]);
+            self.bind(item, next)?;
+        }
         Ok(())
     }
 
@@ -292,24 +336,23 @@ impl Builder<'_, '_> {
             Pattern::Rest(Some(name)) => self.bind_name(name, value),
             Pattern::Slice { text, elements } => self.bind_slice(*text, elements, value)?,
             Pattern::Or(items) => self.bind_alternatives(node.span, items, value)?,
-            Pattern::Tuple(items) => {
-                for (index, &item) in items.iter().enumerate() {
-                    let key = self.integer(&index.to_string());
-                    let next = self.runtime("lrt_load", vec![value, key]);
-                    self.bind(item, next)?;
+            Pattern::Tuple(items) => self.bind_parts(items, value)?,
+            Pattern::Wrap(_, items) => {
+                let (before, rest, after) = self.ast().slice_parts(items);
+                let skipped = rest
+                    .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+                    .unwrap_or(0);
+                let total_arity = before.len() + skipped + after.len();
+                match total_arity {
+                    0 => {}
+                    1 => {
+                        if let Some(&inner) = before.first().or_else(|| after.first()) {
+                            self.bind(inner, value)?;
+                        }
+                    }
+                    _ => self.bind_parts(items, value)?,
                 }
             }
-            Pattern::Wrap(_, items) => match items.as_slice() {
-                [] => {}
-                [inner] => self.bind(*inner, value)?,
-                many => {
-                    for (index, &item) in many.iter().enumerate() {
-                        let key = self.integer(&index.to_string());
-                        let next = self.runtime("lrt_load", vec![value, key]);
-                        self.bind(item, next)?;
-                    }
-                }
-            },
             Pattern::Constructor(_, Some(items)) => {
                 let target = if self.lookup_packed_tuple_pattern(node.span) {
                     let key = self.integer("0");
@@ -317,11 +360,7 @@ impl Builder<'_, '_> {
                 } else {
                     value
                 };
-                for (index, &item) in items.iter().enumerate() {
-                    let key = self.integer(&index.to_string());
-                    let next = self.runtime("lrt_load", vec![target, key]);
-                    self.bind(item, next)?;
-                }
+                self.bind_parts(items, target)?;
             }
             Pattern::Record { fields, rest } => {
                 let pat_ty = self.global.typed.types.get(&node.span).cloned();

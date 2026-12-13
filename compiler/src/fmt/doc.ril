@@ -451,7 +451,9 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
                 emitted_any = true
             }
             Doc::Concat(start, count) -> push_concat_rev(ref arena, mut stack, start, count, cmd)
-            Doc::Indent(inner) ->
+            Doc::Indent(
+                inner,
+            ) ->
                 Array::push(
                     mut stack,
                     Cmd.{ indent: cmd.indent + INDENT_WIDTH, mode: cmd.mode, doc: inner },
@@ -542,9 +544,12 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
                 }
                 Array::push(mut stack, Cmd.{ indent: cmd.indent, mode, doc: body })
             }
-            Doc::LineSuffix(suffix) ->
-                Array::push(mut suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
-            Doc::ForceFlat(inner) ->
+            Doc::LineSuffix(
+                suffix,
+            ) -> Array::push(mut suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
+            Doc::ForceFlat(
+                inner,
+            ) ->
                 Array::push(
                     mut stack,
                     Cmd.{ indent: cmd.indent, mode: Mode::ForceFlat, doc: inner },

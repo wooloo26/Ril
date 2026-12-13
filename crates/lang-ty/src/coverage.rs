@@ -13,6 +13,49 @@ pub(super) enum Shape {
 }
 
 impl Checker<'_> {
+    fn positional_shapes(&mut self, env: &Env, items: &[PatternId], slots: &[Ty]) -> Vec<Shape> {
+        let ast = self.ast(env.ctx.file);
+        let (before, rest, after_raw) = ast.slice_parts(items);
+        if let Some(rest_id) = rest {
+            let after: Vec<PatternId> = after_raw
+                .iter()
+                .copied()
+                .filter(|&id| !matches!(ast.pattern(id).value, Pattern::Rest(_)))
+                .collect();
+            let skipped = self
+                .rest_pattern_skipped
+                .get(&ast.pattern(rest_id).span)
+                .map_or_else(
+                    || slots.len().saturating_sub(before.len() + after.len()),
+                    Vec::len,
+                );
+            let mut out = Vec::with_capacity(before.len() + skipped + after.len());
+            for (i, &item) in before.iter().enumerate() {
+                out.push(self.pattern_shape(env, item, slots.get(i).unwrap_or(&Ty::Unknown)));
+            }
+            for _ in 0..skipped {
+                out.push(Shape::Any);
+            }
+            let tail_start = before.len() + skipped;
+            for (j, &item) in after.iter().enumerate() {
+                out.push(self.pattern_shape(
+                    env,
+                    item,
+                    slots.get(tail_start + j).unwrap_or(&Ty::Unknown),
+                ));
+            }
+            out
+        } else {
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, &item)| {
+                    self.pattern_shape(env, item, slots.get(i).unwrap_or(&Ty::Unknown))
+                })
+                .collect()
+        }
+    }
+
     pub(super) fn pattern_shape(&mut self, env: &Env, id: PatternId, input: &Ty) -> Shape {
         use Shape::{Any, Constructor, Or};
         match &self.ast(env.ctx.file).pattern(id).value {
@@ -24,18 +67,12 @@ impl Checker<'_> {
                 Constructor(name, Vec::new())
             }
             Pattern::Tuple(items) => {
-                let parts = items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &part)| {
-                        let ty = if let Ty::Tuple(items) = input {
-                            items.get(i).map_or(&Ty::Unknown, |item| &item.ty)
-                        } else {
-                            &Ty::Unknown
-                        };
-                        self.pattern_shape(env, part, ty)
-                    })
-                    .collect();
+                let slots: Vec<Ty> = if let Ty::Tuple(elems) = input {
+                    elems.iter().map(|item| item.ty.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                let parts = self.positional_shapes(env, items, &slots);
                 Constructor("tuple".into(), parts)
             }
             Pattern::Constructor(path, parts) => {
@@ -63,31 +100,20 @@ impl Checker<'_> {
                     && let Some(part_ids) = parts.as_ref()
                 {
                     let inner = payload.first().cloned().unwrap_or(Ty::Unknown);
-                    let elems = match inner.erased_base() {
-                        Ty::Tuple(elems) => elems,
+                    let slots: Vec<Ty> = match inner.erased_base() {
+                        Ty::Tuple(elems) => elems.into_iter().map(|m| m.ty).collect(),
                         _ => Vec::new(),
                     };
-                    let child_shapes = part_ids
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &id)| {
-                            let ty = elems.get(i).map_or(&Ty::Unknown, |m| &m.ty);
-                            self.pattern_shape(env, id, ty)
-                        })
-                        .collect();
+                    let child_shapes = self.positional_shapes(env, part_ids, &slots);
                     return Constructor(
                         name.into(),
                         vec![Constructor("tuple".into(), child_shapes)],
                     );
                 }
-                let typed = parts
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(i, &id)| {
-                        self.pattern_shape(env, id, payload.get(i).unwrap_or(&Ty::Unknown))
-                    })
-                    .collect();
+                let typed = match parts.as_ref() {
+                    Some(part_ids) => self.positional_shapes(env, part_ids, &payload),
+                    None => Vec::new(),
+                };
                 Constructor(name.into(), typed)
             }
             Pattern::Wrap(path, parts) => {
@@ -96,13 +122,7 @@ impl Checker<'_> {
                     .map(|id| self.hir.definition(id).name.value.as_str())
                     .unwrap_or_else(|| path.segments.last().map_or("", |s| s.name.value.as_str()));
                 let payload = self.constructor_payload(env, input, name);
-                let typed = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &id)| {
-                        self.pattern_shape(env, id, payload.get(i).unwrap_or(&Ty::Unknown))
-                    })
-                    .collect();
+                let typed = self.positional_shapes(env, parts, &payload);
                 Constructor(name.into(), typed)
             }
             Pattern::Or(items) => Or(items

@@ -2623,3 +2623,105 @@ fn main() -> () {
     let ok_sp = with_ctl_span(false)
     assert(bailed.lo.line == 0 && ok_sp.hi.col == 4)
 }
+
+-- @case positional_rest_patterns_runtime_and_meta run-pass backend=both
+type Expr {
+    Lit(int)
+    Call(str, int, int, bool)
+    Derive(str, int, ?str)
+}
+type Triple(int, str, bool)
+type Single(int)
+
+meta fn meta_score(e: Expr) -> int {
+    match e {
+        Expr::Lit(..) -> 1
+        Expr::Call(.., true) -> 2
+        Expr::Call(name, .., false) -> len(name)
+        Expr::Derive(.., None) -> 10
+        Expr::Derive(.., Some(s)) -> len(s)
+    }
+}
+
+meta fn meta_tuple_last(t: (int, int, int, int)) -> int {
+    let (a, .., z) = t
+    a + z
+}
+
+meta fn meta_wrap_match(t: Triple, s: Single) -> int {
+    let Triple::(a, .., flag) = t
+    let Single::(v, ..) = s
+    let Single::(..) = s
+    if flag { a + v } else { a - v }
+}
+
+meta let SCORE_DERIVE_NONE = meta_score(Expr::Derive("x", 1, None))
+meta let SCORE_CALL_TRUE = meta_score(Expr::Call("abc", 1, 2, true))
+meta let SCORE_CALL_FALSE = meta_score(Expr::Call("abcd", 1, 2, false))
+meta let META_TUP = meta_tuple_last((10, 20, 30, 40))
+meta let META_WRAP = meta_wrap_match(Triple::(7, "hi", true), Single::(5))
+
+fn classify_expr(e: Expr) -> int {
+    match e {
+        Expr::Lit(..)
+        | Expr::Derive(.., None) -> 100
+        Expr::Call(name, .., true) -> len(name) + 10
+        Expr::Call(.., false) -> 20
+        Expr::Derive(name, .., Some(alias)) -> len(name) + len(alias)
+    }
+}
+
+fn packed_ok(r: !<(int, int, int), str>) -> int {
+    match r {
+        Ok(a, .., c) -> a + c
+        Err(..) -> -1
+    }
+}
+
+fn range_disambig(t: (int, int, int)) -> int {
+    match t {
+        (..10, .., z) -> z
+        (.., z) -> z * 2
+    }
+}
+
+fn main() -> () {
+    assert(SCORE_DERIVE_NONE == 10)
+    assert(SCORE_CALL_TRUE == 2)
+    assert(SCORE_CALL_FALSE == 4)
+    assert(META_TUP == 50)
+    assert(META_WRAP == 12)
+
+    assert(classify_expr(Expr::Lit(9)) == 100)
+    assert(classify_expr(Expr::Derive("u", 0, None)) == 100)
+    assert(classify_expr(Expr::Call("foo", 1, 2, true)) == 13)
+    assert(classify_expr(Expr::Call("foo", 1, 2, false)) == 20)
+    assert(classify_expr(Expr::Derive("ab", 0, Some("cde"))) == 5)
+
+    let (first, .., last) = (1, 2, 3, 4)
+    let (..) = (1, 2)
+    assert(first == 1 && last == 4)
+
+    let t = Triple::(3, "ok", true)
+    let Triple::(x, .., ok) = t
+    let Triple::(..) = t
+    assert(x == 3 && ok)
+
+    let s = Single::(9)
+    let Single::(sv, ..) = s
+    let Single::(..) = s
+    assert(sv == 9)
+
+    assert(packed_ok(Ok(4, 99, 6)) == 10)
+    assert(packed_ok(Err("nope")) == -1)
+
+    let ok_any: !<(int, int), str> = Ok(1, 2)
+    let is_ok = match ok_any {
+        Ok(..) -> true
+        Err(..) -> false
+    }
+    assert(is_ok)
+
+    assert(range_disambig((5, 99, 7)) == 7)
+    assert(range_disambig((12, 99, 7)) == 14)
+}

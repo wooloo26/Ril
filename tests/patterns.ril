@@ -364,3 +364,116 @@ fn bad() -> int {
     let _ = rest
     id
 }
+
+-- @case positional_rest_unit_variant_rejected compile-fail E0314
+type Flag { On; Off }
+fn bad(f: Flag) -> int {
+    match f {
+        Flag::On(..) -> 1
+        Flag::Off -> 0
+    }
+}
+
+-- @case positional_rest_non_tuple_parens_rejected compile-fail E0301
+fn bad(x: int) -> int {
+    let (..) = x
+    0
+}
+
+-- @case positional_rest_duplicate_rejected compile-fail E0349
+fn bad(t: (int, int, int)) -> int {
+    let (a, .., ..) = t
+    a
+}
+
+-- @case positional_rest_arity_exceeded_rejected compile-fail E0314
+fn bad(t: (int, int)) -> int {
+    let (a, b, .., c) = t
+    a + b + c
+}
+
+-- @case positional_rest_unknown_tuple_arity_rejected compile-fail E0344
+fn bad() -> int {
+    let f = \(a, ..) -> a
+    f((1, 2))
+}
+
+-- @case positional_rest_linear_tuple_skip_rejected compile-fail E0625 stage=access
+linear type Tok(int)
+fn bad(t: (int, Tok, int)) -> int {
+    let (a, .., c) = t
+    a + c
+}
+
+-- @case positional_rest_linear_ctor_skip_rejected compile-fail E0625 stage=access
+linear type Tok(int)
+type Wrap { Both(int, Tok) }
+fn bad(w: Wrap) -> int {
+    match w {
+        Wrap::Both(a, ..) -> a
+    }
+}
+
+-- @case positional_rest_linear_wrap_skip_rejected compile-fail E0625 stage=access
+linear type Tok(int)
+type Box(Tok)
+fn bad(b: Box) -> int {
+    let Box::(..) = b
+    0
+}
+
+-- @case positional_rest_fallible_skip_rejected compile-fail E0720 stage=access
+fn make_res() -> new !<int, str> { Ok(1) }
+fn bad() -> int {
+    let pair = (make_res(), 42)
+    let (.., n) = pair
+    n
+}
+
+-- @case positional_rest_generic_linear_skip_rejected compile-fail E0625 stage=access
+linear type Tok(int)
+fn first<T>(pair: (int, T)) -> int {
+    let (a, ..) = pair
+    a
+}
+fn bad(t: Tok) -> int {
+    first((1, t))
+}
+
+-- @case positional_rest_mut_suffix_slot_rejected compile-fail E0551 stage=access
+type Counter = .{ var n: int }
+fn bump(mut t: (int, int, Counter)) -> int {
+    match mut t {
+        (.., mut c) -> {
+            c.n += 1
+            c.n
+        }
+    }
+}
+
+-- @case positional_rest_via_suffix_slot_works compile-pass stage=access
+type Counter = .{ var n: int }
+fn peek_last(via t: (int, int, Counter)) -> int {
+    match t {
+        (.., c) -> c.n
+    }
+}
+
+-- @case positional_rest_ref_linear_allowed compile-pass stage=access
+linear type Tok(int)
+fn peek(ref pair: (int, Tok)) -> int {
+    match ref pair {
+        (a, ..) -> a
+    }
+}
+
+-- @case leading_pipe_or_pattern_compile_pass compile-pass stage=access
+type Kind { A(int); B(int, int); C(int, int, int); D }
+fn classify(k: Kind) -> bool {
+    match k {
+        Kind::A(..)
+        | Kind::B(..)
+        | Kind::C(.., 0) -> true
+        Kind::C(..) | Kind::D -> false
+    }
+}

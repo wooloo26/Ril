@@ -220,7 +220,7 @@ impl Analyzer<'_> {
                     },
                 );
             }
-            Pattern::Wildcard => {
+            Pattern::Wildcard | Pattern::Rest(None) => {
                 self.discard(ledger, &value);
             }
             Pattern::Tuple(items) => {
@@ -229,7 +229,23 @@ impl Analyzer<'_> {
                 if linear_destruct {
                     self.consume_linear(ctx, ledger, &mut value);
                 }
-                for (i, &item) in items.iter().enumerate() {
+                let (before, rest_span, after) = {
+                    let ast = self.ast(ctx.file);
+                    let (b, r, a) = ast.slice_parts(items);
+                    (b.to_vec(), r.map(|id| ast.pattern(id).span), a.to_vec())
+                };
+                let skipped: Vec<Ty> = rest_span
+                    .and_then(|s| self.program.rest_pattern_skipped.get(&s))
+                    .cloned()
+                    .unwrap_or_default();
+                let indexed = before.iter().copied().enumerate().chain(
+                    after
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(j, item)| (before.len() + skipped.len() + j, item)),
+                );
+                for (i, item) in indexed {
                     let coordinate = Coordinate::Index(i.to_string());
                     let mode = self.schema_mode(self.ty(node.span), &coordinate).0;
                     let span = self.ast(ctx.file).pattern(item).span;
@@ -286,6 +302,35 @@ impl Analyzer<'_> {
                         }
                     }
                     self.bind(ctx, ledger, item, &item_storage, child, site);
+                }
+                if let Some(rest_span) = rest_span {
+                    for (offset, skipped_ty) in skipped.iter().enumerate() {
+                        let slot_idx = before.len() + offset;
+                        let coordinate = Coordinate::Index(slot_idx.to_string());
+                        let mode = self.schema_mode(self.ty(node.span), &coordinate).0;
+                        let mut child = self.project_observed_with_ty(
+                            ctx,
+                            ledger,
+                            &value,
+                            (coordinate, mode, rest_span),
+                            skipped_ty,
+                        );
+                        if linear_destruct {
+                            child.linear.clear();
+                            for root in &mut child.roots {
+                                root.region = Region::allocation(rest_span);
+                                root.dependencies.clear();
+                            }
+                            if self.program.is_must_consume(skipped_ty) {
+                                ledger.record_linear(
+                                    &mut child,
+                                    rest_span,
+                                    matches!(skipped_ty, Ty::Array(_) | Ty::Map(..)),
+                                );
+                            }
+                        }
+                        self.discard(ledger, &child);
+                    }
                 }
             }
             Pattern::Slice { text, elements } => {
@@ -356,35 +401,72 @@ impl Analyzer<'_> {
                 if linear_destruct {
                     self.consume_linear(ctx, ledger, &mut value);
                 }
-                match items.as_slice() {
-                    [] => {}
-                    [inner] => {
-                        let inner_span = self.ast(ctx.file).pattern(*inner).span;
-                        if linear_destruct {
-                            value.linear.clear();
-                            for root in &mut value.roots {
-                                root.region = Region::allocation(inner_span);
-                                root.dependencies.clear();
+                let (before, rest_span, after) = {
+                    let ast = self.ast(ctx.file);
+                    let (b, r, a) = ast.slice_parts(items);
+                    (b.to_vec(), r.map(|id| ast.pattern(id).span), a.to_vec())
+                };
+                let skipped: Vec<Ty> = rest_span
+                    .and_then(|s| self.program.rest_pattern_skipped.get(&s))
+                    .cloned()
+                    .unwrap_or_default();
+                let total_arity = before.len() + skipped.len() + after.len();
+                match total_arity {
+                    0 => {}
+                    1 => {
+                        if let Some(&inner) = before.first().or_else(|| after.first()) {
+                            let inner_span = self.ast(ctx.file).pattern(inner).span;
+                            if linear_destruct {
+                                value.linear.clear();
+                                for root in &mut value.roots {
+                                    root.region = Region::allocation(inner_span);
+                                    root.dependencies.clear();
+                                }
+                                let inner_ty = self.ty(inner_span);
+                                if self.program.is_must_consume(inner_ty) {
+                                    ledger.record_linear(
+                                        &mut value,
+                                        inner_span,
+                                        matches!(inner_ty, Ty::Array(_) | Ty::Map(..)),
+                                    );
+                                }
                             }
-                            let inner_ty = self.ty(inner_span);
-                            if self.program.is_must_consume(inner_ty) {
-                                ledger.record_linear(
-                                    &mut value,
-                                    inner_span,
-                                    matches!(inner_ty, Ty::Array(_) | Ty::Map(..)),
-                                );
+                            let value = self.finalize_let_type_projection(
+                                &value,
+                                value.clone(),
+                                self.ty(inner_span),
+                                inner_span,
+                            );
+                            self.bind(ctx, ledger, inner, storage, value, site);
+                        } else if let (Some(rest_span), Some(skipped_ty)) =
+                            (rest_span, skipped.first())
+                        {
+                            if linear_destruct {
+                                value.linear.clear();
+                                for root in &mut value.roots {
+                                    root.region = Region::allocation(rest_span);
+                                    root.dependencies.clear();
+                                }
+                                if self.program.is_must_consume(skipped_ty) {
+                                    ledger.record_linear(
+                                        &mut value,
+                                        rest_span,
+                                        matches!(skipped_ty, Ty::Array(_) | Ty::Map(..)),
+                                    );
+                                }
                             }
+                            self.discard(ledger, &value);
                         }
-                        let value = self.finalize_let_type_projection(
-                            &value,
-                            value.clone(),
-                            self.ty(inner_span),
-                            inner_span,
-                        );
-                        self.bind(ctx, ledger, *inner, storage, value, site);
                     }
-                    many => {
-                        for (i, &item) in many.iter().enumerate() {
+                    _ => {
+                        let indexed = before.iter().copied().enumerate().chain(
+                            after
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .map(|(j, item)| (before.len() + skipped.len() + j, item)),
+                        );
+                        for (i, item) in indexed {
                             let coordinate = Coordinate::Index(i.to_string());
                             let mode = self.schema_mode(self.ty(node.span), &coordinate).0;
                             let span = self.ast(ctx.file).pattern(item).span;
@@ -432,6 +514,35 @@ impl Analyzer<'_> {
                             }
                             self.bind(ctx, ledger, item, storage, child, site);
                         }
+                        if let Some(rest_span) = rest_span {
+                            for (offset, skipped_ty) in skipped.iter().enumerate() {
+                                let slot_idx = before.len() + offset;
+                                let coordinate = Coordinate::Index(slot_idx.to_string());
+                                let mode = self.schema_mode(self.ty(node.span), &coordinate).0;
+                                let mut child = self.project_observed_with_ty(
+                                    ctx,
+                                    ledger,
+                                    &value,
+                                    (coordinate, mode, rest_span),
+                                    skipped_ty,
+                                );
+                                if linear_destruct {
+                                    child.linear.clear();
+                                    for root in &mut child.roots {
+                                        root.region = Region::allocation(rest_span);
+                                        root.dependencies.clear();
+                                    }
+                                    if self.program.is_must_consume(skipped_ty) {
+                                        ledger.record_linear(
+                                            &mut child,
+                                            rest_span,
+                                            matches!(skipped_ty, Ty::Array(_) | Ty::Map(..)),
+                                        );
+                                    }
+                                }
+                                self.discard(ledger, &child);
+                            }
+                        }
                     }
                 }
             }
@@ -470,7 +581,24 @@ impl Analyzer<'_> {
                 } else {
                     value
                 };
-                for (i, &item) in items.iter().enumerate() {
+                let (before, rest_span, after) = {
+                    let ast = self.ast(ctx.file);
+                    let (b, r, a) = ast.slice_parts(items);
+                    (b.to_vec(), r.map(|id| ast.pattern(id).span), a.to_vec())
+                };
+                let skipped: Vec<Ty> = rest_span
+                    .and_then(|s| self.program.rest_pattern_skipped.get(&s))
+                    .cloned()
+                    .unwrap_or_default();
+                let total_arity = before.len() + skipped.len() + after.len();
+                let indexed = before.iter().copied().enumerate().chain(
+                    after
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(j, item)| (before.len() + skipped.len() + j, item)),
+                );
+                for (i, item) in indexed {
                     let item_span = self.ast(ctx.file).pattern(item).span;
                     let mut child = self.project_observed(
                         ctx,
@@ -495,7 +623,7 @@ impl Analyzer<'_> {
                             );
                         }
                     }
-                    if items.len() > 1
+                    if total_arity > 1
                         && let Pattern::Binding(own, name) = &self.ast(ctx.file).pattern(item).value
                     {
                         let requested = if own.mode == Mode::Plain {
@@ -520,6 +648,39 @@ impl Analyzer<'_> {
                         }
                     }
                     self.bind(ctx, ledger, item, storage, child, site);
+                }
+                if let Some(rest_span) = rest_span {
+                    for (offset, skipped_ty) in skipped.iter().enumerate() {
+                        let slot_idx = before.len() + offset;
+                        let mut child = self.project_observed_with_ty(
+                            ctx,
+                            ledger,
+                            &source_value,
+                            (
+                                Coordinate::Index(slot_idx.to_string()),
+                                Mode::Plain,
+                                rest_span,
+                            ),
+                            skipped_ty,
+                        );
+                        if linear_destruct {
+                            child.clear_linear();
+                            child.transform(&mut |origin| {
+                                origin.dependencies.clear();
+                            });
+                            for root in &mut child.roots {
+                                root.region = Region::allocation(rest_span);
+                            }
+                            if self.program.is_must_consume(skipped_ty) {
+                                ledger.record_linear(
+                                    &mut child,
+                                    rest_span,
+                                    matches!(skipped_ty, Ty::Array(_) | Ty::Map(..)),
+                                );
+                            }
+                        }
+                        self.discard(ledger, &child);
+                    }
                 }
             }
             Pattern::Record { fields, rest } => {

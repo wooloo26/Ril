@@ -550,11 +550,24 @@ impl Checker<'_> {
                 Ok(())
             }
             Pattern::Tuple(elems) => {
+                let (before, rest, after) = {
+                    let ast = self.ast(file);
+                    let (b, r, a) = ast.slice_parts(elems);
+                    (b.to_vec(), r, a.to_vec())
+                };
                 if let Expr::Tuple(exprs) = self.ast(file).expr(rhs).value.clone()
-                    && exprs.len() == elems.len()
+                    && (rest.is_some() && before.len() + after.len() <= exprs.len()
+                        || rest.is_none() && exprs.len() == elems.len())
                 {
-                    for (sub_pat_id, sub_expr) in elems.iter().zip(exprs) {
-                        let sub_pat = self.ast(file).pattern(*sub_pat_id).value.clone();
+                    for (&sub_pat_id, &sub_expr) in before.iter().zip(&exprs) {
+                        let sub_pat = self.ast(file).pattern(sub_pat_id).value.clone();
+                        self.bind_tf_pattern(ctx, &sub_pat, sub_expr, span)?;
+                    }
+                    let tail_start = exprs.len() - after.len();
+                    for (&sub_pat_id, &sub_expr) in
+                        after.iter().zip(exprs.get(tail_start..).unwrap_or(&[]))
+                    {
+                        let sub_pat = self.ast(file).pattern(sub_pat_id).value.clone();
                         self.bind_tf_pattern(ctx, &sub_pat, sub_expr, span)?;
                     }
                     return Ok(());
@@ -572,10 +585,23 @@ impl Checker<'_> {
                         reason: "tuple destructuring binding is outside the decidable proof fragment",
                     });
                 };
-                for (i, sub_pat_id) in elems.iter().enumerate() {
+                let skipped = rest
+                    .and_then(|r| {
+                        self.rest_pattern_skipped
+                            .get(&self.ast(file).pattern(r).span)
+                    })
+                    .map_or(0, Vec::len);
+                for (i, &sub_pat_id) in before.iter().enumerate() {
                     let mut elem_place = base_place.clone();
                     elem_place.path.push(PathStep::Tuple(i));
-                    self.bind_tf_place_pattern(file, *sub_pat_id, elem_place, ctx.locals, span)?;
+                    self.bind_tf_place_pattern(file, sub_pat_id, elem_place, ctx.locals, span)?;
+                }
+                for (j, &sub_pat_id) in after.iter().enumerate() {
+                    let mut elem_place = base_place.clone();
+                    elem_place
+                        .path
+                        .push(PathStep::Tuple(before.len() + skipped + j));
+                    self.bind_tf_place_pattern(file, sub_pat_id, elem_place, ctx.locals, span)?;
                 }
                 Ok(())
             }
@@ -651,7 +677,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<(), LowerError> {
         match &self.ast(file).pattern(pat_id).value {
-            Pattern::Wildcard => Ok(()),
+            Pattern::Wildcard | Pattern::Rest(None) => Ok(()),
             Pattern::Binding(_, name) => {
                 if let Some(id) = self.resolve(name.span) {
                     locals.insert(id, TfLocal::Place(place));
@@ -659,9 +685,21 @@ impl Checker<'_> {
                 Ok(())
             }
             Pattern::Tuple(elems) => {
-                for (i, &sub) in elems.iter().enumerate() {
+                let ast = self.ast(file);
+                let (before, rest, after) = ast.slice_parts(elems);
+                let skipped = rest
+                    .and_then(|r| self.rest_pattern_skipped.get(&ast.pattern(r).span))
+                    .map_or(0, Vec::len);
+                for (i, &sub) in before.iter().enumerate() {
                     let mut sub_place = place.clone();
                     sub_place.path.push(PathStep::Tuple(i));
+                    self.bind_tf_place_pattern(file, sub, sub_place, locals, span)?;
+                }
+                for (j, &sub) in after.iter().enumerate() {
+                    let mut sub_place = place.clone();
+                    sub_place
+                        .path
+                        .push(PathStep::Tuple(before.len() + skipped + j));
                     self.bind_tf_place_pattern(file, sub, sub_place, locals, span)?;
                 }
                 Ok(())

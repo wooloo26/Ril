@@ -146,17 +146,49 @@ impl Checker<'_> {
             }
             Pattern::Tuple(items) => {
                 if let Ty::Tuple(components) = &normalized {
-                    if items.len() != components.len() {
-                        self.error(Code::E0314, node.span, "tuple pattern has the wrong arity");
-                    }
-                    for (&item, ty) in items.iter().zip(components) {
-                        self.pattern(env, item, &ty.ty);
-                    }
+                    let slots: Vec<Ty> = components.iter().map(|m| m.ty.clone()).collect();
+                    self.check_positional_items(
+                        env,
+                        items,
+                        &slots,
+                        node.span,
+                        "tuple pattern has the wrong arity",
+                    );
                 } else if matches!(normalized, Ty::Unknown | Ty::Infer(_)) {
-                    let shape: Vec<_> = items.iter().map(|_| Member::plain(self.fresh())).collect();
-                    self.fits(env, &Ty::Tuple(shape.clone()), &normalized);
-                    for (&item, ty) in items.iter().zip(shape) {
-                        self.pattern(env, item, &ty.ty);
+                    let has_rest = items
+                        .iter()
+                        .any(|&item| matches!(ast.pattern(item).value, Pattern::Rest(_)));
+                    if has_rest {
+                        self.error(
+                            Code::E0344,
+                            node.span,
+                            "tuple rest pattern '..' requires a known tuple arity",
+                        );
+                        let mut seen_rest = false;
+                        for &item in items {
+                            if matches!(ast.pattern(item).value, Pattern::Rest(_)) {
+                                if seen_rest {
+                                    self.error(
+                                        Code::E0349,
+                                        ast.pattern(item).span,
+                                        "only one rest pattern '..' is allowed",
+                                    );
+                                }
+                                seen_rest = true;
+                                self.types.insert(ast.pattern(item).span, Ty::Unknown);
+                                self.rest_pattern_skipped
+                                    .insert(ast.pattern(item).span, Vec::new());
+                            } else {
+                                self.pattern(env, item, &Ty::Unknown);
+                            }
+                        }
+                    } else {
+                        let shape: Vec<_> =
+                            items.iter().map(|_| Member::plain(self.fresh())).collect();
+                        self.fits(env, &Ty::Tuple(shape.clone()), &normalized);
+                        for (&item, ty) in items.iter().zip(shape) {
+                            self.pattern(env, item, &ty.ty);
+                        }
                     }
                 } else {
                     self.error(Code::E0301, node.span, "tuple pattern requires a tuple");
@@ -245,25 +277,68 @@ impl Checker<'_> {
                 {
                     let inner = self.normalize(only_payload);
                     let base = inner.erased_base();
-                    if let Ty::Tuple(elems) = base
-                        && elems.len() == parts.len()
-                    {
-                        self.packed_tuple_patterns.insert(node.span);
-                        for (&item, elem) in parts.iter().zip(elems) {
-                            self.pattern(env, item, &elem.ty);
+                    if let Ty::Tuple(elems) = base {
+                        let (before, rest, after_raw) = ast.slice_parts(parts);
+                        let after_len = after_raw
+                            .iter()
+                            .filter(|&&id| !matches!(ast.pattern(id).value, Pattern::Rest(_)))
+                            .count();
+                        let fits = if rest.is_some() {
+                            before.len() + after_len <= elems.len()
+                        } else {
+                            parts.len() == elems.len()
+                        };
+                        if fits {
+                            self.packed_tuple_patterns.insert(node.span);
+                            let slots: Vec<Ty> = elems.iter().map(|m| m.ty.clone()).collect();
+                            self.check_positional_items(
+                                env,
+                                parts,
+                                &slots,
+                                node.span,
+                                "constructor pattern has the wrong payload arity",
+                            );
+                            return;
                         }
-                        return;
                     }
                 }
-                if !unit_payload && payload.len() != items.as_ref().map_or(0, Vec::len) {
-                    self.error(
-                        Code::E0314,
-                        node.span,
-                        "constructor pattern has the wrong payload arity",
-                    );
-                }
-                for (&item, ty) in items.iter().flatten().zip(payload) {
-                    self.pattern(env, item, &ty);
+                if !unit_payload {
+                    if let Some(parts) = items.as_ref() {
+                        if payload.is_empty()
+                            && parts
+                                .iter()
+                                .any(|&id| matches!(ast.pattern(id).value, Pattern::Rest(_)))
+                        {
+                            self.error(
+                                Code::E0314,
+                                node.span,
+                                "constructor pattern has the wrong payload arity",
+                            );
+                            for &item in parts {
+                                if matches!(ast.pattern(item).value, Pattern::Rest(_)) {
+                                    self.types.insert(ast.pattern(item).span, Ty::Unknown);
+                                    self.rest_pattern_skipped
+                                        .insert(ast.pattern(item).span, Vec::new());
+                                } else {
+                                    self.pattern(env, item, &Ty::Unknown);
+                                }
+                            }
+                        } else {
+                            self.check_positional_items(
+                                env,
+                                parts,
+                                &payload,
+                                node.span,
+                                "constructor pattern has the wrong payload arity",
+                            );
+                        }
+                    } else if !payload.is_empty() {
+                        self.error(
+                            Code::E0314,
+                            node.span,
+                            "constructor pattern has the wrong payload arity",
+                        );
+                    }
                 }
             }
             Pattern::Wrap(path, items) => {
@@ -339,15 +414,35 @@ impl Checker<'_> {
                 let payload =
                     self.wrap_pattern_payload(env, name, resolved_ctor, &normalized, node.span);
                 let unit_payload = payload.as_slice() == [Ty::Unit] && items.is_empty();
-                if !unit_payload && payload.len() != items.len() {
-                    self.error(
-                        Code::E0314,
-                        node.span,
-                        "nominal pattern has the wrong payload arity",
-                    );
-                }
-                for (&item, ty) in items.iter().zip(payload) {
-                    self.pattern(env, item, &ty);
+                if !unit_payload {
+                    if payload.is_empty()
+                        && items
+                            .iter()
+                            .any(|&id| matches!(ast.pattern(id).value, Pattern::Rest(_)))
+                    {
+                        self.error(
+                            Code::E0314,
+                            node.span,
+                            "nominal pattern has the wrong payload arity",
+                        );
+                        for &item in items {
+                            if matches!(ast.pattern(item).value, Pattern::Rest(_)) {
+                                self.types.insert(ast.pattern(item).span, Ty::Unknown);
+                                self.rest_pattern_skipped
+                                    .insert(ast.pattern(item).span, Vec::new());
+                            } else {
+                                self.pattern(env, item, &Ty::Unknown);
+                            }
+                        }
+                    } else {
+                        self.check_positional_items(
+                            env,
+                            items,
+                            &payload,
+                            node.span,
+                            "nominal pattern has the wrong payload arity",
+                        );
+                    }
                 }
             }
             Pattern::Record { fields, rest } => {
@@ -420,6 +515,75 @@ impl Checker<'_> {
                 }
             }
             Pattern::TypeBinding(name) => self.define_name(name, normalized),
+        }
+    }
+
+    fn check_positional_items(
+        &mut self,
+        env: &mut Env,
+        items: &[PatternId],
+        slots: &[Ty],
+        node_span: Span,
+        arity_msg: &str,
+    ) {
+        let ast = self.ast(env.ctx.file);
+        let mut rest_count = 0usize;
+        for &item in items {
+            if matches!(ast.pattern(item).value, Pattern::Rest(_)) {
+                rest_count += 1;
+                if rest_count > 1 {
+                    self.error(
+                        Code::E0349,
+                        ast.pattern(item).span,
+                        "only one rest pattern '..' is allowed",
+                    );
+                }
+            }
+        }
+        let (before, rest, after_raw) = ast.slice_parts(items);
+        let after: Vec<PatternId> = after_raw
+            .iter()
+            .copied()
+            .filter(|&id| !matches!(ast.pattern(id).value, Pattern::Rest(_)))
+            .collect();
+        if let Some(rest_id) = rest {
+            let rest_span = ast.pattern(rest_id).span;
+            self.types.insert(rest_span, Ty::Unknown);
+            if before.len() + after.len() > slots.len() {
+                self.error(Code::E0314, node_span, arity_msg);
+                self.rest_pattern_skipped.insert(rest_span, Vec::new());
+                for (&item, ty) in before.iter().zip(slots) {
+                    self.pattern(env, item, ty);
+                }
+                for &item in before.iter().skip(slots.len()) {
+                    self.pattern(env, item, &Ty::Unknown);
+                }
+                for &item in &after {
+                    self.pattern(env, item, &Ty::Unknown);
+                }
+            } else {
+                let tail_start = slots.len() - after.len();
+                let skipped = slots
+                    .get(before.len()..tail_start)
+                    .map_or_else(Vec::new, <[Ty]>::to_vec);
+                self.rest_pattern_skipped.insert(rest_span, skipped);
+                for (&item, ty) in before.iter().zip(slots.get(..before.len()).unwrap_or(&[])) {
+                    self.pattern(env, item, ty);
+                }
+                for (&item, ty) in after.iter().zip(slots.get(tail_start..).unwrap_or(&[])) {
+                    self.pattern(env, item, ty);
+                }
+            }
+        } else {
+            if items.len() != slots.len() {
+                self.error(Code::E0314, node_span, arity_msg);
+            }
+            for (&item, ty) in items.iter().zip(slots) {
+                self.pattern(env, item, ty);
+            }
+            for &item in items.iter().skip(slots.len()) {
+                self.pattern(env, item, &Ty::Unknown);
+            }
         }
     }
 

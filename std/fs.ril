@@ -378,7 +378,9 @@ pub fn with_memory<
         Read::metadata = \p -> {
             let norm = Path::normalize(p)
             match store?[norm] {
-                Some(data) ->
+                Some(
+                    data,
+                ) ->
                     Ok(
                         Metadata.{
                             kind: FileKind::File,

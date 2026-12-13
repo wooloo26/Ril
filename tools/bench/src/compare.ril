@@ -200,7 +200,9 @@ pkg fn format_compare_row(
     markdown: bool,
 ) -> str {
     let base_txt = match base_ms {
-        Some(b) ->
+        Some(
+            b,
+        ) ->
             if b > 0.0 && rec.ril_median_ms > 0.0 {
                 "{Common::fmt_fixed_safe(b / rec.ril_median_ms, 2)}x"
             } else {
@@ -213,7 +215,9 @@ pkg fn format_compare_row(
     let rs_txt = opt_ms_txt(rec.rust_median_ms)
     let py_txt = opt_ms_txt(rec.python_median_ms)
     let ratio_txt = match rec.c_median_ms {
-        Some(c) ->
+        Some(
+            c,
+        ) ->
             if c > 0.0 {
                 "{Common::fmt_fixed_safe(rec.ril_median_ms / c, 1)}x"
             } else {

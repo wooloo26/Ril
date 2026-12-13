@@ -384,6 +384,20 @@ impl<'a> Builder<'_, 'a> {
             || self.global.typed.packed_tuple_patterns.contains(&span)
     }
 
+    pub(super) fn lookup_rest_pattern_skipped_len(&self, span: Span) -> Option<usize> {
+        self.overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.rest_pattern_skipped.get(&span).map(Vec::len))
+            .or_else(|| {
+                self.global
+                    .typed
+                    .rest_pattern_skipped
+                    .get(&span)
+                    .map(Vec::len)
+            })
+    }
+
     pub(super) fn lookup_dynamic_target(&self, span: Span) -> Option<DefinitionId> {
         self.overlays
             .iter()

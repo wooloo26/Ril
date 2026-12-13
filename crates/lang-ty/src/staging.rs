@@ -107,6 +107,7 @@ pub struct MappedIterationOverlay {
     pub tuple_payloads: HashMap<Span, usize>,
     pub packed_tuple_payloads: HashSet<Span>,
     pub packed_tuple_patterns: HashSet<Span>,
+    pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub bound_statics: BTreeMap<DefinitionId, Value>,
 }
 
@@ -490,6 +491,10 @@ impl TypedProgram {
                 (s, mapped)
             })
             .collect();
+        let rest_pattern_skipped = std::mem::take(&mut checker.rest_pattern_skipped)
+            .into_iter()
+            .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
+            .collect();
         MappedIterationOverlay {
             type_arguments,
             meta_if_decisions: checker.staging.meta_if_decisions,
@@ -499,6 +504,7 @@ impl TypedProgram {
             tuple_payloads: checker.tuple_payloads,
             packed_tuple_payloads: checker.packed_tuple_payloads,
             packed_tuple_patterns: checker.packed_tuple_patterns,
+            rest_pattern_skipped,
             bound_statics: bound.into_iter().collect(),
         }
     }
@@ -643,6 +649,10 @@ impl TypedProgram {
                 (s, mapped)
             })
             .collect();
+        let rest_pattern_skipped = std::mem::take(&mut checker.rest_pattern_skipped)
+            .into_iter()
+            .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
+            .collect();
         Ok(MappedIterationOverlay {
             type_arguments,
             meta_if_decisions: checker.staging.meta_if_decisions,
@@ -652,6 +662,7 @@ impl TypedProgram {
             tuple_payloads: checker.tuple_payloads,
             packed_tuple_payloads: checker.packed_tuple_payloads,
             packed_tuple_patterns: checker.packed_tuple_patterns,
+            rest_pattern_skipped,
             bound_statics: bound,
         })
     }

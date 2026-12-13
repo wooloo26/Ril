@@ -141,8 +141,8 @@ pub type RecordTarget = \T -> match <T> {
 -- root fields may declare `meta(...)` attributes or `= default` values).
 pub type NominalRecordTarget = \T -> match <T> {
     <_::(.{ .. })> -> true
-    <_::(_)> | <_::{ .. }> ->
-        compile_error_code("E0358", "requires an accessible nominal record type")
+    <_::(_)>
+    | <_::{ .. }> -> compile_error_code("E0358", "requires an accessible nominal record type")
     _ ->
         if type_kind(<T>) == TypeKind::Nominal || type_kind(<T>) == TypeKind::Sum {
             compile_error_code("E0308", "type representation is sealed")

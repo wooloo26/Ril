@@ -239,6 +239,24 @@ fn loop_spec_where_comments_and_unified_diff() -> () {
     Testing::eq(fmt_idempotent(derive_src), derive_src)
 }
 
+meta(Testing::Test)
+fn formats_positional_rest_and_leading_pipe_or_patterns() -> () {
+    let src = lines(
+        [
+            "fn is_block(e: Expr) -> bool {{",
+            "    match e {{",
+            "        Expr::Block(..)",
+            "        | Expr::MatchExpr(..)",
+            "        | Expr::WithBlock(..)",
+            "        | Expr::DeriveExpr(.., None) -> true",
+            "        _ -> false",
+            "    }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(src), src)
+}
+
 fn next_rand(seed: int) -> int {
     let mask = 0x7FFF_FFFF
     ((seed * 1103515245) + 12345) & mask

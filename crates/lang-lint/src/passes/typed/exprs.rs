@@ -1542,7 +1542,7 @@ pub(super) fn walk_pattern(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, pat_id:
                     Pattern::Unit => {
                         report_redundant_variant_parens(ctx, env, inner.span, true);
                     }
-                    Pattern::Tuple(elems) if elems.len() >= 2 => {
+                    Pattern::Tuple(elems) if !elems.is_empty() => {
                         report_redundant_variant_parens(ctx, env, inner.span, false);
                     }
                     _ => {}

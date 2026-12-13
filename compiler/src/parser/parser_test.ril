@@ -305,3 +305,13 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
         Code::E0120,
     )
 }
+
+meta(Testing::Test)
+fn parses_positional_rest_and_leading_pipe_or_patterns() -> () {
+    let ast = parse_ok(
+        36,
+        "fn f(e: E, t: (int, int, int)) -> bool {{\n    let (a, .., z) = t\n    let (..) = t\n    match e {{\n        E::Block(..)\n        | E::Derive(.., None)\n        | E::Wrap::(.., 0) -> a == z\n        _ -> false\n    }}\n}}\n",
+        FileKind::Module,
+    )
+    Testing::eq(len(ast.items), 1)
+}

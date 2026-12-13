@@ -175,6 +175,10 @@ fn check_impl(
             (span, args)
         })
         .collect();
+    let rest_pattern_skipped = std::mem::take(&mut ck.rest_pattern_skipped)
+        .into_iter()
+        .map(|(span, tys)| (span, tys.into_iter().map(|ty| ck.finalize(&ty)).collect()))
+        .collect();
     let Checker {
         callables,
         mut staging,
@@ -208,6 +212,7 @@ fn check_impl(
         tuple_payloads,
         packed_tuple_payloads,
         packed_tuple_patterns,
+        rest_pattern_skipped,
         receptions,
         boxed_var_captures: std::collections::BTreeSet::new(),
         inspection_scopes,
@@ -290,6 +295,7 @@ pub(super) struct Checker<'a> {
     pub(super) tuple_payloads: HashMap<Span, usize>,
     pub(super) packed_tuple_payloads: HashSet<Span>,
     pub(super) packed_tuple_patterns: HashSet<Span>,
+    pub(super) rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
     pub(super) inspection_scopes: HashMap<Span, ScopeId>,
     pub(super) staging: StagingTables,
@@ -330,6 +336,7 @@ impl<'a> Checker<'a> {
             tuple_payloads: HashMap::new(),
             packed_tuple_payloads: HashSet::new(),
             packed_tuple_patterns: HashSet::new(),
+            rest_pattern_skipped: HashMap::new(),
             receptions: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: StagingTables::default(),
@@ -553,6 +560,9 @@ impl<'a> Checker<'a> {
         checker
             .packed_tuple_patterns
             .clone_from(&program.packed_tuple_patterns);
+        checker
+            .rest_pattern_skipped
+            .clone_from(&program.rest_pattern_skipped);
         checker
             .adts
             .nominal_layouts

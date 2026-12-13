@@ -322,65 +322,49 @@ impl Checker<'_> {
             }
             Pattern::Tuple(items) => {
                 let items = items.clone();
+                let (before, rest, after) = {
+                    let ast = self.ast(env.ctx.file);
+                    let (b, r, a) = ast.slice_parts(&items);
+                    (b.to_vec(), r, a.to_vec())
+                };
                 if let Expr::Tuple(vals) = self.ast(env.ctx.file).expr(value_expr).value.clone() {
-                    for (pat_i, val_i) in items.into_iter().zip(vals) {
+                    for (&pat_i, &val_i) in before.iter().zip(&vals) {
                         self.seed_pattern_proofs(env, pat_i, val_i);
                     }
-                } else if let Some(base) = self.resolve_place(env, value_expr) {
-                    let ast = self.ast(env.ctx.file);
-                    for (i, pat_i) in items.into_iter().enumerate() {
-                        if let Pattern::Binding(_, name) = &ast.pattern(pat_i).value
-                            && let Some(id) = self.resolve(name.span)
-                        {
-                            let mut sub = base.clone();
-                            sub.path.push(PathStep::Tuple(i));
-                            let dst = Place::local(id);
-                            env.flow
-                                .refinements
-                                .dbm
-                                .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(sub.clone()));
-                            env.flow
-                                .refinements
-                                .dbm
-                                .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
+                    if let Some(tail_start) = vals.len().checked_sub(after.len())
+                        && tail_start >= before.len()
+                        && let Some(tail_vals) = vals.get(tail_start..)
+                    {
+                        for (&pat_i, &val_i) in after.iter().zip(tail_vals) {
+                            self.seed_pattern_proofs(env, pat_i, val_i);
                         }
                     }
                 } else {
-                    let ast = self.ast(env.ctx.file);
-                    let propagated_inner = match &ast.expr(value_expr).value {
-                        Expr::Unary { op, value } if op.value == "?" => Some(*value),
-                        _ => None,
-                    };
-                    let has_call_proofs =
-                        env.flow.refinements.call_proofs.contains_key(&value_expr)
-                            || propagated_inner.is_some_and(|inner| {
-                                env.flow.refinements.call_proofs.contains_key(&inner)
-                            });
-                    if has_call_proofs
-                        && let Some(anchor_id) = items.iter().find_map(|&pat_i| {
-                            if let Pattern::Binding(_, name) =
-                                &self.ast(env.ctx.file).pattern(pat_i).value
-                            {
-                                self.resolve(name.span)
-                            } else {
-                                None
-                            }
+                    let skipped = rest
+                        .and_then(|r| {
+                            self.rest_pattern_skipped
+                                .get(&self.ast(env.ctx.file).pattern(r).span)
                         })
-                    {
-                        let synth = Place {
-                            root: anchor_id,
-                            path: vec![PathStep::TupleCall],
-                        };
-                        self.apply_call_proof_to_place(env, &synth, value_expr, false);
-                        if let Some(inner) = propagated_inner {
-                            self.apply_call_proof_to_place(env, &synth, inner, true);
-                        }
-                        for (i, pat_i) in items.into_iter().enumerate() {
-                            if let Pattern::Binding(_, name) =
-                                &self.ast(env.ctx.file).pattern(pat_i).value
+                        .map_or(0, Vec::len);
+                    let indexed_items: Vec<(usize, PatternId)> = before
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .chain(
+                            after
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .map(|(j, p)| (before.len() + skipped + j, p)),
+                        )
+                        .collect();
+                    if let Some(base) = self.resolve_place(env, value_expr) {
+                        let ast = self.ast(env.ctx.file);
+                        for (i, pat_i) in indexed_items {
+                            if let Pattern::Binding(_, name) = &ast.pattern(pat_i).value
                                 && let Some(id) = self.resolve(name.span)
                             {
-                                let mut sub = synth.clone();
+                                let mut sub = base.clone();
                                 sub.path.push(PathStep::Tuple(i));
                                 let dst = Place::local(id);
                                 env.flow
@@ -393,13 +377,62 @@ impl Checker<'_> {
                                     .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
                             }
                         }
-                        env.flow.refinements.dbm.project_out(|a| match a {
-                            Atom::Val(p) | Atom::Len(p) => {
-                                p.root == anchor_id
-                                    && matches!(p.path.first(), Some(PathStep::TupleCall))
+                    } else {
+                        let ast = self.ast(env.ctx.file);
+                        let propagated_inner = match &ast.expr(value_expr).value {
+                            Expr::Unary { op, value } if op.value == "?" => Some(*value),
+                            _ => None,
+                        };
+                        let has_call_proofs =
+                            env.flow.refinements.call_proofs.contains_key(&value_expr)
+                                || propagated_inner.is_some_and(|inner| {
+                                    env.flow.refinements.call_proofs.contains_key(&inner)
+                                });
+                        if has_call_proofs
+                            && let Some(anchor_id) = indexed_items.iter().find_map(|&(_, pat_i)| {
+                                if let Pattern::Binding(_, name) =
+                                    &self.ast(env.ctx.file).pattern(pat_i).value
+                                {
+                                    self.resolve(name.span)
+                                } else {
+                                    None
+                                }
+                            })
+                        {
+                            let synth = Place {
+                                root: anchor_id,
+                                path: vec![PathStep::TupleCall],
+                            };
+                            self.apply_call_proof_to_place(env, &synth, value_expr, false);
+                            if let Some(inner) = propagated_inner {
+                                self.apply_call_proof_to_place(env, &synth, inner, true);
                             }
-                            _ => false,
-                        });
+                            for (i, pat_i) in indexed_items {
+                                if let Pattern::Binding(_, name) =
+                                    &self.ast(env.ctx.file).pattern(pat_i).value
+                                    && let Some(id) = self.resolve(name.span)
+                                {
+                                    let mut sub = synth.clone();
+                                    sub.path.push(PathStep::Tuple(i));
+                                    let dst = Place::local(id);
+                                    env.flow.refinements.dbm.copy_atom_eq(
+                                        Atom::Val(dst.clone()),
+                                        Atom::Val(sub.clone()),
+                                    );
+                                    env.flow
+                                        .refinements
+                                        .dbm
+                                        .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
+                                }
+                            }
+                            env.flow.refinements.dbm.project_out(|a| match a {
+                                Atom::Val(p) | Atom::Len(p) => {
+                                    p.root == anchor_id
+                                        && matches!(p.path.first(), Some(PathStep::TupleCall))
+                                }
+                                _ => false,
+                            });
+                        }
                     }
                 }
             }
@@ -529,7 +562,7 @@ impl Checker<'_> {
                     items.iter().all(|&p| {
                         matches!(
                             ast.pattern(p).value,
-                            Pattern::Wildcard | Pattern::Binding(_, _)
+                            Pattern::Wildcard | Pattern::Binding(_, _) | Pattern::Rest(_)
                         )
                     })
                 });
@@ -590,7 +623,7 @@ impl Checker<'_> {
                 let inner_irrefutable = items.iter().all(|&p| {
                     matches!(
                         ast.pattern(p).value,
-                        Pattern::Wildcard | Pattern::Binding(_, _)
+                        Pattern::Wildcard | Pattern::Binding(_, _) | Pattern::Rest(_)
                     )
                 });
                 if inner_irrefutable

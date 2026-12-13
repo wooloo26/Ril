@@ -98,10 +98,22 @@ impl Checker<'_> {
                 Ok(literal(pattern).is_ok_and(|pattern| crate::value::ieee_equal(&pattern, value)))
             }
             (Pattern::Tuple(items), Value::Tuple(values)) => {
-                if items.len() != values.len() {
+                let (before, rest, after) = ast.slice_parts(items);
+                let Some(end) = values.len().checked_sub(after.len()) else {
+                    return Ok(false);
+                };
+                if end < before.len() || (rest.is_none() && end != before.len()) {
                     return Ok(false);
                 }
-                for (index, (&id, value)) in items.iter().zip(values).enumerate() {
+                for (id, index) in before
+                    .iter()
+                    .copied()
+                    .zip(0..before.len())
+                    .chain(after.iter().copied().zip(end..values.len()))
+                {
+                    let Some(value) = values.get(index) else {
+                        return Ok(false);
+                    };
                     let child = next_coordinate(place, || Value::Int(index.into()));
                     if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
                         return Ok(false);
@@ -178,25 +190,55 @@ impl Checker<'_> {
                     }
                 }
             }
-            (Pattern::Wrap(_, parts), value) => match parts.as_slice() {
-                [] => Ok(matches!(value, Value::Unit)),
-                [inner] => self.value_pattern_at(env, *inner, value, bindings, place),
-                many => {
-                    let Value::Tuple(values) = value else {
+            (Pattern::Wrap(_, parts), value) => {
+                if parts.is_empty() {
+                    return Ok(matches!(value, Value::Unit));
+                }
+                let (before, rest, after) = ast.slice_parts(parts);
+                if before.is_empty() && after.is_empty() && rest.is_some() {
+                    return Ok(true);
+                }
+                let single_slot = match rest {
+                    None => parts.len() == 1,
+                    Some(r) => {
+                        before.len() + after.len() == 1
+                            && self
+                                .rest_pattern_skipped
+                                .get(&ast.pattern(r).span)
+                                .is_some_and(Vec::is_empty)
+                    }
+                };
+                if single_slot {
+                    let Some(&inner) = before.first().or_else(|| after.first()) else {
+                        return Ok(true);
+                    };
+                    return self.value_pattern_at(env, inner, value, bindings, place);
+                }
+                let Value::Tuple(values) = value else {
+                    return Ok(false);
+                };
+                let Some(end) = values.len().checked_sub(after.len()) else {
+                    return Ok(false);
+                };
+                if end < before.len() || (rest.is_none() && end != before.len()) {
+                    return Ok(false);
+                }
+                for (id, index) in before
+                    .iter()
+                    .copied()
+                    .zip(0..before.len())
+                    .chain(after.iter().copied().zip(end..values.len()))
+                {
+                    let Some(value) = values.get(index) else {
                         return Ok(false);
                     };
-                    if many.len() != values.len() {
+                    let child = next_coordinate(place, || Value::Int(index.into()));
+                    if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
                         return Ok(false);
                     }
-                    for (index, (&id, value)) in many.iter().zip(values).enumerate() {
-                        let child = next_coordinate(place, || Value::Int(index.into()));
-                        if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
                 }
-            },
+                Ok(true)
+            }
             (Pattern::Constructor(path, None), Value::Unit)
                 if self
                     .resolve(path.span)
@@ -242,22 +284,55 @@ impl Checker<'_> {
                 if let Some(part_ids) = parts.as_ref()
                     && part_ids.len() >= 2
                     && let [Value::Tuple(elems)] = values.as_slice()
-                    && elems.len() == part_ids.len()
                 {
-                    let tuple_place = next_coordinate(place, || Value::Int(0.into()));
-                    for (index, (&id, value)) in part_ids.iter().zip(elems).enumerate() {
-                        let child =
-                            next_coordinate(tuple_place.as_deref(), || Value::Int(index.into()));
-                        if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
-                            return Ok(false);
+                    let (before, rest, after) = ast.slice_parts(part_ids);
+                    let fits = elems.len().checked_sub(after.len()).is_some_and(|end| {
+                        end >= before.len() && (rest.is_some() || end == before.len())
+                    });
+                    if fits
+                        && (self.packed_tuple_patterns.contains(&node.span)
+                            || (rest.is_none() && elems.len() == part_ids.len()))
+                    {
+                        let end = elems.len() - after.len();
+                        let tuple_place = next_coordinate(place, || Value::Int(0.into()));
+                        for (id, index) in before
+                            .iter()
+                            .copied()
+                            .zip(0..before.len())
+                            .chain(after.iter().copied().zip(end..elems.len()))
+                        {
+                            let Some(value) = elems.get(index) else {
+                                return Ok(false);
+                            };
+                            let child = next_coordinate(tuple_place.as_deref(), || {
+                                Value::Int(index.into())
+                            });
+                            if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                                return Ok(false);
+                            }
                         }
+                        return Ok(true);
                     }
-                    return Ok(true);
                 }
-                if parts.as_ref().map_or(0, Vec::len) != values.len() {
+                let Some(part_ids) = parts.as_ref() else {
+                    return Ok(values.is_empty());
+                };
+                let (before, rest, after) = ast.slice_parts(part_ids);
+                let Some(end) = values.len().checked_sub(after.len()) else {
+                    return Ok(false);
+                };
+                if end < before.len() || (rest.is_none() && end != before.len()) {
                     return Ok(false);
                 }
-                for (index, (&id, value)) in parts.iter().flatten().zip(values).enumerate() {
+                for (id, index) in before
+                    .iter()
+                    .copied()
+                    .zip(0..before.len())
+                    .chain(after.iter().copied().zip(end..values.len()))
+                {
+                    let Some(value) = values.get(index) else {
+                        return Ok(false);
+                    };
                     let child = next_coordinate(place, || Value::Int(index.into()));
                     if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
                         return Ok(false);

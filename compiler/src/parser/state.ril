@@ -573,20 +573,19 @@ fn valid_after_expr_generic(via p: Parser, after_idx: int) -> bool {
     }
     match next.kind {
         Kind::Eq if next.tight_left -> false
-        Kind::Ident(_) |
-        Kind::Primitive(_) |
-        Kind::Int |
-        Kind::Char |
-        Kind::Float |
-        Kind::Bool |
-        Kind::StringStart |
-        Kind::RawString |
-        Kind::Bytes |
-        Kind::RawBytes |
-        Kind::Bang |
-        Kind::Tilde |
-        Kind::DotDotDot ->
-            false
+        Kind::Ident(_)
+        | Kind::Primitive(_)
+        | Kind::Int
+        | Kind::Char
+        | Kind::Float
+        | Kind::Bool
+        | Kind::StringStart
+        | Kind::RawString
+        | Kind::Bytes
+        | Kind::RawBytes
+        | Kind::Bang
+        | Kind::Tilde
+        | Kind::DotDotDot -> false
         Kind::Keyword(kw) if kw != Kw::As && kw != Kw::Else && kw != Kw::Where -> false
         Kind::LeftParen | Kind::LeftBracket | Kind::DotLeftBrace if !next.tight_left -> false
         _ -> true
@@ -631,7 +630,9 @@ pub fn matching_angle(via p: Parser) -> bool {
 -- Reports whether `peek_token(p, offset)` is `(`, `[`, or `_` (terminating a `::` path chain).
 pub fn is_colon_colon_stop(via p: Parser, offset: int) -> bool {
     match peek_token(p, offset) {
-        Some(t) ->
+        Some(
+            t,
+        ) ->
             t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
                 t.kind == Kind::Ident(IdentKind::Wildcard)
         None -> false

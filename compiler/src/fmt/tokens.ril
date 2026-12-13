@@ -55,7 +55,8 @@ pub fn build(via tokens: []Token) -> new TokenIndex {
                     mut stack,
                     BracketEntry.{ open_idx: idx, expected: Kind::RightBracket },
                 )
-            Kind::LeftBrace | Kind::DotLeftBrace ->
+            Kind::LeftBrace
+            | Kind::DotLeftBrace ->
                 Array::push(
                     mut stack,
                     BracketEntry.{ open_idx: idx, expected: Kind::RightBrace },
@@ -188,8 +189,9 @@ pub fn has_trailing_comma_in(
                 return angle_has_trailing_comma(ref ti, idx, limit_end)
             }
             return match match_close(ref ti, idx) {
-                Some(close_idx) ->
-                    close_idx > idx + 1 && kind(ref ti, close_idx - 1) == Some(Kind::Comma)
+                Some(
+                    close_idx,
+                ) -> close_idx > idx + 1 && kind(ref ti, close_idx - 1) == Some(Kind::Comma)
                 None -> false
             }
         }
