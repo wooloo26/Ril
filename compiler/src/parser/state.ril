@@ -681,3 +681,34 @@ pub fn is_mode_ident(via p: Parser) -> bool {
         None -> true
     }
 }
+
+pkg fn cur_span(via p: Parser) -> Span {
+    current(p).span
+}
+
+pkg fn last_span(via p: Parser) -> Span {
+    p.last
+}
+
+pkg fn join_last(via p: Parser, start: Span) -> Span {
+    SpanMod::join(start, p.last)
+}
+
+pkg fn arg_modes() -> new []Mode {
+    [Mode::Mut, Mode::Ref, Mode::Shared]
+}
+
+pkg fn param_modes() -> new []Mode {
+    [Mode::Mut, Mode::Ref, Mode::Shared, Mode::New, Mode::Via]
+}
+
+pkg fn storage_modes() -> new []Mode {
+    [Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]
+}
+
+pkg fn is_token_kind_at(via p: Parser, idx: int, want: Kind) -> bool {
+    match token_at(p, idx) {
+        Some(t) -> t.kind == want
+        None -> false
+    }
+}

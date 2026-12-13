@@ -155,7 +155,7 @@ pub fn build(
     }
     CommentStore::(.{ comments, cursor: 0 })
 where
-    fn add_code_line(line: int) &up(^mut code_lines) -> () {
+    fn add_code_line(line: int) &up(mut code_lines) -> () {
         let n = len(ref code_lines)
         if n == 0 || line > code_lines[n - 1] {
             Array::push(mut code_lines, line)

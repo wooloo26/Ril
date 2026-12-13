@@ -1,0 +1,536 @@
+--! lint: allow(may_abort) -- recursive-descent parser bounded by 96-level State::nested depth limit
+--! lint: allow(may_diverge) -- recursive-descent parser strictly advances cursor on every step
+
+-- Statement sequence, recovery, binding, attribute, and handler parsing for the self-hosted Ril parser.
+
+use pkg/ast/arena
+use pkg/ast/ids::(ExprId, Mode, StmtId, TypeKind, Visibility)
+use pkg/ast/nodes
+use pkg/ast/nodes::(
+    Binding,
+    Function,
+    Handler,
+    Import,
+    Pattern,
+    RefinementPred,
+    Stmt,
+    StmtKind,
+    Storage,
+    TypeDefinition,
+    TypeNode,
+)
+use pkg/diag
+use pkg/diag::(Code, Diagnostic)
+use pkg/parser/control
+use pkg/parser/cursor
+use pkg/parser/cursor::(FileKind)
+use pkg/parser/decl
+use pkg/parser/expr as ExprMod
+use pkg/parser/lookahead
+use pkg/parser/pat
+use pkg/parser/path as PathMod
+use pkg/parser/state
+use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
+use pkg/parser/ty
+use pkg/span::(Span)
+use pkg/span as SpanMod
+use pkg/token
+use pkg/token::(ContextualTypeModifier, IdentKind, Kind, Kw, Word)
+
+pkg fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
+    diag.code == Code::E0122 || diag.code == Code::E0123
+}
+
+pkg fn parse_statement_nested(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnostic> {
+    State::enter_nested(mut p)?
+    defer {
+        State::exit_nested(mut p)
+    }
+    parse_statement(mut p, context)
+}
+
+fn at_close(via p: Parser, close: ?str) -> bool {
+    match close {
+        Some(c) -> State::is_text(p, c)
+        None -> false
+    }
+}
+
+-- Parses a sequence of statements until `close`, `Eof`, or block-level `where`.
+pkg fn parse_sequence(
+    mut p: Parser,
+    close: ?str,
+    context: DeclContext,
+) -> new !<[]StmtId, Diagnostic> {
+    let mut items: []StmtId = []
+    let _ = State::separators(mut p)
+    recur @diverge {
+        let stop = State::at_kind(ref p, Kind::Eof) || at_close(ref p, close) ||
+            (context == DeclContext::Block && State::is_text(ref p, "where"))
+        if stop {
+            return Ok(items)
+        }
+        let before = Cursor::pos(ref p.cur)
+        let start = State::cur_span(ref p)
+        let delimiter_depth = len(ref p.delimiters)
+        match parse_statement_nested(mut p, context) {
+            Ok(stmt) -> {
+                Array::push(mut items, stmt)
+                let had_sep = State::separators(mut p)
+                let at_stop = State::at_kind(ref p, Kind::Eof) || at_close(ref p, close) ||
+                    (context == DeclContext::Block && State::is_text(ref p, "where"))
+                if !had_sep && !at_stop {
+                    let diag = State::unexpected(ref p, "expected a newline or semicolon")
+                    if !p.recover || is_fatal_recovery_diag(diag) {
+                        return Err(diag)
+                    }
+                    Array::push(mut p.diagnostics, diag)
+                    sync_statement(mut p, close, context)
+                }
+            }
+            Err(diag) -> {
+                if !p.recover || is_fatal_recovery_diag(diag) {
+                    return Err(diag)
+                }
+                State::truncate_delimiters(mut p, delimiter_depth)
+                Array::push(mut p.diagnostics, diag)
+                let err_stmt = Arena::add_stmt(
+                    mut p.ast,
+                    State::join_last(ref p, start),
+                    Stmt.{ attrs: [], visibility: Visibility::Private, kind: StmtKind::Error },
+                )
+                Array::push(mut items, err_stmt)
+                if Cursor::pos(ref p.cur) == before {
+                    let _ = State::bump_span(mut p)
+                }
+                sync_statement(mut p, close, context)
+            }
+        }
+        recur()
+    }
+}
+
+pkg fn sync_statement(mut p: Parser, close: ?str, context: DeclContext) -> () {
+    let max_steps = len(p.tokens) - Cursor::pos(ref p.cur) + 1
+    var brace_depth = 0
+    recur 0..max_steps as step {
+        if State::at_kind(ref p, Kind::Eof) {
+            return ()
+        }
+        if brace_depth == 0 {
+            if State::at_kind(ref p, Kind::Newline) || State::is_text(ref p, ";") {
+                let _ = State::separators(mut p)
+                return ()
+            }
+            if at_close(ref p, close) ||
+                (context == DeclContext::Block && State::is_text(ref p, "where")) {
+                return ()
+            }
+        }
+        let txt = State::text(ref p)
+        match txt {
+            "{{" | ".{{" -> {
+                brace_depth += 1
+            }
+            "}}" -> {
+                if brace_depth == 0 {
+                    return ()
+                }
+                brace_depth -= 1
+            }
+            _ -> ()
+        }
+        let _ = State::bump_span(mut p)
+        recur(step + 1)
+    }
+}
+
+fn is_local_decl_context(context: DeclContext) -> bool {
+    match context {
+        | DeclContext::Block
+        | DeclContext::BlockWhere
+        | DeclContext::GuardWhere
+        | DeclContext::SignatureWhere
+        | DeclContext::LoopWhere -> true
+        _ -> false
+    }
+}
+
+fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnostic> {
+    let start = State::cur_span(ref p)
+    let attrs = if context == DeclContext::Block || context == DeclContext::Snippet {
+        parse_tight_attributes(mut p)?
+    } else {
+        parse_attributes(mut p)?
+    }
+    let visibility = match {
+        State::eat_text(mut p, "pub") -> Visibility::Public
+        State::eat_text(mut p, "pkg") -> Visibility::Package
+        _ -> Visibility::Private
+    }
+    let top = context == DeclContext::Module || context == DeclContext::Sub
+    if is_local_decl_context(context) && visibility != Visibility::Private {
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "visibility modifier is not allowed in local scope",
+        ))
+    }
+    if context == DeclContext::Module && p.kind == FileKind::Executable &&
+        visibility != Visibility::Private {
+        return Err(Diag::error(Code::E0905, start, "executable root declarations are private"))
+    }
+    let next_t = State::next_text(ref p)
+    let is_meta = State::is_text(ref p, "meta") && (next_t == "let" || next_t == "fn")
+    if is_meta {
+        if next_t == "let" &&
+            match State::peek_token(ref p, 2) {
+                Some(t) -> t.kind == Kind::Keyword(Kw::TypeKw)
+                None -> false
+            } {
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "meta modifier cannot be applied to a let type declaration",
+            ))
+        }
+        let _ = State::bump_span(mut p)
+    }
+    let combined_let_linear = match State::peek_token(ref p, 2) {
+        Some(t) ->
+            t.kind == Kind::Keyword(Kw::TypeKw) &&
+                ((State::at_kind(ref p, Kind::Keyword(Kw::Let)) &&
+                    State::next_text(ref p) == "linear") ||
+                    (State::text(ref p) == "linear" &&
+                        match State::peek_token(ref p, 1) {
+                            Some(t1) -> t1.kind == Kind::Keyword(Kw::Let)
+                            None -> false
+                        }))
+        None -> false
+    }
+    if combined_let_linear {
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "cannot combine 'let' and 'linear' on a type declaration",
+        ))
+    }
+    let type_mod = Token::contextual_type_modifier_at(p.tokens, p.source, Cursor::pos(ref p.cur))
+    let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
+    let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
+    let cur_t = State::text(ref p)
+    let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
+    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
+    if context == DeclContext::Block && is_decl {
+        return Err(Diag::error(
+            Code::E0703,
+            start,
+            "local declaration belongs in a trailing where clause",
+        ))
+    }
+    if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub") {
+        return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
+    }
+    if context == DeclContext::GuardWhere && ((!is_decl && cur_t != "let") || cur_t == "sub") {
+        return Err(Diag::error(
+            Code::E0702,
+            start,
+            "guard match where clause only admits immutable let bindings and local declarations",
+        ))
+    }
+    if context == DeclContext::SignatureWhere && (!is_decl || cur_t == "sub" || cur_t == "eff") {
+        return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
+    }
+    if context == DeclContext::LoopWhere && !is_type_decl {
+        return Err(Diag::error(
+            Code::E0704,
+            start,
+            "loop where clause only admits static invariants and local type declarations",
+        ))
+    }
+    let with_is_stmt = cur_t == "with" && !top &&
+        {
+            let after = Cursor::skip_newlines_from(ref p.cur, Cursor::pos(ref p.cur) + 1)
+            !State::is_token_kind_at(ref p, after, Kind::LeftBrace)
+        }
+    let kind = match {
+        cur_t == "fn" -> {
+            if State::next_text(ref p) == "main" &&
+                (is_meta || context == DeclContext::Sub ||
+                    (context == DeclContext::Module && p.kind != FileKind::Executable)) {
+                return Err(Diag::error(
+                    Code::E0904,
+                    start,
+                    "main must be an ordinary function in the executable root",
+                ))
+            }
+            StmtKind::Function(Decl::parse_function(mut p, is_meta, false, false)?)
+        }
+        cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(mut p, false, false)?)
+        cur_t == "linear" && is_linear_type -> {
+            let _ = State::bump_span(mut p)
+            StmtKind::TypeDeclStmt(Decl::parse_type_decl(mut p, true, false)?)
+        }
+        cur_t == "let" && is_let_type -> {
+            let _ = State::bump_span(mut p)
+            StmtKind::TypeDeclStmt(Decl::parse_type_decl(mut p, false, true)?)
+        }
+        cur_t == "sub" -> {
+            let _ = State::bump_span(mut p)
+            let name = State::parse_name(mut p, Some(Word::Pascal), false)?
+            let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
+            let items = parse_sequence(mut p, Some("}}"), DeclContext::Sub)?
+            State::close_delim(mut p, "}}")?
+            StmtKind::Sub(name, items)
+        }
+        cur_t == "eff" -> Decl::parse_effect(mut p)?
+        cur_t == "use" -> {
+            let is_res = match State::peek_token(ref p, 1) {
+                Some(t) ->
+                    t.kind == Kind::StringStart || t.kind == Kind::RawString ||
+                        t.kind == Kind::Bytes ||
+                        t.kind == Kind::RawBytes
+                None -> false
+            }
+            if is_res {
+                if context != DeclContext::Module && context != DeclContext::Sub &&
+                    context != DeclContext::Snippet {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        start,
+                        "declarative resource embedding is only allowed at module or sub level",
+                    ))
+                }
+                StmtKind::Resource(Decl::parse_resource_decl(mut p)?)
+            } else {
+                StmtKind::Import(Decl::parse_import(mut p)?)
+            }
+        }
+        cur_t == "let" || cur_t == "var" -> parse_binding(mut p, is_meta, top)?
+        cur_t == "defer" && !top -> {
+            let _ = State::bump_span(mut p)
+            let body = if State::is_text(ref p, "{{") {
+                Control::parse_block(mut p)?
+            } else {
+                ExprMod::parse_expr(mut p)?
+            }
+            StmtKind::Defer(body)
+        }
+        with_is_stmt -> {
+            let _ = State::bump_span(mut p)
+            if Lookahead::is_handler_arm(ref p) {
+                StmtKind::With(parse_handler(mut p)?)
+            } else {
+                let expr = ExprMod::parse_expression(mut p, 2, State::default_expr_ctx())?
+                StmtKind::WithExpr(expr, expr)
+            }
+        }
+        !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
+            ExprMod::parse_expr(mut p)?,
+        )
+        _ -> return Err(State::unexpected(ref p, "expected a declaration"))
+    }
+    let forbids_attrs = match kind {
+        StmtKind::Binding(_) | StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Defer(_) ->
+            true
+        StmtKind::TypeDeclStmt(decl) ->
+            decl.kind == TypeKind::Alias &&
+                match decl.definition {
+                    TypeDefinition::Sum(_) -> false
+                    _ -> true
+                }
+        _ -> false
+    }
+    if len(attrs) > 0 && forbids_attrs {
+        return Err(Diag::error(Code::E0708, start, "metadata is prohibited on this declaration"))
+    }
+    Ok(Arena::add_stmt(mut p.ast, State::join_last(ref p, start), Stmt.{ visibility, attrs, kind }))
+}
+
+fn parse_tight_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
+    let mut attrs: []ExprId = []
+    recur @diverge {
+        let next_tight_lparen = match State::peek_token(ref p, 1) {
+            Some(t) -> t.tight_left && Token::token_text(p.source, t) == "("
+            None -> false
+        }
+        if State::is_text(ref p, "meta") && next_tight_lparen &&
+            !Lookahead::meta_paren_followed_by_brace(ref p, Cursor::pos(ref p.cur) + 1) {
+            let _ = State::bump_span(mut p)
+            let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+            let more = State::parse_list(mut p, ")", \mut pr -> ExprMod::parse_expr(mut pr))?
+            Array::extend(mut attrs, more)
+            State::skip_lines(mut p)
+            recur()
+        }
+    }
+    Ok(attrs)
+}
+
+pkg fn parse_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
+    let mut attrs: []ExprId = []
+    recur @diverge {
+        if State::is_text(ref p, "meta") && State::next_text(ref p) == "(" {
+            let _ = State::bump_span(mut p)
+            if !State::tight_text(ref p, "(") {
+                return Err(State::unexpected(
+                    ref p,
+                    "metadata requires tightly attached parentheses",
+                ))
+            }
+            let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+            let more = State::parse_list(mut p, ")", \mut pr -> ExprMod::parse_expr(mut pr))?
+            Array::extend(mut attrs, more)
+            State::skip_lines(mut p)
+            recur()
+        }
+    }
+    Ok(attrs)
+}
+
+fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Diagnostic> {
+    let variable = State::eat_text(mut p, "var")
+    let keyword_span = if variable {
+        Some(State::last_span(ref p))
+    } else {
+        let sp = State::cur_span(ref p)
+        State::require_text(mut p, "let")?
+        Some(sp)
+    }
+    let (mode, mode_span) = State::parse_mode_spanned(mut p, State::storage_modes())
+    if variable && mode == Mode::Via {
+        return Err(Diag::error(
+            Code::E0403,
+            State::last_span(ref p),
+            "var binding cannot use via mode",
+        ))
+    }
+    if top && (variable || mode != Mode::Plain) {
+        return Err(Diag::error(
+            Code::E0906,
+            State::last_span(ref p),
+            "top-level bindings cannot retain mutable or live state",
+        ))
+    }
+    let pat = if variable || is_meta {
+        let bname = if is_meta {
+            let role = if State::at_kind(ref p, Kind::Ident(IdentKind::Value)) {
+                Some(Word::Value)
+            } else {
+                Some(Word::Constant)
+            }
+            State::parse_name(mut p, role, true)?
+        } else {
+            State::parse_name(mut p, Some(Word::Value), true)?
+        }
+        let bspan = bname.span
+        let pkind = if bname.value == "_" {
+            Pattern::Wildcard
+        } else {
+            Pattern::Binding(Nodes::plain_storage(), bname)
+        }
+        Arena::add_pattern(mut p.ast, bspan, pkind)
+    } else {
+        if State::at_kind(ref p, Kind::Ident(IdentKind::Constant)) &&
+            !Lookahead::is_range_pattern(ref p) {
+            return Err(Diag::error(
+                Code::E0101,
+                State::cur_span(ref p),
+                "plain binding requires a value name",
+            ))
+        }
+        Pat::parse_pattern(mut p, false)?
+    }
+    let (init_ty, init_guards, guard_pipe_span) = if State::eat_text(mut p, ":") {
+        State::skip_lines(mut p)
+        let base = Ty::parse_type_union(mut p, false)?
+        let ps = if State::is_text(ref p, "|>") { Some(State::cur_span(ref p)) } else { None }
+        let (t, g) = Ty::parse_guarded_type_slot(mut p, Some(base))?
+        (t, g, ps)
+    } else {
+        let ps = if State::is_text(ref p, "|>") { Some(State::cur_span(ref p)) } else { None }
+        let (t, g) = Ty::parse_guarded_type_slot(mut p, None)?
+        (t, g, ps)
+    }
+    var ty = init_ty
+    var guards = init_guards
+    let first_guard_sp: ?Span = if len(guards) > 0 {
+        Some(guards[0].span)
+    } else {
+        guard_pipe_span
+    }
+    match first_guard_sp {
+        Some(fsp) if variable || mode != Mode::Plain ->
+            return Err(Diag::error(
+                Code::E0120,
+                fsp,
+                "static proof guards are only allowed on immutable 'let' bindings",
+            ))
+        _ -> ()
+    }
+    let ct = State::text(ref p)
+    if ct == "@" || ct == "&" {
+        return Err(Diag::error(
+            Code::E0613,
+            State::cur_span(ref p),
+            "value binding cannot carry effect or state clauses",
+        ))
+    }
+    State::require_text(mut p, "=")?
+    State::skip_lines(mut p)
+    let value = Some(ExprMod::parse_expr(mut p)?)
+    State::continue_lines(
+        mut p,
+        \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::Else)),
+    )
+    let fallback = if State::eat_text(mut p, "else") {
+        if variable || is_meta {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(ref p),
+                "else fallback is only permitted on let bindings",
+            ))
+        }
+        let ng = len(guards)
+        if ng > 0 {
+            let first_sp = guards[0].span
+            let end_sp = guards[ng - 1].span
+            let preds = {
+                let mut preds: []RefinementPred = []
+                recur 0..ng as i {
+                    Array::push(mut preds, RefinementPred::Named(guards[i]))
+                    recur(i + 1)
+                }
+                preds
+            }
+            guards = []
+            let (sp, base_opt) = match ty {
+                Some(base_ty) ->
+                    (SpanMod::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
+                None -> (SpanMod::join(first_sp, end_sp), None)
+            }
+            ty = Some(Arena::add_ty(mut p.ast, sp, TypeNode::Refined(base_opt, preds)))
+        }
+        State::skip_lines(mut p)
+        Some(Control::parse_block(mut p)?)
+    } else {
+        None
+    }
+    let storage = Storage::(.{
+        variable,
+        mode,
+        keyword_span,
+        mode_span,
+        ..Nodes::plain_storage()::_,
+    })
+    Ok(StmtKind::Binding(Binding.{ storage, pattern: pat, ty, guards, value, fallback, is_meta }))
+}
+
+pkg fn parse_handler(mut p: Parser) -> new !<Handler, Diagnostic> {
+    let is_ctl = State::eat_text(mut p, "ctl")
+    let operation = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
+    State::require_text(mut p, "=")?
+    State::skip_lines(mut p)
+    let (mode, mode_span) = State::parse_mode_spanned(mut p, State::arg_modes())
+    Ok(Handler.{ is_ctl, operation, mode, mode_span, value: ExprMod::parse_expr(mut p)? })
+}

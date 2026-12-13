@@ -432,7 +432,7 @@ where
         var pending_indent: int,
     }
 
-    fn flush_pending() &up(^mut st) -> () {
+    fn flush_pending() &up(mut st) -> () {
         if st.pending_newlines == 0 {
             return ()
         }
@@ -448,14 +448,14 @@ where
         st.pending_newlines = 0
     }
 
-    fn emit_text(s: str) &up(^mut st) -> () {
+    fn emit_text(s: str) &up(mut st) -> () {
         flush_pending()
         Array::push(mut st.chunks, s)
         st.col += len(s)
         st.emitted_any = true
     }
 
-    fn emit_raw_text(s: str) &up(^mut st) -> () {
+    fn emit_raw_text(s: str) &up(mut st) -> () {
         flush_pending()
         Array::push(mut st.chunks, s)
         match String::split_last_once(s, "\n") {
@@ -465,7 +465,7 @@ where
         st.emitted_any = true
     }
 
-    fn requeue_suffixes() &up(^mut st) -> () {
+    fn requeue_suffixes() &up(mut st) -> () {
         let n = len(ref st.suffixes)
         recur 0..n as offset {
             let idx = n - 1 - offset
@@ -482,7 +482,7 @@ where
         }
     }
 
-    fn schedule_break(trigger: Cmd, min_newlines: int) &up(^mut st) -> () {
+    fn schedule_break(trigger: Cmd, min_newlines: int) &up(mut st) -> () {
         match {
             len(ref st.suffixes) > 0 -> {
                 Array::push(mut st.stack, trigger)
@@ -498,11 +498,11 @@ where
         }
     }
 
-    fn push_cmd(ind: int, mode: Mode, doc: DocId) &up(^mut st) -> () {
+    fn push_cmd(ind: int, mode: Mode, doc: DocId) &up(mut st) -> () {
         Array::push(mut st.stack, Cmd.{ indent: ind, mode, doc })
     }
 
-    fn push_group(cmd: Cmd, body: DocId, force_break: bool) &up(^mut st, ref arena) -> () {
+    fn push_group(cmd: Cmd, body: DocId, force_break: bool) &up(mut st, ref arena) -> () {
         let mode = match {
             cmd.mode == Mode::ForceFlat -> Mode::ForceFlat
             cmd.mode == Mode::Flat -> Mode::Flat

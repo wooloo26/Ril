@@ -407,7 +407,7 @@ pub fn meta_attr_groups(
     break_with_tail(final_cursor)
     groups
 where
-    fn break_with_tail(attr_cursor: int) &up(^mut groups) -> () {
+    fn break_with_tail(attr_cursor: int) &up(mut groups) -> () {
         if attr_cursor < na {
             let rest = slice_expr_ids(attrs, attr_cursor, na)
             Array::push(

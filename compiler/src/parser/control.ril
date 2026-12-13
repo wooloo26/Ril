@@ -1,0 +1,526 @@
+--! lint: allow(may_abort) -- recursive-descent parser bounded by 96-level State::nested depth limit
+--! lint: allow(may_diverge) -- recursive-descent parser strictly advances cursor on every step
+
+-- Block, `with`, `if`, `match`, and `recur` parsing for the self-hosted Ril parser.
+
+use pkg/ast/arena
+use pkg/ast/ids
+use pkg/ast/ids::(ExprId, Mode, StmtId)
+use pkg/ast/nodes
+use pkg/ast/nodes::(
+    Argument,
+    Condition,
+    ConditionItem,
+    Expr,
+    GuardArm,
+    Handler,
+    LoopSpec,
+    MatchArm,
+    RecurArg,
+    RecurInit,
+    RefinementPred,
+    Stmt,
+    StmtKind,
+    WhereProof,
+)
+use pkg/diag
+use pkg/diag::(Code, Diagnostic)
+use pkg/parser/cursor
+use pkg/parser/expr as ExprMod
+use pkg/parser/lookahead
+use pkg/parser/pat
+use pkg/parser/path as PathMod
+use pkg/parser/state
+use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
+use pkg/parser/stmt as StmtMod
+use pkg/parser/ty
+use pkg/span::(Span)
+use pkg/span as SpanMod
+use pkg/token
+use pkg/token::(IdentKind, Kind, Kw, Word)
+
+pkg fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span(mut p)
+    if State::tight_text(ref p, "(") {
+        let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+        let args = State::parse_list(mut p, ")", \mut pr -> {
+            let name = if ExprMod::has_word_before_colon(ref pr) {
+                let n = State::parse_name(mut pr, Some(Word::Value), false)?
+                State::require_text(mut pr, ":")?
+                State::skip_lines(mut pr)
+                Some(n)
+            } else {
+                None
+            }
+            let (mode, mode_span) = State::parse_mode_spanned(mut pr, State::arg_modes())
+            let val = ExprMod::parse_expression(
+                mut pr,
+                1,
+                ExprContext::(.{ allow_range: true }),
+            )?
+            Ok(RecurArg.{ name, mode, mode_span, value: val })
+        })?
+        return Ok(Expr::RecurJump(args))
+    }
+    var allow_diverge = false
+    if State::at_kind(ref p, Kind::At) {
+        let is_tight_diverge = match State::peek_token(ref p, 1) {
+            Some(t) ->
+                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                    Token::token_text(p.source, t) == "diverge"
+            None -> false
+        }
+        if !is_tight_diverge {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(ref p),
+                "expected '@diverge' after 'recur'",
+            ))
+        }
+        let _ = State::bump_span(mut p)
+        let _ = State::bump_span(mut p)
+        allow_diverge = true
+        if State::tight_text(ref p, "(") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(ref p),
+                "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
+            ))
+        }
+    }
+    State::skip_lines(mut p)
+    let mut inits: []RecurInit = []
+    if !State::is_text(ref p, "{{") && !State::is_text(ref p, "where") {
+        recur @diverge {
+            let started_with_paren = State::is_text(ref p, "(")
+            let (mode, mode_span) = State::parse_mode_spanned(mut p, State::arg_modes())
+            let value = ExprMod::parse_expression(
+                mut p,
+                1,
+                ExprContext::(.{ stop_at_as: true, allow_range: true }),
+            )?
+            if !State::is_text(ref p, "as") && started_with_paren && len(ref inits) == 0 {
+                return Err(Diag::error(
+                    Code::E0124,
+                    State::cur_span(ref p),
+                    "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
+                ))
+            }
+            State::require_text(mut p, "as")?
+            State::skip_lines(mut p)
+            let pat = Pat::parse_pattern_for_recur(mut p)?
+            if let Some(var_sp) = Pat::pattern_var_span(ref p, pat) {
+                return Err(Diag::error(
+                    Code::E0120,
+                    var_sp,
+                    "'var' is not allowed on recur state bindings; update state via recur(...)",
+                ))
+            }
+            Array::push(mut inits, RecurInit.{ value, mode, mode_span, pattern: pat })
+            if State::eat_text(mut p, ",") {
+                State::skip_lines(mut p)
+                if !State::is_text(ref p, "{{") && !State::is_text(ref p, "where") {
+                    recur()
+                }
+            }
+        }
+    }
+    let spec = parse_loop_spec(mut p)?
+    let body = parse_block(mut p)?
+    State::continue_lines(
+        mut p,
+        \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::Else)),
+    )
+    let exit = if State::eat_text(mut p, "else") {
+        State::skip_lines(mut p)
+        Some(parse_block(mut p)?)
+    } else {
+        None
+    }
+    Ok(Expr::RecurLoop(allow_diverge, inits, spec, body, exit))
+}
+
+pkg fn parse_if_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span(mut p)
+    let cond = parse_condition(mut p)?
+    State::skip_lines(mut p)
+    let yes = parse_block(mut p)?
+    State::continue_lines(
+        mut p,
+        \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::Else)),
+    )
+    let no = if State::eat_text(mut p, "else") {
+        State::skip_lines(mut p)
+        if State::is_text(ref p, "if") ||
+            (State::is_text(ref p, "meta") && State::next_text(ref p) == "if") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(ref p),
+                "'else if' is not supported; use 'match {{ cond1 -> ...; cond2 -> ...; _ -> ... }}' (or 'meta match {{ ... }}') for multi-way branches",
+            ))
+        }
+        Some(parse_block(mut p)?)
+    } else {
+        None
+    }
+    Ok(Expr::IfExpr(is_meta, cond, yes, no))
+}
+
+pkg fn parse_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span(mut p)
+    State::skip_lines(mut p)
+    if State::is_text(ref p, "{{") {
+        return parse_guard_match_expr(mut p, is_meta)
+    }
+    let mode = State::parse_mode(mut p, State::storage_modes())
+    let value = ExprMod::parse_expr(mut p)?
+    State::skip_lines(mut p)
+    let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
+    let _ = State::separators(mut p)
+    let mut arms: []MatchArm = []
+    recur @diverge {
+        if !State::is_text(ref p, "}}") {
+            if State::eat_text(mut p, "|") {
+                State::skip_lines(mut p)
+            }
+            let pat = Pat::parse_pattern(mut p, true)?
+            let guard = if State::eat_text(mut p, "if") {
+                Some(parse_condition(mut p)?)
+            } else {
+                None
+            }
+            State::continue_lines(
+                mut p,
+                \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Arrow),
+            )
+            State::require_text(mut p, "->")?
+            State::skip_lines(mut p)
+            let body = ExprMod::parse_expr(mut p)?
+            Array::push(mut arms, MatchArm.{ pattern: pat, guard, body })
+            if State::separators(mut p) {
+                recur()
+            }
+        }
+    }
+    State::close_delim(mut p, "}}")?
+    Ok(Expr::MatchExpr(is_meta, mode, value, arms))
+}
+
+fn parse_guard_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic> {
+    let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
+    let _ = State::separators(mut p)
+    let mut arms: []GuardArm = []
+    recur @diverge {
+        if !State::is_text(ref p, "}}") && !State::is_text(ref p, "where") {
+            let arm = if State::eat_text(mut p, "_") {
+                State::continue_lines(
+                    mut p,
+                    \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Arrow),
+                )
+                State::require_text(mut p, "->")?
+                State::skip_lines(mut p)
+                GuardArm::Wildcard(ExprMod::parse_expr(mut p)?)
+            } else {
+                let cond = parse_condition(mut p)?
+                State::continue_lines(
+                    mut p,
+                    \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Arrow),
+                )
+                State::require_text(mut p, "->")?
+                State::skip_lines(mut p)
+                GuardArm::Cond(cond, ExprMod::parse_expr(mut p)?)
+            }
+            Array::push(mut arms, arm)
+            if State::separators(mut p) {
+                recur()
+            }
+        }
+    }
+    let helpers: []StmtId = if State::eat_text(mut p, "where") {
+        if State::is_text(ref p, "{{") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(ref p),
+                "'where' clauses do not use '{{ ... }}'",
+            ))
+        }
+        StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::GuardWhere)?
+    } else {
+        []
+    }
+    State::close_delim(mut p, "}}")?
+    Ok(Expr::GuardMatch(is_meta, arms, helpers))
+}
+
+pkg fn parse_with_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
+    State::require_text(mut p, "with")?
+    State::skip_lines(mut p)
+    let start = State::open_delim(mut p, "{{", "}}", Layout::Block)?
+    let _ = State::separators(mut p)
+    let mut handlers: []Handler = []
+    recur @diverge {
+        if Lookahead::is_handler_arm(ref p) {
+            Array::push(mut handlers, StmtMod::parse_handler(mut p)?)
+            if State::separators(mut p) {
+                recur()
+            }
+        }
+    }
+    if len(ref handlers) == 0 {
+        return Err(State::unexpected(
+            ref p,
+            "expected at least one handler arm in 'with {{ ... }}'",
+        ))
+    }
+    if State::is_text(ref p, "}}") || State::is_text(ref p, "where") {
+        return Err(State::unexpected(
+            ref p,
+            "'with {{ ... }}' block requires a body after handler arms",
+        ))
+    }
+    let statements = StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::Block)?
+    if len(statements) == 0 {
+        return Err(State::unexpected(
+            ref p,
+            "'with {{ ... }}' block requires a body after handler arms",
+        ))
+    }
+    let helpers: []StmtId = if State::eat_text(mut p, "where") {
+        State::skip_lines(mut p)
+        StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::BlockWhere)?
+    } else {
+        []
+    }
+    State::close_delim(mut p, "}}")?
+    let block_span = State::join_last(ref p, start)
+    desugar_with_exprs(mut p, statements, block_span)
+    Ok(Expr::WithBlock(handlers, statements, helpers))
+}
+
+fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
+    State::skip_lines(mut p)
+    let start = State::cur_span(ref p)
+    let mut items: []ConditionItem = []
+    let mut op_spans: []Span = []
+    var has_let = false
+    let (first_item, first_is_let) = parse_condition_item(mut p)?
+    if first_is_let {
+        has_let = true
+    }
+    Array::push(mut items, first_item)
+    recur @diverge {
+        if State::at_kind(ref p, Kind::AmpAmp) {
+            Array::push(mut op_spans, State::bump_span(mut p))
+            State::skip_lines(mut p)
+            let (item, is_let) = parse_condition_item(mut p)?
+            if is_let {
+                has_let = true
+            }
+            Array::push(mut items, item)
+            recur()
+        }
+    }
+    if has_let {
+        State::continue_lines(mut p, \ref pr, idx -> {
+            State::is_token_kind_at(ref pr, idx, Kind::PipePipe) ||
+                Cursor::is_glue_at(pr.tokens, idx, Kind::Question, Kind::Question)
+        })
+        if State::at_kind(ref p, Kind::PipePipe) {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(ref p),
+                "'||' cannot be combined with 'let' conditions; parenthesize boolean sub-expressions or split into separate branches",
+            ))
+        }
+        if State::at_glue(ref p, Kind::Question, Kind::Question) {
+            let end_sp = match State::peek_token(ref p, 1) {
+                Some(t) -> t.span
+                None -> State::cur_span(ref p)
+            }
+            return Err(Diag::error(
+                Code::E0120,
+                SpanMod::join(State::cur_span(ref p), end_sp),
+                "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
+            ))
+        }
+        return Ok(Condition.{ items, span: State::join_last(ref p, start) })
+    }
+    let first_expr = match items[0] {
+        ConditionItem::ExprCond(e) -> e
+        ConditionItem::LetCond(.., e, _) -> e
+    }
+    let n_ops = len(ref op_spans)
+    let folded = recur 0..n_ops as i, first_expr as acc {
+        let right = match items[i + 1] {
+            ConditionItem::ExprCond(e) -> e
+            ConditionItem::LetCond(.., e, _) -> e
+        }
+        let op = State::owned_name_from_span(ref p, op_spans[i])
+        let sp = SpanMod::join(
+            Arena::expr(ref p.ast, acc).span,
+            Arena::expr(ref p.ast, right).span,
+        )
+        let next = Arena::add_expr(mut p.ast, sp, Expr::Binary(op, acc, right))
+        recur(i + 1, next)
+    } else {
+        acc
+    }
+    let full = ExprMod::parse_expr_tail(mut p, folded, 1, State::default_expr_ctx())?
+    let full_sp = Arena::expr(ref p.ast, full).span
+    Ok(Condition.{ items: [ConditionItem::ExprCond(full)], span: full_sp })
+}
+
+fn parse_condition_item(mut p: Parser) -> new !<(ConditionItem, bool), Diagnostic> {
+    State::skip_lines(mut p)
+    let start = State::cur_span(ref p)
+    if State::eat_text(mut p, "let") {
+        let mode = State::parse_mode(mut p, State::storage_modes())
+        let pat = Pat::parse_pattern(mut p, false)?
+        State::require_text(mut p, "=")?
+        State::skip_lines(mut p)
+        let value = ExprMod::parse_expression(mut p, 5, State::default_expr_ctx())?
+        return Ok(ConditionItem::LetCond(mode, pat, value, State::join_last(ref p, start)), true)
+    }
+    Ok(
+        ConditionItem::ExprCond(ExprMod::parse_expression(mut p, 5, State::default_expr_ctx())?),
+        false,
+    )
+}
+
+pkg fn parse_block(mut p: Parser) -> new !<ExprId, Diagnostic> {
+    let start = State::open_delim(mut p, "{{", "}}", Layout::Block)?
+    let statements = StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::Block)?
+    let helpers: []StmtId = if State::eat_text(mut p, "where") {
+        State::skip_lines(mut p)
+        StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::BlockWhere)?
+    } else {
+        []
+    }
+    State::close_delim(mut p, "}}")?
+    let block_span = State::join_last(ref p, start)
+    desugar_with_exprs(mut p, statements, block_span)
+    Ok(Arena::add_expr(mut p.ast, block_span, Expr::Block(statements, helpers)))
+}
+
+fn desugar_with_exprs(mut p: Parser, statements: []StmtId, block_span: Span) -> () {
+    let n = len(statements)
+    if n == 0 {
+        return ()
+    }
+    recur 0..n as step {
+        let idx = n - 1 - step
+        let stmt_id = statements[idx]
+        let stmt_node = Arena::stmt(ref p.ast, stmt_id)
+        let stmt_sp = stmt_node.span
+        match stmt_node.value.kind {
+            StmtKind::WithExpr(expr, _) -> {
+                let desugared_span = SpanMod::make_span(stmt_sp.file, stmt_sp.start, block_span.end)
+                let closure_span = SpanMod::make_span(
+                    stmt_sp.file,
+                    stmt_sp.start + 1,
+                    block_span.end,
+                )
+                let rest_span = SpanMod::make_span(stmt_sp.file, stmt_sp.start + 2, block_span.end)
+                let rest = statements[(idx + 1)..n]
+                let rest_block = Arena::add_expr(mut p.ast, rest_span, Expr::Block(rest, []))
+                Arena::mark_synthetic(mut p.ast, rest_block)
+                let closure = Arena::add_expr(
+                    mut p.ast,
+                    closure_span,
+                    Expr::Closure([], Nodes::empty_obligations(), rest_block),
+                )
+                Arena::mark_synthetic(mut p.ast, closure)
+                let closure_arg = Argument.{
+                    name: None,
+                    mode: Mode::Plain,
+                    mode_span: None,
+                    pipe_span: None,
+                    value: closure,
+                }
+                let call_expr = match Arena::expr(ref p.ast, expr).value {
+                    Expr::Call(callee, args) ->
+                        Expr::Call(callee, derive args { Array::push(mut args, closure_arg) })
+                    _ -> Expr::Call(expr, [closure_arg])
+                }
+                let desugared = Arena::add_expr(mut p.ast, desugared_span, call_expr)
+                Arena::mark_synthetic(mut p.ast, desugared)
+                let updated = Stmt.{
+                    visibility: stmt_node.value.visibility,
+                    attrs: stmt_node.value.attrs,
+                    kind: StmtKind::WithExpr(expr, desugared),
+                }
+                Arena::set_stmt(mut p.ast, stmt_id, Ids::spanned(updated, stmt_sp))
+            }
+            _ -> ()
+        }
+        recur(step + 1)
+    }
+}
+
+fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
+    let mut invariants: []WhereProof = []
+    let mut helpers: []StmtId = []
+    recur @diverge {
+        if State::at_kind(ref p, Kind::Ident(IdentKind::Pascal)) {
+            let start = State::cur_span(ref p)
+            let path = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
+            let sp = SpanMod::join(start, path.span)
+            Array::push(
+                mut invariants,
+                WhereProof.{ is_exit: false, pred: RefinementPred::Named(path), span: sp },
+            )
+            recur()
+        }
+    }
+    State::continue_lines(mut p, \ref pr, idx -> {
+        State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::Where)) ||
+            State::is_token_kind_at(ref pr, idx, Kind::LeftBrace)
+    })
+    if State::eat_text(mut p, "where") {
+        if State::is_text(ref p, "{{") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(ref p),
+                "'where' clauses do not use '{{ ... }}'",
+            ))
+        }
+        let _ = State::separators(mut p)
+        recur @diverge {
+            if !State::at_kind(ref p, Kind::Eof) && !State::is_text(ref p, "{{") {
+                match {
+                    State::at_kind(ref p, Kind::Ident(IdentKind::Pascal)) ||
+                        State::is_text(ref p, "(") -> {
+                        let start = State::cur_span(ref p)
+                        let pred = Ty::parse_refinement_pred(mut p)?
+                        Array::push(
+                            mut invariants,
+                            WhereProof.{
+                                is_exit: false,
+                                pred,
+                                span: State::join_last(ref p, start),
+                            },
+                        )
+                    }
+                    State::is_text(
+                        ref p,
+                        "->",
+                    ) -> return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(ref p),
+                        "loop where clauses use invariants without '->'",
+                    ))
+                    _ -> {
+                        let stmt = StmtMod::parse_statement_nested(mut p, DeclContext::LoopWhere)?
+                        Array::push(mut helpers, stmt)
+                    }
+                }
+                if !State::separators(mut p) && !State::is_text(ref p, "{{") {
+                    return Err(State::unexpected(ref p, "expected a newline or semicolon"))
+                }
+                recur()
+            }
+        }
+    }
+    State::skip_lines(mut p)
+    Ok(LoopSpec::(.{ invariants, helpers }))
+}

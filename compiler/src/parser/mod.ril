@@ -3,11 +3,11 @@
 use pkg/ast/arena
 use pkg/ast/arena::(Ast)
 use pkg/diag::(Diagnostic)
-use pkg/parser/core
 use pkg/parser/cursor
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/state
 use pkg/parser/state::(DeclContext)
+use pkg/parser/stmt as StmtMod
 use pkg/span::(SourceFile)
 use pkg/token::(Token)
 
@@ -31,7 +31,7 @@ pub fn parse(source: SourceFile, tokens: []Token, kind: FileKind) -> new !<Ast, 
     }
     let done = {
         let mut p = State::new_parser(source, tokens, kind, false)
-        let items = Core::parse_sequence(mut p, None, context)?
+        let items = StmtMod::parse_sequence(mut p, None, context)?
         Arena::extend_items(mut p.ast, items)
         p
     }
@@ -51,7 +51,7 @@ pub fn parse_with_recovery(
     }
     let done = {
         let mut p = State::new_parser(source, tokens, kind, true)
-        match Core::parse_sequence(mut p, None, context) {
+        match StmtMod::parse_sequence(mut p, None, context) {
             Ok(items) -> Arena::extend_items(mut p.ast, items)
             Err(diag) -> Array::push(mut p.diagnostics, diag)
         }

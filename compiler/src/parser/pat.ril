@@ -1,0 +1,446 @@
+--! lint: allow(may_abort) -- recursive-descent parser bounded by 96-level State::nested depth limit
+--! lint: allow(may_diverge) -- recursive-descent parser strictly advances cursor on every step
+
+-- Pattern parsing for the self-hosted Ril parser.
+
+use pkg/ast/arena
+use pkg/ast/ids::(Literal, LiteralKind, PatternId)
+use pkg/ast/nodes
+use pkg/ast/nodes::(Binding, Expr, Pattern, PatternField, RecordRest, TypeNode)
+use pkg/diag
+use pkg/diag::(Code, Diagnostic)
+use pkg/parser/expr as ExprMod
+use pkg/parser/lookahead
+use pkg/parser/path as PathMod
+use pkg/parser/state
+use pkg/parser/state::(Angle, Layout, Parser)
+use pkg/parser/ty
+use pkg/span::(Span)
+use pkg/token
+use pkg/token::(IdentKind, Kind, Kw, Word)
+
+type PatternCtx = .{
+    modified: bool,
+    allow_typed: bool,
+    allow_range_bind: bool,
+}
+
+pkg fn parse_pattern(mut p: Parser, modified: bool) -> new !<PatternId, Diagnostic> {
+    parse_pattern_ctx(
+        mut p,
+        PatternCtx.{ modified, allow_typed: false, allow_range_bind: false },
+    )
+}
+
+pkg fn parse_pattern_for_recur(mut p: Parser) -> new !<PatternId, Diagnostic> {
+    parse_pattern_ctx(
+        mut p,
+        PatternCtx.{ modified: true, allow_typed: true, allow_range_bind: true },
+    )
+}
+
+fn parse_pattern_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Diagnostic> {
+    State::enter_nested(mut p)?
+    defer {
+        State::exit_nested(mut p)
+    }
+    let first = parse_pattern_atom_ctx(mut p, ctx)?
+    let alt_ctx = PatternCtx.{
+        modified: ctx.modified,
+        allow_typed: ctx.allow_typed,
+        allow_range_bind: false,
+    }
+    let alts = {
+        let mut alts: []PatternId = [first]
+        State::layout(mut p)
+        State::continue_lines(
+            mut p,
+            \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Pipe),
+        )
+        recur @diverge {
+            if State::eat_text(mut p, "|") {
+                State::skip_lines(mut p)
+                Array::push(mut alts, parse_pattern_atom_ctx(mut p, alt_ctx)?)
+                State::layout(mut p)
+                State::continue_lines(
+                    mut p,
+                    \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Pipe),
+                )
+                recur()
+            }
+        }
+        alts
+    }
+    if len(alts) == 1 {
+        return Ok(first)
+    }
+    let first_span = Arena::pattern(ref p.ast, first).span
+    Ok(Arena::add_pattern(mut p.ast, State::join_last(ref p, first_span), Pattern::Or(alts)))
+}
+
+fn parse_pattern_atom(mut p: Parser, modified: bool) -> new !<PatternId, Diagnostic> {
+    parse_pattern_atom_ctx(
+        mut p,
+        PatternCtx.{ modified, allow_typed: false, allow_range_bind: false },
+    )
+}
+
+fn finish_typed_pattern(
+    mut p: Parser,
+    start: Span,
+    base: PatternId,
+    allow_typed: bool,
+) -> new !<PatternId, Diagnostic> {
+    if allow_typed && State::eat_text(mut p, ":") {
+        State::skip_lines(mut p)
+        let ty = Ty::parse_ty(mut p)?
+        return Ok(Arena::add_pattern(
+            mut p.ast,
+            State::join_last(ref p, start),
+            Pattern::Typed(base, ty),
+        ))
+    }
+    if allow_typed && State::is_text(ref p, "|>") {
+        let ty = Ty::parse_guard_only_type(mut p)?
+        return Ok(Arena::add_pattern(
+            mut p.ast,
+            State::join_last(ref p, start),
+            Pattern::Typed(base, ty),
+        ))
+    }
+    Ok(base)
+}
+
+fn parse_range_pattern(
+    mut p: Parser,
+    start: Span,
+    allow_typed: bool,
+) -> new !<PatternId, Diagnostic> {
+    let kind = if State::is_text(ref p, "..") || State::is_text(ref p, "..=") {
+        let (op_txt, _) = State::bump_text_span(mut p)
+        State::skip_lines(mut p)
+        let end = ExprMod::parse_range_bound_expr(mut p)?
+        Pattern::RangePat(None, Some(end), op_txt == "..=")
+    } else {
+        let lo = ExprMod::parse_range_bound_expr(mut p)?
+        let (op_txt, op_sp) = State::bump_text_span(mut p)
+        let inclusive = op_txt == "..="
+        let cur_t = State::text(ref p)
+        let cur_k = State::current(ref p).kind
+        let at_end = cur_k == Kind::Newline || cur_k == Kind::Eof ||
+            match cur_t {
+                "|" | "->" | "if" | "=" | "," | ";" | ")" | "]" | "}}" | "|>" | ":" | "" -> true
+                _ -> false
+            }
+        let end = if at_end {
+            if inclusive {
+                return Err(Diag::error(
+                    Code::E0120,
+                    op_sp,
+                    "inclusive range pattern '..=' requires an upper bound",
+                ))
+            }
+            None
+        } else {
+            State::skip_lines(mut p)
+            Some(ExprMod::parse_range_bound_expr(mut p)?)
+        }
+        Pattern::RangePat(Some(lo), end, inclusive)
+    }
+    let base = Arena::add_pattern(mut p.ast, State::join_last(ref p, start), kind)
+    finish_typed_pattern(mut p, start, base, allow_typed)
+}
+
+fn is_pattern_storage_start(via p: Parser) -> bool {
+    if State::at_shared_mut(p) {
+        return true
+    }
+    match State::current(p).kind {
+        | Kind::Keyword(Kw::Var)
+        | Kind::Keyword(Kw::Mut)
+        | Kind::Keyword(Kw::Ref)
+        | Kind::Keyword(Kw::Via) -> true
+        _ -> false
+    }
+}
+
+fn parse_positional_pattern_item(mut p: Parser) -> new !<PatternId, Diagnostic> {
+    if State::is_text(ref p, "..") && !Lookahead::is_range_pattern(ref p) {
+        let sp = State::bump_span(mut p)
+        Ok(Arena::add_pattern(mut p.ast, sp, Pattern::Rest(None)))
+    } else {
+        parse_pattern(mut p, true)
+    }
+}
+
+fn parse_pascal_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
+    let path = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
+    match {
+        State::is_text(ref p, "::") && State::next_text(ref p) == "(" -> {
+            if !State::tight_text(ref p, "::") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(ref p),
+                    "nominal wrap pattern requires tightly attached '::('",
+                ))
+            }
+            let _ = State::bump_span(mut p)
+            if !State::tight_text(ref p, "(") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(ref p),
+                    "nominal wrap pattern requires tightly attached '::('",
+                ))
+            }
+            let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+            let items = State::parse_list(
+                mut p,
+                ")",
+                \mut pr -> parse_positional_pattern_item(mut pr),
+            )?
+            Ok(Pattern::Wrap(path, items))
+        }
+        State::tight_text(ref p, "(") -> {
+            let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+            let items = State::parse_list(
+                mut p,
+                ")",
+                \mut pr -> parse_positional_pattern_item(mut pr),
+            )?
+            Ok(Pattern::Constructor(path, Some(items)))
+        }
+        State::tight_text(
+            ref p,
+            ".{{",
+        ) -> Err(Diag::error(
+            Code::E0120,
+            State::cur_span(ref p),
+            #"record patterns do not use 'Type.{ ... }'; write 'Type::(.{ ... })' for nominal types or '.{ ... }' for records"#,
+        ))
+        State::eat_text(mut p, "as") -> {
+            let ty = Arena::add_ty(mut p.ast, path.span, TypeNode::Named(path))
+            State::enter_nested(mut p)?
+            defer {
+                State::exit_nested(mut p)
+            }
+            let binding = parse_pattern_atom(mut p, true)?
+            Ok(Pattern::Subset(ty, binding))
+        }
+        _ -> Ok(Pattern::Constructor(path, None))
+    }
+}
+
+fn parse_pattern_atom_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Diagnostic> {
+    State::layout(mut p)
+    let start = State::cur_span(ref p)
+    if !ctx.allow_range_bind && Lookahead::is_range_pattern(ref p) {
+        return parse_range_pattern(mut p, start, ctx.allow_typed)
+    }
+    let tok_txt = State::text(ref p)
+    let is_str_slice = tok_txt == "str" &&
+        match State::peek_token(ref p, 1) {
+            Some(t) -> t.tight_left && Token::token_text(p.source, t) == "["
+            None -> false
+        }
+    let kind = match {
+        tok_txt == "_" -> {
+            let _ = State::bump_span(mut p)
+            Pattern::Wildcard
+        }
+        tok_txt == "<" -> {
+            let _ = State::open_delim(mut p, "<", ">", Layout::List)?
+            let ty = Ty::parse_type_expr(mut p, true)?
+            State::skip_lines(mut p)
+            State::close_delim(mut p, ">")?
+            Pattern::TypePat(ty)
+        }
+        tok_txt == "(" -> {
+            let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+            let children = State::parse_list(
+                mut p,
+                ")",
+                \mut pr -> parse_positional_pattern_item(mut pr),
+            )?
+            let n_ch = len(children)
+            match {
+                n_ch == 0 -> Pattern::Unit
+                n_ch == 1 -> match Arena::pattern(ref p.ast, children[0]).value {
+                    Pattern::Rest(_) -> Pattern::TuplePat(children)
+                    other -> other
+                }
+                _ -> Pattern::TuplePat(children)
+            }
+        }
+        tok_txt == "[" || is_str_slice -> {
+            let is_text = State::eat_text(mut p, "str")
+            let _ = State::open_delim(mut p, "[", "]", Layout::List)?
+            let elems = State::parse_list(mut p, "]", \mut pr -> {
+                if State::eat_text(mut pr, "..") {
+                    let r_start = State::last_span(ref pr)
+                    let name = if State::at_kind(ref pr, Kind::Ident(IdentKind::Value)) {
+                        Some(State::parse_name(mut pr, Some(Word::Value), false)?)
+                    } else {
+                        None
+                    }
+                    Ok(Arena::add_pattern(
+                        mut pr.ast,
+                        State::join_last(ref pr, r_start),
+                        Pattern::Rest(name),
+                    ))
+                } else {
+                    parse_pattern(mut pr, true)
+                }
+            })?
+            Pattern::Slice(is_text, elems)
+        }
+        tok_txt == ".{{" -> parse_record_pattern(mut p)?
+        ctx.modified && is_pattern_storage_start(ref p) -> {
+            let storage = PathMod::parse_storage(mut p, false)?
+            let name = State::parse_name(mut p, Some(Word::Value), false)?
+            Pattern::Binding(storage, name)
+        }
+        _ -> parse_pattern_atom_fallback(mut p, start, ctx.allow_range_bind)?
+    }
+    let base = Arena::add_pattern(mut p.ast, State::join_last(ref p, start), kind)
+    finish_typed_pattern(mut p, start, base, ctx.allow_typed)
+}
+
+fn parse_pattern_atom_fallback(
+    mut p: Parser,
+    start: Span,
+    allow_range_bind: bool,
+) -> new !<Pattern, Diagnostic> {
+    let k = State::current(ref p).kind
+    match k {
+        Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern(mut p)
+        Kind::Ident(IdentKind::Constant) ->
+            Err(Diag::error(
+                Code::E0103,
+                start,
+                "uppercase constant cannot bind in a pattern",
+            ))
+        Kind::Ident(IdentKind::Value) -> {
+            let first = State::parse_name(mut p, Some(Word::Value), false)?
+            if allow_range_bind && (State::is_text(ref p, "..") || State::is_text(ref p, "..=")) {
+                let (op_txt, _) = State::bump_text_span(mut p)
+                let hi = State::parse_name(mut p, Some(Word::Value), false)?
+                Ok(Pattern::RangeBind(first, hi, op_txt == "..="))
+            } else {
+                Ok(Pattern::Binding(Nodes::plain_storage(), first))
+            }
+        }
+        Kind::StringStart -> {
+            let expr_id = ExprMod::parse_string(mut p)?
+            match Arena::expr(ref p.ast, expr_id).value {
+                Expr::LiteralExpr(lit) -> Ok(Pattern::LiteralPat(lit))
+                _ ->
+                    Err(Diag::error(
+                        Code::E0349,
+                        start,
+                        "interpolation is not a literal pattern",
+                    ))
+            }
+        }
+        _ if State::is_text(ref p, "-") || ExprMod::is_literal_kind(k) ->
+            Ok(Pattern::LiteralPat(parse_pattern_literal(mut p)?))
+        Kind::Keyword(_) | Kind::Primitive(_) -> {
+            let _ = State::parse_name(mut p, Some(Word::Value), false)?
+            Err(State::unexpected(ref p, "expected pattern"))
+        }
+        _ -> Err(State::unexpected(ref p, "expected pattern"))
+    }
+}
+
+fn parse_pattern_literal(mut p: Parser) -> new !<Literal, Diagnostic> {
+    let minus = State::eat_text(mut p, "-")
+    let val = ExprMod::parse_literal(mut p)?
+    if minus {
+        if val.kind != LiteralKind::Int && val.kind != LiteralKind::F64 {
+            return Err(State::unexpected(ref p, "minus in pattern must precede a number"))
+        }
+        return Ok(Literal::(.{ kind: val.kind, text: "-{val.text}" }))
+    }
+    Ok(val)
+}
+
+fn parse_record_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
+    let _ = State::open_delim(mut p, ".{{", "}}", Layout::List)?
+    State::skip_lines(mut p)
+    let mut fields: []PatternField = []
+    var rest = RecordRest::Absent
+    recur @diverge {
+        if !State::is_text(ref p, "}}") {
+            if State::eat_text(mut p, "..") {
+                rest =
+                    if State::at_kind(ref p, Kind::Ident(IdentKind::Value)) {
+                        RecordRest::Bind(State::parse_name(mut p, Some(Word::Value), false)?)
+                    } else {
+                        RecordRest::Ignore
+                    }
+                State::skip_lines(mut p)
+                let _ = State::eat_text(mut p, ",")
+                State::skip_lines(mut p)
+            } else {
+                let storage = PathMod::parse_storage(mut p, false)?
+                let name = State::parse_name(mut p, Some(Word::Value), false)?
+                State::skip_lines(mut p)
+                let pat = if State::eat_text(mut p, ":") {
+                    Some(parse_pattern(mut p, true)?)
+                } else {
+                    None
+                }
+                Array::push(mut fields, PatternField.{ name, storage, pattern: pat })
+                State::skip_lines(mut p)
+                if State::eat_text(mut p, ",") {
+                    State::skip_lines(mut p)
+                    recur()
+                }
+            }
+        }
+    }
+    State::close_delim(mut p, "}}")?
+    Ok(Pattern::RecordPat(fields, rest))
+}
+
+fn pattern_list_var_span(via p: Parser, items: []PatternId) -> new ?Span {
+    let n = len(items)
+    recur 0..n as i {
+        match pattern_var_span(p, items[i]) {
+            Some(sp) -> Some(sp)
+            None -> recur(i + 1)
+        }
+    } else {
+        None
+    }
+}
+
+pkg fn pattern_var_span(via p: Parser, id: PatternId) -> new ?Span {
+    let node = Arena::pattern(ref p.ast, id)
+    match node.value {
+        Pattern::Binding(storage, _) if storage.variable -> Some(storage.keyword_span ?? node.span)
+        Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
+            pattern_list_var_span(p, items)
+        Pattern::Slice(_, elems) -> pattern_list_var_span(p, elems)
+        Pattern::Constructor(_, Some(items)) -> pattern_list_var_span(p, items)
+        Pattern::RecordPat(fields, _) -> {
+            let n = len(fields)
+            recur 0..n as i {
+                let f = fields[i]
+                if f.storage.variable {
+                    return Some(f.storage.keyword_span ?? f.name.span)
+                }
+                match f.pattern {
+                    Some(pid) -> match pattern_var_span(p, pid) {
+                        Some(sp) -> Some(sp)
+                        None -> recur(i + 1)
+                    }
+                    None -> recur(i + 1)
+                }
+            } else {
+                None
+            }
+        }
+        Pattern::Subset(_, binding) | Pattern::Typed(binding, _) -> pattern_var_span(p, binding)
+        _ -> None
+    }
+}

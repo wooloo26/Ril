@@ -193,7 +193,7 @@ where
         (old_c, new_c)
     }
 
-    fn emit_hunk(h: Hunk) &up(^mut sb, ref ops) -> () {
+    fn emit_hunk(h: Hunk) &up(mut sb, ref ops) -> () {
         let n = len(ref ops)
         let hs0 = if h.start < 0 { 0 } else { h.start }
         let hs = if hs0 < n { hs0 } else { n }
