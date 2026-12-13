@@ -88,10 +88,10 @@ pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
     }
 }
 
--- Returns a new array containing `count` copies of `value`.
-pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> LenEq<count> {
+-- Returns a new array containing `n` copies of `value`.
+pub fn repeat<T>(value: T, n |> Nat) &return(value) -> new []T |> LenEq<n> {
     let mut out: []T = []
-    recur 0..count as i {
+    recur 0..n as i {
         push(mut out, value)
         recur(i + 1)
     }
@@ -383,6 +383,75 @@ pub fn map<T, U>(via xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
     out
 }
 
+-- Returns a new array formed by applying `f(i, xs[i])` for each index `i` in `0..Len<xs>`.
+pub fn map_indexed<
+    T,
+    U,
+>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> U) -> new []U |> SameLen<xs> {
+    let mut out: []U = []
+    recur 0..Core::len(xs) as i {
+        push(mut out, f(i, xs[i]))
+        recur(i + 1)
+    }
+    out
+}
+
+-- Applies fallible `f` to each element of `xs` in order, stopping at the first `Err(e)`.
+--
+-- ```ril
+-- let ok_res = [1, 2, 3] |> Array::try_map(\x -> if x > 0 { Ok(x * 10) } else { Err("neg") })
+-- assert(ok_res == Ok([10, 20, 30]))
+-- ```
+pub fn try_map<T, U, E>(via xs: []T, via f: fn(T) @& -> !<U, E>) -> new !<[]U, E> {
+    let mut out: []U = []
+    recur 0..Core::len(xs) as i {
+        let v = f(xs[i])?
+        push(mut out, v)
+        recur(i + 1)
+    }
+    Ok(out)
+}
+
+-- Reduces `xs` from left to right starting at `init`, stopping at the first `Err(e)`.
+pub fn try_fold<
+    T,
+    Acc,
+    E,
+>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>) -> new !<Acc, E> {
+    recur 0..Core::len(xs) as i, init as acc {
+        let next = f(acc, xs[i])?
+        recur(i + 1, next)
+    } else {
+        Ok(acc)
+    }
+}
+
+-- Inserts `sep` between adjacent elements of `xs`, returning a new array.
+pub fn intersperse<T>(via xs: []T, sep: T) &return(xs) -> new []T {
+    let mut out: []T = []
+    recur 0..Core::len(xs) as i {
+        if i > 0 {
+            push(mut out, sep)
+        }
+        push(mut out, xs[i])
+        recur(i + 1)
+    }
+    out
+}
+
+-- Inserts `sep()` between adjacent elements of `xs`, invoking `sep` lazily only between elements.
+pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) &return(xs) -> new []T {
+    let mut out: []T = []
+    recur 0..Core::len(xs) as i {
+        if i > 0 {
+            push(mut out, sep())
+        }
+        push(mut out, xs[i])
+        recur(i + 1)
+    }
+    out
+}
+
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
 pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
     let mut out: []U = []
@@ -479,6 +548,32 @@ pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
         }
     } else {
         None
+    }
+}
+
+-- Returns the index of the first element of `xs` for which `pred` returns `true`, or `None`.
+pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?int |> InBounds<xs> {
+    recur 0..Core::len(xs) as i {
+        if pred(xs[i]) {
+            Some(i)
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        None
+    }
+}
+
+-- Returns the number of elements in `xs` for which `pred` returns `true`.
+pub fn count<T>(via xs: []T, via pred: fn(T) @& -> bool) -> |> Nat {
+    recur 0..Core::len(xs) as i, 0 as n
+    where
+        (0 <= n)
+    {
+        let next = if pred(xs[i]) { n + 1 } else { n }
+        recur(i + 1, next)
+    } else {
+        n
     }
 }
 
