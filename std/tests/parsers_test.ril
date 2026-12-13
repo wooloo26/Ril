@@ -26,6 +26,10 @@ fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
     contains(e1, "")
     let e2 = err(Json::parse("[1, 2,]"))
     contains(e2, "")
+
+    let deep_json = "{{\"a\":[[{{\"b\":{{\"c\":[1,true,null]}}}}]]}}"
+    let deep_val = Json::parse(deep_json)?
+    eq(Json::stringify(deep_val), deep_json)
     Ok()
 }
 
@@ -73,6 +77,25 @@ fn toml_tables_arrays_and_errors() -> new !<(), str> {
     }
 
     let _ = err(Toml::parse("bad = [1, 2"))
+
+    let deep_toml = String::join(
+        [
+            "[a.b.c.d.e]",
+            "v = 42",
+            "inline = {{ x = [1, [2, 3],], y = {{ z = \"ok\" }} }}",
+        ],
+        "\n",
+    )
+    let dt = Toml::parse(deep_toml)?
+    let ta = some(Toml::get_table(dt, "a"))
+    let tb = some(Toml::get_table(ta, "b"))
+    let tc = some(Toml::get_table(tb, "c"))
+    let td = some(Toml::get_table(tc, "d"))
+    let te = some(Toml::get_table(td, "e"))
+    eq(Toml::get_int(te, "v"), Some(42))
+    let inl = some(Toml::get_table(te, "inline"))
+    let inl_y = some(Toml::get_table(inl, "y"))
+    eq(Toml::get_str(inl_y, "z"), Some("ok"))
     Ok()
 }
 

@@ -3,7 +3,6 @@
 use std/array
 use std/bytes
 use std/core::(AtLeast, Err, None, Ok, Some, WithinLen, len)
-use std/map
 use std/numeric
 use std/string
 
@@ -17,10 +16,43 @@ pub type Value {
     Table([str: Value])
 }
 
-type Entry {
-    Set([]str, Value)
-    ArrTableNew([]str)
-    ArrTableSet([]str, []str, Value)
+let type Frame(.{
+    is_table: bool,
+    val_start: int,
+    key_start: int,
+})
+
+type ParseStep {
+    WantValue
+    AfterValue(Value)
+}
+
+let type ScalarEdge(.{
+    node: int,
+    key: str,
+    val: Value,
+})
+
+let type ChildEdge(.{
+    parent: int,
+    key: str,
+    child: int,
+})
+
+let type ArrElemEdge(.{
+    parent: int,
+    key: str,
+    elem: int,
+})
+
+fn pop_to<T>(mut xs: []T, target: int) -> () {
+    let cur = len(ref xs)
+    if cur > target {
+        recur 0..(cur - target) as i {
+            let _ = Array::pop(mut xs)
+            recur(i + 1)
+        }
+    }
 }
 
 fn is_inline_ws(b: int) -> bool {
@@ -93,30 +125,40 @@ fn is_bare_key_byte(b: int) -> bool {
     in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '-' || b == '_'
 }
 
-fn parse_basic_string(mut c: Bytes::Cursor) -> new !<str, str> {
+fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) -> new !<str, str> {
     let data = c.data
     let n = len(data)
-    if Bytes::eat(mut c, bytes"\"\"\"") {
-        if !Bytes::eat(mut c, bytes"\r\n") {
-            let _ = Bytes::eat_byte(mut c, '\n')
-        }
-        let body_start = Bytes::pos(ref c)
-        return recur body_start as cur
-        where
-            (0 <= cur && cur <= n)
-        {
-            if cur + 2 < n {
-                if Bytes::matches_at(data, cur, bytes"\"\"\"") {
-                    Bytes::set_pos(mut c, cur + 3)
-                    Ok(Bytes::slice_utf8(data, body_start, cur))
-                } else {
-                    recur(cur + 1)
-                }
+    if !Bytes::eat(mut c, bytes"\r\n") {
+        let _ = Bytes::eat_byte(mut c, '\n')
+    }
+    let body_start = Bytes::pos(ref c)
+    recur body_start as cur
+    where
+        (0 <= cur && cur <= n)
+    {
+        if cur + 2 < n {
+            if Bytes::matches_at(data, cur, delim) {
+                Bytes::set_pos(mut c, cur + 3)
+                Ok(Bytes::slice_utf8(data, body_start, cur))
             } else {
-                Err("unterminated multiline TOML basic string")
+                recur(cur + 1)
             }
+        } else {
+            Err(err_msg)
         }
     }
+}
+
+fn parse_basic_string(mut c: Bytes::Cursor) -> new !<str, str> {
+    if Bytes::eat(mut c, bytes"\"\"\"") {
+        return parse_multiline_quoted(
+            mut c,
+            bytes"\"\"\"",
+            "unterminated multiline TOML basic string",
+        )
+    }
+    let data = c.data
+    let n = len(data)
     Bytes::advance(mut c)
     let mut b = String::builder()
     let init_cur = Bytes::pos(ref c)
@@ -130,7 +172,7 @@ fn parse_basic_string(mut c: Bytes::Cursor) -> new !<str, str> {
                 '"' -> {
                     String::push(mut b, Bytes::slice_utf8(data, seg, cur))
                     Bytes::set_pos(mut c, cur + 1)
-                    Ok(String::finish(mut b))
+                    Ok(String::finish(ref b))
                 }
                 '\\' -> {
                     String::push(mut b, Bytes::slice_utf8(data, seg, cur))
@@ -160,29 +202,15 @@ fn parse_basic_string(mut c: Bytes::Cursor) -> new !<str, str> {
 }
 
 fn parse_literal_string(mut c: Bytes::Cursor) -> new !<str, str> {
+    if Bytes::eat(mut c, bytes"'''") {
+        return parse_multiline_quoted(
+            mut c,
+            bytes"'''",
+            "unterminated multiline TOML literal string",
+        )
+    }
     let data = c.data
     let n = len(data)
-    if Bytes::eat(mut c, bytes"'''") {
-        if !Bytes::eat(mut c, bytes"\r\n") {
-            let _ = Bytes::eat_byte(mut c, '\n')
-        }
-        let body_start = Bytes::pos(ref c)
-        return recur body_start as cur
-        where
-            (0 <= cur && cur <= n)
-        {
-            if cur + 2 < n {
-                if Bytes::matches_at(data, cur, bytes"'''") {
-                    Bytes::set_pos(mut c, cur + 3)
-                    Ok(Bytes::slice_utf8(data, body_start, cur))
-                } else {
-                    recur(cur + 1)
-                }
-            } else {
-                Err("unterminated multiline TOML literal string")
-            }
-        }
-    }
     Bytes::advance(mut c)
     let start = Bytes::pos(ref c)
     recur start as cur
@@ -222,284 +250,27 @@ fn parse_key_part(mut c: Bytes::Cursor) -> new !<str, str> {
 fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
-    recur @diverge {
+    let max_steps = len(c.data) - Bytes::pos(ref c) + 1
+    recur 0..max_steps as step {
         skip_inline_ws(mut c)
         if Bytes::eat_byte(mut c, '.') {
             Array::push(mut parts, parse_key_part(mut c)?)
-            recur()
+            recur(step + 1)
         }
+    } else {
+        ()
     }
     Ok(parts)
-}
-
-fn path_key(path: []str, count: int) -> str {
-    let mut b = String::builder()
-    let n = len(path)
-    recur 0 as i {
-        if in(i, 0..count) && i < n {
-            if i > 0 {
-                String::push(mut b, "\0")
-            }
-            String::push(mut b, path[i])
-            recur(i + 1)
-        }
-    }
-    String::finish(mut b)
-}
-
-fn drain_table(mut cur: [str: Value]) -> new [str: Value] {
-    let mut s: [str: Value] = [:]
-    recur {
-        if let Some(ck, cv) = Map::pop_entry(mut cur) {
-            s[ck] = cv
-            recur()
-        }
-    }
-    s
-}
-
-fn build_arr_for_key(entries: []Entry, ak: str) -> new []Value {
-    let mut tables: []Value = []
-    let mut cur: [str: Value] = [:]
-    let active = recur 0..len(entries) as i, false as active {
-        let next_active = match entries[i] {
-            Entry::ArrTableNew(path) -> {
-                if path_key(path, len(path)) == ak {
-                    if active {
-                        Array::push(mut tables, Value::Table(drain_table(mut cur)))
-                    }
-                    true
-                } else {
-                    active
-                }
-            }
-            Entry::ArrTableSet(arr_path, key_path, val) -> {
-                if active && path_key(arr_path, len(arr_path)) == ak && len(key_path) >= 1 {
-                    cur[key_path[0]] = val
-                }
-                active
-            }
-            _ -> active
-        }
-        recur(i + 1, next_active)
-    } else {
-        active
-    }
-    if active {
-        Array::push(mut tables, Value::Table(drain_table(mut cur)))
-    }
-    tables
-}
-
-fn build_d4_leaf(entries: []Entry, k0: str, k1: str, k2: str) &return(entries) -> new [str: Value] {
-    let mut leaf: [str: Value] = [:]
-    recur 0..len(entries) as i {
-        if let Entry::Set(path, val) = entries[i] &&
-            len(path) >= 4 &&
-            path[0] == k0 &&
-            path[1] == k1 &&
-            path[2] == k2 {
-            leaf[path[3]] = val
-        }
-        recur(i + 1)
-    }
-    leaf
-}
-
-fn build_d3_leaf(entries: []Entry, k0: str, k1: str) &return(entries) -> new [str: Value] {
-    let mut leaf: [str: Value] = [:]
-    let mut d4_keys: []str = []
-    let mut d4_seen: [str: bool] = [:]
-    recur 0..len(entries) as i {
-        if let Entry::Set(path, val) = entries[i] {
-            let pn = len(path)
-            match {
-                pn == 3 && path[0] == k0 && path[1] == k1 -> leaf[path[2]] = val
-                pn >= 4 && path[0] == k0 && path[1] == k1 -> {
-                    let k2 = path[2]
-                    if d4_seen?[k2] == None {
-                        d4_seen[k2] = true
-                        Array::push(mut d4_keys, k2)
-                    }
-                }
-                _ -> ()
-            }
-        }
-        recur(i + 1)
-    }
-    recur 0..len(ref d4_keys) as i {
-        let k2 = d4_keys[i]
-        leaf[k2] = Value::Table(build_d4_leaf(entries, k0, k1, k2))
-        recur(i + 1)
-    }
-    leaf
-}
-
-fn build_d2_table(entries: []Entry, k0: str) &return(entries) -> new [str: Value] {
-    let mut sub_t: [str: Value] = [:]
-    let mut d3_keys: []str = []
-    let mut d3_seen: [str: bool] = [:]
-    let mut arr_keys: []str = []
-    let mut arr_seen: [str: bool] = [:]
-    recur 0..len(entries) as i {
-        match entries[i] {
-            Entry::Set(path, val) -> {
-                let pn = len(path)
-                match {
-                    pn == 2 && path[0] == k0 -> sub_t[path[1]] = val
-                    pn >= 3 && path[0] == k0 -> {
-                        let k1 = path[1]
-                        if d3_seen?[k1] == None {
-                            d3_seen[k1] = true
-                            Array::push(mut d3_keys, k1)
-                        }
-                    }
-                    _ -> ()
-                }
-            }
-            Entry::ArrTableNew(path) -> {
-                if len(path) >= 2 && path[0] == k0 {
-                    let k1 = path[1]
-                    if arr_seen?[k1] == None {
-                        arr_seen[k1] = true
-                        Array::push(mut arr_keys, k1)
-                    }
-                }
-            }
-            Entry::ArrTableSet(..) -> ()
-        }
-        recur(i + 1)
-    }
-    recur 0..len(ref d3_keys) as di {
-        let k1 = d3_keys[di]
-        sub_t[k1] = Value::Table(build_d3_leaf(entries, k0, k1))
-        recur(di + 1)
-    }
-    recur 0..len(ref arr_keys) as ai {
-        let k1 = arr_keys[ai]
-        let ak = "{k0}\0{k1}"
-        sub_t[k1] = Value::Array(build_arr_for_key(entries, ak))
-        recur(ai + 1)
-    }
-    sub_t
-}
-
-fn insert_d1(entries: []Entry) &return(entries) -> new [str: Value] {
-    let mut root: [str: Value] = [:]
-    let mut d2_keys: []str = []
-    let mut d2_seen: [str: bool] = [:]
-    let mut arr_d1_keys: []str = []
-    let mut arr_d1_seen: [str: bool] = [:]
-
-    recur 0..len(entries) as i {
-        match entries[i] {
-            Entry::Set(path, val) -> {
-                let pn = len(path)
-                match {
-                    pn == 1 -> root[path[0]] = val
-                    pn >= 2 -> {
-                        let k0 = path[0]
-                        if d2_seen?[k0] == None {
-                            d2_seen[k0] = true
-                            Array::push(mut d2_keys, k0)
-                        }
-                    }
-                    _ -> ()
-                }
-            }
-            Entry::ArrTableNew(path) -> {
-                let pn = len(path)
-                match {
-                    pn == 1 -> {
-                        let k0 = path[0]
-                        if arr_d1_seen?[k0] == None {
-                            arr_d1_seen[k0] = true
-                            Array::push(mut arr_d1_keys, k0)
-                        }
-                    }
-                    pn >= 2 -> {
-                        let k0 = path[0]
-                        if d2_seen?[k0] == None {
-                            d2_seen[k0] = true
-                            Array::push(mut d2_keys, k0)
-                        }
-                    }
-                    _ -> ()
-                }
-            }
-            Entry::ArrTableSet(..) -> ()
-        }
-        recur(i + 1)
-    }
-
-    recur 0..len(ref d2_keys) as di {
-        let k0 = d2_keys[di]
-        root[k0] = Value::Table(build_d2_table(entries, k0))
-        recur(di + 1)
-    }
-    recur 0..len(ref arr_d1_keys) as ai {
-        let k0 = arr_d1_keys[ai]
-        root[k0] = Value::Array(build_arr_for_key(entries, k0))
-        recur(ai + 1)
-    }
-    root
 }
 
 fn is_value_delim(b: int) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' || b == ']' || b == '}' || b == '#'
 }
 
--- lint: allow(may_abort, may_diverge) -- recursive descent consumes at least one delimiter per nested value
-fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
-    skip_inline_ws(mut c)
-    let pos = Bytes::pos(ref c)
+fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> new !<Value, str> {
     match Bytes::peek(ref c) {
         Some('"') -> return Ok(Value::Str(parse_basic_string(mut c)?))
         Some('\'') -> return Ok(Value::Str(parse_literal_string(mut c)?))
-        Some('[') -> {
-            Bytes::advance(mut c)
-            let mut items: []Value = []
-            recur @diverge {
-                skip_ws_and_comments(mut c)
-                if Bytes::eat_byte(mut c, ']') {
-                    return Ok(Value::Array(items))
-                }
-                Array::push(mut items, parse_value(mut c)?)
-                skip_ws_and_comments(mut c)
-                match {
-                    Bytes::eat_byte(mut c, ',') -> recur()
-                    Bytes::eat_byte(mut c, ']') -> return Ok(Value::Array(items))
-                    _ -> return Err("expected ',' or ']' in TOML array at byte {Bytes::pos(ref c)}")
-                }
-            }
-        }
-        Some('{') -> {
-            Bytes::advance(mut c)
-            skip_inline_ws(mut c)
-            let mut obj: [str: Value] = [:]
-            if Bytes::eat_byte(mut c, '}') {
-                return Ok(Value::Table(obj))
-            }
-            recur @diverge {
-                let key = parse_key_part(mut c)?
-                skip_inline_ws(mut c)
-                if !Bytes::eat_byte(mut c, '=') {
-                    return Err("expected '=' in TOML inline table at byte {Bytes::pos(ref c)}")
-                }
-                obj[key] = parse_value(mut c)?
-                skip_inline_ws(mut c)
-                match {
-                    Bytes::eat_byte(mut c, ',') -> {
-                        skip_inline_ws(mut c)
-                        recur()
-                    }
-                    Bytes::eat_byte(mut c, '}') -> return Ok(Value::Table(obj))
-                    _ -> return Err(
-                        "expected ',' or '}}' in TOML inline table at byte {Bytes::pos(ref c)}",
-                    )
-                }
-            }
-        }
         _ -> ()
     }
     let raw = Bytes::take_while_utf8(mut c, \b -> !is_value_delim(b))
@@ -519,60 +290,315 @@ fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
     Err("invalid TOML value '{raw}' at byte {pos}")
 }
 
-fn parse_entries(mut c: Bytes::Cursor) -> new !<[]Entry, str> {
-    let mut entries: []Entry = []
-    let init_table: []str = []
-    recur @diverge init_table as current_table, false as in_array_table {
-        skip_ws_and_comments(mut c)
-        if !Bytes::is_eof(ref c) {
-            if Bytes::eat(mut c, bytes"[[") {
-                let header = parse_dotted_key(mut c)?
-                skip_inline_ws(mut c)
-                if !Bytes::eat(mut c, bytes"]]") {
-                    return Err("expected ']]' closing TOML array-of-tables header")
+fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
+    let mut ps = ParseState.{ frames: [], val_stack: [], key_stack: [] }
+    let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
+    recur 0..max_steps as step, ParseStep::WantValue as state {
+        let next = match state {
+            ParseStep::WantValue -> step_want_value()?
+            ParseStep::AfterValue(val) -> {
+                if len(ref ps.frames) == 0 {
+                    return Ok(val)
                 }
-                skip_rest_of_line(mut c)?
-                Array::push(mut entries, Entry::ArrTableNew(header))
-                recur(header, true)
+                step_after_value(val)?
             }
-            if Bytes::eat_byte(mut c, '[') {
-                let header = parse_dotted_key(mut c)?
-                skip_inline_ws(mut c)
-                if !Bytes::eat_byte(mut c, ']') {
-                    return Err("expected ']' closing TOML table header")
+        }
+        recur(step + 1, next)
+    }
+    Err("unexpected end of TOML value")
+where
+    type ParseState = .{
+        mut frames: []Frame,
+        mut val_stack: []Value,
+        mut key_stack: []str,
+    }
+
+    fn step_want_value() &up(mut c, mut ps) -> new !<ParseStep, str> {
+        skip_inline_ws(mut c)
+        let pos = Bytes::pos(ref c)
+        match Bytes::peek(ref c) {
+            Some('[') -> {
+                Bytes::advance(mut c)
+                skip_ws_and_comments(mut c)
+                if Bytes::eat_byte(mut c, ']') {
+                    return Ok(ParseStep::AfterValue(Value::Array([])))
                 }
-                skip_rest_of_line(mut c)?
-                recur(header, false)
-            }
-            let key_parts = parse_dotted_key(mut c)?
-            skip_inline_ws(mut c)
-            if !Bytes::eat_byte(mut c, '=') {
-                return Err("expected '=' after TOML key at byte {Bytes::pos(ref c)}")
-            }
-            let val = parse_value(mut c)?
-            skip_rest_of_line(mut c)?
-            match {
-                in_array_table -> Array::push(
-                    mut entries,
-                    Entry::ArrTableSet(current_table, key_parts, val),
+                Array::push(
+                    mut ps.frames,
+                    Frame::(.{
+                        is_table: false,
+                        val_start: len(ref ps.val_stack),
+                        key_start: len(ref ps.key_stack),
+                    }),
                 )
-                len(current_table) == 0 -> Array::push(mut entries, Entry::Set(key_parts, val))
-                _ -> {
-                    let full = Array::concat(current_table, key_parts)
-                    Array::push(mut entries, Entry::Set(full, val))
-                }
+                Ok(ParseStep::WantValue)
             }
-            recur(current_table, in_array_table)
+            Some('{') -> {
+                Bytes::advance(mut c)
+                skip_inline_ws(mut c)
+                if Bytes::eat_byte(mut c, '}') {
+                    return Ok(ParseStep::AfterValue(Value::Table([:])))
+                }
+                let key = parse_key_part(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::eat_byte(mut c, '=') {
+                    return Err("expected '=' in TOML inline table at byte {Bytes::pos(ref c)}")
+                }
+                let ks = len(ref ps.key_stack)
+                Array::push(mut ps.key_stack, key)
+                Array::push(
+                    mut ps.frames,
+                    Frame::(.{ is_table: true, val_start: len(ref ps.val_stack), key_start: ks }),
+                )
+                Ok(ParseStep::WantValue)
+            }
+            _ -> Ok(ParseStep::AfterValue(parse_scalar(mut c, pos)?))
         }
     }
-    Ok(entries)
+
+    fn finish_array(val_start: int) &up(mut ps) -> new Value {
+        let n = len(ref ps.val_stack)
+        if in(val_start, 0..=n) {
+            let items = ps.val_stack[val_start..n]
+            pop_to(mut ps.val_stack, val_start)
+            return Value::Array(items)
+        }
+        Value::Array([])
+    }
+
+    fn finish_table(val_start: int, key_start: int) &up(mut ps) -> new Value {
+        let nv = len(ref ps.val_stack)
+        let nk = len(ref ps.key_stack)
+        let mut obj: [str: Value] = [:]
+        if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
+            let count = nv - val_start
+            recur 0..count as i {
+                if let Some(k) = ps.key_stack?[key_start + i] &&
+                    let Some(v) = ps.val_stack?[val_start + i] {
+                    obj[k] = v
+                }
+                recur(i + 1)
+            }
+            pop_to(mut ps.val_stack, val_start)
+            pop_to(mut ps.key_stack, key_start)
+        }
+        Value::Table(obj)
+    }
+
+    fn step_after_value(val: Value) &up(mut c, mut ps) -> new !<ParseStep, str> {
+        let nf = len(ref ps.frames)
+        if nf == 0 {
+            return Err("unexpected TOML value")
+        }
+        let top = ps.frames[nf - 1]
+        Array::push(mut ps.val_stack, val)
+        if !top.is_table {
+            skip_ws_and_comments(mut c)
+            if Bytes::eat_byte(mut c, ',') {
+                skip_ws_and_comments(mut c)
+                if Bytes::eat_byte(mut c, ']') {
+                    let _ = Array::pop(mut ps.frames)
+                    return Ok(ParseStep::AfterValue(finish_array(top.val_start)))
+                }
+                return Ok(ParseStep::WantValue)
+            }
+            if Bytes::eat_byte(mut c, ']') {
+                let _ = Array::pop(mut ps.frames)
+                return Ok(ParseStep::AfterValue(finish_array(top.val_start)))
+            }
+            return Err("expected ',' or ']' in TOML array at byte {Bytes::pos(ref c)}")
+        }
+        skip_inline_ws(mut c)
+        if Bytes::eat_byte(mut c, ',') {
+            skip_inline_ws(mut c)
+            let next_key = parse_key_part(mut c)?
+            skip_inline_ws(mut c)
+            if !Bytes::eat_byte(mut c, '=') {
+                return Err("expected '=' in TOML inline table at byte {Bytes::pos(ref c)}")
+            }
+            Array::push(mut ps.key_stack, next_key)
+            return Ok(ParseStep::WantValue)
+        }
+        if Bytes::eat_byte(mut c, '}') {
+            let _ = Array::pop(mut ps.frames)
+            return Ok(ParseStep::AfterValue(finish_table(top.val_start, top.key_start)))
+        }
+        Err("expected ',' or '}}' in TOML inline table at byte {Bytes::pos(ref c)}")
+    }
+}
+
+fn build_node_table(
+    id: int,
+    scalars: []ScalarEdge,
+    children: []ChildEdge,
+    arr_elems: []ArrElemEdge,
+    built: [][str: Value],
+) -> new [str: Value] {
+    let mut tbl: [str: Value] = [:]
+    recur 0..len(scalars) as si {
+        let e = scalars[si]
+        if e.node == id {
+            tbl[e.key] = e.val
+        }
+        recur(si + 1)
+    }
+    recur 0..len(children) as ci {
+        let e = children[ci]
+        if e.parent == id && let Some(sub_t) = built?[e.child] {
+            tbl[e.key] = Value::Table(sub_t)
+        }
+        recur(ci + 1)
+    }
+    let mut arr_keys: []str = []
+    recur 0..len(arr_elems) as ai {
+        let e = arr_elems[ai]
+        if e.parent == id && !Array::contains(ref arr_keys, e.key) {
+            Array::push(mut arr_keys, e.key)
+        }
+        recur(ai + 1)
+    }
+    recur 0..len(ref arr_keys) as ki {
+        let key = arr_keys[ki]
+        let arr = {
+            let mut arr: []Value = []
+            recur 0..len(arr_elems) as ei {
+                let e = arr_elems[ei]
+                if e.parent == id && e.key == key && let Some(t) = built?[e.elem] {
+                    Array::push(mut arr, Value::Table(t))
+                }
+                recur(ei + 1)
+            }
+            arr
+        }
+        tbl[key] = Value::Array(arr)
+        recur(ki + 1)
+    }
+    tbl
+}
+
+fn freeze_tables(
+    node_count |> 1..,
+    scalars: []ScalarEdge,
+    children: []ChildEdge,
+    arr_elems: []ArrElemEdge,
+) -> [str: Value] {
+    var built: [][str: Value] = {
+        let mut init: [][str: Value] = []
+        recur 0..node_count as i {
+            Array::push(mut init, [:])
+            recur(i + 1)
+        }
+        init
+    }
+    recur 0..node_count as step {
+        let id = node_count - 1 - step
+        let tbl = build_node_table(id, scalars, children, arr_elems, built)
+        built =
+            built
+                |> derive(d) {
+                    if in(id, 0..len(ref d)) {
+                        d[id] = tbl
+                    }
+                }
+        recur(step + 1)
+    }
+    built?[0] ?? [:]
 }
 
 -- Parses TOML source text into a root `[str: Toml::Value]` table.
 pub fn parse(text: str) -> new !<[str: Value], str> {
     let mut c = Bytes::cursor_str(text)
-    let entries = parse_entries(mut c)?
-    Ok(insert_d1(entries))
+    let (node_count, scalars, children, arr_elems) = {
+        var node_count = 1
+        let mut scalars: []ScalarEdge = []
+        let mut children: []ChildEdge = []
+        let mut arr_elems: []ArrElemEdge = []
+        let max_steps = len(c.data) + 1
+        recur 0..max_steps as step, 0 as current_node {
+            skip_ws_and_comments(mut c)
+            if !Bytes::is_eof(ref c) {
+                if Bytes::eat(mut c, bytes"[[") {
+                    let header = parse_dotted_key(mut c)?
+                    skip_inline_ws(mut c)
+                    if !Bytes::eat(mut c, bytes"]]") {
+                        return Err("expected ']]' closing TOML array-of-tables header")
+                    }
+                    skip_rest_of_line(mut c)?
+                    let pn = len(header)
+                    let next_node = if pn > 0 {
+                        let parent = walk_path(0, header, pn - 1)
+                        let elem_id = node_count
+                        node_count += 1
+                        Array::push(
+                            mut arr_elems,
+                            ArrElemEdge::(.{ parent, key: header[pn - 1], elem: elem_id }),
+                        )
+                        elem_id
+                    } else {
+                        0
+                    }
+                    recur(step + 1, next_node)
+                }
+                if Bytes::eat_byte(mut c, '[') {
+                    let header = parse_dotted_key(mut c)?
+                    skip_inline_ws(mut c)
+                    if !Bytes::eat_byte(mut c, ']') {
+                        return Err("expected ']' closing TOML table header")
+                    }
+                    skip_rest_of_line(mut c)?
+                    let next_node = walk_path(0, header, len(header))
+                    recur(step + 1, next_node)
+                }
+                let key_parts = parse_dotted_key(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::eat_byte(mut c, '=') {
+                    return Err("expected '=' after TOML key at byte {Bytes::pos(ref c)}")
+                }
+                let val = parse_value(mut c)?
+                skip_rest_of_line(mut c)?
+                let pn = len(key_parts)
+                if pn > 0 {
+                    let target = walk_path(current_node, key_parts, pn - 1)
+                    Array::push(
+                        mut scalars,
+                        ScalarEdge::(.{ node: target, key: key_parts[pn - 1], val }),
+                    )
+                }
+                recur(step + 1, current_node)
+            }
+        } else {
+            ()
+        }
+        (node_count, scalars, children, arr_elems)
+    where
+        fn walk_path(start: int, path: []str, count: int) &up(mut node_count, mut children) -> int {
+            let limit = if count < len(path) { count } else { len(path) }
+            recur 0..limit as i, start as cur {
+                let key = path[i]
+                let next_id = recur 0..len(ref children) as j {
+                    let e = children[j]
+                    if e.parent == cur && e.key == key {
+                        e.child
+                    } else {
+                        recur(j + 1)
+                    }
+                } else {
+                    let cid = node_count
+                    node_count += 1
+                    Array::push(mut children, ChildEdge::(.{ parent: cur, key, child: cid }))
+                    cid
+                }
+                recur(i + 1, next_id)
+            } else {
+                cur
+            }
+        }
+    }
+    if node_count >= 1 {
+        Ok(freeze_tables(node_count, scalars, children, arr_elems))
+    } else {
+        Ok([:])
+    }
 }
 
 -- Helper extracting a `str` field from a TOML table.
