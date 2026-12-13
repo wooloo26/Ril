@@ -911,10 +911,7 @@ fn print_type(mut pr: Printer, id: TypeId) -> DocId {
     let sp = spanned.span
     let ty = spanned.value
     let self_is_parens = match ty {
-        | TypeNode::Unit
-        | TypeNode::Tuple(_)
-        | TypeNode::TupleAny
-        | TypeNode::MappedTuple(_, _, _, _) -> true
+        TypeNode::Unit | TypeNode::Tuple(_) | TypeNode::TupleAny | TypeNode::MappedTuple(..) -> true
         _ -> false
     }
     let pdepth = Tokens::paren_depth(ref pr.tokens, sp, self_is_parens)
@@ -2497,7 +2494,7 @@ fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
     let sp = spanned.span
     let expr = spanned.value
     let self_is_parens = match expr {
-        Expr::Unit | Expr::TupleExpr(_) | Expr::MappedTuple(_, _, _) -> true
+        Expr::Unit | Expr::TupleExpr(_) | Expr::MappedTuple(..) -> true
         _ -> false
     }
     let pdepth = Tokens::paren_depth(ref pr.tokens, sp, self_is_parens)
@@ -2507,7 +2504,7 @@ fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
         Expr::Unit -> DocMod::text(mut pr.arena, "()")
         Expr::LiteralExpr(lit) -> print_expr_literal(mut pr, lit, sp)
         Expr::Interpolated(parts) -> print_interpolated(mut pr, parts)
-        Expr::Block(_, _) -> print_block(mut pr, id, false)
+        Expr::Block(..) -> print_block(mut pr, id, false)
         Expr::WithBlock(
             handlers,
             statements,
@@ -2523,7 +2520,7 @@ fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             let tail = DocMod::indent_concat(mut pr.arena, [l, kw, t])
             DocMod::group_concat(mut pr.arena, [v, tail])
         }
-        Expr::Pipeline(_, _, _, _, _, _) -> print_pipeline_chain(mut pr, id)
+        Expr::Pipeline(..) -> print_pipeline_chain(mut pr, id)
         Expr::MemberExpr(base, member, safe) -> {
             let b = print_expr(mut pr, base)
             let o = DocMod::text(mut pr.arena, if safe { "?." } else { "." })
@@ -2758,7 +2755,7 @@ fn print_unary(mut pr: Printer, op: Name, value: ExprId) -> DocId {
 fn print_in_expr(mut pr: Printer, value: ExprId, target: InTarget, sp: Span) -> DocId {
     let prefix = DocMod::text(mut pr.arena, "in")
     let target_span = match target {
-        InTarget::RangeTarget(_, _, _, rsp) -> rsp
+        InTarget::RangeTarget(.., rsp) -> rsp
         InTarget::ExprTarget(e) -> Arena::expr(ref pr.ast, e).span
     }
     let val_sp = Arena::expr(ref pr.ast, value).span
@@ -3479,7 +3476,7 @@ fn print_condition(mut pr: Printer, cond: Condition) -> DocId {
         } else {
             let item_start = match item {
                 ConditionItem::ExprCond(e) -> Arena::expr(ref pr.ast, e).span.start
-                ConditionItem::LetCond(_, _, _, lsp) -> lsp.start
+                ConditionItem::LetCond(.., lsp) -> lsp.start
             }
             let (
                 leading,
@@ -3789,7 +3786,7 @@ fn print_closure(
     }
     Array::push(mut parts, DocMod::text(mut pr.arena, "->"))
     let body_is_block = match Arena::expr(ref pr.ast, body).value {
-        Expr::Block(_, _) -> true
+        Expr::Block(..) -> true
         _ -> false
     }
     let body_doc = print_expr(mut pr, body)

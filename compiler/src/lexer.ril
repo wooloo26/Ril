@@ -159,7 +159,7 @@ fn top_mode(via st: LexerState) -> new ?LexMode {
 
 fn check_literal_newline(via st: LexerState) -> new !<(), Diagnostic> {
     match top_mode(ref st) {
-        Some(LexMode::Interpolation(start, _, _)) ->
+        Some(LexMode::Interpolation(start, ..)) ->
             Err(make_err(ref st, Code::E0112, start, "interpolation crosses a line boundary"))
         _ -> Ok()
     }
@@ -688,7 +688,7 @@ fn recover_after_error(mut st: LexerState, before: int) -> () {
                 }
                 _ -> ()
             }
-        Some(LexMode::Interpolation(_, _, _)) ->
+        Some(LexMode::Interpolation(..)) ->
             match {
                 at_eol -> {
                     let _ = Array::pop(mut st.modes)
@@ -741,7 +741,7 @@ pub fn lex_with_recovery(source: SourceFile) -> new LexOutput {
             if let Some(mode) = Array::pop(mut st.modes) {
                 let (code, start, msg) = match mode {
                     LexMode::String(s) -> (Code::E0107, s, "unterminated string")
-                    LexMode::Interpolation(s, _, _) -> (Code::E0112, s, "unclosed interpolation")
+                    LexMode::Interpolation(s, ..) -> (Code::E0112, s, "unclosed interpolation")
                 }
                 Array::push(mut diagnostics, make_err(ref st, code, start, msg))
             }

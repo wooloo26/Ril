@@ -232,7 +232,7 @@ fn parses_recur_diverge_modifier() -> () {
         Testing::fail("expected Expr stmt")
         return ()
     }
-    let Expr::RecurLoop(allow_diverge, _, _, _, _) = Arena::expr(ast, loop_id).value else {
+    let Expr::RecurLoop(allow_diverge, ..) = Arena::expr(ast, loop_id).value else {
         Testing::fail("expected RecurLoop")
         return ()
     }

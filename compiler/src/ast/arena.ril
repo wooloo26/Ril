@@ -171,8 +171,8 @@ pub fn refinement_pred_span(via ast: Ast, pred: RefinementPred) -> Span {
     match pred {
         RefinementPred::Named(p) -> p.span
         RefinementPred::ExprPred(e) -> expr(ast, e).span
-        RefinementPred::Lambda(_, _, sp) -> sp
-        RefinementPred::RangePred(_, _, _, sp) -> sp
+        RefinementPred::Lambda(.., sp) -> sp
+        RefinementPred::RangePred(.., sp) -> sp
     }
 }
 

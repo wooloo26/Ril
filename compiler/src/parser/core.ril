@@ -673,7 +673,7 @@ fn parse_guarded_type_slot(
     }
     let base_is_refined = match base {
         Some(id) -> match Arena::ty(ref p.ast, id).value {
-            TypeNode::Refined(_, _) -> true
+            TypeNode::Refined(..) -> true
             _ -> false
         }
         None -> false
@@ -2046,8 +2046,8 @@ fn is_likely_unquote_expr_type(via p: Parser, id: TypeId) -> bool {
 
 fn is_likely_value_expr_type(via p: Parser, id: TypeId) -> bool {
     match Arena::ty(ref p.ast, id).value {
-        TypeNode::LiteralTy(_) | TypeNode::StaticExpr(_) | TypeNode::RangeTy(_, _, _) -> true
-        TypeNode::MappedTuple(_, _, _, elem) -> is_likely_value_expr_type(p, elem)
+        TypeNode::LiteralTy(_) | TypeNode::StaticExpr(_) | TypeNode::RangeTy(..) -> true
+        TypeNode::MappedTuple(.., elem) -> is_likely_value_expr_type(p, elem)
         TypeNode::Named(path) -> path_last_is_value_or_const(path)
         TypeNode::Project(base, _) -> is_likely_value_expr_type(p, base)
         TypeNode::Tuple(items) -> {
@@ -3359,13 +3359,13 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
     }
     let first_expr = match items[0] {
         ConditionItem::ExprCond(e) -> e
-        ConditionItem::LetCond(_, _, e, _) -> e
+        ConditionItem::LetCond(.., e, _) -> e
     }
     let n_ops = len(ref op_spans)
     let folded = recur 0..n_ops as i, first_expr as acc {
         let right = match items[i + 1] {
             ConditionItem::ExprCond(e) -> e
-            ConditionItem::LetCond(_, _, e, _) -> e
+            ConditionItem::LetCond(.., e, _) -> e
         }
         let op = State::owned_name_from_span(ref p, op_spans[i])
         let sp = SpanMod::join(
