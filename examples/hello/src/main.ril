@@ -19,7 +19,7 @@ fn main() @io -> () {
     with Io::with_host
     let nums = [2, 3, 4, 5]
     let squares = Array::map(nums, Calc::square)
-    assert(squares?[2] == Some(16))
+    assert(squares[2] == 16)
     assert(Calc::safe_ratio(42, 6) == Some(7))
     assert(Calc::safe_ratio(42, 0) == None)
 

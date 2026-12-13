@@ -7,7 +7,7 @@ use std/json
 type Schema(str)
 
 meta(Schema::("service.config.v1"))
-type ServiceConfig(.{
+let type ServiceConfig(.{
     name: str,
     port: int = 8080,
     tls: bool = true,
@@ -42,14 +42,14 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
         }
         <[]str> -> match Json::as_array(val) {
             Some(items) -> {
-                let mut tags: []str = []
-                recur 0..len(items) as i {
-                    match Json::as_str(items[i]) {
-                        Some(s) -> Array::push(mut tags, s)
-                        None -> return Err("element of '{field}' must be a string")
-                    }
-                    recur(i + 1)
-                }
+                let tags = Array::try_map(
+                    items,
+                    \item ->
+                        match Json::as_str(item) {
+                            Some(s) -> Ok(s)
+                            None -> Err("element of '{field}' must be a string")
+                        },
+                )?
                 Ok(tags)
             }
             None -> Err("field '{field}' must be an array")
@@ -59,24 +59,13 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
 }
 
 fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
-    let frozen_tags: []Json::Value = {
-        let mut tag_vals: []Json::Value = []
-        let tags = cfg.tags
-        recur 0..len(tags) as i {
-            Array::push(mut tag_vals, Json::Value::Str(tags[i]))
-            recur(i + 1)
-        }
-        tag_vals
-    }
-    let frozen_obj: [str: Json::Value] = {
-        let mut obj: [str: Json::Value] = [:]
-        Map::insert(mut obj, "name", Json::Value::Str(cfg.name))
-        Map::insert(mut obj, "port", Json::Value::Int(cfg.port))
-        Map::insert(mut obj, "tls", Json::Value::Bool(cfg.tls))
-        Map::insert(mut obj, "tags", Json::Value::Array(frozen_tags))
-        obj
-    }
-    Json::Value::Object(frozen_obj)
+    let tag_vals = cfg.tags |> Array::map(\t -> Json::Value::Str(t))
+    Json::Value::Object([
+        "name": Json::Value::Str(cfg.name),
+        "port": Json::Value::Int(cfg.port),
+        "tls": Json::Value::Bool(cfg.tls),
+        "tags": Json::Value::Array(tag_vals),
+    ])
 }
 
 fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
@@ -145,7 +134,7 @@ fn main() @io -> () {
     assert(wrapped.name == "gateway")
     assert(wrapped.port == 9090)
     assert(wrapped.tls)
-    assert(len(wrapped.tags) == 3 && wrapped.tags?[2] == Some("canary"))
+    assert(len(wrapped.tags) == 3 && wrapped.tags[2] == "canary")
 
     -- Sum dynamic variant construction and `meta [...]` match expansion.
     let m0 = Mode::["Standby"]
