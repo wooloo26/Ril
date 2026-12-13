@@ -122,25 +122,24 @@ pub fn reverse<T>(mut xs: [via]T) -> () {
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     let n = Core::len(ref xs)
     let mut done: []bool = repeat(false, n)
-    recur @diverge 0..n as start, -1 as cur {
-        match {
-            cur < 0 -> {
-                if start < Core::len(ref done) && !done[start] {
-                    recur(cur: start)
-                }
-                recur(start: start + 1)
-            }
-            cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) && !done[cur] -> {
+    recur 0..n as start {
+        if !(start < Core::len(ref done) && !done[start]) {
+            recur(start + 1)
+        }
+        recur 0..n as step, start as cur {
+            if in(cur, 0..n) && cur < Core::len(ref done) && cur < Core::len(ref perm) &&
+                !done[cur] {
                 done[cur] = true
                 let next = perm[cur]
                 if in(next, 0..n) && next < Core::len(ref done) && !done[next] {
                     swap(mut xs, cur, next)
-                    recur(cur: next)
+                    recur(step + 1, next)
                 }
-                recur(start + 1, -1)
             }
-            _ -> recur(start + 1, -1)
+        } else {
+            ()
         }
+        recur(start + 1)
     }
 }
 
