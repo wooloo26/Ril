@@ -465,14 +465,14 @@ pub fn kind_word(kind: Kind) -> new ?Word {
 }
 
 -- Extracts the source slice for `tok`.
-pub fn token_text(via source: SourceFile, tok: Token) -> str {
+pub fn token_text(source: SourceFile, tok: Token) -> str {
     SpanMod::slice_span(source, tok.span)
 }
 
 -- Classifies a contextual `linear` or `let` modifier introducing a `type` declaration at `idx`.
 pub fn contextual_type_modifier_at(
     via tokens: []Token,
-    via source: SourceFile,
+    source: SourceFile,
     idx: int,
 ) -> new ?ContextualTypeModifier {
     let n = len(tokens)
@@ -494,7 +494,7 @@ pub fn contextual_type_modifier_at(
 
 fn amp_sigil_modifier_at(
     via tokens: []Token,
-    via source: SourceFile,
+    source: SourceFile,
     idx: int,
 ) -> new ?(SigilModifier, int) {
     let n = len(tokens)
@@ -527,7 +527,7 @@ fn amp_sigil_modifier_at(
 -- Classifies multi-token sigil-prefixed modifiers starting at `idx`, returning `(modifier, token_count)`.
 pub fn sigil_modifier_at(
     via tokens: []Token,
-    via source: SourceFile,
+    source: SourceFile,
     idx: int,
 ) -> new ?(SigilModifier, int) {
     let n = len(tokens)

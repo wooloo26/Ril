@@ -382,7 +382,7 @@ fn push_spaced(mut pr: Printer, mut parts: []DocId, doc: DocId) -> () {
 
 fn print_segment(mut pr: Printer, seg: Segment, path_end: int) -> DocId {
     let mut parts: []DocId = [DocMod::text(mut pr.arena, seg.name.value)]
-    let tail_slice = SpanMod::slice(ref pr.source, seg.name.span.end, path_end)
+    let tail_slice = SpanMod::slice(pr.source, seg.name.span.end, path_end)
     if len(seg.arguments) > 0 || String::starts_with(tail_slice, "<>") {
         let mut items: []SpannedDoc = []
         recur 0..len(seg.arguments) as i {

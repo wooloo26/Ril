@@ -18,24 +18,24 @@ use pkg/ast/ids::(
 use pkg/span::(Span)
 
 -- Qualified path `A::B<T>::c` (nominal record to break `Path -> Segment -> GenericArg -> Storage -> Path` alias cycles).
-pub type Path(.{
+pub let type Path(.{
     segments: []Segment,
     span: Span,
 })
 
 -- Constructs a `Path`.
-pub fn make_path(segments: []Segment, span: Span) -> new Path {
+pub fn make_path(segments: []Segment, span: Span) -> Path {
     Path::(.{ segments, span })
 }
 
 -- Single path segment with optional generic arguments.
-pub type Segment(.{
+pub let type Segment(.{
     name: Name,
     arguments: []GenericArg,
 })
 
 -- Constructs a `Segment`.
-pub fn make_segment(name: Name, arguments: []GenericArg) -> new Segment {
+pub fn make_segment(name: Name, arguments: []GenericArg) -> Segment {
     Segment::(.{ name, arguments })
 }
 
@@ -58,37 +58,26 @@ pub type GenericParam = .{
 }
 
 -- Storage / binding mode descriptor.
-pub type Storage(.{
-    variable: bool,
-    mode: Mode,
-    slot_path: ?Path,
-    mode_path: ?Path,
-    slot_expr: ?ExprId,
-    access_expr: ?ExprId,
-    bind_slot: bool,
-    bind_mode: bool,
-    keyword_span: ?Span,
-    mode_span: ?Span,
+pub let type Storage(.{
+    variable: bool = false,
+    mode: Mode = Mode::Plain,
+    slot_path: ?Path = None,
+    mode_path: ?Path = None,
+    slot_expr: ?ExprId = None,
+    access_expr: ?ExprId = None,
+    bind_slot: bool = false,
+    bind_mode: bool = false,
+    keyword_span: ?Span = None,
+    mode_span: ?Span = None,
 })
 
 -- Returns a default plain immutable `Storage`.
-pub fn plain_storage() -> new Storage {
-    Storage::(.{
-        variable: false,
-        mode: Mode::Plain,
-        slot_path: None,
-        mode_path: None,
-        slot_expr: None,
-        access_expr: None,
-        bind_slot: false,
-        bind_mode: false,
-        keyword_span: None,
-        mode_span: None,
-    })
+pub fn plain_storage() -> Storage {
+    Storage::(.{ variable: false })
 }
 
 -- Reports whether `st` carries no storage or mode qualifiers.
-pub fn storage_is_plain(via st: Storage) -> bool {
+pub fn storage_is_plain(st: Storage) -> bool {
     !st.variable && st.mode == Mode::Plain && st.slot_path == None && st.mode_path == None &&
         st.slot_expr == None &&
         st.access_expr == None &&
@@ -118,25 +107,18 @@ pub type Parameter = .{
 }
 
 -- Effect and state obligation clauses on a callable signature.
-pub type Obligations = .{
-    effects: []Path,
-    effect_spans: []Span,
-    open_effects: bool,
-    direct_open_effects: bool,
-    state: []StateClause,
-    open_state: bool,
-}
+pub let type Obligations(.{
+    effects: []Path = [],
+    effect_spans: []Span = [],
+    open_effects: bool = false,
+    direct_open_effects: bool = false,
+    state: []StateClause = [],
+    open_state: bool = false,
+})
 
 -- Returns an empty closed `Obligations`.
-pub fn empty_obligations() -> new Obligations {
-    Obligations.{
-        effects: [],
-        effect_spans: [],
-        open_effects: false,
-        direct_open_effects: false,
-        state: [],
-        open_state: false,
-    }
+pub fn empty_obligations() -> Obligations {
+    Obligations::(.{ open_effects: false })
 }
 
 -- Single state clause (`&^mut`, `&capture`, `&up(...)`, `&return(...)`).
@@ -185,14 +167,14 @@ pub type Signature = .{
 }
 
 -- `where` invariants and helper declarations attached to a `recur` loop.
-pub type LoopSpec = .{
-    invariants: []WhereProof,
-    helpers: []StmtId,
-}
+pub let type LoopSpec(.{
+    invariants: []WhereProof = [],
+    helpers: []StmtId = [],
+})
 
 -- Returns an empty `LoopSpec`.
-pub fn empty_loop_spec() -> new LoopSpec {
-    LoopSpec.{ invariants: [], helpers: [] }
+pub fn empty_loop_spec() -> LoopSpec {
+    LoopSpec::(.{ invariants: [] })
 }
 
 -- Function or `ctl` operation declaration.

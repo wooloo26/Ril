@@ -37,7 +37,7 @@ pub fn format_source_with_lex(
         source,
         parsed.ast,
         token_index,
-        Comments::build(ref source, lexed.tokens, lexed.trivia),
+        Comments::build(source, lexed.tokens, lexed.trivia),
     )
     let root = Decl::print_file(mut pr)
     Ok(DocMod::render(ref pr.arena, root))

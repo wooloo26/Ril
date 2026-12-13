@@ -55,7 +55,7 @@ pkg fn print_block(mut pr: Printer, id: ExprId, always_multiline: bool) -> DocId
     }
 
     if !always_multiline && nh == 0 && !has_comments && ns == 1 &&
-        !Tokens::has_newline_in_span(ref pr.source, sp) {
+        !Tokens::has_newline_in_span(pr.source, sp) {
         let only_stmt = Arena::stmt(ref pr.ast, statements[0]).value
         if let StmtKind::ExprStmt(e_id) = only_stmt.kind && len(only_stmt.attrs) == 0 {
             let inner = ExprMod::print_expr(mut pr, e_id)
@@ -157,7 +157,7 @@ pkg fn print_with_expr(
     if ns > 0 {
         match prev_end {
             Some(pe) -> {
-                let sep = if Tokens::has_blank_line_between(ref pr.source, pe, stmts_start) {
+                let sep = if Tokens::has_blank_line_between(pr.source, pe, stmts_start) {
                     DocMod::blank_line(mut pr.arena)
                 } else {
                     DocMod::hard_line(mut pr.arena)
@@ -208,14 +208,14 @@ pkg fn print_if(
 
     let yes_span = Arena::expr(ref pr.ast, yes).span
     let no_has_nl = match no {
-        Some(n) -> Tokens::has_newline_in_span(ref pr.source, Arena::expr(ref pr.ast, n).span)
+        Some(n) -> Tokens::has_newline_in_span(pr.source, Arena::expr(ref pr.ast, n).span)
         None -> false
     }
     let total_span = match no {
         Some(n) -> SpanMod::join(yes_span, Arena::expr(ref pr.ast, n).span)
         None -> yes_span
     }
-    let force_multiline = Tokens::has_newline_in_span(ref pr.source, yes_span) || no_has_nl ||
+    let force_multiline = Tokens::has_newline_in_span(pr.source, yes_span) || no_has_nl ||
         Context::sat_sub(total_span.end, total_span.start) > 80
 
     Array::push(mut parts, print_block(mut pr, yes, force_multiline))
@@ -604,7 +604,7 @@ fn guard_arm_span(ref pr: Printer, arm: GuardArm) -> Span {
             let e_span = Arena::expr(ref pr.ast, e).span
             SpanMod::make_span(
                 e_span.file,
-                Tokens::wildcard_arm_start(pr.tokens, ref pr.source, e_span.start),
+                Tokens::wildcard_arm_start(pr.tokens, pr.source, e_span.start),
                 e_span.end,
             )
         }

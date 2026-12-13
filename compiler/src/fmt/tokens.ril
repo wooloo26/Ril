@@ -297,12 +297,12 @@ pub fn find_bracket_span(
 }
 
 -- Returns true if the source text inside `sp` contains at least one `\n`.
-pub fn has_newline_in_span(ref source: SourceFile, sp: Span) -> bool {
-    String::contains(SpanMod::slice_span(ref source, sp), "\n")
+pub fn has_newline_in_span(source: SourceFile, sp: Span) -> bool {
+    String::contains(SpanMod::slice_span(source, sp), "\n")
 }
 
 -- Returns true if there is at least one blank line in `prev_end..next_start`.
-pub fn has_blank_line_between(ref source: SourceFile, prev_end: int, next_start: int) -> bool {
+pub fn has_blank_line_between(source: SourceFile, prev_end: int, next_start: int) -> bool {
     let n = len(source.data)
     if !in(prev_end, 0..next_start) || next_start > n {
         return false
@@ -472,8 +472,8 @@ pub fn tail_has_let(ti: TokenIndex, search_start: int, search_end: int) -> bool 
 }
 
 -- Returns the exact source slice for `sp`.
-pub fn raw_slice(ref source: SourceFile, sp: Span) -> str {
-    SpanMod::slice_span(ref source, sp)
+pub fn raw_slice(source: SourceFile, sp: Span) -> str {
+    SpanMod::slice_span(source, sp)
 }
 
 -- Returns the start byte offset of the `where` keyword immediately preceding `first_item_start`.
@@ -490,14 +490,14 @@ pub fn prev_where_keyword_start(ti: TokenIndex, first_item_start: int) -> new ?i
 }
 
 -- Returns the start byte offset of `_` in a `_ -> expr` guard arm.
-pub fn wildcard_arm_start(ti: TokenIndex, ref source: SourceFile, body_start: int) -> int {
+pub fn wildcard_arm_start(ti: TokenIndex, source: SourceFile, body_start: int) -> int {
     let Some(arrow_idx) = last_ending_at_or_before(ti, body_start) else {
         return body_start
     }
     let n = len(ti::_.code_tokens)
     if arrow_idx > 0 && in(arrow_idx, 0..n) && ti::_.code_tokens[arrow_idx].kind == Kind::Arrow {
         let under = ti::_.code_tokens[arrow_idx - 1]
-        if raw_slice(ref source, under.span) == "_" {
+        if raw_slice(source, under.span) == "_" {
             return under.span.start
         }
     }

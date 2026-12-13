@@ -38,7 +38,7 @@ pub fn new_printer(
 }
 
 pkg fn line_of(ref pr: Printer, byte_offset: int) -> int {
-    match SpanMod::location(ref pr.source, byte_offset) {
+    match SpanMod::location(pr.source, byte_offset) {
         Some(loc) -> loc.line
         None -> 1
     }
@@ -206,8 +206,7 @@ pkg fn push_braced_entry_prefix(
     )
     match prev_end {
         Some(pe) -> {
-            let sep = if !had_leading &&
-                Tokens::has_blank_line_between(ref pr.source, pe, item_start) {
+            let sep = if !had_leading && Tokens::has_blank_line_between(pr.source, pe, item_start) {
                 DocMod::blank_line(mut pr.arena)
             } else {
                 DocMod::hard_line(mut pr.arena)

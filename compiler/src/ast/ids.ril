@@ -15,7 +15,7 @@ pub type PatternId(int)
 pub type StmtId(int)
 
 -- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
-pub type Spanned<T>(.{
+pub let type Spanned<T>(.{
     value: T,
     span: Span,
 })
@@ -81,10 +81,10 @@ pub type LiteralKind {
 }
 
 -- Literal AST payload.
-pub type Literal = .{
+pub let type Literal(.{
     kind: LiteralKind,
     text: str,
-}
+})
 
 -- Control-flow transfer keyword (`return`).
 pub type Transfer {
@@ -92,7 +92,7 @@ pub type Transfer {
 }
 
 -- Constructs a `Spanned<T>`.
-pub fn spanned<T>(value: T, span: Span) -> new Spanned<T> {
+pub fn spanned<T>(value: T, span: Span) -> Spanned<T> {
     Spanned<T>::(.{ value, span })
 }
 

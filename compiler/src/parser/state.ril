@@ -526,7 +526,7 @@ pub fn exit_nested(mut p: Parser) -> () {
 }
 
 -- Converts a span inside `p.source` to an owned `Name` (`Spanned<str>`).
-pub fn owned_name_from_span(via p: Parser, sp: Span) -> new Name {
+pub fn owned_name_from_span(via p: Parser, sp: Span) -> Name {
     Ids::spanned(SpanMod::slice_span(p.source, sp), sp)
 }
 

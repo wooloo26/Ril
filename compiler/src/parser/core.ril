@@ -583,7 +583,7 @@ fn parse_pattern_literal(mut p: Parser) -> new !<Literal, Diagnostic> {
         if val.kind != LiteralKind::Int && val.kind != LiteralKind::F64 {
             return Err(State::unexpected(ref p, "minus in pattern must precede a number"))
         }
-        return Ok(Literal.{ kind: val.kind, text: "-{val.text}" })
+        return Ok(Literal::(.{ kind: val.kind, text: "-{val.text}" }))
     }
     Ok(val)
 }
@@ -1312,7 +1312,7 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             }
             if State::at_kind(ref p, Kind::Int) || (pattern && State::at_kind(ref p, Kind::Float)) {
                 let lit = parse_literal(mut p)?
-                let neg = Literal.{ kind: lit.kind, text: "-{lit.text}" }
+                let neg = Literal::(.{ kind: lit.kind, text: "-{lit.text}" })
                 return Ok(
                     if pattern { TypeNode::PatternLiteral(neg) } else { TypeNode::LiteralTy(neg) },
                 )
@@ -1329,7 +1329,7 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
                 return Ok(TypeNode::StaticExpr(expr))
             }
             let lit = parse_literal(mut p)?
-            let neg = Literal.{ kind: lit.kind, text: "-{lit.text}" }
+            let neg = Literal::(.{ kind: lit.kind, text: "-{lit.text}" })
             Ok(TypeNode::PatternLiteral(neg))
         }
         is_type_literal_kind(k, pattern) -> {
@@ -1347,7 +1347,7 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
                         "interpolated string is not a valid literal type",
                     ))
             }
-            let lit = Literal.{ text: txt, kind: LiteralKind::String }
+            let lit = Literal::(.{ text: txt, kind: LiteralKind::String })
             Ok(if pattern { TypeNode::PatternLiteral(lit) } else { TypeNode::LiteralTy(lit) })
         }
         pattern -> Ok(TypeNode::Named(parse_type_pattern_path(mut p)?))
@@ -1814,7 +1814,7 @@ fn parse_pattern_let_storage(
     mut p: Parser,
     record: bool,
     allow_bracket_mode: bool,
-) -> new Storage {
+) -> Storage {
     let cp = State::checkpoint(mut p)
     let _ = State::bump_span(mut p)
     let Some(first_path) = parse_let_storage_path(mut p) else {
@@ -2026,7 +2026,7 @@ fn parse_generic_arg(mut p: Parser) -> new !<GenericArg, Diagnostic> {
     Ok(GenericArg::ValueArg(value))
 }
 
-fn path_last_is_value_or_const(via path: Path) -> bool {
+fn path_last_is_value_or_const(path: Path) -> bool {
     let n = len(path.segments)
     if n == 0 {
         return false
@@ -3680,7 +3680,7 @@ fn parse_literal(mut p: Parser) -> new !<Literal, Diagnostic> {
         _ -> return Err(State::unexpected(ref p, "expected literal"))
     }
     let (txt, _) = State::bump_text_span(mut p)
-    Ok(Literal.{ kind, text: txt })
+    Ok(Literal::(.{ kind, text: txt }))
 }
 
 fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
@@ -3724,7 +3724,7 @@ fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
     } else {
         let body_span = SpanMod::make_span(start.file, start.end, p.last.start)
         let txt = SpanMod::slice_span(p.source, body_span)
-        Expr::LiteralExpr(Literal.{ kind: LiteralKind::String, text: txt })
+        Expr::LiteralExpr(Literal::(.{ kind: LiteralKind::String, text: txt }))
     }
     Ok(Arena::add_expr(mut p.ast, join_last(ref p, start), node))
 }
@@ -4186,7 +4186,7 @@ fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
         }
     }
     State::skip_lines(mut p)
-    Ok(LoopSpec.{ invariants, helpers })
+    Ok(LoopSpec::(.{ invariants, helpers }))
 }
 
 fn is_where_proof_start(via p: Parser) -> bool {
@@ -4501,7 +4501,14 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
             recur()
         }
     }
-    Ok(Obligations.{ effects, effect_spans, open_effects, direct_open_effects, state, open_state })
+    Ok(Obligations::(.{
+        effects,
+        effect_spans,
+        open_effects,
+        direct_open_effects,
+        state,
+        open_state,
+    }))
 }
 
 fn starts_with_ascii_lower(s: str) -> bool {

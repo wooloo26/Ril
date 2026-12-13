@@ -13,10 +13,10 @@ pub type CstElement {
 }
 
 -- Lossless concrete syntax representation of a Ril source file.
-pub type CstFile = .{
+pub let type CstFile(.{
     elements: []CstElement,
     diagnostics: []Diagnostic,
-}
+})
 
 -- Returns the byte span of a concrete syntax element.
 pub fn element_span(elem: CstElement) -> Span {
@@ -27,13 +27,13 @@ pub fn element_span(elem: CstElement) -> Span {
 }
 
 -- Extracts the source slice covered by `elem`.
-pub fn element_text(via source: SourceFile, elem: CstElement) -> str {
+pub fn element_text(source: SourceFile, elem: CstElement) -> str {
     SpanMod::slice_span(source, element_span(elem))
 }
 
 -- Lexes `source` with full error recovery and merges semantic tokens with all trivia
 -- into a single byte-exact ordered stream.
-pub fn lex_cst(source: SourceFile) -> new CstFile {
+pub fn lex_cst(source: SourceFile) -> CstFile {
     let lexed = Lexer::lex_with_recovery(source)
     let tokens = lexed.tokens
     let trivia = lexed.trivia
@@ -78,14 +78,14 @@ pub fn lex_cst(source: SourceFile) -> new CstFile {
             }
         }
     }
-    CstFile.{ elements, diagnostics: lexed.diagnostics }
+    CstFile::(.{ elements, diagnostics: lexed.diagnostics })
 }
 
 -- Reconstructs the exact source text from the concrete syntax stream.
-pub fn reconstruct(via cst: CstFile, via source: SourceFile) -> str {
+pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
     let mut sb = String::builder()
     let total = len(source.data)
-    let end_cursor = recur 0..len(ref cst.elements) as i, 0 as cursor {
+    let end_cursor = recur 0..len(cst.elements) as i, 0 as cursor {
         let sp = element_span(cst.elements[i])
         if sp.start > cursor {
             String::push(mut sb, SpanMod::slice(source, cursor, sp.start))

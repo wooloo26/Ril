@@ -11,7 +11,7 @@ use pkg/span as SpanMod
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Prim, SigilModifier, TriviaKind, Word)
 
-fn make_src(id: int, path: str, text: str) -> new SpanMod::SourceFile {
+fn make_src(id: int, path: str, text: str) -> SpanMod::SourceFile {
     SpanMod::from_str(FileId::(id), path, text)
 }
 
@@ -264,7 +264,7 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
         let text = String::finish(ref sb)
         let src = make_src(100 + case_idx, "pkg/prop.ril", text)
         let cst = Cst::lex_cst(src)
-        Testing::str_eq(Cst::reconstruct(ref cst, src), src.text)
+        Testing::str_eq(Cst::reconstruct(cst, src), src.text)
         recur(case_idx + 1)
     }
 }

@@ -291,7 +291,7 @@ pkg fn print_range_parts(mut pr: Printer, start: ?ExprId, end: ?ExprId, inclusiv
 fn print_expr_literal(mut pr: Printer, lit: Literal, sp: Span) -> DocId {
     match lit.kind {
         LiteralKind::RawString | LiteralKind::RawBytes -> {
-            let raw = Tokens::raw_slice(ref pr.source, sp)
+            let raw = Tokens::raw_slice(pr.source, sp)
             if raw != "" {
                 DocMod::raw_text(mut pr.arena, raw)
             } else {
@@ -547,7 +547,7 @@ fn print_map_expr(mut pr: Printer, via entries: [](ExprId, ExprId), sp: Span) ->
 
 fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
     let mut rev_steps: []PipeStep = []
-    let max_chain = len(ref pr.ast.exprs) + 1
+    let max_chain = Arena::expr_count(ref pr.ast) + 1
     let root_id = recur 0..max_chain as iter, top as cur {
         if cur != top &&
             Tokens::paren_depth(pr.tokens, Arena::expr(ref pr.ast, cur).span, false) > 0 {
@@ -595,7 +595,7 @@ fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
     let root_span = Arena::expr(ref pr.ast, root_id).span
     let root_doc = print_expr(mut pr, root_id)
     let top_span = Arena::expr(ref pr.ast, top).span
-    let force_break = (ns >= 2 && Tokens::has_newline_in_span(ref pr.source, top_span)) ||
+    let force_break = (ns >= 2 && Tokens::has_newline_in_span(pr.source, top_span)) ||
         Comments::has_comment_in(ref pr.comments, root_span.end, top_span.end)
 
     let mut tail: []DocId = []

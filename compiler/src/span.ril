@@ -16,20 +16,20 @@ pub let type Location(.{
     column: int,
 })
 
--- Source encoding failure returned by `source_from_bytes` (`E0104`).
-pub type SourceError = .{
+-- Source encoding failure returned by `from_bytes` (`E0104`).
+pub let type SourceError(.{
     span: Span,
     message: str,
-}
+})
 
 -- Normalized UTF-8 source file with precomputed byte line starts.
-pub type SourceFile = .{
+pub let type SourceFile(.{
     id: FileId,
     path: str,
     text: str,
     data: bytes,
     lines: []int,
-}
+})
 
 -- Sentinel `FileId` for synthetic built-in declarations.
 pub meta let BUILTIN_FILE_ID: FileId = FileId::(-1)
@@ -137,23 +137,16 @@ fn compute_line_starts(data: bytes) -> new []int {
 -- and normalizing `\r\n` to `\n` while preserving bare `\r` for lexer rejection (`E0105`).
 pub fn from_bytes(id: FileId, path: str, raw: bytes) -> new !<SourceFile, SourceError> {
     if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-        return Err(SourceError.{ span: make_span(id, 0, 3), message: "UTF-8 BOM" })
+        return Err(SourceError::(.{ span: make_span(id, 0, 3), message: "UTF-8 BOM" }))
     }
     let Some(decoded) = String::decode_utf8(raw) else {
-        return Err(SourceError.{ span: invalid_utf8_span(id, raw), message: "invalid UTF-8" })
+        return Err(SourceError::(.{ span: invalid_utf8_span(id, raw), message: "invalid UTF-8" }))
     }
-    let text = if String::contains(decoded, "\r\n") {
-        String::replace(decoded, "\r\n", "\n")
-    } else {
-        decoded
-    }
-    let data = String::encode_utf8(text)
-    let lines = compute_line_starts(data)
-    Ok(SourceFile.{ id, path, text, data, lines })
+    Ok(from_str(id, path, decoded))
 }
 
 -- Constructs a `SourceFile` from already-valid UTF-8 text (normalizing `\r\n` to `\n`).
-pub fn from_str(id: FileId, path: str, raw_text: str) -> new SourceFile {
+pub fn from_str(id: FileId, path: str, raw_text: str) -> SourceFile {
     let text = if String::contains(raw_text, "\r\n") {
         String::replace(raw_text, "\r\n", "\n")
     } else {
@@ -161,27 +154,27 @@ pub fn from_str(id: FileId, path: str, raw_text: str) -> new SourceFile {
     }
     let data = String::encode_utf8(text)
     let lines = compute_line_starts(data)
-    SourceFile.{ id, path, text, data, lines }
+    SourceFile::(.{ id, path, text, data, lines })
 }
 
 -- Returns a span inside `source` from byte `start` to `end`.
-pub fn span(via source: SourceFile, start: int, end: int) -> Span {
+pub fn span(source: SourceFile, start: int, end: int) -> Span {
     Span::(.{ file: source.id, start, end })
 }
 
 -- Extracts the UTF-8 substring covered by byte range `[start, end)` in `source`.
-pub fn slice(via source: SourceFile, start: int, end: int) -> str {
+pub fn slice(source: SourceFile, start: int, end: int) -> str {
     Bytes::slice_utf8(source.data, start, end)
 }
 
 -- Extracts the UTF-8 substring covered by `sp` in `source`.
-pub fn slice_span(via source: SourceFile, sp: Span) -> str {
+pub fn slice_span(source: SourceFile, sp: Span) -> str {
     Bytes::slice_utf8(source.data, sp.start, sp.end)
 }
 
 -- Resolves byte `offset` to a 1-based `(line, column)` location in `source`.
-pub fn location(via source: SourceFile, offset: int) -> new ?Location {
-    let n = len(ref source.lines)
+pub fn location(source: SourceFile, offset: int) -> new ?Location {
+    let n = len(source.lines)
     if !in(offset, 0..=len(source.data)) || n == 0 {
         return None
     }

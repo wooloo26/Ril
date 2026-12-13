@@ -102,7 +102,7 @@ fn contains_sorted(ref lines: []int, target: int) -> bool {
 
 -- Builds a `CommentStore` from the source file, code tokens, and trivia list.
 pub fn build(
-    ref source: SourceFile,
+    source: SourceFile,
     via tokens: []Token,
     via trivia: []Trivia,
 ) -> new CommentStore {
@@ -110,7 +110,7 @@ pub fn build(
     recur 0..len(tokens) as i {
         let tok = tokens[i]
         if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
-            if let Some(loc) = SpanMod::location(ref source, tok.span.start) {
+            if let Some(loc) = SpanMod::location(source, tok.span.start) {
                 add_code_line(loc.line)
             }
             let last_byte = if tok.span.end > tok.span.start {
@@ -118,7 +118,7 @@ pub fn build(
             } else {
                 tok.span.start
             }
-            if let Some(end_loc) = SpanMod::location(ref source, last_byte) {
+            if let Some(end_loc) = SpanMod::location(source, last_byte) {
                 add_code_line(end_loc.line)
             }
         }
@@ -129,8 +129,8 @@ pub fn build(
     recur 0..len(trivia) as i {
         let triv = trivia[i]
         if triv.kind == TriviaKind::LineComment {
-            let raw = trim_end_horiz_ws(SpanMod::slice_span(ref source, triv.span))
-            let line = match SpanMod::location(ref source, triv.span.start) {
+            let raw = trim_end_horiz_ws(SpanMod::slice_span(source, triv.span))
+            let line = match SpanMod::location(source, triv.span.start) {
                 Some(loc) -> loc.line
                 None -> 1
             }

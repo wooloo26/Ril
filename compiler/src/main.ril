@@ -5,6 +5,7 @@ use std/fs
 use std/io
 use std/path
 use std/process
+use pkg/ast/arena
 use pkg/cst
 use pkg/diag
 use pkg/fmt/mod as Fmt
@@ -104,7 +105,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
                     }
                     Ok(src) -> {
                         let cst = Cst::lex_cst(src)
-                        let rebuilt = Cst::reconstruct(ref cst, src)
+                        let rebuilt = Cst::reconstruct(cst, src)
                         match {
                             len(cst.diagnostics) > 0 -> {
                                 let d = cst.diagnostics[0]
@@ -151,11 +152,13 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
     let kind = Parser::infer_file_kind(src, lex_out.tokens)
     match Parser::parse(src, lex_out.tokens, kind) {
         Ok(ast) -> {
-            let ni = len(ast.items)
-            let ne = len(ast.exprs)
-            let nt = len(ast.types)
-            let np = len(ast.patterns)
-            let ns = len(ast.statements)
+            let items = Arena::items(ast)
+            let counts = Arena::snapshot_len(ast)
+            let ni = len(items)
+            let ne = counts.exprs
+            let nt = counts.types
+            let np = counts.patterns
+            let ns = counts.statements
             Io::println("ok: {ni} items, {ne} exprs, {nt} types, {np} patterns, {ns} stmts")
             0
         }

@@ -58,7 +58,7 @@ let type EffectSpec(.{
 
 -- Prints the entire file and returns the root `DocId`.
 pub fn print_file(mut pr: Printer) -> DocId {
-    let items = pr.ast.items[0..len(ref pr.ast.items)]
+    let items = Arena::items(ref pr.ast)
     let src_len = len(pr.source.data)
     let body = print_stmt_list(mut pr, items, src_len)
     let (
@@ -103,8 +103,7 @@ pkg fn print_stmt_list(mut pr: Printer, via stmts: []StmtId, container_end: int)
         )
 
         if let Some(pe) = prev_end {
-            let sep = if !had_leading &&
-                Tokens::has_blank_line_between(ref pr.source, pe, sp.start) {
+            let sep = if !had_leading && Tokens::has_blank_line_between(pr.source, pe, sp.start) {
                 DocMod::blank_line(mut pr.arena)
             } else {
                 DocMod::hard_line(mut pr.arena)
@@ -117,7 +116,7 @@ pkg fn print_stmt_list(mut pr: Printer, via stmts: []StmtId, container_end: int)
 
         let stmt_doc = print_stmt(mut pr, stmt_id)
         let end_line = Context::end_line_of(ref pr, sp)
-        let wraps = Tokens::has_newline_in_span(ref pr.source, sp) ||
+        let wraps = Tokens::has_newline_in_span(pr.source, sp) ||
             Context::sat_sub(sp.end, sp.start) > 90
         let hoisted = if wraps {
             Comments::take_trailing_directive_on_line(mut pr.comments, end_line, next_limit)
@@ -366,7 +365,7 @@ pkg fn append_where_clause(
             prev_end != None,
         )
         if let Some(pe) = prev_end {
-            let sep = if !had_l && Tokens::has_blank_line_between(ref pr.source, pe, sp.start) {
+            let sep = if !had_l && Tokens::has_blank_line_between(pr.source, pe, sp.start) {
                 DocMod::blank_line(mut pr.arena)
             } else {
                 DocMod::hard_line(mut pr.arena)
@@ -564,15 +563,14 @@ fn print_stmt(mut pr: Printer, id: StmtId) -> DocId {
             DocMod::concat(mut pr.arena, [kw, e])
         }
         StmtKind::ExprStmt(expr_id) -> ExprMod::print_expr(mut pr, expr_id)
-        StmtKind::Error ->
-            DocMod::raw_text(mut pr.arena, Tokens::raw_slice(ref pr.source, stmt_span))
+        StmtKind::Error -> DocMod::raw_text(mut pr.arena, Tokens::raw_slice(pr.source, stmt_span))
     }
     Array::push(mut parts, body)
     DocMod::concat(mut pr.arena, ref parts)
 }
 
 fn print_resource(mut pr: Printer, vis: DocId, res: ResourceDecl) -> DocId {
-    let raw = SpanMod::slice_span(ref pr.source, res.path_span)
+    let raw = SpanMod::slice_span(pr.source, res.path_span)
     let path_text = if String::starts_with(raw, "\"") && String::ends_with(raw, "\"") {
         raw
     } else {
