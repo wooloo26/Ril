@@ -706,7 +706,7 @@ pub(super) fn walk_expr(
             };
             for p in params {
                 if let Some(pat) = p.pattern {
-                    walk_pattern(ctx, env, pat);
+                    walk_pattern_with_opts(ctx, env, pat, p.ty.is_some());
                 }
             }
             let body_flags = WalkFlags {
@@ -1525,7 +1525,99 @@ fn check_redundant_variant_parens_expr(
     }
 }
 
+fn check_redundant_wildcards(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, items: &[PatternId]) {
+    if items.len() < 2 || !ctx.may_fire(&registry::REDUNDANT_WILDCARDS) {
+        return;
+    }
+    let TypedEnv { ast, src, .. } = env;
+    let rest_idx = items
+        .iter()
+        .position(|&id| matches!(ast.pattern(id).value, Pattern::Rest(None)));
+
+    let (lo, hi, message) = if let Some(ri) = rest_idx {
+        let mut lo = ri;
+        while lo > 0
+            && items
+                .get(lo - 1)
+                .is_some_and(|&id| matches!(ast.pattern(id).value, Pattern::Wildcard))
+        {
+            lo -= 1;
+        }
+        let mut hi = ri + 1;
+        while items
+            .get(hi)
+            .is_some_and(|&id| matches!(ast.pattern(id).value, Pattern::Wildcard))
+        {
+            hi += 1;
+        }
+        if lo == ri && hi == ri + 1 {
+            return;
+        }
+        (
+            lo,
+            hi,
+            "redundant wildcard '_' adjacent to '..'; collapse to '..'",
+        )
+    } else {
+        let mut best: Option<(usize, usize)> = None;
+        let mut idx = 0;
+        while idx < items.len() {
+            if items
+                .get(idx)
+                .is_some_and(|&id| matches!(ast.pattern(id).value, Pattern::Wildcard))
+            {
+                let start = idx;
+                while items
+                    .get(idx)
+                    .is_some_and(|&id| matches!(ast.pattern(id).value, Pattern::Wildcard))
+                {
+                    idx += 1;
+                }
+                if idx - start >= 2 && best.is_none_or(|(bs, be)| idx - start > be - bs) {
+                    best = Some((start, idx));
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        let Some((lo, hi)) = best else {
+            return;
+        };
+        (lo, hi, "consecutive wildcards can be collapsed to '..'")
+    };
+
+    let (Some(&first_id), Some(&last_id)) = (items.get(lo), items.get(hi - 1)) else {
+        return;
+    };
+    let span = ast.pattern(first_id).span.join(ast.pattern(last_id).span);
+    let report = ctx.report(&registry::REDUNDANT_WILDCARDS, span, message);
+    let has_comment = src
+        .get(span.start..span.end)
+        .is_some_and(|slice| slice.contains("--"));
+    if !has_comment {
+        let _ = report.with_fix(Fix {
+            id: format!("redundant_wildcards:{}:{}", span.file.0, span.start),
+            title: "Collapse wildcards to `..`".to_owned(),
+            safety: FixSafety::Safe,
+            kind: FixKind::Lint,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![TextEdit::new(span, "..")],
+            delta: None,
+        });
+    }
+}
+
 pub(super) fn walk_pattern(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, pat_id: PatternId) {
+    walk_pattern_with_opts(ctx, env, pat_id, true);
+}
+
+fn walk_pattern_with_opts(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    pat_id: PatternId,
+    allow_tuple_rest: bool,
+) {
     let TypedEnv { typed, ast, .. } = env;
     let node = ast.pattern(pat_id);
     if ctx.is_in_pruned_meta_branch(node.span) {
@@ -1548,32 +1640,52 @@ pub(super) fn walk_pattern(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, pat_id:
                     _ => {}
                 }
             }
+            check_redundant_wildcards(ctx, env, items);
             for &item in items {
-                walk_pattern(ctx, env, item);
+                walk_pattern_with_opts(ctx, env, item, true);
             }
         }
-        Pattern::Tuple(items) | Pattern::Or(items) | Pattern::Wrap(_, items) => {
+        Pattern::Tuple(items) => {
+            if allow_tuple_rest
+                && matches!(
+                    typed.types.get(&node.span).map(Ty::erased_base),
+                    Some(Ty::Tuple(_))
+                )
+            {
+                check_redundant_wildcards(ctx, env, items);
+            }
             for &item in items {
-                walk_pattern(ctx, env, item);
+                walk_pattern_with_opts(ctx, env, item, allow_tuple_rest);
+            }
+        }
+        Pattern::Wrap(_, items) => {
+            check_redundant_wildcards(ctx, env, items);
+            for &item in items {
+                walk_pattern_with_opts(ctx, env, item, true);
+            }
+        }
+        Pattern::Or(items) => {
+            for &item in items {
+                walk_pattern_with_opts(ctx, env, item, allow_tuple_rest);
             }
         }
         Pattern::Record { fields, .. } => {
             for f in fields {
                 if let Some(p) = f.pattern {
-                    walk_pattern(ctx, env, p);
+                    walk_pattern_with_opts(ctx, env, p, true);
                 }
             }
         }
         Pattern::Slice { elements, .. } => {
             for &elem in elements {
-                walk_pattern(ctx, env, elem);
+                walk_pattern_with_opts(ctx, env, elem, true);
             }
         }
         Pattern::Subset { binding, .. }
         | Pattern::Typed {
             pattern: binding, ..
         } => {
-            walk_pattern(ctx, env, *binding);
+            walk_pattern_with_opts(ctx, env, *binding, allow_tuple_rest);
         }
         Pattern::Wildcard
         | Pattern::Unit

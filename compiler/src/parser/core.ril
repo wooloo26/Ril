@@ -2375,10 +2375,7 @@ fn parse_expr_tail(
                 if op_str == "??" {
                     let rnode = Arena::expr(ref p.ast, right)
                     match rnode.value {
-                        Expr::TransferExpr(
-                            _,
-                            _,
-                        ) ->
+                        Expr::TransferExpr(..) ->
                             return Err(Diag::error(
                                 Code::E0120,
                                 rnode.span,

@@ -821,3 +821,81 @@ fn redundant_variant_parens_covers_exprs_patterns_and_nested_one_pass_edits() ->
     );
     Ok(())
 }
+
+#[test]
+fn redundant_wildcards_collapses_consecutive_and_adjacent_rest_safely() -> Result<(), String> {
+    let src = concat!(
+        "pub type Node {\n",
+        "    Big(int, int, int, int)\n",
+        "    Split(int, int, int, int, int)\n",
+        "    One(int)\n",
+        "}\n",
+        "pub type Triple(int, int, int)\n",
+        "\n",
+        "pub fn demo(n: Node, t: Triple, tup: (int, int, int), r: !<(int, int), str>) -> int {\n",
+        "    let (a, _, _) = tup\n",
+        "    let Triple::(_, _, c) = t\n",
+        "    let f = \\(_, _) -> 0\n",
+        "    let z = f((1, 2))\n",
+        "    let v = match n {\n",
+        "        Node::Big(_, _, _, _) -> 1\n",
+        "        Node::Split(_, _, x, _, _) -> x\n",
+        "        Node::One(_) -> 2\n",
+        "    }\n",
+        "    let adj = match n {\n",
+        "        Node::Big(x, _, ..) -> x\n",
+        "        Node::Split(.., _) -> 0\n",
+        "        Node::One(x) -> x\n",
+        "    }\n",
+        "    let ok_v = match r {\n",
+        "        Ok((_, _)) -> 1\n",
+        "        Err(_) -> 0\n",
+        "    }\n",
+        "    a + c + z + v + adj + ok_v\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_wildcards")
+        .collect();
+    // 7 hits:
+    // 1. (a, _, _) -> (a, ..)
+    // 2. Triple::(_, _, c) -> Triple::(.., c)
+    // 3. Node::Big(_, _, _, _) -> Node::Big(..)
+    // 4. Node::Split(_, _, x, _, _) -> ONLY ONE hit (Node::Split(.., x, _, _)), never two `..`!
+    // 5. Node::Big(x, _, ..) -> Node::Big(x, ..)
+    // 6. Node::Split(.., _) -> Node::Split(..)
+    // 7. Ok((_, _)) -> combines cleanly with redundant_variant_parens into Ok(..)
+    // Exempt: \(_, _) -> 0 (untyped closure param), Node::One(_), Err(_)
+    assert_eq!(hits.len(), 7, "expected 7 hits, got: {hits:?}");
+
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(fixed.contains("let (a, ..) = tup"), "got:\n{fixed}");
+    assert!(fixed.contains("let Triple::(.., c) = t"), "got:\n{fixed}");
+    assert!(
+        fixed.contains("let f = \\(_, _) -> 0"),
+        "untyped closure tuple param must not be rewritten:\n{fixed}"
+    );
+    assert!(fixed.contains("Node::Big(..) -> 1"), "got:\n{fixed}");
+    assert!(
+        fixed.contains("Node::Split(.., x, _, _) -> x"),
+        "only one run should collapse to avoid E0349:\n{fixed}"
+    );
+    assert!(fixed.contains("Node::Big(x, ..) -> x"), "got:\n{fixed}");
+    assert!(fixed.contains("Node::Split(..) -> 0"), "got:\n{fixed}");
+    assert!(fixed.contains("Ok(..) -> 1"), "got:\n{fixed}");
+
+    let after = run(&fixed, &LintConfig::default())?;
+    let remaining: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_wildcards" || d.rule == "redundant_variant_parens")
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected zero remaining warnings after fix, got: {remaining:?}\nfixed:\n{fixed}"
+    );
+    Ok(())
+}

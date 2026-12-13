@@ -516,6 +516,16 @@ pub const REDUNDANT_VARIANT_PARENS: LintDescriptor = LintDescriptor {
     tags: UNNECESSARY,
     is_pedantic: false,
 };
+pub const REDUNDANT_WILDCARDS: LintDescriptor = LintDescriptor {
+    id: "redundant_wildcards",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Consecutive `_` wildcards or `_` adjacent to `..` in positional patterns can be collapsed to `..`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 pub const REDUNDANT_PARENS: LintDescriptor = LintDescriptor {
     id: "redundant_parens",
     category: LintCategory::Style,
@@ -1169,6 +1179,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_IMPORT_ALIAS,
     &REDUNDANT_PRELUDE_IMPORT,
     &REDUNDANT_VARIANT_PARENS,
+    &REDUNDANT_WILDCARDS,
     &REDUNDANT_PARENS,
     &SHADOWED_LIVE_BINDING,
     &GLOB_IMPORT,
