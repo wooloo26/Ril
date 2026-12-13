@@ -15,9 +15,7 @@ pub type PatternId(int)
 pub type StmtId(int)
 
 -- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
-pub type Spanned<
-    T,
->(.{
+pub type Spanned<T>(.{
     value: T,
     span: Span,
 })

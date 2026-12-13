@@ -118,12 +118,10 @@ fn main() @io -> () {
     assert(DEFAULT_PORT == Some(8080))
     assert(SCHEMAS?[0] == Some(Schema::("service.config.v1")))
 
-    let base = ServiceConfig::(
-        .{
-            name: "gateway",
-            tags: ["edge", "ril"],
-        },
-    )
+    let base = ServiceConfig::(.{
+        name: "gateway",
+        tags: ["edge", "ril"],
+    })
     assert(base.port == 8080 && base.tls)
 
     -- Functional snapshot update via `derive` leaves `base` untouched.

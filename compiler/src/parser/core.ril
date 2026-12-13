@@ -163,9 +163,7 @@ fn parse_path(
                 let after_nl = Cursor::skip_newlines_from(ref p.cur, Cursor::pos(ref p.cur))
                 let is_cc = is_token_kind_at(ref p, after_nl, Kind::ColonColon)
                 let stop_after = match State::token_at(ref p, after_nl + 1) {
-                    Some(
-                        t,
-                    ) ->
+                    Some(t) ->
                         t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
                             t.kind == Kind::Ident(IdentKind::Wildcard)
                     None -> false
@@ -229,22 +227,18 @@ fn parse_storage(mut p: Parser, allow_paths: bool) -> new !<Storage, Diagnostic>
             mode_path = Some(first)
         }
     }
-    Ok(
-        Storage::(
-            .{
-                variable,
-                mode,
-                slot_path,
-                mode_path,
-                slot_expr: None,
-                access_expr: None,
-                bind_slot: false,
-                bind_mode: false,
-                keyword_span,
-                mode_span,
-            },
-        ),
-    )
+    Ok(Storage::(.{
+        variable,
+        mode,
+        slot_path,
+        mode_path,
+        slot_expr: None,
+        access_expr: None,
+        bind_slot: false,
+        bind_mode: false,
+        keyword_span,
+        mode_span,
+    }))
 }
 
 -- === Patterns ===
@@ -320,15 +314,11 @@ fn finish_typed_pattern(
     if allow_typed && State::eat_text(mut p, ":") {
         State::skip_lines(mut p)
         let ty = parse_ty(mut p)?
-        return Ok(
-            Arena::add_pattern(mut p.ast, join_last(ref p, start), Pattern::Typed(base, ty)),
-        )
+        return Ok(Arena::add_pattern(mut p.ast, join_last(ref p, start), Pattern::Typed(base, ty)))
     }
     if allow_typed && State::is_text(ref p, "|>") {
         let ty = parse_guard_only_type(mut p)?
-        return Ok(
-            Arena::add_pattern(mut p.ast, join_last(ref p, start), Pattern::Typed(base, ty)),
-        )
+        return Ok(Arena::add_pattern(mut p.ast, join_last(ref p, start), Pattern::Typed(base, ty)))
     }
     Ok(base)
 }
@@ -356,13 +346,11 @@ fn parse_range_pattern(
             }
         let end = if at_end {
             if inclusive {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        op_sp,
-                        "inclusive range pattern '..=' requires an upper bound",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    op_sp,
+                    "inclusive range pattern '..=' requires an upper bound",
+                ))
             }
             None
         } else {
@@ -380,7 +368,7 @@ fn is_pattern_storage_start(via p: Parser) -> bool {
         return true
     }
     match State::current(p).kind {
-        Kind::Keyword(Kw::Var)
+        | Kind::Keyword(Kw::Var)
         | Kind::Keyword(Kw::Mut)
         | Kind::Keyword(Kw::Ref)
         | Kind::Keyword(Kw::Via) -> true
@@ -390,7 +378,7 @@ fn is_pattern_storage_start(via p: Parser) -> bool {
 
 fn is_pattern_literal_kind(k: Kind) -> bool {
     match k {
-        Kind::Int
+        | Kind::Int
         | Kind::Char
         | Kind::Float
         | Kind::Bool
@@ -415,23 +403,19 @@ fn parse_pascal_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
     match {
         State::is_text(ref p, "::") && State::next_text(ref p) == "(" -> {
             if !State::tight_text(ref p, "::") {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        cur_span(ref p),
-                        "nominal wrap pattern requires tightly attached '::('",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    cur_span(ref p),
+                    "nominal wrap pattern requires tightly attached '::('",
+                ))
             }
             let _ = State::bump_span(mut p)
             if !State::tight_text(ref p, "(") {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        cur_span(ref p),
-                        "nominal wrap pattern requires tightly attached '::('",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    cur_span(ref p),
+                    "nominal wrap pattern requires tightly attached '::('",
+                ))
             }
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
             let items = State::parse_list(
@@ -453,13 +437,11 @@ fn parse_pascal_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
         State::tight_text(
             ref p,
             ".{{",
-        ) -> Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                #"record patterns do not use 'Type.{ ... }'; write 'Type::(.{ ... })' for nominal types or '.{ ... }' for records"#,
-            ),
-        )
+        ) -> Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            #"record patterns do not use 'Type.{ ... }'; write 'Type::(.{ ... })' for nominal types or '.{ ... }' for records"#,
+        ))
         State::eat_text(mut p, "as") -> {
             let ty = Arena::add_ty(mut p.ast, path.span, TypeNode::Named(path))
             State::enter_nested(mut p)?
@@ -525,13 +507,11 @@ fn parse_pattern_atom_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Di
                     } else {
                         None
                     }
-                    Ok(
-                        Arena::add_pattern(
-                            mut pr.ast,
-                            join_last(ref pr, r_start),
-                            Pattern::Rest(name),
-                        ),
-                    )
+                    Ok(Arena::add_pattern(
+                        mut pr.ast,
+                        join_last(ref pr, r_start),
+                        Pattern::Rest(name),
+                    ))
                 } else {
                     parse_pattern(mut pr, true)
                 }
@@ -558,16 +538,12 @@ fn parse_pattern_atom_fallback(
     let k = State::current(ref p).kind
     match k {
         Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern(mut p)
-        Kind::Ident(
-            IdentKind::Constant,
-        ) ->
-            Err(
-                Diag::error(
-                    Code::E0103,
-                    start,
-                    "uppercase constant cannot bind in a pattern",
-                ),
-            )
+        Kind::Ident(IdentKind::Constant) ->
+            Err(Diag::error(
+                Code::E0103,
+                start,
+                "uppercase constant cannot bind in a pattern",
+            ))
         Kind::Ident(IdentKind::Value) -> {
             let first = State::parse_name(mut p, Some(Word::Value), false)?
             if allow_range_bind && (State::is_text(ref p, "..") || State::is_text(ref p, "..=")) {
@@ -583,17 +559,15 @@ fn parse_pattern_atom_fallback(
             match Arena::expr(ref p.ast, expr_id).value {
                 Expr::LiteralExpr(lit) -> Ok(Pattern::LiteralPat(lit))
                 _ ->
-                    Err(
-                        Diag::error(
-                            Code::E0349,
-                            start,
-                            "interpolation is not a literal pattern",
-                        ),
-                    )
+                    Err(Diag::error(
+                        Code::E0349,
+                        start,
+                        "interpolation is not a literal pattern",
+                    ))
             }
         }
-        _ if State::is_text(ref p, "-") ||
-            is_pattern_literal_kind(k) -> Ok(Pattern::LiteralPat(parse_pattern_literal(mut p)?))
+        _ if State::is_text(ref p, "-") || is_pattern_literal_kind(k) ->
+            Ok(Pattern::LiteralPat(parse_pattern_literal(mut p)?))
         Kind::Keyword(_) | Kind::Primitive(_) -> {
             let _ = State::parse_name(mut p, Some(Word::Value), false)?
             Err(State::unexpected(ref p, "expected pattern"))
@@ -803,13 +777,11 @@ fn parse_refinement_pred(mut p: Parser) -> new !<RefinementPred, Diagnostic> {
         let inclusive = op_txt == "..="
         if !inclusive &&
             (State::at_kind(ref p, Kind::Newline) || !Lookahead::starts_range_bound(ref p)) {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    start,
-                    "bare '..' is not a valid range refinement; write 'int' instead",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "bare '..' is not a valid range refinement; write 'int' instead",
+            ))
         }
         if inclusive {
             State::skip_lines(mut p)
@@ -831,9 +803,11 @@ fn parse_refinement_pred(mut p: Parser) -> new !<RefinementPred, Diagnostic> {
             let param = State::parse_name(mut p, Some(Word::Value), false)?
             State::skip_lines(mut p)
             if !State::eat_text(mut p, "->") {
-                return Err(
-                    Diag::error(Code::E0101, cur_span(ref p), "expected '->' in refinement lambda"),
-                )
+                return Err(Diag::error(
+                    Code::E0101,
+                    cur_span(ref p),
+                    "expected '->' in refinement lambda",
+                ))
             }
             State::skip_lines(mut p)
             let body = parse_type_static_expr(mut p)?
@@ -875,13 +849,11 @@ fn finish_range_refinement(
     lhs: TypeId,
 ) -> new !<RefinementPred, Diagnostic> {
     if !State::is_text(ref p, "..") && !State::is_text(ref p, "..=") {
-        return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                "expected '..' or '..=' in range refinement",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "expected '..' or '..=' in range refinement",
+        ))
     }
     let (op_txt, _) = State::bump_text_span(mut p)
     let inclusive = op_txt == "..="
@@ -950,7 +922,7 @@ fn is_bracket_storage_start(via p: Parser) -> bool {
         return true
     }
     match State::current(p).kind {
-        Kind::Keyword(Kw::Mut)
+        | Kind::Keyword(Kw::Mut)
         | Kind::Keyword(Kw::Ref)
         | Kind::Keyword(Kw::Via)
         | Kind::Keyword(Kw::Var) -> true
@@ -996,9 +968,7 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
     }
     if pattern && State::is_text(ref p, "let") {
         let next_is_value = match State::peek_token(ref p, 1) {
-            Some(
-                tok,
-            ) ->
+            Some(tok) ->
                 tok.kind == Kind::Ident(IdentKind::Value) ||
                     tok.kind == Kind::Ident(IdentKind::Wildcard)
             None -> false
@@ -1050,13 +1020,11 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
                             path.span,
                             Expr::PathExpr(path),
                         )
-                        return Ok(
-                            TypeNode::SizedArray(
-                                Nodes::plain_storage(),
-                                ArrayLen::ExprLen(expr),
-                                elem,
-                            ),
-                        )
+                        return Ok(TypeNode::SizedArray(
+                            Nodes::plain_storage(),
+                            ArrayLen::ExprLen(expr),
+                            elem,
+                        ))
                     }
                     let st = Storage::(.{ mode_path: Some(path), ..Nodes::plain_storage()::_ })
                     return Ok(TypeNode::ArrayTy(st, elem))
@@ -1089,13 +1057,11 @@ fn parse_array_len(mut p: Parser, pattern: bool) -> new !<ArrayLen, Diagnostic> 
         let inclusive = op_txt == "..="
         if !inclusive &&
             (State::at_kind(ref p, Kind::Newline) || !Lookahead::starts_range_bound(ref p)) {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    start,
-                    "bare '..' is not a valid array length range; write '[]T' instead",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "bare '..' is not a valid array length range; write '[]T' instead",
+            ))
         }
         let end = parse_type_static_expr(mut p)?
         return Ok(ArrayLen::RangeLen(None, Some(end), inclusive))
@@ -1109,8 +1075,9 @@ fn parse_array_len(mut p: Parser, pattern: bool) -> new !<ArrayLen, Diagnostic> 
                 State::skip_lines(mut p)
                 Some(parse_type_static_expr(mut p)?)
             }
-            !State::at_kind(ref p, Kind::Newline) &&
-                Lookahead::starts_range_bound(ref p) -> Some(parse_type_static_expr(mut p)?)
+            !State::at_kind(ref p, Kind::Newline) && Lookahead::starts_range_bound(ref p) -> Some(
+                parse_type_static_expr(mut p)?,
+            )
             _ -> None
         }
         return Ok(ArrayLen::RangeLen(Some(lhs), end, inclusive))
@@ -1151,26 +1118,22 @@ fn parse_type_range(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic> {
         let inclusive = op_txt == "..="
         if !inclusive &&
             (State::at_kind(ref p, Kind::Newline) || !Lookahead::starts_range_bound(ref p)) {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    start,
-                    "bare '..' is not a valid range type; write 'int' instead",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "bare '..' is not a valid range type; write 'int' instead",
+            ))
         }
         if inclusive {
             State::skip_lines(mut p)
         }
         let end_ty = parse_type_range_bound_lhs(mut p)?
         let end = type_to_static_expr(mut p, end_ty)?
-        return Ok(
-            Arena::add_ty(
-                mut p.ast,
-                join_last(ref p, start),
-                TypeNode::RangeTy(None, Some(end), inclusive),
-            ),
-        )
+        return Ok(Arena::add_ty(
+            mut p.ast,
+            join_last(ref p, start),
+            TypeNode::RangeTy(None, Some(end), inclusive),
+        ))
     }
     let lhs = if !pattern && Lookahead::starts_float_range(ref p) {
         parse_type_range_bound_lhs(mut p)?
@@ -1195,13 +1158,11 @@ fn parse_type_range(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic> {
         }
         _ -> None
     }
-    Ok(
-        Arena::add_ty(
-            mut p.ast,
-            join_last(ref p, start),
-            TypeNode::RangeTy(Some(start_expr), end, inclusive),
-        ),
-    )
+    Ok(Arena::add_ty(
+        mut p.ast,
+        join_last(ref p, start),
+        TypeNode::RangeTy(Some(start_expr), end, inclusive),
+    ))
 }
 
 fn type_to_static_expr(mut p: Parser, ty_id: TypeId) -> new !<ExprId, Diagnostic> {
@@ -1220,13 +1181,11 @@ fn type_to_static_expr(mut p: Parser, ty_id: TypeId) -> new !<ExprId, Diagnostic
             Ok(Arena::add_expr(mut p.ast, sp, Expr::Raw(base_expr)))
         }
         _ ->
-            Err(
-                Diag::error(
-                    Code::E0120,
-                    sp,
-                    "range type bound must be an integer literal, path, or parenthesized static expression",
-                ),
-            )
+            Err(Diag::error(
+                Code::E0120,
+                sp,
+                "range type bound must be an integer literal, path, or parenthesized static expression",
+            ))
     }
 }
 
@@ -1278,9 +1237,11 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
     State::layout(mut p)
     let start = cur_span(ref p)
     if !pattern && State::at_kind(ref p, Kind::Float) {
-        return Err(
-            Diag::error(Code::E0318, start, "floating-point literal is not a valid singleton type"),
-        )
+        return Err(Diag::error(
+            Code::E0318,
+            start,
+            "floating-point literal is not a valid singleton type",
+        ))
     }
     let tok_txt = State::text(ref p)
     let k = State::current(ref p).kind
@@ -1343,13 +1304,11 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
         tok_txt == "-" -> {
             let minus_sp = State::bump_span(mut p)
             if !pattern && State::at_kind(ref p, Kind::Float) {
-                return Err(
-                    Diag::error(
-                        Code::E0318,
-                        SpanMod::join(start, cur_span(ref p)),
-                        "floating-point literal is not a valid singleton type",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0318,
+                    SpanMod::join(start, cur_span(ref p)),
+                    "floating-point literal is not a valid singleton type",
+                ))
             }
             if State::at_kind(ref p, Kind::Int) || (pattern && State::at_kind(ref p, Kind::Float)) {
                 let lit = parse_literal(mut p)?
@@ -1382,13 +1341,11 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             let txt = match Arena::expr(ref p.ast, expr).value {
                 Expr::LiteralExpr(lit) -> lit.text
                 _ ->
-                    return Err(
-                        Diag::error(
-                            if pattern { Code::E0120 } else { Code::E0318 },
-                            join_last(ref p, start),
-                            "interpolated string is not a valid literal type",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        if pattern { Code::E0120 } else { Code::E0318 },
+                        join_last(ref p, start),
+                        "interpolated string is not a valid literal type",
+                    ))
             }
             let lit = Literal.{ text: txt, kind: LiteralKind::String }
             Ok(if pattern { TypeNode::PatternLiteral(lit) } else { TypeNode::LiteralTy(lit) })
@@ -1427,7 +1384,7 @@ fn parse_type_fn_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
 
 fn is_mapped_mode_ident(via p: Parser) -> bool {
     match State::current(p).kind {
-        Kind::Ident(IdentKind::Value)
+        | Kind::Ident(IdentKind::Value)
         | Kind::Ident(IdentKind::Pascal)
         | Kind::Ident(IdentKind::Constant) -> true
         _ -> false
@@ -1492,22 +1449,18 @@ fn try_parse_mapped_storage(mut p: Parser) -> new ?Storage {
         }
         _ -> ()
     }
-    Some(
-        Storage::(
-            .{
-                variable: base_st.variable,
-                mode,
-                slot_path,
-                mode_path,
-                slot_expr,
-                access_expr,
-                bind_slot: base_st.bind_slot,
-                bind_mode: base_st.bind_mode,
-                keyword_span: base_st.keyword_span,
-                mode_span,
-            },
-        ),
-    )
+    Some(Storage::(.{
+        variable: base_st.variable,
+        mode,
+        slot_path,
+        mode_path,
+        slot_expr,
+        access_expr,
+        bind_slot: base_st.bind_slot,
+        bind_mode: base_st.bind_mode,
+        keyword_span: base_st.keyword_span,
+        mode_span,
+    }))
 }
 
 fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> {
@@ -1552,13 +1505,11 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
         let ty = parse_type_expr(mut pr, pattern)?
         let t = State::text(ref pr)
         if t == "@" || t == "&" {
-            return Err(
-                Diag::error(
-                    Code::E0333,
-                    cur_span(ref pr),
-                    "element effect/state belongs on a callable type",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0333,
+                cur_span(ref pr),
+                "element effect/state belongs on a callable type",
+            ))
         }
         Ok(storage_span, storage, ty)
     })?
@@ -1568,13 +1519,11 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
         1 -> {
             let (storage_span, storage, only) = elements[0]
             if !Nodes::storage_is_plain(storage) {
-                return Err(
-                    Diag::error(
-                        Code::E0356,
-                        storage_span,
-                        "parenthesized single type cannot carry a member storage mode",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0356,
+                    storage_span,
+                    "parenthesized single type cannot carry a member storage mode",
+                ))
             }
             Ok(Arena::ty(ref p.ast, only).value)
         }
@@ -1712,13 +1661,11 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
                 }
                 let vis_span = cur_span(ref p)
                 if !pattern && State::is_text(ref p, "pub") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            vis_span,
-                            "record fields are transparent by default; omit 'pub'",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        vis_span,
+                        "record fields are transparent by default; omit 'pub'",
+                    ))
                 }
                 let visibility = match {
                     !pattern && State::eat_text(mut p, "sub") -> RepVisibility::Sub
@@ -1726,23 +1673,19 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
                     _ -> RepVisibility::Transparent
                 }
                 if visibility != RepVisibility::Transparent && !allow_field_vis {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            vis_span,
-                            "field visibility 'sub'/'pkg' is only allowed on root fields of a transparent nominal record type",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        vis_span,
+                        "field visibility 'sub'/'pkg' is only allowed on root fields of a transparent nominal record type",
+                    ))
                 }
                 let storage = parse_type_storage(mut p, pattern, true, false)?
                 if !pattern && (State::is_text(ref p, "sub") || State::is_text(ref p, "pkg")) {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "write 'sub' or 'pkg' before 'var' or access mode",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "write 'sub' or 'pkg' before 'var' or access mode",
+                    ))
                 }
                 let name = State::parse_name(mut p, Some(Word::Value), false)?
                 let ty = if !pattern && State::is_text(ref p, "|>") {
@@ -1754,13 +1697,11 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
                 State::skip_lines(mut p)
                 let cur_t = State::text(ref p)
                 if cur_t == "@" || cur_t == "&" {
-                    return Err(
-                        Diag::error(
-                            Code::E0333,
-                            cur_span(ref p),
-                            "field effect/state belongs on a callable type",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0333,
+                        cur_span(ref p),
+                        "field effect/state belongs on a callable type",
+                    ))
                 }
                 let default = if !pattern && State::eat_text(mut p, "=") {
                     Some(parse_expr(mut p)?)
@@ -1817,7 +1758,7 @@ fn parse_mapped_mode_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
 
 fn is_type_storage_pat_stop(k: Kind) -> bool {
     match k {
-        Kind::RightBracket
+        | Kind::RightBracket
         | Kind::Comma
         | Kind::RightParen
         | Kind::Gt
@@ -1895,15 +1836,13 @@ fn parse_pattern_let_storage(
         if let Some(second_path) = parse_let_storage_path(mut p) {
             State::commit(mut p, cp2)
             State::commit(mut p, cp)
-            return Storage::(
-                .{
-                    slot_path: first_path,
-                    mode_path: second_path,
-                    bind_slot: true,
-                    bind_mode: true,
-                    ..Nodes::plain_storage()::_,
-                },
-            )
+            return Storage::(.{
+                slot_path: first_path,
+                mode_path: second_path,
+                bind_slot: true,
+                bind_mode: true,
+                ..Nodes::plain_storage()::_,
+            })
         }
         State::rollback(mut p, cp2)
     }
@@ -1924,16 +1863,17 @@ fn parse_type_storage(
         return parse_storage(mut p, true)
     }
     if State::is_text(ref p, "var") {
-        return Err(
-            Diag::error(Code::E0356, cur_span(ref p), "array and map elements cannot be var"),
-        )
+        return Err(Diag::error(
+            Code::E0356,
+            cur_span(ref p),
+            "array and map elements cannot be var",
+        ))
     }
     let (mode, mode_span) = State::parse_mode_spanned(mut p, storage_modes())
     let cur_k = State::current(ref p).kind
     let next_is_bracket_follow = match State::peek_token(ref p, 1) {
-        Some(
-            t,
-        ) -> t.kind == Kind::RightBracket || t.kind == Kind::Semi || t.kind == Kind::ColonColon
+        Some(t) ->
+            t.kind == Kind::RightBracket || t.kind == Kind::Semi || t.kind == Kind::ColonColon
         None -> false
     }
     let mode_path = match {
@@ -1962,18 +1902,14 @@ fn parse_type_storage(
         }
         _ -> None
     }
-    Ok(
-        Storage::(
-            .{
-                variable: false,
-                mode,
-                mode_path,
-                keyword_span: None,
-                mode_span,
-                ..Nodes::plain_storage()::_,
-            },
-        ),
-    )
+    Ok(Storage::(.{
+        variable: false,
+        mode,
+        mode_path,
+        keyword_span: None,
+        mode_span,
+        ..Nodes::plain_storage()::_,
+    }))
 }
 
 fn parse_type_pattern_path(mut p: Parser) -> new !<Path, Diagnostic> {
@@ -2025,7 +1961,7 @@ fn is_generic_mode_start(via p: Parser) -> bool {
         return true
     }
     match State::current(p).kind {
-        Kind::Keyword(Kw::Let)
+        | Kind::Keyword(Kw::Let)
         | Kind::Keyword(Kw::Var)
         | Kind::Keyword(Kw::Mut)
         | Kind::Keyword(Kw::Ref) -> true
@@ -2157,16 +2093,14 @@ fn parse_generic_param(mut p: Parser) -> new !<GenericParam, Diagnostic> {
         } else {
             None
         }
-        return Ok(
-            GenericParam.{
-                name,
-                is_effect: true,
-                direct_only,
-                bound: [],
-                guards: [],
-                default,
-            },
-        )
+        return Ok(GenericParam.{
+            name,
+            is_effect: true,
+            direct_only,
+            bound: [],
+            guards: [],
+            default,
+        })
     }
     let name = State::parse_name(mut p, None, false)?
     let mut bound: []TypeId = []
@@ -2174,13 +2108,11 @@ fn parse_generic_param(mut p: Parser) -> new !<GenericParam, Diagnostic> {
     if State::eat_text(mut p, ":") {
         let cur_t = State::text(ref p)
         if cur_t == "@" || cur_t == "&" {
-            return Err(
-                Diag::error(
-                    Code::E0334,
-                    cur_span(ref p),
-                    "effect or state cannot be a generic bound",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0334,
+                cur_span(ref p),
+                "effect or state cannot be a generic bound",
+            ))
         }
         recur @diverge {
             Array::push(mut bound, parse_type_prefix(mut p, false)?)
@@ -2292,24 +2224,15 @@ fn precedence(op: str) -> new ?(int, Assoc) {
         "&&" -> Some(4, Assoc::Left)
         "||" -> Some(3, Assoc::Left)
         "??" -> Some(2, Assoc::Right)
-        "="
-        | "+="
-        | "-="
-        | "*="
-        | "/="
-        | "%="
-        | "&="
-        | "|="
-        | "^="
-        | "<<="
-        | ">>=" -> Some(1, Assoc::Non)
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ->
+            Some(1, Assoc::Non)
         _ -> None
     }
 }
 
 fn is_static_forbidden_op(op: str) -> bool {
     match op {
-        "|"
+        | "|"
         | ".."
         | "..="
         | "|>"
@@ -2403,13 +2326,11 @@ fn parse_expr_tail(
                 Some(t) -> t.span
                 None -> cur_span(ref p)
             }
-            return Err(
-                Diag::error(
-                    code,
-                    SpanMod::join(cur_span(ref p), end_sp),
-                    "non-associative operators require parentheses",
-                ),
-            )
+            return Err(Diag::error(
+                code,
+                SpanMod::join(cur_span(ref p), end_sp),
+                "non-associative operators require parentheses",
+            ))
         }
         previous_nonassoc = if assoc == Assoc::Non { Some(power) } else { None }
         let safe_count = if op_count < 1 { 1 } else { op_count }
@@ -2422,13 +2343,11 @@ fn parse_expr_tail(
             "|>" -> parse_pipe_rhs(mut p, left, op_span, context)?
             ".." | "..=" -> {
                 if !context.allow_range && !context.slice && !context.in_range {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            op_span,
-                            "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        op_span,
+                        "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
+                    ))
                 }
                 let inclusive = op_str == "..="
                 let at_open_end = (context.slice && State::is_text(ref p, "]")) ||
@@ -2438,13 +2357,11 @@ fn parse_expr_tail(
                                 (State::at_end(ref p, ">") || State::is_text(ref p, "->")))))
                 let end = if at_open_end {
                     if inclusive && !context.slice {
-                        return Err(
-                            Diag::error(
-                                Code::E0120,
-                                op_span,
-                                "inclusive range '..=' requires an upper bound",
-                            ),
-                        )
+                        return Err(Diag::error(
+                            Code::E0120,
+                            op_span,
+                            "inclusive range '..=' requires an upper bound",
+                        ))
                     }
                     None
                 } else {
@@ -2462,13 +2379,11 @@ fn parse_expr_tail(
                             _,
                             _,
                         ) ->
-                            return Err(
-                                Diag::error(
-                                    Code::E0120,
-                                    rnode.span,
-                                    "control transfer is not allowed in '??' fallback; use 'let ... else {{ ... }}'",
-                                ),
-                            )
+                            return Err(Diag::error(
+                                Code::E0120,
+                                rnode.span,
+                                "control transfer is not allowed in '??' fallback; use 'let ... else {{ ... }}'",
+                            ))
                         _ -> ()
                     }
                 }
@@ -2513,21 +2428,17 @@ fn parse_prefix(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic
                 )?
                 State::skip_lines(mut p)
                 let body = parse_block(mut p)?
-                return Ok(
-                    Arena::add_expr(
-                        mut p.ast,
-                        join_last(ref p, tok_sp),
-                        Expr::MetaBlock(deps, body),
-                    ),
-                )
+                return Ok(Arena::add_expr(
+                    mut p.ast,
+                    join_last(ref p, tok_sp),
+                    Expr::MetaBlock(deps, body),
+                ))
             }
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "meta expression requires whitespace before '('; tight 'meta(...)' is reserved for declaration metadata",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "meta expression requires whitespace before '('; tight 'meta(...)' is reserved for declaration metadata",
+            ))
         }
         State::skip_lines(mut p)
         let value = parse_expression(mut p, PREC_UNARY, context)?
@@ -2658,20 +2569,18 @@ fn parse_postfix(
             }
             !context.static_only && State::is_text(ref p, "\\") -> {
                 let cl = parse_closure(mut p, context)?
-                Some(
-                    Expr::Call(
-                        value,
-                        [
-                            Argument.{
-                                name: None,
-                                mode: Mode::Plain,
-                                mode_span: None,
-                                pipe_span: None,
-                                value: cl,
-                            },
-                        ],
-                    ),
-                )
+                Some(Expr::Call(
+                    value,
+                    [
+                        Argument.{
+                            name: None,
+                            mode: Mode::Plain,
+                            mode_span: None,
+                            pipe_span: None,
+                            value: cl,
+                        },
+                    ],
+                ))
             }
             _ -> None
         }
@@ -2734,13 +2643,11 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
         let sp = cur_span(ref p)
         let txt = State::text(ref p)
         if !all_ascii_digits(txt) {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    sp,
-                    "tuple index must be a plain decimal integer without prefix or underscores",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                sp,
+                "tuple index must be a plain decimal integer without prefix or underscores",
+            ))
         }
         let bumped = State::bump_span(mut p)
         return Ok(Member::Index(State::owned_name_from_span(ref p, bumped)), None)
@@ -2752,25 +2659,21 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
             return Err(Diag::error(Code::E0120, sp, "tuple index must be a plain decimal integer"))
         }
         if !all_ascii_digits(first) || !all_ascii_digits(second) {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    sp,
-                    "tuple index must be a plain decimal integer without underscores or exponent",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                sp,
+                "tuple index must be a plain decimal integer without underscores or exponent",
+            ))
         }
         let _ = State::bump_span(mut p)
         let first_len = len(String::encode_utf8(first))
         let first_span = SpanMod::make_span(sp.file, sp.start, sp.start + first_len)
         let second_span = SpanMod::make_span(sp.file, sp.start + first_len + 1, sp.end)
         p.last = second_span
-        return Ok(
-            (
-                Member::Index(Ids::spanned(first, first_span)),
-                Some(Member::Index(Ids::spanned(second, second_span))),
-            ),
-        )
+        return Ok((
+            Member::Index(Ids::spanned(first, first_span)),
+            Some(Member::Index(Ids::spanned(second, second_span))),
+        ))
     }
     let want_word = if type_member { None } else { Some(Word::Value) }
     Ok(Member::Name(State::parse_name(mut p, want_word, false)?), None)
@@ -2778,7 +2681,7 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
 
 fn is_expr_literal_kind(k: Kind) -> bool {
     match k {
-        Kind::Int
+        | Kind::Int
         | Kind::Char
         | Kind::Float
         | Kind::Bool
@@ -2817,11 +2720,10 @@ fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> 
             Kind::Keyword(Kw::In) -> parse_in_expr(mut p)?
             Kind::StringStart -> return parse_string(mut p)
             _ if is_expr_literal_kind(k) -> Expr::LiteralExpr(parse_literal(mut p)?)
-            Kind::Ident(IdentKind::Pascal)
+            | Kind::Ident(IdentKind::Pascal)
             | Kind::Ident(IdentKind::Constant)
-            | Kind::Ident(
-                IdentKind::Value,
-            ) -> Expr::PathExpr(parse_path(mut p, Angle::ExprAngle, false)?)
+            | Kind::Ident(IdentKind::Value) ->
+                Expr::PathExpr(parse_path(mut p, Angle::ExprAngle, false)?)
             _ -> return Err(State::unexpected(ref p, "expected static expression"))
         }
         return Ok(Arena::add_expr(mut p.ast, join_last(ref p, start), expr))
@@ -2882,10 +2784,11 @@ fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> 
                 let n_el = len(elems)
                 match {
                     n_el == 0 -> Expr::Unit
-                    n_el ==
-                        1 -> return Ok(
-                        Arena::add_group(mut p.ast, join_last(ref p, start), elems[0]),
-                    )
+                    n_el == 1 -> return Ok(Arena::add_group(
+                        mut p.ast,
+                        join_last(ref p, start),
+                        elems[0],
+                    ))
                     _ -> Expr::TupleExpr(elems)
                 }
             }
@@ -2935,29 +2838,27 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     var allow_diverge = false
     if State::at_kind(ref p, Kind::At) {
         let is_tight_diverge = match State::peek_token(ref p, 1) {
-            Some(
-                t,
-            ) ->
+            Some(t) ->
                 t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
                     Token::token_text(p.source, t) == "diverge"
             None -> false
         }
         if !is_tight_diverge {
-            return Err(
-                Diag::error(Code::E0120, cur_span(ref p), "expected '@diverge' after 'recur'"),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "expected '@diverge' after 'recur'",
+            ))
         }
         let _ = State::bump_span(mut p)
         let _ = State::bump_span(mut p)
         allow_diverge = true
         if State::tight_text(ref p, "(") {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
+            ))
         }
     }
     State::skip_lines(mut p)
@@ -2972,25 +2873,21 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
                 ExprContext.{ stop_at_as: true, allow_range: true, ..State::default_expr_ctx() },
             )?
             if !State::is_text(ref p, "as") && started_with_paren && len(ref inits) == 0 {
-                return Err(
-                    Diag::error(
-                        Code::E0124,
-                        cur_span(ref p),
-                        "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0124,
+                    cur_span(ref p),
+                    "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
+                ))
             }
             State::require_text(mut p, "as")?
             State::skip_lines(mut p)
             let pat = parse_pattern_for_recur(mut p)?
             if let Some(var_sp) = pattern_var_span(ref p, pat) {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        var_sp,
-                        "'var' is not allowed on recur state bindings; update state via recur(...)",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    var_sp,
+                    "'var' is not allowed on recur state bindings; update state via recur(...)",
+                ))
             }
             Array::push(mut inits, RecurInit.{ value, mode, mode_span, pattern: pat })
             if State::eat_text(mut p, ",") {
@@ -3025,50 +2922,38 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
             Ok(Arena::expr(ref p.ast, id).value)
         }
         _ if is_expr_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal(mut p)?))
-        Kind::Ident(
-            IdentKind::Wildcard,
-        ) ->
-            Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
-                ),
-            )
-        Kind::Keyword(
-            Kw::Let,
-        ) ->
-            Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
-                ),
-            )
-        Kind::Ident(IdentKind::Pascal)
+        Kind::Ident(IdentKind::Wildcard) ->
+            Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
+            ))
+        Kind::Keyword(Kw::Let) ->
+            Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
+            ))
+        | Kind::Ident(IdentKind::Pascal)
         | Kind::Ident(IdentKind::Constant)
         | Kind::Ident(IdentKind::Value)
         | Kind::Primitive(_) -> {
             let path = parse_path(mut p, Angle::ExprAngle, true)?
             if State::is_text(ref p, "::") && State::next_text(ref p) == "(" {
                 if !State::tight_text(ref p, "::") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "nominal wrap requires tightly attached '::('",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "nominal wrap requires tightly attached '::('",
+                    ))
                 }
                 let _ = State::bump_span(mut p)
                 if !State::tight_text(ref p, "(") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "nominal wrap requires tightly attached '::('",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "nominal wrap requires tightly attached '::('",
+                    ))
                 }
                 let _ = State::open_delim(mut p, "(", ")", Layout::List)?
                 let args = State::parse_list(mut p, ")", \mut pr -> parse_argument(mut pr))?
@@ -3076,23 +2961,19 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
             }
             if State::is_text(ref p, "::") && State::next_text(ref p) == "[" {
                 if !State::tight_text(ref p, "::") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "dynamic member lookup requires tightly attached '::['",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "dynamic member lookup requires tightly attached '::['",
+                    ))
                 }
                 let _ = State::bump_span(mut p)
                 if !State::tight_text(ref p, "[") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "dynamic member lookup requires tightly attached '::['",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "dynamic member lookup requires tightly attached '::['",
+                    ))
                 }
                 let _ = State::open_delim(mut p, "[", "]", Layout::List)?
                 let member = parse_expr(mut p)?
@@ -3115,13 +2996,11 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
 fn parse_in_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     let _ = State::bump_span(mut p)
     if !State::tight_text(ref p, "(") {
-        return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                "'in' requires tightly attached '(' as 'in(value, target)'",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "'in' requires tightly attached '(' as 'in(value, target)'",
+        ))
     }
     let _ = State::open_delim(mut p, "(", ")", Layout::List)?
     State::skip_lines(mut p)
@@ -3140,13 +3019,11 @@ fn parse_in_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
 fn parse_in_expr_piped(mut p: Parser, value: ExprId, pipe_span: Span) -> new !<Expr, Diagnostic> {
     let _ = State::bump_span(mut p)
     if !State::tight_text(ref p, "(") {
-        return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                "piped 'in' requires tightly attached '(' as 'value |> in(target)'",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "piped 'in' requires tightly attached '(' as 'value |> in(target)'",
+        ))
     }
     let _ = State::open_delim(mut p, "(", ")", Layout::List)?
     State::skip_lines(mut p)
@@ -3176,13 +3053,11 @@ fn parse_derive_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
         let base = parse_expr(mut p)?
         State::skip_lines(mut p)
         if !State::eat_text(mut p, ",") {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "derive(...) requires a draft binding name as 'derive(expr, name) {{ ... }}'",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "derive(...) requires a draft binding name as 'derive(expr, name) {{ ... }}'",
+            ))
         }
         State::skip_lines(mut p)
         let draft = parse_derive_draft_name(
@@ -3198,25 +3073,21 @@ fn parse_derive_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
         return Ok(Expr::DeriveExpr(base, draft, body, false, None))
     }
     if State::is_text(ref p, "(") {
-        return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                "'derive(...)' requires tightly attached '(' as 'derive(expr, name) {{ ... }}'",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "'derive(...)' requires tightly attached '(' as 'derive(expr, name) {{ ... }}'",
+        ))
     }
     if State::at_kind(ref p, Kind::Ident(IdentKind::Value)) {
         let (txt, sp) = State::bump_text_span(mut p)
         let draft = Name::(.{ value: txt, span: sp })
         if State::is_text(ref p, ".") || State::is_text(ref p, "[") || State::is_text(ref p, "::") {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "shorthand 'derive name {{ ... }}' only accepts a local identifier; use 'derive(expr, draft) {{ ... }}' or 'expr |> derive(draft) {{ ... }}'",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "shorthand 'derive name {{ ... }}' only accepts a local identifier; use 'derive(expr, draft) {{ ... }}' or 'expr |> derive(draft) {{ ... }}'",
+            ))
         }
         let seg = Nodes::make_segment(draft, [])
         let path = Nodes::make_path([seg], sp)
@@ -3225,13 +3096,11 @@ fn parse_derive_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
         let body = parse_block(mut p)?
         return Ok(Expr::DeriveExpr(base, draft, body, true, None))
     }
-    Err(
-        Diag::error(
-            Code::E0120,
-            cur_span(ref p),
-            "expected local identifier or '(expr, name)' after 'derive'",
-        ),
-    )
+    Err(Diag::error(
+        Code::E0120,
+        cur_span(ref p),
+        "expected local identifier or '(expr, name)' after 'derive'",
+    ))
 }
 
 fn parse_derive_expr_piped(
@@ -3241,13 +3110,11 @@ fn parse_derive_expr_piped(
 ) -> new !<Expr, Diagnostic> {
     let _ = State::bump_span(mut p)
     if !State::tight_text(ref p, "(") {
-        return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                "piped 'derive' requires tightly attached '(' as 'value |> derive(name) {{ ... }}'",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "piped 'derive' requires tightly attached '(' as 'value |> derive(name) {{ ... }}'",
+        ))
     }
     let _ = State::open_delim(mut p, "(", ")", Layout::List)?
     State::skip_lines(mut p)
@@ -3301,13 +3168,11 @@ fn parse_if_expr(mut p: Parser, is_meta: bool, _context: ExprContext) -> new !<E
         State::skip_lines(mut p)
         if State::is_text(ref p, "if") ||
             (State::is_text(ref p, "meta") && State::next_text(ref p) == "if") {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "'else if' is not supported; use 'match {{ cond1 -> ...; cond2 -> ...; _ -> ... }}' (or 'meta match {{ ... }}') for multi-way branches",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'else if' is not supported; use 'match {{ cond1 -> ...; cond2 -> ...; _ -> ... }}' (or 'meta match {{ ... }}') for multi-way branches",
+            ))
         }
         Some(parse_block(mut p)?)
     } else {
@@ -3330,6 +3195,9 @@ fn parse_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic> {
     let mut arms: []MatchArm = []
     recur @diverge {
         if !State::is_text(ref p, "}}") {
+            if State::eat_text(mut p, "|") {
+                State::skip_lines(mut p)
+            }
             let pat = parse_pattern(mut p, true)?
             let guard = if State::eat_text(mut p, "if") {
                 Some(parse_condition(mut p)?)
@@ -3382,9 +3250,11 @@ fn parse_guard_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnosti
     }
     let helpers: []StmtId = if State::eat_text(mut p, "where") {
         if State::is_text(ref p, "{{") {
-            return Err(
-                Diag::error(Code::E0120, cur_span(ref p), "'where' clauses do not use '{{ ... }}'"),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'where' clauses do not use '{{ ... }}'",
+            ))
         }
         parse_sequence(mut p, Some("}}"), DeclContext::GuardWhere)?
     } else {
@@ -3409,20 +3279,23 @@ fn parse_with_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
         }
     }
     if len(ref handlers) == 0 {
-        return Err(
-            State::unexpected(ref p, "expected at least one handler arm in 'with {{ ... }}'"),
-        )
+        return Err(State::unexpected(
+            ref p,
+            "expected at least one handler arm in 'with {{ ... }}'",
+        ))
     }
     if State::is_text(ref p, "}}") || State::is_text(ref p, "where") {
-        return Err(
-            State::unexpected(ref p, "'with {{ ... }}' block requires a body after handler arms"),
-        )
+        return Err(State::unexpected(
+            ref p,
+            "'with {{ ... }}' block requires a body after handler arms",
+        ))
     }
     let statements = parse_sequence(mut p, Some("}}"), DeclContext::Block)?
     if len(statements) == 0 {
-        return Err(
-            State::unexpected(ref p, "'with {{ ... }}' block requires a body after handler arms"),
-        )
+        return Err(State::unexpected(
+            ref p,
+            "'with {{ ... }}' block requires a body after handler arms",
+        ))
     }
     let helpers: []StmtId = if State::eat_text(mut p, "where") {
         State::skip_lines(mut p)
@@ -3465,26 +3338,22 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
                 Cursor::is_glue_at(pr.tokens, idx, Kind::Question, Kind::Question)
         })
         if State::at_kind(ref p, Kind::PipePipe) {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "'||' cannot be combined with 'let' conditions; parenthesize boolean sub-expressions or split into separate branches",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'||' cannot be combined with 'let' conditions; parenthesize boolean sub-expressions or split into separate branches",
+            ))
         }
         if State::at_glue(ref p, Kind::Question, Kind::Question) {
             let end_sp = match State::peek_token(ref p, 1) {
                 Some(t) -> t.span
                 None -> cur_span(ref p)
             }
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    SpanMod::join(cur_span(ref p), end_sp),
-                    "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                SpanMod::join(cur_span(ref p), end_sp),
+                "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
+            ))
         }
         return Ok(Condition.{ items, span: join_last(ref p, start) })
     }
@@ -3775,9 +3644,8 @@ fn pattern_var_span(via p: Parser, id: PatternId) -> new ?Span {
     let node = Arena::pattern(ref p.ast, id)
     match node.value {
         Pattern::Binding(storage, _) if storage.variable -> Some(storage.keyword_span ?? node.span)
-        Pattern::TuplePat(items)
-        | Pattern::Wrap(_, items)
-        | Pattern::Or(items) -> pattern_list_var_span(p, items)
+        Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
+            pattern_list_var_span(p, items)
         Pattern::Slice(_, elems) -> pattern_list_var_span(p, elems)
         Pattern::Constructor(_, Some(items)) -> pattern_list_var_span(p, items)
         Pattern::RecordPat(fields, _) -> {
@@ -3834,13 +3702,11 @@ fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
                     let _ = State::bump_span(mut p)
                     let expr = parse_expr(mut p)?
                     if !State::at_kind(ref p, Kind::InterpolationEnd) {
-                        return Err(
-                            Diag::error(
-                                Code::E0112,
-                                cur_span(ref p),
-                                "expected the end of interpolation",
-                            ),
-                        )
+                        return Err(Diag::error(
+                            Code::E0112,
+                            cur_span(ref p),
+                            "expected the end of interpolation",
+                        ))
                     }
                     let _ = State::bump_span(mut p)
                     Array::push(mut parts, StringPart::Interpolation(expr))
@@ -3977,7 +3843,7 @@ fn sync_statement(mut p: Parser, close: ?str, context: DeclContext) -> () {
 
 fn is_local_decl_context(context: DeclContext) -> bool {
     match context {
-        DeclContext::Block
+        | DeclContext::Block
         | DeclContext::BlockWhere
         | DeclContext::GuardWhere
         | DeclContext::SignatureWhere
@@ -4000,9 +3866,11 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
     }
     let top = context == DeclContext::Module || context == DeclContext::Sub
     if is_local_decl_context(context) && visibility != Visibility::Private {
-        return Err(
-            Diag::error(Code::E0120, start, "visibility modifier is not allowed in local scope"),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "visibility modifier is not allowed in local scope",
+        ))
     }
     if context == DeclContext::Module && p.kind == FileKind::Executable &&
         visibility != Visibility::Private {
@@ -4016,20 +3884,16 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
                 Some(t) -> t.kind == Kind::Keyword(Kw::TypeKw)
                 None -> false
             } {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    start,
-                    "meta modifier cannot be applied to a let type declaration",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "meta modifier cannot be applied to a let type declaration",
+            ))
         }
         let _ = State::bump_span(mut p)
     }
     let combined_let_linear = match State::peek_token(ref p, 2) {
-        Some(
-            t,
-        ) ->
+        Some(t) ->
             t.kind == Kind::Keyword(Kw::TypeKw) &&
                 ((State::at_kind(ref p, Kind::Keyword(Kw::Let)) &&
                     State::next_text(ref p) == "linear") ||
@@ -4041,13 +3905,11 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
         None -> false
     }
     if combined_let_linear {
-        return Err(
-            Diag::error(
-                Code::E0120,
-                start,
-                "cannot combine 'let' and 'linear' on a type declaration",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "cannot combine 'let' and 'linear' on a type declaration",
+        ))
     }
     let type_mod = Token::contextual_type_modifier_at(p.tokens, p.source, Cursor::pos(ref p.cur))
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
@@ -4056,41 +3918,31 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
     let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
     let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
     if context == DeclContext::Block && is_decl {
-        return Err(
-            Diag::error(
-                Code::E0703,
-                start,
-                "local declaration belongs in a trailing where clause",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0703,
+            start,
+            "local declaration belongs in a trailing where clause",
+        ))
     }
     if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub") {
-        return Err(
-            Diag::error(Code::E0702, start, "invalid declaration in block where clause"),
-        )
+        return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
     }
     if context == DeclContext::GuardWhere && ((!is_decl && cur_t != "let") || cur_t == "sub") {
-        return Err(
-            Diag::error(
-                Code::E0702,
-                start,
-                "guard match where clause only admits immutable let bindings and local declarations",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0702,
+            start,
+            "guard match where clause only admits immutable let bindings and local declarations",
+        ))
     }
     if context == DeclContext::SignatureWhere && (!is_decl || cur_t == "sub" || cur_t == "eff") {
-        return Err(
-            Diag::error(Code::E0704, start, "invalid declaration in signature where clause"),
-        )
+        return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
     }
     if context == DeclContext::LoopWhere && !is_type_decl {
-        return Err(
-            Diag::error(
-                Code::E0704,
-                start,
-                "loop where clause only admits static invariants and local type declarations",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0704,
+            start,
+            "loop where clause only admits static invariants and local type declarations",
+        ))
     }
     let with_is_stmt = cur_t == "with" && !top &&
         {
@@ -4102,13 +3954,11 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
             if State::next_text(ref p) == "main" &&
                 (is_meta || context == DeclContext::Sub ||
                     (context == DeclContext::Module && p.kind != FileKind::Executable)) {
-                return Err(
-                    Diag::error(
-                        Code::E0904,
-                        start,
-                        "main must be an ordinary function in the executable root",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0904,
+                    start,
+                    "main must be an ordinary function in the executable root",
+                ))
             }
             StmtKind::Function(parse_function(mut p, is_meta, false, false)?)
         }
@@ -4132,9 +3982,7 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
         cur_t == "eff" -> parse_effect(mut p)?
         cur_t == "use" -> {
             let is_res = match State::peek_token(ref p, 1) {
-                Some(
-                    t,
-                ) ->
+                Some(t) ->
                     t.kind == Kind::StringStart || t.kind == Kind::RawString ||
                         t.kind == Kind::Bytes ||
                         t.kind == Kind::RawBytes
@@ -4143,13 +3991,11 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
             if is_res {
                 if context != DeclContext::Module && context != DeclContext::Sub &&
                     context != DeclContext::Snippet {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            start,
-                            "declarative resource embedding is only allowed at module or sub level",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        start,
+                        "declarative resource embedding is only allowed at module or sub level",
+                    ))
                 }
                 StmtKind::Resource(parse_resource_decl(mut p)?)
             } else {
@@ -4175,18 +4021,15 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
                 StmtKind::WithExpr(expr, expr)
             }
         }
-        !top && visibility == Visibility::Private &&
-            len(attrs) == 0 -> StmtKind::ExprStmt(parse_expr(mut p)?)
+        !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
+            parse_expr(mut p)?,
+        )
         _ -> return Err(State::unexpected(ref p, "expected a declaration"))
     }
     let forbids_attrs = match kind {
-        StmtKind::Binding(_)
-        | StmtKind::Import(_)
-        | StmtKind::Resource(_)
-        | StmtKind::Defer(_) -> true
-        StmtKind::TypeDeclStmt(
-            decl,
-        ) ->
+        StmtKind::Binding(_) | StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Defer(_) ->
+            true
+        StmtKind::TypeDeclStmt(decl) ->
             decl.kind == TypeKind::Alias &&
                 match decl.definition {
                     TypeDefinition::Sum(_) -> false
@@ -4226,9 +4069,10 @@ fn parse_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
         if State::is_text(ref p, "meta") && State::next_text(ref p) == "(" {
             let _ = State::bump_span(mut p)
             if !State::tight_text(ref p, "(") {
-                return Err(
-                    State::unexpected(ref p, "metadata requires tightly attached parentheses"),
-                )
+                return Err(State::unexpected(
+                    ref p,
+                    "metadata requires tightly attached parentheses",
+                ))
             }
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
             let more = State::parse_list(mut p, ")", \mut pr -> parse_expr(mut pr))?
@@ -4305,9 +4149,11 @@ fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
     })
     if State::eat_text(mut p, "where") {
         if State::is_text(ref p, "{{") {
-            return Err(
-                Diag::error(Code::E0120, cur_span(ref p), "'where' clauses do not use '{{ ... }}'"),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'where' clauses do not use '{{ ... }}'",
+            ))
         }
         let _ = State::separators(mut p)
         recur @diverge {
@@ -4325,13 +4171,11 @@ fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
                     State::is_text(
                         ref p,
                         "->",
-                    ) -> return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "loop where clauses use invariants without '->'",
-                        ),
-                    )
+                    ) -> return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "loop where clauses use invariants without '->'",
+                    ))
                     _ -> {
                         let stmt = parse_statement_nested(mut p, DeclContext::LoopWhere)?
                         Array::push(mut helpers, stmt)
@@ -4490,21 +4334,19 @@ fn parse_signature(
         let base = parse_type_union(mut p, false)?
         parse_guarded_type_slot(mut p, Some(base))?
     }
-    Ok(
-        Signature.{
-            is_ctl,
-            params,
-            params_close_span,
-            obligations,
-            arrow_span,
-            result_mode,
-            result_mode_span,
-            result_sources,
-            result,
-            guards,
-            where_proofs: [],
-        },
-    )
+    Ok(Signature.{
+        is_ctl,
+        params,
+        params_close_span,
+        obligations,
+        arrow_span,
+        result_mode,
+        result_mode_span,
+        result_sources,
+        result,
+        guards,
+        where_proofs: [],
+    })
 }
 
 fn parse_parameter(mut p: Parser, named: bool, types_only: bool) -> new !<Parameter, Diagnostic> {
@@ -4587,7 +4429,7 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                 recur()
             }
             let is_eff = match cur_tok.kind {
-                Kind::Ident(IdentKind::Value)
+                | Kind::Ident(IdentKind::Value)
                 | Kind::Ident(IdentKind::Pascal)
                 | Kind::Ident(IdentKind::Constant)
                 | Kind::Primitive(_) -> true
@@ -4605,13 +4447,11 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
         if State::eat_text(mut p, "&") {
             let start = last_span(ref p)
             if State::tight_kind(ref p, Kind::Keyword(Kw::Mut)) {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        SpanMod::join(start, cur_span(ref p)),
-                        "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    SpanMod::join(start, cur_span(ref p)),
+                    "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
+                ))
             }
             let cur_tok = State::current(ref p)
             let kind: ?StateKind = match {
@@ -4622,12 +4462,10 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                 cur_tok.tight_left -> {
                     let k: ?StateKind = match cur_tok.kind {
                         Kind::Keyword(Kw::Return) -> Some(StateKind::Return)
-                        Kind::Ident(
-                            IdentKind::Value,
-                        ) if State::text(ref p) == "capture" -> Some(StateKind::Capture)
-                        Kind::Ident(
-                            IdentKind::Value,
-                        ) if State::text(ref p) == "up" -> Some(StateKind::Environment)
+                        Kind::Ident(IdentKind::Value) if State::text(ref p) == "capture" ->
+                            Some(StateKind::Capture)
+                        Kind::Ident(IdentKind::Value) if State::text(ref p) == "up" ->
+                            Some(StateKind::Environment)
                         _ -> None
                     }
                     if k != None {
@@ -4707,66 +4545,58 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
             State::is_text(
                 ref p,
                 "->",
-            ) -> return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                if is_let {
-                    "let type cannot declare a builtin type function"
-                } else {
-                    "linear type cannot declare a builtin type function"
-                },
-            ),
-        )
+            ) -> return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            if is_let {
+                "let type cannot declare a builtin type function"
+            } else {
+                "linear type cannot declare a builtin type function"
+            },
+        ))
         State::eat_text(mut p, "=") -> {
             if is_linear {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        last_span(ref p),
-                        "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name {{ ... }}'",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    last_span(ref p),
+                    "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name {{ ... }}'",
+                ))
             }
             if is_let {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        last_span(ref p),
-                        "let type does not use '='; write 'let type Name(Underlying)' or 'let type Name {{ ... }}'",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    last_span(ref p),
+                    "let type does not use '='; write 'let type Name(Underlying)' or 'let type Name {{ ... }}'",
+                ))
             }
             State::skip_lines(mut p)
             let def = if State::eat_text(mut p, "\\") {
                 if len(generics) > 0 {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            last_span(ref p),
-                            "type function cannot also declare angle generic parameters",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        last_span(ref p),
+                        "type function cannot also declare angle generic parameters",
+                    ))
                 }
                 let mut params: []GenericParam = []
                 recur @diverge {
                     let param = parse_generic_param(mut p)?
                     if starts_with_ascii_lower(param.name.value) && len(param.bound) == 0 &&
                         len(param.guards) == 0 {
-                        return Err(
-                            Diag::error(
-                                Code::E0544,
-                                param.name.span,
-                                "value type-function parameter requires a type or guard",
-                            ),
-                        )
+                        return Err(Diag::error(
+                            Code::E0544,
+                            param.name.span,
+                            "value type-function parameter requires a type or guard",
+                        ))
                     }
                     Array::push(mut params, param)
                     let ct = State::text(ref p)
                     if ct == "@" || ct == "&" {
-                        return Err(
-                            Diag::error(Code::E0335, cur_span(ref p), "type functions are pure"),
-                        )
+                        return Err(Diag::error(
+                            Code::E0335,
+                            cur_span(ref p),
+                            "type functions are pure",
+                        ))
                     }
                     if State::eat_text(mut p, ",") && !State::is_text(ref p, "->") {
                         recur()
@@ -4776,15 +4606,16 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
                 State::skip_lines(mut p)
                 TypeDefinition::TypeFunction(params, parse_expr(mut p)?)
             } else {
+                if State::eat_text(mut p, "|") {
+                    State::skip_lines(mut p)
+                }
                 let d = parse_data_type_definition(mut p)?
                 if State::is_text(ref p, "|>") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "type aliases cannot carry static invariants; use a nominal type 'type Name(T) |> ...'",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "type aliases cannot carry static invariants; use a nominal type 'type Name(T) |> ...'",
+                    ))
                 }
                 d
             }
@@ -4800,13 +4631,11 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
             let variants = parse_sum_variants(mut p)?
             State::close_delim(mut p, "}}")?
             if State::is_text(ref p, "|>") {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        cur_span(ref p),
-                        "sum types cannot carry static invariants",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    cur_span(ref p),
+                    "sum types cannot carry static invariants",
+                ))
             }
             (TypeKind::Alias, rv, TypeDefinition::Sum(variants), [])
         }
@@ -4814,29 +4643,27 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
         State::is_text(
             ref p,
             "|>",
-        ) -> return Err(
-            Diag::error(Code::E0120, cur_span(ref p), "unit types cannot carry static invariants"),
-        )
+        ) -> return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "unit types cannot carry static invariants",
+        ))
         State::at_kind(ref p, Kind::Newline) || State::at_kind(ref p, Kind::Eof) || cur_t == ";" ||
             cur_t == "}}" -> {
             if is_let {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        name.span,
-                        "unit nominal type is already a value type; omit 'let'",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    name.span,
+                    "unit nominal type is already a value type; omit 'let'",
+                ))
             }
             (TypeKind::Nominal, RepVisibility::Transparent, TypeDefinition::Unit, [])
         }
-        _ -> return Err(
-            Diag::error(
-                Code::E0120,
-                cur_span(ref p),
-                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{{ ... }})'",
-            ),
-        )
+        _ -> return Err(Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{{ ... }})'",
+        ))
     }
     Ok(TypeDecl.{ name, kind, rep_vis, is_linear, is_let, generics, definition, guards })
 }
@@ -4859,54 +4686,44 @@ fn parse_nominal_type_payload(
         return match rv {
             RepVisibility::Sub -> {
                 if p.kind != FileKind::Interface {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            full_span,
-                            "bodyless sealed '(sub)' type declarations are not allowed in source files",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        full_span,
+                        "bodyless sealed '(sub)' type declarations are not allowed in source files",
+                    ))
                 }
                 if State::is_text(ref p, "|>") {
-                    return Err(
-                        Diag::error(
-                            Code::E0120,
-                            cur_span(ref p),
-                            "bodyless sealed types cannot carry static invariants",
-                        ),
-                    )
+                    return Err(Diag::error(
+                        Code::E0120,
+                        cur_span(ref p),
+                        "bodyless sealed types cannot carry static invariants",
+                    ))
                 }
                 Ok(TypeKind::Nominal, rv, TypeDefinition::Sealed, [])
             }
             RepVisibility::Package ->
-                Err(
-                    Diag::error(
-                        Code::E0120,
-                        full_span,
-                        "bodyless sealed type must use '(sub)', not '(pkg)'",
-                    ),
-                )
+                Err(Diag::error(
+                    Code::E0120,
+                    full_span,
+                    "bodyless sealed type must use '(sub)', not '(pkg)'",
+                ))
             RepVisibility::Transparent ->
-                Err(
-                    Diag::error(
-                        Code::E0120,
-                        full_span,
-                        "empty nominal payload; omit parentheses for a unit nominal type",
-                    ),
-                )
+                Err(Diag::error(
+                    Code::E0120,
+                    full_span,
+                    "empty nominal payload; omit parentheses for a unit nominal type",
+                ))
         }
     }
     let elements = State::parse_list(mut p, ")", \mut pr -> {
         let ct0 = State::text(ref pr)
         if ct0 == "@" || ct0 == "&" {
             let code = if ct0 == "@" { Code::E0330 } else { Code::E0331 }
-            return Err(
-                Diag::error(
-                    code,
-                    cur_span(ref pr),
-                    "effect and state clauses cannot be used as data representations",
-                ),
-            )
+            return Err(Diag::error(
+                code,
+                cur_span(ref pr),
+                "effect and state clauses cannot be used as data representations",
+            ))
         }
         let storage_span = cur_span(ref pr)
         let storage = parse_storage(mut pr, false)?
@@ -4920,18 +4737,18 @@ fn parse_nominal_type_payload(
         let ty = ty_res?
         let ct1 = State::text(ref pr)
         if ct1 == "@" || ct1 == "&" {
-            return Err(
-                Diag::error(
-                    Code::E0333,
-                    cur_span(ref pr),
-                    "element effect/state belongs on a callable type",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0333,
+                cur_span(ref pr),
+                "element effect/state belongs on a callable type",
+            ))
         }
         if State::is_text(ref pr, "|") {
-            return Err(
-                Diag::error(Code::E0318, cur_span(ref pr), "untagged union is not a data type"),
-            )
+            return Err(Diag::error(
+                Code::E0318,
+                cur_span(ref pr),
+                "untagged union is not a data type",
+            ))
         }
         Ok(storage_span, storage, ty)
     })?
@@ -4939,23 +4756,19 @@ fn parse_nominal_type_payload(
     let count = len(elements)
     let ty = match count {
         0 ->
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    full_span,
-                    "empty nominal payload; omit parentheses for a unit nominal type",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                full_span,
+                "empty nominal payload; omit parentheses for a unit nominal type",
+            ))
         1 -> {
             let (storage_span, storage, only) = elements[0]
             if !Nodes::storage_is_plain(storage) {
-                return Err(
-                    Diag::error(
-                        Code::E0356,
-                        storage_span,
-                        "single nominal payload cannot carry a member storage mode",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0356,
+                    storage_span,
+                    "single nominal payload cannot carry a member storage mode",
+                ))
             }
             only
         }
@@ -4975,13 +4788,11 @@ fn parse_nominal_type_payload(
     }
     let ct = State::text(ref p)
     if ct == "@" || ct == "&" {
-        return Err(
-            Diag::error(
-                Code::E0613,
-                cur_span(ref p),
-                "type declaration cannot carry effect or state clauses",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0613,
+            cur_span(ref p),
+            "type declaration cannot carry effect or state clauses",
+        ))
     }
     let pipe_span = if State::is_text(ref p, "|>") { Some(cur_span(ref p)) } else { None }
     let (refined_ty, guards) = parse_guarded_type_slot(mut p, Some(ty))?
@@ -4997,24 +4808,20 @@ fn parse_data_type_definition(mut p: Parser) -> new !<TypeDefinition, Diagnostic
     let ct0 = State::text(ref p)
     if ct0 == "@" || ct0 == "&" {
         let code = if ct0 == "@" { Code::E0330 } else { Code::E0331 }
-        return Err(
-            Diag::error(
-                code,
-                cur_span(ref p),
-                "effect and state clauses cannot be used as data aliases",
-            ),
-        )
+        return Err(Diag::error(
+            code,
+            cur_span(ref p),
+            "effect and state clauses cannot be used as data aliases",
+        ))
     }
     let ty = parse_type_set(mut p, false)?
     let ct1 = State::text(ref p)
     if ct1 == "@" || ct1 == "&" {
-        return Err(
-            Diag::error(
-                Code::E0613,
-                cur_span(ref p),
-                "type alias cannot carry effect or state clauses",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0613,
+            cur_span(ref p),
+            "type alias cannot carry effect or state clauses",
+        ))
     }
     Ok(TypeDefinition::Data(ty))
 }
@@ -5076,13 +4883,11 @@ fn parse_resource_decl(mut p: Parser) -> new !<ResourceDecl, Diagnostic> {
     let k = State::current(ref p).kind
     if k == Kind::RawString || k == Kind::Bytes || k == Kind::RawBytes {
         let sp = State::bump_span(mut p)
-        return Err(
-            Diag::error(
-                Code::E0120,
-                sp,
-                "declarative resource path must be a plain double-quoted string literal",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0120,
+            sp,
+            "declarative resource path must be a plain double-quoted string literal",
+        ))
     }
     let expr_id = parse_string(mut p)?
     let expr_node = Arena::expr(ref p.ast, expr_id)
@@ -5095,24 +4900,20 @@ fn parse_resource_decl(mut p: Parser) -> new !<ResourceDecl, Diagnostic> {
                 None -> raw
             }
             if has_escape_or_control(inner) {
-                return Err(
-                    Diag::error(
-                        Code::E0120,
-                        path_span,
-                        "declarative resource path cannot contain escapes or control characters",
-                    ),
-                )
+                return Err(Diag::error(
+                    Code::E0120,
+                    path_span,
+                    "declarative resource path cannot contain escapes or control characters",
+                ))
             }
             inner
         }
         _ ->
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    path_span,
-                    "declarative resource path cannot contain string interpolation",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                path_span,
+                "declarative resource path cannot contain string interpolation",
+            ))
     }
     State::require_text(mut p, "as")?
     let name = State::parse_name(mut p, Some(Word::Constant), false)?
@@ -5127,13 +4928,11 @@ fn parse_resource_decl(mut p: Parser) -> new !<ResourceDecl, Diagnostic> {
             ResourceKind::Bytes
         }
         _ ->
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    cur_span(ref p),
-                    "declarative resource type must be 'str' or 'bytes'",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "declarative resource type must be 'str' or 'bytes'",
+            ))
     }
     Ok(ResourceDecl.{ path_raw, path_span, name, kind })
 }
@@ -5152,13 +4951,11 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
         return Err(Diag::error(Code::E0403, last_span(ref p), "var binding cannot use via mode"))
     }
     if top && (variable || mode != Mode::Plain) {
-        return Err(
-            Diag::error(
-                Code::E0906,
-                last_span(ref p),
-                "top-level bindings cannot retain mutable or live state",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0906,
+            last_span(ref p),
+            "top-level bindings cannot retain mutable or live state",
+        ))
     }
     let pat = if variable || is_meta {
         let bname = if is_meta {
@@ -5181,9 +4978,11 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
     } else {
         if State::at_kind(ref p, Kind::Ident(IdentKind::Constant)) &&
             !Lookahead::is_range_pattern(ref p) {
-            return Err(
-                Diag::error(Code::E0101, cur_span(ref p), "plain binding requires a value name"),
-            )
+            return Err(Diag::error(
+                Code::E0101,
+                cur_span(ref p),
+                "plain binding requires a value name",
+            ))
         }
         parse_pattern(mut p, false)?
     }
@@ -5206,29 +5005,21 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
         guard_pipe_span
     }
     match first_guard_sp {
-        Some(
-            fsp,
-        ) if variable ||
-            mode !=
-                Mode::Plain ->
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    fsp,
-                    "static proof guards are only allowed on immutable 'let' bindings",
-                ),
-            )
+        Some(fsp) if variable || mode != Mode::Plain ->
+            return Err(Diag::error(
+                Code::E0120,
+                fsp,
+                "static proof guards are only allowed on immutable 'let' bindings",
+            ))
         _ -> ()
     }
     let ct = State::text(ref p)
     if ct == "@" || ct == "&" {
-        return Err(
-            Diag::error(
-                Code::E0613,
-                cur_span(ref p),
-                "value binding cannot carry effect or state clauses",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0613,
+            cur_span(ref p),
+            "value binding cannot carry effect or state clauses",
+        ))
     }
     State::require_text(mut p, "=")?
     State::skip_lines(mut p)
@@ -5239,13 +5030,11 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
     )
     let fallback = if State::eat_text(mut p, "else") {
         if variable || is_meta {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    last_span(ref p),
-                    "else fallback is only permitted on let bindings",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                last_span(ref p),
+                "else fallback is only permitted on let bindings",
+            ))
         }
         let ng = len(guards)
         if ng > 0 {
@@ -5261,9 +5050,8 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
             }
             guards = []
             let (sp, base_opt) = match ty {
-                Some(
-                    base_ty,
-                ) -> (SpanMod::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
+                Some(base_ty) ->
+                    (SpanMod::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
                 None -> (SpanMod::join(first_sp, end_sp), None)
             }
             ty = Some(Arena::add_ty(mut p.ast, sp, TypeNode::Refined(base_opt, preds)))
@@ -5273,9 +5061,13 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
     } else {
         None
     }
-    let storage = Storage::(
-        .{ variable, mode, keyword_span, mode_span, ..Nodes::plain_storage()::_ },
-    )
+    let storage = Storage::(.{
+        variable,
+        mode,
+        keyword_span,
+        mode_span,
+        ..Nodes::plain_storage()::_,
+    })
     Ok(StmtKind::Binding(Binding.{ storage, pattern: pat, ty, guards, value, fallback, is_meta }))
 }
 
@@ -5323,11 +5115,15 @@ fn parse_import(mut p: Parser) -> new !<Import, Diagnostic> {
             }
             file = Some(segs)
         }
-        State::next_text(ref p) ==
-            "::" -> Array::push(mut modules, State::parse_name(mut p, Some(Word::Pascal), false)?)
-        _ -> return Err(
-            Diag::error(Code::E0208, sp, "import requires a package path or qualified module"),
+        State::next_text(ref p) == "::" -> Array::push(
+            mut modules,
+            State::parse_name(mut p, Some(Word::Pascal), false)?,
         )
+        _ -> return Err(Diag::error(
+            Code::E0208,
+            sp,
+            "import requires a package path or qualified module",
+        ))
     }
     let target = recur @diverge {
         if !State::eat_text(mut p, "::") {
@@ -5377,26 +5173,22 @@ fn parse_pipe_rhs(
     if State::is_text(ref p, "in") {
         if mode != Mode::Plain {
             let err_sp = mode_span ?? cur_span(ref p)
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    err_sp,
-                    "piped 'in(...)' does not accept an access mode modifier",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                err_sp,
+                "piped 'in(...)' does not accept an access mode modifier",
+            ))
         }
         return parse_in_expr_piped(mut p, left, op_sp)
     }
     if State::is_text(ref p, "derive") {
         if mode != Mode::Plain {
             let err_sp = mode_span ?? cur_span(ref p)
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    err_sp,
-                    "piped 'derive(...)' does not accept an access mode modifier",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                err_sp,
+                "piped 'derive(...)' does not accept an access mode modifier",
+            ))
         }
         return parse_derive_expr_piped(mut p, left, op_sp)
     }
@@ -5420,13 +5212,11 @@ fn parse_index_inner_expr(mut p: Parser, static_only: bool) -> new !<ExprId, Dia
         } else {
             Some(parse_expression(mut p, PREC_RANGE + 1, index_ctx)?)
         }
-        return Ok(
-            Arena::add_expr(
-                mut p.ast,
-                join_last(ref p, tok_sp),
-                Expr::RangeExpr(None, end, ck == Kind::DotDotEq),
-            ),
-        )
+        return Ok(Arena::add_expr(
+            mut p.ast,
+            join_last(ref p, tok_sp),
+            Expr::RangeExpr(None, end, ck == Kind::DotDotEq),
+        ))
     }
     parse_expression(mut p, 1, index_ctx)
 }
@@ -5475,13 +5265,11 @@ fn parse_sum_constructor(
     }
     let ct = State::text(ref p)
     if ct == "@" || ct == "&" {
-        return Err(
-            Diag::error(
-                Code::E0332,
-                cur_span(ref p),
-                "variant payload cannot have effect or state clauses",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0332,
+            cur_span(ref p),
+            "variant payload cannot have effect or state clauses",
+        ))
     }
     Ok(Variant::Constructor(vname, payload, attrs))
 }
@@ -5493,13 +5281,11 @@ fn check_tuple_elem_record_vis(via p: Parser, elem_ty: TypeId) -> new !<(), Diag
     recur 0..len(fields) as j {
         let f = fields[j]
         if f.visibility != RepVisibility::Transparent {
-            return Err(
-                Diag::error(
-                    Code::E0120,
-                    f.name.span,
-                    "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
-                ),
-            )
+            return Err(Diag::error(
+                Code::E0120,
+                f.name.span,
+                "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
+            ))
         }
         recur(j + 1)
     }

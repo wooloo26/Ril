@@ -52,31 +52,29 @@ fn infer_file_kind_distinguishes_executable_from_module() -> () {
 
 meta(Testing::Test)
 fn parses_core_declarations_types_effects_and_submodules() -> () {
-    let text = lines(
-        [
-            "use std/array",
-            "pub type Port(1..=65535)",
-            "pub linear type Handle(sub int)",
-            "pub type Tree<T> sub {{",
-            "    Leaf(T)",
-            "    Node(Tree<T>, Tree<T>)",
-            "}}",
-            "pub type Orderable = int | f64 | str | bytes",
-            "pub eff Ask<T> {{",
-            "    fn read() -> T",
-            "    ctl yield(x: T) -> bool",
-            "}}",
-            "pub sub Inner {{",
-            "    pub meta let LIMIT: int = 10",
-            "}}",
-            "pub fn run(via xs: []int) @Ask<int> &return(xs) -> new []int",
-            "where (len(xs) >= 0)",
-            "{{",
-            "    xs",
-            "}}",
-            "",
-        ],
-    )
+    let text = lines([
+        "use std/array",
+        "pub type Port(1..=65535)",
+        "pub linear type Handle(sub int)",
+        "pub type Tree<T> sub {{",
+        "    Leaf(T)",
+        "    Node(Tree<T>, Tree<T>)",
+        "}}",
+        "pub type Orderable = int | f64 | str | bytes",
+        "pub eff Ask<T> {{",
+        "    fn read() -> T",
+        "    ctl yield(x: T) -> bool",
+        "}}",
+        "pub sub Inner {{",
+        "    pub meta let LIMIT: int = 10",
+        "}}",
+        "pub fn run(via xs: []int) @Ask<int> &return(xs) -> new []int",
+        "where (len(xs) >= 0)",
+        "{{",
+        "    xs",
+        "}}",
+        "",
+    ])
     let ast = parse_ok(10, text, FileKind::Module)
     assert(len(ast.items) == 8)
     let port_stmt = Arena::stmt(ast, ast.items[1]).value
@@ -105,23 +103,21 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
 
 meta(Testing::Test)
 fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
-    let text = lines(
-        [
-            "fn demo(xs: []int, opt: ?.{{ name: str }}) -> str {{",
-            "    defer {{ let _ = 0 }}",
-            "    let label = opt?.name ?? \"fallback\"",
-            "    let first = xs?[0] ?? 0",
-            "    let sum = recur 0..len(xs) as i, 0 as acc {{",
-            "        recur(i + 1, acc + xs[i])",
-            "    }} else {{",
-            "        acc",
-            "    }}",
-            "    let piped = sum |> (\\v -> v + first)",
-            "    \"{{label}}={{piped}}\"",
-            "}}",
-            "",
-        ],
-    )
+    let text = lines([
+        "fn demo(xs: []int, opt: ?.{{ name: str }}) -> str {{",
+        "    defer {{ let _ = 0 }}",
+        "    let label = opt?.name ?? \"fallback\"",
+        "    let first = xs?[0] ?? 0",
+        "    let sum = recur 0..len(xs) as i, 0 as acc {{",
+        "        recur(i + 1, acc + xs[i])",
+        "    }} else {{",
+        "        acc",
+        "    }}",
+        "    let piped = sum |> (\\v -> v + first)",
+        "    \"{{label}}={{piped}}\"",
+        "}}",
+        "",
+    ])
     let ast = parse_ok(11, text, FileKind::Module)
     assert(len(ast.items) == 1)
     assert(len(ast.exprs) > 10)
@@ -130,14 +126,12 @@ fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
 
 meta(Testing::Test)
 fn parses_type_functions_refinements_and_sized_arrays() -> () {
-    let text = lines(
-        [
-            "pub type Pair = \\T -> (T, T)",
-            "pub fn head<T>(xs: [n]T) -> T where (n > 0) {{ xs[0] }}",
-            "pub fn clamp(x |> 0..=100) -> int |> (\\v -> v >= 0) {{ x }}",
-            "",
-        ],
-    )
+    let text = lines([
+        "pub type Pair = \\T -> (T, T)",
+        "pub fn head<T>(xs: [n]T) -> T where (n > 0) {{ xs[0] }}",
+        "pub fn clamp(x |> 0..=100) -> int |> (\\v -> v >= 0) {{ x }}",
+        "",
+    ])
     let ast = parse_ok(12, text, FileKind::Module)
     assert(len(ast.items) == 3)
     let pair_stmt = Arena::stmt(ast, ast.items[0]).value
@@ -155,27 +149,28 @@ fn parses_type_functions_refinements_and_sized_arrays() -> () {
 
 meta(Testing::Test)
 fn parses_with_expression_desugaring_and_block_handlers() -> () {
-    let text = lines(
-        [
-            "fn f() -> int {{",
-            "    with Eff::op = \\x -> x + 1",
-            "    with {{",
-            "        ctl Eff::ask = \\_, k -> k(42)",
-            "        1",
-            "    }}",
-            "}}",
-            "",
-        ],
-    )
+    let text = lines([
+        "fn f() -> int {{",
+        "    with Eff::op = \\x -> x + 1",
+        "    with {{",
+        "        ctl Eff::ask = \\_, k -> k(42)",
+        "        1",
+        "    }}",
+        "}}",
+        "",
+    ])
     let ast = parse_ok(13, text, FileKind::Module)
     assert(len(ast.items) == 1)
 }
 
 meta(Testing::Test)
 fn parse_with_recovery_collects_multiple_errors_and_continues() -> () {
-    let text = lines(
-        ["fn bad1( -> int {{ 1 }}", "fn good() -> int {{ 42 }}", "fn bad2( -> int {{ 2 }}", ""],
-    )
+    let text = lines([
+        "fn bad1( -> int {{ 1 }}",
+        "fn good() -> int {{ 42 }}",
+        "fn bad2( -> int {{ 2 }}",
+        "",
+    ])
     let src = make_src(14, "pkg/recover.ril", text)
     let tokens = Testing::ok(Lexer::lex(src))
     let out = Parser::parse_with_recovery(src, tokens, FileKind::Module)
@@ -310,8 +305,8 @@ meta(Testing::Test)
 fn parses_positional_rest_and_leading_pipe_or_patterns() -> () {
     let ast = parse_ok(
         36,
-        "fn f(e: E, t: (int, int, int)) -> bool {{\n    let (a, .., z) = t\n    let (..) = t\n    match e {{\n        E::Block(..)\n        | E::Derive(.., None)\n        | E::Wrap::(.., 0) -> a == z\n        _ -> false\n    }}\n}}\n",
+        "type Method =\n    | \"GET\"\n    | \"POST\"\nfn f(e: E, t: (int, int, int)) -> bool {{\n    let (a, .., z) = t\n    let (..) = t\n    match e {{\n        | E::Block(..)\n        | E::Derive(.., None)\n        | E::Wrap::(.., 0) -> a == z\n        _ -> false\n    }}\n}}\n",
         FileKind::Module,
     )
-    Testing::eq(len(ast.items), 1)
+    Testing::eq(len(ast.items), 2)
 }

@@ -73,20 +73,18 @@ pub type Storage(.{
 
 -- Returns a default plain immutable `Storage`.
 pub fn plain_storage() -> new Storage {
-    Storage::(
-        .{
-            variable: false,
-            mode: Mode::Plain,
-            slot_path: None,
-            mode_path: None,
-            slot_expr: None,
-            access_expr: None,
-            bind_slot: false,
-            bind_mode: false,
-            keyword_span: None,
-            mode_span: None,
-        },
-    )
+    Storage::(.{
+        variable: false,
+        mode: Mode::Plain,
+        slot_path: None,
+        mode_path: None,
+        slot_expr: None,
+        access_expr: None,
+        bind_slot: false,
+        bind_mode: false,
+        keyword_span: None,
+        mode_span: None,
+    })
 }
 
 -- Reports whether `st` carries no storage or mode qualifiers.

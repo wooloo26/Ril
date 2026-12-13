@@ -11,7 +11,7 @@ pub meta let ARCH: str = target_arch()
 
 -- Whether the target platform supports POSIX `openat` directory-relative file operations.
 pub meta let HAS_OPENAT: bool = match OS {
-    "linux"
+    | "linux"
     | "macos"
     | "freebsd"
     | "netbsd"

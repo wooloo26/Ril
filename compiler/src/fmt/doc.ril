@@ -214,13 +214,13 @@ fn copy_cmd(via c: Cmd) -> new Cmd {
     Cmd.{ indent: c.indent, mode, doc: c.doc }
 }
 
-fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd, int) {
+fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd, int, bool) {
     match Array::pop(mut stack) {
-        Some(cmd) -> Some(copy_cmd(cmd), next_outer)
+        Some(cmd) -> Some(copy_cmd(cmd), next_outer, false)
         None ->
             if next_outer > 0 && in(next_outer - 1, 0..len(ref initial)) {
                 let next_i = next_outer - 1
-                Some(copy_cmd(initial[next_i]), next_i)
+                Some(copy_cmd(initial[next_i]), next_i, true)
             } else {
                 None
             }
@@ -229,72 +229,73 @@ fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd,
 
 fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> bool {
     let mut stack: []Cmd = [extra]
-    recur @diverge start_rem as remaining, len(ref initial) as next_outer {
+    recur @diverge start_rem as remaining, len(ref initial) as next_outer, false as in_outer {
         if remaining < 0 {
             return false
         }
-        let Some(cmd, outer_after) = fits_pop(mut stack, ref initial, next_outer) else {
+        let Some(cmd, outer_after, from_outer) = fits_pop(mut stack, ref initial, next_outer) else {
             return true
         }
+        let next_in_outer = in_outer || from_outer
         match get_doc(ref arena, cmd.doc) {
-            Doc::Empty -> recur(remaining, outer_after)
-            Doc::Text(s) -> recur(remaining - len(s), outer_after)
+            Doc::Empty -> recur(remaining, outer_after, next_in_outer)
+            Doc::Text(s) -> recur(remaining - len(s), outer_after, next_in_outer)
             Doc::RawText(s) -> match String::split_once(s, "\n") {
                 Some(prefix, _) -> {
                     let rem_after = remaining - len(prefix)
                     cmd.mode == Mode::ForceFlat && rem_after >= 0
                 }
-                None -> recur(remaining - len(s), outer_after)
+                None -> recur(remaining - len(s), outer_after, next_in_outer)
             }
             Doc::Concat(start, count) -> {
                 push_concat_rev(ref arena, mut stack, start, count, cmd)
-                recur(remaining, outer_after)
+                recur(remaining, outer_after, next_in_outer)
             }
             Doc::Indent(inner) -> {
                 Array::push(
                     mut stack,
                     Cmd.{ indent: cmd.indent + INDENT_WIDTH, mode: cmd.mode, doc: inner },
                 )
-                recur(remaining, outer_after)
+                recur(remaining, outer_after, next_in_outer)
             }
             Doc::Line -> match cmd.mode {
-                Mode::Flat | Mode::ForceFlat -> recur(remaining - 1, outer_after)
+                Mode::Flat | Mode::ForceFlat -> recur(remaining - 1, outer_after, next_in_outer)
                 Mode::Break -> true
             }
             Doc::SoftLine -> match cmd.mode {
-                Mode::Flat | Mode::ForceFlat -> recur(remaining, outer_after)
+                Mode::Flat | Mode::ForceFlat -> recur(remaining, outer_after, next_in_outer)
                 Mode::Break -> true
             }
             Doc::HardLine | Doc::BlankLine -> cmd.mode == Mode::Break
             Doc::IfBreak(broken, flat) -> {
                 let target = if cmd.mode == Mode::Break { broken } else { flat }
                 Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: target })
-                recur(remaining, outer_after)
+                recur(remaining, outer_after, next_in_outer)
             }
             Doc::Group(body, force_break) -> {
-                if force_break && cmd.mode != Mode::ForceFlat {
+                if !next_in_outer && force_break && cmd.mode != Mode::ForceFlat {
                     return false
                 }
-                let child_mode = if cmd.mode == Mode::ForceFlat {
-                    Mode::ForceFlat
-                } else {
-                    Mode::Flat
+                let child_mode = match {
+                    cmd.mode == Mode::ForceFlat -> Mode::ForceFlat
+                    next_in_outer -> Mode::Break
+                    _ -> Mode::Flat
                 }
                 Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: child_mode, doc: body })
-                recur(remaining, outer_after)
+                recur(remaining, outer_after, next_in_outer)
             }
             Doc::LineSuffix(_) -> {
                 if cmd.mode == Mode::Flat {
                     return false
                 }
-                recur(remaining, outer_after)
+                recur(remaining, outer_after, next_in_outer)
             }
             Doc::ForceFlat(inner) -> {
                 Array::push(
                     mut stack,
                     Cmd.{ indent: cmd.indent, mode: Mode::ForceFlat, doc: inner },
                 )
-                recur(remaining, outer_after)
+                recur(remaining, outer_after, next_in_outer)
             }
         }
     }
@@ -451,9 +452,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
                 emitted_any = true
             }
             Doc::Concat(start, count) -> push_concat_rev(ref arena, mut stack, start, count, cmd)
-            Doc::Indent(
-                inner,
-            ) ->
+            Doc::Indent(inner) ->
                 Array::push(
                     mut stack,
                     Cmd.{ indent: cmd.indent + INDENT_WIDTH, mode: cmd.mode, doc: inner },
@@ -531,6 +530,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
             Doc::Group(body, force_break) -> {
                 let mode = match {
                     cmd.mode == Mode::ForceFlat -> Mode::ForceFlat
+                    cmd.mode == Mode::Flat -> Mode::Flat
                     force_break -> Mode::Break
                     _ -> {
                         let eff_col = if pending_newlines > 0 { pending_indent } else { col }
@@ -544,12 +544,9 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
                 }
                 Array::push(mut stack, Cmd.{ indent: cmd.indent, mode, doc: body })
             }
-            Doc::LineSuffix(
-                suffix,
-            ) -> Array::push(mut suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
-            Doc::ForceFlat(
-                inner,
-            ) ->
+            Doc::LineSuffix(suffix) ->
+                Array::push(mut suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
+            Doc::ForceFlat(inner) ->
                 Array::push(
                     mut stack,
                     Cmd.{ indent: cmd.indent, mode: Mode::ForceFlat, doc: inner },

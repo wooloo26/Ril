@@ -139,12 +139,10 @@ fn main() @io -> () {
     } else {
         []
     }
-    let spec = Cli::Spec::(
-        .{
-            flags: ["json", "no-std-docs", "help", "h"],
-            options: ["root"],
-        },
-    )
+    let spec = Cli::Spec::(.{
+        flags: ["json", "no-std-docs", "help", "h"],
+        options: ["root"],
+    })
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {

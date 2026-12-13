@@ -56,16 +56,14 @@ pkg fn parse_gc_stats(stderr_text: str) -> new ?GcReport {
     recur 0..len(ls) as i {
         if let Some(rest) = String::strip_prefix(ls[i], "RIL_GC_STATS ") &&
             let Ok(val) = Json::parse(rest) {
-            return Some(
-                GcReport.{
-                    allocs: json_int(val, "allocs"),
-                    gc_cycles: json_int(val, "gc_cycles"),
-                    gc_pause_ms: json_num(val, "gc_pause_ms"),
-                    gc_max_pause_ms: json_num(val, "gc_max_pause_ms"),
-                    peak_live: json_int(val, "peak_live"),
-                    peak_slots: json_int(val, "peak_slots"),
-                },
-            )
+            return Some(GcReport.{
+                allocs: json_int(val, "allocs"),
+                gc_cycles: json_int(val, "gc_cycles"),
+                gc_pause_ms: json_num(val, "gc_pause_ms"),
+                gc_max_pause_ms: json_num(val, "gc_max_pause_ms"),
+                peak_live: json_int(val, "peak_live"),
+                peak_slots: json_int(val, "peak_slots"),
+            })
         }
         recur(i + 1)
     }

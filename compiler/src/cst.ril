@@ -43,9 +43,7 @@ pub fn lex_cst(source: SourceFile) -> new CstFile {
     recur 0 as t_idx, 0 as tr_idx, 0 as cursor {
         if t_idx < nt || tr_idx < ntr {
             let take_trivia = match {
-                t_idx < nt &&
-                    tr_idx <
-                        ntr -> tokens[t_idx].kind == Kind::Eof ||
+                t_idx < nt && tr_idx < ntr -> tokens[t_idx].kind == Kind::Eof ||
                     trivia[tr_idx].span.start < tokens[t_idx].span.start
                 tr_idx < ntr -> true
                 _ -> false

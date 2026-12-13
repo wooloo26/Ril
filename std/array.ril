@@ -144,9 +144,7 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     }
 }
 
-fn merge_order_run<
-    T: Orderable,
->(
+fn merge_order_run<T: Orderable>(
     ref xs: []T,
     mut order: []int,
     left |> Nat,
@@ -320,9 +318,9 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
 
 -- Binary searches sorted `xs` using `cmp(elem)` (`Ordering::Less` when `elem < target`).
 -- Returns `Ok(index)` on match or `Err(insert_pos)` where a matching element would be inserted.
-pub fn binary_search_by<
-    T,
->(via xs: []T, via cmp: fn(T) @& -> Ordering) -> new !<int, int> |> InBounds<xs> {
+pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
+    -> new !<int, int>
+    |> InBounds<xs> {
     recur 0..Core::len(xs) as lo..hi {
         if lo < hi {
             let mid = lo + (hi - lo) / 2

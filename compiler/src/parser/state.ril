@@ -105,21 +105,19 @@ pub fn new_parser(
     kind: FileKind,
     recover: bool,
 ) -> new Parser {
-    Parser::(
-        .{
-            source,
-            tokens,
-            cur: Cursor::make_cursor(tokens),
-            ast: Arena::empty(),
-            delimiters: [],
-            last: SpanMod::span(source, 0, 0),
-            kind,
-            depth: 0,
-            recover,
-            allow_record_field_vis: false,
-            diagnostics: [],
-        },
-    )
+    Parser::(.{
+        source,
+        tokens,
+        cur: Cursor::make_cursor(tokens),
+        ast: Arena::empty(),
+        delimiters: [],
+        last: SpanMod::span(source, 0, 0),
+        kind,
+        depth: 0,
+        recover,
+        allow_record_field_vis: false,
+        diagnostics: [],
+    })
 }
 
 -- Saves a speculative rollback checkpoint and temporarily disables error recovery.
@@ -178,13 +176,11 @@ pub fn current(via p: Parser) -> Token {
         p.tokens[idx]
     } else {
         let end = len(p.source.data)
-        Token::(
-            .{
-                kind: Kind::Eof,
-                span: SpanMod::span(p.source, end, end),
-                tight_left: false,
-            },
-        )
+        Token::(.{
+            kind: Kind::Eof,
+            span: SpanMod::span(p.source, end, end),
+            tight_left: false,
+        })
     }
 }
 
@@ -493,9 +489,7 @@ pub fn close_delim(mut p: Parser, close_txt: str) -> new !<(), Diagnostic> {
 }
 
 -- Parses a comma-separated list terminated by `close_txt`, allowing trailing commas and newlines.
-pub fn parse_list<
-    T,
->(
+pub fn parse_list<T>(
     mut p: Parser,
     close_txt: str,
     via parse_item: fn(mut Parser) @& -> !<T, Diagnostic>,
@@ -555,13 +549,11 @@ pub fn parse_name(mut p: Parser, role: ?Word, wildcard: bool) -> new !<Name, Dia
     }
     let ok = (role_ok && wkind != Word::Wildcard) || (wildcard && wkind == Word::Wildcard)
     if !ok {
-        return Err(
-            Diag::error(
-                Code::E0101,
-                tok_sp,
-                "identifier casing does not match its declaration",
-            ),
-        )
+        return Err(Diag::error(
+            Code::E0101,
+            tok_sp,
+            "identifier casing does not match its declaration",
+        ))
     }
     let _ = bump_span(mut p)
     Ok(owned_name_from_span(ref p, tok_sp))
@@ -573,7 +565,7 @@ fn valid_after_expr_generic(via p: Parser, after_idx: int) -> bool {
     }
     match next.kind {
         Kind::Eq if next.tight_left -> false
-        Kind::Ident(_)
+        | Kind::Ident(_)
         | Kind::Primitive(_)
         | Kind::Int
         | Kind::Char
@@ -630,9 +622,7 @@ pub fn matching_angle(via p: Parser) -> bool {
 -- Reports whether `peek_token(p, offset)` is `(`, `[`, or `_` (terminating a `::` path chain).
 pub fn is_colon_colon_stop(via p: Parser, offset: int) -> bool {
     match peek_token(p, offset) {
-        Some(
-            t,
-        ) ->
+        Some(t) ->
             t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
                 t.kind == Kind::Ident(IdentKind::Wildcard)
         None -> false

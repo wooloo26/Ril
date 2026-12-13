@@ -137,9 +137,7 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
                     }
                     recur(li + 1, true, ticks, line_no, next_cf, next_ef)
                 }
-                ticks >= fence_ticks &&
-                    info ==
-                        "" -> recur(
+                ticks >= fence_ticks && info == "" -> recur(
                     li: li + 1,
                     in_fence: false,
                     fence_ticks: 0,

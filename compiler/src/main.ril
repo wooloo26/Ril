@@ -164,9 +164,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
                 Some(loc) -> (loc.line, loc.column)
                 None -> (0, 0)
             }
-            Io::eprintln(
-                "PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d.code)} {d.message}",
-            )
+            Io::eprintln("PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d.code)} {d.message}")
             1
         }
     }

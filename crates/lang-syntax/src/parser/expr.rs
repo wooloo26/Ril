@@ -1153,6 +1153,9 @@ impl Parser<'_> {
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
+            if self.eat("|") {
+                self.skip_lines();
+            }
             let pattern = self.pattern(true)?;
             let guard = if self.eat("if") {
                 Some(self.condition()?)

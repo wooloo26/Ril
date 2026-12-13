@@ -68,25 +68,21 @@ fn test_compare_end_to_end_with_fakes() -> () {
                 Process::with_fake(\cmd -> {
                     if cmd.env?["RIL_GC_STATS"] == Some("1") {
                         let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
-                        Ok(
-                            Process::Output.{
-                                status: 0,
-                                signal: None,
-                                timed_out: false,
-                                stdout: bytes"",
-                                stderr: String::encode_utf8("{stats_line}\n"),
-                            },
-                        )
+                        Ok(Process::Output.{
+                            status: 0,
+                            signal: None,
+                            timed_out: false,
+                            stdout: bytes"",
+                            stderr: String::encode_utf8("{stats_line}\n"),
+                        })
                     } else {
-                        Ok(
-                            Process::Output.{
-                                status: 0,
-                                signal: None,
-                                timed_out: false,
-                                stdout: bytes"",
-                                stderr: bytes"",
-                            },
-                        )
+                        Ok(Process::Output.{
+                            status: 0,
+                            signal: None,
+                            timed_out: false,
+                            stdout: bytes"",
+                            stderr: bytes"",
+                        })
                     }
                 }, \-> {
                     Io::with_capture(\-> {
@@ -121,9 +117,10 @@ fn test_compare_end_to_end_with_fakes() -> () {
     let raw_bytes = Testing::some(final_files?["/out/report.json"])
     let raw_json = Testing::some(String::decode_utf8(raw_bytes))
     let parsed = Testing::ok(Json::parse(raw_json))
-    let arr = Testing::some(
-        Options::and_then(Json::get(parsed, "benchmarks"), \v -> Json::as_array(v)),
-    )
+    let arr = Testing::some(Options::and_then(
+        Json::get(parsed, "benchmarks"),
+        \v -> Json::as_array(v),
+    ))
     Testing::eq(len(arr), 1)
 }
 
@@ -143,15 +140,13 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
                     if cmd.program == "gcc" || cmd.program == "rustc" {
                         Err("not found")
                     } else {
-                        Ok(
-                            Process::Output.{
-                                status: 0,
-                                signal: None,
-                                timed_out: false,
-                                stdout: bytes"",
-                                stderr: bytes"",
-                            },
-                        )
+                        Ok(Process::Output.{
+                            status: 0,
+                            signal: None,
+                            timed_out: false,
+                            stdout: bytes"",
+                            stderr: bytes"",
+                        })
                     }
                 }, \-> {
                     Io::with_capture(\-> {

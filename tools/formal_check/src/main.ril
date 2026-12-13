@@ -35,13 +35,11 @@ fn find_formal_dir(start: str) @Fs::Read -> str {
 }
 
 fn run_lake(formal_dir: str, args: []str) @Process::Ops -> new !<str, str> {
-    let cmd = Process::Command::(
-        .{
-            program: "lake",
-            args,
-            cwd: Some(formal_dir),
-        },
-    )
+    let cmd = Process::Command::(.{
+        program: "lake",
+        args,
+        cwd: Some(formal_dir),
+    })
     let out = Process::run(cmd)?
     let combined = "{Process::stdout_text(ref out)}{Process::stderr_text(ref out)}"
     if !Process::is_ok(ref out) {
@@ -51,13 +49,11 @@ fn run_lake(formal_dir: str, args: []str) @Process::Ops -> new !<str, str> {
 }
 
 fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Ops -> new !<(int, str), str> {
-    let cmd = Process::Command::(
-        .{
-            program: "lake",
-            args,
-            cwd: Some(formal_dir),
-        },
-    )
+    let cmd = Process::Command::(.{
+        program: "lake",
+        args,
+        cwd: Some(formal_dir),
+    })
     let out = Process::run(cmd)?
     let combined = "{Process::stdout_text(ref out)}{Process::stderr_text(ref out)}"
     Ok(out.status, combined)
@@ -254,12 +250,10 @@ fn main() @io -> () {
     } else {
         []
     }
-    let spec = Cli::Spec::(
-        .{
-            flags: ["help", "h"],
-            options: ["formal-dir"],
-        },
-    )
+    let spec = Cli::Spec::(.{
+        flags: ["help", "h"],
+        options: ["formal-dir"],
+    })
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {

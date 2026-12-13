@@ -477,7 +477,7 @@ pub fn replace(text: str, from: str, to: str) -> str {
 
 fn is_whitespace_scalar(ch: int) -> bool {
     match ch {
-        0x0009..=0x000D
+        | 0x0009..=0x000D
         | 0x0020
         | 0x0085
         | 0x00A0

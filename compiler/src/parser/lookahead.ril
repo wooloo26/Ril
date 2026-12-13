@@ -36,7 +36,7 @@ fn glue_at(via p: Parser, idx: int, a: Kind, b: Kind) -> bool {
 
 fn is_range_pat_stopper(k: Kind) -> bool {
     match k {
-        Kind::Pipe
+        | Kind::Pipe
         | Kind::Arrow
         | Kind::Keyword(Kw::If)
         | Kind::Eq
@@ -57,7 +57,7 @@ fn is_non_range_pat_start(via p: Parser, idx: int, k: Kind) -> bool {
         return true
     }
     match k {
-        Kind::Ident(IdentKind::Wildcard)
+        | Kind::Ident(IdentKind::Wildcard)
         | Kind::Lt
         | Kind::LeftBracket
         | Kind::DotLeftBrace
@@ -105,7 +105,7 @@ pub fn is_range_pattern(via p: Parser) -> bool {
                 }
             }
             Kind::DotDot | Kind::DotDotEq if depth == 0 -> true
-            Kind::Pipe
+            | Kind::Pipe
             | Kind::Arrow
             | Kind::Keyword(Kw::If)
             | Kind::Keyword(Kw::As)
@@ -228,7 +228,7 @@ pub fn paren_followed_by_range(via p: Parser) -> bool {
 
 fn is_negatable_range_atom(k: Kind) -> bool {
     match k {
-        Kind::Int
+        | Kind::Int
         | Kind::Float
         | Kind::Ident(IdentKind::Value)
         | Kind::Ident(IdentKind::Constant)
@@ -292,10 +292,8 @@ pub fn looks_like_mapped_clause(via p: Parser, close: str) -> bool {
             }
         }
         match k {
-            Kind::LeftParen
-            | Kind::LeftBracket
-            | Kind::LeftBrace
-            | Kind::DotLeftBrace -> recur(idx + 1, depth + 1, true)
+            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
+                recur(idx + 1, depth + 1, true)
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
                 let next_d = if depth > 0 { depth - 1 } else { 0 }
                 if next_d == 0 && k == Kind::RightBracket {
@@ -322,19 +320,16 @@ pub fn prescan_bracket_type(via p: Parser) -> new BracketScan {
             return BracketScan.{ has_colon: false, has_semi: false }
         }
         match k {
-            Kind::LeftParen
-            | Kind::LeftBracket
-            | Kind::LeftBrace
-            | Kind::DotLeftBrace -> recur(idx + 1, p_depth + 1, a_depth)
-            Kind::RightParen
-            | Kind::RightBracket
-            | Kind::RightBrace -> recur(idx + 1, if p_depth > 0 { p_depth - 1 } else { 0 }, a_depth)
+            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
+                recur(idx + 1, p_depth + 1, a_depth)
+            Kind::RightParen | Kind::RightBracket | Kind::RightBrace ->
+                recur(idx + 1, if p_depth > 0 { p_depth - 1 } else { 0 }, a_depth)
             Kind::Lt -> recur(idx + 1, p_depth, a_depth + 1)
             Kind::Gt if a_depth > 0 -> recur(idx + 1, p_depth, a_depth - 1)
-            Kind::Colon if p_depth == 0 &&
-                a_depth == 0 -> BracketScan.{ has_colon: true, has_semi: false }
-            Kind::Semi if p_depth == 0 &&
-                a_depth == 0 -> BracketScan.{ has_colon: false, has_semi: true }
+            Kind::Colon if p_depth == 0 && a_depth == 0 ->
+                BracketScan.{ has_colon: true, has_semi: false }
+            Kind::Semi if p_depth == 0 && a_depth == 0 ->
+                BracketScan.{ has_colon: false, has_semi: true }
             Kind::Eof -> BracketScan.{ has_colon: false, has_semi: false }
             _ -> recur(idx: idx + 1)
         }
@@ -371,7 +366,7 @@ fn is_generic_call_after_lt(via p: Parser, lt_pos: int) -> bool {
 
 fn is_paren_type_only_kind(k: Kind) -> bool {
     match k {
-        Kind::Pipe
+        | Kind::Pipe
         | Kind::PipeGt
         | Kind::DotDot
         | Kind::DotDotEq
@@ -386,7 +381,7 @@ fn is_paren_type_only_kind(k: Kind) -> bool {
 
 fn is_paren_expr_op_kind(k: Kind) -> bool {
     match k {
-        Kind::Plus
+        | Kind::Plus
         | Kind::Star
         | Kind::Slash
         | Kind::Percent

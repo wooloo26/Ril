@@ -178,15 +178,13 @@ fn tokenize_body(
                 b == '"' || b == '\'' -> {
                     let cur = scan_string_end(data, i + 1, b)
                     if !in(cur, i + 1..n) || data[cur] != b {
-                        return Err(
-                            Diag.{
-                                path,
-                                line,
-                                col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unterminated string literal",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line,
+                            col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unterminated string literal",
+                        })
                     }
                     Array::push(mut toks, Tok.{ kind: TokKind::StrLit, line, col })
                     recur(cur + 1, line, col + (cur + 1 - i))
@@ -202,15 +200,13 @@ fn tokenize_body(
                     Array::push(mut toks, Tok.{ kind: TokKind::Name(name), line, col })
                     recur(i + 1, line, col + 1)
                 }
-                _ -> return Err(
-                    Diag.{
-                        path,
-                        line,
-                        col,
-                        code: "EBNF001",
-                        message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
-                    },
-                )
+                _ -> return Err(Diag.{
+                    path,
+                    line,
+                    col,
+                    code: "EBNF001",
+                    message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
+                })
             }
         } else {
             (line, col)
@@ -238,15 +234,13 @@ fn validate_tokens(
             match tok.kind {
                 TokKind::Eof -> {
                     if expect_atom || len(ref closers) > 0 {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
+                        })
                     }
                     recur(idx + 1, expect_atom)
                 }
@@ -269,85 +263,73 @@ fn validate_tokens(
                 }
                 TokKind::RightBracket -> {
                     if expect_atom || Array::pop(mut closers) != Some(1) {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unexpected ']'",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unexpected ']'",
+                        })
                     }
                     recur(idx + 1, false)
                 }
                 TokKind::RightBrace -> {
                     if expect_atom || Array::pop(mut closers) != Some(2) {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unexpected '}}'",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unexpected '}}'",
+                        })
                     }
                     recur(idx + 1, false)
                 }
                 TokKind::RightParen -> {
                     if expect_atom || Array::pop(mut closers) != Some(3) {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unexpected ')'",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unexpected ')'",
+                        })
                     }
                     recur(idx + 1, false)
                 }
                 TokKind::Pipe -> {
                     if expect_atom {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unexpected '|'",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unexpected '|'",
+                        })
                     }
                     recur(idx + 1, true)
                 }
                 TokKind::Star -> {
                     if expect_atom {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unexpected '*'",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unexpected '*'",
+                        })
                     }
                     recur(idx + 1, expect_atom)
                 }
                 TokKind::Plus -> {
                     if expect_atom {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tok.line,
-                                col: tok.col,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: unexpected '+'",
-                            },
-                        )
+                        return Err(Diag.{
+                            path,
+                            line: tok.line,
+                            col: tok.col,
+                            code: "EBNF001",
+                            message: "invalid EBNF in {prod_name}: unexpected '+'",
+                        })
                     }
                     recur(idx + 1, expect_atom)
                 }

@@ -122,13 +122,11 @@ fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
     }
     Array::push(
         mut st.tokens,
-        Token::(
-            .{
-                kind,
-                span: SpanMod::span(st.source, start, end),
-                tight_left,
-            },
-        ),
+        Token::(.{
+            kind,
+            span: SpanMod::span(st.source, start, end),
+            tight_left,
+        }),
     )
 }
 
@@ -161,9 +159,8 @@ fn top_mode(via st: LexerState) -> new ?LexMode {
 
 fn check_literal_newline(via st: LexerState) -> new !<(), Diagnostic> {
     match top_mode(ref st) {
-        Some(
-            LexMode::Interpolation(start, _, _),
-        ) -> Err(make_err(ref st, Code::E0112, start, "interpolation crosses a line boundary"))
+        Some(LexMode::Interpolation(start, _, _)) ->
+            Err(make_err(ref st, Code::E0112, start, "interpolation crosses a line boundary"))
         _ -> Ok()
     }
 }
@@ -195,9 +192,12 @@ fn scan_digits(mut st: LexerState, base: int, start: int) -> new !<bool, Diagnos
             if next_p < n && data[next_p] == '_' {
                 if !(next_p + 1 < n && is_digit_in_base(data[next_p + 1], base)) {
                     Bytes::set_pos(mut st.cur, next_p + 1)
-                    return Err(
-                        make_err(ref st, Code::E0111, start, "underscore must separate digits"),
-                    )
+                    return Err(make_err(
+                        ref st,
+                        Code::E0111,
+                        start,
+                        "underscore must separate digits",
+                    ))
                 }
                 recur(next_p + 1, true)
             }
@@ -343,8 +343,12 @@ fn scan_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
                 emit(mut st, Kind::Bytes, start)
                 Ok()
             }
-            cp == '\n' ||
-                cp == '\r' -> Err(make_err(ref st, Code::E0107, start, "unterminated byte literal"))
+            cp == '\n' || cp == '\r' -> Err(make_err(
+                ref st,
+                Code::E0107,
+                start,
+                "unterminated byte literal",
+            ))
             cp == '\\' -> {
                 scan_escape(mut st, offset, EscapeKind::Bytes)?
                 recur()
@@ -393,27 +397,23 @@ fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
     recur @diverge {
         let (c, _) = peek_cp(ref st)
         if c < 0 || c == '\n' || c == '\r' {
-            return Err(
-                make_err(
-                    ref st,
-                    Code::E0107,
-                    start,
-                    "character literal must contain a single Unicode scalar",
-                ),
-            )
+            return Err(make_err(
+                ref st,
+                Code::E0107,
+                start,
+                "character literal must contain a single Unicode scalar",
+            ))
         }
         let _ = bump_scalar(mut st)
         if c != '\'' {
             recur()
         }
-        Err(
-            make_err(
-                ref st,
-                Code::E0107,
-                start,
-                "character literal must contain a single Unicode scalar",
-            ),
-        )
+        Err(make_err(
+            ref st,
+            Code::E0107,
+            start,
+            "character literal must contain a single Unicode scalar",
+        ))
     }
 }
 
@@ -616,12 +616,10 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
         Bytes::skip_while(mut st.cur, is_space_or_tab)
         Array::push(
             mut st.trivia,
-            Trivia::(
-                .{
-                    kind: TriviaKind::Whitespace,
-                    span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
-                },
-            ),
+            Trivia::(.{
+                kind: TriviaKind::Whitespace,
+                span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
+            }),
         )
         return Ok()
     }
@@ -635,12 +633,10 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
         Bytes::skip_until_byte(mut st.cur, '\n')
         Array::push(
             mut st.trivia,
-            Trivia::(
-                .{
-                    kind: TriviaKind::LineComment,
-                    span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
-                },
-            ),
+            Trivia::(.{
+                kind: TriviaKind::LineComment,
+                span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
+            }),
         )
         return Ok()
     }
@@ -682,9 +678,7 @@ fn recover_after_error(mut st: LexerState, before: int) -> () {
     let (cp, _) = peek_cp(ref st)
     let at_eol = cp < 0 || cp == '\n' || cp == '\r'
     match top_mode(ref st) {
-        Some(
-            LexMode::String(_),
-        ) ->
+        Some(LexMode::String(_)) ->
             match {
                 at_eol -> {
                     let _ = Array::pop(mut st.modes)
@@ -694,9 +688,7 @@ fn recover_after_error(mut st: LexerState, before: int) -> () {
                 }
                 _ -> ()
             }
-        Some(
-            LexMode::Interpolation(_, _, _),
-        ) ->
+        Some(LexMode::Interpolation(_, _, _)) ->
             match {
                 at_eol -> {
                     let _ = Array::pop(mut st.modes)

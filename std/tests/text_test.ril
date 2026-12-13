@@ -95,19 +95,15 @@ fn fmt_and_diff_formatting() -> () {
 
 meta(Test)
 fn cli_flag_option_and_error_parsing() -> () {
-    let spec = Cli::Spec::(
-        .{
-            flags: ["verbose", "v"],
-            options: ["out"],
-            multi_options: ["tag"],
-        },
-    )
-    let parsed = ok(
-        Cli::parse(
-            ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
-            spec,
-        ),
-    )
+    let spec = Cli::Spec::(.{
+        flags: ["verbose", "v"],
+        options: ["out"],
+        multi_options: ["tag"],
+    })
+    let parsed = ok(Cli::parse(
+        ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
+        spec,
+    ))
     eq(Cli::has_flag(ref parsed, "verbose"), true)
     eq(Cli::get_opt(ref parsed, "out"), Some("a.txt"))
     eq(Cli::get_multi(ref parsed, "tag"), ["x", "y"])

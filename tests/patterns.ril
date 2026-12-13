@@ -468,12 +468,16 @@ fn peek(ref pair: (int, Tok)) -> int {
 }
 
 -- @case leading_pipe_or_pattern_compile_pass compile-pass stage=access
+type Method =
+    | "GET"
+    | "POST"
 type Kind { A(int); B(int, int); C(int, int, int); D }
-fn classify(k: Kind) -> bool {
+fn classify(k: Kind, m: Method) -> bool {
+    let is_get = m == "GET"
     match k {
-        Kind::A(..)
+        | Kind::A(..)
         | Kind::B(..)
-        | Kind::C(.., 0) -> true
+        | Kind::C(.., 0) -> is_get
         Kind::C(..) | Kind::D -> false
     }
 }

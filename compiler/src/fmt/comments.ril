@@ -171,17 +171,15 @@ pub fn peek(ref store: CommentStore) -> new ?Comment {
     let idx = store.cursor
     if in(idx, 0..len(ref store.comments)) {
         let c = store.comments[idx]
-        Some(
-            Comment.{
-                span: c.span,
-                text: c.text,
-                line: c.line,
-                is_trailing: c.is_trailing,
-                is_lint_directive: c.is_lint_directive,
-                blank_before: c.blank_before,
-                blank_after: c.blank_after,
-            },
-        )
+        Some(Comment.{
+            span: c.span,
+            text: c.text,
+            line: c.line,
+            is_trailing: c.is_trailing,
+            is_lint_directive: c.is_lint_directive,
+            blank_before: c.blank_before,
+            blank_after: c.blank_after,
+        })
     } else {
         None
     }
@@ -232,8 +230,10 @@ pub fn emit_leading(
                 }
                 Array::push(mut parts, sep)
             }
-            allow_initial_blank &&
-                c.blank_before -> Array::push(mut parts, DocMod::blank_line(mut arena))
+            allow_initial_blank && c.blank_before -> Array::push(
+                mut parts,
+                DocMod::blank_line(mut arena),
+            )
             _ -> ()
         }
         Array::push(mut parts, DocMod::text(mut arena, c.text))

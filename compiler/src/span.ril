@@ -41,13 +41,11 @@ pub fn make_span(file: FileId, start: int, end: int) -> Span {
 
 -- Joins two spans from the same file into their minimal covering span.
 pub fn join(a: Span, b: Span) -> Span {
-    Span::(
-        .{
-            file: a.file,
-            start: if a.start < b.start { a.start } else { b.start },
-            end: if a.end > b.end { a.end } else { b.end },
-        },
-    )
+    Span::(.{
+        file: a.file,
+        start: if a.start < b.start { a.start } else { b.start },
+        end: if a.end > b.end { a.end } else { b.end },
+    })
 }
 
 -- Returns a deterministic, path-stable `FileId` (64-bit FNV-1a with `\` normalized to `/`).

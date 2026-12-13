@@ -165,12 +165,10 @@ pub fn parse(argv: []str, via spec: Spec) -> new !<Parsed, str> {
             Err("unknown option '-{short}'")
         }
     }
-    Ok(
-        Parsed.{
-            flags: frozen.flags,
-            options: frozen.options,
-            multi: frozen.multi,
-            positionals: frozen.positionals,
-        },
-    )
+    Ok(Parsed.{
+        flags: frozen.flags,
+        options: frozen.options,
+        multi: frozen.multi,
+        positionals: frozen.positionals,
+    })
 }

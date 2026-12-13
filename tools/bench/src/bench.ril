@@ -62,16 +62,14 @@ fn run_one(
     } else {
         None
     }
-    Ok(
-        BenchResult.{
-            name,
-            compile_ms,
-            median_ms: stats.median_ms,
-            min_ms: stats.min_ms,
-            p95_ms: stats.p95_ms,
-            gc,
-        },
-    )
+    Ok(BenchResult.{
+        name,
+        compile_ms,
+        median_ms: stats.median_ms,
+        min_ms: stats.min_ms,
+        p95_ms: stats.p95_ms,
+        gc,
+    })
 }
 
 fn results_to_json(results: []BenchResult) -> str {
@@ -104,12 +102,10 @@ pkg fn run_bench_cli(
     argv: []str,
     tmp_root: str,
 ) @Fs::Ops @Time::Clock @Process::Ops @Io::Ops @Env::Ops -> int {
-    let spec = Cli::Spec::(
-        .{
-            flags: ["help", "h", "gc-stats"],
-            options: ["compiler", "flags", "warmup", "runs", "filter", "json", "compare", "root"],
-        },
-    )
+    let spec = Cli::Spec::(.{
+        flags: ["help", "h", "gc-stats"],
+        options: ["compiler", "flags", "warmup", "runs", "filter", "json", "compare", "root"],
+    })
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {

@@ -141,8 +141,8 @@ pub type RecordTarget = \T -> match <T> {
 -- root fields may declare `meta(...)` attributes or `= default` values).
 pub type NominalRecordTarget = \T -> match <T> {
     <_::(.{ .. })> -> true
-    <_::(_)>
-    | <_::{ .. }> -> compile_error_code("E0358", "requires an accessible nominal record type")
+    <_::(_)> | <_::{ .. }> ->
+        compile_error_code("E0358", "requires an accessible nominal record type")
     _ ->
         if type_kind(<T>) == TypeKind::Nominal || type_kind(<T>) == TypeKind::Sum {
             compile_error_code("E0308", "type representation is sealed")
@@ -341,9 +341,7 @@ pub meta fn sub_fn_names<S>(target: S) -> []str
 pub meta fn sub_fn_attrs<S, A>(target: S, name: str, attr: Type<A>) -> []A
 
 -- Reports whether root field `key` on nominal record `target` declares a default value.
-pub meta fn has_default<
-    T |> NominalRecordTarget,
->(
+pub meta fn has_default<T |> NominalRecordTarget>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> bool {
@@ -368,9 +366,7 @@ pub meta fn has_default<
 -- meta let PORT = Meta::default_value(<Config>, "port") -- Some(8080)
 -- meta let HOST = Meta::default_value(<Config>, "host") -- None
 -- ```
-pub meta fn default_value<
-    T |> NominalRecordTarget,
->(
+pub meta fn default_value<T |> NominalRecordTarget>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> ?T.(key)

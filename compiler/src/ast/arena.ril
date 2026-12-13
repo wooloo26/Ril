@@ -28,17 +28,15 @@ pub type Ast(.{
 
 -- Creates an empty `Ast` arena.
 pub fn empty() -> new Ast {
-    Ast::(
-        .{
-            exprs: [],
-            types: [],
-            patterns: [],
-            statements: [],
-            grouped: [],
-            synthetic: [],
-            items: [],
-        },
-    )
+    Ast::(.{
+        exprs: [],
+        types: [],
+        patterns: [],
+        statements: [],
+        grouped: [],
+        synthetic: [],
+        items: [],
+    })
 }
 
 -- Snapshots current arena sizes for rollback.
@@ -184,9 +182,7 @@ pub fn slice_parts(
     items: []PatternId,
 ) -> new ([]PatternId, ?PatternId, []PatternId) {
     let n = len(items)
-    let Some(
-        idx,
-    ) = items
+    let Some(idx) = items
         |> Array::find_index(
             \p ->
                 match pattern(ast, p).value {

@@ -57,13 +57,11 @@ pub fn current(via c: TokenCursor, via source: SourceFile) -> Token {
     peek_at(c, 0)
         ?? {
             let end = len(source.data)
-            Token::(
-                .{
-                    kind: Kind::Eof,
-                    span: SpanMod::span(source, end, end),
-                    tight_left: false,
-                },
-            )
+            Token::(.{
+                kind: Kind::Eof,
+                span: SpanMod::span(source, end, end),
+                tight_left: false,
+            })
         }
 }
 

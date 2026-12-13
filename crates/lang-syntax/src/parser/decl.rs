@@ -878,6 +878,9 @@ impl Parser<'_> {
                 self.skip_lines();
                 TypeDefinition::Function(params, self.expr()?)
             } else {
+                if self.eat("|") {
+                    self.skip_lines();
+                }
                 let def = self.data_type_definition()?;
                 if self.is("|>") {
                     return Err(self.error(

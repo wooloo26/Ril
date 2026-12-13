@@ -35,44 +35,40 @@ fn fmt_idempotent(src_text: str) -> str {
 
 meta(Testing::Test)
 fn preserves_strings_tight_nominals_and_operators() -> () {
-    let strings_src = lines(
-        [
-            "fn demo(msg: str = \"hello\") -> str {{",
-            "    let a = \"x\"",
-            "    if a == \"x\" {{",
-            "        let pair = (\"a\", \"b\")",
-            "        let _ = pair",
-            "        \"{{msg}}:ok\"",
-            "    }} else {{",
-            "        \"fallback\"",
-            "    }}",
-            "}}",
-        ],
-    )
+    let strings_src = lines([
+        "fn demo(msg: str = \"hello\") -> str {{",
+        "    let a = \"x\"",
+        "    if a == \"x\" {{",
+        "        let pair = (\"a\", \"b\")",
+        "        let _ = pair",
+        "        \"{{msg}}:ok\"",
+        "    }} else {{",
+        "        \"fallback\"",
+        "    }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(strings_src), strings_src)
 
-    let nominals_src = lines(
-        [
-            "use Option::(Some, None)",
-            "type UserId(int)",
-            "type Point(int, int)",
-            "type User(.{{ id: int }})",
-            "type Conn<S>(sub .{{ fd: int }})",
-            "type Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
-            "type Secret sub {{",
-            "    A",
-            "    B(int)",
-            "}}",
-            "fn demo() -> () {{",
-            "    let id = UserId::(42)",
-            "    let pt = Point::((1, 2))",
-            "    let u = User::(.{{ id: 1 }})",
-            "    let c = Conn<int>::(.{{ fd: 3 }})",
-            "    let User::(.{{ id: n }}) = u",
-            "    let _ = (id, pt, c, n)",
-            "}}",
-        ],
-    )
+    let nominals_src = lines([
+        "use Option::(Some, None)",
+        "type UserId(int)",
+        "type Point(int, int)",
+        "type User(.{{ id: int }})",
+        "type Conn<S>(sub .{{ fd: int }})",
+        "type Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
+        "type Secret sub {{",
+        "    A",
+        "    B(int)",
+        "}}",
+        "fn demo() -> () {{",
+        "    let id = UserId::(42)",
+        "    let pt = Point::((1, 2))",
+        "    let u = User::(.{{ id: 1 }})",
+        "    let c = Conn<int>::(.{{ fd: 3 }})",
+        "    let User::(.{{ id: n }}) = u",
+        "    let _ = (id, pt, c, n)",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(nominals_src), nominals_src)
 
     let ops_in = "fn bits(a: int, b: int) -> int {{\n    (a^b) + (a<<1) + (b>>1)\n}}\n"
@@ -88,173 +84,184 @@ fn zig_trailing_comma_and_comments_and_meta_space() -> () {
     let collapsed = "fn f(\n    a: int,\n    b: int\n) -> int {{\n    a + b\n}}\n"
     Testing::eq(fmt_idempotent(collapsed), "fn f(a: int, b: int) -> int {{\n    a + b\n}}\n")
 
-    let comments_src = lines(
-        [
-            "-- Doc comment.",
-            "-- lint: allow(unused_binding)",
-            "fn f() -> int {{",
-            "    let x = meta (1 + 2) -- inline note",
-            "    x",
-            "}}",
-        ],
-    )
+    let comments_src = lines([
+        "-- Doc comment.",
+        "-- lint: allow(unused_binding)",
+        "fn f() -> int {{",
+        "    let x = meta (1 + 2) -- inline note",
+        "    x",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(comments_src), comments_src)
 }
 
 meta(Testing::Test)
 fn dependent_types_let_chains_in_and_higher_order_type_fns() -> () {
-    let dep_src = lines(
-        [
-            "type Nat = 0..",
-            "type Method = \"GET\" | \"POST\"",
-            "",
-            "fn demo(mut xs: [mut; n]int, i: 0..n) -> (n + 1)",
-            "where",
-            "    -> (Len<xs> == n)",
-            "{{",
-            "    match {{",
-            "        i == 0 -> 1",
-            "        _ -> xs[i]",
-            "    }}",
-            "}}",
-        ],
-    )
+    let dep_src = lines([
+        "type Nat = 0..",
+        "type Method = \"GET\" | \"POST\"",
+        "",
+        "fn demo(mut xs: [mut; n]int, i: 0..n) -> (n + 1)",
+        "where",
+        "    -> (Len<xs> == n)",
+        "{{",
+        "    match {{",
+        "        i == 0 -> 1",
+        "        _ -> xs[i]",
+        "    }}",
+        "}}",
+    ])
     let dep_out = fmt_idempotent(dep_src)
     assert(String::contains(dep_out, "type Nat = 0.."))
     assert(String::contains(dep_out, "type Method = \"GET\" | \"POST\""))
     assert(String::contains(dep_out, "[mut; n]int, i: 0..n) -> (n + 1)"))
     assert(String::contains(dep_out, "-> (Len<xs> == n)"))
 
-    let let_chains = lines(
-        [
-            "fn demo(opt: ?int, pair: (int, ?int)) -> int {{",
-            "    if let Some(x) = opt && x > 0 {{",
-            "        match pair {{",
-            "            (a, b) if a > 0 && let Some(v) = b -> a + v + x",
-            "            _ -> x",
-            "        }}",
-            "    }} else {{",
-            "        match {{",
-            "            let Some(v) = opt && v < 0 -> -v",
-            "            _ -> 0",
-            "        }}",
-            "    }}",
-            "}}",
-        ],
-    )
+    let let_chains = lines([
+        "fn demo(opt: ?int, pair: (int, ?int)) -> int {{",
+        "    if let Some(x) = opt && x > 0 {{",
+        "        match pair {{",
+        "            (a, b) if a > 0 && let Some(v) = b -> a + v + x",
+        "            _ -> x",
+        "        }}",
+        "    }} else {{",
+        "        match {{",
+        "            let Some(v) = opt && v < 0 -> -v",
+        "            _ -> 0",
+        "        }}",
+        "    }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(let_chains), let_chains)
 
-    let in_src = lines(
-        [
-            "fn demo(x: int, n: int, m: [str: int]) -> int {{",
-            "    let a = in(x, 0..n) && in(\"k\", m)",
-            "    let b = x |> in(0..=n)",
-            "    let _ = (a, b)",
-            "    match x {{",
-            "        ..0 -> -1",
-            "        0..n -> x",
-            "        n.. -> n",
-            "    }}",
-            "}}",
-        ],
-    )
+    let in_src = lines([
+        "fn demo(x: int, n: int, m: [str: int]) -> int {{",
+        "    let a = in(x, 0..n) && in(\"k\", m)",
+        "    let b = x |> in(0..=n)",
+        "    let _ = (a, b)",
+        "    match x {{",
+        "        ..0 -> -1",
+        "        0..n -> x",
+        "        n.. -> n",
+        "    }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(in_src), in_src)
 
-    let ho_src = lines(
-        [
-            "type ElemOf = \\Target -> match <Target> {{",
-            "    <type(let Elem) -> bool> -> <Elem>",
-            "    <type(..) -> bool> -> <int>",
-            "    _ -> <()>",
-            "}}",
-            "",
-            "type Neg = \\x: T, p: type(T) -> bool, T -> !p<x>",
-        ],
-    )
+    let ho_src = lines([
+        "type ElemOf = \\Target -> match <Target> {{",
+        "    <type(let Elem) -> bool> -> <Elem>",
+        "    <type(..) -> bool> -> <int>",
+        "    _ -> <()>",
+        "}}",
+        "",
+        "type Neg = \\x: T, p: type(T) -> bool, T -> !p<x>",
+    ])
     Testing::eq(fmt_idempotent(ho_src), ho_src)
 }
 
 meta(Testing::Test)
 fn loop_spec_where_comments_and_unified_diff() -> () {
-    let loop_src = lines(
-        [
-            "fn demo(n: 0..) -> int {{",
-            "    recur 0 as i",
-            "    where",
-            "        -- loop invariant comment",
-            "        (i >= 0) -- trailing invariant comment",
-            "        -- loop helper comment",
-            "        type NonNeg = 0..",
-            "        -- dangling loop where comment",
-            "    {{",
-            "        match {{",
-            "            -- guard arm comment",
-            "            i < n -> recur(i + 1) -- trailing arm comment",
-            "            -- fallback arm comment",
-            "            _ -> finish(i)",
-            "        where",
-            "            -- guard helper comment",
-            "            fn finish(k: int) -> int {{",
-            "                k",
-            "            }}",
-            "            -- dangling guard where comment",
-            "        }}",
-            "    }}",
-            "}}",
-        ],
-    )
+    let loop_src = lines([
+        "fn demo(n: 0..) -> int {{",
+        "    recur 0 as i",
+        "    where",
+        "        -- loop invariant comment",
+        "        (i >= 0) -- trailing invariant comment",
+        "        -- loop helper comment",
+        "        type NonNeg = 0..",
+        "        -- dangling loop where comment",
+        "    {{",
+        "        match {{",
+        "            -- guard arm comment",
+        "            i < n -> recur(i + 1) -- trailing arm comment",
+        "            -- fallback arm comment",
+        "            _ -> finish(i)",
+        "        where",
+        "            -- guard helper comment",
+        "            fn finish(k: int) -> int {{",
+        "                k",
+        "            }}",
+        "            -- dangling guard where comment",
+        "        }}",
+        "    }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(loop_src), loop_src)
 
     let diff = Fmt::unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n")
     assert(String::contains(diff, "--- a/pkg/a.ril"))
     assert(String::contains(diff, "-b\n+B\n"))
 
-    let diverge_src = lines(
-        [
-            "fn spin(n: int) -> int {{",
-            "    recur @diverge n as x {{",
-            "        if x == 0 {{",
-            "            0",
-            "        }} else {{",
-            "            recur(x - 1)",
-            "        }}",
-            "    }}",
-            "}}",
-        ],
-    )
+    let diverge_src = lines([
+        "fn spin(n: int) -> int {{",
+        "    recur @diverge n as x {{",
+        "        if x == 0 {{",
+        "            0",
+        "        }} else {{",
+        "            recur(x - 1)",
+        "        }}",
+        "    }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(diverge_src), diverge_src)
 
-    let derive_src = lines(
-        [
-            "fn edit(user: User, state: State) -> User {{",
-            "    let a = derive user {{ user.age += 1 }}",
-            "    let b = derive(state.user, u) {{",
-            "        u.age += 1",
-            "        u.active = true",
-            "    }}",
-            "    state.user |> derive(u) {{ u.age = a.age + b.age }}",
-            "}}",
-        ],
-    )
+    let derive_src = lines([
+        "fn edit(user: User, state: State) -> User {{",
+        "    let a = derive user {{ user.age += 1 }}",
+        "    let b = derive(state.user, u) {{",
+        "        u.age += 1",
+        "        u.active = true",
+        "    }}",
+        "    state.user |> derive(u) {{ u.age = a.age + b.age }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(derive_src), derive_src)
 }
 
 meta(Testing::Test)
 fn formats_positional_rest_and_leading_pipe_or_patterns() -> () {
-    let src = lines(
-        [
-            "fn is_block(e: Expr) -> bool {{",
-            "    match e {{",
-            "        Expr::Block(..)",
-            "        | Expr::MatchExpr(..)",
-            "        | Expr::WithBlock(..)",
-            "        | Expr::DeriveExpr(.., None) -> true",
-            "        _ -> false",
-            "    }}",
-            "}}",
-        ],
-    )
+    let src = lines([
+        "fn is_block(e: Expr) -> bool {{",
+        "    match e {{",
+        "        | Expr::Block(..)",
+        "        | Expr::MatchExpr(..)",
+        "        | Expr::WithBlock(..)",
+        "        | Expr::DeriveExpr(.., None)",
+        "        | Expr::Closure(..) -> true",
+        "        Expr::Lit(..) | Expr::Var(..) -> false",
+        "        _ -> false",
+        "    }}",
+        "}}",
+    ])
     Testing::eq(fmt_idempotent(src), src)
+
+    let single_arg_no_early_break = lines([
+        "fn handle(opt: ?LexMode, st: State) -> !<(), Error> {{",
+        "    match opt {{",
+        "        Some(LexMode::Interpolation(start, ..)) ->",
+        "            Err(make_err(ref st, Code::E0112, start, \"interpolation crosses a line boundary\"))",
+        "        _ -> Ok()",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(single_arg_no_early_break), single_arg_no_early_break)
+
+    let lhs_pattern_not_broken_by_long_rhs = lines([
+        "fn check(st: State) -> () {{",
+        "    let (leading, had_leading) = emit_leading_comments(",
+        "        st,",
+        "        100,",
+        "        200,",
+        "        true,",
+        "    )",
+        "    let _ = (leading, had_leading)",
+        "}}",
+    ])
+    Testing::eq(
+        fmt_idempotent(lhs_pattern_not_broken_by_long_rhs),
+        lhs_pattern_not_broken_by_long_rhs,
+    )
 }
 
 fn next_rand(seed: int) -> int {
