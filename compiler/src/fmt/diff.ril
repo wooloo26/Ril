@@ -6,10 +6,7 @@ type DiffOp {
     Insert(str)
 }
 
-type Hunk = .{
-    start: int,
-    end: int,
-}
+let type Hunk(.{ start: int, end: int })
 
 fn split_rust_lines(text: str) -> new []str {
     if text == "" {
@@ -109,57 +106,14 @@ fn collect_hunks(ref ops: []DiffOp, context: int) -> new []Hunk {
             let hn = len(ref hunks)
             if hn > 0 && start <= hunks[hn - 1].end {
                 let prev = hunks[hn - 1]
-                hunks[hn - 1] = Hunk.{ start: prev.start, end }
+                hunks[hn - 1] = Hunk::(.{ start: prev.start, end })
             } else {
-                Array::push(mut hunks, Hunk.{ start, end })
+                Array::push(mut hunks, Hunk::(.{ start, end }))
             }
         }
         recur(idx + 1)
     }
     hunks
-}
-
-fn format_hunk(mut sb: String::Builder, ref ops: []DiffOp, h: Hunk) -> () {
-    let n = len(ref ops)
-    var old_line = 1
-    var new_line = 1
-    let hs0 = if h.start < 0 { 0 } else { h.start }
-    let hs = if hs0 < n { hs0 } else { n }
-    let he0 = if h.end < hs { hs } else { h.end }
-    let he = if he0 < n { he0 } else { n }
-    recur 0..hs as i {
-        match ops[i] {
-            DiffOp::Equal(_) -> {
-                old_line += 1
-                new_line += 1
-            }
-            DiffOp::Delete(_) -> old_line += 1
-            DiffOp::Insert(_) -> new_line += 1
-        }
-        recur(i + 1)
-    }
-    var old_count = 0
-    var new_count = 0
-    recur hs..he as i {
-        match ops[i] {
-            DiffOp::Equal(_) -> {
-                old_count += 1
-                new_count += 1
-            }
-            DiffOp::Delete(_) -> old_count += 1
-            DiffOp::Insert(_) -> new_count += 1
-        }
-        recur(i + 1)
-    }
-    String::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
-    recur hs..he as i {
-        match ops[i] {
-            DiffOp::Equal(l) -> String::push(mut sb, " {l}\n")
-            DiffOp::Delete(l) -> String::push(mut sb, "-{l}\n")
-            DiffOp::Insert(l) -> String::push(mut sb, "+{l}\n")
-        }
-        recur(i + 1)
-    }
 }
 
 -- Generates a compact unified diff between `original` and `revised` with 3 lines of context.
@@ -215,8 +169,50 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     let mut sb = String::builder()
     String::push(mut sb, "--- a/{label}\n+++ b/{label}\n")
     recur 0..len(ref hunks) as i {
-        format_hunk(mut sb, ref ops, hunks[i])
+        emit_hunk(hunks[i])
         recur(i + 1)
     }
     String::finish(ref sb)
+where
+    fn count_range(lo: int, hi: int) &up(ref ops) -> new (int, int) {
+        var old_c = 0
+        var new_c = 0
+        recur lo..hi as i {
+            if in(i, 0..len(ref ops)) {
+                match ops[i] {
+                    DiffOp::Equal(_) -> {
+                        old_c += 1
+                        new_c += 1
+                    }
+                    DiffOp::Delete(_) -> old_c += 1
+                    DiffOp::Insert(_) -> new_c += 1
+                }
+            }
+            recur(i + 1)
+        }
+        (old_c, new_c)
+    }
+
+    fn emit_hunk(h: Hunk) &up(^mut sb, ref ops) -> () {
+        let n = len(ref ops)
+        let hs0 = if h.start < 0 { 0 } else { h.start }
+        let hs = if hs0 < n { hs0 } else { n }
+        let he0 = if h.end < hs { hs } else { h.end }
+        let he = if he0 < n { he0 } else { n }
+        let (pre_old, pre_new) = count_range(0, hs)
+        let (old_count, new_count) = count_range(hs, he)
+        let old_line = 1 + pre_old
+        let new_line = 1 + pre_new
+        String::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
+        recur hs..he as i {
+            if in(i, 0..len(ref ops)) {
+                match ops[i] {
+                    DiffOp::Equal(l) -> String::push(mut sb, " {l}\n")
+                    DiffOp::Delete(l) -> String::push(mut sb, "-{l}\n")
+                    DiffOp::Insert(l) -> String::push(mut sb, "+{l}\n")
+                }
+            }
+            recur(i + 1)
+        }
+    }
 }

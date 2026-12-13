@@ -286,9 +286,9 @@ fn print_meta_attrs(
     mut pr: Printer,
     stmt_start: int,
     limit_end: int,
-    via attrs: []ExprId,
+    attrs: []ExprId,
 ) -> DocId {
-    let groups = Tokens::meta_attr_groups(ref pr.tokens, ref pr.ast, stmt_start, limit_end, attrs)
+    let groups = Tokens::meta_attr_groups(pr.tokens, ref pr.ast, stmt_start, limit_end, attrs)
     let mut parts: []DocId = []
     recur 0..len(ref groups) as idx {
         let g = groups[idx]
@@ -378,7 +378,7 @@ fn print_delimited_list(
     }
 
     let keep_trailing_break = (n > 1 || pad_flat) &&
-        Tokens::has_trailing_comma_in(ref pr.tokens, open_search_start, close_limit, open_tok)
+        Tokens::has_trailing_comma_in(pr.tokens, open_search_start, close_limit, open_tok)
     let force_break = keep_trailing_break || has_dangling_inside
 
     let mut inner: []DocId = []
@@ -600,7 +600,7 @@ fn append_where_clause(
     } else {
         end_limit
     }
-    let where_kw_limit = Tokens::prev_where_keyword_start(ref pr.tokens, first_start) ?? first_start
+    let where_kw_limit = Tokens::prev_where_keyword_start(pr.tokens, first_start) ?? first_start
     let (
         leading_where,
         had_lw,
@@ -694,8 +694,7 @@ fn append_where_helpers(
     if len(helpers) == 0 {
         return ()
     }
-    let where_kw_limit = Tokens::prev_where_keyword_start(ref pr.tokens, helpers_start)
-        ?? helpers_start
+    let where_kw_limit = Tokens::prev_where_keyword_start(pr.tokens, helpers_start) ?? helpers_start
     let (
         leading_w,
         had_lw,
@@ -727,7 +726,7 @@ fn print_pattern(mut pr: Printer, id: PatternId) -> DocId {
         Pattern::Unit | Pattern::TuplePat(_) -> true
         _ -> false
     }
-    let pdepth = Tokens::paren_depth(ref pr.tokens, sp, self_is_parens)
+    let pdepth = Tokens::paren_depth(pr.tokens, sp, self_is_parens)
 
     let doc = match pat {
         Pattern::Wildcard -> DocMod::text(mut pr.arena, "_")
@@ -914,7 +913,7 @@ fn print_type(mut pr: Printer, id: TypeId) -> DocId {
         TypeNode::Unit | TypeNode::Tuple(_) | TypeNode::TupleAny | TypeNode::MappedTuple(..) -> true
         _ -> false
     }
-    let pdepth = Tokens::paren_depth(ref pr.tokens, sp, self_is_parens)
+    let pdepth = Tokens::paren_depth(pr.tokens, sp, self_is_parens)
 
     let doc = match ty {
         TypeNode::PatternBinding(name) -> {
@@ -1320,7 +1319,7 @@ fn print_record_type(
                 } else {
                     sp.start
                 }
-                let prefix = if Tokens::tail_has_let(ref pr.tokens, search_from, name.span.start) {
+                let prefix = if Tokens::tail_has_let(pr.tokens, search_from, name.span.start) {
                     "..let "
                 } else {
                     ".."
@@ -1824,7 +1823,7 @@ fn print_type_decl(mut pr: Printer, vis: DocId, decl: TypeDecl, stmt_span: Span)
                 Array::push(mut parts, DocMod::text(mut pr.arena, vis_str))
             }
             let close_byte = match Tokens::find_bracket_span(
-                ref pr.tokens,
+                pr.tokens,
                 decl.name.span.end,
                 stmt_span.end,
                 "{{",
@@ -1895,7 +1894,7 @@ fn print_type_data_def(
     let rep_prefix = Options::map(Ids::rep_as_str(decl.rep_vis), \s -> "{s} ")
     let ty_val = Arena::ty(ref pr.ast, ty_id).value
     if let TypeNode::Tuple(elems) = ty_val &&
-        Tokens::nominal_tuple_is_unwrapped(ref pr.tokens, payload_start) {
+        Tokens::nominal_tuple_is_unwrapped(pr.tokens, payload_start) {
         let mut items: []SpannedDoc = []
         recur 0..len(elems) as idx {
             let (st, tid) = elems[idx]
@@ -2020,7 +2019,7 @@ fn print_variant(mut pr: Printer, variant: Variant, next_limit: int) -> DocId {
             Array::push(mut parts, DocMod::text(mut pr.arena, name.value))
             if let Some(types) = payload {
                 let is_empty_unit = len(types) == 1 &&
-                    Tokens::variant_has_empty_parens(ref pr.tokens, name.span.end) &&
+                    Tokens::variant_has_empty_parens(pr.tokens, name.span.end) &&
                     is_unit_type(ref pr.ast, types[0])
                 if is_empty_unit {
                     Array::push(mut parts, DocMod::text(mut pr.arena, "()"))
@@ -2211,7 +2210,7 @@ fn print_effect(mut pr: Printer, vis: DocId, spec: EffectSpec) -> DocId {
     sort_eff_members(mut members)
 
     let close_byte = match Tokens::find_bracket_span(
-        ref pr.tokens,
+        pr.tokens,
         spec.name.span.end,
         spec.stmt_span.end,
         "{{",
@@ -2287,7 +2286,7 @@ fn print_sub(
         DocMod::text(mut pr.arena, name.value),
     ]
     let close_byte = match Tokens::find_bracket_span(
-        ref pr.tokens,
+        pr.tokens,
         name.span.end,
         stmt_span.end,
         "{{",
@@ -2348,7 +2347,7 @@ fn print_import(mut pr: Printer, vis: DocId, imp: Import, stmt_span: Span) -> Do
         ImportTarget::Glob -> Array::push(mut parts, DocMod::text(mut pr.arena, "::*"))
         ImportTarget::Items(items) -> {
             Array::push(mut parts, DocMod::text(mut pr.arena, "::"))
-            if len(items) == 1 && !Tokens::import_list_is_parenthesized(ref pr.tokens, stmt_span) {
+            if len(items) == 1 && !Tokens::import_list_is_parenthesized(pr.tokens, stmt_span) {
                 let (nm, alias) = items[0]
                 Array::push(mut parts, DocMod::text(mut pr.arena, nm.value))
                 if let Some(a) = alias {
@@ -2497,7 +2496,7 @@ fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
         Expr::Unit | Expr::TupleExpr(_) | Expr::MappedTuple(..) -> true
         _ -> false
     }
-    let pdepth = Tokens::paren_depth(ref pr.tokens, sp, self_is_parens)
+    let pdepth = Tokens::paren_depth(pr.tokens, sp, self_is_parens)
 
     let doc = match expr {
         Expr::PathExpr(path) -> print_path(mut pr, path)
@@ -3201,7 +3200,7 @@ fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
     let max_chain = len(ref pr.ast.exprs) + 1
     let root_id = recur 0..max_chain as iter, top as cur {
         if cur != top &&
-            Tokens::paren_depth(ref pr.tokens, Arena::expr(ref pr.ast, cur).span, false) > 0 {
+            Tokens::paren_depth(pr.tokens, Arena::expr(ref pr.ast, cur).span, false) > 0 {
             return finish_pipeline_chain(mut pr, top, cur, ref rev_steps)
         }
         match Arena::expr(ref pr.ast, cur).value {
@@ -3348,7 +3347,7 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
         let last = args[na - 1]
         let last_start = Arena::expr(ref pr.ast, last.value).span.start
         if last.name == None && last.mode == Mode::Plain &&
-            Tokens::has_trailing_closure(ref pr.tokens, last_start) {
+            Tokens::has_trailing_closure(pr.tokens, last_start) {
             let mut parts: []DocId = [callee_doc]
             match {
                 na > 1 -> {
@@ -3372,7 +3371,7 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
                     )
                 }
                 Tokens::has_empty_parens_before_trailing_closure(
-                    ref pr.tokens,
+                    pr.tokens,
                     callee_span.end,
                     last_start,
                 ) -> Array::push(mut parts, DocMod::text(mut pr.arena, "()"))
@@ -3384,7 +3383,7 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
         }
     }
 
-    let has_trailing = Tokens::has_trailing_comma_in(ref pr.tokens, callee_span.end, sp.end, "(")
+    let has_trailing = Tokens::has_trailing_comma_in(pr.tokens, callee_span.end, sp.end, "(")
     if !has_trailing && na > 0 {
         let last = args[na - 1]
         let last_start = Arena::expr(ref pr.ast, last.value).span.start
@@ -3603,7 +3602,7 @@ fn print_match(mut pr: Printer, spec: MatchSpec) -> DocId {
 
 fn print_match_arm_pattern(mut pr: Printer, id: PatternId) -> DocId {
     let spanned = Arena::pattern(ref pr.ast, id)
-    let pdepth = Tokens::paren_depth(ref pr.tokens, spanned.span, false)
+    let pdepth = Tokens::paren_depth(pr.tokens, spanned.span, false)
     if pdepth == 0 && let Pattern::Or(alts) = spanned.value && len(alts) >= 2 {
         let mut parts: []DocId = [
             DocMod::if_break(mut pr.arena, DocMod::text(mut pr.arena, "| "), DocMod::EMPTY),
@@ -3653,7 +3652,7 @@ fn guard_arm_span(ref pr: Printer, arm: GuardArm) -> Span {
             let e_span = Arena::expr(ref pr.ast, e).span
             SpanMod::make_span(
                 e_span.file,
-                Tokens::wildcard_arm_start(ref pr.tokens, ref pr.source, e_span.start),
+                Tokens::wildcard_arm_start(pr.tokens, ref pr.source, e_span.start),
                 e_span.end,
             )
         }
@@ -3688,7 +3687,7 @@ fn print_guard_match(
         sp.end
     }
     let arms_limit = if nh > 0 {
-        Tokens::prev_where_keyword_start(ref pr.tokens, helpers_start) ?? helpers_start
+        Tokens::prev_where_keyword_start(pr.tokens, helpers_start) ?? helpers_start
     } else {
         helpers_start
     }
