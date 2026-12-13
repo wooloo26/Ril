@@ -238,7 +238,10 @@ impl<'a> Collector<'a> {
                         if let Pattern::Binding(_, name) =
                             &self.ast(ctx.file).pattern(*pattern).value
                             && let Some(binding_id) = self.resolve_def(name.span)
-                            && let Expr::Closure { .. } = &self.ast(ctx.file).expr(*expr).value
+                            && matches!(
+                                &self.ast(ctx.file).expr(*expr).value,
+                                Expr::Closure { .. } | Expr::Accessor(_)
+                            )
                         {
                             ctx.local_closures
                                 .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
@@ -375,7 +378,7 @@ impl<'a> Collector<'a> {
     pub(super) fn callable_owner(&self, ctx: &WalkCtx, expr_id: ExprId) -> Option<Owner> {
         let node = self.ast(ctx.file).expr(expr_id);
         match &node.value {
-            Expr::Closure { .. } => Some(Owner::Closure(node.span)),
+            Expr::Closure { .. } | Expr::Accessor(_) => Some(Owner::Closure(node.span)),
             Expr::Path(path) => {
                 let def_id = self.resolve_def(path.span)?;
                 if let Some(&closure_span) = ctx.local_closures.get(&def_id) {

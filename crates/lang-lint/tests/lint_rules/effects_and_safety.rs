@@ -459,3 +459,35 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
     );
     Ok(())
 }
+
+#[test]
+fn accessor_callbacks_are_pure_and_total() -> Result<(), String> {
+    let src = concat!(
+        "type Pair = .{ a: int, b: str }\n",
+        "fn main() -> () {\n",
+        "    let tuples = [(1, \"x\"), (2, \"y\")]\n",
+        "    let _ = Array::map(ref tuples, \\.1)\n",
+        "    let items = [Pair.{ a: 1, b: \"x\" }]\n",
+        "    let get_a = \\.a\n",
+        "    let _ = Array::map(ref items, get_a)\n",
+        "    let opts: []?Pair = [Some(Pair.{ a: 3, b: \"z\" }), None]\n",
+        "    let _ = Array::map(ref opts, \\?.a)\n",
+        "}\n",
+    );
+    let report = run_exec(src, &LintConfig::default())?;
+    let behavior_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.rule.as_str(),
+                "may_diverge" | "may_abort" | "unhandled_panic_in_main"
+            )
+        })
+        .collect();
+    assert!(
+        behavior_hits.is_empty(),
+        "accessor callbacks must be recognized as total and pure, got: {behavior_hits:?}"
+    );
+    Ok(())
+}

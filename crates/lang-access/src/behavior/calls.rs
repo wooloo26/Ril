@@ -267,8 +267,8 @@ impl<'a> Collector<'a> {
             }
         }
 
-        // Case 2: Indirect call to a direct closure literal (`(\x -> ...)(1)`).
-        if let Expr::Closure { .. } = &callee_node.value {
+        // Case 2: Indirect call to a direct closure literal (`(\x -> ...)(1)`) or accessor (`(\.1)(pair)`).
+        if matches!(&callee_node.value, Expr::Closure { .. } | Expr::Accessor(_)) {
             self.link_all_in_ctx(
                 Owner::Closure(callee_node.span),
                 ctx,
