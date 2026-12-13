@@ -11,23 +11,23 @@ use std/process
 use std/time
 use pkg/common
 
-type BenchResult = .{
+let type BenchResult(.{
     name: str,
     compile_ms: f64,
     median_ms: f64,
     min_ms: f64,
     p95_ms: f64,
     gc: ?Common::GcReport,
-}
+})
 
-type BenchCfg = .{
+let type BenchCfg(.{
     ril_bin: str,
     build_flags: []str,
     tmp_root: str,
     warmup: int,
     runs: int,
     gc_stats: bool,
-}
+})
 
 fn format_delta(cur: f64, base: f64) -> str {
     if base <= 0.0 || cur <= 0.0 {
@@ -62,40 +62,34 @@ fn run_one(
     } else {
         None
     }
-    Ok(BenchResult.{
+    Ok(BenchResult::(.{
         name,
         compile_ms,
         median_ms: stats.median_ms,
         min_ms: stats.min_ms,
         p95_ms: stats.p95_ms,
         gc,
-    })
+    }))
+}
+
+fn result_to_json(r: BenchResult) -> new Json::Value {
+    let base: [str: Json::Value] = [
+        "name": Json::Value::Str(r.name),
+        "compile_ms": Json::Value::Float(r.compile_ms),
+        "run_ms": Json::Value::Float(r.median_ms),
+        "median_ms": Json::Value::Float(r.median_ms),
+        "min_ms": Json::Value::Float(r.min_ms),
+        "p95_ms": Json::Value::Float(r.p95_ms),
+    ]
+    let obj = match r.gc {
+        Some(g) -> base |> derive(m) { m["gc"] = Common::gc_to_json(g) }
+        None -> base
+    }
+    Json::Value::Object(obj)
 }
 
 fn results_to_json(results: []BenchResult) -> str {
-    let items: []Json::Value = {
-        let mut arr: []Json::Value = []
-        recur 0..len(results) as i {
-            let r = results[i]
-            let obj: [str: Json::Value] = {
-                let mut m: [str: Json::Value] = [:]
-                m["name"] = Json::Value::Str(r.name)
-                m["compile_ms"] = Json::Value::Float(r.compile_ms)
-                m["run_ms"] = Json::Value::Float(r.median_ms)
-                m["median_ms"] = Json::Value::Float(r.median_ms)
-                m["min_ms"] = Json::Value::Float(r.min_ms)
-                m["p95_ms"] = Json::Value::Float(r.p95_ms)
-                if let Some(g) = r.gc {
-                    m["gc"] = Common::gc_to_json(g)
-                }
-                m
-            }
-            Array::push(mut arr, Json::Value::Object(obj))
-            recur(i + 1)
-        }
-        arr
-    }
-    Json::stringify_pretty(Json::Value::Array(items))
+    results |> Array::map(result_to_json) |> Json::Value::Array |> Json::stringify_pretty
 }
 
 pkg fn run_bench_cli(
@@ -157,7 +151,7 @@ pkg fn run_bench_cli(
     }
 
     Io::println("=== Benchmark Suite ({compiler_bin}, warmup={warmup}, runs={runs}) ===")
-    let cfg = BenchCfg.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats }
+    let cfg = BenchCfg::(.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats })
     let results: []BenchResult = {
         let mut out: []BenchResult = []
         recur 0..len(bench_files) as i {

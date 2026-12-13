@@ -1,14 +1,13 @@
 -- Pure in-memory unit & integration tests for `tools/bench` (`bench` and `bench compare`).
 
-use std/array
 use std/env
 use std/fs
 use std/io
 use std/json
 use std/process
-use std/string
 use std/testing
 use std/time
+use pkg/bench
 use pkg/common
 use pkg/compare
 
@@ -173,4 +172,69 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     assert(!Array::contains(ref invoked, "gcc"))
     assert(!Array::contains(ref invoked, "rustc"))
     assert(!Array::contains(ref invoked, "python3"))
+}
+
+meta(Testing::Test)
+fn test_bench_cli_end_to_end_with_fakes() -> () {
+    let init_files: [str: bytes] = [
+        "/repo/target/release/ril": bytes"bin",
+        "/repo/benches/fib.ril": String::encode_utf8(#"fn main() -> () {}"#),
+        "/repo/base.json": String::encode_utf8(
+            #"[{"name": "fib", "compile_ms": 5.0, "median_ms": 10.0}]"#,
+        ),
+    ]
+    let ((code, cap), final_files) = Fs::with_memory(init_files, \-> {
+        Env::with_fake([], [:], "/repo", \-> {
+            Time::with_fake_clock(0, 5000000, \-> {
+                Process::with_fake(\cmd -> {
+                    if cmd.env?["RIL_GC_STATS"] == Some("1") {
+                        let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
+                        Ok(Process::Output.{
+                            status: 0,
+                            signal: None,
+                            timed_out: false,
+                            stdout: bytes"",
+                            stderr: String::encode_utf8("{stats_line}\n"),
+                        })
+                    } else {
+                        Ok(Process::Output.{
+                            status: 0,
+                            signal: None,
+                            timed_out: false,
+                            stdout: bytes"",
+                            stderr: bytes"",
+                        })
+                    }
+                }, \-> {
+                    Io::with_capture(\-> {
+                        Bench::run_bench_cli(
+                            [
+                                "--root",
+                                "/repo",
+                                "--warmup",
+                                "1",
+                                "--runs",
+                                "2",
+                                "--gc-stats",
+                                "--compare",
+                                "/repo/base.json",
+                                "--json",
+                                "/out/bench.json",
+                            ],
+                            "/tmp",
+                        )
+                    })
+                })
+            })
+        })
+    })
+    Testing::eq(code, 0)
+    Testing::eq(cap.stderr, "")
+    Testing::contains(cap.stdout, "fib")
+    Testing::contains(cap.stdout, "allocs=50")
+    let raw_bytes = Testing::some(final_files?["/out/bench.json"])
+    let raw_json = Testing::some(String::decode_utf8(raw_bytes))
+    let parsed = Testing::ok(Json::parse(raw_json))
+    let arr = Testing::some(Json::as_array(parsed))
+    Testing::eq(len(arr), 1)
 }

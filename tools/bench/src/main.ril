@@ -10,13 +10,6 @@ use pkg/compare
 
 fn main() @io -> () {
     with Os::with_host
-    let raw_args = Env::args()
-    let argv: []str = if len(raw_args) > 1 {
-        raw_args[1..len(raw_args)]
-    } else {
-        []
-    }
-
     let td = match Fs::temp_dir("bench_") {
         Ok(d) -> d
         Err(e) -> {
@@ -27,15 +20,10 @@ fn main() @io -> () {
     defer Fs::cleanup_temp_dir(td)
     let tmp_root = Fs::temp_dir_path(ref td)
 
-    let code = if len(argv) > 0 && argv[0] == "compare" {
-        let sub_argv: []str = if len(argv) > 1 {
-            argv[1..len(argv)]
-        } else {
-            []
-        }
-        Compare::run_compare_cli(sub_argv, tmp_root)
-    } else {
-        Bench::run_bench_cli(argv, tmp_root)
+    let code = match Env::args() {
+        [_, "compare", ..sub_argv] -> Compare::run_compare_cli(sub_argv, tmp_root)
+        [_, ..argv] -> Bench::run_bench_cli(argv, tmp_root)
+        _ -> Bench::run_bench_cli([], tmp_root)
     }
     if code != 0 {
         Process::exit(code)
