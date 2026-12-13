@@ -149,15 +149,7 @@ pub fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
 -- Reports whether `id` was explicitly parenthesized in source.
 pub fn is_grouped(via ast: Ast, id: ExprId) -> bool {
     let target = id::_
-    recur 0..len(ref ast.grouped) as i {
-        if ast.grouped[i] == target {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
-    }
+    Array::any(ref ast.grouped, \g -> g == target)
 }
 
 -- Marks `id` as compiler-synthesized (e.g. desugared `with` body).
@@ -168,30 +160,12 @@ pub fn mark_synthetic(mut ast: Ast, id: ExprId) -> () {
 -- Reports whether `id` was synthesized.
 pub fn is_synthetic(via ast: Ast, id: ExprId) -> bool {
     let target = id::_
-    recur 0..len(ref ast.synthetic) as i {
-        if ast.synthetic[i] == target {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
-    }
+    Array::any(ref ast.synthetic, \s -> s == target)
 }
 
 -- Reports whether any synthetic expression has span `sp`.
 pub fn is_synthetic_span(via ast: Ast, sp: Span) -> bool {
-    let n = len(ref ast.synthetic)
-    recur 0..n as i {
-        let id = ExprId::(ast.synthetic[i])
-        if expr(ast, id).span == sp {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
-    }
+    Array::any(ref ast.synthetic, \s -> expr(ast, ExprId::(s)).span == sp)
 }
 
 -- Returns the span of a `RefinementPred`.
@@ -210,18 +184,16 @@ pub fn slice_parts(
     items: []PatternId,
 ) -> new ([]PatternId, ?PatternId, []PatternId) {
     let n = len(items)
-    let found = recur 0..n as i {
-        let Pattern::Rest(_) = pattern(ast, items[i]).value else {
-            recur(i + 1)
-        }
-        Some(i)
-    } else {
-        None
-    }
-    let Some(idx) = found else {
-        return (items, None, [])
-    }
-    if !in(idx, 0..n) {
+    let Some(
+        idx,
+    ) = items
+        |> Array::find_index(
+            \p ->
+                match pattern(ast, p).value {
+                    Pattern::Rest(_) -> true
+                    _ -> false
+                },
+        ) else {
         return (items, None, [])
     }
     (items[0..idx], Some(items[idx]), items[(idx + 1)..n])

@@ -134,11 +134,7 @@ pkg fn summarize_samples(mut samples: []int) -> new SampleStats {
     }
     let p95_idx = ((n - 1) * 95) / 100
     let p95_ms = ns_to_ms(samples[p95_idx])
-    let total_ns = recur 0..n as i, 0 as acc {
-        recur(i + 1, acc + samples[i])
-    } else {
-        acc
-    }
+    let total_ns = Array::fold(ref samples, 0, \acc, s -> acc + s)
     let mean_ms = ns_to_ms(total_ns) / Numeric::to_f64(n)
     SampleStats.{ median_ms, min_ms, p95_ms, mean_ms }
 }
@@ -195,13 +191,7 @@ pkg fn build_ril_bench(
 ) @Time::Clock @Process::Ops -> new !<f64, str> {
     let frozen_args: []str = {
         let mut args: []str = ["build"]
-        recur 0..len(build_flags) as i {
-            let flag = build_flags[i]
-            if flag != "" {
-                Array::push(mut args, flag)
-            }
-            recur(i + 1)
-        }
+        Array::extend(mut args, build_flags |> Array::filter(\flag -> flag != ""))
         Array::push(mut args, bench_file)
         Array::push(mut args, "-o")
         Array::push(mut args, exe)
@@ -237,18 +227,14 @@ pkg fn discover_bench_files(root: str, filter_substr: str) @Fs::Read -> new !<[]
         Ok(xs) -> xs
         Err(e) -> return Err("cannot read {bench_dir}: {e}")
     }
-    let mut xs: []str = []
-    recur 0..len(entries) as i {
-        let entry = entries[i]
-        let full = Path::join(bench_dir, entry.name)
-        let ext_ok = Path::extension(full) == Some("ril")
-        let stem = Path::file_stem(full) ?? entry.name
-        let name_ok = filter_substr == "" || String::contains(stem, filter_substr)
-        if ext_ok && name_ok {
-            Array::push(mut xs, full)
-        }
-        recur(i + 1)
-    }
+    let mut xs = entries
+        |> Array::filter_map(\entry -> {
+            let full = Path::join(bench_dir, entry.name)
+            let stem = Path::file_stem(full) ?? entry.name
+            let ok = Path::extension(full) == Some("ril") &&
+                (filter_substr == "" || String::contains(stem, filter_substr))
+            if ok { Some(full) } else { None }
+        })
     Array::sort(mut xs)
     Ok(xs)
 }

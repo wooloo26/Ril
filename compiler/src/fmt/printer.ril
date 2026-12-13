@@ -562,25 +562,15 @@ fn where_entry_span(entry: WhereEntry) -> Span {
 }
 
 fn sort_where_entries(mut entries: []WhereEntry) -> () {
-    let n = len(ref entries)
-    recur 1..n as i {
-        let key = entries[i]
-        let key_start = where_entry_span(key).start
-        let pos = recur 0..i as step {
-            let j = i - 1 - step
-            if in(j, 0..len(ref entries)) && where_entry_span(entries[j]).start > key_start {
-                entries[j + 1] = entries[j]
-                recur(step + 1)
-            }
-            j + 1
-        } else {
-            0
+    Array::sort_by(mut entries, \a, b -> {
+        let sa = where_entry_span(a).start
+        let sb = where_entry_span(b).start
+        match {
+            sa < sb -> Ordering::Less
+            sa > sb -> Ordering::Greater
+            _ -> Ordering::Equal
         }
-        if in(pos, 0..len(ref entries)) {
-            entries[pos] = key
-        }
-        recur(i + 1)
-    }
+    })
 }
 
 fn append_where_clause(

@@ -38,26 +38,18 @@ pub fn analyze_traceability(
         }
 
         -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.
-        recur 0..len(rust_codes) as i {
-            let rc = rust_codes[i]
-            if !in(rc, spec_set) {
-                Array::push(
-                    mut state.errors,
-                    "codes.rs defines {rc} which is missing from doc/SPEC.md",
-                )
-            }
-            recur(i + 1)
-        }
-        recur 0..len(spec_codes) as i {
-            let sc = spec_codes[i]
-            if !in(sc, rust_set) {
-                Array::push(
-                    mut state.errors,
+        let missing_in_spec = rust_codes
+            |> Array::filter(\rc -> !in(rc, spec_set))
+            |> Array::map(\rc -> "codes.rs defines {rc} which is missing from doc/SPEC.md")
+        Array::extend(mut state.errors, missing_in_spec)
+
+        let missing_in_rust = spec_codes
+            |> Array::filter(\sc -> !in(sc, rust_set))
+            |> Array::map(
+                \sc ->
                     "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
-                )
-            }
-            recur(i + 1)
-        }
+            )
+        Array::extend(mut state.errors, missing_in_rust)
 
         let sf = scan_files(suite_paths, true)
         let rf = scan_files(rust_test_paths, false)
@@ -93,17 +85,8 @@ pub fn analyze_traceability(
         }
     }
 
-    let mut uncovered_codes: []str = []
-    let covered_code_count = recur 0..len(spec_codes) as i, 0 as count {
-        let code = spec_codes[i]
-        if in(code, frozen.covered) {
-            recur(i + 1, count + 1)
-        }
-        Array::push(mut uncovered_codes, code)
-        recur(i: i + 1)
-    } else {
-        count
-    }
+    let uncovered_codes = spec_codes |> Array::filter(\code -> !in(code, frozen.covered))
+    let covered_code_count = len(spec_codes) - len(uncovered_codes)
 
     TraceReport.{
         spec_code_count: len(spec_codes),
