@@ -206,7 +206,14 @@ impl Checker<'_> {
             if check_tail {
                 local.flags.checking_fn_tail = true;
             }
-            let found = self.expr(&mut local, arm.body, expected);
+            let mut found = self.expr(&mut local, arm.body, expected);
+            if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
+                if let Some(exp) = expected {
+                    found = self.reabstract_refined_ty(env, &local, &found, exp);
+                } else if result != Ty::Never {
+                    found = self.reabstract_refined_ty(env, &local, &found, &result);
+                }
+            }
             env.merge_effects_from(&local);
             if found != Ty::Never {
                 merged_dbm = Some(match merged_dbm {

@@ -9,7 +9,7 @@ use crate::{
 };
 
 impl Checker<'_> {
-    pub(super) fn refine_type_arm(
+    pub(crate) fn refine_type_arm(
         &mut self,
         local: &mut Env,
         pattern: PatternId,

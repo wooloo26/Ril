@@ -82,6 +82,13 @@ pub(super) struct Application {
     pub arguments: Arguments,
 }
 
+pub(super) struct ViaCallableCoercion {
+    pub site: Span,
+    pub targets: Vec<Span>,
+    pub opaque: bool,
+    pub expected_modes: Vec<Mode>,
+}
+
 /// Only combine alternatives that can originate from the same branch.
 pub(super) fn mode_patterns<'a, K: Clone + Ord>(
     offers: impl IntoIterator<Item = (K, &'a [Offer])>,
@@ -569,6 +576,54 @@ impl Analyzer<'_> {
             }
             if !changed {
                 break;
+            }
+        }
+        let coercions = std::mem::take(&mut self.via_callable_coercions);
+        for coercion in coercions {
+            let valid = !coercion.opaque
+                && !coercion.targets.is_empty()
+                && coercion.targets.iter().all(|&target_span| {
+                    if let Some(domain) = domains.tables.get(&target_span) {
+                        if domain.is_empty() {
+                            return false;
+                        }
+                        let mut required_axes = Vec::with_capacity(domain.axes.len());
+                        for (axis, _) in &domain.axes {
+                            let req = match coercion.expected_modes.get(axis.parameter).copied() {
+                                Some(Mode::Plain) => vec![Input::Plain],
+                                Some(Mode::Ref) => vec![Input::Plain, Input::Ref],
+                                _ => return false,
+                            };
+                            required_axes.push(req);
+                        }
+                        let required = ViaDomain::uniform(&required_axes, &Summary::default());
+                        !required.is_empty() && required.subtract_mask(&domain.current).is_empty()
+                    } else {
+                        self.definition(target_span).is_some_and(|id| {
+                            let def = self.program.hir.definition(id);
+                            let is_bodyless =
+                                matches!(def.kind, lang_hir::DefinitionKind::Primitive(_))
+                                    || self
+                                        .function_syntax(id)
+                                        .is_some_and(|fun| fun.body.is_none());
+                            is_bodyless
+                                && self.program.callables.get(&id).is_some_and(|sig| {
+                                    sig.parameters.iter().all(|p| {
+                                        !matches!(
+                                            self.program.parameter_callable_mode(p),
+                                            Mode::Mut | Mode::Shared
+                                        )
+                                    })
+                                })
+                        })
+                    }
+                });
+            if !valid {
+                self.error(
+                    Code::E0520,
+                    coercion.site,
+                    "via callable cannot be coerced to a read-only callback because it requires writable or incompatible access",
+                );
             }
         }
         for domain in domains.tables.values() {

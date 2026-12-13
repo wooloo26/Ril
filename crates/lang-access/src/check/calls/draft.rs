@@ -145,6 +145,7 @@ impl Analyzer<'_> {
         let cc_len = self.capture_conflicts.len();
         let mc_len = self.mode_constraints.len();
         let ma_len = self.mode_applications.len();
+        let vc_len = self.via_callable_coercions.len();
         let mu_len = self.mode_uses.len();
         let glc_len = self.generic_linear_calls.len();
 
@@ -223,6 +224,7 @@ impl Analyzer<'_> {
         self.capture_conflicts.truncate(cc_len);
         self.mode_constraints.truncate(mc_len);
         self.mode_applications.truncate(ma_len);
+        self.via_callable_coercions.truncate(vc_len);
         self.mode_uses.truncate(mu_len);
         self.generic_linear_calls.truncate(glc_len);
 

@@ -558,9 +558,14 @@ impl Analyzer<'_> {
                 ctx.return_values
                     .extend(local_ctx.return_values.into_iter().skip(start_returns));
                 ctx.reachable &= !ledger.no_continuation;
+                self.record_via_callable_coercion(ctx, span, &result);
                 result
             }
-            Expr::Cast { value, .. } => self.eval_exit_expr(ctx, ledger, *value, exit),
+            Expr::Cast { value, .. } => {
+                let result = self.eval_exit_expr(ctx, ledger, *value, exit);
+                self.record_via_callable_coercion(ctx, span, &result);
+                result
+            }
             Expr::Record { fields, spread, .. } => {
                 let mut record = Datum::source(span, Access::Mut, true);
                 let mut evaluated = Vec::with_capacity(fields.len());
@@ -573,7 +578,9 @@ impl Analyzer<'_> {
                     let mut value = if let Some(expr) = field.value {
                         self.eval_exit_expr(ctx, ledger, expr, exit)
                     } else {
-                        self.read_span(ctx, ledger, field.name.span)
+                        let val = self.read_span(ctx, ledger, field.name.span);
+                        self.record_via_callable_coercion(ctx, field.name.span, &val);
+                        val
                     };
                     if self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs)) {
                         promoted_origins.push((idx, value.roots.clone()));

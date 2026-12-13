@@ -1362,3 +1362,54 @@ pub fn make() -> Token { Token::(1) }
 -- @revision
 pub type Token(sub str)
 pub fn make() -> Token { Token::("one") }
+
+-- @case via_readonly_fn_coerced_to_plain_and_ref_callbacks compile-pass
+use std/json
+fn read_count(via c: Cell) -> int { c.count }
+fn apply_plain(c: Cell, f: fn(Cell) -> int) -> int { f(c) }
+fn apply_ref(ref c: Cell, f: fn(ref Cell) -> int) -> int { f(ref c) }
+fn check(v: ?Json::Value, xs: [][]int) -> () {
+    let mut cell = Cell.{ count: 7 }
+    let _ = apply_plain(Cell.{ count: 1 }, read_count)
+    let _ = apply_ref(ref cell, read_count)
+    cell.count += 1
+    let _ = Options::and_then(v, Json::as_str)
+    let _ = Options::and_then(v, Json::as_array)
+    let _ = Array::map(xs, len<[]int>)
+}
+
+-- @case via_writer_fn_rejected_as_plain_callback compile-fail E0520
+fn bump(via c: Cell) -> ?int {
+    c.count += 1
+    Some(c.count)
+}
+fn bad(opt: ?Cell) -> ?int {
+    Options::and_then(opt, bump)
+    --                     ^ E0520
+}
+
+-- @case via_derive_fn_rejected_as_ref_callback compile-fail E0520
+fn derived(via c: Cell) -> Cell {
+    derive(c, d) { d.count += 1 }
+}
+fn apply_ref(ref c: Cell, f: fn(ref Cell) -> Cell) -> Cell { f(ref c) }
+fn bad() -> Cell {
+    let mut c = Cell.{ count: 1 }
+    let out = apply_ref(ref c, derived)
+    --                         ^ E0520
+    c.count += 1
+    out
+}
+
+-- @case via_opaque_formal_fn_param_rejected_as_plain_callback compile-fail E0520
+fn bad(f: fn(via Cell) -> int) -> fn(Cell) -> int {
+--                                                ^ E0520
+    f
+}
+
+-- @case via_array_container_coercion_rejected compile-fail E0301
+fn take(fs: []fn(Cell) -> int) -> int { len(fs) }
+fn bad(fs: []fn(via Cell) -> int) -> int {
+    take(fs)
+    --   ^ E0301
+}

@@ -1108,3 +1108,44 @@ fn main() -> () {
     assert(Api::["ping"](41) == 42)
     assert(Api::["pong"](40) == 42)
 }
+
+-- @case meta_match_reabstracts_concrete_arm_type_to_outer_generic run-pass
+fn decode_via_match<T>(raw: []str) -> new !<T, str> {
+    meta match <T> {
+        <[]str> -> Array::try_map(raw, \s -> Ok("{s}!"))
+        <str> -> Ok("scalar")
+        _ -> Err("unsupported")
+    }
+}
+
+type StrArr = []str
+fn decode_via_if<T: StrArr | int>(raw: []str) -> new !<T, str> {
+    meta if in(<T>, <StrArr>) {
+        Array::try_map(raw, \s -> if s == "" { Err("empty") } else { Ok("{s}?") })
+    } else {
+        Err("not-array")
+    }
+}
+
+fn main() -> () {
+    let arr: !<[]str, str> = decode_via_match(["a", "b"])
+    assert(arr == Ok(["a!", "b!"]))
+    let scalar: !<str, str> = decode_via_match([])
+    assert(scalar == Ok("scalar"))
+    let bad: !<int, str> = decode_via_match([])
+    assert(bad == Err("unsupported"))
+
+    let arr2: !<[]str, str> = decode_via_if(["x"])
+    assert(arr2 == Ok(["x?"]))
+    let bad2: !<int, str> = decode_via_if([])
+    assert(bad2 == Err("not-array"))
+}
+
+-- @case meta_match_reabstract_preserves_literal_type_check compile-fail E0303
+fn bad_lit<T: "GET" | "POST">(s: str) -> T {
+    meta match <T> {
+        <"GET"> -> s
+        --         ^ E0303
+        <"POST"> -> "POST"
+    }
+}

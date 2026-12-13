@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use lang_hir::DefinitionId;
 use lang_source::{
@@ -7,12 +7,26 @@ use lang_source::{
 };
 use lang_syntax::syntax::{Mode, StmtKind};
 
-use crate::{Adt, AdtKind, Callable, GenericValue, Member, Ty, env::Phase};
+use crate::{Adt, AdtKind, Callable, GenericValue, Member, MemberMode, Ty, env::Phase};
 
 use super::{Checker, Env};
 
 impl Checker<'_> {
     pub(crate) fn fits(&mut self, env: &Env, actual: &Ty, expected: &Ty) -> bool {
+        self.fits_with_coercion(env, actual, expected, true)
+    }
+
+    fn fits_nested(&mut self, env: &Env, actual: &Ty, expected: &Ty) -> bool {
+        self.fits_with_coercion(env, actual, expected, false)
+    }
+
+    fn fits_with_coercion(
+        &mut self,
+        env: &Env,
+        actual: &Ty,
+        expected: &Ty,
+        allow_via_coercion: bool,
+    ) -> bool {
         let actual = self.normalize(actual);
         let expected = self.normalize(expected);
         if actual == expected
@@ -25,11 +39,21 @@ impl Checker<'_> {
             (Ty::Infer(var), _) => self.bind_variable(*var, &expected),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &actual),
             (Ty::Literal(a), Ty::Literal(b)) => a == b,
-            (Ty::Literal(a), _) => self.fits(env, &Ty::literal_base(a), &expected),
-            (_, Ty::Literal(b)) => self.fits(env, &actual, &Ty::literal_base(b)),
-            (Ty::Refined(a_base, _), Ty::Refined(b_base, _)) => self.fits(env, a_base, b_base),
-            (Ty::Refined(a_base, _), _) => self.fits(env, a_base, &expected),
-            (_, Ty::Refined(b_base, _)) => self.fits(env, &actual, b_base),
+            (Ty::Literal(a), _) => {
+                self.fits_with_coercion(env, &Ty::literal_base(a), &expected, allow_via_coercion)
+            }
+            (_, Ty::Literal(b)) => {
+                self.fits_with_coercion(env, &actual, &Ty::literal_base(b), allow_via_coercion)
+            }
+            (Ty::Refined(a_base, _), Ty::Refined(b_base, _)) => {
+                self.fits_with_coercion(env, a_base, b_base, allow_via_coercion)
+            }
+            (Ty::Refined(a_base, _), _) => {
+                self.fits_with_coercion(env, a_base, &expected, allow_via_coercion)
+            }
+            (_, Ty::Refined(b_base, _)) => {
+                self.fits_with_coercion(env, &actual, b_base, allow_via_coercion)
+            }
             (Ty::Param(id), _) => env
                 .generics
                 .values
@@ -38,7 +62,10 @@ impl Checker<'_> {
                     GenericValue::Type(ty) => Some(ty),
                     _ => None,
                 })
-                .is_some_and(|found| found != &actual && self.fits(env, found, &expected)),
+                .is_some_and(|found| {
+                    found != &actual
+                        && self.fits_with_coercion(env, found, &expected, allow_via_coercion)
+                }),
             (_, Ty::Param(id)) => env
                 .generics
                 .values
@@ -47,7 +74,10 @@ impl Checker<'_> {
                     GenericValue::Type(ty) => Some(ty),
                     _ => None,
                 })
-                .is_some_and(|found| found != &expected && self.fits(env, &actual, found)),
+                .is_some_and(|found| {
+                    found != &expected
+                        && self.fits_with_coercion(env, &actual, found, allow_via_coercion)
+                }),
             (Ty::TypeValue(Some(a)), Ty::TypeValue(Some(b))) => {
                 self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
             }
@@ -72,7 +102,7 @@ impl Checker<'_> {
                             .is_some_and(|a| self.member_fits(env, a, b, false))
                     })
             }
-            (Ty::Callable(a), Ty::Callable(b)) => self.callable_fits(env, a, b),
+            (Ty::Callable(a), Ty::Callable(b)) => self.callable_fits(env, a, b, allow_via_coercion),
             (
                 Ty::TypeFn {
                     params: ap,
@@ -84,8 +114,8 @@ impl Checker<'_> {
                 },
             ) => {
                 ap.len() == ep.len()
-                    && ap.iter().zip(ep).all(|(a, e)| self.fits(env, e, a))
-                    && self.fits(env, ar, er)
+                    && ap.iter().zip(ep).all(|(a, e)| self.fits_nested(env, e, a))
+                    && self.fits_nested(env, ar, er)
             }
             (Ty::Adt(a), Ty::Adt(b)) if a.definition == b.definition => {
                 a.arguments.len() == b.arguments.len()
@@ -93,7 +123,7 @@ impl Checker<'_> {
                         |(idx, (actual, expected))| match (actual, expected) {
                             (GenericValue::Type(actual), GenericValue::Type(expected)) => {
                                 if self.adt_param_is_covariant(env, a, idx) {
-                                    self.fits(env, actual, expected)
+                                    self.fits_nested(env, actual, expected)
                                 } else {
                                     self.equiv(env, actual, expected)
                                 }
@@ -768,9 +798,9 @@ impl Checker<'_> {
             let b_norm = self.normalize(&b.ty);
             return Self::ty_contains_refinement(&a_norm)
                 && self.equiv(env, &a_norm.erased_base(), &b_norm.erased_base())
-                && self.fits(env, &a_norm, &b_norm);
+                && self.fits_nested(env, &a_norm, &b_norm);
         }
-        self.fits(env, &a.ty, &b.ty)
+        self.fits_nested(env, &a.ty, &b.ty)
     }
 
     pub(crate) fn state_clause_fits(expected: &[String], clause: &str) -> bool {
@@ -795,7 +825,13 @@ impl Checker<'_> {
         false
     }
 
-    fn callable_fits(&mut self, env: &Env, actual: &Callable, expected: &Callable) -> bool {
+    fn callable_fits(
+        &mut self,
+        env: &Env,
+        actual: &Callable,
+        expected: &Callable,
+        allow_via_coercion: bool,
+    ) -> bool {
         if actual.is_ctl != expected.is_ctl || actual.parameters.len() != expected.parameters.len()
         {
             return false;
@@ -908,16 +944,12 @@ impl Checker<'_> {
                 .all(|(a, b)| {
                     let am = self.parameter_callable_mode(env, a);
                     let bm = self.parameter_callable_mode(env, b);
-                    let mode_ok = am == bm
-                        || (env.flags.allow_concrete_via_callback
-                            && bm == Mode::Via
-                            && matches!(
-                                am,
-                                Mode::Plain | Mode::Ref | Mode::Mut | Mode::Shared | Mode::New
-                            ));
+                    let mode_ok = Self::callable_param_mode_fits(env, am, bm, allow_via_coercion);
+                    let is_writable_mode = matches!(am, Mode::Mut | Mode::Shared)
+                        || (am == Mode::Via && !matches!(bm, Mode::Plain | Mode::Ref));
                     mode_ok
-                        && self.fits(env, &b.ty, &a.ty)
-                        && (!matches!(am, Mode::Mut | Mode::Shared | Mode::Via)
+                        && self.fits_nested(env, &b.ty, &a.ty)
+                        && (!is_writable_mode
                             || !self.violates_mutable_refinement_invariance(
                                 env,
                                 &b.ty,
@@ -925,13 +957,45 @@ impl Checker<'_> {
                                 lang_syntax::syntax::Mode::Shared,
                             ))
                 })
-            && self.fits(env, &actual.result, &expected.result)
+            && self.fits_nested(env, &actual.result, &expected.result)
             && pre_ok
             && post_ok
     }
 
+    fn callable_param_mode_fits(env: &Env, am: Mode, bm: Mode, allow_via_coercion: bool) -> bool {
+        am == bm
+            || (env.flags.allow_concrete_via_callback
+                && bm == Mode::Via
+                && matches!(
+                    am,
+                    Mode::Plain | Mode::Ref | Mode::Mut | Mode::Shared | Mode::New
+                ))
+            || (allow_via_coercion && am == Mode::Via && matches!(bm, Mode::Plain | Mode::Ref))
+    }
+
     pub(crate) fn require(&mut self, env: &Env, span: Span, actual: &Ty, expected: &Ty) -> bool {
         if self.fits(env, actual, expected) {
+            if !env.flags.shadow {
+                let norm_actual = self.normalize(actual);
+                let norm_expected = self.normalize(expected);
+                if let (Ty::Callable(a), Ty::Callable(e)) = (&norm_actual, &norm_expected)
+                    && a.parameters.len() == e.parameters.len()
+                    && a.parameters.iter().zip(&e.parameters).any(|(ap, ep)| {
+                        self.parameter_callable_mode(env, ap) == Mode::Via
+                            && matches!(
+                                self.parameter_callable_mode(env, ep),
+                                Mode::Plain | Mode::Ref
+                            )
+                    })
+                {
+                    let expected_modes = e
+                        .parameters
+                        .iter()
+                        .map(|ep| self.parameter_callable_mode(env, ep))
+                        .collect();
+                    self.via_callable_coercions.insert(span, expected_modes);
+                }
+            }
             return true;
         }
         if let Some((code, cause_span)) = self.proof_scratch.narrow_errors.get(&span).copied() {
@@ -968,7 +1032,9 @@ impl Checker<'_> {
                 .iter()
                 .zip(&expected.parameters)
                 .any(|(a, b)| {
-                    self.parameter_callable_mode(env, a) != self.parameter_callable_mode(env, b)
+                    let am = self.parameter_callable_mode(env, a);
+                    let bm = self.parameter_callable_mode(env, b);
+                    !Self::callable_param_mode_fits(env, am, bm, true)
                 })
             {
                 Code::E0407
@@ -1026,6 +1092,196 @@ impl Checker<'_> {
                 ),
             );
             Ty::Unknown
+        }
+    }
+
+    /// Re-abstracts a branch result type `found` computed under a branch-local `meta` type
+    /// refinement `local` (where `local.generics.values` maps type parameters like `T` to concrete
+    /// types) back toward `target` (the outer expected or sibling branch type) without ever
+    /// fabricating `Ty::Literal` or `Ty::Refined` predicates.
+    pub(crate) fn reabstract_refined_ty(
+        &mut self,
+        env: &Env,
+        local: &Env,
+        found: &Ty,
+        target: &Ty,
+    ) -> Ty {
+        if local.generics.values == env.generics.values {
+            return found.clone();
+        }
+        self.reabstract_refined_ty_inner(env, local, found, target, true)
+    }
+
+    fn reabstract_refined_ty_inner(
+        &mut self,
+        env: &Env,
+        local: &Env,
+        found: &Ty,
+        target: &Ty,
+        covariant: bool,
+    ) -> Ty {
+        let found = self.normalize(found);
+        let target = self.normalize(target);
+        if matches!(found, Ty::Never | Ty::Unknown)
+            || matches!(
+                target,
+                Ty::Never | Ty::Unknown | Ty::Infer(_) | Ty::Literal(_)
+            )
+        {
+            return found;
+        }
+        if let Ty::Param(id) = target {
+            if let Some(GenericValue::Type(refined)) = local.generics.values.get(&id).cloned()
+                && env.generics.values.get(&id) != Some(&GenericValue::Type(refined.clone()))
+            {
+                let matches = if covariant {
+                    self.fits(local, &found, &refined)
+                } else {
+                    self.equiv(local, &found, &refined)
+                };
+                if matches {
+                    return Ty::Param(id);
+                }
+            }
+            return found;
+        }
+        if let Ty::Refined(f_base, f_refs) = &found {
+            let t_base = match &target {
+                Ty::Refined(tb, _) => tb.as_ref(),
+                other => other,
+            };
+            let lifted = self.reabstract_refined_ty_inner(env, local, f_base, t_base, covariant);
+            return if lifted == **f_base {
+                found
+            } else {
+                Ty::Refined(Box::new(lifted), f_refs.clone())
+            };
+        }
+        if let Ty::Refined(t_base, _) = &target {
+            return self.reabstract_refined_ty_inner(env, local, &found, t_base, covariant);
+        }
+        match (&found, &target) {
+            (Ty::Adt(a), Ty::Adt(b))
+                if a.definition == b.definition && a.arguments.len() == b.arguments.len() =>
+            {
+                let mut changed = false;
+                let mut new_args = Vec::with_capacity(a.arguments.len());
+                for (idx, (fa, ta)) in a.arguments.iter().zip(&b.arguments).enumerate() {
+                    match (fa, ta) {
+                        (GenericValue::Type(ft), GenericValue::Type(tt)) => {
+                            let arg_cov = covariant && self.adt_param_is_covariant(local, a, idx);
+                            let lifted =
+                                self.reabstract_refined_ty_inner(env, local, ft, tt, arg_cov);
+                            if lifted != *ft {
+                                changed = true;
+                            }
+                            new_args.push(GenericValue::Type(lifted));
+                        }
+                        _ => new_args.push(fa.clone()),
+                    }
+                }
+                if changed {
+                    let mut updated = (**a).clone();
+                    updated.arguments = new_args;
+                    Ty::Adt(Arc::new(updated))
+                } else {
+                    found
+                }
+            }
+            (Ty::Array(a), Ty::Array(b)) => {
+                let item_cov =
+                    covariant && a.mode == MemberMode::PLAIN && b.mode == MemberMode::PLAIN;
+                let lifted = self.reabstract_refined_ty_inner(env, local, &a.ty, &b.ty, item_cov);
+                if lifted != a.ty {
+                    let mut m = (**a).clone();
+                    m.ty = lifted;
+                    Ty::Array(Box::new(m))
+                } else {
+                    found
+                }
+            }
+            (Ty::Map(fk, fv), Ty::Map(tk, tv)) => {
+                let lk = self.reabstract_refined_ty_inner(env, local, fk, tk, false);
+                let val_cov =
+                    covariant && fv.mode == MemberMode::PLAIN && tv.mode == MemberMode::PLAIN;
+                let lv = self.reabstract_refined_ty_inner(env, local, &fv.ty, &tv.ty, val_cov);
+                if lk != **fk || lv != fv.ty {
+                    let mut m = (**fv).clone();
+                    m.ty = lv;
+                    Ty::Map(Box::new(lk), Box::new(m))
+                } else {
+                    found
+                }
+            }
+            (Ty::Tuple(fa), Ty::Tuple(ta)) if fa.len() == ta.len() => {
+                let mut changed = false;
+                let mut out = Vec::with_capacity(fa.len());
+                for (fm, tm) in fa.iter().zip(ta) {
+                    let m_cov =
+                        covariant && fm.mode == MemberMode::PLAIN && tm.mode == MemberMode::PLAIN;
+                    let lifted =
+                        self.reabstract_refined_ty_inner(env, local, &fm.ty, &tm.ty, m_cov);
+                    if lifted != fm.ty {
+                        changed = true;
+                    }
+                    let mut next = fm.clone();
+                    next.ty = lifted;
+                    out.push(next);
+                }
+                if changed { Ty::Tuple(out) } else { found }
+            }
+            (Ty::Record(fa, closed_a), Ty::Record(ta, _)) if fa.len() == ta.len() => {
+                let mut changed = false;
+                let mut out = std::collections::BTreeMap::new();
+                for (k, fm) in fa {
+                    let Some(tm) = ta.get(k) else {
+                        return found;
+                    };
+                    let m_cov =
+                        covariant && fm.mode == MemberMode::PLAIN && tm.mode == MemberMode::PLAIN;
+                    let lifted =
+                        self.reabstract_refined_ty_inner(env, local, &fm.ty, &tm.ty, m_cov);
+                    if lifted != fm.ty {
+                        changed = true;
+                    }
+                    let mut next = fm.clone();
+                    next.ty = lifted;
+                    out.insert(k.clone(), next);
+                }
+                if changed {
+                    Ty::Record(out, *closed_a)
+                } else {
+                    found
+                }
+            }
+            (Ty::Callable(fc), Ty::Callable(tc)) if fc.parameters.len() == tc.parameters.len() => {
+                let mut changed = false;
+                let mut params = Vec::with_capacity(fc.parameters.len());
+                for (fp, tp) in fc.parameters.iter().zip(&tc.parameters) {
+                    let lifted =
+                        self.reabstract_refined_ty_inner(env, local, &fp.ty, &tp.ty, false);
+                    if lifted != fp.ty {
+                        changed = true;
+                    }
+                    let mut next = fp.clone();
+                    next.ty = lifted;
+                    params.push(next);
+                }
+                let res =
+                    self.reabstract_refined_ty_inner(env, local, &fc.result, &tc.result, covariant);
+                if res != fc.result {
+                    changed = true;
+                }
+                if changed {
+                    let mut next = (**fc).clone();
+                    next.parameters = params;
+                    next.result = res;
+                    Ty::Callable(Arc::new(next))
+                } else {
+                    found
+                }
+            }
+            _ => found,
         }
     }
 }

@@ -78,6 +78,9 @@ impl Checker<'_> {
                     no_env.flow.refinements = yes_env.flow.refinements.clone();
                     no_env.merge_effects_from(yes_env);
                     self.pattern(yes_env, *pattern, &ty);
+                    if yes_env.ctx.phase != Phase::Runtime {
+                        self.refine_type_arm(yes_env, *pattern, &ty, &HashSet::new());
+                    }
                     self.assumption_item(yes_env, single, true);
                     self.assumption_item(&mut no_env, single, false);
                     return no_env;
@@ -129,6 +132,9 @@ impl Checker<'_> {
                         Some(cur) => self.merge_refinement_states(&cur, &fail_env.flow.refinements),
                     });
                     self.pattern(yes_env, *pattern, &ty);
+                    if yes_env.ctx.phase != Phase::Runtime {
+                        self.refine_type_arm(yes_env, *pattern, &ty, &HashSet::new());
+                    }
                     self.collect_pattern_def_ids(yes_env.ctx.file, *pattern, &mut chain_defs);
                     self.assumption_item(yes_env, item, true);
                 }
@@ -416,10 +422,17 @@ impl Checker<'_> {
             no_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
-        let yes = self.expr(&mut yes_env, yes, expected);
-        let no = no
+        let mut yes = self.expr(&mut yes_env, yes, expected);
+        let mut no = no
             .map(|no| self.expr(&mut no_env, no, expected))
             .unwrap_or(Ty::Unit);
+        if let Some(exp) = expected {
+            yes = self.reabstract_refined_ty(env, &yes_env, &yes, exp);
+            no = self.reabstract_refined_ty(env, &no_env, &no, exp);
+        } else {
+            yes = self.reabstract_refined_ty(env, &yes_env, &yes, &no);
+            no = self.reabstract_refined_ty(env, &no_env, &no, &yes);
+        }
         env.flow.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
         env.merge_effects_from(&yes_env);
         env.merge_effects_from(&no_env);
@@ -535,7 +548,14 @@ impl Checker<'_> {
                         &arm_env.flow.refinements.dbm,
                         self.ast(env.ctx.file).expr(*body).span,
                     );
-                    let ty = self.expr(&mut arm_env, *body, expected);
+                    let mut ty = self.expr(&mut arm_env, *body, expected);
+                    if is_meta {
+                        if let Some(exp) = expected {
+                            ty = self.reabstract_refined_ty(env, &arm_env, &ty, exp);
+                        } else if let Some(prev) = &result_ty {
+                            ty = self.reabstract_refined_ty(env, &arm_env, &ty, prev);
+                        }
+                    }
                     if !arm_env.flow.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
                         exit_refinements = Some(match exit_refinements {
                             None => arm_env.flow.refinements.clone(),
@@ -563,7 +583,14 @@ impl Checker<'_> {
                         self.ast(env.ctx.file).expr(*body).span,
                     );
                     arm_env.flags.checking_fn_tail = check_tail;
-                    let ty = self.expr(&mut arm_env, *body, expected);
+                    let mut ty = self.expr(&mut arm_env, *body, expected);
+                    if is_meta {
+                        if let Some(exp) = expected {
+                            ty = self.reabstract_refined_ty(env, &arm_env, &ty, exp);
+                        } else if let Some(prev) = &result_ty {
+                            ty = self.reabstract_refined_ty(env, &arm_env, &ty, prev);
+                        }
+                    }
                     if !arm_env.flow.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
                         exit_refinements = Some(match exit_refinements {
                             None => arm_env.flow.refinements.clone(),

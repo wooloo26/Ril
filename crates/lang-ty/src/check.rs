@@ -193,6 +193,7 @@ fn check_impl(
         packed_tuple_payloads,
         packed_tuple_patterns,
         receptions,
+        via_callable_coercions,
         ..
     } = ck;
     staging.static_generic_arguments = static_generic_arguments;
@@ -214,6 +215,7 @@ fn check_impl(
         packed_tuple_patterns,
         rest_pattern_skipped,
         receptions,
+        via_callable_coercions,
         boxed_var_captures: std::collections::BTreeSet::new(),
         inspection_scopes,
         staging,
@@ -297,6 +299,7 @@ pub(super) struct Checker<'a> {
     pub(super) packed_tuple_patterns: HashSet<Span>,
     pub(super) rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
+    pub(super) via_callable_coercions: HashMap<Span, Vec<Mode>>,
     pub(super) inspection_scopes: HashMap<Span, ScopeId>,
     pub(super) staging: StagingTables,
     pub(super) proofs: ProofTables,
@@ -338,6 +341,7 @@ impl<'a> Checker<'a> {
             packed_tuple_patterns: HashSet::new(),
             rest_pattern_skipped: HashMap::new(),
             receptions: HashMap::new(),
+            via_callable_coercions: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: StagingTables::default(),
             proofs: ProofTables::default(),

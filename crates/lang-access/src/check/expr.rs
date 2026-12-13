@@ -97,6 +97,7 @@ impl Analyzer<'_> {
                     let cc_len = self.capture_conflicts.len();
                     let mc_len = self.mode_constraints.len();
                     let ma_len = self.mode_applications.len();
+                    let vc_len = self.via_callable_coercions.len();
                     let mu_len = self.mode_uses.len();
                     let glc_len = self.generic_linear_calls.len();
                     let mut probe_ctx = ctx.clone();
@@ -114,6 +115,7 @@ impl Analyzer<'_> {
                     self.capture_conflicts.truncate(cc_len);
                     self.mode_constraints.truncate(mc_len);
                     self.mode_applications.truncate(ma_len);
+                    self.via_callable_coercions.truncate(vc_len);
                     self.mode_uses.truncate(mu_len);
                     self.generic_linear_calls.truncate(glc_len);
                     for occ in pending {
@@ -154,7 +156,9 @@ impl Analyzer<'_> {
         let node = ast.expr(id);
         let span = node.span;
         if let Some((base, steps)) = ast.navigation_chain(id) {
-            return self.navigate(ctx, ledger, base, &steps, span);
+            let value = self.navigate(ctx, ledger, base, &steps, span);
+            self.record_via_callable_coercion(ctx, span, &value);
+            return value;
         }
         let mut value = match &node.value {
             Expr::Path(path) => self.read(ctx, ledger, path),
@@ -240,6 +244,7 @@ impl Analyzer<'_> {
                     self.write(ctx, ledger, *left, &place, rhs, span);
                     Datum::default()
                 } else if op.value == "??" {
+                    self.record_via_callable_coercion(ctx, op.span, &rhs);
                     ledger
                         .project(&lhs, Coordinate::Index("0".into()), Access::Immutable)
                         .joined(rhs)
@@ -264,7 +269,9 @@ impl Analyzer<'_> {
                     let mut value = if let Some(expr) = field.value {
                         self.expr(ctx, ledger, expr)
                     } else {
-                        self.read_span(ctx, ledger, field.name.span)
+                        let val = self.read_span(ctx, ledger, field.name.span);
+                        self.record_via_callable_coercion(ctx, field.name.span, &val);
+                        val
                     };
                     if self.program.is_must_consume(self.ty(field_span)) {
                         self.consume_linear(ctx, ledger, &mut value);
@@ -663,6 +670,7 @@ impl Analyzer<'_> {
                     })
                     .unwrap_or_default();
                 if ctx.reachable {
+                    self.record_via_callable_coercion(ctx, span, &value);
                     self.run_defers(ctx, ledger, 0);
                     self.check_live(
                         ctx,
@@ -767,8 +775,38 @@ impl Analyzer<'_> {
                 root.from_variable = false;
             }
         }
+        self.record_via_callable_coercion(ctx, span, &value);
         ledger.stamp(&mut value);
         value
+    }
+
+    pub(super) fn record_via_callable_coercion(
+        &mut self,
+        ctx: &Context,
+        span: Span,
+        value: &Datum,
+    ) {
+        if ctx.reachable
+            && !ctx.probing_defer
+            && let Some(expected_modes) = self.program.via_callable_coercions.get(&span)
+        {
+            let mut targets = Vec::new();
+            let mut opaque = value.roots.is_empty();
+            for root in &value.roots {
+                if !root.region.selection.is_empty() || root.storage_read.is_some() {
+                    opaque = true;
+                } else {
+                    targets.push(root.region.source);
+                }
+            }
+            self.via_callable_coercions
+                .push(domains::ViaCallableCoercion {
+                    site: span,
+                    targets,
+                    opaque,
+                    expected_modes: expected_modes.clone(),
+                });
+        }
     }
 
     pub(super) fn read(&mut self, ctx: &Context, ledger: &Ledger, path: &Path) -> Datum {
@@ -896,7 +934,7 @@ impl Analyzer<'_> {
         } else if !self.program.is_value(self.ty(span))
             && matches!(
                 self.program.hir.definition(id).kind,
-                DefinitionKind::Constant | DefinitionKind::Function
+                DefinitionKind::Constant | DefinitionKind::Function | DefinitionKind::Primitive(_)
             )
         {
             if definition.kind == DefinitionKind::Function {
