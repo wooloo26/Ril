@@ -79,11 +79,6 @@ pub fn run(ctx: &mut LintContext<'_>) {
                     "recursive call cycle may abort on stack overflow (`@abort`)".to_owned(),
                     "rewrite as constant-stack `recur`, or justify with `-- lint: allow(may_abort) -- <reason>`",
                 ),
-                behavior::WitnessCause::BigShift => (
-                    "unbounded left shift may abort on excessive BigInt allocation (`@abort`)"
-                        .to_owned(),
-                    "prove shift count is in `0..=64` (e.g. `k: 0..=64` or `if k <= 64`), or justify with `-- lint: allow(may_abort) -- <reason>`",
-                ),
                 behavior::WitnessCause::DeferDoublePanic => (
                     "panicking cleanup during unwind may abort the process (`@abort`)".to_owned(),
                     "make cleanup non-panicking, or justify with `-- lint: allow(may_abort) -- <reason>`",

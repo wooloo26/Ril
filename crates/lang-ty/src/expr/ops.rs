@@ -503,13 +503,15 @@ impl Checker<'_> {
         if matches!(base, "/" | "%" | "<<" | ">>") {
             if let Some(integer) = self.literal_integer(env, right)
                 && (matches!(base, "/" | "%") && integer.is_zero()
-                    || matches!(base, "<<" | ">>") && integer.is_negative())
+                    || matches!(base, "<<" | ">>") && integer.is_negative()
+                    || base == "<<" && integer > num_bigint::BigInt::from(65_536_u32))
             {
-                self.error(
-                    Code::E0361,
-                    self.ast(env.ctx.file).expr(right).span,
-                    "invalid literal divisor or shift count",
-                );
+                let msg = if base == "<<" && integer > num_bigint::BigInt::from(65_536_u32) {
+                    "left shift count exceeds maximum of 65536 bits"
+                } else {
+                    "invalid literal divisor or shift count"
+                };
+                self.error(Code::E0361, self.ast(env.ctx.file).expr(right).span, msg);
             } else if !env.flags.shadow && a.erased_base() == Ty::Int && b.erased_base() == Ty::Int
             {
                 if matches!(base, "/" | "%") {
@@ -528,11 +530,31 @@ impl Checker<'_> {
                         self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
                         self.diagnostics.push(diag);
                     }
+                } else if base == "<<" {
+                    if self.is_proved_valid_left_shift(env, right) {
+                        self.proofs.proved_ops.insert(span);
+                        if self.is_proved_small_shift(env, right) {
+                            self.proofs.proved_small_shifts.insert(span);
+                        }
+                    } else {
+                        let right_span = self.ast(env.ctx.file).expr(right).span;
+                        let mut scratch = env.flow.refinements.dbm.clone();
+                        let ra = self.expr_to_atom(env.dbm_ctx(), &mut scratch, right);
+                        let goal = if !scratch.is_nonneg(&ra) {
+                            crate::dbm::ProofPred::diff_le(None, Some(ra), 0)
+                        } else {
+                            crate::dbm::ProofPred::diff_le(Some(ra), None, 65_536)
+                        };
+                        let mut diag = lang_source::diag::Diagnostic::error(
+                            Code::E0361,
+                            right_span,
+                            "left shift count is not statically proved in 0..=65536; guard with 'if in(k, 0..=65536)' or require '|> 0..=65536'",
+                        );
+                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        self.diagnostics.push(diag);
+                    }
                 } else if self.is_proved_nonneg(env, right) {
                     self.proofs.proved_ops.insert(span);
-                    if base == "<<" && self.is_proved_small_shift(env, right) {
-                        self.proofs.proved_small_shifts.insert(span);
-                    }
                 } else {
                     let right_span = self.ast(env.ctx.file).expr(right).span;
                     let mut scratch = env.flow.refinements.dbm.clone();

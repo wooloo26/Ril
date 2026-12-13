@@ -4,7 +4,7 @@
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type Token(int)
 fn drop_tok(t: Token) -> int { t::_ }
-fn div_shift(a: int, d |> NonZero, k |> Nat) -> int { (a / d) << k }
+fn div_shift(a: int, d |> NonZero, k |> 0..=65536) -> int { (a / d) << k }
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
     recur 0..len(xs) as lo..hi WithinLen<lo, xs> {
         if lo < hi {

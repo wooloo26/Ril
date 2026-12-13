@@ -367,6 +367,12 @@ impl Checker<'_> {
         scratch.is_nonneg(&t)
     }
 
+    pub(crate) fn is_proved_valid_left_shift(&self, env: &Env, expr: ExprId) -> bool {
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let t = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
+        scratch.is_nonneg(&t) && scratch.entails_le(&t, &Atom::Zero, 65_536)
+    }
+
     pub(crate) fn is_proved_small_shift(&self, env: &Env, expr: ExprId) -> bool {
         let mut scratch = env.flow.refinements.dbm.clone();
         let t = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);

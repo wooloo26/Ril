@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Program, Resolution};
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{
-    Ast, Condition, Expr, ExprId, Handler, LiteralKind, Mode, Pattern, StmtId, StmtKind, StringPart,
+    Ast, Condition, Expr, ExprId, Handler, Mode, Pattern, StmtId, StmtKind, StringPart,
 };
 use lang_ty::Ty;
 
@@ -493,43 +493,20 @@ impl<'a> Collector<'a> {
                             );
                         }
                     }
-                    "<<" | ">>" | "<<=" | ">>=" => {
-                        if !self.program.proofs.proved_ops.contains(&span) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Panic,
-                                RuleOrigin {
-                                    at: Some(span),
-                                    call: None,
-                                    cause: Some(WitnessCause::ShiftBounds),
-                                    detail: None,
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                        if matches!(op_str, "<<" | "<<=")
-                            && !self.program.proofs.proved_small_shifts.contains(&span)
-                            && !self.is_small_nonneg_int_literal(ctx, *right)
-                        {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Abort,
-                                RuleOrigin {
-                                    at: Some(span),
-                                    call: None,
-                                    cause: Some(WitnessCause::BigShift),
-                                    detail: Some("unbounded left shift allocation".into()),
-                                    follow_premise: None,
-                                },
-                            );
-                            self.direct_aborts.push(DirectBehaviorSite {
-                                span,
-                                enclosing_fn: ctx.enclosing_fn,
-                                cause: WitnessCause::BigShift,
-                                detail: Some("unbounded left shift allocation".into()),
-                                explicit: false,
-                            });
-                        }
+                    "<<" | ">>" | "<<=" | ">>="
+                        if !self.program.proofs.proved_ops.contains(&span) =>
+                    {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Panic,
+                            RuleOrigin {
+                                at: Some(span),
+                                call: None,
+                                cause: Some(WitnessCause::ShiftBounds),
+                                detail: None,
+                                follow_premise: None,
+                            },
+                        );
                     }
                     _ => {}
                 }
@@ -890,23 +867,6 @@ impl<'a> Collector<'a> {
         }
     }
 
-    pub(super) fn is_small_nonneg_int_literal(&self, ctx: &WalkCtx, expr_id: ExprId) -> bool {
-        let node = self.ast(ctx.file).expr(expr_id);
-        if let Expr::Literal(lit) = &node.value
-            && lit.kind == LiteralKind::Int
-            && parse_int_literal(&lit.text).is_some_and(|n| (0..=64).contains(&n))
-        {
-            return true;
-        }
-        if let Some(lang_ty::Value::Int(n)) = self.program.staging.static_values.get(&node.span) {
-            use num_traits::ToPrimitive as _;
-            if n.to_i128().is_some_and(|v| (0..=64).contains(&v)) {
-                return true;
-            }
-        }
-        false
-    }
-
     fn collect_closure_captures(&self, closure_span: Span) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
@@ -957,28 +917,6 @@ impl<'a> Collector<'a> {
             }
         }
         ops.into_iter().collect()
-    }
-}
-
-fn parse_int_literal(raw: &str) -> Option<i128> {
-    let cleaned = raw.replace('_', "");
-    if let Some(hex) = cleaned
-        .strip_prefix("0x")
-        .or_else(|| cleaned.strip_prefix("0X"))
-    {
-        i128::from_str_radix(hex, 16).ok()
-    } else if let Some(bin) = cleaned
-        .strip_prefix("0b")
-        .or_else(|| cleaned.strip_prefix("0B"))
-    {
-        i128::from_str_radix(bin, 2).ok()
-    } else if let Some(oct) = cleaned
-        .strip_prefix("0o")
-        .or_else(|| cleaned.strip_prefix("0O"))
-    {
-        i128::from_str_radix(oct, 8).ok()
-    } else {
-        cleaned.parse::<i128>().ok()
     }
 }
 

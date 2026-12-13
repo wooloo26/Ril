@@ -386,7 +386,7 @@ pub fn after_where() -> int { 1 }
     // Separate compilation against the published `.rili` (including `where` followed by `after_where`) succeeds!
     let base_bin = base.encode().map_err(|e| e.to_string())?;
     let mut consumer = bin_package(
-        "use dep/lib\nfn main() -> () {\n    let y = Lib::f(3)\n    let _ = 1 << y\n    let _ = Lib::after_where()\n}\n",
+        "use dep/lib\nfn main() -> () {\n    let y = Lib::f(3)\n    let _ = 1 >> y\n    let _ = Lib::after_where()\n}\n",
     );
     consumer.insert("dep/lib.rili".into(), base_bin);
     let checked = Driver.check(&consumer, Stage::Access);
@@ -603,7 +603,7 @@ pub fn outside(x |> Not<0..10>) -> int { x }
 use dep/lib
 fn main() -> () {
     let y = Lib::bounded(5, 2)
-    let _ = 1 << y
+    let _ = 1 >> y
     let _ = Lib::outside(12)
 }
 "#,

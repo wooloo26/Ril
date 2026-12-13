@@ -506,9 +506,11 @@ pub fn arithmetic(op: &str, left: Value, right: Value) -> Result<Value, &'static
                 "|" => left | right,
                 "^" => left ^ right,
                 "<<" => {
-                    left << right
+                    let count = right
                         .to_usize()
-                        .ok_or("shift count exceeds memory capacity")?
+                        .filter(|&c| c <= 65_536)
+                        .ok_or("left shift count exceeds maximum of 65536 bits")?;
+                    left << count
                 }
                 ">>" => {
                     if let Some(count) = right.to_usize() {

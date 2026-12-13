@@ -218,7 +218,7 @@ fn effects_opt_in_lints_cover_ambient_io_mixed_computation_too_many_effects_and_
 fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> Result<(), String> {
     // 1. Default enforcement:
     //    - recursion -> `may_abort` (Error/Deny) + `may_diverge` (Warning)
-    //    - unbounded left shift -> `may_abort` (Error/Deny); proved `0..=64` shift -> clean
+    //    - bounded left shift `0..=65536` -> clean (no `may_abort`; `<<` domain is enforced by E0361)
     //    - unproved `recur` -> `may_diverge` (Warning); bounded `recur` with heap alloc -> clean (no LoopAlloc!)
     //    - callers of annotated functions do NOT re-trigger `may_abort`/`may_diverge`
     let src = concat!(
@@ -226,7 +226,7 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
         "    if n <= 0 { 0 } else { bad_rec(n + 1) }\n",
         "}\n",
         "\n",
-        "pub fn bad_shift(x: int, k |> Nat) -> int {\n",
+        "pub fn ok_large_shift(x: int, k |> Between<0, 65536>) -> int {\n",
         "    x << k\n",
         "}\n",
         "\n",
@@ -271,8 +271,8 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
         .collect();
     assert_eq!(
         aborts.len(),
-        2,
-        "expected 2 may_abort hits, got: {aborts:?}"
+        1,
+        "expected 1 may_abort hit (bad_rec only), got: {aborts:?}"
     );
     assert!(
         aborts.iter().all(|d| d.level == lang_lint::LintLevel::Deny),

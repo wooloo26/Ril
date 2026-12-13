@@ -245,7 +245,13 @@ fn big_arithmetic(op: &str, a: &BigInt, b: &BigInt) -> Result<BigInt, &'static s
         "&" => a & b,
         "|" => a | b,
         "^" => a ^ b,
-        "<<" => a << b.to_usize().ok_or("shift exceeds memory capacity")?,
+        "<<" => {
+            let count = b
+                .to_usize()
+                .filter(|&c| c <= 65_536)
+                .ok_or("left shift count exceeds maximum of 65536 bits")?;
+            a << count
+        }
         ">>" if b.to_usize().is_none() && a.is_negative() => BigInt::from(-1),
         ">>" => a >> b.to_usize().unwrap_or(usize::MAX),
         _ => return Err("invalid integer operator"),

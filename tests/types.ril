@@ -720,3 +720,14 @@ pub fn abort_early(s: Span, flag: bool) -> Span {
         d.end = 15
     }
 }
+
+-- @case left_shift_unbounded_nat_rejected compile-fail E0361
+fn bad(x: int, k |> Nat) -> int { x << k }
+
+-- @case left_shift_literal_above_max_rejected compile-fail E0361
+fn bad() -> int { 1 << 65537 }
+
+-- @case left_shift_bounded_and_right_shift_nat_allowed compile-pass
+fn ok_left(x: int, k |> 0..=65536) -> int { x << k }
+fn ok_lit() -> int { 1 << 65536 }
+fn ok_right(x: int, k |> Nat) -> int { x >> k }
