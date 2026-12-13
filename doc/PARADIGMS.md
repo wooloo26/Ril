@@ -113,7 +113,7 @@ fn empty_ledger() -> Ledger {
 }
 
 fn record_entry(base: Ledger, delta: int) -> Ledger {
-    base |> derive \mut d -> {
+    base |> derive(d) {
         d.total += delta
         Array::push(mut d.entries, delta)
     }

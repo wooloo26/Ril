@@ -314,13 +314,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 26 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 27 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
-as       ctl      defer    eff      else     fn       if
-in       infer    let      match    meta     mut      new
-pkg      pub      recur    ref      return   sub      type
-use      var      via      where    with
+as       ctl      defer    derive   eff      else     fn
+if       in       infer    let      match    meta     mut
+new      pkg      pub      recur    ref      return   sub
+type     use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
@@ -724,18 +724,18 @@ close_conn(dial(open_raw(), 3))
 - **Nominal construction & unwrapping (`::(...)`, `::_`)**:
   - Distinct compile-time erased identity (`E0305`, `E0313` direct cycles); inherits value vs. `SharedObject` and must-consume status across interfaces.
   - Unit nominals stand alone (`Marker::()` fails `E0338`). Payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`).
-  - Postfix `::_` is the mode- and provenance-preserving inverse on values/places (`w::_`, `Marker::_`, `d::_.0 = 9`, `mut bag::_`) and types (`UserId::_`, `Derived<W>::_` → `Derived<W::_>`) (`E0308` sealed, `E0301` non-nominal, `E0510` second unshared `let mut` alias).
+  - Postfix `::_` is the mode- and provenance-preserving inverse on values/places (`w::_`, `Marker::_`, `d::_.0 = 9`, `mut bag::_`) and types (`UserId::_`) (`E0308` sealed, `E0301` non-nominal, `E0510` second unshared `let mut` alias).
 - **Unified `sub` / `pkg` representation visibility (`E0308`, `E0910`)**:
   - Applies uniformly to nominal payloads `type A(sub B)` / `type A(pkg B)`, nominal root record fields `.{ sub var pos: int }`, and sums `type S sub { ... }`: `sub` seals outside the exact defining file or `sub`, `pkg` seals outside the defining package (`E0910` requires `pkg`-accessible representation), and omitted is transparent.
   - **Tier 1 (per-field)** operations (`x.f`, `T.f`, partial `Name::(.{ f, .. })`) require only the payload and accessed field `f` to be visible (`sub`-sealed fields stay hidden while transparent fields remain accessible).
   - **Tier 2 (full representation)** operations (`Name::(...)`, `x::_`, `T::_`, `derive`, `Meta::fields`, `<Name::(let Inner)>`, `==`/`!=` on sealed records) require full accessibility of the payload and every root field (`E0308`).
-  - Bodyless sealed `type Name<...>(sub)` is reserved for compiler-backed stdlib handles such as `Derived<T>` (`(pkg)` and trailing `|>` fail `E0120`).
+  - Bodyless `(sub)` nominal declarations are restricted to compiled `.rili` interfaces and rejected in source files (`E0120`).
 - **Nominal static invariants & Pack/Unpack (`E0323`, `E0356`, `E0536`, `E0552`)**:
-  - Refinement payloads (`type Port(1..=65535)`) and trailing `|> Pred` invariants on non-linear payload nominals verify at every `Name::(...)` (`E0323`), auto-seed into the solver on use, support inline-closure `derive` with exit re-verification (`E0323`; mid-closure draft coercion fails `E0536`), and remain bidirectional across `.rili` when transparent (`E0552`).
+  - Refinement payloads (`type Port(1..=65535)`) and trailing `|> Pred` invariants on non-linear payload nominals verify at every `Name::(...)` (`E0323`), auto-seed into the solver on use, support `derive` blocks with exit re-verification (`E0323`; mid-block draft coercion fails `E0536`, while early `return` / `?` aborts the draft), and remain bidirectional across `.rili` when transparent (`E0552`).
   - Mutable invariants are permitted iff the payload is a `SharedObject` with no `ref`/`^mut` members recursively at any depth, and either the whole payload or every `var`/live/`SharedObject` root record field is `sub`-sealed (`E0356` otherwise; outer `^mut` sharing is forbidden).
   - Mutating a field unpacks the binding locally and requires re-establishing the invariant (`E0323`) before passing the whole object to any call, before any non-leaf potentially re-entrant/unwinding call, before `defer` / branch joins / `recur(...)` jumps, or at function exit.
 - **Deeply immutable `let type` (`E0120`, `E0356`, `E0401`, `E0402`, `E0546`, `E0550`)**:
-  - Contextual `let` (`[Visibility] "let" "type" Name(...)`) declares a deeply immutable payload nominal type (`=` aliases, sums, unit nominals, and bodyless `(sub)` fail `E0120`; payloads must be deeply immutable `SharedObject` types without `var`/member modes/`linear` payloads, `E0356`/`E0625`).
+  - Contextual `let` (`[Visibility] "let" "type" Name(...)`) declares a deeply immutable payload nominal type (`=` aliases, sums, and unit nominals fail `E0120`; payloads must be deeply immutable `SharedObject` types without `var`/member modes/`linear` payloads, `E0356`/`E0625`).
   - Values of a `let type` are born deeply immutable (`let`): construction yields an immutable snapshot without `new`, named functions return `-> T` (never `-> new T`, `E0546`), and concrete `let type` bindings/parameters/members forbid `mut`, `^mut`, `ref`, `new`, and `via` (`E0401`/`E0402`/`E0411`/`E0550`), while still supporting functional updates via `derive` and copy via `clone`. Pure-data `let type` values (containing no callables, `!<T, E>`, must-consume linear values, or unresolved type parameters) detach cleanly on projection without requiring `&return(...)`.
 - **Must-consume `linear type` (`E0625`, `E0549`)**:
   - Contextual `linear` (`[Visibility] ["linear"] "type"`; forbids `=` aliases, `E0120`) marks nominal and sum declarations must-consume; wrapping a must-consume payload behind `sub`/`pkg` requires `linear type` (`E0625`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer linearity.
@@ -744,7 +744,7 @@ close_conn(dial(open_raw(), 3))
 
 ```ebnf
 TypeDecl           ::= TypeDeclHead "=" ( TypeSetKind | TypeExpression | TypeFunctionExpr )
-NominalTypeDecl    ::= ( TypeDeclHead | LinearTypeHead | LetTypeHead ) [ "(" ( "sub" | [ RepVisibility ] NominalPayloadType ) ")" { StaticProof } ]
+NominalTypeDecl    ::= ( TypeDeclHead | LinearTypeHead | LetTypeHead ) [ "(" [ RepVisibility ] NominalPayloadType ")" { StaticProof } ]
 NominalPayloadType ::= TypeExpression { "," TypeExpression } [ "," ]
 TypeDeclHead       ::= { MetaAttr } [ Visibility ] "type" PascalCase [ GenericParams ]
 LinearTypeHead     ::= { MetaAttr } [ Visibility ] "linear" "type" PascalCase [ GenericParams ]
@@ -806,7 +806,7 @@ assert(demo_dependent(443, ["k": 10], "k") == 485)
 2. **Range Types (`a..b`, `a..=b`, `a..`, `..b`, `..=b`)**: First-class integer and finite `f64` interval types (`0..n`, `0.0..=1.0`; `std/core` exports `Nat = 0..` and `Positive = 1..`, and `f64` range types imply `Finite`). Bare `..` fails `E0120`; `..` does not scan across a newline for an upper bound; `..=` requires an upper bound; `meta let` constants are valid range bounds. Symbolic empty ranges (e.g., `lo..hi` on a branch where `lo == hi`) are well-formed and do not subtype unrelated base types (`5..2 <: int`, `5..2 </: str`). A function whose entry assumptions are globally `unsat` fails `E0311`; containers over empty element types (`[](5..2)`, `?(5..2)`) remain satisfiable (implying `Len == 0` / `None`).
 3. **Sized and Range-Length Array Types (`[n]T`, `[mut; n]T`, `[1..]T`, `[..=n]T`, `[Nat]T`)**: `[e]T` requires `e >= 0` (`E0815` negative constant, `E0323` unproved); `[lo..hi]T` requires `lo >= 0`; `[..hi]T` implies lower bound `0` with `hi >= 0`. `[n]T` allows length-preserving `mut`/`^mut`/`ref` writes (`xs[i] = v`, `Array::swap`) and rejects resizing (`Array::push`/`pop`); exclusive `mut []T` whose length is proved equal to `n` may pass into a fixed-length `mut [n]T` parameter (strictly `mut`, never `^mut`, preserving `Len` across the call while invalidating element values; reverse `mut [n]T -> mut []T` remains `E0306`), and exclusive `mut []T` supports flow-sensitive strong length updates and exiting-scope `new` promotion into `new [n]T`.
 4. **Sigma Dependent Records & Container Element Refinements (`All<xs, P>`)**:
-   - **Sigma dependent records**: Record fields may reference strictly earlier immutable (`!var`, plain) fields in trailing refinements (`type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }`). Referenced prior fields forbid `var`/`mut`/`^mut`/`ref` storage (`E0363`) and are deeply frozen against in-place mutation even through an outer `let mut` binding (`E0406`). Trailing unreferenced `var` fields remain mutable with refinement re-verification on assignment, rvalue projections strip self-relative refinements, and `derive` requires an inline closure (`E0536`) with exit re-verification (`E0323`).
+   - **Sigma dependent records**: Record fields may reference strictly earlier immutable (`!var`, plain) fields in trailing refinements (`type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }`). Referenced prior fields forbid `var`/`mut`/`^mut`/`ref` storage (`E0363`) and are deeply frozen against in-place mutation even through an outer `let mut` binding (`E0406`). Trailing unreferenced `var` fields remain mutable with refinement re-verification on assignment, rvalue projections strip self-relative refinements, and `derive` blocks re-verify dependent fields on normal exit (`E0323`; mid-block draft coercion fails `E0536`).
    - **Container element refinements (`All<xs, P>`)**: `std/core::All<xs, P>` asserts that every element of `xs` satisfies `P` (backed by quantified `ForallFact` tracking across indexing, `push`, `xs[i] = v`, and permutation operations `swap`/`reverse`/`sort`/`sort_by`). Non-writable container views (`let`/`ref` over non-writable elements) permit covariant element refinement weakening (`[](0..n) <: []int`, `[]Byte <: []int`), while mutable containers (`mut`/`^mut`) enforce recursive element refinement invariance (`E0306`).
 5. **Homogeneous Value Literal Types, Literal Unions, and Singletons**: Value literal types (`42`, `-1`, `"GET"`, `bytes"OK"`, `true`) and homogeneous value literal unions (`"GET" | "POST"`, `200 | 404`) are restricted to `int`, `bool`, `str`, and `bytes` (`f64` literals and heterogeneous unions fail `E0318`). Homogeneous literal unions are zero-overhead runtime types that participate in `match` exhaustiveness. Synthesis widens literals (`let x = 1` synthesizes `int` while DBM retains `x == 1`); bidirectional checking narrows directly to expected literal/range/sized types. Any erased `int`/`bool`/`str`/`bytes` expression `e` in type position denotes the singleton type `Ref(B, v. v == e)`; singleton `bool` return types (`-> In<k, m>`, `-> (1 <= n && n <= 65535)`) automatically inject `pred` in the `true` branch and `!pred` in the `false` branch at call sites.
 6. **Auto-Implicit `0`-Quantity Index Parameters (`E0344`, `E0817`)**: An undeclared `ValueName` identifier `n` in a function, `eff` op, or `CallableType` signature generalizes implicitly to an erased `0`-quantity `Nat` index when all four conditions hold:
@@ -1051,9 +1051,10 @@ LogicalAndExpr           ::= ComparisonExpr { "&&" ComparisonExpr }
 ComparisonExpr           ::= PipelineExpr [ RelOperator PipelineExpr ]
 RelOperator              ::= "==" | "!=" | "<" | "<=" | ">" | ">="
 PipelineExpr             ::= BitwiseOrExpr { PipelineStep }
-PipelineStep             ::= "|>" [ ArgumentMode ] ( AnonFnExpr | AccessorExpr | InPipelineStep | PipelineTarget [ TrailingClosure ] ) [ "?" ]
+PipelineStep             ::= "|>" [ ArgumentMode ] ( AnonFnExpr | AccessorExpr | InPipelineStep | DerivePipelineStep | PipelineTarget [ TrailingClosure ] ) [ "?" ]
                            | "as" TypeReference
 InPipelineStep           ::= "in" "(" ( RangeExpr | Expression ) ")"
+DerivePipelineStep       ::= "derive" "(" ( ValueName | Wildcard ) [ "," ] ")" Block
 RangeExpr                ::= BitwiseOrExpr [ ( ".." | "..=" ) BitwiseOrExpr ]
 SliceRangeExpr           ::= [ BitwiseOrExpr ] ( ".." | "..=" ) [ BitwiseOrExpr ]
 BitwiseOrExpr            ::= BitwiseXorExpr { "|" BitwiseXorExpr }
@@ -1095,6 +1096,7 @@ AtomExpr                 ::= Literal
                            | HoleExpr
                            | WrapExpr
                            | InExpr
+                           | DeriveExpr
                            | DynamicMemberExpr
                            | QualifiedName [ GenericArgs ]
                            | MappedRecordExpr
@@ -1107,6 +1109,7 @@ AtomExpr                 ::= Literal
                            | IfExpr | MatchExpr | RecurLoopExpr | RecurJumpExpr | WithExpression
                            | "(" Expression ")"
 InExpr                   ::= "in" "(" Expression "," ( RangeExpr | Expression ) ")"
+DeriveExpr               ::= "derive" ( ValueName | "(" Expression "," ( ValueName | Wildcard ) [ "," ] ")" ) Block
 WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
 TypeQuoteExpr            ::= "<" TypeExpression ">"
@@ -1149,7 +1152,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
   - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
   - Bit shifts `<<` and `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise), satisfied by non-negative literals/`meta let` constants, `k |> Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
-  - `==` / `!=` require same-type operands (`E0301`, `E0305` on distinct nominals) recursively excluding callables, `ctl(...)` continuations, and `Derived<T>` (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
+  - `==` / `!=` require same-type operands (`E0301`, `E0305` on distinct nominals) recursively excluding callables and `ctl(...)` continuations (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
   - `f64` follows IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
   - Map keys and `Set` elements additionally forbid `f64` and mutable member modes (`E0328`).
   - Static type-value exception: `Type<A>` and `Type<B>` may represent different types; `<A> == <B>` holds iff `A` and `B` are type-equivalent (`!=` is its complement), regardless of value equality.
@@ -1207,7 +1210,7 @@ assert(String::decode_utf8(bytes"\xC0\xAF") == None)
 
 - **`String::repr<T>(via value: T) -> str`**: Pure dual-phase diagnostic formatter accepting plain values/snapshots or `ref` shared-object views (`E0401` on `ref` value types; `mut`/`^mut`/`new` markers rejected).
   - Formats primitives, escaped `str`/`bytes` literals, tuples, collections (`Set([...])` for `Set<T>`, deterministic insertion order for maps and sets), transparent records/sums, and accessible nominal wrappers transparently as their underlying representation (rendering runtime reference cycles as `"..."`).
-  - Formats `sub`/`pkg`-sealed nominal and sum types outside their defining scope or package, callables, `ctl(...)` continuations, and `Derived<T>` handles as `"<TypeName>"` (or `"<fn>"` / `"<ctl>"`).
+  - Formats `sub`/`pkg`-sealed nominal and sum types outside their defining scope or package, callables, and `ctl(...)` continuations as `"<TypeName>"` (or `"<fn>"` / `"<ctl>"`).
 - **UTF-8 scalar & byte semantics**: `str` is always valid UTF-8 indexed/sliced by Unicode scalar position (`len(s)` counts scalars; direct `s[i]` is forbidden `E0352`, use `String::scalar_at` or `s[a..b]`). `bytes` is an immutable byte sequence indexed by byte offset (`len(b)` counts bytes; proved `b[i] -> int` yields `0..=255`, boundary `b?[i] -> ?int`). Explicit UTF-8 encoding/decoding and string/byte utilities live in prelude `String` (`std/string.ril`) and `Bytes` (`std/bytes.ril`).
 
 ### Pipeline and Fallible Operators
@@ -1274,11 +1277,11 @@ assert(a == 3 && b == 3)
 ```
 
 - **Record literals & shorthands (`[Alias].{ ... }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate); shorthand `.{ id, name }` expands to `.{ id: id, name: name }`. On anonymous `.{ ... }`, `[ MemberMode ]` sets the field's mode (or `ref expr` synthesizes `ref`; `var` is never synthesized, `E0357`). On record aliases `Alias.{ ... }`, fields inherit `Alias`'s modes (`E0357` on mismatch); nominal records wrap via `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`).
-- **Trailing record spread (`..expr`)**: Copies all remaining fields not explicitly written before it (explicit fields override `spread`). Copying `mut` shared fields requires a `new`/promoted source (`E0510`), overwriting a `linear` field fails `E0625`, transferring unmentioned `linear` fields consumes the source (`E0549`), and `Derived<T>` spreads preserve draft confinement (`E0607`).
+- **Trailing record spread (`..expr`)**: Copies all remaining fields not explicitly written before it (explicit fields override `spread`). Copying `mut` shared fields requires a `new`/promoted source (`E0510`), overwriting a `linear` field fails `E0625`, transferring unmentioned `linear` fields consumes the source (`E0549`), and spreading a `derive` draft preserves draft confinement (`E0607`).
 - **Range syntax placement (`E0120`)**: `..` / `..=` is valid only in `recur` initializers/jumps, slice indices (`xs[a..b]`), `in(x, a..b)`, type expressions (`0..n`), and match patterns — never as a standalone value expression.
 - **Assignment Semantics (`target = expr`, `target += expr`, ...)**: Assignment is a `()`-typed expression and does not chain (`a = b = 1` fails `E0701`). Compound assignments evaluate `target`'s receiver/index expression exactly once.
-- **Valid `AssignTarget`**: Must be a `var` variable, a `var` record field on a `mut`/`^mut` path, an element of a `mut`/`^mut` array/map, or a field/tuple slot on a confined `mut Derived<T>` path.
-  - Fails `E0501` on `let` or plain fields, `E0502` on pinned `let mut`/`let ref`, `E0503` on temporaries or non-`Derived` tuple slots, and `E0362` on unproved map compound assignment `m[k] += v`.
+- **Valid `AssignTarget`**: Must be a `var` variable, a `var` record field on a `mut`/`^mut` path, an element of a `mut`/`^mut` array/map, or a field/tuple slot on a confined `derive` draft path.
+  - Fails `E0501` on `let` or plain fields, `E0502` on pinned `let mut`/`let ref`, `E0503` on temporaries or non-draft tuple slots, and `E0362` on unproved map compound assignment `m[k] += v`.
 
 ### Block Expressions and Local Declarations
 
@@ -2043,7 +2046,7 @@ test_counter()
 ```
 
 - **Factory `&capture` (`E0510`)**: Returning or storing a newly created closure (or escaping `ctl(...)` continuation) that captures any enclosing runtime local or parameter requires `&capture` on the enclosing named `fn`. Closures never implicitly capture enclosing `with` handlers; all invoked `@Eff` effects remain in the closure's signature and dispatch dynamically on the caller's stack.
-- **Local writable captures (`E0510`)**: Binding a newly created closure that captures an outer `let mut` local in writable mode into a local variable creates a second writer alongside that local and requires explicit `let ^mut` (inline non-stored callbacks such as `derive` arguments or a single `with` arm hold scoped access directly).
+- **Local writable captures (`E0510`)**: Binding a newly created closure that captures an outer `let mut` local in writable mode into a local variable creates a second writer alongside that local and requires explicit `let ^mut` (inline non-stored callbacks such as a single `with` arm hold scoped access directly).
 - **Callable targets**: Pure immutable captures still match pure `fn(...) -> ...` targets; live `ref` observer closures match `&up(ref)`; mutable closures match `&up`. Closures cannot capture linear `ctl(...)` continuations (`E0625`).
 
 ---
@@ -2075,7 +2078,7 @@ assert((holder.cb)() == 2)
 ```
 
 - **`clone(value)` / `clone(ref live)`**: Deep-copies a `SharedObject` graph (preserving internal aliases and cycles) into an isolated `new T`.
-- **Clonability restrictions**: Fails `E0301` on value-type or callable roots and on graphs containing `ctl(...)` continuations or `Derived<T>`. A contained reusable callable copies with its immutable captures; a contained callable with a live capture fails `E0530`.
+- **Clonability restrictions**: Fails `E0301` on value-type or callable roots and on graphs containing `ctl(...)` continuations. A contained reusable callable copies with its immutable captures; a contained callable with a live capture fails `E0530`.
 
 ### New-Qualified Locals and Mode-Preserving Reception
 
@@ -2136,7 +2139,7 @@ Every declared mutable slot, writable binding, shared-authority marker, and muta
 | `var ^mut x` | Reachable slot replacement, shared writable reception, and reachable writable use |
 | `^mut p` parameter / handler binder | Surviving writable retention beyond call/arm scope (root `-> ^mut(p)`, `&return(^mut p)`, `&^mut` store, or `&capture`; mutating `p` alone without retention fails `E0527`) |
 | `^mut expr` sharing marker | Target requires shared writable authority (`let ref r = ^mut src` fails `E0527`) |
-| Contextual callback `_` / `_name` | Named `fn` and standalone closures enforce `E0527` on `_`/`_name`; an `AnonFnExpr` checked directly against an expected `CallableType` (`derive \mut _d -> ()`, `run_hook(mut c) \mut _ -> ()`, `with Eff::op = \mut _ -> ...`) exempts `_`/`_name` |
+| Contextual callback `_` / `_name` | Named `fn` and standalone closures enforce `E0527` on `_`/`_name`; an `AnonFnExpr` checked directly against an expected `CallableType` (`run_hook(mut c) \mut _ -> ()`, `with Eff::op = \mut _ -> ...`) exempts `_`/`_name` |
 
 Declared record/collection member schemas (`type Box = .{ var count: int }`) carry no independent `E0527` obligation.
 
@@ -2419,47 +2422,63 @@ In higher-order parameter types, `fn(via T) @& -> infer R` opens mode polymorphi
 
 ### Functional Updates via Derive
 
-`derive(base, \mut d -> { ... })` (typically piped as `base |> derive \mut d -> { ... }`) applies path-targeted updates to an immutable `SharedObject` snapshot and returns an updated snapshot while leaving `base` unchanged:
+`derive` is a keyword primitive expression with three unified surface forms that apply path-targeted copy-on-write updates to an immutable `SharedObject` snapshot and return an updated snapshot while leaving `base` unchanged:
+
+- **Shorthand shadowing**: `derive name { ... }` binds a confined mutable draft of local variable `name` under the same identifier inside the block.
+- **Explicit form**: `derive(expr, draft) { ... }` updates any snapshot expression `expr` under draft name `draft` (or `_` to ignore the draft binding).
+- **Piped form**: `expr |> derive(draft) { ... }` updates piped snapshot `expr` under draft name `draft` (or `_`).
 
 ```ril
 type Profile = .{ email: str, tags: []str }
 type Account = .{ id: int, profile: Profile }
 
 let base = Account.{ id: 1, profile: Profile.{ email: "a@ril.dev", tags: ["core"] } }
-let next = base |> derive \mut d -> {
+let next = base |> derive(d) {
     d.profile.email = "b@ril.dev"
     d.profile.tags |> mut Array::push("admin")
 }
 assert(base.profile.email == "a@ril.dev" && len(base.profile.tags) == 1)
 assert(next.profile.email == "b@ril.dev" && next.profile.tags == ["core", "admin"])
 
--- 'Derived<T>' paths track replaced subtrees and updated callable contracts without mutating sources:
+-- Shorthand shadowing (for local bindings) and explicit forms:
+fn set_email(user: Account, email: str) -> Account {
+    derive user {
+        user.profile.email = email
+    }
+}
+let same_name = set_email(base, "c@ril.dev")
+let explicit = derive(base.profile, p) {
+    p.email = "d@ril.dev"
+}
+assert(same_name.profile.email == "c@ril.dev" && explicit.email == "d@ril.dev")
+
+-- Draft paths track replaced subtrees and updated callable contracts without mutating sources:
 type Handler = .{ f: fn(int) -> int, tag: str }
 let h0 = Handler.{ f: \x -> x + 1, tag: "v1" }
-let h1 = h0 |> derive \mut d -> {
+let h1 = h0 |> derive(d) {
     d.f = \x -> x * 10
     d.tag = "v2"
 }
 assert((h0.f)(3) == 4 && (h1.f)(3) == 30 && h1.tag == "v2")
 
 -- Rejected:
--- let _ = 42 |> derive \mut _d -> ()            -- Error [E0536]: value type 'int' is not a Meta::SharedObject
+-- let _ = 42 |> derive(_) {}                     -- Error [E0536]: value type 'int' is not a Meta::SharedObject
 -- var leak: ?(fn() &up -> str) = None
--- let _ = base |> derive \mut d -> { leak = Some(\-> d.profile.email) } -- Error [E0607]: Derived escapes derive
+-- let _ = base |> derive(d) { leak = Some(\-> d.profile.email) } -- Error [E0607]: draft escapes derive
 ```
 
 | `derive` rule | Requirement |
 | :--- | :--- |
-| Root eligibility (`E0536`) | `base` must be an immutable, non-linear `SharedObject` (including accessible nominal types, accessible nominal invariant types and Sigma dependent records with an inline closure re-verified at closure exit (`E0323`; mid-closure draft coercion fails `E0536`), and `sub`/`pkg`-sealed shared-object containers; value types, callables, linear types, sealed invariant types, and live `mut`/`^mut`/`ref` roots fail `E0536`). Both runtime and compile-time (`meta`) `derive` accept inline closures and named updater functions (`meta fn` in static evaluation) |
-| `Derived<T>` path operations | Confined `mut Derived<T>` paths permit `d.field = v` (regardless of `var`), tuple-slot updates `d.0 = v`, `d::_` projection on accessible nominal types (`E0308` on `sub`/`pkg`-sealed representations), `match d { Tag(mut p) -> ... }` in-place variant updates, and calling any eligible call-scoped `mut`/`ref` function (including stdlib collections and sealed container methods) |
-| `Derived<T>` confinement (`E0607`, `E0616`) | `Derived<T>` handles, derived `ref`/`mut` paths, and capturing closures cannot escape the `derive` closure (`E0607`); outer `ctl` effects are prohibited by `derive`'s `@fn` callback contract (`E0616`; locally handled `ctl` is permitted) |
-| Inserted values (`E0535`) | Values assigned to `d` or passed alongside `mut d` to a mutating callee must be deeply immutable or newly allocated inside the `derive` closure and free of surviving outside writers (`E0535`) |
-| Fixed shape (`E0336`, `E0312`) | Preserves record fields, tuple arity, and active sum tags of `T`; forwards the `derive` closure's effects and outer state obligations |
+| Root eligibility (`E0536`) | `base` must be an immutable, non-linear `SharedObject` (including accessible nominal types, accessible nominal invariant types and Sigma dependent records re-verified at normal block exit (`E0323`; mid-block draft coercion fails `E0536`), and `sub`/`pkg`-sealed shared-object containers; value types, callables, linear types, sealed invariant types, and live `mut`/`^mut`/`ref` roots fail `E0536`). Works identically in runtime and compile-time (`meta`) evaluation |
+| Draft path operations | Inside the `derive` block, the draft binding has plain type `T` with confined `mut` draft authority, permitting `d.field = v` (regardless of `var`), tuple-slot updates `d.0 = v`, `d::_` projection on accessible nominal types (`E0308` on `sub`/`pkg`-sealed representations), `match d { Tag(mut p) -> ... }` in-place variant updates, and passing `mut d` / `ref d` to any eligible call-scoped function (including stdlib collections and sealed container methods) |
+| Draft confinement & control flow (`E0607`, `E0616`, `E0707`) | Draft bindings, derived `ref`/`mut` paths, and capturing closures cannot escape the `derive` block via outer slots, `return`, `?`, or block results (`E0607`). Outer `ctl` operations (handled or unhandled) are prohibited (`E0616`; locally handled `ctl` inside the block is permitted). Early `return` or `?` exits the enclosing function, runs inner `defer`s LIFO, and aborts the draft without committing; jumping out via `recur(...)` fails `E0707` |
+| Inserted values (`E0535`) | Values assigned to `d` or passed alongside `mut d` to a mutating callee must be deeply immutable or newly allocated inside the `derive` block and free of surviving outside writers (`E0535`) |
+| Fixed shape (`E0336`, `E0312`) | The `derive` block must evaluate to `()` (or `never`), preserves record fields, tuple arity, and active sum tags of `T`, and forwards the block's direct effects and outer state obligations |
 
 ```ril
 type Bag([]int)
-let t2 = (1, "a") |> derive \mut d -> { d.0 = 2 }
-let b2 = Bag::([1, 2]) |> derive \mut d -> { d::_ |> mut Array::push(3) }
+let t2 = (1, "a") |> derive(d) { d.0 = 2 }
+let b2 = Bag::([1, 2]) |> derive(d) { d::_ |> mut Array::push(3) }
 assert(t2 == (2, "a") && b2::_ == [1, 2, 3])
 ```
 
@@ -3042,7 +3061,7 @@ test_proofs()
 - **Termination (`where Rank<...>` & Tarjan SCC LJBA SCT), contracts & `.rili` variance (`E0323`, `E0363`, `E0534`, `E0552`, `E0910`)**:
   - Both `recur` loops and named functions accept `where Rank<e1, e2, ...>` lexicographic non-negative termination measures (`E0323` on failure; `where -> Rank<...>` fails `E0306`). Multi-node Tarjan SCC decomposition with Lee–Jones–Ben-Amram (LJBA) rectangular size-change matrix closure automatically clears implicit `@diverge` for terminating direct/mutual integer, length, range-width, and acyclic deeply-immutable strictly-positive algebraic recursion (never traversing sealed representations or mutable/shared GC-cyclic spines, while preserving call-stack `@abort` on runtime recursive cycles).
   - `CallableType` values, closures, function tables, and `ctl(...)` continuations carry contravariant preconditions and covariant postconditions matched under positional α-equivalence (`E0534` on incompatibility).
-  - Accessible nominal invariant types (including `sub`-sealed mutable Pack/Unpack invariants) and Sigma dependent records support `derive(base, \mut d -> ...)` with an inline closure re-verified at closure exit (`E0323`; mid-closure draft coercion fails `E0536`). Persistent dependent types require `Stable` paths (`E0363`), erased `0`-quantity indices cannot evaluate at runtime (`E0817`), public signatures cannot leak private `type` predicates (`E0910`), `.rili` interfaces verify variance compatibility on erased `shape` + contract metadata (`E0552`), failed obligations emit minimal zero-seeking counterexamples and context slices, and `ril inspect --include proofs` reports proved operations and terminating loops/functions.
+  - Accessible nominal invariant types (including `sub`-sealed mutable Pack/Unpack invariants) and Sigma dependent records support `derive` blocks re-verified at normal block exit (`E0323`; mid-block draft coercion fails `E0536`). Persistent dependent types require `Stable` paths (`E0363`), erased `0`-quantity indices cannot evaluate at runtime (`E0817`), public signatures cannot leak private `type` predicates (`E0910`), `.rili` interfaces verify variance compatibility on erased `shape` + contract metadata (`E0552`), failed obligations emit minimal zero-seeking counterexamples and context slices, and `ril inspect --include proofs` reports proved operations and terminating loops/functions.
 - **Immutable `let` proofs (`E0120`, `E0323`)**: `let x |> Pred = expr` and `let x: T |> Pred = expr` verify `Pred` on `expr` and seed the proved facts into the block's DBM environment. Trailing `|>` guards on `var`, `let mut`, `let ^mut`, `let ref`, and `let via` bindings are prohibited (`E0120`).
 - **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam`, `MetaParam`, `CallableType` parameter, `StaticValueParamDecl`, `TypeFnParam`, or `ReturnSpec` with a leading `StaticProof` / `PipelineConstraint` may omit its explicit type (`E0544` if neither type nor proof is written; `E0344` if the leading proof does not uniquely determine a concrete type). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
 
@@ -3219,10 +3238,10 @@ meta let _ = assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 -- type BadIdx = (int, str).(-1)         -- Error [E0815]: negative static tuple index '-1'
 ```
 
-- **Constituent & raw projection (`T.(k)`, `T::_`)**: Projects field type `T.field` / `T.("field")` on accessible records (Tier 1: only payload and accessed field need visibility), `T.0` / `T.(0)` on tuples, payload type `T.Variant` / `T.("Variant")` on accessible sums (`()` for unit variants), and unwrapped payload type `T::_` on fully accessible nominal wrappers (`()` for unit nominals; `Derived<W>::_` -> `Derived<W::_>`; `E0308` when sealed).
+- **Constituent & raw projection (`T.(k)`, `T::_`)**: Projects field type `T.field` / `T.("field")` on accessible records (Tier 1: only payload and accessed field need visibility), `T.0` / `T.(0)` on tuples, payload type `T.Variant` / `T.("Variant")` on accessible sums (`()` for unit variants), and unwrapped payload type `T::_` on fully accessible nominal wrappers (`()` for unit nominals; `E0308` when sealed).
 - **`Meta::Slot`, `Meta::Access`, `Meta::Field`, `Meta::TypeKind`, predicates, and structure queries**:
   - `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace (not re-exported top-level in the prelude). `Meta::Field` is the record alias `.{ key: str, slot: Slot, access: Access, has_default: bool }`.
-  - Three irreducible universal scope-invariant compile-time predicates query intrinsic compiler properties: `Meta::type_kind(<T>) -> Meta::TypeKind` (13 variants: `Primitive`, `Unit`, `Never`, `Record`, `Tuple`, `Array`, `Map`, `Sum`, `Nominal`, `Fn`, `Ctl`, `Derived`, `Meta`), `Meta::is_shared_object(<T>) -> bool`, and `Meta::is_linear(<T>) -> bool`.
+  - Three irreducible universal scope-invariant compile-time predicates query intrinsic compiler properties: `Meta::type_kind(<T>) -> Meta::TypeKind` (12 variants: `Primitive`, `Unit`, `Never`, `Record`, `Tuple`, `Array`, `Map`, `Sum`, `Nominal`, `Fn`, `Ctl`, `Meta`), `Meta::is_shared_object(<T>) -> bool`, and `Meta::is_linear(<T>) -> bool`.
   - Record, tuple, and sum introspection are strictly separated and target-constrained by pure-Ril checks (`Meta::RecordTarget`, `Meta::NominalRecordTarget`, `Meta::TupleTarget`, `Meta::NonEmptyTupleTarget`, `Meta::SumTarget`, `Meta::DeclaredTarget`, `Meta::SumTagOf`):
     - `Meta::field_keys<T |> Meta::RecordTarget>(<T>) -> []str` (pure-Ril self-hosted over `Meta::fields`) returns field keys in UTF-8 byte order; `Meta::fields<T |> Meta::RecordTarget>(<T>) -> []Meta::Field` returns full field descriptors (requires Tier 2 full accessibility, `E0308` if any field is sealed).
     - `Meta::tuple_len<T |> Meta::TupleTarget>(<T>) -> int` returns tuple arity (`0` for `()`).
@@ -3390,8 +3409,8 @@ fn main() @io -> new !<(), str> {
 ### Prelude Scope
 
 The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. This specification defines only the language-coupled bindings below; full standard-library APIs are documented directly in `std/*.ril`:
-- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, `Derived<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`), and `@io`.
-- **Language-coupled primitives & erased operators**: `len`, `clone`, `derive`, `panic`, `assert`, `Ctl::unwind`, the six irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`, `Rank`), polymorphic `In`, and the `Meta` static-introspection namespace.
+- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`), and `@io`.
+- **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `assert`, `Ctl::unwind`, the six irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`, `Rank`), polymorphic `In`, and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Core`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Ctl` and `Range` from `std/core`).
 - **Opt-in standard library (`std/*`)**: Host/capability modules (`panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `process`, `os` — bridging capability effects to `@io` via `with_host` or test doubles) and pure utility/testing modules (`fmt`, `cli`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
 
@@ -3399,15 +3418,14 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 
 | Built-in | Canonical signature | Phase & specification |
 | :--- | :--- | :--- |
-| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`; erased static-layer equivalent is `Len<xs>`) |
-| `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
-| `derive` | `pub fn derive<T \|> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0607`, `E0616`) |
+| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (admits `ref` on collections at runtime; `E0401` on `ref str`; erased static-layer equivalent is `Len<xs>`) |
+| `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)`, `E0530` on live callable environments) |
 | `Len` / `Pre` / `KeyIn` / `IsTag` / `All` / `Rank` (`std/core`) | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pkg type KeyIn<key: C \|> KeyType, c: C, C> -> bool`<br>`pub type IsTag<x: T, tag: str, T> -> bool`<br>`pub type All<xs: []T, p: type(T) -> bool, T> -> bool`<br>`pub type Rank<measure: int> -> bool` | Static layer (Exit B, erased; `E0810` at runtime): the six irreducible erased verification primitives (see `In` & `in(...)` rules below) |
 | `Ctl::unwind` (`std/core`) | `pub fn unwind<T>(k: T) -> ()` | Runtime (exported via `pub sub Ctl` in `std/core` and prelude `Ctl`): synchronously unwinds `ctl(...)` continuation `k`'s armed `defer` stack frames LIFO and returns `()` (`E0810` in static eval; `E0301` on non-`ctl(...)`; `no_ctl`, legal inside `defer`; charges residual `&S`, `@io`, and `fn`-op `@Eff` labels) |
 | `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
 | `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
 | `Meta::type_name` | `pub meta fn type_name<T>(target: Type<T>) -> str` | Static only: diagnostic display string of `T` |
-| `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only: universal scope-invariant 13-variant `Meta::TypeKind` classification of `T` |
+| `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only: universal scope-invariant 12-variant `Meta::TypeKind` classification of `T` |
 | `Meta::is_shared_object` / `is_linear` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: universal scope-invariant `bool` predicates |
 | `Meta::field_keys` / `fields` | `pub meta fn field_keys<T \|> Meta::RecordTarget>(target: Type<T>) -> []str`<br>`pub meta fn fields<T \|> Meta::RecordTarget>(target: Type<T>) -> []Meta::Field` | Static only (`field_keys` self-hosted over `fields`): field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of fully accessible record `T` (`E0358` non-record, `E0308` sealed representation/field) |
 | `Meta::tuple_len` | `pub meta fn tuple_len<T \|> Meta::TupleTarget>(target: Type<T>) -> int` | Static only: tuple element count (`0` for `()`; `E0358` non-tuple, `E0308` sealed representation) |
@@ -3420,8 +3438,8 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |
 | `assert` | `pub fn assert(condition: bool, message: str = "assertion failed") -> () where -> (condition)` | Dual-phase: panics with `message` when `false` at runtime; `E0830` when `false` in static eval; injects `condition` as a postcondition fact after normal return |
 
-- **Static `In<x, target>` & higher-order `type(...) -> ...`**: `In` is self-hosted in `std/core.ril` over `pkg KeyIn` and static-only higher-order type functions (`type(...) -> ...`, `E0810` in runtime/`meta` positions). Static ranges lower as unary `type(int | f64) -> bool` predicates (implying `Finite` on `f64`), so `In<x, target>` accepts ranges, unary predicates (`Nat`, `Positive`), and `Map`/`Set`/`Derived` containers.
-- **Keyword membership form `in(x, target)` (`x |> in(target)`)**: The sole $O(1)$ runtime/`meta` membership form for `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set`/`Derived` (seeding `In<k, c>` into the solver), and `meta` closed type sets (`in(<T>, <Orderable>)`). Runtime `in(x, PredicateTypeFn)` fails `E0810`; `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden.
+- **Static `In<x, target>` & higher-order `type(...) -> ...`**: `In` is self-hosted in `std/core.ril` over `pkg KeyIn` and static-only higher-order type functions (`type(...) -> ...`, `E0810` in runtime/`meta` positions). Static ranges lower as unary `type(int | f64) -> bool` predicates (implying `Finite` on `f64`), so `In<x, target>` accepts ranges, unary predicates (`Nat`, `Positive`), and `Map`/`Set` containers.
+- **Keyword membership form `in(x, target)` (`x |> in(target)`)**: The sole $O(1)$ runtime/`meta` membership form for `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set` (seeding `In<k, c>` into the solver), and `meta` closed type sets (`in(<T>, <Orderable>)`). Runtime `in(x, PredicateTypeFn)` fails `E0810`; `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden.
 
 ---
 

@@ -42,7 +42,7 @@ fn main() @io -> () {
 
     -- Deeply immutable snapshot + functional update via 'derive'
     let snap = clone(ref cell)
-    let updated = snap |> derive \mut d -> { d.count = 10 }
+    let updated = snap |> derive(d) { d.count = 10 }
 
     -- Exiting-scope 'new' promotion flows straight through 'relay'
     let mut next = relay({
