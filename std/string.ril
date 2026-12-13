@@ -317,16 +317,16 @@ pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
     out
 }
 
+fn split_at_byte(tb: bytes, pos: int, sep_len: int) -> new (str, str) {
+    (slice_utf8_bytes(tb, 0, pos), slice_utf8_bytes(tb, pos + sep_len, len(tb)))
+}
+
 -- Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `None`.
 pub fn split_once(text: str, separator: str) -> new ?(str, str) {
     let tb = encode_utf8(text)
     let sb = encode_utf8(separator)
     match byte_index_of(tb, sb, 0) {
-        Some(pos) -> {
-            let left = slice_utf8_bytes(tb, 0, pos)
-            let right = slice_utf8_bytes(tb, pos + len(sb), len(tb))
-            Some(left, right)
-        }
+        Some(pos) -> Some(split_at_byte(tb, pos, len(sb)))
         None -> None
     }
 }
@@ -336,11 +336,7 @@ pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
     let tb = encode_utf8(text)
     let sb = encode_utf8(separator)
     match byte_last_index_of(tb, sb) {
-        Some(pos) -> {
-            let left = slice_utf8_bytes(tb, 0, pos)
-            let right = slice_utf8_bytes(tb, pos + len(sb), len(tb))
-            Some(left, right)
-        }
+        Some(pos) -> Some(split_at_byte(tb, pos, len(sb)))
         None -> None
     }
 }
@@ -397,48 +393,39 @@ pub fn ends_with(text: str, suffix: str) -> |> ImpliesAtLeastLen<text, suffix> {
 pub type SliceFitAt = \idx: int, text: str, needle: str ->
     0 <= idx && idx + Len<needle> <= Len<text>
 
+fn byte_pos_to_fit_scalar(
+    text: str,
+    needle: str,
+    tb: bytes,
+    bpos: ?int,
+) -> new ?int |> SliceFitAt<text, needle> {
+    let Some(pos) = bpos else {
+        return None
+    }
+    let sidx = scalar_offset_for_byte(tb, pos)
+    if in(sidx, 0..=(len(text) - len(needle))) {
+        Some(sidx)
+    } else {
+        None
+    }
+}
+
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
 pub fn index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle> {
-    let n = len(text)
-    let m = len(needle)
-    if m > n {
+    if len(needle) > len(text) {
         return None
     }
     let tb = encode_utf8(text)
-    let nb = encode_utf8(needle)
-    match byte_index_of(tb, nb, 0) {
-        Some(bpos) -> {
-            let sidx = scalar_offset_for_byte(tb, bpos)
-            if in(sidx, 0..=(n - m)) {
-                Some(sidx)
-            } else {
-                None
-            }
-        }
-        None -> None
-    }
+    byte_pos_to_fit_scalar(text, needle, tb, byte_index_of(tb, encode_utf8(needle), 0))
 }
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
 pub fn last_index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle> {
-    let n = len(text)
-    let m = len(needle)
-    if m > n {
+    if len(needle) > len(text) {
         return None
     }
     let tb = encode_utf8(text)
-    let nb = encode_utf8(needle)
-    match byte_last_index_of(tb, nb) {
-        Some(bpos) -> {
-            let sidx = scalar_offset_for_byte(tb, bpos)
-            if in(sidx, 0..=(n - m)) {
-                Some(sidx)
-            } else {
-                None
-            }
-        }
-        None -> None
-    }
+    byte_pos_to_fit_scalar(text, needle, tb, byte_last_index_of(tb, encode_utf8(needle)))
 }
 
 -- Reports whether `needle` occurs anywhere inside `text`.
@@ -504,34 +491,43 @@ fn slice_scalar_range(sc: []int, start: int, end: int) -> str {
     from_scalars(ref buf) ?? ""
 }
 
--- Removes leading Unicode `White_Space` scalars from `text`.
-pub fn trim_start(text: str) -> str {
-    let sc = scalars(text)
+fn leading_ws_end(sc: []int) -> int {
     let n = len(sc)
-    let start = recur 0 as i {
+    recur 0 as i {
         if in(i, 0..n) && is_whitespace_scalar(sc[i]) {
             recur(i + 1)
         } else {
             i
         }
     }
+}
+
+fn trailing_ws_start(sc: []int, floor: int) -> int {
+    let n = len(sc)
+    recur n as j {
+        if j > floor && in(j - 1, 0..n) && is_whitespace_scalar(sc[j - 1]) {
+            recur(j - 1)
+        } else {
+            j
+        }
+    }
+}
+
+-- Removes leading Unicode `White_Space` scalars from `text`.
+pub fn trim_start(text: str) -> str {
+    let sc = scalars(text)
+    let start = leading_ws_end(sc)
     if start == 0 {
         return text
     }
-    slice_scalar_range(sc, start, n)
+    slice_scalar_range(sc, start, len(sc))
 }
 
 -- Removes trailing Unicode `White_Space` scalars from `text`.
 pub fn trim_end(text: str) -> str {
     let sc = scalars(text)
     let n = len(sc)
-    let end = recur n as j {
-        if j > 0 && j - 1 < n && is_whitespace_scalar(sc[j - 1]) {
-            recur(j - 1)
-        } else {
-            j
-        }
-    }
+    let end = trailing_ws_start(sc, 0)
     if end == n {
         return text
     }
@@ -542,20 +538,8 @@ pub fn trim_end(text: str) -> str {
 pub fn trim(text: str) -> str {
     let sc = scalars(text)
     let n = len(sc)
-    let start = recur 0 as i {
-        if in(i, 0..n) && is_whitespace_scalar(sc[i]) {
-            recur(i + 1)
-        } else {
-            i
-        }
-    }
-    let end = recur n as j {
-        if j > start && in(j - 1, 0..n) && is_whitespace_scalar(sc[j - 1]) {
-            recur(j - 1)
-        } else {
-            j
-        }
-    }
+    let start = leading_ws_end(sc)
+    let end = trailing_ws_start(sc, start)
     if start == 0 && end == n {
         return text
     }
@@ -595,34 +579,26 @@ pub fn repeat(text: str, count |> Nat) -> str {
     concat_all(Array::repeat(text, count))
 }
 
--- Returns a copy of `text` with ASCII uppercase letters (`'A'`..=`'Z'`) converted to lowercase.
-pub fn to_ascii_lower(text: str) -> str {
+fn map_ascii_case(text: str, lo: int, hi: int, delta: int) -> str {
+    let bs = encode_utf8(text)
     let mut out: []int = []
-    let sc = scalars(text)
-    recur 0..len(sc) as i {
-        let ch = sc[i]
-        if in(ch, 'A'..='Z') {
-            Array::push(mut out, ch + ('a' - 'A'))
-        } else {
-            Array::push(mut out, ch)
-        }
+    recur 0..len(bs) as i {
+        let b = bs[i]
+        Array::push(mut out, if in(b, lo..=hi) { b + delta } else { b })
         recur(i + 1)
     }
-    from_scalars(ref out) ?? text
+    match bytes_from_array(ref out) {
+        Some(res) -> decode_utf8(res) ?? text
+        None -> text
+    }
+}
+
+-- Returns a copy of `text` with ASCII uppercase letters (`'A'`..=`'Z'`) converted to lowercase.
+pub fn to_ascii_lower(text: str) -> str {
+    map_ascii_case(text, 'A', 'Z', 'a' - 'A')
 }
 
 -- Returns a copy of `text` with ASCII lowercase letters (`'a'`..=`'z'`) converted to uppercase.
 pub fn to_ascii_upper(text: str) -> str {
-    let mut out: []int = []
-    let sc = scalars(text)
-    recur 0..len(sc) as i {
-        let ch = sc[i]
-        if in(ch, 'a'..='z') {
-            Array::push(mut out, ch - ('a' - 'A'))
-        } else {
-            Array::push(mut out, ch)
-        }
-        recur(i + 1)
-    }
-    from_scalars(ref out) ?? text
+    map_ascii_case(text, 'a', 'z', 'A' - 'a')
 }

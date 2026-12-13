@@ -24,12 +24,11 @@ pub fn is_absolute(path: str) -> bool {
 pub fn normalize(path: str) -> str {
     let p = to_posix(path)
     let abs = String::starts_with(p, "/")
-    var drive = ""
-    var body = p
     let b = String::encode_utf8(p)
-    if len(b) >= 2 && String::is_ascii_alpha(b[0]) && b[1] == ':' {
-        drive = String::decode_utf8(b[0..2]) ?? ""
-        body = String::decode_utf8(b[2..]) ?? ""
+    let (drive, body) = if len(b) >= 2 && String::is_ascii_alpha(b[0]) && b[1] == ':' {
+        (String::decode_utf8(b[0..2]) ?? "", String::decode_utf8(b[2..]) ?? "")
+    } else {
+        ("", p)
     }
     let drive_abs = drive != "" && String::starts_with(body, "/")
     let parts = String::split(body, "/")
@@ -128,50 +127,34 @@ pub fn file_name(path: str) -> new ?str {
     }
 }
 
+fn split_name_ext(name: str) -> new (str, ?str) {
+    match String::split_last_once(name, ".") {
+        Some(stem, ext) if stem != "" && ext != "" -> (stem, Some(ext))
+        _ -> (name, None)
+    }
+}
+
 -- Returns the extension of `path` (without leading `.`), or `None`.
 pub fn extension(path: str) -> new ?str {
     let name = file_name(path)?
-    match String::split_last_once(name, ".") {
-        Some(stem, ext) -> {
-            if stem == "" || ext == "" {
-                None
-            } else {
-                Some(ext)
-            }
-        }
-        None -> None
+    match split_name_ext(name) {
+        (_, Some(ext)) -> Some(ext)
+        _ -> None
     }
 }
 
 -- Returns the final component of `path` without its extension, or `None`.
 pub fn file_stem(path: str) -> new ?str {
     let name = file_name(path)?
-    match String::split_last_once(name, ".") {
-        Some(stem, ext) -> {
-            if stem == "" || ext == "" {
-                Some(name)
-            } else {
-                Some(stem)
-            }
-        }
-        None -> Some(name)
-    }
+    let (stem, _) = split_name_ext(name)
+    Some(stem)
 }
 
 -- Replaces or adds file extension `ext` (without leading `.`) on `path`.
 pub fn with_extension(path: str, ext: str) -> str {
     let p = normalize(path)
     let Some(name) = file_name(p) else { return p }
-    let stem = match String::split_last_once(name, ".") {
-        Some(s, e) -> {
-            if s == "" || e == "" {
-                name
-            } else {
-                s
-            }
-        }
-        None -> name
-    }
+    let (stem, _) = split_name_ext(name)
     let next_name = if ext == "" { stem } else { "{stem}.{ext}" }
     match parent(p) {
         Some(dir) -> join(dir, next_name)

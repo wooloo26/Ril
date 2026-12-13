@@ -122,29 +122,24 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
     }
 }
 
+fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
+    let ks = Map::keys(small::_)
+    recur 0..len(ks) as i {
+        if big::_?[ks[i]] != None {
+            false
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        true
+    }
+}
+
 -- Reports whether `a` and `b` share no elements.
 pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) <= len(b) {
-        let ka = Map::keys(a::_)
-        recur 0..len(ka) as i {
-            if b::_?[ka[i]] != None {
-                false
-            } else {
-                recur(i + 1)
-            }
-        } else {
-            true
-        }
+        none_in(a, b)
     } else {
-        let kb = Map::keys(b::_)
-        recur 0..len(kb) as i {
-            if a::_?[kb[i]] != None {
-                false
-            } else {
-                recur(i + 1)
-            }
-        } else {
-            true
-        }
+        none_in(b, a)
     }
 }

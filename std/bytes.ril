@@ -217,30 +217,25 @@ pub fn to_hex(data: bytes) -> str {
 -- Decodes an even-length hexadecimal string into raw `bytes`, ignoring ASCII whitespace.
 pub fn from_hex(hex: str) -> new ?bytes {
     let raw = String::encode_utf8(hex)
-    let mut nibbles: []int = []
-    recur 0..len(raw) as i {
+    let mut out: []int = []
+    let pending = recur 0..len(raw) as i, -1 as hi {
         let b = raw[i]
         if b == ' ' || in(b, '\t'..='\r') {
-            recur(i + 1)
+            recur(i + 1, hi)
         }
-        match parse_hex_nibble(b) {
-            Some(v) -> {
-                Array::push(mut nibbles, v)
-                recur(i + 1)
-            }
-            None -> return None
+        let Some(v) = parse_hex_nibble(b) else {
+            return None
         }
+        if hi < 0 {
+            recur(i + 1, v)
+        }
+        Array::push(mut out, (hi << 4) | v)
+        recur(i + 1, -1)
+    } else {
+        hi
     }
-    let n = len(ref nibbles)
-    if (n % 2) != 0 {
+    if pending >= 0 {
         return None
-    }
-    let mut out: []int = []
-    recur 0 as i {
-        if i + 1 < n {
-            Array::push(mut out, (nibbles[i] << 4) | nibbles[i + 1])
-            recur(i + 2)
-        }
     }
     from_array(ref out)
 }

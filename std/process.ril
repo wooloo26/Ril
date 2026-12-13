@@ -6,7 +6,7 @@ use std/results
 use std/string
 
 -- Structured command configuration passed to `Process::run` and `Process::spawn`.
-pub type Command(.{
+pub let type Command(.{
     program: str,
     args: []str = [],
     cwd: ?str = None,

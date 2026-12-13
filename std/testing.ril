@@ -60,12 +60,16 @@ pub fn fail(msg: str) -> never {
     panic(msg)
 }
 
+fn fail_header(op: str, msg: str) -> str {
+    if msg == "" { "Testing::{op} failed" } else { "Testing::{op} failed ({msg})" }
+}
+
 -- Fails with a formatted comparison (or unified diff if multiline) when `actual != expected`.
 pub fn eq<T>(via actual: T, via expected: T, msg: str = "") -> () {
     if actual != expected {
         let a = String::repr(actual)
         let e = String::repr(expected)
-        let header = if msg == "" { "Testing::eq failed" } else { "Testing::eq failed ({msg})" }
+        let header = fail_header("eq", msg)
         if String::contains(a, "\n") || String::contains(e, "\n") {
             let d = Diff::unified(e, a, "expected", "actual")
             panic("{header}:\n{d}")
@@ -78,7 +82,7 @@ pub fn eq<T>(via actual: T, via expected: T, msg: str = "") -> () {
 pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") -> () {
     if actual == unexpected {
         let a = String::repr(actual)
-        let header = if msg == "" { "Testing::ne failed" } else { "Testing::ne failed ({msg})" }
+        let header = fail_header("ne", msg)
         panic("{header}: both values equal {a}")
     }
 }
@@ -87,25 +91,16 @@ pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") -> () {
 pub fn str_eq(actual: str, expected: str, msg: str = "") -> () {
     if actual != expected {
         let d = Diff::unified(expected, actual, "expected", "actual")
-        let header = if msg == "" {
-            "Testing::str_eq failed"
-        } else {
-            "Testing::str_eq failed ({msg})"
-        }
+        let header = fail_header("str_eq", msg)
         panic("{header}:\n{d}")
     }
 }
 
 -- Fails when `actual` and `expected` differ by more than `eps`, or when either is NaN.
 pub fn approx_eq(actual: f64, expected: f64, eps: f64 = 1.0e-9, msg: str = "") -> () {
-    let raw_diff = actual - expected
-    let diff = if raw_diff < 0.0 { -raw_diff } else { raw_diff }
+    let diff = Math::abs(actual - expected)
     if Math::is_nan(actual) || Math::is_nan(expected) || !(diff <= eps) {
-        let header = if msg == "" {
-            "Testing::approx_eq failed"
-        } else {
-            "Testing::approx_eq failed ({msg})"
-        }
+        let header = fail_header("approx_eq", msg)
         panic("{header}: expected {expected} +/- {eps}, got {actual}")
     }
 }
@@ -113,11 +108,7 @@ pub fn approx_eq(actual: f64, expected: f64, eps: f64 = 1.0e-9, msg: str = "") -
 -- Fails when `haystack` does not contain `needle`.
 pub fn contains(haystack: str, needle: str, msg: str = "") -> () {
     if !String::contains(haystack, needle) {
-        let header = if msg == "" {
-            "Testing::contains failed"
-        } else {
-            "Testing::contains failed ({msg})"
-        }
+        let header = fail_header("contains", msg)
         panic("{header}: '{needle}' not found in '{haystack}'")
     }
 }
@@ -128,11 +119,7 @@ pub fn ok<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer T {
         Ok(v) -> v
         Err(e) -> {
             let detail = String::repr(e)
-            let header = if msg == "" {
-                "Testing::ok failed"
-            } else {
-                "Testing::ok failed ({msg})"
-            }
+            let header = fail_header("ok", msg)
             panic("{header}: expected Ok, got Err({detail})")
         }
     }
@@ -143,11 +130,7 @@ pub fn err<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer E {
     match res {
         Ok(v) -> {
             let detail = String::repr(v)
-            let header = if msg == "" {
-                "Testing::err failed"
-            } else {
-                "Testing::err failed ({msg})"
-            }
+            let header = fail_header("err", msg)
             panic("{header}: expected Err, got Ok({detail})")
         }
         Err(e) -> e
@@ -156,26 +139,14 @@ pub fn err<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer E {
 
 -- Unwraps `Some(value)`, failing the test on `None`.
 pub fn some<T>(via opt: ?T, msg: str = "") &return(opt) -> infer T {
-    opt
-        ?? {
-            let header = if msg == "" {
-                "Testing::some failed"
-            } else {
-                "Testing::some failed ({msg})"
-            }
-            panic("{header}: expected Some, got None")
-        }
+    opt ?? panic("{fail_header("some", msg)}: expected Some, got None")
 }
 
 -- Fails the test if `opt` is `Some(value)`.
 pub fn none<T>(via opt: ?T, msg: str = "") -> () {
     if let Some(v) = opt {
         let detail = String::repr(v)
-        let header = if msg == "" {
-            "Testing::none failed"
-        } else {
-            "Testing::none failed ({msg})"
-        }
+        let header = fail_header("none", msg)
         panic("{header}: expected None, got Some({detail})")
     }
 }
