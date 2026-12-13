@@ -167,21 +167,21 @@ fn connect_port(raw: str) -> new !<int, str> {
 1. **Fallible results (`!<T, E>` / `Result<T, E>` and `?T` / `Option<T>`)**: Expected domain failures are values. Every `Result` must be inspected, matched, or propagated via `?` (`E0720`).
 2. **Defects (`panic` / `assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
 3. **Observational purity**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable `&return(x)` clauses add no state effect; `never` denotes computations that never complete normally.
-4. **Implicit behavioral analysis (`@panic`, `@abort`, `@diverge`)**: Interprocedural analysis infers three behavioral facts surfaced in tooling (`ril inspect` and inline LSP hints) rather than written in source signatures:
-   - `@panic`: reachable runtime panics.
-   - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles and unbounded `int` left shifts not proved in `0..=64` (`recur` compiles to constant-space jumps and never overflows the stack; `E0627` statically eliminates user `defer` panics).
+4. **Implicit behavioral analysis (`@panic`, `@abort`, `@diverge`)**: Interprocedural analysis infers three behavioral facts surfaced in tooling (`ril inspect`, inline LSP hints, and LSP semantic-token function coloring) rather than written in source signatures:
+   - `@panic`: reachable runtime panics (flagged on executable `fn main` by the default `unhandled_panic_in_main` lint unless proved safe, isolated with `Panic::recover`, or explicitly justified).
+   - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; `E0627` statically eliminates user `defer` panics).
    - `@diverge`: potential non-termination via `recur` loops or recursion not proved terminating by `where Rank<...>` or automatic size-change termination (SCT), unknown indirect calls, or blocking host operations.
 
 ### Runtime Failure Conditions
 
 | Condition | Outcome |
 | :--- | :--- |
-| Integer `/` or `%` without static `b != 0` proof, or `<<`/`>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
+| Integer `/` or `%` without static `b != 0` proof, `<<` without static `0 <= k <= 65536` proof, or `>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `0..=65536` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
 | Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, `m[k]` (read or `m[k] += v`), `Array::{swap,insert,remove}`, or `String::scalar_at` without static bounds/membership proof | Compile-time error `E0362` (prove via `0..n`/`[n]T`/`InBounds`/`Between`/`LenEq`/`NonEmpty`/`In`, `if`/`recur`/`match` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`) |
 | `if` without `else`, or `match` / guard `match` not statically exhaustive | Compile-time error `E0351`/`E0303`; solver-proved `unsat` implicit `else`, residual `match` fallthrough, block tail, and irrefutable `let` patterns introduce no `@panic`/`@abort`/`@diverge` |
 | `panic(msg)` or false `assert(cond)` | LIFO panic unwinding (`E0830`/`E0831` in static evaluation) |
 | Panicking operation or callee inside `defer` | Compile-time error `E0627` (statically eliminates `defer` double-panic abort) |
-| Unrecoverable runtime abort (unbounded recursive call depth, unbounded left-shift allocation, or internal double-panic during unwinding) | Uncatchable process **abort** (tracked as implicit `@abort`) |
+| Unrecoverable runtime abort (unbounded recursive call depth or internal double-panic during unwinding) | Uncatchable process **abort** (tracked as implicit `@abort`) |
 
 ---
 
@@ -234,7 +234,7 @@ fn read_label(raw: str) -> new !<str, str> {
 - **Line continuation**: A newline does **not** emit `Separator` when:
   - the previous token is an operator (`+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `|>`, `as`, `??`, `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `->`, `:`, `,`, `.`, `?.`, `::`);
   - inside unclosed `( ... )`, `[ ... ]`, `.{ ... }`, or committed `< ... >` / `!< ... >`;
-  - the next line starts with `.field` (not `.{`), `?.field`, `|>`, `as`, `??`, `else`, `@`, `&`, `->`, or signature `where` (`use`, `with`, and `defer` never continue a preceding line; inside `{ ... }`, `where` opens `BlockWhereClause`).
+  - the next line starts with `.field` (not `.{`), `?.field`, `|>`, `as`, `??`, `else`, `@`, `&`, `->`, `|` (in type unions and or-patterns), or signature `where` (`use`, `with`, and `defer` never continue a preceding line; inside `{ ... }`, `where` opens `BlockWhereClause`).
 - **Tight lexical attachment** (no intervening whitespace or newline):
   - Calls/constructors `f(x)`, `Ok(42)`, `Circle(f64)`; indexing `xs[i]`, `xs?[i]`; nominal unwrap `x::_`; postfix propagation `x?`; string slice patterns `str[...]`; named records `User.{ id: 1 }`; result types `!<T, E>`.
   - Raw string/byte prefixes `#"`, `bytes"`, `bytes#"`.
@@ -1139,7 +1139,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
 -- let bad_str_add = "a" + "b"          -- Error [E0327]: '+' is numeric only; write '"{a}{b}"'
 -- let bad_div = 10 / 0                 -- Error [E0361]: zero or unproved divisor
 -- fn bad_dyn_div(a: int, b: int) -> int { a / b } -- Error [E0361]: divisor not proved non-zero
--- let bad_shl = 1 << -3                -- Error [E0361]: negative or unproved shift count
+-- let bad_shl = 1 << -3                -- Error [E0361]: negative, >65536, or unproved left-shift count
 -- let bad_bit = true & false           -- Error [E0327]: bitwise '&' requires 'int'
 ```
 
@@ -1150,7 +1150,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
   - Numeric conversions (`int` ↔ `f64`), text parsing, and refined numeric/IEEE-754 math helpers are explicit library functions in prelude `Numeric` (`std/numeric.ril`) and `Math` (`std/math.ril`).
 - **Bitwise & Shifts (`~`, `&`, `|`, `^`, `<<`, `>>`)**:
   - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
-  - Bit shifts `<<` and `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise), satisfied by non-negative literals/`meta let` constants, `k |> Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
+  - Right shifts `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise); left shifts `<<` require a static proof that `0 <= k <= 65536` (`E0361` otherwise), preventing unbounded BigInt allocation aborts while preserving arbitrary-precision shifts such as `1 << 100`. Both are satisfied by in-range literals/`meta let` constants, `k |> 0..=65536` / `k |> Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
   - `==` / `!=` require same-type operands (`E0301`, `E0305` on distinct nominals) recursively excluding callables and `ctl(...)` continuations (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
   - `f64` follows IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
@@ -1502,7 +1502,7 @@ test_patterns()
 
 | Pattern rule | Requirement |
 | :--- | :--- |
-| Construction symmetry (`E0120`, `E0314`, `E0349`) | Records and record aliases unpack via `.{ a, b }`, `.{ a, .. }` (anonymous ignore; forbids discarding `linear` `E0625` or fallible `!<T, E>` `E0720`), or `.{ a, ..rest }` (trailing named rest binding remaining accessible fields as a record; forbids capturing sealed fields `E0308` or extracting `linear` from `ref`/call-scoped `mut` `E0528`); sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation) |
+| Construction symmetry (`E0120`, `E0301`, `E0314`, `E0344`, `E0349`) | Records and record aliases unpack via `.{ a, b }`, `.{ a, .. }` (anonymous ignore; forbids discarding `linear` `E0625` or fallible `!<T, E>` `E0720`), or `.{ a, ..rest }` (trailing named rest binding remaining accessible fields as a record; forbids capturing sealed fields `E0308` or extracting `linear` from `ref`/call-scoped `mut` `E0528`); sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation). Positional patterns in sum constructors (`Expr::Block(..)`, `Expr::DeriveExpr(.., None)`, `Ok(a, ..)`), tuples (`(a, .., z)`, `(..)`), and nominal wraps (`Pair::(a, ..)`, `Box::(..)`) allow at most one anonymous `..` (`E0349`) to ignore zero or more consecutive slots: unit variants forbid `..` (`E0314`), `(..)` requires a tuple (`E0301`), unknown-arity tuple rest fails `E0344`, `..hi` remains a half-open range pattern, and ignored slots still enforce linearity (`E0625`) and mandatory result inspection (`E0720`) |
 | Scrutineeless guard `match` (`E0303`, `E0702`) | `match { cond -> e1; let pat = v -> e2; _ -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303`) |
 | Strict static/runtime phase boundary (`E0810`, `E0817`) | Static `|>` refinements and erased `type` functions never execute in runtime branching (`match`, `if let`, `let ... else`, or `in(...)`; `E0810`). Use native `RangePattern` (`lo..hi`, `lo..=hi`), `in(x, lo..hi)`, or explicit runtime predicate functions returning singleton `bool` refinements (`fn is_even(n: int) -> Even<n>`) — all of which feed directly into DBM narrowing and proof discharge |
 | Or-patterns, ranges, range-binds & slices (`E0346`–`E0349`, `E0409`, `E0548`, `E0817`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Range patterns (`lo..hi`, `lo..=hi`, `lo..`, `..hi`, `..=hi`) match `int` or `f64` against pure, non-consuming bound expressions and feed directly into DBM narrowing (`E0409`/`E0548`; erased `0`-quantity indices fail `E0817`; statically constant empty `int` ranges fail `E0348`; `f64` `NaN` never matches). Range-bind patterns `lo..hi` / `lo..=hi` are valid only in `recur` headers to destructure range initializers. `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
@@ -1543,7 +1543,8 @@ PatternAtom          ::= LiteralPattern
                        | ArrayPattern
                        | StrPattern
                        | RecordPattern
-PatternList          ::= Pattern { "," Pattern } [ "," ]
+PatternList          ::= PatternListItem { "," PatternListItem } [ "," ]
+PatternListItem      ::= ".." | Pattern
 BindingModifier      ::= "var" [ "mut" | "^mut" | "ref" ]
                        | "mut" | "^mut" | "ref" | "via"
 ArrayPattern         ::= "[" [ ArrayPatternElement { "," ArrayPatternElement } [ "," ] ] "]"
