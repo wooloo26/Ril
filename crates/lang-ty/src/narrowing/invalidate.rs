@@ -709,7 +709,9 @@ impl Checker<'_> {
         };
         if let Some(fields) = fields {
             for (name, member) in fields {
-                if !member.mode.variable && self.is_value_ty(env, &member.ty) {
+                if !member.mode.variable
+                    && (self.is_value_ty(env, &member.ty) || self.is_let_type_ty(env, &member.ty))
+                {
                     out.insert(name);
                 }
             }

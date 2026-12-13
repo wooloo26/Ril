@@ -144,7 +144,7 @@ fn make_err(
     code: Code,
     start: int,
     message: str,
-) &return(code) -> new Diagnostic {
+) -> new Diagnostic {
     Diag::error(code, SpanMod::span(st.source, start, Bytes::pos(ref st.cur)), message)
 }
 

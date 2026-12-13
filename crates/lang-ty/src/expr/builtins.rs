@@ -125,7 +125,12 @@ impl Checker<'_> {
 
     fn nonclonable(&mut self, env: &Env, ty: &Ty, root: bool, proof: &mut CloneProof) -> bool {
         let ty = self.normalize(ty);
-        if root && (ty.is_primitive_value() || matches!(ty, Ty::Callable(_))) {
+        if root
+            && (ty.is_primitive_value()
+                || matches!(ty, Ty::Callable(_))
+                || self.is_value_ty(env, &ty)
+                || self.is_let_type_ty(env, &ty))
+        {
             return true;
         }
         match ty {

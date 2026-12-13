@@ -1767,6 +1767,9 @@ fn print_type_decl(mut pr: Printer, vis: DocId, decl: TypeDecl, stmt_span: Span)
     if decl.is_linear {
         Array::push(mut parts, DocMod::text(mut pr.arena, "linear "))
     }
+    if decl.is_let {
+        Array::push(mut parts, DocMod::text(mut pr.arena, "let "))
+    }
     Array::push(mut parts, DocMod::text(mut pr.arena, "type "))
     Array::push(mut parts, DocMod::text(mut pr.arena, decl.name.value))
     let ng = len(decl.generics)

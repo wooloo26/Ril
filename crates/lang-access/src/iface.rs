@@ -256,6 +256,7 @@ impl Interface {
                                 kind: adt_kind,
                                 rep_vis: decl.rep_vis,
                                 is_linear: decl.is_linear,
+                                is_let: decl.is_let,
                                 defining_scope: def.scope,
                                 visibility: def.visibility,
                                 arguments: self_args,
@@ -284,10 +285,24 @@ impl Interface {
                                 Vec::new()
                             };
                             let shared_kind = match &decl.definition {
-                                TypeDefinition::Sum(_) => Some(SharedObjectKind::Shared),
+                                TypeDefinition::Sum(_) => {
+                                    if program.is_pure_tag_sum(id) {
+                                        Some(SharedObjectKind::Value)
+                                    } else {
+                                        Some(SharedObjectKind::Shared)
+                                    }
+                                }
                                 TypeDefinition::Data(_) => {
                                     let unwrapped = program.unwrap_wrapper(&self_ty);
-                                    if unwrapped.is_primitive_value() {
+                                    if unwrapped.is_primitive_value()
+                                        || matches!(
+                                            unwrapped.erased_base(),
+                                            lang_ty::Ty::Adt(ref inner)
+                                                if inner.kind == lang_ty::AdtKind::Sum
+                                                    && !inner.is_linear
+                                                    && program.is_pure_tag_sum(inner.definition)
+                                        )
+                                    {
                                         Some(SharedObjectKind::Value)
                                     } else if let lang_ty::Ty::Param(pid) = unwrapped
                                         && let Some(idx) =
@@ -303,6 +318,15 @@ impl Interface {
                                 | TypeDefinition::Function(..)
                                 | TypeDefinition::BuiltinFunction(..) => None,
                             };
+                            let is_let_type = program.is_let_type(&self_ty);
+                            let let_type_param = if !is_let_type
+                                && matches!(decl.definition, TypeDefinition::Data(_))
+                                && let lang_ty::Ty::Param(pid) = program.unwrap_wrapper(&self_ty)
+                            {
+                                param_ids.iter().position(|p| *p == Some(pid))
+                            } else {
+                                None
+                            };
                             let meta = is_sealed_any.then(|| ImportedTypeMeta {
                                 shared_object: shared_kind,
                                 has_sealed_fields,
@@ -311,9 +335,15 @@ impl Interface {
                                 clonable: compute_clonable(program, &self_ty),
                                 meta_exportable: compute_meta_exportable(program, &self_ty),
                                 has_live_members: compute_has_live_members(program, &self_ty),
+                                is_let_type,
+                                let_type_param,
+                                pure_data_let_type: program.is_pure_data_for_export(&self_ty),
                             });
                             let body = if is_sealed_payload {
                                 let base = match (&decl.definition, shared_kind) {
+                                    (TypeDefinition::Sum(_), Some(SharedObjectKind::Value)) => {
+                                        "sealed value sum".into()
+                                    }
                                     (TypeDefinition::Sum(_), _) => "sealed sum".into(),
                                     (_, Some(SharedObjectKind::Value)) => "sealed value".into(),
                                     (_, Some(SharedObjectKind::Param(idx))) => {
@@ -408,8 +438,9 @@ impl Interface {
                                     .cloned()
                                     .unwrap_or_default()
                             };
+                            let let_prefix = if decl.is_let { "let " } else { "" };
                             (
-                                format!("{:?} {body}", decl.kind),
+                                format!("{let_prefix}{:?} {body}", decl.kind),
                                 parameters,
                                 is_must_consume,
                                 mc_params,

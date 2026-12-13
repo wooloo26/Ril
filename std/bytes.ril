@@ -39,7 +39,7 @@ pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
 }
 
 -- Lexicographic ordering on `bytes`.
-pub fn cmp(a: bytes, b: bytes) -> new Ordering {
+pub fn cmp(a: bytes, b: bytes) -> Ordering {
     match {
         a < b -> Ordering::Less
         a > b -> Ordering::Greater

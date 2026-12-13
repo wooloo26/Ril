@@ -356,6 +356,20 @@ impl Checker<'_> {
         while let Ty::Refined(base, _) = inner {
             inner = self.normalize(&base);
         }
+        if let Ty::Adt(adt) = &inner
+            && adt.kind == crate::AdtKind::Nominal
+        {
+            if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                self.error(Code::E0308, spread_span, "type representation is sealed");
+                return (spread_id, spread_span, None);
+            }
+            if let Some(rep) = self.representation(env, adt) {
+                inner = self.normalize(&rep);
+                while let Ty::Refined(base, _) = inner {
+                    inner = self.normalize(&base);
+                }
+            }
+        }
         match inner {
             Ty::Record(spread_fields, spread_open) => {
                 (spread_id, spread_span, Some((spread_fields, spread_open)))

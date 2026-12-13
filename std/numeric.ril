@@ -72,7 +72,7 @@ pub fn parse_int(text: str) -> new ?int {
 }
 
 -- Total ordering on `int`.
-pub fn cmp(a: int, b: int) -> new Ordering {
+pub fn cmp(a: int, b: int) -> Ordering {
     match {
         a < b -> Ordering::Less
         a > b -> Ordering::Greater

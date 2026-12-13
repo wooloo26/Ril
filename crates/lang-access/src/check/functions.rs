@@ -115,11 +115,14 @@ impl Analyzer<'_> {
             self.binding_scopes.insert(span, ctx.scope);
             if param.mode == Mode::Via {
                 ctx.via.insert(span);
-                if self.program.is_value(&param.ty) || self.program.is_linear_root(&param.ty) {
+                if self.program.is_value(&param.ty)
+                    || self.program.is_linear_root(&param.ty)
+                    || self.program.is_let_type(&param.ty)
+                {
                     self.error(
                         Code::E0550,
                         span,
-                        "via is invalid on a value-type or linear parameter",
+                        "via is invalid on a value-type, linear, or let type parameter",
                     );
                 }
             }
@@ -140,7 +143,9 @@ impl Analyzer<'_> {
                 }
             }
             if param.mode == Mode::New
-                && (self.program.is_value(&param.ty) || self.program.is_linear_root(&param.ty))
+                && (self.program.is_value(&param.ty)
+                    || self.program.is_linear_root(&param.ty)
+                    || self.program.is_let_type(&param.ty))
             {
                 self.error(
                     Code::E0411,

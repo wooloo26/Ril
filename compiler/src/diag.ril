@@ -53,7 +53,7 @@ pub type Diagnostic = .{
 }
 
 -- Constructs a syntax `Diagnostic`.
-pub fn error(code: Code, span: Span, message: str) &return(code, span) -> new Diagnostic {
+pub fn error(code: Code, span: Span, message: str) &return(span) -> new Diagnostic {
     Diagnostic.{ code, span, message }
 }
 

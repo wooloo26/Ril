@@ -465,6 +465,8 @@ impl Kind {
 pub enum ContextualTypeModifier {
     /// `linear type`.
     Linear,
+    /// `let type`.
+    Let,
 }
 
 fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str> {
@@ -472,7 +474,7 @@ fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str>
     text.get(tok.span.start..tok.span.end)
 }
 
-/// Classifies contextual `linear` modifier introducing a `type` declaration.
+/// Classifies contextual `linear` or `let` modifier introducing a `type` declaration.
 /// Shared by the parser and LSP semantic tokens so contextual modifier recognition never drifts.
 pub fn contextual_type_modifier_at(
     tokens: &[Token],
@@ -480,15 +482,17 @@ pub fn contextual_type_modifier_at(
     idx: usize,
 ) -> Option<ContextualTypeModifier> {
     let tok = tokens.get(idx)?;
-    if tok.kind != Kind::Ident(IdentKind::Value) {
+    let next_is_type = tokens
+        .get(idx + 1)
+        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type));
+    if !next_is_type {
         return None;
     }
-    if tok_slice(tokens, text, idx) == Some("linear")
-        && tokens
-            .get(idx + 1)
-            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
-    {
+    if tok.kind == Kind::Ident(IdentKind::Value) && tok_slice(tokens, text, idx) == Some("linear") {
         return Some(ContextualTypeModifier::Linear);
+    }
+    if tok.kind == Kind::Keyword(Kw::Let) {
+        return Some(ContextualTypeModifier::Let);
     }
     None
 }

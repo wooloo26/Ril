@@ -476,10 +476,15 @@ impl Checker<'_> {
                 let is_ctl = self.is_ctl_ty(env, &ty);
                 let is_linear_root = self.is_linear_root_ty(env, &ty);
                 let is_user_linear = is_linear_root && !is_ctl;
+                let is_let_type = matches!(
+                    param.mode,
+                    Mode::Mut | Mode::Shared | Mode::New | Mode::Via
+                ) && self.is_let_type_ty(env, &ty);
                 if matches!(param.mode, Mode::Ref | Mode::Mut | Mode::Shared)
                     && (is_ctl
                         || (is_user_linear && param.mode == Mode::Shared)
-                        || (!is_user_linear && self.is_value_ty(env, &ty)))
+                        || (!is_user_linear && self.is_value_ty(env, &ty))
+                        || (is_let_type && matches!(param.mode, Mode::Mut | Mode::Shared)))
                 {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
@@ -489,24 +494,30 @@ impl Checker<'_> {
                             "ctl continuation is linear and cannot carry an access mode"
                         } else if is_user_linear {
                             "linear type cannot carry shared ^mut access"
+                        } else if is_let_type {
+                            "let type parameter cannot carry mutable or shared ^mut access"
                         } else {
                             "value-type parameter cannot carry live access"
                         },
                     );
                 }
-                if param.mode == Mode::New && is_linear_root {
+                if param.mode == Mode::New && (is_linear_root || is_let_type) {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0411,
                         span,
                         if is_ctl {
                             "ctl continuation is linear and does not use new mode"
+                        } else if is_let_type {
+                            "let type does not use new mode"
                         } else {
                             "linear type does not use new mode"
                         },
                     );
                 }
-                if param.mode == Mode::Via && (self.is_value_only_ty(env, &ty) || is_linear_root) {
+                if param.mode == Mode::Via
+                    && (self.is_value_only_ty(env, &ty) || is_linear_root || is_let_type)
+                {
                     let span = param.name.as_ref().map_or_else(
                         || {
                             param
@@ -522,6 +533,8 @@ impl Checker<'_> {
                             "via is invalid on a mode-free ctl continuation parameter"
                         } else if is_user_linear {
                             "via is invalid on a linear parameter"
+                        } else if is_let_type {
+                            "via is invalid on a let type parameter"
                         } else {
                             "via is redundant on a value-type parameter"
                         },
@@ -644,6 +657,14 @@ impl Checker<'_> {
                 Code::E0546,
                 result_span,
                 "linear type cannot carry a return access mode",
+            );
+        } else if matches!(signature.result_mode, Mode::New | Mode::Shared)
+            && self.is_let_type_ty(env, &result)
+        {
+            self.error(
+                Code::E0546,
+                result_span,
+                "let type cannot carry a new or ^mut return mode",
             );
         }
         let callable = Callable {

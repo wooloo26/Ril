@@ -116,6 +116,20 @@ impl Analyzer<'_> {
                             name.span,
                             "value-type binding cannot carry live access",
                         );
+                    } else if self.program.is_let_type(ty)
+                        && matches!(mode, Mode::Mut | Mode::Shared)
+                    {
+                        self.error(
+                            Code::E0402,
+                            name.span,
+                            "let type binding cannot carry mutable or shared ^mut access",
+                        );
+                    } else if self.program.is_let_type(ty) && mode == Mode::Via {
+                        self.error(
+                            Code::E0550,
+                            name.span,
+                            "via is invalid on a let type binding",
+                        );
                     } else if binding_is_ctl && variable {
                         self.error(
                             Code::E0532,
@@ -345,8 +359,8 @@ impl Analyzer<'_> {
                 match items.as_slice() {
                     [] => {}
                     [inner] => {
+                        let inner_span = self.ast(ctx.file).pattern(*inner).span;
                         if linear_destruct {
-                            let inner_span = self.ast(ctx.file).pattern(*inner).span;
                             value.linear.clear();
                             for root in &mut value.roots {
                                 root.region = Region::allocation(inner_span);
@@ -361,6 +375,12 @@ impl Analyzer<'_> {
                                 );
                             }
                         }
+                        let value = self.finalize_let_type_projection(
+                            &value,
+                            value.clone(),
+                            self.ty(inner_span),
+                            inner_span,
+                        );
                         self.bind(ctx, ledger, *inner, storage, value, site);
                     }
                     many => {
@@ -440,11 +460,12 @@ impl Analyzer<'_> {
                 }
                 let packed_tuple = self.program.packed_tuple_patterns.contains(&node.span);
                 let source_value = if packed_tuple {
-                    self.project_observed(
+                    self.project_observed_with_ty(
                         ctx,
                         ledger,
                         &value,
                         (Coordinate::Index("0".to_owned()), Mode::Plain, node.span),
+                        &Ty::Unknown,
                     )
                 } else {
                     value
@@ -683,11 +704,12 @@ impl Analyzer<'_> {
                                 continue;
                             }
                             let coordinate = Coordinate::Field(fname.clone());
-                            let mut child = self.project_observed(
+                            let mut child = self.project_observed_with_ty(
                                 ctx,
                                 ledger,
                                 &value,
                                 (coordinate.clone(), member.mode.mode, rest_name.span),
+                                &member.ty,
                             );
                             if value.requires_new {
                                 child.requires_new = true;

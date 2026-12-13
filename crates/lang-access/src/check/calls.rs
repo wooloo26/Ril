@@ -220,8 +220,16 @@ impl<'program> Analyzer<'program> {
     }
 }
 
-fn constructor(span: Span, values: impl IntoIterator<Item = (usize, Mode, Datum)>) -> Datum {
-    let mut result = Datum::source(span, Access::Mut, true);
+fn constructor(
+    span: Span,
+    values: impl IntoIterator<Item = (usize, Mode, Datum)>,
+    immutable: bool,
+) -> Datum {
+    let mut result = if immutable {
+        Datum::source(span, Access::Immutable, false)
+    } else {
+        Datum::source(span, Access::Mut, true)
+    };
     for (index, _, value) in values {
         result
             .members

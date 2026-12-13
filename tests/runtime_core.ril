@@ -2541,3 +2541,85 @@ fn main() -> () {
     let m = meta meta_tuple_variant(2, 5)
     assert(m == 215)
 }
+
+-- @case let_type_and_pure_tag_sum_runtime run-pass
+type Color {
+    Red
+    Green
+    Blue
+}
+
+let type Pos(.{ line: int, col: int })
+let type Span(.{ lo: Pos, hi: Pos })
+let type Config(.{ items: []int, span: Span })
+let type Tok {
+    Eof
+    Word(str, Span)
+}
+
+eff Pick {
+    ctl pick() -> int
+}
+eff Bail {
+    ctl stop() -> never
+}
+
+fn pick_color(n: int) -> Color {
+    match n {
+        0 -> Color::Red
+        1 -> Color::Green
+        _ -> Color::Blue
+    }
+}
+
+fn extract_tok(ref toks: []Tok, i |> InBounds<toks>) -> Tok {
+    toks[i]
+}
+
+fn with_ctl_span(bail: bool) -> Span {
+    with ctl Bail::stop = \-> Span::(.{ lo: Pos::(.{ line: 0, col: 0 }), hi: Pos::(.{ line: 0, col: 0 }) })
+    with ctl Pick::pick = \k -> k(4)
+    if bail {
+        Bail::stop()
+    }
+    let col = Pick::pick()
+    Span::(.{ lo: Pos::(.{ line: 1, col: 2 }), hi: Pos::(.{ line: 3, col }) })
+}
+
+fn main() -> () {
+    assert(pick_color(0) == Color::Red)
+    assert(pick_color(2) == Color::Blue)
+    assert(!(meta Meta::is_shared_object(<Color>)))
+    assert(meta Meta::is_shared_object(<Span>))
+
+    let s = Span::(.{ lo: Pos::(.{ line: 1, col: 1 }), hi: Pos::(.{ line: 1, col: 5 }) })
+    let s_spread = Span::(.{ hi: Pos::(.{ line: 2, col: 9 }), ..s })
+    assert(s_spread.lo.line == 1 && s_spread.hi.line == 2 && s_spread.hi.col == 9)
+
+    let s2 = derive(s, \mut d -> {
+        d.hi.col = 10
+    })
+    assert(s.hi.col == 5 && s2.hi.col == 10)
+
+    let cfg = Config::(.{ items: [1, 2], span: s })
+    let cfg2 = derive(cfg, \mut d -> {
+        Array::push(mut d.items, 3)
+        d.span.lo.line = 99
+    })
+    assert(len(cfg.items) == 2 && cfg.span.lo.line == 1)
+    assert(len(cfg2.items) == 3 && cfg2.items[2] == 3 && cfg2.span.lo.line == 99)
+
+    let mut toks: []Tok = [Tok::Word("hi", s), Tok::Eof]
+    Array::push(mut toks, Tok::Word("ok", s2))
+    let t0 = extract_tok(ref toks, 0)
+    match t0 {
+        Tok::Word(w, sp) -> assert(w == "hi" && sp.hi.col == 5)
+        Tok::Eof -> panic("unexpected eof")
+    }
+    let copied_spans = clone([s, s2])
+    assert(len(copied_spans) == 2 && copied_spans[1].hi.col == 10)
+
+    let bailed = with_ctl_span(true)
+    let ok_sp = with_ctl_span(false)
+    assert(bailed.lo.line == 0 && ok_sp.hi.col == 4)
+}

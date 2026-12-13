@@ -6,12 +6,83 @@ use std::{
 
 use lang_hir::{DefinitionId, Program, ScopeId};
 use lang_source::span::Span;
-use lang_syntax::syntax::{Mode, RepVisibility};
+use lang_syntax::syntax::{Mode, RepVisibility, StmtKind, Type, TypeDefinition, TypeKind, Variant};
 
 use crate::{
-    Adt, AdtKind, Callable, GenericValue, ImportedTypeMeta, Parameter, SharedObjectKind, Ty, Value,
-    check, effects, nested_type_argument, proofs, reception, staging,
+    Adt, AdtKind, Callable, GenericValue, ImportedTypeMeta, MemberMode, Parameter,
+    SharedObjectKind, Ty, Value, check, effects, nested_type_argument, proofs, reception, staging,
 };
+
+pub(crate) fn is_pure_tag_sum_def(
+    hir: &Program,
+    imported_meta: &HashMap<DefinitionId, ImportedTypeMeta>,
+    id: DefinitionId,
+) -> bool {
+    fn walk(
+        hir: &Program,
+        imported_meta: &HashMap<DefinitionId, ImportedTypeMeta>,
+        id: DefinitionId,
+        active: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        let def = hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return imported_meta
+                .get(&id)
+                .is_some_and(|meta| meta.shared_object == Some(SharedObjectKind::Value));
+        };
+        let ast = &hir.file(def.name.span.file).ast;
+        let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind else {
+            return false;
+        };
+        if decl.is_linear {
+            return false;
+        }
+        if decl.kind == TypeKind::Alias
+            && let TypeDefinition::Data(ty_id) = &decl.definition
+            && let Type::Named(path) = &ast.ty(*ty_id).value
+            && let Some(lang_hir::Resolution::Definition(target_id)) = hir.resolve(path.span)
+        {
+            if !active.insert(id) {
+                return false;
+            }
+            let ok = walk(hir, imported_meta, target_id, active);
+            active.remove(&id);
+            return ok;
+        }
+        let TypeDefinition::Sum(variants) = &decl.definition else {
+            return false;
+        };
+        if variants.is_empty() {
+            return imported_meta
+                .get(&id)
+                .is_some_and(|meta| meta.shared_object == Some(SharedObjectKind::Value));
+        }
+        if !active.insert(id) {
+            return false;
+        }
+        let mut saw_any = false;
+        let ok = variants.iter().all(|variant| match variant {
+            Variant::Constructor { payload, .. } => {
+                saw_any = true;
+                payload.is_none()
+            }
+            Variant::Spread(ty_id) => {
+                let Type::Named(path) = &ast.ty(*ty_id).value else {
+                    return false;
+                };
+                let Some(lang_hir::Resolution::Definition(target_id)) = hir.resolve(path.span)
+                else {
+                    return false;
+                };
+                saw_any = true;
+                walk(hir, imported_meta, target_id, active)
+            }
+        });
+        active.remove(&id);
+        ok && saw_any
+    }
+    walk(hir, imported_meta, id, &mut HashSet::new())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NarrowDropCause {
@@ -266,24 +337,242 @@ impl TypedProgram {
         cur
     }
 
+    pub fn is_pure_tag_sum(&self, id: DefinitionId) -> bool {
+        is_pure_tag_sum_def(&self.hir, &self.imported.type_meta, id)
+    }
+
     pub fn is_value(&self, ty: &Ty) -> bool {
-        if let Ty::Adt(adt) = ty.erased_base()
-            && adt.kind == AdtKind::Nominal
-            && !self.hir.unit_constructor(adt.definition)
-            && self.nominal_layout(&adt).is_none()
-            && let Some(meta) = self.imported.type_meta.get(&adt.definition)
-        {
-            return match meta.shared_object {
-                Some(SharedObjectKind::Value) => true,
-                Some(SharedObjectKind::Shared) => false,
-                Some(SharedObjectKind::Param(idx)) => matches!(
-                    adt.arguments.get(idx),
-                    Some(GenericValue::Type(arg)) if self.is_value(arg)
-                ),
-                None => false,
-            };
+        let unwrapped = self.unwrap_wrapper(ty);
+        if unwrapped.is_primitive_value() {
+            return true;
         }
-        self.unwrap_wrapper(ty).is_primitive_value()
+        if let Ty::Adt(adt) = unwrapped.erased_base() {
+            if adt.kind == AdtKind::Sum {
+                return !adt.is_linear && self.is_pure_tag_sum(adt.definition);
+            }
+            if adt.kind == AdtKind::Nominal
+                && !self.hir.unit_constructor(adt.definition)
+                && self.nominal_layout(&adt).is_none()
+                && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+            {
+                return match meta.shared_object {
+                    Some(SharedObjectKind::Value) => true,
+                    Some(SharedObjectKind::Shared) => false,
+                    Some(SharedObjectKind::Param(idx)) => matches!(
+                        adt.arguments.get(idx),
+                        Some(GenericValue::Type(arg)) if self.is_value(arg)
+                    ),
+                    None => false,
+                };
+            }
+        }
+        false
+    }
+
+    pub fn is_let_type(&self, ty: &Ty) -> bool {
+        let mut cur = ty.clone();
+        let mut active: Vec<Arc<Adt>> = Vec::new();
+        loop {
+            match &cur {
+                Ty::Refined(base, _) => {
+                    cur = (**base).clone();
+                }
+                Ty::Adt(adt) => {
+                    if adt.is_let {
+                        return true;
+                    }
+                    match adt.kind {
+                        AdtKind::Sum => {
+                            return self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .is_some_and(|meta| meta.is_let_type);
+                        }
+                        AdtKind::Nominal => {
+                            if self.hir.unit_constructor(adt.definition) {
+                                return false;
+                            }
+                            let def = self.hir.definition(adt.definition);
+                            if let Some(stmt) = def.stmt
+                                && let StmtKind::Type(decl) =
+                                    &self.hir.file(def.name.span.file).ast.stmt(stmt).value.kind
+                            {
+                                if decl.is_let {
+                                    return true;
+                                }
+                                match &decl.definition {
+                                    TypeDefinition::Data(ty_id) => {
+                                        let ast = &self.hir.file(def.name.span.file).ast;
+                                        let peeled =
+                                            lang_hir::Program::peel_refined_ty(ast, *ty_id);
+                                        if !matches!(ast.ty(peeled).value, Type::Named(_)) {
+                                            return false;
+                                        }
+                                    }
+                                    TypeDefinition::Unit | TypeDefinition::Sum(_) => return false,
+                                    TypeDefinition::Sealed
+                                    | TypeDefinition::Function(..)
+                                    | TypeDefinition::BuiltinFunction(..) => {}
+                                }
+                            }
+                            if active
+                                .iter()
+                                .rev()
+                                .find(|outer| outer.definition == adt.definition)
+                                .is_some_and(|outer| !nested_type_argument(outer, adt))
+                            {
+                                return false;
+                            }
+                            active.push(Arc::clone(adt));
+                            if let Some(rep) = self.nominal_layout(adt) {
+                                cur = rep;
+                            } else if let Some(meta) = self.imported.type_meta.get(&adt.definition)
+                            {
+                                if meta.is_let_type {
+                                    return true;
+                                }
+                                if let Some(idx) = meta.let_type_param {
+                                    return matches!(
+                                        adt.arguments.get(idx),
+                                        Some(GenericValue::Type(arg)) if self.is_let_type(arg)
+                                    );
+                                }
+                                return false;
+                            } else {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    pub fn is_detachable_let_type(&self, ty: &Ty) -> bool {
+        self.is_let_type(ty)
+            && self.is_pure_data_inner(ty, false, &mut Vec::new(), &mut HashSet::new())
+    }
+
+    pub fn is_pure_data_for_export(&self, ty: &Ty) -> bool {
+        self.is_pure_data_inner(ty, true, &mut Vec::new(), &mut HashSet::new())
+    }
+
+    fn is_pure_data_inner(
+        &self,
+        ty: &Ty,
+        allow_params: bool,
+        active: &mut Vec<Arc<Adt>>,
+        visited: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        match ty {
+            Ty::Refined(base, _) => self.is_pure_data_inner(base, allow_params, active, visited),
+            Ty::Unit
+            | Ty::Bool
+            | Ty::Int
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::Literal(_) => true,
+            Ty::Param(_) => allow_params,
+            Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Unknown
+            | Ty::Callable(_)
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_)
+            | Ty::Draft(_)
+            | Ty::Domain(_) => false,
+            Ty::Array(m) => {
+                m.mode == MemberMode::PLAIN
+                    && self.is_pure_data_inner(&m.ty, allow_params, active, visited)
+            }
+            Ty::Map(k, v) => {
+                v.mode == MemberMode::PLAIN
+                    && self.is_pure_data_inner(k, allow_params, active, visited)
+                    && self.is_pure_data_inner(&v.ty, allow_params, active, visited)
+            }
+            Ty::Tuple(items) => items.iter().all(|m| {
+                m.mode == MemberMode::PLAIN
+                    && self.is_pure_data_inner(&m.ty, allow_params, active, visited)
+            }),
+            Ty::Record(fields, open) => {
+                !open
+                    && fields.values().all(|m| {
+                        m.mode == MemberMode::PLAIN
+                            && self.is_pure_data_inner(&m.ty, allow_params, active, visited)
+                    })
+            }
+            Ty::Adt(adt) => {
+                if adt.is_linear
+                    || self.imported.must_consume.contains(&adt.definition)
+                    || self.adts.sum_must_consume.contains(&adt.definition)
+                    || ty.is_result(&self.hir)
+                {
+                    return false;
+                }
+                if adt.arguments.is_empty() && !visited.insert(adt.definition) {
+                    return true;
+                }
+                if active
+                    .iter()
+                    .rev()
+                    .find(|outer| outer.definition == adt.definition)
+                    .is_some_and(|outer| !nested_type_argument(outer, adt))
+                {
+                    return true;
+                }
+                if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                    if !meta.pure_data_let_type {
+                        return false;
+                    }
+                    let args_ok = adt.arguments.iter().all(|arg| match arg {
+                        GenericValue::Type(t) => {
+                            self.is_pure_data_inner(t, allow_params, active, visited)
+                        }
+                        _ => true,
+                    });
+                    if !args_ok {
+                        return false;
+                    }
+                    let opaque = (adt.kind == AdtKind::Nominal
+                        && self.nominal_layout_ref(adt).is_none())
+                        || (adt.kind == AdtKind::Sum
+                            && self.sum_variants_ref(adt).is_none_or(|v| v.is_empty()));
+                    if opaque {
+                        return true;
+                    }
+                }
+                active.push(Arc::clone(adt));
+                let res = match adt.kind {
+                    AdtKind::Nominal => {
+                        if self.hir.unit_constructor(adt.definition) {
+                            true
+                        } else if let Some(rep) = self.nominal_layout_ref(adt) {
+                            self.is_pure_data_inner(&rep, allow_params, active, visited)
+                        } else {
+                            false
+                        }
+                    }
+                    AdtKind::Sum => {
+                        if self.is_pure_tag_sum(adt.definition) {
+                            true
+                        } else if let Some(variants) = self.sum_variants_ref(adt) {
+                            !variants.is_empty()
+                                && variants.values().flatten().all(|p| {
+                                    self.is_pure_data_inner(p, allow_params, active, visited)
+                                })
+                        } else {
+                            false
+                        }
+                    }
+                };
+                active.pop();
+                res
+            }
+        }
     }
 
     pub fn is_shared_object(&self, ty: &Ty) -> Option<bool> {
@@ -312,7 +601,7 @@ impl TypedProgram {
                 Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
                 Ty::Tuple(items) => return Some(!items.is_empty()),
                 Ty::Adt(adt) => match adt.kind {
-                    AdtKind::Sum => return Some(true),
+                    AdtKind::Sum => return Some(!self.is_pure_tag_sum(adt.definition)),
                     AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(false);
@@ -748,14 +1037,14 @@ impl TypedProgram {
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
-        let non_generic: Vec<(DefinitionId, bool)> = candidates
+        let non_generic: Vec<(DefinitionId, bool, bool)> = candidates
             .into_iter()
             .filter_map(|id| {
                 let def = self.hir.definition(id);
                 let stmt = def.stmt?;
                 match &self.hir.file(def.name.span.file).ast.stmt(stmt).value.kind {
                     lang_syntax::syntax::StmtKind::Type(decl) if decl.generics.is_empty() => {
-                        Some((id, decl.is_linear))
+                        Some((id, decl.is_linear, decl.is_let))
                     }
                     _ => None,
                 }
@@ -764,7 +1053,7 @@ impl TypedProgram {
         let mut must_consume = HashSet::new();
         let mut may_carry_result = HashSet::new();
         let mut carries_callable = HashSet::new();
-        for &(id, is_linear) in &non_generic {
+        for &(id, is_linear, is_let) in &non_generic {
             let dummy = Adt {
                 definition: id,
                 kind: if self.adts.nominal_layouts.contains_key(&id) {
@@ -774,6 +1063,7 @@ impl TypedProgram {
                 },
                 rep_vis: RepVisibility::Transparent,
                 is_linear,
+                is_let,
                 defining_scope: self.hir.definition(id).scope,
                 visibility: lang_syntax::syntax::Visibility::Public,
                 arguments: Vec::new(),
@@ -792,7 +1082,7 @@ impl TypedProgram {
         self.adts.non_generic_must_consume = must_consume;
         self.adts.non_generic_may_carry_result = may_carry_result;
         self.adts.non_generic_carries_callable = carries_callable;
-        self.adts.non_generic_known = non_generic.into_iter().map(|(id, _)| id).collect();
+        self.adts.non_generic_known = non_generic.into_iter().map(|(id, _, _)| id).collect();
     }
 
     fn ty_may_carry_result_any_scope(&self, ty: &Ty, visited: &mut HashSet<DefinitionId>) -> bool {

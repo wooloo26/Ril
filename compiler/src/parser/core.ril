@@ -3842,13 +3842,48 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
     let next_t = State::next_text(ref p)
     let is_meta = State::is_text(ref p, "meta") && (next_t == "let" || next_t == "fn")
     if is_meta {
+        if next_t == "let" &&
+            match State::peek_token(ref p, 2) {
+                Some(t) -> t.kind == Kind::Keyword(Kw::TypeKw)
+                None -> false
+            } {
+            return Err(
+                Diag::error(
+                    Code::E0120,
+                    start,
+                    "meta modifier cannot be applied to a let type declaration",
+                ),
+            )
+        }
         let _ = State::bump_span(mut p)
+    }
+    let combined_let_linear = match State::peek_token(ref p, 2) {
+        Some(t) ->
+            t.kind == Kind::Keyword(Kw::TypeKw) &&
+                ((State::at_kind(ref p, Kind::Keyword(Kw::Let)) &&
+                    State::next_text(ref p) == "linear") ||
+                    (State::text(ref p) == "linear" &&
+                        match State::peek_token(ref p, 1) {
+                            Some(t1) -> t1.kind == Kind::Keyword(Kw::Let)
+                            None -> false
+                        }))
+        None -> false
+    }
+    if combined_let_linear {
+        return Err(
+            Diag::error(
+                Code::E0120,
+                start,
+                "cannot combine 'let' and 'linear' on a type declaration",
+            ),
+        )
     }
     let type_mod = Token::contextual_type_modifier_at(p.tokens, p.source, Cursor::pos(ref p.cur))
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
+    let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
     let cur_t = State::text(ref p)
-    let is_decl = cur_t == "fn" || cur_t == "type" || cur_t == "eff" || cur_t == "sub" ||
-        is_linear_type
+    let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
+    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
     if context == DeclContext::Block && is_decl {
         return Err(
             Diag::error(
@@ -3877,7 +3912,7 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
             Diag::error(Code::E0704, start, "invalid declaration in signature where clause"),
         )
     }
-    if context == DeclContext::LoopWhere && cur_t != "type" {
+    if context == DeclContext::LoopWhere && !is_type_decl {
         return Err(
             Diag::error(
                 Code::E0704,
@@ -3906,10 +3941,14 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
             }
             StmtKind::Function(parse_function(mut p, is_meta, false, false)?)
         }
-        cur_t == "type" -> StmtKind::TypeDeclStmt(parse_type_decl(mut p, false)?)
+        cur_t == "type" -> StmtKind::TypeDeclStmt(parse_type_decl(mut p, false, false)?)
         cur_t == "linear" && is_linear_type -> {
             let _ = State::bump_span(mut p)
-            StmtKind::TypeDeclStmt(parse_type_decl(mut p, true)?)
+            StmtKind::TypeDeclStmt(parse_type_decl(mut p, true, false)?)
+        }
+        cur_t == "let" && is_let_type -> {
+            let _ = State::bump_span(mut p)
+            StmtKind::TypeDeclStmt(parse_type_decl(mut p, false, true)?)
         }
         cur_t == "sub" -> {
             let _ = State::bump_span(mut p)
@@ -4457,7 +4496,7 @@ fn starts_with_ascii_lower(s: str) -> bool {
     len(raw) > 0 && in(raw[0], 'a'..='z')
 }
 
-fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic> {
+fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDecl, Diagnostic> {
     State::require_text(mut p, "type")?
     let name = State::parse_name(mut p, Some(Word::Pascal), false)?
     var generics = parse_generics(mut p)?
@@ -4474,7 +4513,7 @@ fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic
         TypeDefinition,
         []Path,
     ) = match {
-        !is_linear && State::eat_text(mut p, "->") -> {
+        !is_linear && !is_let && State::eat_text(mut p, "->") -> {
             State::skip_lines(mut p)
             let ret = parse_ty(mut p)?
             let params = generics
@@ -4486,6 +4525,21 @@ fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic
                 [],
             )
         }
+        (is_linear || is_let) &&
+            State::is_text(
+                ref p,
+                "->",
+            ) -> return Err(
+            Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                if is_let {
+                    "let type cannot declare a builtin type function"
+                } else {
+                    "linear type cannot declare a builtin type function"
+                },
+            ),
+        )
         State::eat_text(mut p, "=") -> {
             if is_linear {
                 return Err(
@@ -4493,6 +4547,15 @@ fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic
                         Code::E0120,
                         last_span(ref p),
                         "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name {{ ... }}'",
+                    ),
+                )
+            }
+            if is_let {
+                return Err(
+                    Diag::error(
+                        Code::E0120,
+                        last_span(ref p),
+                        "let type does not use '='; write 'let type Name(Underlying)' or 'let type Name {{ ... }}'",
                     ),
                 )
             }
@@ -4569,7 +4632,7 @@ fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic
             }
             (TypeKind::Alias, rv, TypeDefinition::Sum(variants), [])
         }
-        State::tight_text(ref p, "(") -> parse_nominal_type_payload(mut p, is_linear)?
+        State::tight_text(ref p, "(") -> parse_nominal_type_payload(mut p, is_linear, is_let)?
         State::is_text(
             ref p,
             "|>",
@@ -4577,8 +4640,18 @@ fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic
             Diag::error(Code::E0120, cur_span(ref p), "unit types cannot carry static invariants"),
         )
         State::at_kind(ref p, Kind::Newline) || State::at_kind(ref p, Kind::Eof) || cur_t == ";" ||
-            cur_t ==
-                "}}" -> (TypeKind::Nominal, RepVisibility::Transparent, TypeDefinition::Unit, [])
+            cur_t == "}}" -> {
+            if is_let {
+                return Err(
+                    Diag::error(
+                        Code::E0120,
+                        SpanMod::copy_span(name.span),
+                        "unit nominal type is already a value type; omit 'let'",
+                    ),
+                )
+            }
+            (TypeKind::Nominal, RepVisibility::Transparent, TypeDefinition::Unit, [])
+        }
         _ -> return Err(
             Diag::error(
                 Code::E0120,
@@ -4587,12 +4660,13 @@ fn parse_type_decl(mut p: Parser, is_linear: bool) -> new !<TypeDecl, Diagnostic
             ),
         )
     }
-    Ok(TypeDecl.{ name, kind, rep_vis, is_linear, generics, definition, guards })
+    Ok(TypeDecl.{ name, kind, rep_vis, is_linear, is_let, generics, definition, guards })
 }
 
 fn parse_nominal_type_payload(
     mut p: Parser,
     is_linear: bool,
+    is_let: bool,
 ) -> new !<(TypeKind, RepVisibility, TypeDefinition, []Path), Diagnostic> {
     let opening = State::open_delim(mut p, "(", ")", Layout::List)?
     State::skip_lines(mut p)
@@ -4607,6 +4681,15 @@ fn parse_nominal_type_payload(
         let full_span = join_last(ref p, opening)
         return match rv {
             RepVisibility::Sub -> {
+                if is_let && p.kind != FileKind::Interface {
+                    return Err(
+                        Diag::error(
+                            Code::E0120,
+                            full_span,
+                            "let type cannot be a bodyless sealed '(sub)' declaration",
+                        ),
+                    )
+                }
                 if State::is_text(ref p, "|>") {
                     return Err(
                         Diag::error(

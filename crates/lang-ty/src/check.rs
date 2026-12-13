@@ -854,7 +854,11 @@ impl<'a> Checker<'a> {
             | Ty::TypeValue(_)
             | Ty::Domain(_) => Some(false),
             Ty::Adt(adt) => match adt.kind {
-                super::AdtKind::Sum => Some(true),
+                super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
+                    self.hir,
+                    &self.imported.type_meta,
+                    adt.definition,
+                )),
                 super::AdtKind::Nominal => {
                     let underlying = self.unwrap_wrapper(env, &target);
                     match &underlying {
@@ -862,7 +866,13 @@ impl<'a> Checker<'a> {
                         Ty::Refined(base, _) => self.is_shared_object_ty(env, base),
                         Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
                         Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
-                        Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => Some(true),
+                        Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
+                            Some(!crate::program::is_pure_tag_sum_def(
+                                self.hir,
+                                &self.imported.type_meta,
+                                inner.definition,
+                            ))
+                        }
                         Ty::Adt(inner) => {
                             if let Some(meta) = self.imported.type_meta.get(&inner.definition) {
                                 match meta.shared_object {

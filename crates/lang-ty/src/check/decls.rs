@@ -684,7 +684,8 @@ impl Checker<'_> {
                             && ((storage.mode == Mode::Mut && !storage.variable)
                                 || (storage.variable
                                     && storage.mode == Mode::Plain
-                                    && self.is_value_ty(local, &norm_inferred)));
+                                    && (self.is_value_ty(local, &norm_inferred)
+                                        || self.is_let_type_ty(local, &norm_inferred))));
                         if is_confined {
                             self.locals.confined_locals.insert(id);
                         }
@@ -816,6 +817,28 @@ impl Checker<'_> {
                                     "sealed type wrapping a must-consume payload must be declared 'linear type'",
                                 );
                             }
+                            if decl.is_let {
+                                if self.contains_live_member_schema_deep(
+                                    &local,
+                                    &representation,
+                                    &mut HashSet::new(),
+                                ) {
+                                    self.error(
+                                        Code::E0356,
+                                        decl.name.span,
+                                        "let type cannot contain var fields or live member access modes",
+                                    );
+                                }
+                                if self.is_shared_object_ty(&local, &representation) == Some(false)
+                                    || self.is_value_only_ty(&local, &representation)
+                                {
+                                    self.error(
+                                        Code::E0356,
+                                        decl.name.span,
+                                        "let type requires a shared-object representation; value types and callables are already deeply immutable",
+                                    );
+                                }
+                            }
                             if matches!(representation.erased_base(), Ty::Record(..)) {
                                 self.adts.record_adts.insert(id);
                             }
@@ -879,6 +902,33 @@ impl Checker<'_> {
                                 .collect();
                             if let Ty::Adt(adt) = self.adt(id, decl, args) {
                                 let variants = self.sum_variants(&adt);
+                                if decl.is_let {
+                                    let has_live = variants.values().flatten().any(|payload| {
+                                        self.contains_live_member_schema_deep(
+                                            &local,
+                                            payload,
+                                            &mut HashSet::new(),
+                                        )
+                                    });
+                                    if has_live {
+                                        self.error(
+                                            Code::E0356,
+                                            decl.name.span,
+                                            "let type sum cannot contain var fields or live member access modes",
+                                        );
+                                    }
+                                    if crate::program::is_pure_tag_sum_def(
+                                        self.hir,
+                                        &self.imported.type_meta,
+                                        id,
+                                    ) {
+                                        self.error(
+                                            Code::E0356,
+                                            decl.name.span,
+                                            "pure-tag sum is already a value type and does not need 'let type'",
+                                        );
+                                    }
+                                }
                                 self.adts.sum_variant_payloads.insert(id, variants);
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
                                     self.adts.sum_must_consume.insert(id);
@@ -1112,7 +1162,9 @@ impl Checker<'_> {
                         }]
                     };
                     let norm_ans = self.normalize(&ans);
-                    let k_result_mode = if self.is_value_ty(env, &norm_ans) {
+                    let k_result_mode = if self.is_value_ty(env, &norm_ans)
+                        || self.is_let_type_ty(env, &norm_ans)
+                    {
                         Mode::Plain
                     } else {
                         Mode::New

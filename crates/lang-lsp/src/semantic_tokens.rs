@@ -232,7 +232,16 @@ fn collect_lexical_tokens(
             }
             Kind::Keyword(kw) => {
                 let (tt, mods) = match kw.semantic_role() {
-                    KwSemanticRole::Declaration => (TT_KEYWORD, MOD_DECLARATION),
+                    KwSemanticRole::Declaration => {
+                        if matches!(
+                            contextual_type_modifier_at(tokens, text, i),
+                            Some(ContextualTypeModifier::Let)
+                        ) {
+                            (TT_MODIFIER, 0)
+                        } else {
+                            (TT_KEYWORD, MOD_DECLARATION)
+                        }
+                    }
                     KwSemanticRole::Modifier => (TT_MODIFIER, 0),
                     KwSemanticRole::Keyword => (TT_KEYWORD, 0),
                 };

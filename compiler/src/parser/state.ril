@@ -105,7 +105,7 @@ pub fn new_parser(
     tokens: []Token,
     kind: FileKind,
     recover: bool,
-) &return(source, tokens, kind) -> new Parser {
+) &return(source, tokens) -> new Parser {
     Parser::(
         .{
             source,
@@ -415,7 +415,7 @@ pub fn peek_binary_op(via p: Parser) -> new ?(str, int) {
 }
 
 -- Constructs a diagnostic at `sp`.
-pub fn make_error(code: Code, sp: Span, message: str) &return(code, sp) -> new Diagnostic {
+pub fn make_error(code: Code, sp: Span, message: str) &return(sp) -> new Diagnostic {
     Diag::error(code, sp, message)
 }
 
@@ -661,18 +661,6 @@ fn mode_in_list(m: Mode, allowed: []Mode) -> bool {
     }
 }
 
-fn fresh_mode(m: Mode) -> new Mode {
-    match m {
-        Mode::Plain -> Mode::Plain
-        Mode::Ref -> Mode::Ref
-        Mode::Mut -> Mode::Mut
-        Mode::Shared -> Mode::Shared
-        Mode::New -> Mode::New
-        Mode::Via -> Mode::Via
-        Mode::Infer -> Mode::Infer
-    }
-}
-
 -- Parses an optional access mode in `allowed`, returning `(mode, span)`.
 pub fn parse_mode_spanned(mut p: Parser, allowed: []Mode) -> new (Mode, ?Span) {
     if at_shared_mut(ref p) {
@@ -691,16 +679,16 @@ pub fn parse_mode_spanned(mut p: Parser, allowed: []Mode) -> new (Mode, ?Span) {
     }
     if candidate != Mode::Plain && mode_in_list(candidate, allowed) {
         let sp = bump_span(mut p)
-        (fresh_mode(candidate), Some(sp))
+        (candidate, Some(sp))
     } else {
         (Mode::Plain, None)
     }
 }
 
 -- Parses an optional access mode in `allowed`.
-pub fn parse_mode(mut p: Parser, allowed: []Mode) -> new Mode {
+pub fn parse_mode(mut p: Parser, allowed: []Mode) -> Mode {
     let (m, _) = parse_mode_spanned(mut p, allowed)
-    fresh_mode(m)
+    m
 }
 
 -- Reports whether the current token starts a Pascal/Constant mode path identifier.

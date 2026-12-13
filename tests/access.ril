@@ -4030,3 +4030,99 @@ where
 {
     touch_pair(mut bodies[i], mut bodies[j])
 }
+
+-- @case let_type_detaches_from_live_containers_without_return_clause compile-pass
+let type Pos(.{ line: int, col: int })
+let type Span(.{ lo: Pos, hi: Pos })
+let type Tok {
+    Eof
+    Num(int, Span)
+}
+type Parser = .{ var pos: int, tokens: []Tok }
+fn first_tok(ref p: Parser) -> Tok {
+    if len(p.tokens) > 0 { p.tokens[0] } else { Tok::Eof }
+}
+fn take_span(mut p: Parser) -> Span {
+    p.pos += 1
+    match first_tok(ref p) {
+        Tok::Num(_, sp) -> sp
+        Tok::Eof -> Span::(.{ lo: Pos::(.{ line: 0, col: 0 }), hi: Pos::(.{ line: 0, col: 0 }) })
+    }
+}
+fn slice_spans(ref xs: []Span) -> new []Span {
+    xs[..]
+}
+fn make_from_exit_local() -> Span {
+    let mut lo_pair = [1, 2]
+    Array::push(mut lo_pair, 3)
+    let lo = Pos::(.{ line: lo_pair[0], col: len(ref lo_pair) })
+    Span::(.{ lo, hi: lo })
+}
+
+-- @case let_type_wrap_rejects_live_mut_array compile-fail E0535
+let type Box([]int)
+fn bad() -> int {
+    let mut xs = [1, 2]
+    Array::push(mut xs, 3)
+    let b = Box::(xs)
+    --            ^ E0535
+    Array::push(mut xs, 4)
+    len(b::_)
+}
+
+-- @case let_type_wrap_promotes_exiting_mut_local compile-pass
+let type Box([]int)
+fn make() -> Box {
+    let mut xs = [1, 2]
+    Array::push(mut xs, 3)
+    Box::(xs)
+}
+
+-- @case let_type_clone_projection_cannot_bind_mut compile-fail E0402
+let type Cfg(.{ items: []int })
+type State = .{ cfg: Cfg }
+fn bad(s: State) -> int {
+    let mut c = clone(s).cfg
+    --  ^ E0402
+    len(c.items)
+}
+
+-- @case let_type_non_pure_result_box_preserves_e0720 compile-fail E0720
+let type Box<T>(.{ val: T })
+fn bad(ref xs: []Box<!<int, str>>) -> int {
+    if len(ref xs) > 0 {
+        let _b = xs[0]
+    }
+    0
+}
+
+-- @case let_type_derive_allows_nested_mutation_and_blocks_escape compile-fail E0607
+let type Pos(.{ line: int, col: int })
+let type Span(.{ lo: Pos, hi: Pos })
+fn bad(s: Span) -> Pos {
+    var escaped = s.hi
+    let _ = derive(s, \mut d -> {
+        d.hi.col = 10
+        escaped = d.hi
+        --        ^ E0607
+    })
+    escaped
+}
+
+-- @case let_type_works_with_ctl_handler compile-pass
+let type Span(.{ start: int, end: int })
+eff Pick {
+    ctl pick() -> int
+}
+eff Fail {
+    ctl fail() -> never
+}
+fn run_with_ctl(flag: bool) -> Span {
+    with ctl Fail::fail = \-> Span::(.{ start: 0, end: 0 })
+    with ctl Pick::pick = \k -> k(7)
+    if flag {
+        Fail::fail()
+    }
+    let end = Pick::pick()
+    Span::(.{ start: 1, end })
+}

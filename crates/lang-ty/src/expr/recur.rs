@@ -260,6 +260,14 @@ impl Checker<'_> {
                                     self.ast(env.ctx.file).pattern(*inner).span,
                                     "access modes require a shared object type",
                                 );
+                            } else if matches!(slot_mode, Mode::Mut | Mode::Shared | Mode::Via)
+                                && self.is_let_type_ty(env, &norm_ann)
+                            {
+                                self.error(
+                                    Code::E0410,
+                                    self.ast(env.ctx.file).pattern(*inner).span,
+                                    "let type cannot carry mut, ^mut, or via access mode",
+                                );
                             }
                         }
                         init_constraints.push((d, init.value));
@@ -313,6 +321,14 @@ impl Checker<'_> {
                                     Code::E0410,
                                     pat_node.span,
                                     "access modes require a shared object type",
+                                );
+                            } else if matches!(slot_mode, Mode::Mut | Mode::Shared | Mode::Via)
+                                && self.is_let_type_ty(env, &state_ty)
+                            {
+                                self.error(
+                                    Code::E0410,
+                                    pat_node.span,
+                                    "let type cannot carry mut, ^mut, or via access mode",
                                 );
                             }
                         }

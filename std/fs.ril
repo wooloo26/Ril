@@ -50,7 +50,7 @@ fn rename_raw(from: str, to: str) @io -> new !<(), str>
 
 fn make_temp_dir(prefix: str) @io -> new !<str, str>
 
-fn decode_kind(tag: int) -> new FileKind {
+fn decode_kind(tag: int) -> FileKind {
     match tag {
         0 -> FileKind::File
         1 -> FileKind::Dir

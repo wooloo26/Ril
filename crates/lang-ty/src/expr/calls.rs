@@ -151,7 +151,65 @@ impl Checker<'_> {
             );
             env.flow.refinements.unpacked.clear();
         }
+        if !env.flags.shadow
+            && !env.flow.refinements.dbm.unsat
+            && !env.fn_ctx.draft_params.is_empty()
+        {
+            let mut exit_env = env.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            let draft_params = exit_env.fn_ctx.draft_params.clone();
+            self.verify_draft_param_invariants(&mut exit_env, &draft_params, span);
+        }
         self.verify_fn_return_proofs(env, value, span);
+    }
+
+    fn verify_draft_param_invariants(
+        &mut self,
+        env: &mut Env,
+        draft_params: &[(DefinitionId, Ty)],
+        span: Span,
+    ) {
+        for (draft_id, inner_ty) in draft_params {
+            let inner_norm = self.normalize(inner_ty);
+            if let Ty::Adt(adt) = &inner_norm
+                && self.has_type_invariants(adt.definition)
+            {
+                self.verify_type_invariants(
+                    env,
+                    adt,
+                    crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(*draft_id)),
+                    span,
+                );
+            } else if let Ty::Record(fields, _) = &inner_norm
+                && inner_norm.is_sigma_record()
+            {
+                let base_place = crate::dbm::Place::local(*draft_id);
+                let dbm = env.flow.refinements.dbm.clone();
+                for (fname, member) in fields {
+                    let inst_ty = member.ty.instantiate_self_fields(&base_place);
+                    if Self::ty_contains_refinement(&self.normalize(&inst_ty)) {
+                        let mut fplace = base_place.clone();
+                        fplace.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                        self.verify_ty_refinements_on_atom(
+                            env,
+                            &dbm,
+                            crate::dbm::Atom::Val(fplace),
+                            None,
+                            &inst_ty,
+                            crate::proofs::ProofReport {
+                                report_span: span,
+                                guard_span: span,
+                                msg_prefix: "derive exit violates dependent record field refinement",
+                                failure_code: Code::E0323,
+                            },
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn infer_closure_result(
@@ -463,53 +521,25 @@ impl Checker<'_> {
             local.fn_ctx_mut().inferred_return = Some(self.implicit_exits.len());
             self.implicit_exits.push(ImplicitExits::default());
         }
+        let draft_params: Vec<(DefinitionId, Ty)> = parameters
+            .iter()
+            .zip(&closure_param_ids)
+            .filter_map(|(param, opt_id)| {
+                let draft_id = (*opt_id)?;
+                if let Ty::Draft(inner) = self.normalize(&param.ty) {
+                    Some((draft_id, *inner))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        local.fn_ctx_mut().draft_params = draft_params.clone();
         let target = local.fn_ctx.expected_return.clone();
         let result = self.expr(&mut local, body, target.as_ref());
         // Re-verify static type invariants on `Derived<T>` parameters at `derive` closure exit.
-        if !local.flags.shadow && !local.flow.refinements.dbm.unsat {
+        if !local.flags.shadow && !local.flow.refinements.dbm.unsat && !draft_params.is_empty() {
             let body_span = self.ast(env.ctx.file).expr(body).span;
-            for (param, opt_id) in parameters.iter().zip(&closure_param_ids) {
-                if let Some(draft_id) = opt_id
-                    && let Ty::Draft(inner) = self.normalize(&param.ty)
-                {
-                    let inner_norm = self.normalize(&inner);
-                    if let Ty::Adt(adt) = &inner_norm
-                        && self.has_type_invariants(adt.definition)
-                    {
-                        self.verify_type_invariants(
-                            &mut local,
-                            adt,
-                            crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(*draft_id)),
-                            body_span,
-                        );
-                    } else if let Ty::Record(fields, _) = &inner_norm
-                        && inner_norm.is_sigma_record()
-                    {
-                        let base_place = crate::dbm::Place::local(*draft_id);
-                        let dbm = local.flow.refinements.dbm.clone();
-                        for (fname, member) in fields {
-                            let inst_ty = member.ty.instantiate_self_fields(&base_place);
-                            if Self::ty_contains_refinement(&self.normalize(&inst_ty)) {
-                                let mut fplace = base_place.clone();
-                                fplace.path.push(crate::dbm::PathStep::Field(fname.clone()));
-                                self.verify_ty_refinements_on_atom(
-                                    &mut local,
-                                    &dbm,
-                                    crate::dbm::Atom::Val(fplace),
-                                    None,
-                                    &inst_ty,
-                                    crate::proofs::ProofReport {
-                                        report_span: body_span,
-                                        guard_span: body_span,
-                                        msg_prefix: "derive exit violates dependent record field refinement",
-                                        failure_code: Code::E0323,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            self.verify_draft_param_invariants(&mut local, &draft_params, body_span);
         }
         let closure_postconditions = if let Some(exp_call) = expected_call
             && !exp_call.postconditions.is_empty()
@@ -1447,6 +1477,14 @@ impl Checker<'_> {
                     Code::E0401,
                     arg_span,
                     "value-type argument cannot carry live authority",
+                );
+            } else if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                && self.is_let_type_ty(env, &arg_ty)
+            {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "let type argument cannot carry mutable or shared ^mut authority",
                 );
             }
         }
@@ -2432,6 +2470,7 @@ impl Checker<'_> {
                 "type with static invariant cannot be instantiated with mutable, var, ref, or live member storage",
             );
         }
+        let is_let_target = self.is_let_type_ty(env, &ty);
         let rep_base = rep.as_ref().map(|r| self.normalize(r).erased_base());
         if let Some(Ty::Record(required, open)) = rep_base {
             if args.len() != 1 {
@@ -2452,7 +2491,12 @@ impl Checker<'_> {
                     "positional constructor does not accept named arguments",
                 );
             }
-            if !matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared) {
+            let record_mode_ok = if is_let_target {
+                arg.mode == Mode::Plain
+            } else {
+                matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared)
+            };
+            if !record_mode_ok {
                 self.error(
                     Code::E0406,
                     arg_node.span,
@@ -2505,7 +2549,12 @@ impl Checker<'_> {
                     "positional constructor does not accept named arguments",
                 );
             }
-            if !matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared) {
+            let tuple_mode_ok = if is_let_target {
+                arg.mode == Mode::Plain
+            } else {
+                matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared)
+            };
+            if !tuple_mode_ok {
                 self.error(
                     Code::E0406,
                     arg_span,
@@ -2545,7 +2594,7 @@ impl Checker<'_> {
                     "positional constructor does not accept named arguments",
                 );
             }
-            let allowed_mode = if single {
+            let allowed_mode = if single && !is_let_target {
                 matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared | Mode::New)
             } else {
                 arg.mode == Mode::Plain
@@ -2558,13 +2607,22 @@ impl Checker<'_> {
                 );
             }
             self.expect(env, arg.value, &param_ty);
-            if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+            if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref | Mode::New)
                 && let Some(arg_ty) = self.types.get(&arg_span).cloned()
             {
                 let is_ctl = self.is_ctl_ty(env, &arg_ty);
                 let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
                 let is_user_linear = is_linear_root && !is_ctl;
-                if is_ctl {
+                let is_let_arg = self.is_let_type_ty(env, &arg_ty);
+                if arg.mode == Mode::New {
+                    if is_let_arg {
+                        self.error(
+                            Code::E0406,
+                            arg_span,
+                            "let type argument does not use new mode",
+                        );
+                    }
+                } else if is_ctl {
                     self.error(
                         Code::E0401,
                         arg_span,
@@ -2581,6 +2639,12 @@ impl Checker<'_> {
                         Code::E0401,
                         arg_span,
                         "value-type argument cannot carry live authority",
+                    );
+                } else if matches!(arg.mode, Mode::Mut | Mode::Shared) && is_let_arg {
+                    self.error(
+                        Code::E0401,
+                        arg_span,
+                        "let type argument cannot carry mutable or shared ^mut authority",
                     );
                 }
             }

@@ -243,7 +243,15 @@ impl Analyzer<'_> {
                 let is_value = param_ty.is_some_and(|ty| self.program.is_value(ty));
                 let is_must_consume = param_ty.is_some_and(|ty| self.program.is_must_consume(ty));
                 let is_linear_root = param_ty.is_some_and(|ty| self.program.is_linear_root(ty));
-                if p.mode == Mode::New && (is_value || is_linear_root) {
+                let is_let_type = param_ty.is_some_and(|ty| self.program.is_let_type(ty));
+                if matches!(p.mode, Mode::Mut | Mode::Shared) && is_let_type {
+                    self.error(
+                        Code::E0401,
+                        name.span,
+                        "let type parameter cannot carry mutable or shared ^mut access",
+                    );
+                }
+                if p.mode == Mode::New && (is_value || is_linear_root || is_let_type) {
                     self.error(
                         Code::E0411,
                         name.span,
@@ -261,11 +269,11 @@ impl Analyzer<'_> {
                 };
                 if p.mode == Mode::Via {
                     inner.via.insert(name.span);
-                    if is_value || is_linear_root {
+                    if is_value || is_linear_root || is_let_type {
                         self.error(
                             Code::E0550,
                             name.span,
-                            "via is invalid on a value-type or linear parameter",
+                            "via is invalid on a value-type, linear, or let type parameter",
                         );
                     }
                 }

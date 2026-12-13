@@ -180,7 +180,7 @@ pub fn is_ascii_whitespace(ch: int) -> bool {
 }
 
 -- Lexicographic ordering on `str`.
-pub fn cmp(a: str, b: str) -> new Ordering {
+pub fn cmp(a: str, b: str) -> Ordering {
     match {
         a < b -> Ordering::Less
         a > b -> Ordering::Greater

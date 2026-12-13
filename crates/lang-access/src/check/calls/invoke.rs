@@ -46,6 +46,7 @@ impl<'p> Analyzer<'p> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
+        let is_let_target = self.program.is_let_type(self.ty(span));
         match args {
             [] => Datum::default(),
             [arg] => {
@@ -55,23 +56,44 @@ impl<'p> Analyzer<'p> {
                 } else {
                     self.expr(ctx, ledger, arg.value)
                 };
-                let mut value = match arg.mode {
-                    Mode::Plain if value.requires_new => value,
-                    Mode::Plain if Self::forwards_via(ctx, &value) => {
-                        self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Via)
+                let mut value = if is_let_target {
+                    let mut val =
+                        self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Plain);
+                    for conflict in ledger.hold_conflicts(&val, Mode::Plain) {
+                        self.check_conflict(
+                            ctx,
+                            conflict,
+                            None,
+                            node.span,
+                            "argument authority overlaps an active handler hold",
+                        );
                     }
-                    mode => {
-                        let value = self.prepare_argument(ctx, ledger, arg, value, node.span, mode);
-                        for conflict in ledger.hold_conflicts(&value, mode) {
-                            self.check_conflict(
-                                ctx,
-                                conflict,
-                                None,
-                                node.span,
-                                "argument authority overlaps an active handler hold",
-                            );
+                    val.requires_new = false;
+                    val.transform(&mut |origin| {
+                        origin.new = false;
+                        origin.mode = Access::Immutable;
+                    });
+                    val
+                } else {
+                    match arg.mode {
+                        Mode::Plain if value.requires_new => value,
+                        Mode::Plain if Self::forwards_via(ctx, &value) => {
+                            self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Via)
                         }
-                        value
+                        mode => {
+                            let value =
+                                self.prepare_argument(ctx, ledger, arg, value, node.span, mode);
+                            for conflict in ledger.hold_conflicts(&value, mode) {
+                                self.check_conflict(
+                                    ctx,
+                                    conflict,
+                                    None,
+                                    node.span,
+                                    "argument authority overlaps an active handler hold",
+                                );
+                            }
+                            value
+                        }
                     }
                 };
                 if self.program.is_must_consume(self.ty(node.span))
@@ -87,7 +109,11 @@ impl<'p> Analyzer<'p> {
                 value
             }
             many => {
-                let mut tuple = Datum::source(span, Access::Mut, true);
+                let mut tuple = if is_let_target {
+                    Datum::source(span, Access::Immutable, false)
+                } else {
+                    Datum::source(span, Access::Mut, true)
+                };
                 for (index, arg) in many.iter().enumerate() {
                     let node = ast.expr(arg.value);
                     let mut value = if matches!(node.value, Expr::Closure { .. }) {
@@ -331,13 +357,22 @@ impl<'p> Analyzer<'p> {
             }
         }
         if let Some(fields) = fields {
+            let is_let_target = self.program.is_let_type(self.ty(span));
             let fields = if packed_tuple {
-                let tuple = constructor(span, fields);
-                vec![(0, Mode::New, tuple)]
+                let tuple = constructor(span, fields, is_let_target);
+                vec![(
+                    0,
+                    if is_let_target {
+                        Mode::Plain
+                    } else {
+                        Mode::New
+                    },
+                    tuple,
+                )]
             } else {
                 fields
             };
-            let mut result = constructor(span, fields);
+            let mut result = constructor(span, fields, is_let_target);
             if def.is_some_and(|def| matches!(def.kind, DefinitionKind::Variant(_))) {
                 result.set_variant(name);
             }

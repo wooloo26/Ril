@@ -618,3 +618,99 @@ pub fn bad_non_tuple() -> new !<int, str> {
     Ok(1, 2)
     -- ^ E0314
 }
+
+-- @case pure_tag_sum_is_value_and_empty_payload_stays_shared compile-pass unit=lib
+pub type Color {
+    Red
+    Green
+    Blue
+}
+pub type MaybeUnit {
+    Absent
+    Present()
+}
+pub fn check_meta() -> bool {
+    let c_shared = meta Meta::is_shared_object(<Color>)
+    let m_shared = meta Meta::is_shared_object(<MaybeUnit>)
+    !c_shared && m_shared
+}
+pub fn pick(flag: bool) -> Color {
+    if flag { Color::Red } else { Color::Blue }
+}
+
+-- @case pure_tag_sum_rejects_clone compile-fail E0301 unit=lib
+pub type Color {
+    Red
+    Green
+}
+pub fn bad() -> Color {
+    clone(Color::Red)
+    -- ^ E0301
+}
+
+-- @case pure_tag_sum_rejects_mut_param compile-fail E0401 unit=lib
+pub type Color {
+    Red
+    Green
+}
+pub fn bad(mut c: Color) -> Color {
+    --     ^ E0401
+    c
+}
+
+-- @case let_type_forbids_alias compile-fail E0120 unit=lib
+pub let type Bad = .{ x: int }
+
+-- @case let_type_forbids_unit compile-fail E0120 unit=lib
+pub let type Tag
+
+-- @case let_type_forbids_var_field compile-fail E0356 unit=lib
+pub let type Bad(.{ var x: int })
+
+-- @case let_type_forbids_value_payload compile-fail E0356 unit=lib
+pub let type Bad(int)
+
+-- @case let_type_forbids_pure_tag_sum compile-fail E0356 unit=lib
+pub let type Bad { A; B }
+
+-- @case let_type_forbids_root_clone_and_allows_array_clone compile-fail E0301 unit=lib
+pub let type Span(.{ start: int, end: int })
+pub fn ok_arr(xs: []Span) -> new []Span {
+    clone(xs)
+}
+pub fn bad_root(s: Span) -> Span {
+    clone(s)
+    -- ^ E0301
+}
+
+-- @case let_type_forbids_concrete_via_param compile-fail E0550 unit=lib
+pub let type Span(.{ start: int, end: int })
+pub fn bad(via s: Span) -> int {
+    --     ^ E0550
+    s.start
+}
+
+-- @case let_type_forbids_mut_param compile-fail E0401 unit=lib
+pub let type Span(.{ start: int, end: int })
+pub fn bad(mut s: Span) -> int {
+    --     ^ E0401
+    s.start
+}
+
+-- @case let_type_forbids_new_return compile-fail E0546 unit=lib
+pub let type Span(.{ start: int, end: int })
+pub fn bad() -> new Span {
+    Span::(.{ start: 0, end: 1 })
+}
+
+-- @case let_type_derive_early_return_rechecks_invariant compile-fail E0323 unit=lib
+pub type ValidSpan = \s: .{ start: int, end: int } -> s.start <= s.end
+pub let type Span(.{ start: int, end: int }) |> ValidSpan
+pub fn bad(s: Span) -> Span {
+    derive(s, \mut d -> {
+        d.start = 10
+        d.end = 5
+        return ()
+        -- ^ E0323
+    })
+}

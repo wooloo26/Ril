@@ -556,26 +556,126 @@ impl Checker<'_> {
 
     pub(crate) fn is_value_ty(&mut self, env: &Env, ty: &Ty) -> bool {
         let unwrapped = self.unwrap_wrapper(env, ty);
-        if let Ty::Adt(adt) = unwrapped.erased_base()
-            && adt.kind == AdtKind::Nominal
-            && !self.hir.unit_constructor(adt.definition)
-            && self.representation(env, &adt).is_none()
-            && let Some(meta) = self.imported.type_meta.get(&adt.definition)
-        {
-            return match meta.shared_object {
-                Some(crate::SharedObjectKind::Value) => true,
-                Some(crate::SharedObjectKind::Shared) => false,
-                Some(crate::SharedObjectKind::Param(idx)) => match adt.arguments.get(idx) {
-                    Some(GenericValue::Type(arg)) => {
-                        let arg = arg.clone();
-                        self.is_value_ty(env, &arg)
-                    }
-                    _ => false,
-                },
-                None => false,
-            };
+        if unwrapped.is_primitive_value() {
+            return true;
         }
-        unwrapped.is_primitive_value()
+        if let Ty::Adt(adt) = unwrapped.erased_base() {
+            if adt.kind == AdtKind::Sum {
+                return !adt.is_linear
+                    && crate::program::is_pure_tag_sum_def(
+                        self.hir,
+                        &self.imported.type_meta,
+                        adt.definition,
+                    );
+            }
+            if adt.kind == AdtKind::Nominal
+                && !self.hir.unit_constructor(adt.definition)
+                && self.representation(env, &adt).is_none()
+                && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+            {
+                return match meta.shared_object {
+                    Some(crate::SharedObjectKind::Value) => true,
+                    Some(crate::SharedObjectKind::Shared) => false,
+                    Some(crate::SharedObjectKind::Param(idx)) => match adt.arguments.get(idx) {
+                        Some(GenericValue::Type(arg)) => {
+                            let arg = arg.clone();
+                            self.is_value_ty(env, &arg)
+                        }
+                        _ => false,
+                    },
+                    None => false,
+                };
+            }
+        }
+        false
+    }
+
+    pub(crate) fn is_let_type_ty(&mut self, env: &Env, ty: &Ty) -> bool {
+        let mut cur = self.normalize(ty);
+        let mut active: Vec<Arc<Adt>> = Vec::new();
+        loop {
+            if let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+                continue;
+            }
+            if let Ty::Param(id) = &cur
+                && let Some(GenericValue::Type(specialized)) = env.generics.values.get(id)
+                && *specialized != cur
+            {
+                cur = self.normalize(specialized);
+                continue;
+            }
+            let Ty::Adt(adt) = &cur else {
+                return false;
+            };
+            if adt.is_let {
+                return true;
+            }
+            match adt.kind {
+                AdtKind::Sum => {
+                    return self
+                        .imported
+                        .type_meta
+                        .get(&adt.definition)
+                        .is_some_and(|meta| meta.is_let_type);
+                }
+                AdtKind::Nominal => {
+                    if self.hir.unit_constructor(adt.definition) {
+                        return false;
+                    }
+                    let def = self.hir.definition(adt.definition);
+                    if let Some(stmt) = def.stmt
+                        && let StmtKind::Type(decl) =
+                            &self.ast(def.name.span.file).stmt(stmt).value.kind
+                    {
+                        if decl.is_let {
+                            return true;
+                        }
+                        match &decl.definition {
+                            TypeDefinition::Data(ty_id) => {
+                                let ast = self.ast(def.name.span.file);
+                                let peeled = lang_hir::Program::peel_refined_ty(ast, *ty_id);
+                                if !matches!(ast.ty(peeled).value, Type::Named(_)) {
+                                    return false;
+                                }
+                            }
+                            TypeDefinition::Unit | TypeDefinition::Sum(_) => return false,
+                            TypeDefinition::Sealed
+                            | TypeDefinition::Function(..)
+                            | TypeDefinition::BuiltinFunction(..) => {}
+                        }
+                    }
+                    if active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+                    {
+                        return false;
+                    }
+                    active.push(Arc::clone(adt));
+                    if let Some(rep) = self.representation(env, adt) {
+                        cur = self.normalize(&rep);
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                        if meta.is_let_type {
+                            return true;
+                        }
+                        if let Some(idx) = meta.let_type_param {
+                            return match adt.arguments.get(idx) {
+                                Some(GenericValue::Type(arg)) => {
+                                    let arg = arg.clone();
+                                    self.is_let_type_ty(env, &arg)
+                                }
+                                _ => false,
+                            };
+                        }
+                        return false;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn is_ctl_ty(&mut self, env: &Env, ty: &Ty) -> bool {
@@ -639,10 +739,10 @@ impl Checker<'_> {
     }
 
     pub(crate) fn is_value_only_ty(&mut self, env: &Env, ty: &Ty) -> bool {
-        let unwrapped = self.unwrap_wrapper(env, ty);
-        if unwrapped.is_primitive_value() {
+        if self.is_value_ty(env, ty) {
             return true;
         }
+        let unwrapped = self.unwrap_wrapper(env, ty);
         if let Ty::Param(id) = unwrapped
             && let Some(dom) = env.generics.domains.get(&id).cloned()
         {

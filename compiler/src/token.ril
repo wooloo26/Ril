@@ -136,9 +136,10 @@ pub type Kind {
     Eof
 }
 
--- Contextual modifier introducing a `type` declaration (`linear type`).
+-- Contextual modifier introducing a `type` declaration (`linear type` or `let type`).
 pub type ContextualTypeModifier {
     Linear
+    Let
 }
 
 -- Multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&return`, `@io`, `@fn`, `@&`).
@@ -173,7 +174,7 @@ pub type Trivia = .{
 }
 
 -- Converts an `IdentKind` to its corresponding `Word` category.
-pub fn ident_as_word(ident: IdentKind) -> new Word {
+pub fn ident_as_word(ident: IdentKind) -> Word {
     match ident {
         IdentKind::Value -> Word::Value
         IdentKind::Pascal -> Word::Pascal
@@ -248,7 +249,7 @@ pub fn kw_as_str(kw: Kw) -> str {
 }
 
 -- Returns the semantic role of a keyword.
-pub fn kw_semantic_role(kw: Kw) -> new KwSemanticRole {
+pub fn kw_semantic_role(kw: Kw) -> KwSemanticRole {
     match kw {
         Kw::Let | Kw::Var | Kw::Fn | Kw::Ctl | Kw::TypeKw | Kw::Eff | Kw::Sub ->
             KwSemanticRole::Declaration
@@ -464,7 +465,7 @@ pub fn token_text(via source: SourceFile, tok: Token) -> str {
     SpanMod::slice_span(source, tok.span)
 }
 
--- Classifies a contextual `linear` modifier introducing a `type` declaration at `idx`.
+-- Classifies a contextual `linear` or `let` modifier introducing a `type` declaration at `idx`.
 pub fn contextual_type_modifier_at(
     via tokens: []Token,
     via source: SourceFile,
@@ -474,15 +475,17 @@ pub fn contextual_type_modifier_at(
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
     }
-    let tok = tokens[idx]
-    if tok.kind != Kind::Ident(IdentKind::Value) {
+    if tokens[idx + 1].kind != Kind::Keyword(Kw::TypeKw) {
         return None
     }
-    if token_text(source, tok) == "linear" && tokens[idx + 1].kind == Kind::Keyword(Kw::TypeKw) {
-        Some(ContextualTypeModifier::Linear)
-    } else {
-        None
+    let tok = tokens[idx]
+    if tok.kind == Kind::Ident(IdentKind::Value) && token_text(source, tok) == "linear" {
+        return Some(ContextualTypeModifier::Linear)
     }
+    if tok.kind == Kind::Keyword(Kw::Let) {
+        return Some(ContextualTypeModifier::Let)
+    }
+    None
 }
 
 fn amp_sigil_modifier_at(

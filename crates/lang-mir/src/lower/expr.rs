@@ -545,16 +545,28 @@ impl<'a> Builder<'_, 'a> {
         result
     }
 
+    fn unwrap_record_ty(&self, ty: &Ty) -> Option<(BTreeMap<String, lang_ty::Member>, bool)> {
+        let mut concrete = self.concrete(ty).erased_base();
+        let mut depth = 0usize;
+        loop {
+            match concrete {
+                Ty::Draft(inner) => concrete = inner.erased_base(),
+                Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Nominal && depth < 16 => {
+                    depth += 1;
+                    concrete = self.global.typed.nominal_layout(&adt)?.erased_base();
+                }
+                Ty::Record(fields, open) => return Some((fields, open)),
+                _ => return None,
+            }
+        }
+    }
+
     pub(super) fn record_f64_fields(&self, ty: Option<&Ty>) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let Some(ty) = ty else {
             return out;
         };
-        let mut concrete = self.concrete(ty).erased_base();
-        while let Ty::Draft(inner) = concrete {
-            concrete = *inner;
-        }
-        if let Ty::Record(fields, false) = concrete {
+        if let Some((fields, false)) = self.unwrap_record_ty(ty) {
             for (name, member) in fields {
                 if member.ty.erased_base() == Ty::F64 {
                     out.insert(name);
@@ -612,11 +624,9 @@ impl<'a> Builder<'_, 'a> {
             if matches!(concrete_ty, Some(Ty::Draft(_))) {
                 base = self.draft(DraftOp::Read, vec![base]);
             }
-            let mut peeled = concrete_ty;
-            while let Some(Ty::Draft(inner)) = peeled {
-                peeled = Some(inner.erased_base());
-            }
-            if let Some(Ty::Record(spread_fields, _)) = peeled {
+            if let Some(ref ty) = raw_ty
+                && let Some((spread_fields, _)) = self.unwrap_record_ty(ty)
+            {
                 for fname in spread_fields.keys() {
                     if provided.contains_key(fname) {
                         continue;
@@ -684,11 +694,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn record_field_info(&self, ty: Option<&Ty>, field: &str) -> Option<(usize, bool)> {
-        let mut concrete = self.concrete(ty?).erased_base();
-        while let Ty::Draft(inner) = concrete {
-            concrete = *inner;
-        }
-        let Ty::Record(fields, false) = concrete else {
+        let (fields, false) = self.unwrap_record_ty(ty?)? else {
             return None;
         };
         let (idx, (_, member)) = fields

@@ -18,7 +18,7 @@ pub type ParseOutput = .{
 }
 
 -- Infers `FileKind::Executable` vs `FileKind::Module` from top-level tokens.
-pub fn infer_file_kind(via source: SourceFile, via tokens: []Token) -> new FileKind {
+pub fn infer_file_kind(via source: SourceFile, via tokens: []Token) -> FileKind {
     Cursor::infer_file_kind(source, tokens)
 }
 

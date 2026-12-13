@@ -421,6 +421,7 @@ pub struct TypeDecl {
     pub kind: TypeKind,
     pub rep_vis: RepVisibility,
     pub is_linear: bool,
+    pub is_let: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
     pub guards: Vec<Path>,

@@ -605,6 +605,7 @@ impl Analyzer<'_> {
                     while let Ty::Refined(inner, _) = spread_ty {
                         spread_ty = *inner;
                     }
+                    let spread_ty = self.program.unwrap_wrapper(&spread_ty).erased_base();
                     let base_is_linear = self.program.is_must_consume(&spread_ty);
                     if let Ty::Record(spread_fields, _) = &spread_ty {
                         let mut any_linear_overwritten = false;
@@ -616,11 +617,12 @@ impl Analyzer<'_> {
                                 continue;
                             }
                             let coordinate = Coordinate::Field(fname.clone());
-                            let mut child = self.project_observed(
+                            let mut child = self.project_observed_with_ty(
                                 ctx,
                                 ledger,
                                 &base,
                                 (coordinate.clone(), member.mode.mode, spread_span),
+                                &member.ty,
                             );
                             if base.requires_new {
                                 child.requires_new = true;
@@ -752,6 +754,7 @@ impl Analyzer<'_> {
                 map
             }
             Expr::Wrap { path: _, args } => {
+                let is_let_target = self.program.is_let_type(self.ty(span));
                 if let [arg] = args.as_slice() {
                     let arg_span = ast.expr(arg.value).span;
                     let mut value = self.eval_exit_expr(ctx, ledger, arg.value, exit);
@@ -760,24 +763,44 @@ impl Analyzer<'_> {
                     {
                         Self::promote_datum_to_new(&mut value);
                     }
-                    let mut result = match arg.mode {
-                        Mode::Plain if value.requires_new => value,
-                        Mode::Plain if Self::forwards_via(ctx, &value) => {
-                            self.prepare_argument(ctx, ledger, arg, value, arg_span, Mode::Via)
+                    let mut result = if is_let_target {
+                        let mut val =
+                            self.prepare_argument(ctx, ledger, arg, value, arg_span, Mode::Plain);
+                        for conflict in ledger.hold_conflicts(&val, Mode::Plain) {
+                            self.check_conflict(
+                                ctx,
+                                conflict,
+                                None,
+                                arg_span,
+                                "argument authority overlaps an active handler hold",
+                            );
                         }
-                        mode => {
-                            let val =
-                                self.prepare_argument(ctx, ledger, arg, value, arg_span, mode);
-                            for conflict in ledger.hold_conflicts(&val, mode) {
-                                self.check_conflict(
-                                    ctx,
-                                    conflict,
-                                    None,
-                                    arg_span,
-                                    "argument authority overlaps an active handler hold",
-                                );
+                        val.requires_new = false;
+                        val.transform(&mut |origin| {
+                            origin.new = false;
+                            origin.mode = Access::Immutable;
+                        });
+                        val
+                    } else {
+                        match arg.mode {
+                            Mode::Plain if value.requires_new => value,
+                            Mode::Plain if Self::forwards_via(ctx, &value) => {
+                                self.prepare_argument(ctx, ledger, arg, value, arg_span, Mode::Via)
                             }
-                            val
+                            mode => {
+                                let val =
+                                    self.prepare_argument(ctx, ledger, arg, value, arg_span, mode);
+                                for conflict in ledger.hold_conflicts(&val, mode) {
+                                    self.check_conflict(
+                                        ctx,
+                                        conflict,
+                                        None,
+                                        arg_span,
+                                        "argument authority overlaps an active handler hold",
+                                    );
+                                }
+                                val
+                            }
                         }
                     };
                     if self.program.is_must_consume(self.ty(arg_span))
@@ -815,7 +838,11 @@ impl Analyzer<'_> {
                     evaluated.push((Coordinate::Index(index.to_string()), value, arg_span));
                 }
                 self.check_exit_sibling_overlap(ledger, &evaluated, &promoted_origins);
-                let mut result = Datum::source(span, Access::Mut, true);
+                let mut result = if is_let_target {
+                    Datum::source(span, Access::Immutable, false)
+                } else {
+                    Datum::source(span, Access::Mut, true)
+                };
                 for (coord, val, _) in evaluated {
                     result.members.insert(coord, val);
                 }
@@ -900,9 +927,18 @@ impl Analyzer<'_> {
                     evaluated.push((Coordinate::Index(index.to_string()), value, arg_span));
                 }
                 self.check_exit_sibling_overlap(ledger, &evaluated, &promoted_origins);
-                let mut result = Datum::source(span, Access::Mut, true);
+                let is_let_target = self.program.is_let_type(self.ty(span));
+                let mut result = if is_let_target {
+                    Datum::source(span, Access::Immutable, false)
+                } else {
+                    Datum::source(span, Access::Mut, true)
+                };
                 if packed_tuple {
-                    let mut tuple = Datum::source(span, Access::Mut, true);
+                    let mut tuple = if is_let_target {
+                        Datum::source(span, Access::Immutable, false)
+                    } else {
+                        Datum::source(span, Access::Mut, true)
+                    };
                     for (coord, val, _) in evaluated {
                         tuple.members.insert(coord, val);
                     }

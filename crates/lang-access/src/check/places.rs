@@ -450,6 +450,40 @@ impl<'a> Analyzer<'a> {
         self.project_observed(ctx, ledger, value, (coordinate, mode, span))
     }
 
+    pub(super) fn finalize_let_type_projection(
+        &self,
+        base: &Datum,
+        mut projected: Datum,
+        projected_ty: &Ty,
+        span: Span,
+    ) -> Datum {
+        if !self.program.is_let_type(projected_ty) {
+            return projected;
+        }
+        let is_draft_or_confined = base
+            .origins()
+            .any(|origin| origin.draft || origin.confined.is_some())
+            || projected
+                .origins()
+                .any(|origin| origin.draft || origin.confined.is_some());
+        if is_draft_or_confined {
+            return projected;
+        }
+        if self.program.is_detachable_let_type(projected_ty) {
+            let mut detached = Datum::source(span, Access::Immutable, false);
+            if let Some(variant) = projected.known_variant() {
+                detached.set_variant(variant);
+            }
+            return detached;
+        }
+        projected.requires_new = false;
+        projected.transform(&mut |origin| {
+            origin.new = false;
+            origin.mode = Access::Immutable;
+        });
+        projected
+    }
+
     pub(super) fn project_observed(
         &mut self,
         ctx: &Context,
@@ -457,14 +491,42 @@ impl<'a> Analyzer<'a> {
         base: &Datum,
         (coordinate, mode, span): (Coordinate, Mode, Span),
     ) -> Datum {
+        let projected_ty = self.ty(span).clone();
+        self.project_observed_with_ty(ctx, ledger, base, (coordinate, mode, span), &projected_ty)
+    }
+
+    pub(super) fn project_observed_with_ty(
+        &mut self,
+        ctx: &Context,
+        ledger: &mut Ledger,
+        base: &Datum,
+        (coordinate, mode, span): (Coordinate, Mode, Span),
+        projected_ty: &Ty,
+    ) -> Datum {
         let mut selected = ledger.project_schema(base, coordinate.clone(), mode);
+        let is_draft_or_confined = base
+            .origins()
+            .any(|origin| origin.draft || origin.confined.is_some())
+            || selected
+                .origins()
+                .any(|origin| origin.draft || origin.confined.is_some());
+        if self.program.is_let_type(projected_ty) && !is_draft_or_confined {
+            if self.program.is_detachable_let_type(projected_ty) {
+                return self.finalize_let_type_projection(base, selected, projected_ty, span);
+            }
+            selected.requires_new = false;
+            selected.transform(&mut |origin| {
+                origin.new = false;
+                origin.mode = Access::Immutable;
+            });
+        }
         if ctx.reachable
             && ctx.runtime
             && !ctx.probing_defer
             && ledger.storage_flow.as_ref().is_some_and(|flow| {
                 flow.has_deferred_writes() || base.origins().any(|o| o.storage_read.is_some())
             })
-            && !self.program.is_value(self.ty(span))
+            && !self.program.is_value(projected_ty)
             && !selected.roots.is_empty()
         {
             let depends_on_caller = |origin: &super::Origin| {
@@ -515,7 +577,13 @@ impl<'a> Analyzer<'a> {
         if let Some(length) = length {
             ledger.record_array_length(span, length);
         }
-        if self.program.is_value(&element.ty) || length == Some(0) {
+        if self.program.is_value(&element.ty)
+            || length == Some(0)
+            || (self.program.is_detachable_let_type(&element.ty)
+                && !array
+                    .origins()
+                    .any(|origin| origin.draft || origin.confined.is_some()))
+        {
             return slice;
         }
         if element.mode.mode == Mode::Mut && ctx.reachable && !ctx.probing_defer {
@@ -527,8 +595,13 @@ impl<'a> Analyzer<'a> {
             return slice;
         }
         let mut project = |ledger: &mut Ledger, coordinate| {
-            let mut member =
-                self.project_observed(ctx, ledger, array, (coordinate, element.mode.mode, span));
+            let mut member = self.project_observed_with_ty(
+                ctx,
+                ledger,
+                array,
+                (coordinate, element.mode.mode, span),
+                &element.ty,
+            );
             // The result has a fresh container and still points to the
             // source's elements.
             member.requires_new = false;

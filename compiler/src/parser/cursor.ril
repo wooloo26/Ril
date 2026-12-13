@@ -115,7 +115,7 @@ pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> |> Nat {
 }
 
 -- Token-level detection of whether a source file defines a top-level ordinary `fn main`.
-pub fn infer_file_kind(via source: SourceFile, via tokens: []Token) -> new FileKind {
+pub fn infer_file_kind(via source: SourceFile, via tokens: []Token) -> FileKind {
     var brace_depth = 0
     var paren_depth = 0
     var prev_was_meta = false

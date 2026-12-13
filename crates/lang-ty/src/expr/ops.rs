@@ -299,6 +299,14 @@ impl Checker<'_> {
                 );
                 ty
             }
+            "^mut" if self.is_let_type_ty(env, &ty) => {
+                self.error(
+                    Code::E0402,
+                    op.span,
+                    "let type cannot carry shared ^mut access",
+                );
+                ty
+            }
             _ => ty,
         }
     }

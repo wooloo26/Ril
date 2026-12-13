@@ -588,6 +588,7 @@ pub struct Adt {
     pub kind: AdtKind,
     pub rep_vis: lang_syntax::syntax::RepVisibility,
     pub is_linear: bool,
+    pub is_let: bool,
     pub defining_scope: ScopeId,
     pub visibility: Visibility,
     pub arguments: Vec<GenericValue>,
@@ -638,6 +639,12 @@ pub struct ImportedTypeMeta {
     pub meta_exportable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_live_members: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_let_type: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_type_param: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pure_data_let_type: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

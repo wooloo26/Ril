@@ -213,6 +213,7 @@ pub type TypeDecl = .{
     kind: TypeKind,
     rep_vis: RepVisibility,
     is_linear: bool,
+    is_let: bool,
     generics: []GenericParam,
     definition: TypeDefinition,
     guards: []Path,

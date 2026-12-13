@@ -151,11 +151,42 @@ impl Parser<'_> {
         }
         let meta = self.is("meta") && matches!(self.next_text(), "let" | "fn");
         if meta {
+            if self.next_text() == "let"
+                && self
+                    .tokens
+                    .get(self.pos + 2)
+                    .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+            {
+                return Err(self.error(
+                    Code::E0120,
+                    start,
+                    "meta modifier cannot be applied to a let type declaration",
+                ));
+            }
             self.bump();
+        }
+        let combined_let_linear = self
+            .tokens
+            .get(self.pos + 2)
+            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+            && ((self.current().kind == Kind::Keyword(Kw::Let) && self.next_text() == "linear")
+                || (self.text() == "linear"
+                    && self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Let))));
+        if combined_let_linear {
+            return Err(self.error(
+                Code::E0120,
+                start,
+                "cannot combine 'let' and 'linear' on a type declaration",
+            ));
         }
         let type_modifier = contextual_type_modifier_at(self.tokens, self.file.text(), self.pos);
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
-        let declaration = matches!(self.text(), "fn" | "type" | "eff" | "sub") || is_linear_type;
+        let is_let_type = type_modifier == Some(ContextualTypeModifier::Let);
+        let is_type_decl = self.is("type") || is_linear_type || is_let_type;
+        let declaration = matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl;
         if context == Context::Block && declaration {
             return Err(self.error(
                 Code::E0703,
@@ -186,7 +217,7 @@ impl Parser<'_> {
                 "invalid declaration in signature where clause",
             ));
         }
-        if context == Context::LoopWhere && !self.is("type") {
+        if context == Context::LoopWhere && !is_type_decl {
             return Err(self.error(
                 Code::E0704,
                 start,
@@ -208,10 +239,14 @@ impl Parser<'_> {
                 }
                 StmtKind::Function(Box::new(self.function(meta, false, false)?))
             }
-            "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
+            "type" => StmtKind::Type(Box::new(self.type_decl(false, false)?)),
             "linear" if is_linear_type => {
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true)?))
+                StmtKind::Type(Box::new(self.type_decl(true, false)?))
+            }
+            "let" if is_let_type => {
+                self.bump();
+                StmtKind::Type(Box::new(self.type_decl(false, true)?))
             }
             "sub" => {
                 self.bump();
@@ -763,11 +798,11 @@ impl Parser<'_> {
         Ok(obligations)
     }
 
-    fn type_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
+    fn type_decl(&mut self, is_linear: bool, is_let: bool) -> Result<TypeDecl> {
         self.require("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let mut generics = self.generics()?;
-        let (kind, rep_vis, definition, guards) = if !is_linear && self.eat("->") {
+        let (kind, rep_vis, definition, guards) = if !is_linear && !is_let && self.eat("->") {
             self.skip_lines();
             let ret = self.ty()?;
             let params = std::mem::take(&mut generics);
@@ -777,12 +812,29 @@ impl Parser<'_> {
                 TypeDefinition::BuiltinFunction(params, ret),
                 Vec::new(),
             )
+        } else if (is_linear || is_let) && self.is("->") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                if is_let {
+                    "let type cannot declare a builtin type function"
+                } else {
+                    "linear type cannot declare a builtin type function"
+                },
+            ));
         } else if self.eat("=") {
             if is_linear {
                 return Err(self.error(
                     Code::E0120,
                     self.last,
                     "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name { ... }'",
+                ));
+            }
+            if is_let {
+                return Err(self.error(
+                    Code::E0120,
+                    self.last,
+                    "let type does not use '='; write 'let type Name(Underlying)' or 'let type Name { ... }'",
                 ));
             }
             self.skip_lines();
@@ -921,6 +973,13 @@ impl Parser<'_> {
                 let full_span = opening.join(self.last);
                 match rep_vis {
                     crate::syntax::RepVisibility::Sub => {
+                        if is_let && self.kind != FileKind::Interface {
+                            return Err(self.error(
+                                Code::E0120,
+                                full_span,
+                                "let type cannot be a bodyless sealed '(sub)' declaration",
+                            ));
+                        }
                         if self.is("|>") {
                             return Err(self.error(
                                 Code::E0120,
@@ -1062,6 +1121,13 @@ impl Parser<'_> {
         } else if matches!(self.current().kind, Kind::Newline | Kind::Eof)
             || matches!(self.text(), ";" | "}")
         {
+            if is_let {
+                return Err(self.error(
+                    Code::E0120,
+                    name.span,
+                    "unit nominal type is already a value type; omit 'let'",
+                ));
+            }
             (
                 TypeKind::Nominal,
                 crate::syntax::RepVisibility::Transparent,
@@ -1080,6 +1146,7 @@ impl Parser<'_> {
             kind,
             rep_vis,
             is_linear,
+            is_let,
             generics,
             definition,
             guards,

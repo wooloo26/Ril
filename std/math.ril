@@ -84,7 +84,7 @@ pub fn is_finite(x: f64) -> |> IffFinite<x> {
 }
 
 -- Total ordering on `f64` with `NaN` sorting after all non-`NaN` values (`NaN == NaN`).
-pub fn cmp(a: f64, b: f64) -> new Ordering {
+pub fn cmp(a: f64, b: f64) -> Ordering {
     match {
         a < b || (a == a && !(b == b)) -> Ordering::Less
         a > b || (b == b && !(a == a)) -> Ordering::Greater

@@ -284,6 +284,7 @@ impl Analyzer<'_> {
                     while let Ty::Refined(inner, _) = spread_ty {
                         spread_ty = *inner;
                     }
+                    let spread_ty = self.program.unwrap_wrapper(&spread_ty).erased_base();
                     let base_is_linear = self.program.is_must_consume(&spread_ty);
                     if let Ty::Record(spread_fields, _) = &spread_ty {
                         let mut any_linear_overwritten = false;
@@ -295,11 +296,12 @@ impl Analyzer<'_> {
                                 continue;
                             }
                             let coordinate = Coordinate::Field(fname.clone());
-                            let mut child = self.project_observed(
+                            let mut child = self.project_observed_with_ty(
                                 ctx,
                                 ledger,
                                 &base,
                                 (coordinate.clone(), member.mode.mode, spread_span),
+                                &member.ty,
                             );
                             if base.requires_new {
                                 child.requires_new = true;
@@ -431,7 +433,7 @@ impl Analyzer<'_> {
                 {
                     self.mutate(ctx, ledger, &value, span);
                 }
-                value
+                self.finalize_let_type_projection(&value, value.clone(), self.ty(span), span)
             }
             Expr::Member { base, member, .. } => {
                 let value = self.expr(ctx, ledger, *base);
@@ -883,7 +885,13 @@ impl Analyzer<'_> {
         } else if matches!(definition.kind, DefinitionKind::Variant(_))
             && matches!(self.ty(span), Ty::Adt(adt) if adt.kind == AdtKind::Sum)
         {
-            let mut value = Datum::source(span, Access::Mut, true);
+            let mut value = if self.program.is_value(self.ty(span)) {
+                Datum::default()
+            } else if self.program.is_let_type(self.ty(span)) {
+                Datum::source(span, Access::Immutable, false)
+            } else {
+                Datum::source(span, Access::Mut, true)
+            };
             value.set_variant(&definition.name.value);
             value
         } else if !self.program.is_value(self.ty(span))
