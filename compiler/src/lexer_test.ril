@@ -268,3 +268,17 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
         recur(case_idx + 1)
     }
 }
+
+meta(Testing::Test)
+fn bounded_lexer_recovers_unterminated_strings_raw_literals_and_escapes() -> () {
+    let src = make_src(
+        200,
+        "pkg/bounded_recover.ril",
+        "let a = \"unterminated\nlet b = #\"raw\nline2\"#\nlet c = bytes\"\\x41\\n\"\nlet d = 'ab'\n",
+    )
+    let out = Lexer::lex_with_recovery(src)
+    assert(len(out.diagnostics) >= 2)
+    Testing::eq(out.diagnostics[0].code, Code::E0107)
+    let cst = Cst::lex_cst(src)
+    Testing::str_eq(Cst::reconstruct(cst, src), src.text)
+}

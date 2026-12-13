@@ -15,6 +15,14 @@ use pkg/parser/mod as Parser
 use pkg/span as SpanMod
 use pkg/token
 
+fn default_targets(rest: []str) -> []str {
+    if len(rest) > 0 { rest } else { ["std", "examples", "tools", "compiler"] }
+}
+
+fn escape_diag_msg(msg: str) -> str {
+    msg |> String::replace("\n", "\\n") |> String::replace("\t", "\\t")
+}
+
 fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
     let mut stack: []str = [root]
     recur @diverge {
@@ -26,16 +34,14 @@ fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
             let e = entries[i]
             let full = Path::join(dir, e.name)
             match e.kind {
-                Fs::FileKind::Dir -> {
+                Fs::FileKind::Dir ->
                     if e.name != ".git" && e.name != "target" && e.name != "node_modules" {
                         Array::push(mut stack, full)
                     }
-                }
-                Fs::FileKind::File -> {
+                Fs::FileKind::File ->
                     if String::ends_with(e.name, ".ril") {
                         Array::push(mut out, full)
                     }
-                }
                 _ -> ()
             }
             recur(i + 1)
@@ -44,15 +50,42 @@ fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
     }
 }
 
-fn cmd_lex(file_path: str) @Fs::Read @Io::Ops -> int {
+fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Ops -> new !<[]str, int> {
+    let mut files: []str = []
+    recur 0..len(paths) as i {
+        let p = paths[i]
+        match {
+            String::ends_with(p, ".ril") -> Array::push(mut files, p)
+            _ -> if let Err(msg) = collect_ril_files(p, mut files) {
+                Io::eprintln("error: {msg}")
+                return Err(2)
+            }
+        }
+        recur(i + 1)
+    }
+    Array::sort(mut files)
+    Ok(files)
+}
+
+fn read_source_simple(file_path: str) @Fs::Read @Io::Ops -> new !<SpanMod::SourceFile, int> {
     let Ok(raw) = Fs::read_bytes(file_path) else {
         Io::eprintln("error: failed to read {file_path}")
-        return 2
+        return Err(2)
     }
     let id = SpanMod::file_id_from_path(file_path)
-    let Ok(src) = SpanMod::from_bytes(id, file_path, raw) else {
-        Io::eprintln("error: invalid UTF-8 or BOM in {file_path}")
-        return 1
+    match SpanMod::from_bytes(id, file_path, raw) {
+        Ok(src) -> Ok(src)
+        Err(_) -> {
+            Io::eprintln("error: invalid UTF-8 or BOM in {file_path}")
+            Err(1)
+        }
+    }
+}
+
+fn cmd_lex(file_path: str) @Fs::Read @Io::Ops -> int {
+    let src = match read_source_simple(file_path) {
+        Ok(s) -> s
+        Err(code) -> return code
     }
     let out = Lexer::lex_with_recovery(src)
     recur 0..len(out.tokens) as i {
@@ -72,24 +105,13 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Ops -> int {
 }
 
 fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
-    let mut files: []str = []
-    recur 0..len(paths) as i {
-        let p = paths[i]
-        match {
-            String::ends_with(p, ".ril") -> Array::push(mut files, p)
-            _ -> {
-                if let Err(msg) = collect_ril_files(p, mut files) {
-                    Io::eprintln("error: {msg}")
-                    return 2
-                }
-            }
-        }
-        recur(i + 1)
+    let files = match collect_sorted_ril_files(paths) {
+        Ok(fs) -> fs
+        Err(code) -> return code
     }
-    Array::sort(mut files)
     var checked = 0
     var failed = 0
-    recur 0..len(ref files) as i {
+    recur 0..len(files) as i {
         let f = files[i]
         match Fs::read_bytes(f) {
             Err(msg) -> {
@@ -131,14 +153,9 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
 }
 
 fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
-    let Ok(raw) = Fs::read_bytes(file_path) else {
-        Io::eprintln("error: failed to read {file_path}")
-        return 2
-    }
-    let id = SpanMod::file_id_from_path(file_path)
-    let Ok(src) = SpanMod::from_bytes(id, file_path, raw) else {
-        Io::eprintln("error: invalid UTF-8 or BOM in {file_path}")
-        return 1
+    let src = match read_source_simple(file_path) {
+        Ok(s) -> s
+        Err(code) -> return code
     }
     let lex_out = Lexer::lex_with_recovery(src)
     if len(lex_out.diagnostics) > 0 {
@@ -174,24 +191,13 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
 }
 
 fn cmd_parse_check(paths: []str) @Fs::Read @Io::Ops -> int {
-    let mut files: []str = []
-    recur 0..len(paths) as i {
-        let p = paths[i]
-        match {
-            String::ends_with(p, ".ril") -> Array::push(mut files, p)
-            _ -> {
-                if let Err(msg) = collect_ril_files(p, mut files) {
-                    Io::eprintln("error: {msg}")
-                    return 2
-                }
-            }
-        }
-        recur(i + 1)
+    let files = match collect_sorted_ril_files(paths) {
+        Ok(fs) -> fs
+        Err(code) -> return code
     }
-    Array::sort(mut files)
     var checked = 0
     var failed = 0
-    recur 0..len(ref files) as i {
+    recur 0..len(files) as i {
         if check_single_parse_file(files[i]) {
             checked += 1
         } else {
@@ -253,9 +259,34 @@ fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Ops -> () {
     recur 0..len(diags) as i {
         let d = diags[i]
         let code = Diag::code_str(d.code)
-        let msg = String::replace(String::replace(d.message, "\n", "\\n"), "\t", "\\t")
+        let msg = escape_diag_msg(d.message)
         Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
         recur(i + 1)
+    }
+}
+
+fn format_source_by_kind(
+    src: SpanMod::SourceFile,
+    kind_name: str,
+    diag_exit: int,
+) @Io::Ops -> new !<str, int> {
+    let formatted = if kind_name == "auto" {
+        Fmt::format_source_auto(src)
+    } else {
+        match parse_fmt_kind(kind_name) {
+            Some(k) -> Fmt::format_source(src, k)
+            None -> {
+                Io::eprintln("error: unknown --kind '{kind_name}'")
+                return Err(2)
+            }
+        }
+    }
+    match formatted {
+        Ok(out) -> Ok(out)
+        Err(diags) -> {
+            emit_fmt_diags(diags)
+            Err(diag_exit)
+        }
     }
 }
 
@@ -276,40 +307,26 @@ fn cmd_fmt_stdin(
     let src = match SpanMod::from_bytes(id, label, raw) {
         Ok(s) -> s
         Err(err) -> {
-            let msg = String::replace(String::replace(err.message, "\n", "\\n"), "\t", "\\t")
+            let msg = escape_diag_msg(err.message)
             Io::eprintln("DIAG\tE0104\t{err.span.start}\t{err.span.end}\t{msg}")
             return 1
         }
     }
-    let formatted = match {
-        kind_name == "auto" -> Fmt::format_source_auto(src)
-        _ -> match parse_fmt_kind(kind_name) {
-            Some(k) -> Fmt::format_source(src, k)
-            None -> {
-                Io::eprintln("error: unknown --kind '{kind_name}'")
-                return 2
-            }
-        }
+    let out = match format_source_by_kind(src, kind_name, 1) {
+        Ok(s) -> s
+        Err(code) -> return code
     }
-    match formatted {
-        Err(diags) -> {
-            emit_fmt_diags(diags)
-            1
-        }
-        Ok(out) -> {
-            if check_only || show_diff {
-                if out != src.text {
-                    if show_diff {
-                        Io::print(Fmt::unified_diff(label, src.text, out))
-                    }
-                    return 1
-                }
-                return 0
+    if check_only || show_diff {
+        if out != src.text {
+            if show_diff {
+                Io::print(Fmt::unified_diff(label, src.text, out))
             }
-            Io::print(out)
-            0
+            return 1
         }
+        return 0
     }
+    Io::print(out)
+    0
 }
 
 fn format_single_file(
@@ -336,38 +353,24 @@ fn format_single_file(
     if Cst::is_suite_file(src.text) {
         return 0
     }
-    let formatted = match {
-        kind_name == "auto" -> Fmt::format_source_auto(src)
-        _ -> match parse_fmt_kind(kind_name) {
-            Some(k) -> Fmt::format_source(src, k)
-            None -> {
-                Io::eprintln("error: unknown --kind '{kind_name}'")
-                return 2
-            }
-        }
+    let out = match format_source_by_kind(src, kind_name, 2) {
+        Ok(s) -> s
+        Err(code) -> return code
     }
-    match formatted {
-        Err(diags) -> {
-            emit_fmt_diags(diags)
+    if out == src.text {
+        return 0
+    }
+    if show_diff {
+        Io::print(Fmt::unified_diff(f, src.text, out))
+    }
+    if check_only || show_diff {
+        return 1
+    }
+    match Fs::write_text(f, out) {
+        Ok() -> 0
+        Err(msg) -> {
+            Io::eprintln("error: failed to write {f}: {msg}")
             2
-        }
-        Ok(out) -> {
-            if out == src.text {
-                return 0
-            }
-            if show_diff {
-                Io::print(Fmt::unified_diff(f, src.text, out))
-            }
-            if check_only || show_diff {
-                return 1
-            }
-            match Fs::write_text(f, out) {
-                Ok() -> 0
-                Err(msg) -> {
-                    Io::eprintln("error: failed to write {f}: {msg}")
-                    2
-                }
-            }
         }
     }
 }
@@ -412,22 +415,13 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
     if use_stdin {
         return cmd_fmt_stdin(kind_name, label, check_only, show_diff)
     }
-    let mut files: []str = []
-    recur 0..len(ref paths) as i {
-        let p = paths[i]
-        match {
-            String::ends_with(p, ".ril") -> Array::push(mut files, p)
-            _ -> if let Err(msg) = collect_ril_files(p, mut files) {
-                Io::eprintln("error: {msg}")
-                return 2
-            }
-        }
-        recur(i + 1)
+    let files = match collect_sorted_ril_files(ref paths) {
+        Ok(fs) -> fs
+        Err(code) -> return code
     }
-    Array::sort(mut files)
     var changed = 0
     var errors = 0
-    recur 0..len(ref files) as i {
+    recur 0..len(files) as i {
         let status = format_single_file(files[i], kind_name, check_only, show_diff)
         match status {
             1 -> changed += 1
@@ -444,49 +438,28 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
 }
 
 fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
-    if len(args) < 2 {
-        Io::eprintln(
-            "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...> | fmt ...>",
-        )
-        return 2
-    }
-    match args[1] {
-        "lex" -> {
-            if len(args) < 3 {
-                Io::eprintln("usage: compiler lex <file>")
-                return 2
-            }
-            cmd_lex(args[2])
+    match args {
+        [_, "lex", file, ..] -> cmd_lex(file)
+        [_, "lex"] -> {
+            Io::eprintln("usage: compiler lex <file>")
+            2
         }
-        "cst-check" -> {
-            let targets = if len(args) > 2 {
-                args[2..]
-            } else {
-                ["std", "examples", "tools", "compiler"]
-            }
-            cmd_cst_check(targets)
+        [_, "cst-check", ..rest] -> cmd_cst_check(default_targets(rest))
+        [_, "parse", file, ..] -> cmd_parse(file)
+        [_, "parse"] -> {
+            Io::eprintln("usage: compiler parse <file>")
+            2
         }
-        "parse" -> {
-            if len(args) < 3 {
-                Io::eprintln("usage: compiler parse <file>")
-                return 2
-            }
-            cmd_parse(args[2])
-        }
-        "parse-check" -> {
-            let targets = if len(args) > 2 {
-                args[2..]
-            } else {
-                ["std", "examples", "tools", "compiler"]
-            }
-            cmd_parse_check(targets)
-        }
-        "fmt" -> {
-            let rest: []str = if len(args) > 2 { args[2..] } else { [] }
-            cmd_fmt(rest)
-        }
-        other -> {
+        [_, "parse-check", ..rest] -> cmd_parse_check(default_targets(rest))
+        [_, "fmt", ..rest] -> cmd_fmt(rest)
+        [_, other, ..] -> {
             Io::eprintln("unknown subcommand: {other}")
+            2
+        }
+        _ -> {
+            Io::eprintln(
+                "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...> | fmt ...>",
+            )
             2
         }
     }
