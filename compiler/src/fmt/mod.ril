@@ -2,9 +2,10 @@
 
 use pkg/diag::(Diagnostic)
 use pkg/fmt/comments
+use pkg/fmt/context
+use pkg/fmt/decl
 use pkg/fmt/diff
 use pkg/fmt/doc as DocMod
-use pkg/fmt/printer as PrinterMod
 use pkg/fmt/tokens
 use pkg/lexer
 use pkg/lexer::(LexOutput)
@@ -32,13 +33,13 @@ pub fn format_source_with_lex(
         return Err(parsed.diagnostics)
     }
     let token_index = Tokens::build(lexed.tokens)
-    let mut pr = PrinterMod::new_printer(
+    let mut pr = Context::new_printer(
         source,
         parsed.ast,
         token_index,
         Comments::build(ref source, lexed.tokens, lexed.trivia),
     )
-    let root = PrinterMod::print_file(mut pr)
+    let root = Decl::print_file(mut pr)
     Ok(DocMod::render(ref pr.arena, root))
 }
 

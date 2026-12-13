@@ -1,0 +1,243 @@
+--! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
+--! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
+
+-- Pattern formatting for `ril fmt`.
+
+use pkg/ast/arena
+use pkg/ast/arena::(Ast)
+use pkg/ast/ids::(PatternId)
+use pkg/ast/nodes::(Pattern, PatternField, RecordRest)
+use pkg/fmt/comments
+use pkg/fmt/context
+use pkg/fmt/context::(Printer, SpannedDoc)
+use pkg/fmt/doc as DocMod
+use pkg/fmt/doc::(DocId)
+use pkg/fmt/expr as ExprMod
+use pkg/fmt/tokens
+use pkg/fmt/ty
+use pkg/span::(Span)
+use pkg/span as SpanMod
+
+pkg fn print_pattern(mut pr: Printer, id: PatternId) -> DocId {
+    let spanned = Arena::pattern(ref pr.ast, id)
+    let sp = spanned.span
+    let pat = spanned.value
+    let self_is_parens = match pat {
+        Pattern::Unit | Pattern::TuplePat(_) -> true
+        _ -> false
+    }
+    let pdepth = Tokens::paren_depth(pr.tokens, sp, self_is_parens)
+
+    let doc = match pat {
+        Pattern::Wildcard -> DocMod::text(mut pr.arena, "_")
+        Pattern::Unit -> DocMod::text(mut pr.arena, "()")
+        Pattern::Binding(storage, name) -> {
+            let s = Ty::print_storage(mut pr, storage, true)
+            let n = DocMod::text(mut pr.arena, name.value)
+            DocMod::concat(mut pr.arena, [s, n])
+        }
+        Pattern::LiteralPat(lit) -> Context::print_literal(mut pr, lit)
+        Pattern::Or(alts) -> {
+            let mut parts: []DocId = []
+            recur 0..len(alts) as i {
+                if i > 0 {
+                    Array::push(mut parts, DocMod::line(mut pr.arena))
+                    Array::push(mut parts, DocMod::text(mut pr.arena, "| "))
+                }
+                Array::push(mut parts, print_pattern(mut pr, alts[i]))
+                recur(i + 1)
+            }
+            DocMod::group_concat(mut pr.arena, ref parts)
+        }
+        Pattern::TuplePat(items) -> {
+            let docs = print_pattern_items(mut pr, items)
+            Context::delimited_list(mut pr, "(", ")", ref docs, (sp.start, sp.end))
+        }
+        Pattern::Slice(text, elements) -> {
+            let open = if text { "str[" } else { "[" }
+            let docs = print_pattern_items(mut pr, elements)
+            Context::delimited_list(mut pr, open, "]", ref docs, (sp.start, sp.end))
+        }
+        Pattern::Rest(name) -> match name {
+            Some(n) -> {
+                let dots = DocMod::text(mut pr.arena, "..")
+                let nd = DocMod::text(mut pr.arena, n.value)
+                DocMod::concat(mut pr.arena, [dots, nd])
+            }
+            None -> DocMod::text(mut pr.arena, "..")
+        }
+        Pattern::Constructor(path, payload) -> {
+            let p_end = path.span.end
+            let p = Ty::print_path(mut pr, path)
+            match payload {
+                Some(args) ->
+                    if len(args) == 1 && is_huggable_pattern(ref pr.ast, args[0]) &&
+                        !Comments::has_comment_in(ref pr.comments, p_end, sp.end) {
+                        let l = DocMod::text(mut pr.arena, "(")
+                        let inner = print_pattern(mut pr, args[0])
+                        let r = DocMod::text(mut pr.arena, ")")
+                        DocMod::concat(mut pr.arena, [p, l, inner, r])
+                    } else {
+                        let docs = print_pattern_items(mut pr, args)
+                        let list = Context::delimited_list(
+                            mut pr,
+                            "(",
+                            ")",
+                            ref docs,
+                            (p_end, sp.end),
+                        )
+                        DocMod::concat(mut pr.arena, [p, list])
+                    }
+                None -> p
+            }
+        }
+        Pattern::Wrap(path, args) -> {
+            let p_end = path.span.end
+            let p = Ty::print_path(mut pr, path)
+            let col = DocMod::text(mut pr.arena, "::")
+            if len(args) == 1 && is_huggable_pattern(ref pr.ast, args[0]) &&
+                !Comments::has_comment_in(ref pr.comments, p_end, sp.end) {
+                let l = DocMod::text(mut pr.arena, "(")
+                let inner = print_pattern(mut pr, args[0])
+                let r = DocMod::text(mut pr.arena, ")")
+                DocMod::concat(mut pr.arena, [p, col, l, inner, r])
+            } else {
+                let docs = print_pattern_items(mut pr, args)
+                let list = Context::delimited_list(mut pr, "(", ")", ref docs, (p_end, sp.end))
+                DocMod::concat(mut pr.arena, [p, col, list])
+            }
+        }
+        Pattern::RecordPat(fields, rest) -> print_record_pattern(mut pr, fields, rest, sp)
+        Pattern::RangePat(
+            start,
+            end,
+            inclusive,
+        ) -> ExprMod::print_range_parts(mut pr, start, end, inclusive)
+        Pattern::RangeBind(lo, hi, inclusive) -> {
+            let l = DocMod::text(mut pr.arena, lo.value)
+            let op = DocMod::text(mut pr.arena, if inclusive { "..=" } else { ".." })
+            let h = DocMod::text(mut pr.arena, hi.value)
+            DocMod::concat(mut pr.arena, [l, op, h])
+        }
+        Pattern::Subset(ty, binding) -> {
+            let t = Ty::print_type(mut pr, ty)
+            let a = DocMod::text(mut pr.arena, " as ")
+            let bd = print_pattern(mut pr, binding)
+            DocMod::concat(mut pr.arena, [t, a, bd])
+        }
+        Pattern::Typed(pattern, ty) -> {
+            let p = print_pattern(mut pr, pattern)
+            let sep = if Context::is_bare_refinement(ref pr.ast, ty) { " " } else { ": " }
+            let c = DocMod::text(mut pr.arena, sep)
+            let t = Ty::print_type(mut pr, ty)
+            DocMod::concat(mut pr.arena, [p, c, t])
+        }
+        Pattern::TypePat(ty_id) -> {
+            let l = DocMod::text(mut pr.arena, "<")
+            let t = Ty::print_type(mut pr, ty_id)
+            let r = DocMod::text(mut pr.arena, ">")
+            DocMod::concat(mut pr.arena, [l, t, r])
+        }
+        Pattern::TypeBinding(name) -> {
+            let l = DocMod::text(mut pr.arena, "let ")
+            let n = DocMod::text(mut pr.arena, name.value)
+            DocMod::concat(mut pr.arena, [l, n])
+        }
+    }
+
+    Context::wrap_parens(mut pr, doc, pdepth)
+}
+
+pkg fn print_match_arm_pattern(mut pr: Printer, id: PatternId) -> DocId {
+    let spanned = Arena::pattern(ref pr.ast, id)
+    let pdepth = Tokens::paren_depth(pr.tokens, spanned.span, false)
+    if pdepth == 0 && let Pattern::Or(alts) = spanned.value && len(alts) >= 2 {
+        let mut parts: []DocId = [
+            DocMod::if_break(mut pr.arena, DocMod::text(mut pr.arena, "| "), DocMod::EMPTY),
+        ]
+        recur 0..len(alts) as i {
+            if i > 0 {
+                Array::push(mut parts, DocMod::line(mut pr.arena))
+                Array::push(mut parts, DocMod::text(mut pr.arena, "| "))
+            }
+            Array::push(mut parts, print_pattern(mut pr, alts[i]))
+            recur(i + 1)
+        }
+        return DocMod::group_concat(mut pr.arena, ref parts)
+    }
+    print_pattern(mut pr, id)
+}
+
+fn is_huggable_pattern(ref ast: Ast, id: PatternId) -> bool {
+    match Arena::pattern(ref ast, id).value {
+        | Pattern::Constructor(_, Some(_))
+        | Pattern::Wrap(..)
+        | Pattern::TuplePat(..)
+        | Pattern::RecordPat(..)
+        | Pattern::Slice(..) -> true
+        _ -> false
+    }
+}
+
+fn print_pattern_items(mut pr: Printer, via pats: []PatternId) -> new []SpannedDoc {
+    let mut docs: []SpannedDoc = []
+    recur 0..len(pats) as i {
+        let p = pats[i]
+        let psp = Arena::pattern(ref pr.ast, p).span
+        let doc = print_pattern(mut pr, p)
+        Array::push(mut docs, SpannedDoc::(.{ span: psp, doc }))
+        recur(i + 1)
+    }
+    docs
+}
+
+fn print_record_pattern(
+    mut pr: Printer,
+    via fields: []PatternField,
+    rest: RecordRest,
+    sp: Span,
+) -> DocId {
+    let mut items: []SpannedDoc = []
+    recur 0..len(fields) as i {
+        let f = fields[i]
+        let fsp = f.name.span
+        let fdoc = print_pattern_field(mut pr, f)
+        Array::push(mut items, SpannedDoc::(.{ span: fsp, doc: fdoc }))
+        recur(i + 1)
+    }
+    match rest {
+        RecordRest::Absent -> ()
+        RecordRest::Ignore ->
+            Array::push(
+                mut items,
+                SpannedDoc::(.{
+                    span: SpanMod::make_span(sp.file, Context::sat_sub(sp.end, 3), sp.end),
+                    doc: DocMod::text(mut pr.arena, ".."),
+                }),
+            )
+        RecordRest::Bind(name) -> {
+            let dots = DocMod::text(mut pr.arena, "..")
+            let nm = DocMod::text(mut pr.arena, name.value)
+            Array::push(
+                mut items,
+                SpannedDoc::(.{
+                    span: name.span,
+                    doc: DocMod::concat(mut pr.arena, [dots, nm]),
+                }),
+            )
+        }
+    }
+    Context::delimited_list(mut pr, ".{{", "}}", ref items, (sp.start, sp.end))
+}
+
+fn print_pattern_field(mut pr: Printer, f: PatternField) -> DocId {
+    let mut parts: []DocId = [
+        Ty::print_storage(mut pr, f.storage, true),
+        DocMod::text(mut pr.arena, f.name.value),
+    ]
+    if let Some(pat) = f.pattern {
+        Array::push(mut parts, DocMod::text(mut pr.arena, ": "))
+        Array::push(mut parts, print_pattern(mut pr, pat))
+    }
+    DocMod::concat(mut pr.arena, ref parts)
+}
