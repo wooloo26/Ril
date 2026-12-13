@@ -351,7 +351,7 @@ pub fn with_memory<
                 }
                 if let Some(rest) = rel && rest != "" {
                     match String::split_once(rest, "/") {
-                        Some((dir_name, _)) -> {
+                        Some(dir_name, _) -> {
                             if !in(dir_name, seen) {
                                 Set::insert(mut seen, dir_name)
                                 Array::push(

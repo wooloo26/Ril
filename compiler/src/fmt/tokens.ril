@@ -1,7 +1,5 @@
 -- Lossless token index for recovering purely syntactic surface hints omitted by `Ast`.
 
-use std/array
-use std/string
 use pkg/ast/arena
 use pkg/ast/arena::(Ast)
 use pkg/ast/ids::(ExprId)
@@ -296,7 +294,7 @@ pub fn find_bracket_span(
                 return None
             }
             if in(close_idx, 0..n) {
-                return Some((tok.span.start, ti.code_tokens[close_idx].span.end))
+                return Some(tok.span.start, ti.code_tokens[close_idx].span.end)
             }
             return None
         }

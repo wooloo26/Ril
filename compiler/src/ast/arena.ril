@@ -1,6 +1,5 @@
 -- Flat arena-allocated AST storage with transactional rollback and navigation helpers.
 
-use std/array
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, PatternId, Spanned, StmtId, TypeId)
 use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)

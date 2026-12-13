@@ -667,3 +667,157 @@ fn manual_array_extend_and_slice_distinguish_full_copy_subrange_and_transform() 
     );
     Ok(())
 }
+
+#[test]
+fn redundant_prelude_import_and_safe_fix_boundaries() -> Result<(), String> {
+    let src = concat!(
+        "use std/array\n",
+        "use std/string -- keep trailing comment\n",
+        "use std/set::Set\n",
+        "use std/core\n",
+        "use std/array::(push)\n",
+        "use std/math as MathMod\n",
+        "pub use std/bytes\n",
+        "pkg use std/options\n",
+        "\n",
+        "sub Inner {\n",
+        "    use std/map\n",
+        "    pub fn keys_of(m: [str: int]) -> new []str { Map::keys(m) }\n",
+        "}\n",
+        "\n",
+        "pub fn demo(mut xs: []int, s: Set<int>) -> int {\n",
+        "    push(mut xs, 1)\n",
+        "    let _ = MathMod::floor(1.5)\n",
+        "    let _ = Inner::keys_of([\"a\": 1])\n",
+        "    let _ = String::trim(\"hi\")\n",
+        "    len(ref xs) + len(s)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let prelude_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_prelude_import")
+        .collect();
+    assert_eq!(
+        prelude_hits.len(),
+        4,
+        "expected 4 redundant_prelude_import hits (array, string, set::Set, Inner::map), got: {prelude_hits:?}"
+    );
+    let unused_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unused_import")
+        .collect();
+    assert!(
+        unused_hits.iter().all(|d| !d.message.contains("Array")
+            && !d.message.contains("String")
+            && !d.message.contains("Set")
+            && !d.message.contains("Map")),
+        "redundant_prelude_import must short-circuit unused_import: {unused_hits:?}"
+    );
+    // Standalone lines (`std/array`, `std/set::Set`, `std/map`) carry Safe fixes;
+    // the line with a trailing comment (`std/string -- ...`) must NOT attach a destructive line-removal fix.
+    let with_fix = prelude_hits.iter().filter(|d| !d.fixes.is_empty()).count();
+    let without_fix = prelude_hits.iter().filter(|d| d.fixes.is_empty()).count();
+    assert_eq!(
+        with_fix, 3,
+        "expected 3 standalone safe fixes: {prelude_hits:?}"
+    );
+    assert_eq!(
+        without_fix, 1,
+        "expected 1 commented line without fix: {prelude_hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_variant_parens_covers_exprs_patterns_and_nested_one_pass_edits() -> Result<(), String>
+{
+    let src = concat!(
+        "fn pair_fn(p: (int, int)) -> int { p.0 + p.1 }\n",
+        "\n",
+        "pub fn exprs() -> (!<(), str>, !<(?(int, int), int), str>, int) {\n",
+        "    let a: !<(), str> = Ok(())\n",
+        "    let b: !<(?(int, int), int), str> = Ok((Some((1, 2)), 3))\n",
+        "    let c = pair_fn((4, 5))\n",
+        "    (a, b, c)\n",
+        "}\n",
+        "\n",
+        "pub fn patterns(r: !<(?(int, int), int), str>, u: !<(), str>) -> int {\n",
+        "    let Ok(()) = u else { return 0 }\n",
+        "    let mut total = 0\n",
+        "    if let Ok((Some((a, b)), c)) = r {\n",
+        "        total += a + b + c\n",
+        "    }\n",
+        "    total += match r {\n",
+        "        Ok((Some((x, y)), z)) -> x + y + z\n",
+        "        Ok((None, z)) -> z\n",
+        "        Err(_) -> 0\n",
+        "    }\n",
+        "    let f = \\Ok((Some((p, q)), _)) -> p + q\n",
+        "    let _ = f\n",
+        "    let looped = recur 0..1 as i, r as cur {\n",
+        "        match cur {\n",
+        "            Ok((None, k)) -> recur(i + 1, Ok((None, k)))\n",
+        "            _ -> recur(i + 1, cur)\n",
+        "        }\n",
+        "    } else {\n",
+        "        0\n",
+        "    }\n",
+        "    total + looped\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_variant_parens")
+        .collect();
+    assert!(
+        hits.len() >= 10,
+        "expected redundant_variant_parens across exprs & patterns, got {} hits: {hits:?}",
+        hits.len()
+    );
+    // Verify all edits from all hits are strictly non-overlapping (safe one-pass nested fix).
+    let mut all_edits: Vec<(usize, usize)> = hits
+        .iter()
+        .flat_map(|d| d.fixes.iter())
+        .flat_map(|f| f.edits.iter())
+        .map(|e| (e.span.start, e.span.end))
+        .collect();
+    all_edits.sort_unstable();
+    for pair in all_edits.windows(2) {
+        assert!(
+            pair[0].1 <= pair[1].0,
+            "overlapping redundant_variant_parens edits: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    // Applying all edits at once must produce valid code with zero remaining redundant_variant_parens.
+    let mut fixed = src.to_owned();
+    for &(start, end) in all_edits.iter().rev() {
+        fixed.replace_range(start..end, "");
+    }
+    assert!(fixed.contains("Ok()"), "expected Ok() in:\n{fixed}");
+    assert!(
+        fixed.contains("Ok(Some(1, 2), 3)"),
+        "expected nested Ok(Some(1, 2), 3) in one pass:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("if let Ok(Some(a, b), c) = r"),
+        "expected nested pattern fix in:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    let remaining: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_variant_parens")
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected zero remaining redundant_variant_parens after one-pass fix, got: {remaining:?}\nfixed:\n{fixed}"
+    );
+    Ok(())
+}

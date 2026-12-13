@@ -1,15 +1,11 @@
 -- Shared benchmark statistics, compiler resolution, timed execution, and JSON helpers.
 
-use std/array
 use std/env
 use std/fmt
 use std/fs
 use std/json
-use std/math
-use std/numeric
 use std/path
 use std/process
-use std/string
 use std/time
 
 pkg type GcReport = .{

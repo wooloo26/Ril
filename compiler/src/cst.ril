@@ -1,7 +1,5 @@
 -- Lossless concrete syntax token stream (`CstFile`) and comment-based tool directive helpers.
 
-use std/array
-use std/string
 use pkg/diag::(Diagnostic)
 use pkg/lexer
 use pkg/span::(SourceFile, Span)

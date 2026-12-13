@@ -696,6 +696,127 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     assert_eq!(String::from_utf8_lossy(&run_pub.stdout), "42:15\n");
 }
 
+#[test]
+fn cli_ariadne_compile_errors_and_default_workspace_incremental_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Simulate a git workspace with an outer ril.toml and a nested package ril.toml.
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join("ril.toml"), "[package]\nname = \"ws\"\n").unwrap();
+    let pkg = root.join("subpkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(pkg.join("ril.toml"), "[package]\nname = \"subpkg\"\n").unwrap();
+
+    // 1. Broken program with `std/io` (exercises isolated JIT worker pre-check!) renders ariadne on build/run/emit-ir.
+    let bad_main = pkg.join("src/main.ril");
+    fs::write(
+        &bad_main,
+        "use std/io\nfn main() @io -> () {\n    with Io::with_host\n    let x: int = \"bad\"\n    Io::println(\"{x}\")\n}\n",
+    )
+    .unwrap();
+    let out_bin = dir.path().join("bad_out");
+    for (label, args) in [
+        (
+            "build",
+            vec![
+                "build".to_owned(),
+                "--no-incremental".to_owned(),
+                "-o".to_owned(),
+                out_bin.to_string_lossy().into_owned(),
+                pkg.to_string_lossy().into_owned(),
+            ],
+        ),
+        (
+            "run-jit",
+            vec![
+                "run".to_owned(),
+                "--no-incremental".to_owned(),
+                pkg.to_string_lossy().into_owned(),
+            ],
+        ),
+        (
+            "emit-ir",
+            vec![
+                "emit-ir".to_owned(),
+                "--no-incremental".to_owned(),
+                pkg.to_string_lossy().into_owned(),
+            ],
+        ),
+    ] {
+        let out = Command::new(ril_bin()).args(&args).output().unwrap();
+        assert!(!out.status.success(), "{label} should fail on type error");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("[E0301]") && stderr.contains("pkg/main.ril"),
+            "{label} must render ariadne diagnostic with code & file path, got:\n{stderr}"
+        );
+    }
+
+    // 2. Valid program: `--no-incremental` writes nothing; default check/lint/build populates outermost `<root>/target/ril-cache`.
+    fs::write(
+        &bad_main,
+        "use std/io\nfn main() @io -> () {\n    with Io::with_host\n    Io::println(\"ok\")\n}\n",
+    )
+    .unwrap();
+    let cache_dir = root.join("target").join("ril-cache");
+    assert!(!cache_dir.exists());
+
+    let no_inc = Command::new(ril_bin())
+        .args(["check", "--no-incremental"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        no_inc.status.success(),
+        "check --no-incremental failed: {}",
+        String::from_utf8_lossy(&no_inc.stderr)
+    );
+    assert!(
+        !cache_dir.exists() && !pkg.join("target").exists(),
+        "--no-incremental must not create target/ril-cache"
+    );
+
+    let default_check = Command::new(ril_bin())
+        .arg("check")
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        default_check.status.success(),
+        "default check failed: {}",
+        String::from_utf8_lossy(&default_check.stderr)
+    );
+    assert!(
+        cache_dir.is_dir(),
+        "default workspace check must populate outermost target/ril-cache"
+    );
+    assert!(
+        !pkg.join("target").exists(),
+        "nested package must NOT create its own target/ directory"
+    );
+
+    let default_lint = Command::new(ril_bin())
+        .args(["lint", "--deny", "warnings"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        default_lint.status.success(),
+        "default lint failed: {}",
+        String::from_utf8_lossy(&default_lint.stderr)
+    );
+    let cached_lint = Command::new(ril_bin())
+        .args(["lint", "--deny", "warnings"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(
+        cached_lint.status.success(),
+        "cached lint failed: {}",
+        String::from_utf8_lossy(&cached_lint.stderr)
+    );
+}
+
 fn serde_json_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');

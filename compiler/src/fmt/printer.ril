@@ -3,8 +3,6 @@
 
 -- AST + `TokenIndex` + `CommentStore` -> Wadler-Lindig `DocId` lowering for `ril fmt`.
 
-use std/array
-use std/string
 use pkg/ast/arena
 use pkg/ast/arena::(Ast)
 use pkg/ast/ids
@@ -1810,7 +1808,7 @@ fn print_type_decl(mut pr: Printer, vis: DocId, decl: TypeDecl, stmt_span: Span)
                 stmt_span.end,
                 "{{",
             ) {
-                Some((_, c)) -> c
+                Some(_, c) -> c
                 None -> stmt_span.end
             }
             Array::push(
@@ -2174,7 +2172,7 @@ fn print_effect(mut pr: Printer, vis: DocId, spec: EffectSpec) -> DocId {
         spec.stmt_span.end,
         "{{",
     ) {
-        Some((_, c)) -> c
+        Some(_, c) -> c
         None -> spec.stmt_span.end
     }
     let nm = len(ref members)
@@ -2247,7 +2245,7 @@ fn print_sub(
         stmt_span.end,
         "{{",
     ) {
-        Some((_, c)) -> c
+        Some(_, c) -> c
         None -> stmt_span.end
     }
     let ni = len(items)

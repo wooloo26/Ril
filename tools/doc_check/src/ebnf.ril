@@ -1,8 +1,5 @@
 -- Pure-Ril EBNF parser and cross-reference validator (EBNF001-EBNF003).
 
-use std/array
-use std/string
-
 pub type CodeBlock = .{
     path: str,
     line: int,
@@ -375,7 +372,7 @@ fn match_production_header(line: str) -> new ?(str, str, int) {
     if Bytes::eat(mut c, bytes"::=") {
         let p = Bytes::pos(ref c)
         let rest = Bytes::slice_utf8(c.data, p, len(c.data))
-        return Some((name, rest, p + 1))
+        return Some(name, rest, p + 1)
     }
     None
 }
@@ -396,7 +393,7 @@ fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> 
         let line = lines[i]
         let line_no = block.line + i
         match match_production_header(line) {
-            Some((name, rest, start_col)) -> {
+            Some(name, rest, start_col) -> {
                 if active {
                     let body = String::finish(mut cur_body)
                     finish_production(body, cur_line, cur_col, cur_name)
@@ -500,7 +497,7 @@ pub fn check_grammar(
         }
         recur 0..len(ref parsed) as pi {
             let prod = parsed[pi]
-            if let Some((prev_path, prev_line)) = defs?[prod.name] {
+            if let Some(prev_path, prev_line) = defs?[prod.name] {
                 Array::push(
                     mut diags,
                     Diag.{

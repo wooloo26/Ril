@@ -1,6 +1,5 @@
 -- Pure-Ril Lean 4 formal verification and negative-audit runner for `formal/`.
 
-use std/array
 use std/cli
 use std/env
 use std/fs
@@ -8,7 +7,6 @@ use std/io
 use std/os
 use std/path
 use std/process
-use std/string
 
 fn skip_hidden(name: str) -> bool {
     String::starts_with(name, ".")
@@ -62,7 +60,7 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Ops -> new !<(int,
     )
     let out = Process::run(cmd)?
     let combined = "{Process::stdout_text(ref out)}{Process::stderr_text(ref out)}"
-    Ok((out.status, combined))
+    Ok(out.status, combined)
 }
 
 fn extract_audited_modules(output: str) -> new Set<str> {
@@ -73,7 +71,7 @@ fn extract_audited_modules(output: str) -> new Set<str> {
         let trimmed = String::trim(line)
         if let Some(rest) = String::strip_prefix(trimmed, "Audit module: ") {
             let name = match String::split_once(rest, " ") {
-                Some((first, _)) -> first
+                Some(first, _) -> first
                 None -> rest
             }
             if name != "" {

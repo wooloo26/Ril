@@ -494,11 +494,11 @@ pub fn each<T>(via xs: []T, via f: fn(T) @& -> ()) -> () {
 pub fn try_each<T, E>(via xs: []T, via f: fn(T) @& -> !<(), E>) -> new !<(), E> {
     recur 0..Core::len(xs) as i {
         match f(xs[i]) {
-            Ok(()) -> recur(i + 1)
+            Ok() -> recur(i + 1)
             Err(e) -> Err(e)
         }
     } else {
-        Ok(())
+        Ok()
     }
 }
 

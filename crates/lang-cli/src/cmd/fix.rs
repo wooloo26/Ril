@@ -43,6 +43,8 @@ pub(crate) struct FixArgs {
     pub(crate) strict: bool,
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    #[arg(long, conflicts_with = "incremental")]
+    pub(crate) no_incremental: bool,
     #[arg(long, value_enum, default_value = "human")]
     pub(crate) message_format: MessageFormat,
 }
@@ -79,7 +81,12 @@ pub(crate) fn run(
         fmt_after: args.fmt,
         ..lang_driver::fix::FixOptions::default()
     };
-    let compiler = compiler_for(false, OptLevel::None, args.incremental);
+    let cache_dir = if args.no_incremental {
+        None
+    } else {
+        args.incremental
+    };
+    let compiler = compiler_for(false, OptLevel::None, cache_dir);
     let mut any_syntax_err = false;
     let mut any_failed = false;
     for target in &prepared.targets {

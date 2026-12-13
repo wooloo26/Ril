@@ -325,7 +325,7 @@ pub fn split_once(text: str, separator: str) -> new ?(str, str) {
         Some(pos) -> {
             let left = slice_utf8_bytes(tb, 0, pos)
             let right = slice_utf8_bytes(tb, pos + len(sb), len(tb))
-            Some((left, right))
+            Some(left, right)
         }
         None -> None
     }
@@ -339,7 +339,7 @@ pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
         Some(pos) -> {
             let left = slice_utf8_bytes(tb, 0, pos)
             let right = slice_utf8_bytes(tb, pos + len(sb), len(tb))
-            Some((left, right))
+            Some(left, right)
         }
         None -> None
     }

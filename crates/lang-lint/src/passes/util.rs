@@ -22,6 +22,8 @@ pub(super) struct HirEnv<'a> {
     pub(super) file_id: FileId,
     pub(super) ast: &'a Ast,
     pub(super) src: &'a str,
+    pub(super) file_refs: &'a [(Span, lang_hir::Resolution)],
+    pub(super) file_path: &'a str,
 }
 
 #[derive(Clone, Copy)]

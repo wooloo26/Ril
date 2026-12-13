@@ -3,7 +3,9 @@ use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::Span,
 };
-use lang_syntax::syntax::{Expr, ExprId, LiteralKind, Mode, StringPart};
+use lang_syntax::syntax::{
+    Argument, Expr, ExprId, LiteralKind, Mode, Pattern, PatternId, StringPart,
+};
 use lang_ty::Ty;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
@@ -472,9 +474,12 @@ pub(super) fn walk_expr(
             }
             for item in &condition.items {
                 match item {
-                    lang_syntax::syntax::ConditionItem::Expr(c)
-                    | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                    lang_syntax::syntax::ConditionItem::Expr(c) => {
                         walk_expr(ctx, env, *c, clean_flags);
+                    }
+                    lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                        walk_pattern(ctx, env, *pattern);
+                        walk_expr(ctx, env, *value, clean_flags);
                     }
                 }
             }
@@ -492,6 +497,7 @@ pub(super) fn walk_expr(
         } => {
             super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
             for init in inits {
+                walk_pattern(ctx, env, init.pattern);
                 walk_expr(ctx, env, init.value, clean_flags);
             }
             let loop_flags = WalkFlags {
@@ -533,12 +539,16 @@ pub(super) fn walk_expr(
             }
             walk_expr(ctx, env, *value, clean_flags);
             for arm in arms {
+                walk_pattern(ctx, env, arm.pattern);
                 if let Some(g) = &arm.guard {
                     for item in &g.items {
                         match item {
-                            lang_syntax::syntax::ConditionItem::Expr(c)
-                            | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                            lang_syntax::syntax::ConditionItem::Expr(c) => {
                                 walk_expr(ctx, env, *c, clean_flags);
+                            }
+                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                                walk_pattern(ctx, env, *pattern);
+                                walk_expr(ctx, env, *value, clean_flags);
                             }
                         }
                     }
@@ -555,9 +565,14 @@ pub(super) fn walk_expr(
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
                         for item in &condition.items {
                             match item {
-                                lang_syntax::syntax::ConditionItem::Expr(c)
-                                | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                                lang_syntax::syntax::ConditionItem::Expr(c) => {
                                     walk_expr(ctx, env, *c, clean_flags);
+                                }
+                                lang_syntax::syntax::ConditionItem::Let {
+                                    pattern, value, ..
+                                } => {
+                                    walk_pattern(ctx, env, *pattern);
+                                    walk_expr(ctx, env, *value, clean_flags);
                                 }
                             }
                         }
@@ -685,6 +700,11 @@ pub(super) fn walk_expr(
                 ),
                 _ => (false, false),
             };
+            for p in params {
+                if let Some(pat) = p.pattern {
+                    walk_pattern(ctx, env, pat);
+                }
+            }
             let body_flags = WalkFlags {
                 in_fallible_fn: cl_fallible,
                 in_option_fn: cl_option,
@@ -693,6 +713,10 @@ pub(super) fn walk_expr(
             walk_expr(ctx, env, *body, body_flags);
         }
         Expr::Call { callee, args } => {
+            // `redundant_variant_parens`: `V(())` -> `V()`, `V((a, b))` -> `V(a, b)`.
+            if ctx.may_fire(&registry::REDUNDANT_VARIANT_PARENS) {
+                check_redundant_variant_parens_expr(ctx, env, *callee, args);
+            }
             // `panic_in_fallible_fn`
             if clean_flags.in_fallible_fn
                 && ctx.may_fire(&registry::PANIC_IN_FALLIBLE_FN)
@@ -1373,4 +1397,189 @@ fn check_prefer_char_literal(
         edits: vec![TextEdit::new(lit_span, ch)],
         delta: None,
     });
+}
+
+fn is_single_param_variant(typed: &lang_ty::TypedProgram, path_span: Span) -> bool {
+    let Some(def_id) = typed.hir.resolve(path_span).and_then(|r| r.definition()) else {
+        return false;
+    };
+    if !matches!(
+        typed.hir.definition(def_id).kind,
+        DefinitionKind::Variant(_)
+    ) {
+        return false;
+    }
+    typed
+        .callables
+        .get(&def_id)
+        .is_none_or(|c| c.parameters.len() == 1)
+}
+
+fn report_redundant_variant_parens(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    inner_span: Span,
+    is_unit: bool,
+) {
+    let TypedEnv { file_id, src, .. } = env;
+    let Some(txt) = src.get(inner_span.start..inner_span.end) else {
+        return;
+    };
+    if !txt.starts_with('(')
+        || !txt.ends_with(')')
+        || txt.len() < 2
+        || txt.contains('\n')
+        || txt.contains("--")
+    {
+        return;
+    }
+    if is_unit {
+        let fix = Fix {
+            id: format!(
+                "redundant_variant_parens:{}:{}",
+                file_id.0, inner_span.start
+            ),
+            title: "Remove redundant `()`".to_owned(),
+            safety: FixSafety::Safe,
+            kind: FixKind::Lint,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![TextEdit::new(inner_span, "")],
+            delta: None,
+        };
+        ctx.report(
+            &registry::REDUNDANT_VARIANT_PARENS,
+            inner_span,
+            "redundant `()` inside variant; omit the inner `()` and write `V()` directly",
+        )
+        .with_help("write `V()` instead of `V(())`")
+        .with_fix(fix);
+        return;
+    }
+    let inner_body = txt.get(1..txt.len().saturating_sub(1)).unwrap_or("");
+    let report = ctx
+        .report(
+            &registry::REDUNDANT_VARIANT_PARENS,
+            inner_span,
+            "redundant inner parentheses around tuple payload in variant; pass elements directly as `V(a, b)`",
+        )
+        .with_help("remove the redundant inner parentheses");
+    if !inner_body.trim_end().ends_with(',') {
+        let fix = Fix {
+            id: format!(
+                "redundant_variant_parens:{}:{}",
+                file_id.0, inner_span.start
+            ),
+            title: "Remove redundant inner tuple parentheses".to_owned(),
+            safety: FixSafety::Safe,
+            kind: FixKind::Lint,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![
+                TextEdit::new(
+                    Span::new(file_id, inner_span.start, inner_span.start + 1),
+                    "",
+                ),
+                TextEdit::new(Span::new(file_id, inner_span.end - 1, inner_span.end), ""),
+            ],
+            delta: None,
+        };
+        let _ = report.with_fix(fix);
+    }
+}
+
+fn check_redundant_variant_parens_expr(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    callee: ExprId,
+    args: &[Argument],
+) {
+    let TypedEnv { typed, ast, .. } = env;
+    let [arg] = args else {
+        return;
+    };
+    if arg.name.is_some()
+        || arg.mode != Mode::Plain
+        || arg.pipe_span.is_some()
+        || ast.is_grouped(arg.value)
+    {
+        return;
+    }
+    let Expr::Path(callee_path) = &ast.expr(callee).value else {
+        return;
+    };
+    if !is_single_param_variant(typed, callee_path.span) {
+        return;
+    }
+    let arg_node = ast.expr(arg.value);
+    match &arg_node.value {
+        Expr::Unit => report_redundant_variant_parens(ctx, env, arg_node.span, true),
+        Expr::Tuple(items) if items.len() >= 2 => {
+            report_redundant_variant_parens(ctx, env, arg_node.span, false);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn walk_pattern(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, pat_id: PatternId) {
+    let TypedEnv { typed, ast, .. } = env;
+    let node = ast.pattern(pat_id);
+    if ctx.is_in_pruned_meta_branch(node.span) {
+        return;
+    }
+    match &node.value {
+        Pattern::Constructor(path, Some(items)) => {
+            if let [only] = items.as_slice()
+                && ctx.may_fire(&registry::REDUNDANT_VARIANT_PARENS)
+                && is_single_param_variant(typed, path.span)
+            {
+                let inner = ast.pattern(*only);
+                match &inner.value {
+                    Pattern::Unit => {
+                        report_redundant_variant_parens(ctx, env, inner.span, true);
+                    }
+                    Pattern::Tuple(elems) if elems.len() >= 2 => {
+                        report_redundant_variant_parens(ctx, env, inner.span, false);
+                    }
+                    _ => {}
+                }
+            }
+            for &item in items {
+                walk_pattern(ctx, env, item);
+            }
+        }
+        Pattern::Tuple(items) | Pattern::Or(items) | Pattern::Wrap(_, items) => {
+            for &item in items {
+                walk_pattern(ctx, env, item);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for f in fields {
+                if let Some(p) = f.pattern {
+                    walk_pattern(ctx, env, p);
+                }
+            }
+        }
+        Pattern::Slice { elements, .. } => {
+            for &elem in elements {
+                walk_pattern(ctx, env, elem);
+            }
+        }
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => {
+            walk_pattern(ctx, env, *binding);
+        }
+        Pattern::Wildcard
+        | Pattern::Unit
+        | Pattern::Binding(..)
+        | Pattern::Literal(_)
+        | Pattern::Range { .. }
+        | Pattern::RangeBind { .. }
+        | Pattern::Rest(_)
+        | Pattern::Constructor(_, None)
+        | Pattern::Type(_)
+        | Pattern::TypeBinding(_) => {}
+    }
 }

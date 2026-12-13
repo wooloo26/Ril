@@ -1,6 +1,5 @@
 -- Token stream cursor with `sub`-sealed Pack/Unpack bounds invariant, `FileKind`, and lookahead helpers.
 
-use std/array
 use pkg/span::(SourceFile)
 use pkg/span as SpanMod
 use pkg/token

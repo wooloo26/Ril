@@ -1,5 +1,5 @@
 use std::{
-    io::Write as _,
+    io::{IsTerminal as _, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
     time::SystemTime,
@@ -82,6 +82,51 @@ pub(crate) fn compiler_for(
         Some(dir) => Driver.with_disk_cache(options, dir),
         None => Driver.with_options(options),
     }
+}
+
+pub(crate) fn resolve_incremental_dir(
+    explicit: Option<PathBuf>,
+    no_incremental: bool,
+    target: &Path,
+) -> Option<PathBuf> {
+    if no_incremental {
+        return None;
+    }
+    if let Some(dir) = explicit {
+        return Some(dir);
+    }
+    let abs = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    let start = if abs.is_file() {
+        abs.parent().unwrap_or(&abs)
+    } else {
+        abs.as_path()
+    };
+    let mut outermost_root: Option<PathBuf> = None;
+    for ancestor in start.ancestors() {
+        if ancestor.join("ril.toml").is_file() {
+            outermost_root = Some(ancestor.to_path_buf());
+        }
+        if ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    outermost_root.map(|root| root.join("target").join("ril-cache"))
+}
+
+pub(crate) fn render_compile_errors(
+    diagnostics: &[Diagnostic],
+    compiler: &lang_driver::Compiler,
+    package: &lang_test::VirtualPackage,
+    message_format: MessageFormat,
+) -> Result<ExitCode, String> {
+    let sources = compiler.sources_for(package);
+    let use_color = std::io::stderr().is_terminal();
+    for diagnostic in diagnostics {
+        render_diagnostic(diagnostic, &sources, message_format, use_color)?;
+    }
+    Ok(ExitCode::FAILURE)
 }
 
 pub(crate) fn ordered_lint_overrides(

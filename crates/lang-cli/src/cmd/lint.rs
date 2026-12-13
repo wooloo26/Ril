@@ -12,7 +12,7 @@ use lang_test::Unit;
 
 use crate::common::{
     MessageFormat, compiler_for, prepare_lint_targets, render_diagnostic, render_lint_diagnostic,
-    resolve_target_lint_config,
+    resolve_incremental_dir, resolve_target_lint_config,
 };
 
 #[derive(Args)]
@@ -34,6 +34,8 @@ pub(crate) struct LintArgs {
     pub(crate) message_format: MessageFormat,
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    #[arg(long, conflicts_with = "incremental")]
+    pub(crate) no_incremental: bool,
     #[arg(long)]
     pub(crate) list_rules: bool,
     #[arg(long)]
@@ -74,7 +76,12 @@ pub(crate) fn run(
     };
 
     let t_all = Instant::now();
-    let compiler = compiler_for(false, OptLevel::None, args.incremental);
+    let cache_anchor = prepared
+        .targets
+        .first()
+        .map_or_else(|| Path::new("."), PathBuf::as_path);
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, cache_anchor);
+    let compiler = compiler_for(false, OptLevel::None, cache_dir);
     let use_color = std::io::stderr().is_terminal();
     let cwd = std::env::current_dir().ok();
     let display_target = |p: &Path| -> String {

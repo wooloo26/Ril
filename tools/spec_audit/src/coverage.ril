@@ -1,6 +1,5 @@
 -- E0xxx traceability and bidirectional SPEC <-> codes.rs parity analysis.
 
-use std/array
 use std/fs
 use pkg/spec
 

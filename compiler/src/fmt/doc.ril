@@ -5,9 +5,6 @@
 -- - Indentation: 4 ASCII spaces
 -- - Line endings: LF only, single trailing newline, max 1 consecutive blank line
 
-use std/array
-use std/string
-
 -- Maximum target line width in Unicode scalar columns.
 pub meta let MAX_WIDTH: int = 100
 
@@ -219,11 +216,11 @@ fn copy_cmd(via c: Cmd) -> new Cmd {
 
 fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd, int) {
     match Array::pop(mut stack) {
-        Some(cmd) -> Some((copy_cmd(cmd), next_outer))
+        Some(cmd) -> Some(copy_cmd(cmd), next_outer)
         None ->
             if next_outer > 0 && in(next_outer - 1, 0..len(ref initial)) {
                 let next_i = next_outer - 1
-                Some((copy_cmd(initial[next_i]), next_i))
+                Some(copy_cmd(initial[next_i]), next_i)
             } else {
                 None
             }
@@ -236,14 +233,14 @@ fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> 
         if remaining < 0 {
             return false
         }
-        let Some((cmd, outer_after)) = fits_pop(mut stack, ref initial, next_outer) else {
+        let Some(cmd, outer_after) = fits_pop(mut stack, ref initial, next_outer) else {
             return true
         }
         match get_doc(ref arena, cmd.doc) {
             Doc::Empty -> recur(remaining, outer_after)
             Doc::Text(s) -> recur(remaining - len(s), outer_after)
             Doc::RawText(s) -> match String::split_once(s, "\n") {
-                Some((prefix, _)) -> {
+                Some(prefix, _) -> {
                     let rem_after = remaining - len(prefix)
                     cmd.mode == Mode::ForceFlat && rem_after >= 0
                 }
@@ -448,7 +445,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
                 pending_newlines = 0
                 Array::push(mut chunks, s)
                 match String::split_last_once(s, "\n") {
-                    Some((_, tail)) -> col = len(tail)
+                    Some(_, tail) -> col = len(tail)
                     None -> col += len(s)
                 }
                 emitted_any = true

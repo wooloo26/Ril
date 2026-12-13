@@ -170,6 +170,10 @@ impl Compiler {
     }
 
     pub fn execute_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput> {
+        // Pre-check in the parent process so compile-time diagnostics are returned as
+        // structured `Diagnostic` values (rendered with ariadne by the CLI) instead of
+        // plain-text worker stderr.
+        let _ = self.lower_arc(package)?;
         let executable = std::env::current_exe().map_err(failure)?;
         let temporary = tempfile::NamedTempFile::new().map_err(failure)?;
         let wire = PackageWire::from_package(package, self.options());

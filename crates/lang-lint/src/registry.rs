@@ -483,6 +483,26 @@ pub const REDUNDANT_IMPORT_ALIAS: LintDescriptor = LintDescriptor {
     tags: UNNECESSARY,
     is_pedantic: false,
 };
+pub const REDUNDANT_PRELUDE_IMPORT: LintDescriptor = LintDescriptor {
+    id: "redundant_prelude_import",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Hir,
+    summary: "Bare `use std/<m>` or `use std/set::Set` is redundant because `std/prelude` already re-exports it",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_VARIANT_PARENS: LintDescriptor = LintDescriptor {
+    id: "redundant_variant_parens",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Redundant inner parentheses in `V(())` or `V((a, b))`; write `V()` or `V(a, b)` directly",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 pub const REDUNDANT_PARENS: LintDescriptor = LintDescriptor {
     id: "redundant_parens",
     category: LintCategory::Style,
@@ -1134,6 +1154,8 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &IMPORT_ORDER,
     &DUPLICATE_IMPORT_MODULE,
     &REDUNDANT_IMPORT_ALIAS,
+    &REDUNDANT_PRELUDE_IMPORT,
+    &REDUNDANT_VARIANT_PARENS,
     &REDUNDANT_PARENS,
     &SHADOWED_LIVE_BINDING,
     &GLOB_IMPORT,

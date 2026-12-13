@@ -156,6 +156,10 @@ impl Compiler {
         self.cache.as_deref()
     }
 
+    pub fn sources_for(&self, pkg: &VirtualPackage) -> SourceMap {
+        prepare_inputs(pkg, self.cache.as_deref()).sources
+    }
+
     pub fn check(&self, pkg: &VirtualPackage, stage: Stage) -> Checked {
         if let Some(cache) = &self.cache {
             let prepared = prepare_inputs(pkg, Some(cache));
@@ -292,16 +296,22 @@ impl Compiler {
             },
             config_hash: sha256(&config.canonical_bytes()),
         };
-        let partial = self.analyze_partial(pkg);
-        if partial.diagnostics.is_empty()
+        if prepared.diagnostics.is_empty()
             && let Some(cache) = &self.cache
             && let Some(cached) = cache.get_lint(&lint_key)
         {
             return Linted {
-                partial,
+                partial: PartialAnalysis {
+                    sources: prepared.sources,
+                    typed: None,
+                    analysis: None,
+                    stage: "access",
+                    diagnostics: Vec::new(),
+                },
                 lint: (*cached).clone(),
             };
         }
+        let partial = self.analyze_partial(pkg);
         let target_files: BTreeSet<FileId> = prepared
             .valid
             .iter()
@@ -915,7 +925,14 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         type_meta,
         interface_blobs,
         diagnostics,
-        package_key: PackageKey::new(pkg.unit, pkg.entry.clone(), fingerprints),
+        package_key: PackageKey::new(
+            pkg.unit,
+            pkg.entry.clone(),
+            fingerprints,
+            pkg.allow_resources,
+            pkg.resource_roots.clone(),
+            pkg.resource_errors.clone(),
+        ),
         codegen_hashes,
     }
 }

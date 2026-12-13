@@ -3,8 +3,6 @@
 -- Guarantees an exact bijection between input `--` comments and emitted `--` comments,
 -- preserving comment text verbatim.
 
-use std/array
-use std/string
 use pkg/cst
 use pkg/fmt/doc as DocMod
 use pkg/fmt/doc::(DocArena, DocId)

@@ -85,10 +85,20 @@ pub(crate) struct PackageKey {
     pub(crate) unit: String,
     pub(crate) entry: PathBuf,
     pub(crate) files: Vec<FileFingerprint>,
+    pub(crate) allow_resources: bool,
+    pub(crate) resource_roots: BTreeMap<String, Vec<String>>,
+    pub(crate) resource_errors: BTreeMap<(String, String), String>,
 }
 
 impl PackageKey {
-    pub(crate) fn new(unit: Unit, entry: PathBuf, files: Vec<FileFingerprint>) -> Self {
+    pub(crate) fn new(
+        unit: Unit,
+        entry: PathBuf,
+        files: Vec<FileFingerprint>,
+        allow_resources: bool,
+        resource_roots: BTreeMap<String, Vec<String>>,
+        resource_errors: BTreeMap<(String, String), String>,
+    ) -> Self {
         let unit = match unit {
             Unit::Bin => "bin",
             Unit::Lib => "lib",
@@ -98,6 +108,9 @@ impl PackageKey {
             unit: unit.into(),
             entry,
             files,
+            allow_resources,
+            resource_roots,
+            resource_errors,
         }
     }
 }
@@ -535,10 +548,24 @@ impl IncrementalCache {
 fn compiler_fingerprint() -> &'static str {
     static FINGERPRINT: OnceLock<String> = OnceLock::new();
     FINGERPRINT.get_or_init(|| {
-        if let Ok(exe) = std::env::current_exe()
-            && let Ok(bytes) = fs::read(&exe)
-        {
-            return hex_digest(&sha256(&bytes));
+        if let Ok(exe) = std::env::current_exe() {
+            let canon = fs::canonicalize(&exe).unwrap_or(exe);
+            if let Ok(meta) = fs::metadata(&canon) {
+                let len = meta.len();
+                let modified_nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0u128, |d| d.as_nanos());
+                let payload = format!(
+                    "{}\0{}\0{}\0{}",
+                    env!("CARGO_PKG_VERSION"),
+                    canon.display(),
+                    len,
+                    modified_nanos
+                );
+                return hex_digest(&sha256(payload.as_bytes()));
+            }
         }
         env!("CARGO_PKG_VERSION").to_owned()
     })

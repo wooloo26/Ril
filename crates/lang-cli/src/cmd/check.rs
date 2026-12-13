@@ -10,7 +10,10 @@ use lang_driver::{OptLevel, infer_unit, load_package};
 use lang_source::diag::Severity;
 use lang_test::{Stage, Unit};
 
-use crate::common::{MessageFormat, compiler_for, display, render_diagnostic, watch_fingerprint};
+use crate::common::{
+    MessageFormat, compiler_for, display, render_diagnostic, resolve_incremental_dir,
+    watch_fingerprint,
+};
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
@@ -27,6 +30,8 @@ pub(crate) struct CheckArgs {
     pub(crate) opt_stack_promote: bool,
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    #[arg(long, conflicts_with = "incremental")]
+    pub(crate) no_incremental: bool,
     #[arg(long, value_enum, default_value = "human")]
     pub(crate) message_format: MessageFormat,
     #[arg(long)]
@@ -36,7 +41,8 @@ pub(crate) struct CheckArgs {
 }
 
 pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
-    let compiler = compiler_for(args.opt_stack_promote, OptLevel::None, args.incremental);
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
+    let compiler = compiler_for(args.opt_stack_promote, OptLevel::None, cache_dir);
     let run_once = || -> Result<ExitCode, String> {
         let t0 = Instant::now();
         let package = load_package(

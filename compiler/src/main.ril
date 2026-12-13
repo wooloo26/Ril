@@ -1,12 +1,10 @@
 -- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `parse`, `parse-check`, `fmt`).
 
-use std/array
 use std/env
 use std/fs
 use std/io
 use std/path
 use std/process
-use std/string
 use pkg/cst
 use pkg/diag
 use pkg/fmt/mod as Fmt
@@ -20,7 +18,7 @@ fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
     let mut stack: []str = [root]
     recur @diverge {
         let Some(dir) = Array::pop(mut stack) else {
-            return Ok(())
+            return Ok()
         }
         let entries = Fs::read_dir(dir)?
         recur 0..len(entries) as i {
@@ -363,7 +361,7 @@ fn format_single_file(
                 return 1
             }
             match Fs::write_text(f, out) {
-                Ok(()) -> 0
+                Ok() -> 0
                 Err(msg) -> {
                     Io::eprintln("error: failed to write {f}: {msg}")
                     2

@@ -99,7 +99,7 @@ pub fn parent(path: str) -> new ?str {
         return None
     }
     match String::split_last_once(p, "/") {
-        Some((dir, _)) -> {
+        Some(dir, _) -> {
             if dir == "" {
                 Some("/")
             } else {
@@ -117,7 +117,7 @@ pub fn file_name(path: str) -> new ?str {
         return None
     }
     match String::split_last_once(p, "/") {
-        Some((_, name)) -> {
+        Some(_, name) -> {
             if name == "" {
                 None
             } else {
@@ -132,7 +132,7 @@ pub fn file_name(path: str) -> new ?str {
 pub fn extension(path: str) -> new ?str {
     let name = file_name(path)?
     match String::split_last_once(name, ".") {
-        Some((stem, ext)) -> {
+        Some(stem, ext) -> {
             if stem == "" || ext == "" {
                 None
             } else {
@@ -147,7 +147,7 @@ pub fn extension(path: str) -> new ?str {
 pub fn file_stem(path: str) -> new ?str {
     let name = file_name(path)?
     match String::split_last_once(name, ".") {
-        Some((stem, ext)) -> {
+        Some(stem, ext) -> {
             if stem == "" || ext == "" {
                 Some(name)
             } else {
@@ -163,7 +163,7 @@ pub fn with_extension(path: str, ext: str) -> str {
     let p = normalize(path)
     let Some(name) = file_name(p) else { return p }
     let stem = match String::split_last_once(name, ".") {
-        Some((s, e)) -> {
+        Some(s, e) -> {
             if s == "" || e == "" {
                 name
             } else {

@@ -1,17 +1,14 @@
 -- Cross-language benchmark harness comparing Ril AOT against C (gcc -O3),
 -- Rust (rustc -O), and Python 3.
 
-use std/array
 use std/cli
 use std/env
 use std/fmt
 use std/fs
 use std/io
 use std/json
-use std/numeric
 use std/path
 use std/process
-use std/string
 use std/time
 use pkg/common
 
@@ -387,7 +384,7 @@ pkg fn run_compare_cli(
             match run_compare_one(cfg, bf) {
                 Ok(rec) -> {
                     let base_ms = match baseline?[rec.name] {
-                        Some((_, b)) -> Some(b)
+                        Some(_, b) -> Some(b)
                         None -> None
                     }
                     Io::println(format_compare_row(rec, base_ms, markdown))

@@ -1,8 +1,5 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-use std/array
-use std/string
-
 pub type SpecReport = .{
     codes: []str,
     code_fences: int,
@@ -86,7 +83,7 @@ pub fn extract_rust_codes(src: str) -> new []str {
 
 fn fence_language(info: str) -> str {
     match String::split_once(info, " ") {
-        Some((first, _)) -> first
+        Some(first, _) -> first
         None -> info
     }
 }

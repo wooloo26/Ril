@@ -250,7 +250,7 @@ fn path_key(path: []str, count: int) -> str {
 fn drain_table(mut cur: [str: Value]) -> new [str: Value] {
     let mut s: [str: Value] = [:]
     recur {
-        if let Some((ck, cv)) = Map::pop_entry(mut cur) {
+        if let Some(ck, cv) = Map::pop_entry(mut cur) {
             s[ck] = cv
             recur()
         }

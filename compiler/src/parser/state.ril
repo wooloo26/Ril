@@ -1,7 +1,6 @@
 -- Core parser state, transactional checkpoint/rollback, and shared delimiter, layout,
 -- mode, operator, and identifier parsing primitives.
 
-use std/array
 use pkg/ast/arena
 use pkg/ast/arena::(Ast, AstLen)
 use pkg/ast/ids::(Mode, Name)
@@ -371,13 +370,13 @@ pub fn separators(mut p: Parser) -> bool {
 -- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
 pub fn peek_binary_op(via p: Parser) -> new ?(str, int) {
     match {
-        at_glue3(p, Kind::Lt, Kind::Lt, Kind::Eq) -> return Some(("<<=", 3))
-        at_glue3(p, Kind::Gt, Kind::Gt, Kind::Eq) -> return Some((">>=", 3))
-        at_glue(p, Kind::Lt, Kind::Lt) -> return Some(("<<", 2))
-        at_glue(p, Kind::Gt, Kind::Gt) -> return Some((">>", 2))
-        at_glue(p, Kind::Lt, Kind::Eq) -> return Some(("<=", 2))
-        at_glue(p, Kind::Gt, Kind::Eq) -> return Some((">=", 2))
-        at_glue(p, Kind::Question, Kind::Question) -> return Some(("??", 2))
+        at_glue3(p, Kind::Lt, Kind::Lt, Kind::Eq) -> return Some("<<=", 3)
+        at_glue3(p, Kind::Gt, Kind::Gt, Kind::Eq) -> return Some(">>=", 3)
+        at_glue(p, Kind::Lt, Kind::Lt) -> return Some("<<", 2)
+        at_glue(p, Kind::Gt, Kind::Gt) -> return Some(">>", 2)
+        at_glue(p, Kind::Lt, Kind::Eq) -> return Some("<=", 2)
+        at_glue(p, Kind::Gt, Kind::Eq) -> return Some(">=", 2)
+        at_glue(p, Kind::Question, Kind::Question) -> return Some("??", 2)
         _ -> ()
     }
     let op = match current(p).kind {
@@ -410,7 +409,7 @@ pub fn peek_binary_op(via p: Parser) -> new ?(str, int) {
         Kind::Keyword(Kw::As) -> "as"
         _ -> return None
     }
-    Some((op, 1))
+    Some(op, 1)
 }
 
 -- Constructs a diagnostic at `sp`.
@@ -497,7 +496,7 @@ pub fn at_end(via p: Parser, close_txt: str) -> bool {
 pub fn close_delim(mut p: Parser, close_txt: str) -> new !<(), Diagnostic> {
     let _ = require_text(mut p, close_txt)?
     let _ = Array::pop(mut p.delimiters)
-    Ok(())
+    Ok()
 }
 
 -- Parses a comma-separated list terminated by `close_txt`, allowing trailing commas and newlines.
@@ -531,7 +530,7 @@ pub fn enter_nested(mut p: Parser) -> new !<(), Diagnostic> {
         return Err(unexpected(ref p, "source nesting exceeds the parser limit"))
     }
     p.depth += 1
-    Ok(())
+    Ok()
 }
 
 -- Decrements the recursion nesting counter after `enter_nested`.

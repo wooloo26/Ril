@@ -1,6 +1,5 @@
 -- Public entry points for the self-hosted Ril v0.1.0 parser.
 
-use std/array
 use pkg/ast/arena::(Ast)
 use pkg/diag::(Diagnostic)
 use pkg/parser/core

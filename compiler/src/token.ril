@@ -1,6 +1,5 @@
 -- Lexical token kinds, keywords, primitives, trivia, and identifier classifiers.
 
-use std/string
 use pkg/span::(SourceFile, Span)
 use pkg/span as SpanMod
 
@@ -505,15 +504,15 @@ fn amp_sigil_modifier_at(
         Kind::Caret -> {
             if idx + 2 < n && tokens[idx + 2].tight_left &&
                 tokens[idx + 2].kind == Kind::Keyword(Kw::Mut) {
-                Some((SigilModifier::StateSharedMut, 3))
+                Some(SigilModifier::StateSharedMut, 3)
             } else {
                 None
             }
         }
-        Kind::Keyword(Kw::Return) -> Some((SigilModifier::StateReturn, 2))
+        Kind::Keyword(Kw::Return) -> Some(SigilModifier::StateReturn, 2)
         Kind::Ident(IdentKind::Value) -> match token_text(source, next) {
-            "capture" -> Some((SigilModifier::StateCapture, 2))
-            "up" -> Some((SigilModifier::StateUp, 2))
+            "capture" -> Some(SigilModifier::StateCapture, 2)
+            "up" -> Some(SigilModifier::StateUp, 2)
             _ -> None
         }
         _ -> None
@@ -538,17 +537,17 @@ pub fn sigil_modifier_at(
     match tok.kind {
         Kind::Caret -> {
             if next.kind == Kind::Keyword(Kw::Mut) {
-                Some((SigilModifier::SharedMut, 2))
+                Some(SigilModifier::SharedMut, 2)
             } else {
                 None
             }
         }
         Kind::Amp -> amp_sigil_modifier_at(tokens, source, idx)
         Kind::At -> match next.kind {
-            Kind::Keyword(Kw::Fn) -> Some((SigilModifier::EffectFn, 2))
+            Kind::Keyword(Kw::Fn) -> Some(SigilModifier::EffectFn, 2)
             Kind::Ident(IdentKind::Value) -> {
                 if token_text(source, next) == "io" {
-                    Some((SigilModifier::EffectIo, 2))
+                    Some(SigilModifier::EffectIo, 2)
                 } else {
                     None
                 }
@@ -557,7 +556,7 @@ pub fn sigil_modifier_at(
                 if amp_sigil_modifier_at(tokens, source, idx + 1) != None {
                     None
                 } else {
-                    Some((SigilModifier::EffectAndState, 2))
+                    Some(SigilModifier::EffectAndState, 2)
                 }
             }
             _ -> None

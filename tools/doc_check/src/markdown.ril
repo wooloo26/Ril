@@ -1,10 +1,7 @@
 -- Pure-Ril Markdown structural checker (MD001-MD004) and local link/anchor resolver.
 
-use std/array
 use std/fs
-use std/numeric
 use std/path
-use std/string
 use pkg/ebnf
 
 pub type Link = .{
@@ -309,7 +306,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
             match {
                 !in_fence -> {
                     let next_lang = match String::split_once(info, " ") {
-                        Some((first, _)) -> first
+                        Some(first, _) -> first
                         None -> info
                     }
                     if next_lang == "" {
@@ -449,11 +446,11 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read -> new []Ebnf::Di
                 recur(li + 1)
             }
             let (raw_path_part, fragment) = match String::split_once(target, "#") {
-                Some((p, f)) -> (p, Some(percent_decode(f)))
+                Some(p, f) -> (p, Some(percent_decode(f)))
                 None -> (target, None)
             }
             let clean_path_part = match String::split_once(raw_path_part, "?") {
-                Some((p, _)) -> percent_decode(p)
+                Some(p, _) -> percent_decode(p)
                 None -> percent_decode(raw_path_part)
             }
             let resolved_raw = match {

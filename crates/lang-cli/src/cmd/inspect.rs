@@ -25,6 +25,8 @@ pub(crate) struct InspectArgs {
     pub(crate) includes: Vec<String>,
     #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
     pub(crate) incremental: Option<PathBuf>,
+    #[arg(long, conflicts_with = "incremental")]
+    pub(crate) no_incremental: bool,
     #[arg(long)]
     pub(crate) pretty: bool,
     #[arg(long)]
@@ -73,7 +75,12 @@ pub(crate) fn run(args: InspectArgs) -> Result<ExitCode, String> {
         Ok(pkg) => pkg,
         Err(err) => return Ok(emit_fatal(&err, args.pretty)),
     };
-    let compiler = compiler_for(false, OptLevel::None, args.incremental);
+    let cache_dir = if args.no_incremental {
+        None
+    } else {
+        args.incremental
+    };
+    let compiler = compiler_for(false, OptLevel::None, cache_dir);
     let report = compiler.inspect_package(&package, &query);
     println!("{}", report.to_json(args.pretty));
     if args.fail_on_error && !report.ok {

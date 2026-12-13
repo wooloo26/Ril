@@ -1,16 +1,13 @@
 -- Default Ril-only benchmark runner over `benches/*.ril`.
 
-use std/array
 use std/cli
 use std/env
 use std/fmt
 use std/fs
 use std/io
 use std/json
-use std/numeric
 use std/path
 use std/process
-use std/string
 use std/time
 use pkg/common
 
@@ -176,7 +173,7 @@ pkg fn run_bench_cli(
                     let min_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.min_ms, 2), 8)
                     let name_col = Fmt::pad_right(res.name, 26)
                     let delta = match baseline?[res.name] {
-                        Some((_, base_run)) -> format_delta(res.median_ms, base_run)
+                        Some(_, base_run) -> format_delta(res.median_ms, base_run)
                         None -> ""
                     }
                     let gc_txt = format_gc_suffix(res.gc)

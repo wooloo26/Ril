@@ -26,18 +26,14 @@ pub fn run(ctx: &mut LintContext<'_>) {
         return;
     };
 
-    // Build full set of referenced DefinitionIds and ScopeIds across the entire HIR program.
+    // Build full set of referenced DefinitionIds across the entire HIR program.
     let mut referenced_defs: BTreeSet<DefinitionId> = BTreeSet::new();
-    let mut referenced_scopes: BTreeSet<lang_hir::ScopeId> = BTreeSet::new();
     let mut ref_spans_by_file: BTreeMap<FileId, Vec<(Span, Resolution)>> = BTreeMap::new();
     for (&span, &res) in hir.resolutions() {
         if let Some(def) = res.definition()
             && hir.definition(def).name.span != span
         {
             referenced_defs.insert(def);
-        }
-        if let Some(scope) = res.module() {
-            referenced_scopes.insert(scope);
         }
         ref_spans_by_file
             .entry(span.file)
@@ -54,20 +50,19 @@ pub fn run(ctx: &mut LintContext<'_>) {
         let src = ctx.source_text(file_id);
         let is_executable = file.kind == lang_syntax::parser::FileKind::Executable;
 
+        let file_path = file.path.to_string_lossy().replace('\\', "/");
+        let file_refs = ref_spans_by_file
+            .get(&file_id)
+            .map_or(&[][..], Vec::as_slice);
         let env = HirEnv {
             hir,
             file_id,
             ast: &ast,
             src,
+            file_refs,
+            file_path: &file_path,
         };
-        check_imports_in_block(
-            ctx,
-            env,
-            &ast.items,
-            &referenced_defs,
-            &referenced_scopes,
-            ref_spans_by_file.get(&file_id).map_or(&[], Vec::as_slice),
-        );
+        check_imports_in_block(ctx, env, &ast.items, &referenced_defs);
 
         let mut outer_live: BTreeMap<String, Span> = BTreeMap::new();
         for &stmt_id in &ast.items {
@@ -84,19 +79,95 @@ pub fn run(ctx: &mut LintContext<'_>) {
     }
 }
 
+fn is_stdlib_non_test_file_hir(hir: &Program, file_id: FileId, file_path: &str) -> bool {
+    if hir.is_stdlib_file(file_id) {
+        return true;
+    }
+    let under_std = file_path.starts_with("std/") || file_path.contains("/std/");
+    let under_std_tests = file_path.starts_with("std/tests/") || file_path.contains("/std/tests/");
+    under_std && !under_std_tests
+}
+
+fn is_standalone_line(src: &str, span: Span) -> bool {
+    let bytes = src.as_bytes();
+    let Some(body) = src.get(span.start..span.end) else {
+        return false;
+    };
+    if body.contains('\n') || body.contains("--") {
+        return false;
+    }
+    let mut i = span.start;
+    while i > 0 {
+        i -= 1;
+        match bytes.get(i) {
+            Some(b'\n') | None => break,
+            Some(b' ' | b'\t') => {}
+            Some(_) => return false,
+        }
+    }
+    let mut j = span.end;
+    while let Some(&b) = bytes.get(j) {
+        match b {
+            b'\n' => break,
+            b'\r' if bytes.get(j + 1) == Some(&b'\n') => break,
+            b' ' | b'\t' => j += 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
+    if !imp.modules.is_empty() {
+        return None;
+    }
+    let [root, module] = imp.file.as_deref()? else {
+        return None;
+    };
+    if root.value != "std" {
+        return None;
+    }
+    match &imp.target {
+        ImportTarget::Module(None)
+            if matches!(
+                module.value.as_str(),
+                "array"
+                    | "bytes"
+                    | "map"
+                    | "math"
+                    | "meta"
+                    | "numeric"
+                    | "options"
+                    | "results"
+                    | "set"
+                    | "string"
+            ) =>
+        {
+            Some(format!("std/{}", module.value))
+        }
+        ImportTarget::Items(items)
+            if module.value == "set"
+                && matches!(items.as_slice(), [(name, None)] if name.value == "Set") =>
+        {
+            Some("std/set::Set".to_owned())
+        }
+        _ => None,
+    }
+}
+
 fn check_imports_in_block(
     ctx: &mut LintContext<'_>,
     env: HirEnv<'_>,
     stmts: &[StmtId],
     referenced_defs: &BTreeSet<DefinitionId>,
-    _referenced_scopes: &BTreeSet<lang_hir::ScopeId>,
-    file_refs: &[(Span, Resolution)],
 ) {
     let HirEnv {
         hir,
         file_id,
         ast,
         src,
+        file_refs,
+        file_path,
     } = env;
     let mut seen_modules: BTreeMap<(Visibility, String, bool), Span> = BTreeMap::new();
     for &stmt_id in stmts {
@@ -195,6 +266,41 @@ fn check_imports_in_block(
                 }
             }
             _ => {}
+        }
+
+        // `redundant_prelude_import`: private bare `use std/<m>` for prelude-reexported
+        // modules or `use std/set::Set` is redundant outside non-test stdlib files.
+        // Short-circuits `unused_import` so the same line never emits two diagnostics.
+        if vis == Visibility::Private
+            && !is_stdlib_non_test_file_hir(hir, file_id, file_path)
+            && let Some(label) = redundant_prelude_import_label(imp)
+        {
+            if ctx.may_fire(&registry::REDUNDANT_PRELUDE_IMPORT) {
+                let mut report = ctx.report(
+                    &registry::REDUNDANT_PRELUDE_IMPORT,
+                    spanned.span,
+                    format!("`{label}` is already re-exported by `std/prelude`"),
+                );
+                report = report.with_help("remove this redundant `use` statement");
+                if is_standalone_line(src, spanned.span) {
+                    let remove_span = line_removal_span(src, spanned.span);
+                    let fix = Fix {
+                        id: format!(
+                            "redundant_prelude_import:{}:{}",
+                            file_id.0, spanned.span.start
+                        ),
+                        title: format!("Remove redundant prelude import `{label}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: true,
+                        edits: vec![TextEdit::new(remove_span, "")],
+                        delta: None,
+                    };
+                    let _ = report.with_fix(fix);
+                }
+            }
+            continue;
         }
 
         // `unused_import`: exempt `pub use` and `pkg use` re-exports!
@@ -320,6 +426,7 @@ fn walk_stmt(
         file_id,
         ast,
         src,
+        ..
     } = env;
     let spanned = ast.stmt(stmt_id);
     let stmt = &spanned.value;
@@ -483,6 +590,7 @@ fn walk_stmt(
         }
         StmtKind::Sub { name, items } => {
             let sub_is_private = inside_private_sub || stmt.visibility == Visibility::Private;
+            check_imports_in_block(ctx, env, items, referenced_defs);
             let mut sub_live = BTreeMap::new();
             for &item in items {
                 walk_stmt(

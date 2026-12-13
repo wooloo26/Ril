@@ -1,9 +1,6 @@
 -- Ril v0.1.0 lexer with full trivia preservation, nested string interpolation,
 -- and strict forward-progress error recovery.
 
-use std/array
-use std/bytes
-use std/string
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/span::(SourceFile)
@@ -164,7 +161,7 @@ fn check_literal_newline(via st: LexerState) -> new !<(), Diagnostic> {
     match top_mode(ref st) {
         Some(LexMode::Interpolation(start, _, _)) ->
             Err(make_err(ref st, Code::E0112, start, "interpolation crosses a line boundary"))
-        _ -> Ok(())
+        _ -> Ok()
     }
 }
 
@@ -247,7 +244,7 @@ fn scan_number(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
         return Err(make_err(ref st, Code::E0111, start, "malformed numeric literal"))
     }
     emit(mut st, if is_float { Kind::Float } else { Kind::Int }, start)
-    Ok(())
+    Ok()
 }
 
 fn scan_escape_unicode(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
@@ -270,17 +267,17 @@ fn scan_escape_unicode(mut st: LexerState, start: int) -> new !<(), Diagnostic> 
     if !closed || !in(digits, 1..=6) || String::from_scalar(value) == None {
         return Err(make_err(ref st, Code::E0109, start, "invalid Unicode scalar escape"))
     }
-    Ok(())
+    Ok()
 }
 
 fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> new !<(), Diagnostic> {
     let code = if kind == EscapeKind::Bytes { Code::E0110 } else { Code::E0108 }
     let cp = bump_scalar(mut st)
     if cp == '\\' || cp == '"' || cp == 'n' || cp == 'r' || cp == 't' || cp == '0' {
-        return Ok(())
+        return Ok()
     }
     if cp == '\'' && kind == EscapeKind::Char {
-        return Ok(())
+        return Ok()
     }
     if cp == 'x' && kind == EscapeKind::Bytes {
         recur 0..2 as k {
@@ -292,7 +289,7 @@ fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> new !<(), Di
                 _ -> return Err(make_err(ref st, code, start, "byte escape needs two hex digits"))
             }
         }
-        return Ok(())
+        return Ok()
     }
     if cp == 'u' && kind != EscapeKind::Bytes && Bytes::eat_byte(mut st.cur, '{') {
         return scan_escape_unicode(mut st, start)
@@ -317,7 +314,7 @@ fn scan_raw(mut st: LexerState, start: int, hashes: int, is_bytes: bool) -> new 
         }
         if Bytes::eat(mut st.cur, end_pat) {
             emit(mut st, if is_bytes { Kind::RawBytes } else { Kind::RawString }, start)
-            return Ok(())
+            return Ok()
         }
         let offset = Bytes::pos(ref st.cur)
         let cp = bump_scalar(mut st)
@@ -341,7 +338,7 @@ fn scan_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
         match {
             cp == '"' -> {
                 emit(mut st, Kind::Bytes, start)
-                Ok(())
+                Ok()
             }
             cp == '\n' ||
                 cp == '\r' -> Err(make_err(ref st, Code::E0107, start, "unterminated byte literal"))
@@ -384,7 +381,7 @@ fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
     }
     if Bytes::eat_byte(mut st.cur, '\'') {
         emit(mut st, Kind::Char, start)
-        return Ok(())
+        return Ok()
     }
     let (next_cp, _) = peek_cp(ref st)
     if next_cp < 0 || next_cp == '\n' || next_cp == '\r' {
@@ -442,7 +439,7 @@ fn scan_string_mode(mut st: LexerState) -> new !<(), Diagnostic> {
                 Bytes::advance(mut st.cur, 1)
                 emit(mut st, Kind::StringEnd, offset)
                 let _ = Array::pop(mut st.modes)
-                Ok(())
+                Ok()
             }
             cp == '\\' -> {
                 Bytes::advance(mut st.cur, 1)
@@ -457,7 +454,7 @@ fn scan_string_mode(mut st: LexerState) -> new !<(), Diagnostic> {
                 Bytes::advance(mut st.cur, 1)
                 emit(mut st, Kind::InterpolationStart, offset)
                 Array::push(mut st.modes, LexMode::Interpolation(offset, 0, false))
-                Ok(())
+                Ok()
             }
             cp == '}' -> {
                 if Bytes::eat(mut st.cur, bytes"}}") {
@@ -490,15 +487,15 @@ fn scan_ident_or_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> 
     let word = SpanMod::slice(st.source, start, Bytes::pos(ref st.cur))
     if word == "true" || word == "false" {
         emit(mut st, Kind::Bool, start)
-        return Ok(())
+        return Ok()
     }
     if let Some(kw) = Token::kw_parse(word) {
         emit(mut st, Kind::Keyword(kw), start)
-        return Ok(())
+        return Ok()
     }
     if let Some(prim) = Token::prim_parse(word) {
         emit(mut st, Kind::Primitive(prim), start)
-        return Ok(())
+        return Ok()
     }
     let kind = match Token::word_kind(word) {
         Some(Word::Value) -> Kind::Ident(IdentKind::Value)
@@ -508,7 +505,7 @@ fn scan_ident_or_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> 
         _ -> return Err(make_err(ref st, Code::E0102, start, "malformed identifier"))
     }
     emit(mut st, kind, start)
-    Ok(())
+    Ok()
 }
 
 fn try_multi_char(mut st: LexerState, start: int) -> bool {
@@ -609,7 +606,7 @@ fn is_space_or_tab(b: int) -> bool {
 fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
     let start = Bytes::pos(ref st.cur)
     if Bytes::is_eof(ref st.cur) {
-        return Ok(())
+        return Ok()
     }
     let (cp, _) = peek_cp(ref st)
     if cp == ' ' || cp == '\t' {
@@ -621,13 +618,13 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
                 span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
             },
         )
-        return Ok(())
+        return Ok()
     }
     if cp == '\n' {
         check_literal_newline(ref st)?
         Bytes::advance(mut st.cur, 1)
         emit(mut st, Kind::Newline, start)
-        return Ok(())
+        return Ok()
     }
     if Bytes::eat(mut st.cur, bytes"--") {
         Bytes::skip_until_byte(mut st.cur, '\n')
@@ -638,14 +635,14 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
                 span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
             },
         )
-        return Ok(())
+        return Ok()
     }
     if is_disallowed_cp(cp) {
         let _ = bump_scalar(mut st)
         return Err(make_err(ref st, Code::E0105, start, "disallowed source character"))
     }
     if update_interpolation_mode(mut st, start, cp)? {
-        return Ok(())
+        return Ok()
     }
     if is_ascii_digit(cp) {
         return scan_number(mut st, start)
@@ -661,17 +658,17 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
     if Bytes::eat_byte(mut st.cur, '"') {
         emit(mut st, Kind::StringStart, start)
         Array::push(mut st.modes, LexMode::String(start))
-        return Ok(())
+        return Ok()
     }
     if Bytes::eat_byte(mut st.cur, '\'') {
         return scan_char_lit(mut st, start)
     }
     if try_multi_char(mut st, start) {
-        return Ok(())
+        return Ok()
     }
     let _ = bump_scalar(mut st)
     emit(mut st, single_char_kind(cp), start)
-    Ok(())
+    Ok()
 }
 
 fn recover_after_error(mut st: LexerState, before: int) -> () {

@@ -1,6 +1,5 @@
 -- Standalone native Ril specification, codes.rs parity, E0xxx traceability, and stdlib doc auditor.
 
-use std/array
 use std/cli
 use std/env
 use std/fs
@@ -9,7 +8,6 @@ use std/json
 use std/os
 use std/path
 use std/process
-use std/string
 use std/time
 use pkg/coverage
 use pkg/spec

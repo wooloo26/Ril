@@ -3,8 +3,6 @@
 
 -- Self-hosted Ril v0.1.0 recursive-descent parser (paths, storage, patterns, types, expressions, declarations).
 
-use std/array
-use std/string
 use pkg/ast/arena
 use pkg/ast/ids
 use pkg/ast/ids::(
@@ -642,7 +640,7 @@ fn parse_guarded_type_slot(
     State::layout(mut p)
     State::continue_lines(mut p, \ref pr, idx -> is_token_kind_at(ref pr, idx, Kind::PipeGt))
     if !State::is_text(ref p, "|>") {
-        return Ok((base, []))
+        return Ok(base, [])
     }
     let first_pipe_span = cur_span(ref p)
     var all_named = true
@@ -686,7 +684,7 @@ fn parse_guarded_type_slot(
             }
             recur(i + 1)
         }
-        return Ok((base, paths))
+        return Ok(base, paths)
     }
     let start = match base {
         Some(id) -> SpanMod::copy_span(Arena::ty(ref p.ast, id).span)
@@ -697,7 +695,7 @@ fn parse_guarded_type_slot(
         join_last(ref p, start),
         TypeNode::Refined(base, preds),
     )
-    Ok((Some(refined), []))
+    Ok(Some(refined), [])
 }
 
 fn parse_guard_only_type(mut p: Parser) -> new !<TypeId, Diagnostic> {
@@ -1532,7 +1530,7 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
                 ),
             )
         }
-        Ok((storage_span, storage, ty))
+        Ok(storage_span, storage, ty)
     })?
     let count = len(elements)
     match count {
@@ -1634,7 +1632,7 @@ fn parse_callable_pattern(mut p: Parser, is_ctl: bool) -> new !<TypeNode, Diagno
         let parsed = State::parse_list(mut p, ")", \mut pr -> {
             let (mode, _) = State::parse_mode_spanned(mut pr, pmodes)
             let ty = parse_type_expr(mut pr, true)?
-            Ok((mode, ty))
+            Ok(mode, ty)
         })?
         (false, parsed)
     }
@@ -2250,20 +2248,20 @@ meta let PREC_UNARY: int = 14
 
 fn precedence(op: str) -> new ?(int, Assoc) {
     match op {
-        "*" | "/" | "%" -> Some((13, Assoc::Left))
-        "+" | "-" -> Some((12, Assoc::Left))
-        "<<" | ">>" -> Some((11, Assoc::Left))
-        "&" -> Some((10, Assoc::Left))
-        "^" -> Some((9, Assoc::Left))
-        "|" -> Some((8, Assoc::Left))
-        ".." | "..=" -> Some((PREC_RANGE, Assoc::Non))
-        "|>" | "as" -> Some((PREC_PIPE, Assoc::Left))
-        "==" | "!=" | "<" | "<=" | ">" | ">=" -> Some((5, Assoc::Non))
-        "&&" -> Some((4, Assoc::Left))
-        "||" -> Some((3, Assoc::Left))
-        "??" -> Some((2, Assoc::Right))
+        "*" | "/" | "%" -> Some(13, Assoc::Left)
+        "+" | "-" -> Some(12, Assoc::Left)
+        "<<" | ">>" -> Some(11, Assoc::Left)
+        "&" -> Some(10, Assoc::Left)
+        "^" -> Some(9, Assoc::Left)
+        "|" -> Some(8, Assoc::Left)
+        ".." | "..=" -> Some(PREC_RANGE, Assoc::Non)
+        "|>" | "as" -> Some(PREC_PIPE, Assoc::Left)
+        "==" | "!=" | "<" | "<=" | ">" | ">=" -> Some(5, Assoc::Non)
+        "&&" -> Some(4, Assoc::Left)
+        "||" -> Some(3, Assoc::Left)
+        "??" -> Some(2, Assoc::Right)
         "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ->
-            Some((1, Assoc::Non))
+            Some(1, Assoc::Non)
         _ -> None
     }
 }
@@ -2347,13 +2345,13 @@ fn parse_expr_tail(
             (context.stop_at_as && State::at_kind(ref p, Kind::Keyword(Kw::As))) {
             return Ok(left)
         }
-        let Some((op_str, op_count)) = State::peek_binary_op(ref p) else {
+        let Some(op_str, op_count) = State::peek_binary_op(ref p) else {
             return Ok(left)
         }
         if context.static_only && is_static_forbidden_op(op_str) {
             return Ok(left)
         }
-        let Some((power, assoc)) = precedence(op_str) else {
+        let Some(power, assoc) = precedence(op_str) else {
             return Ok(left)
         }
         if power < min {
@@ -2687,7 +2685,7 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
         let expr = parse_expr(mut p)?
         State::skip_lines(mut p)
         State::close_delim(mut p, ")")?
-        return Ok((Member::Computed(expr), None))
+        return Ok(Member::Computed(expr), None)
     }
     if State::at_kind(ref p, Kind::Int) {
         let sp = cur_span(ref p)
@@ -2702,12 +2700,12 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
             )
         }
         let bumped = State::bump_span(mut p)
-        return Ok((Member::Index(State::owned_name_from_span(ref p, bumped)), None))
+        return Ok(Member::Index(State::owned_name_from_span(ref p, bumped)), None)
     }
     if State::at_kind(ref p, Kind::Float) {
         let sp = cur_span(ref p)
         let txt = State::text(ref p)
-        let Some((first, second)) = String::split_once(txt, ".") else {
+        let Some(first, second) = String::split_once(txt, ".") else {
             return Err(Diag::error(Code::E0120, sp, "tuple index must be a plain decimal integer"))
         }
         if !all_ascii_digits(first) || !all_ascii_digits(second) {
@@ -2732,7 +2730,7 @@ fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), D
         )
     }
     let want_word = if type_member { None } else { Some(Word::Value) }
-    Ok((Member::Name(State::parse_name(mut p, want_word, false)?), None))
+    Ok(Member::Name(State::parse_name(mut p, want_word, false)?), None)
 }
 
 fn is_expr_literal_kind(k: Kind) -> bool {
@@ -3368,9 +3366,9 @@ fn parse_condition_item(mut p: Parser) -> new !<(ConditionItem, bool), Diagnosti
         State::require_text(mut p, "=")?
         State::skip_lines(mut p)
         let value = parse_expression(mut p, 5, State::default_expr_ctx())?
-        return Ok((ConditionItem::LetCond(mode, pat, value, join_last(ref p, start)), true))
+        return Ok(ConditionItem::LetCond(mode, pat, value, join_last(ref p, start)), true)
     }
-    Ok((ConditionItem::ExprCond(parse_expression(mut p, 5, State::default_expr_ctx())?), false))
+    Ok(ConditionItem::ExprCond(parse_expression(mut p, 5, State::default_expr_ctx())?), false)
 }
 
 fn parse_block(mut p: Parser) -> new !<ExprId, Diagnostic> {
@@ -3531,7 +3529,7 @@ fn parse_collection(mut p: Parser) -> new !<ExprId, Diagnostic> {
                     let more = State::parse_list(mut p, "]", \mut pr -> {
                         let k = parse_expr(mut pr)?
                         State::require_text(mut pr, ":")?
-                        Ok((k, parse_expr(mut pr)?))
+                        Ok(k, parse_expr(mut pr)?)
                     })?
                     Array::extend(mut entries, more)
                 } else {
@@ -4216,15 +4214,15 @@ fn parse_signature_where(
     let _ = State::separators(mut p)
     recur @diverge {
         if State::at_kind(ref p, Kind::Eof) || State::is_text(ref p, "{{") {
-            return Ok((helpers, proofs))
+            return Ok(helpers, proofs)
         }
         let is_proof = is_where_proof_start(ref p)
         if operation && !is_proof {
-            return Ok((helpers, proofs))
+            return Ok(helpers, proofs)
         }
         if !is_proof && len(ref helpers) == 0 && len(ref proofs) > 0 &&
             is_bodyless_stop_tok(ref p) {
-            return Ok((helpers, proofs))
+            return Ok(helpers, proofs)
         }
         if is_proof {
             let start = cur_span(ref p)
@@ -4247,7 +4245,7 @@ fn parse_signature_where(
                 if had_sep {
                     Cursor::set_pos(mut p.cur, before_sep)
                 }
-                return Ok((helpers, proofs))
+                return Ok(helpers, proofs)
             }
             if !had_sep && !State::is_text(ref p, "{{") && !State::is_text(ref p, "}}") {
                 return Err(State::unexpected(ref p, "expected a newline or semicolon"))
@@ -4502,7 +4500,7 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                     } else {
                         parse_path(mut pr, Angle::NoAngle, false)?
                     }
-                    Ok((st, path))
+                    Ok(st, path)
                 })?
             } else {
                 []
@@ -4725,7 +4723,7 @@ fn parse_nominal_type_payload(
                         ),
                     )
                 }
-                Ok((TypeKind::Nominal, rv, TypeDefinition::Sealed, []))
+                Ok(TypeKind::Nominal, rv, TypeDefinition::Sealed, [])
             }
             RepVisibility::Package ->
                 Err(
@@ -4782,7 +4780,7 @@ fn parse_nominal_type_payload(
                 Diag::error(Code::E0318, cur_span(ref pr), "untagged union is not a data type"),
             )
         }
-        Ok((storage_span, storage, ty))
+        Ok(storage_span, storage, ty)
     })?
     let full_span = join_last(ref p, opening)
     let count = len(elements)
@@ -4840,7 +4838,7 @@ fn parse_nominal_type_payload(
             ?? if len(guards) > 0 { SpanMod::copy_span(guards[0].span) } else { last_span(ref p) }
         return Err(Diag::error(Code::E0120, err_sp, "linear types cannot carry static invariants"))
     }
-    Ok((TypeKind::Nominal, rv, TypeDefinition::Data(final_ty), guards))
+    Ok(TypeKind::Nominal, rv, TypeDefinition::Data(final_ty), guards)
 }
 
 fn parse_data_type_definition(mut p: Parser) -> new !<TypeDefinition, Diagnostic> {
@@ -5208,7 +5206,7 @@ fn parse_import_item(mut p: Parser) -> new !<(Name, ?Name), Diagnostic> {
     } else {
         None
     }
-    Ok((name, alias))
+    Ok(name, alias)
 }
 
 fn parse_pipe_rhs(
@@ -5320,7 +5318,7 @@ fn parse_sum_constructor(
 
 fn check_tuple_elem_record_vis(via p: Parser, elem_ty: TypeId) -> new !<(), Diagnostic> {
     let TypeNode::Record(fields, _) = Arena::ty(ref p.ast, elem_ty).value else {
-        return Ok(())
+        return Ok()
     }
     recur 0..len(fields) as j {
         let f = fields[j]
@@ -5335,5 +5333,5 @@ fn check_tuple_elem_record_vis(via p: Parser, elem_ty: TypeId) -> new !<(), Diag
         }
         recur(j + 1)
     }
-    Ok(())
+    Ok()
 }

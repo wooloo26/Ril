@@ -97,7 +97,7 @@ fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
         if in(pos, 0..n) {
             let ch = pat[pos]
             if ch == ']' && len(ref ranges) > 0 {
-                return Ok((Node::Cls(neg, ranges), pos + 1))
+                return Ok(Node::Cls(neg, ranges), pos + 1)
             }
             var cur = pos + 1
             var lo = ch
@@ -271,7 +271,7 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     let last_seq = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
     Array::push(mut cur_alts, last_seq)
     let root = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
-    Ok((nodes, root))
+    Ok(nodes, root)
 }
 
 fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {

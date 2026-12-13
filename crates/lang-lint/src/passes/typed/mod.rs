@@ -133,6 +133,11 @@ pub(super) fn walk_stmt(
                 &fun.generics,
             );
             proofs::check_proof_placement(ctx, typed, ast, src, fun);
+            for p in &fun.signature.params {
+                if let Some(pat) = p.pattern {
+                    exprs::walk_pattern(ctx, env, pat);
+                }
+            }
             let helper_flags = clean_flags.reset_fn();
             for &h in &fun.helpers {
                 walk_stmt(ctx, env, h, helper_flags);
@@ -188,6 +193,7 @@ pub(super) fn walk_stmt(
                 ..
             } = binding.as_ref();
             let val_id = &val_id;
+            exprs::walk_pattern(ctx, env, *pattern);
             proofs::check_redundant_binding_proof_base_type(ctx, env, *pattern, *ty, guards);
             // `zero_binding_let`: non-wildcard irrefutable `let` pattern that introduces no names
             // (exempting unit must-consume linear types consumed by pattern, e.g. `let Token = ...`).
