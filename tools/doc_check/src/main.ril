@@ -8,6 +8,7 @@ use std/os
 use std/path
 use std/process
 use std/toml
+use pkg/diag
 use pkg/ebnf
 use pkg/markdown
 
@@ -101,18 +102,16 @@ fn collect_markdown_files(inputs: []str) @Fs::Read -> new !<[]str, str> {
     Ok(frozen)
 }
 
-fn render_diag(d: Ebnf::Diag, root: str) -> str {
+fn render_diag(d: Diag::Diag, root: str) -> str {
     let display = Path::relative_to(d.path, root) ?? d.path
     "{display}:{d.line}:{d.col}: {d.code}: {d.message}"
 }
 
 fn main() @io -> () {
     with Os::with_host
-    let raw_args = Env::args()
-    let argv: []str = if len(raw_args) > 1 {
-        raw_args[1..len(raw_args)]
-    } else {
-        []
+    let argv: []str = match Env::args() {
+        [_, ..rest] -> rest
+        _ -> []
     }
     let spec = Cli::Spec::(.{
         flags: ["help", "h"],
@@ -159,10 +158,10 @@ fn main() @io -> () {
             Process::exit(2)
         }
     }
-    let mut all_diags: []Ebnf::Diag = []
-    let (docs, blocks_snap): ([str: Markdown::Document], []Ebnf::CodeBlock) = {
+    let mut all_diags: []Diag::Diag = []
+    let (docs, blocks_snap): ([str: Markdown::Document], []Diag::CodeBlock) = {
         let mut dmap: [str: Markdown::Document] = [:]
-        let mut all_blocks: []Ebnf::CodeBlock = []
+        let mut all_blocks: []Diag::CodeBlock = []
         recur 0..len(selected) as si {
             let p = selected[si]
             match Fs::read_text(p) {
@@ -172,18 +171,11 @@ fn main() @io -> () {
                     Array::extend(mut all_blocks, doc.blocks)
                     dmap[p] = doc
                 }
-                Err(err) -> {
+                Err(err) ->
                     Array::push(
                         mut all_diags,
-                        Ebnf::Diag.{
-                            path: p,
-                            line: 1,
-                            col: 1,
-                            code: "IO001",
-                            message: "cannot read UTF-8 document: {err}",
-                        },
+                        Diag::make(p, 1, 1, "IO001", "cannot read UTF-8 document: {err}"),
                     )
-                }
             }
             recur(si + 1)
         }

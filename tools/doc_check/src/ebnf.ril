@@ -1,335 +1,92 @@
 -- Pure-Ril EBNF parser and cross-reference validator (EBNF001-EBNF003).
 
-pub type CodeBlock = .{
-    path: str,
-    line: int,
-    language: str,
-    content: str,
-    sections: []str,
-}
+use pkg/diag
+use pkg/ebnf_lexer
 
-pub type Diag = .{
-    path: str,
-    line: int,
-    col: int,
-    code: str,
-    message: str,
-}
-
-type RefUse = .{
+let type RefUse(.{
     name: str,
     line: int,
     col: int,
-}
+})
 
-type Production = .{
+let type Production(.{
     name: str,
     path: str,
     line: int,
     refs: []RefUse,
-}
+})
 
-type TokKind {
-    Name(str)
-    StrLit
-    CharClass(str)
-    Pipe
-    Star
-    Plus
-    LeftBracket
-    RightBracket
-    LeftBrace
-    RightBrace
-    LeftParen
-    RightParen
-    Eof
-}
-
-type Tok = .{
-    kind: TokKind,
-    line: int,
-    col: int,
-}
-
-fn is_ident_start(b: int) -> bool {
-    in(b, 65..=90) || in(b, 97..=122) || b == 95
-}
-
-fn is_ident_cont(b: int) -> bool {
-    is_ident_start(b) || in(b, 48..=57)
-}
-
-fn is_ws(b: int) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13
-}
-
--- Checks if `[...]` starting at `pos` is a compact lexical character class
--- (contains `-`, `\`, or `^` before the closing `]` with no whitespace).
-fn scan_char_class(data: bytes, pos: int) -> int {
-    let n = len(data)
-    recur pos + 1 as cur, false as has_meta, 0 as count {
-        if in(cur, 0..n) {
-            let b = data[cur]
-            match {
-                b == 93 && count > 0 -> if has_meta { cur + 1 } else { -1 }
-                is_ws(b) -> -1
-                b == 92 -> {
-                    let next = cur + 1
-                    if next >= n || data[next] == '\n' || data[next] == '\r' {
-                        -1
-                    } else {
-                        recur(next + 1, true, count + 1)
-                    }
-                }
-                _ -> {
-                    let next_meta = has_meta || b == 45 || b == 94
-                    recur(cur + 1, next_meta, count + 1)
-                }
-            }
-        } else {
-            -1
-        }
-    }
-}
-
-fn scan_string_end(data: bytes, start: int, quote: int) -> int {
-    let n = len(data)
-    recur start..n as cur..hi {
-        if in(cur, 0..hi) && data[cur] != quote && data[cur] != '\n' && data[cur] != '\r' {
-            recur((cur + 1)..hi)
-        } else {
-            cur
-        }
-    }
-}
-
-fn scan_ident_end(data: bytes, start: int) -> int {
-    let n = len(data)
-    recur start..n as cur..hi {
-        if in(cur, 0..hi) && is_ident_cont(data[cur]) {
-            recur((cur + 1)..hi)
-        } else {
-            cur
-        }
-    }
-}
-
-fn tokenize_body(
-    body: str,
-    start_line: int,
-    start_col: int,
-    path: str,
-    prod_name: str,
-) -> new !<[]Tok, Diag> {
-    let data = String::encode_utf8(body)
-    let n = len(data)
-    let frozen: []Tok = {
-        let mut toks: []Tok = []
-        let (end_line, end_col) = recur 0..n as i, start_line as line, start_col as col {
-            let b = data[i]
-            match {
-                b == '\n' -> recur(i + 1, line + 1, 1)
-                b == ' ' || b == '\t' || b == '\r' -> recur(i + 1, line, col + 1)
-                b == '|' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::Pipe, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '*' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::Star, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '+' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::Plus, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '(' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::LeftParen, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == ')' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::RightParen, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '{' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::LeftBrace, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '}' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::RightBrace, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == ']' -> {
-                    Array::push(mut toks, Tok.{ kind: TokKind::RightBracket, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '[' -> {
-                    let cc_end = scan_char_class(data, i)
-                    if cc_end > i {
-                        let text = Bytes::slice_utf8(data, i, cc_end)
-                        Array::push(
-                            mut toks,
-                            Tok.{ kind: TokKind::CharClass(text), line, col },
-                        )
-                        recur(cc_end, line, col + (cc_end - i))
-                    }
-                    Array::push(mut toks, Tok.{ kind: TokKind::LeftBracket, line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                b == '"' || b == '\'' -> {
-                    let cur = scan_string_end(data, i + 1, b)
-                    if !in(cur, i + 1..n) || data[cur] != b {
-                        return Err(Diag.{
-                            path,
-                            line,
-                            col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unterminated string literal",
-                        })
-                    }
-                    Array::push(mut toks, Tok.{ kind: TokKind::StrLit, line, col })
-                    recur(cur + 1, line, col + (cur + 1 - i))
-                }
-                is_ident_start(b) -> {
-                    let raw_cur = scan_ident_end(data, i + 1)
-                    if raw_cur > i {
-                        let name = Bytes::slice_utf8(data, i, raw_cur)
-                        Array::push(mut toks, Tok.{ kind: TokKind::Name(name), line, col })
-                        recur(raw_cur, line, col + (raw_cur - i))
-                    }
-                    let name = Bytes::slice_utf8(data, i, i + 1)
-                    Array::push(mut toks, Tok.{ kind: TokKind::Name(name), line, col })
-                    recur(i + 1, line, col + 1)
-                }
-                _ -> return Err(Diag.{
-                    path,
-                    line,
-                    col,
-                    code: "EBNF001",
-                    message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
-                })
-            }
-        } else {
-            (line, col)
-        }
-        Array::push(mut toks, Tok.{ kind: TokKind::Eof, line: end_line, col: end_col })
-        toks
-    }
-    Ok(frozen)
+type Closer {
+    Bracket
+    Brace
+    Paren
 }
 
 -- Iterative LL(1) validator for `choice ::= sequence ('|' sequence)*`,
 -- `sequence ::= term+`, `term ::= atom ('*' | '+')?`, collecting all nonterminal refs.
 fn validate_tokens(
-    toks: []Tok,
+    toks: []EbnfLexer::Tok,
     path: str,
     prod_name: str,
-) -> new !<[]RefUse, Diag> {
+) -> new !<[]RefUse, Diag::Diag> {
     let n = len(toks)
-    -- Stack of expected closing tokens: 1 = `]`, 2 = `}`, 3 = `)`
-    let mut closers: []int = []
+    let mut closers: []Closer = []
     let frozen: []RefUse = {
         let mut refs: []RefUse = []
         recur 0..n as idx, true as expect_atom {
             let tok = toks[idx]
             match tok.kind {
-                TokKind::Eof -> {
+                EbnfLexer::TokKind::Eof -> {
                     if expect_atom || len(ref closers) > 0 {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
-                        })
+                        return Err(ebnf_err(tok, "expected a valid expression or delimiter"))
                     }
                     recur(idx + 1, expect_atom)
                 }
-                TokKind::Name(name) -> {
-                    Array::push(mut refs, RefUse.{ name, line: tok.line, col: tok.col })
+                EbnfLexer::TokKind::Name(name) -> {
+                    Array::push(mut refs, RefUse::(.{ name, line: tok.line, col: tok.col }))
                     recur(idx + 1, false)
                 }
-                TokKind::StrLit | TokKind::CharClass(_) -> recur(idx + 1, false)
-                TokKind::LeftBracket -> {
-                    Array::push(mut closers, 1)
+                EbnfLexer::TokKind::StrLit | EbnfLexer::TokKind::CharClass(_) ->
+                    recur(idx + 1, false)
+                EbnfLexer::TokKind::LeftBracket -> {
+                    Array::push(mut closers, Closer::Bracket)
                     recur(idx + 1, true)
                 }
-                TokKind::LeftBrace -> {
-                    Array::push(mut closers, 2)
+                EbnfLexer::TokKind::LeftBrace -> {
+                    Array::push(mut closers, Closer::Brace)
                     recur(idx + 1, true)
                 }
-                TokKind::LeftParen -> {
-                    Array::push(mut closers, 3)
+                EbnfLexer::TokKind::LeftParen -> {
+                    Array::push(mut closers, Closer::Paren)
                     recur(idx + 1, true)
                 }
-                TokKind::RightBracket -> {
-                    if expect_atom || Array::pop(mut closers) != Some(1) {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unexpected ']'",
-                        })
-                    }
+                EbnfLexer::TokKind::RightBracket -> {
+                    expect_close(Closer::Bracket, "']'", expect_atom, tok)?
                     recur(idx + 1, false)
                 }
-                TokKind::RightBrace -> {
-                    if expect_atom || Array::pop(mut closers) != Some(2) {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unexpected '}}'",
-                        })
-                    }
+                EbnfLexer::TokKind::RightBrace -> {
+                    expect_close(Closer::Brace, "'}}'", expect_atom, tok)?
                     recur(idx + 1, false)
                 }
-                TokKind::RightParen -> {
-                    if expect_atom || Array::pop(mut closers) != Some(3) {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unexpected ')'",
-                        })
-                    }
+                EbnfLexer::TokKind::RightParen -> {
+                    expect_close(Closer::Paren, "')'", expect_atom, tok)?
                     recur(idx + 1, false)
                 }
-                TokKind::Pipe -> {
+                EbnfLexer::TokKind::Pipe -> {
                     if expect_atom {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unexpected '|'",
-                        })
+                        return Err(ebnf_err(tok, "unexpected '|'"))
                     }
                     recur(idx + 1, true)
                 }
-                TokKind::Star -> {
+                EbnfLexer::TokKind::Star -> {
                     if expect_atom {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unexpected '*'",
-                        })
+                        return Err(ebnf_err(tok, "unexpected '*'"))
                     }
                     recur(idx + 1, expect_atom)
                 }
-                TokKind::Plus -> {
+                EbnfLexer::TokKind::Plus -> {
                     if expect_atom {
-                        return Err(Diag.{
-                            path,
-                            line: tok.line,
-                            col: tok.col,
-                            code: "EBNF001",
-                            message: "invalid EBNF in {prod_name}: unexpected '+'",
-                        })
+                        return Err(ebnf_err(tok, "unexpected '+'"))
                     }
                     recur(idx + 1, expect_atom)
                 }
@@ -338,6 +95,22 @@ fn validate_tokens(
         refs
     }
     Ok(frozen)
+where
+    fn ebnf_err(tok: EbnfLexer::Tok, detail: str) -> Diag::Diag {
+        Diag::make(path, tok.line, tok.col, "EBNF001", "invalid EBNF in {prod_name}: {detail}")
+    }
+
+    fn expect_close(
+        expected: Closer,
+        label: str,
+        expect_atom: bool,
+        tok: EbnfLexer::Tok,
+    ) &up(mut closers) -> new !<(), Diag::Diag> {
+        if expect_atom || Array::pop(mut closers) != Some(expected) {
+            return Err(ebnf_err(tok, "unexpected {label}"))
+        }
+        Ok()
+    }
 }
 
 -- Matches a production header `Name ::= ...` at the start of a line.
@@ -346,10 +119,10 @@ fn match_production_header(line: str) -> new ?(str, str, int) {
     let Some(first) = Bytes::peek(ref c) else {
         return None
     }
-    if !is_ident_start(first) {
+    if !EbnfLexer::is_ident_start(first) {
         return None
     }
-    let name = Bytes::take_while_utf8(mut c, is_ident_cont)
+    let name = Bytes::take_while_utf8(mut c, EbnfLexer::is_ident_cont)
     Bytes::skip_while(mut c, \b -> b == ' ' || b == '\t')
     if Bytes::eat(mut c, bytes"::=") {
         let p = Bytes::pos(ref c)
@@ -359,7 +132,11 @@ fn match_production_header(line: str) -> new ?(str, str, int) {
     None
 }
 
-fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> () {
+fn parse_block(
+    block: Diag::CodeBlock,
+    mut prods: []Production,
+    mut diags: []Diag::Diag,
+) -> () {
     let lines = String::lines(block.content)
     let n = len(lines)
     var mut cur_body = String::builder()
@@ -410,13 +187,13 @@ fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> 
     if !has_any || saw_prefix_content {
         Array::push(
             mut diags,
-            Diag.{
-                path: block.path,
-                line: block.line,
-                col: 1,
-                code: "EBNF001",
-                message: "expected a Name ::= expression production",
-            },
+            Diag::make(
+                block.path,
+                block.line,
+                1,
+                "EBNF001",
+                "expected a Name ::= expression production",
+            ),
         )
     }
 
@@ -431,7 +208,7 @@ where
         col: int,
         name: str,
     ) &up(mut prods, mut diags) -> () {
-        let toks = match tokenize_body(body, line, col, block.path, name) {
+        let toks = match EbnfLexer::tokenize_body(body, line, col, block.path, name) {
             Ok(t) -> t
             Err(d) -> {
                 Array::push(mut diags, d)
@@ -439,31 +216,20 @@ where
             }
         }
         match validate_tokens(toks, block.path, name) {
-            Ok(refs) -> Array::push(mut prods, Production.{ name, path: block.path, line, refs })
+            Ok(refs) ->
+                Array::push(mut prods, Production::(.{ name, path: block.path, line, refs }))
             Err(d) -> Array::push(mut diags, d)
         }
     }
 }
 
-fn has_notation_section(sections: []str, notation: Set<str>) -> bool {
-    recur 0..len(sections) as i {
-        if in(sections[i], notation) {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
-    }
-}
-
 -- Validates all `ebnf` code blocks across the document set (EBNF001-EBNF003).
 pub fn check_grammar(
-    blocks: []CodeBlock,
+    blocks: []Diag::CodeBlock,
     externals: Set<str>,
     notation_sections: Set<str>,
-) -> new []Diag {
-    let mut diags: []Diag = []
+) -> new []Diag::Diag {
+    let mut diags: []Diag::Diag = []
     let mut all_prods: []Production = []
     let mut defs: [str: (str, int)] = [:]
 
@@ -474,7 +240,7 @@ pub fn check_grammar(
         }
         let mut parsed: []Production = []
         parse_block(block, mut parsed, mut diags)
-        if has_notation_section(block.sections, notation_sections) {
+        if Array::any(block.sections, \s -> in(s, notation_sections)) {
             recur(bi + 1)
         }
         recur 0..len(ref parsed) as pi {
@@ -482,13 +248,13 @@ pub fn check_grammar(
             if let Some(prev_path, prev_line) = defs?[prod.name] {
                 Array::push(
                     mut diags,
-                    Diag.{
-                        path: block.path,
-                        line: prod.line,
-                        col: 1,
-                        code: "EBNF002",
-                        message: "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
-                    },
+                    Diag::make(
+                        block.path,
+                        prod.line,
+                        1,
+                        "EBNF002",
+                        "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
+                    ),
                 )
             }
             defs[prod.name] = (block.path, prod.line)
@@ -506,13 +272,13 @@ pub fn check_grammar(
             if defs?[r.name] == None && !in(r.name, externals) {
                 Array::push(
                     mut diags,
-                    Diag.{
-                        path: prod.path,
-                        line: r.line,
-                        col: r.col,
-                        code: "EBNF003",
-                        message: "undefined nonterminal {r.name} in {prod.name}",
-                    },
+                    Diag::make(
+                        prod.path,
+                        r.line,
+                        r.col,
+                        "EBNF003",
+                        "undefined nonterminal {r.name} in {prod.name}",
+                    ),
                 )
             }
             recur(ri + 1)

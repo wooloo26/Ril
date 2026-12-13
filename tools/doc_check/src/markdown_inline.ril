@@ -1,0 +1,248 @@
+-- Inline Markdown scanning helpers: heading slugifier, HTML anchors, and link extraction.
+
+pub let type Link(.{
+    target: str,
+    line: int,
+})
+
+fn find_byte(data: bytes, start: int, target: int) -> int {
+    let n = len(data)
+    recur start..n as cur..hi {
+        if in(cur, 0..hi) && data[cur] != target {
+            recur((cur + 1)..hi)
+        } else {
+            cur
+        }
+    }
+}
+
+pub fn count_byte_run(data: bytes, start: int, target: int) -> new (int, int) {
+    let n = len(data)
+    recur start..n as cur..hi, 0 as count {
+        if in(cur, 0..hi) && data[cur] == target {
+            recur((cur + 1)..hi, count + 1)
+        } else {
+            (cur, count)
+        }
+    }
+}
+
+fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder) -> () {
+    let n = len(data)
+    recur lo..hi as p {
+        if in(p, 0..n) {
+            let lc = data[p]
+            if lc != '`' && lc != '*' {
+                String::push(mut b, Bytes::slice_utf8(data, p, p + 1))
+            }
+        }
+        recur(p + 1)
+    }
+}
+
+-- Strips inline Markdown formatting (`code`, **bold**, *em*, [text](url)) to plain heading text.
+pub fn strip_heading_inline(text: str) -> str {
+    let data = String::encode_utf8(text)
+    let n = len(data)
+    let mut b = String::builder()
+    recur 0..n as i {
+        let c = data[i]
+        if c == '`' || c == '*' {
+            recur(i + 1)
+        }
+        if c == '[' {
+            -- Keep link label (with inline code/emphasis stripped), skip `](url)`.
+            let j = find_byte(data, i + 1, ']')
+            if j >= i + 1 && j + 1 < n && data[j] == ']' && data[j + 1] == '(' {
+                let k = find_byte(data, j + 2, ')')
+                if in(k, j + 2..n) && data[k] == ')' {
+                    push_stripped_range(data, i + 1, j, mut b)
+                    recur(k + 1)
+                }
+            }
+        }
+        String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
+        recur(i + 1)
+    } else {
+        String::finish(mut b)
+    }
+}
+
+-- GitHub-style heading anchor slugifier.
+pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
+    let plain = String::to_ascii_lower(strip_heading_inline(raw_heading))
+    let data = String::encode_utf8(plain)
+    let n = len(data)
+    let mut b = String::builder()
+    recur 0..n as i {
+        let c = data[i]
+        match {
+            c == ' ' -> String::push(mut b, "-")
+            in(c, 'a'..='z') || in(c, '0'..='9') || c == '-' || c == '_' ||
+                c >= 128 -> String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
+            _ -> ()
+        }
+        recur(i + 1)
+    }
+    let base = String::finish(mut b)
+    let limit = len(ref used) + 1
+    let anchor = recur 0..=limit as suffix, base as cand {
+        if in(cand, ref used) {
+            let next_suffix = suffix + 1
+            recur(next_suffix, "{base}-{next_suffix}")
+        } else {
+            cand
+        }
+    } else {
+        cand
+    }
+    Set::insert(mut used, anchor)
+    anchor
+}
+
+-- Extracts HTML `id="..."` and `<a name="...">` anchors from a non-code Markdown line.
+pub fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
+    let data = String::encode_utf8(line)
+    let n = len(data)
+    recur 0..n as i..end_n {
+        if i + 5 >= end_n {
+            return ()
+        }
+        if data[i] == 'i' && data[i + 1] == 'd' && data[i + 2] == '=' && data[i + 3] == '"' {
+            let start = i + 4
+            let end = find_byte(data, start, '"')
+            if in(end, start..n) {
+                Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
+                recur((end + 1)..end_n)
+            }
+        }
+        if data[i] == 'n' && data[i + 1] == 'a' && data[i + 2] == 'm' && data[i + 3] == 'e' &&
+            data[i + 4] == '=' &&
+            data[i + 5] == '"' {
+            let start = i + 6
+            let end = find_byte(data, start, '"')
+            if in(end, start..n) {
+                Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
+                recur((end + 1)..end_n)
+            }
+        }
+        recur((i + 1)..end_n)
+    }
+}
+
+fn skip_inline_code(data: bytes, start: int) -> int {
+    let n = len(data)
+    let (after_open, ticks) = count_byte_run(data, start, '`')
+    recur after_open as cur {
+        if !in(cur, 0..n) {
+            return cur
+        }
+        if data[cur] != '`' {
+            recur(cur + 1)
+        }
+        let (after_close, close) = count_byte_run(data, cur, '`')
+        match {
+            close == ticks -> after_close
+            after_close > cur -> recur(after_close)
+            _ -> recur(cur + 1)
+        }
+    }
+}
+
+fn scan_link_target(data: bytes, start_pos: int) -> new (int, str) {
+    let n = len(data)
+    let start = recur start_pos..n as cur..hi {
+        if in(cur, 0..hi) && (data[cur] == ' ' || data[cur] == '\t') {
+            recur((cur + 1)..hi)
+        } else {
+            cur
+        }
+    }
+    let end = recur start as end, 0 as depth {
+        if !in(end, 0..n) {
+            return (end, "")
+        }
+        let ch = data[end]
+        match {
+            ch == '(' -> recur(end + 1, depth + 1)
+            ch == ')' -> if depth == 0 { end } else { recur(end + 1, depth - 1) }
+            (ch == ' ' || ch == '\t') && depth == 0 -> end
+            _ -> recur(end + 1, depth)
+        }
+    }
+    let raw_target = Bytes::slice_utf8(data, start, end)
+    let target = match raw_target {
+        str["<", ..inner, ">"] -> inner
+        _ -> raw_target
+    }
+    (end, target)
+}
+
+-- Extracts `[text](target)` and `![alt](target)` links from a line outside inline code spans.
+pub fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
+    let data = String::encode_utf8(line)
+    let n = len(data)
+    recur 0..n as i..end_n {
+        if i >= end_n {
+            return ()
+        }
+        let c = data[i]
+        if c == '`' {
+            let after_span = skip_inline_code(data, i)
+            if after_span > i {
+                recur(after_span..end_n)
+            }
+            recur((i + 1)..end_n)
+        }
+        if c == ']' && i + 1 < end_n && data[i + 1] == '(' {
+            let (end, target) = scan_link_target(data, i + 2)
+            if target != "" {
+                Array::push(mut links, Link::(.{ target, line: line_no }))
+            }
+            if end + 1 > i {
+                recur((end + 1)..end_n)
+            }
+            recur((i + 1)..end_n)
+        }
+        recur((i + 1)..end_n)
+    }
+}
+
+pub fn percent_decode(s: str) -> str {
+    let data = String::encode_utf8(s)
+    let n = len(data)
+    let mut b = String::builder()
+    recur 0..n as i..end_n {
+        if i < end_n {
+            if data[i] == '%' && i + 2 < end_n {
+                let hex = Bytes::slice_utf8(data, i + 1, i + 3)
+                if let Some(code) = Numeric::parse_int_radix(hex, 16) &&
+                    let Some(ch) = String::from_scalar(code) {
+                    String::push(mut b, ch)
+                    recur((i + 3)..end_n)
+                }
+            }
+            String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
+            recur((i + 1)..end_n)
+        }
+    }
+    String::finish(mut b)
+}
+
+pub fn has_url_scheme(target: str) -> bool {
+    let data = String::encode_utf8(target)
+    let n = len(data)
+    if n == 0 || !String::is_ascii_alpha(data[0]) {
+        return false
+    }
+    recur 1..n as i {
+        let c = data[i]
+        match {
+            c == ':' -> true
+            !String::is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' -> false
+            _ -> recur(i + 1)
+        }
+    } else {
+        false
+    }
+}

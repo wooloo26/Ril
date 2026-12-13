@@ -1,0 +1,170 @@
+-- Pure-Ril lexer for EBNF production bodies.
+
+use pkg/diag
+
+pub type TokKind {
+    Name(str)
+    StrLit
+    CharClass(str)
+    Pipe
+    Star
+    Plus
+    LeftBracket
+    RightBracket
+    LeftBrace
+    RightBrace
+    LeftParen
+    RightParen
+    Eof
+}
+
+pub let type Tok(.{
+    kind: TokKind,
+    line: int,
+    col: int,
+})
+
+pub fn is_ident_start(b: int) -> bool {
+    in(b, 'A'..='Z') || in(b, 'a'..='z') || b == '_'
+}
+
+pub fn is_ident_cont(b: int) -> bool {
+    is_ident_start(b) || in(b, '0'..='9')
+}
+
+fn is_ws(b: int) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+fn single_char_tok(b: int) -> new ?TokKind {
+    match b {
+        '|' -> Some(TokKind::Pipe)
+        '*' -> Some(TokKind::Star)
+        '+' -> Some(TokKind::Plus)
+        '(' -> Some(TokKind::LeftParen)
+        ')' -> Some(TokKind::RightParen)
+        '{' -> Some(TokKind::LeftBrace)
+        '}' -> Some(TokKind::RightBrace)
+        ']' -> Some(TokKind::RightBracket)
+        _ -> None
+    }
+}
+
+-- Checks if `[...]` starting at `pos` is a compact lexical character class
+-- (contains `-`, `\`, or `^` before the closing `]` with no whitespace).
+fn scan_char_class(data: bytes, pos: int) -> int {
+    let n = len(data)
+    recur pos + 1 as cur, false as has_meta, 0 as count {
+        if in(cur, 0..n) {
+            let b = data[cur]
+            match {
+                b == ']' && count > 0 -> if has_meta { cur + 1 } else { -1 }
+                is_ws(b) -> -1
+                b == '\\' -> {
+                    let next = cur + 1
+                    if next >= n || data[next] == '\n' || data[next] == '\r' {
+                        -1
+                    } else {
+                        recur(next + 1, true, count + 1)
+                    }
+                }
+                _ -> {
+                    let next_meta = has_meta || b == '-' || b == '^'
+                    recur(cur + 1, next_meta, count + 1)
+                }
+            }
+        } else {
+            -1
+        }
+    }
+}
+
+fn scan_string_end(data: bytes, start: int, quote: int) -> int {
+    let n = len(data)
+    recur start..n as cur..hi {
+        if in(cur, 0..hi) && data[cur] != quote && data[cur] != '\n' && data[cur] != '\r' {
+            recur((cur + 1)..hi)
+        } else {
+            cur
+        }
+    }
+}
+
+fn scan_ident_end(data: bytes, start: int) -> int {
+    let n = len(data)
+    recur start..n as cur..hi {
+        if in(cur, 0..hi) && is_ident_cont(data[cur]) {
+            recur((cur + 1)..hi)
+        } else {
+            cur
+        }
+    }
+}
+
+pub fn tokenize_body(
+    body: str,
+    start_line: int,
+    start_col: int,
+    path: str,
+    prod_name: str,
+) -> new !<[]Tok, Diag::Diag> {
+    let data = String::encode_utf8(body)
+    let n = len(data)
+    let frozen: []Tok = {
+        let mut toks: []Tok = []
+        let (end_line, end_col) = recur 0..n as i, start_line as line, start_col as col {
+            let b = data[i]
+            match {
+                b == '\n' -> recur(i + 1, line + 1, 1)
+                b == ' ' || b == '\t' || b == '\r' -> recur(i + 1, line, col + 1)
+                let Some(kind) = single_char_tok(b) -> {
+                    Array::push(mut toks, Tok::(.{ kind, line, col }))
+                    recur(i + 1, line, col + 1)
+                }
+                b == '[' -> {
+                    let cc_end = scan_char_class(data, i)
+                    if cc_end > i {
+                        let text = Bytes::slice_utf8(data, i, cc_end)
+                        Array::push(mut toks, Tok::(.{ kind: TokKind::CharClass(text), line, col }))
+                        recur(cc_end, line, col + (cc_end - i))
+                    }
+                    Array::push(mut toks, Tok::(.{ kind: TokKind::LeftBracket, line, col }))
+                    recur(i + 1, line, col + 1)
+                }
+                b == '"' || b == '\'' -> {
+                    let cur = scan_string_end(data, i + 1, b)
+                    if !in(cur, i + 1..n) || data[cur] != b {
+                        return Err(Diag::make(
+                            path,
+                            line,
+                            col,
+                            "EBNF001",
+                            "invalid EBNF in {prod_name}: unterminated string literal",
+                        ))
+                    }
+                    Array::push(mut toks, Tok::(.{ kind: TokKind::StrLit, line, col }))
+                    recur(cur + 1, line, col + (cur + 1 - i))
+                }
+                is_ident_start(b) -> {
+                    let raw_cur = scan_ident_end(data, i + 1)
+                    let end_i = if raw_cur > i { raw_cur } else { i + 1 }
+                    let name = Bytes::slice_utf8(data, i, end_i)
+                    Array::push(mut toks, Tok::(.{ kind: TokKind::Name(name), line, col }))
+                    recur(end_i, line, col + (end_i - i))
+                }
+                _ -> return Err(Diag::make(
+                    path,
+                    line,
+                    col,
+                    "EBNF001",
+                    "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
+                ))
+            }
+        } else {
+            (line, col)
+        }
+        Array::push(mut toks, Tok::(.{ kind: TokKind::Eof, line: end_line, col: end_col }))
+        toks
+    }
+    Ok(frozen)
+}

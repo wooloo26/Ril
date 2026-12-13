@@ -1,0 +1,21 @@
+-- Shared diagnostic and fenced code block records for `doc_check`.
+
+pub let type CodeBlock(.{
+    path: str,
+    line: int,
+    language: str,
+    content: str,
+    sections: []str,
+})
+
+pub let type Diag(.{
+    path: str,
+    line: int,
+    col: int,
+    code: str,
+    message: str,
+})
+
+pub fn make(path: str, line: int, col: int, code: str, message: str) -> Diag {
+    Diag::(.{ path, line, col, code, message })
+}
