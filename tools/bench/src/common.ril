@@ -91,12 +91,12 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     }
     let maybe_items: ?[]Json::Value = match Json::as_array(root) {
         Some(xs) -> Some(xs)
-        None -> Options::and_then(Json::get(root, "benchmarks"), \v -> Json::as_array(v))
+        None -> Options::and_then(Json::get(root, "benchmarks"), Json::as_array)
     }
     if let Some(items) = maybe_items {
         recur 0..len(items) as idx {
             let item = items[idx]
-            let name = Options::and_then(Json::get(item, "name"), \v -> Json::as_str(v)) ?? ""
+            let name = Options::and_then(Json::get(item, "name"), Json::as_str) ?? ""
             let c_ms = json_num(item, "compile_ms")
             let r_med = json_num(item, "ril_median_ms")
             let med = json_num(item, "median_ms")

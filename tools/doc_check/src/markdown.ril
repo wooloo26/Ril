@@ -20,11 +20,7 @@ type FenceLine = .{
     info: str,
 }
 
-type ParseState = .{
-    mut anchors: Set<str>,
-    mut links: []MarkdownInline::Link,
-    mut blocks: []Diag::CodeBlock,
-    mut diagnostics: []Diag::Diag,
+type ParseScratch = .{
     mut sections: [](int, str),
     var prev_level: int,
     var in_fence: bool,
@@ -49,161 +45,146 @@ fn detect_fence_line(tdata: bytes) -> new FenceLine {
     FenceLine.{ is_fence: true, ch: c0, run, info }
 }
 
-fn section_titles(via xs: [](int, str)) -> new []str {
-    let mut out: []str = []
-    recur 0..len(xs) as i {
-        Array::push(mut out, xs[i].1)
-        recur(i + 1)
-    }
-    out
-}
-
 -- Parses a Markdown file once, collecting anchors, links, fenced blocks, and MD001-MD003 diags.
 pub fn parse_document(path: str, text: str) -> Document {
     let lines = String::lines(text)
-    let frozen = {
-        let mut st = ParseState.{
-            anchors: Set::empty<str>(),
-            links: [],
-            blocks: [],
-            diagnostics: [],
-            sections: [],
-            prev_level: 0,
-            in_fence: false,
-            fence_char: 0,
-            fence_len: 0,
-            fence_line: 0,
-            fence_lang: "",
-            fence_body: String::builder(),
-        }
-
-        recur 0..len(lines) as li {
-            let raw = lines[li]
-            let line_no = li + 1
-            let tdata = String::encode_utf8(String::trim_start(raw))
-            let fl = detect_fence_line(tdata)
-            if fl.is_fence && handle_fence_line(fl, line_no) {
-                recur(li + 1)
-            }
-            if st.in_fence {
-                String::push_line(mut st.fence_body, raw)
-                recur(li + 1)
-            }
-            handle_heading(tdata, line_no)
-            MarkdownInline::scan_html_anchors(raw, mut st.anchors)
-            MarkdownInline::scan_links(raw, line_no, mut st.links)
-            recur(li + 1)
-        }
-
-        if st.in_fence {
-            Array::push(
-                mut st.diagnostics,
-                Diag::make(path, st.fence_line, 1, "MD002", "unclosed code fence"),
-            )
-        }
-        st
-    where
-        fn handle_fence_line(fl: FenceLine, line_no: int) &up(mut st) -> bool {
-            match {
-                !st.in_fence -> {
-                    let next_lang = match String::split_once(fl.info, " ") {
-                        Some(first, _) -> first
-                        None -> fl.info
-                    }
-                    if next_lang == "" {
-                        Array::push(
-                            mut st.diagnostics,
-                            Diag::make(
-                                path,
-                                line_no,
-                                1,
-                                "MD003",
-                                "code fence needs a language tag",
-                            ),
-                        )
-                    }
-                    st.in_fence = true
-                    st.fence_char = fl.ch
-                    st.fence_len = fl.run
-                    st.fence_line = line_no
-                    st.fence_lang = next_lang
-                    st.fence_body = String::builder()
-                    true
-                }
-                fl.ch == st.fence_char && fl.run >= st.fence_len && fl.info == "" -> {
-                    let content = String::finish(mut st.fence_body)
-                    let sections = section_titles(ref st.sections)
-                    Array::push(
-                        mut st.blocks,
-                        Diag::CodeBlock::(.{
-                            path,
-                            line: st.fence_line + 1,
-                            language: st.fence_lang,
-                            content,
-                            sections,
-                        }),
-                    )
-                    st.in_fence = false
-                    st.fence_char = 0
-                    st.fence_len = 0
-                    true
-                }
-                _ -> false
-            }
-        }
-
-        fn pop_sections_to(level: int) &up(mut st) -> () {
-            let max_pops = len(ref st.sections)
-            recur 0..max_pops as step {
-                let slen = len(ref st.sections)
-                if slen > 0 && st.sections[slen - 1].0 >= level {
-                    let _ = Array::pop(mut st.sections)
-                    recur(step + 1)
-                }
-            } else {
-                ()
-            }
-        }
-
-        fn handle_heading(tdata: bytes, line_no: int) &up(mut st) -> () {
-            let tlen = len(tdata)
-            if tlen == 0 || tdata[0] != '#' {
-                return ()
-            }
-            let level = recur 0..tlen as lv..tn {
-                if lv < tn && lv < 7 && tdata[lv] == '#' {
-                    recur((lv + 1)..tn)
-                } else {
-                    lv
-                }
-            }
-            if !in(level, 1..=6) {
-                return ()
-            }
-            if level < tlen && tdata[level] != ' ' && tdata[level] != '\t' {
-                return ()
-            }
-            let heading = String::trim(Bytes::slice_utf8(tdata, level, tlen))
-            let _ = MarkdownInline::heading_anchor(heading, mut st.anchors)
-            if level > st.prev_level + 1 {
-                Array::push(
-                    mut st.diagnostics,
-                    Diag::make(path, line_no, 1, "MD001", "heading skips to level {level}"),
-                )
-            }
-            pop_sections_to(level)
-            Array::push(mut st.sections, (level, heading))
-            st.prev_level = level
-        }
-    }
-
     Document::(.{
         path,
-        anchors: frozen.anchors,
-        links: frozen.links,
-        blocks: frozen.blocks,
-        diagnostics: frozen.diagnostics,
+        anchors: Set::empty<str>(),
+        links: [],
+        blocks: [],
+        diagnostics: [],
     })
+        |> derive(doc) {
+            let mut sc = ParseScratch.{
+                sections: [],
+                prev_level: 0,
+                in_fence: false,
+                fence_char: 0,
+                fence_len: 0,
+                fence_line: 0,
+                fence_lang: "",
+                fence_body: String::builder(),
+            }
+
+            recur 0..len(lines) as li {
+                let raw = lines[li]
+                let line_no = li + 1
+                let tdata = String::encode_utf8(String::trim_start(raw))
+                let fl = detect_fence_line(tdata)
+                if fl.is_fence && handle_fence_line(fl, line_no) {
+                    recur(li + 1)
+                }
+                if sc.in_fence {
+                    String::push_line(mut sc.fence_body, raw)
+                    recur(li + 1)
+                }
+                handle_heading(tdata, line_no)
+                MarkdownInline::scan_html_anchors(raw, mut doc.anchors)
+                MarkdownInline::scan_links(raw, line_no, mut doc.links)
+                recur(li + 1)
+            }
+
+            if sc.in_fence {
+                Array::push(
+                    mut doc.diagnostics,
+                    Diag::make(path, sc.fence_line, 1, "MD002", "unclosed code fence"),
+                )
+            }
+        where
+            fn handle_fence_line(fl: FenceLine, line_no: int) &up(mut doc, mut sc) -> bool {
+                match {
+                    !sc.in_fence -> {
+                        let next_lang = match String::split_once(fl.info, " ") {
+                            Some(first, _) -> first
+                            None -> fl.info
+                        }
+                        if next_lang == "" {
+                            Array::push(
+                                mut doc.diagnostics,
+                                Diag::make(
+                                    path,
+                                    line_no,
+                                    1,
+                                    "MD003",
+                                    "code fence needs a language tag",
+                                ),
+                            )
+                        }
+                        sc.in_fence = true
+                        sc.fence_char = fl.ch
+                        sc.fence_len = fl.run
+                        sc.fence_line = line_no
+                        sc.fence_lang = next_lang
+                        sc.fence_body = String::builder()
+                        true
+                    }
+                    fl.ch == sc.fence_char && fl.run >= sc.fence_len && fl.info == "" -> {
+                        let content = String::finish(mut sc.fence_body)
+                        let sections = Array::map(ref sc.sections, \.1)
+                        Array::push(
+                            mut doc.blocks,
+                            Diag::CodeBlock::(.{
+                                path,
+                                line: sc.fence_line + 1,
+                                language: sc.fence_lang,
+                                content,
+                                sections,
+                            }),
+                        )
+                        sc.in_fence = false
+                        sc.fence_char = 0
+                        sc.fence_len = 0
+                        true
+                    }
+                    _ -> false
+                }
+            }
+
+            fn pop_sections_to(level: int) &up(mut sc) -> () {
+                let max_pops = len(ref sc.sections)
+                recur 0..max_pops as step {
+                    let slen = len(ref sc.sections)
+                    if slen > 0 && sc.sections[slen - 1].0 >= level {
+                        let _ = Array::pop(mut sc.sections)
+                        recur(step + 1)
+                    }
+                } else {
+                    ()
+                }
+            }
+
+            fn handle_heading(tdata: bytes, line_no: int) &up(mut doc, mut sc) -> () {
+                let tlen = len(tdata)
+                if tlen == 0 || tdata[0] != '#' {
+                    return ()
+                }
+                let level = recur 0..tlen as lv..tn {
+                    if lv < tn && lv < 7 && tdata[lv] == '#' {
+                        recur((lv + 1)..tn)
+                    } else {
+                        lv
+                    }
+                }
+                if !in(level, 1..=6) {
+                    return ()
+                }
+                if level < tlen && tdata[level] != ' ' && tdata[level] != '\t' {
+                    return ()
+                }
+                let heading = String::trim(Bytes::slice_utf8(tdata, level, tlen))
+                let _ = MarkdownInline::heading_anchor(heading, mut doc.anchors)
+                if level > sc.prev_level + 1 {
+                    Array::push(
+                        mut doc.diagnostics,
+                        Diag::make(path, line_no, 1, "MD001", "heading skips to level {level}"),
+                    )
+                }
+                pop_sections_to(level)
+                Array::push(mut sc.sections, (level, heading))
+                sc.prev_level = level
+            }
+        }
 }
 
 fn doc_has_anchor(

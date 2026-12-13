@@ -41,17 +41,15 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
             None -> Err("field '{field}' must be a bool")
         }
         <[]str> -> match Json::as_array(val) {
-            Some(items) -> {
-                let tags = Array::try_map(
+            Some(items) ->
+                Array::try_map(
                     items,
                     \item ->
                         match Json::as_str(item) {
                             Some(s) -> Ok(s)
                             None -> Err("element of '{field}' must be a string")
                         },
-                )?
-                Ok(tags)
-            }
+                )
             None -> Err("field '{field}' must be an array")
         }
         _ -> Err("unsupported field type for '{field}'")

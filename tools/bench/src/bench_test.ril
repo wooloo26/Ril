@@ -118,7 +118,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     let parsed = Testing::ok(Json::parse(raw_json))
     let arr = Testing::some(Options::and_then(
         Json::get(parsed, "benchmarks"),
-        \v -> Json::as_array(v),
+        Json::as_array,
     ))
     Testing::eq(len(arr), 1)
 }
