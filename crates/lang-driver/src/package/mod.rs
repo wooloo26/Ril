@@ -223,7 +223,7 @@ pub(super) fn resolve_dep_mount(manifest_dir: &Path, dep_path: &Path) -> MountIn
 }
 
 /// Lightweight token-stream scanner collecting module `use a/b/c` import paths without full parsing.
-pub(super) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec<String>> {
+pub(crate) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {

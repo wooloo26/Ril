@@ -22,25 +22,71 @@ setup:
 build-compiler:
     cargo build --locked -p lang-cli --bin ril
 
-# Ensure compiler exists and is fresh when crates/ or embedded std/ changes
+# Ensure compiler exists and is fresh when crates/ or embedded std/*.ril changes.
+# Prefers `./target/release/ril` when it is already present and up to date with Rust crates
+# (relinking only `lang-hir` if an embedded `std/*.ril` changed) so self-hosted `ril_fmt`
+# stays fast without triggering an unexpected cold `--release` build in CI.
 _ensure-compiler:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -x "{{compiler}}" ] || [ -n "$(find crates std -type f -newer "{{compiler}}" -print -quit)" ]; then
-        cargo build --locked -p lang-cli --bin ril
+    bin="{{compiler}}"
+    if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
+        if [ -z "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+            && [ ! Cargo.toml -nt ./target/release/ril ] \
+            && [ ! Cargo.lock -nt ./target/release/ril ]; then
+            if [ -n "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ]; then
+                cargo build --release --locked -p lang-cli --bin ril
+            fi
+            exit 0
+        fi
     fi
+    if [ ! -x "$bin" ] \
+        || [ -n "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer "$bin" -print -quit)" ] \
+        || [ -n "$(find std -maxdepth 1 -name '*.ril' -newer "$bin" -print -quit)" ] \
+        || [ Cargo.toml -nt "$bin" ] \
+        || [ Cargo.lock -nt "$bin" ]; then
+        if [ "$bin" = "./target/release/ril" ]; then
+            cargo build --release --locked -p lang-cli --bin ril
+        else
+            cargo build --locked -p lang-cli --bin ril
+        fi
+    fi
+
+# Execute the active fresh `ril` binary (uses `./target/release/ril` when present and fresh).
+_run-ril *args: _ensure-compiler
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="{{compiler}}"
+    if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
+        if [ -z "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+            && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
+            && [ ! Cargo.toml -nt ./target/release/ril ] \
+            && [ ! Cargo.lock -nt ./target/release/ril ]; then
+            bin="./target/release/ril"
+        fi
+    fi
+    exec "$bin" "$@"
 
 # Build a single pure-Ril repository tool into target/tools/<name> if missing or stale (atomic rename)
 _build-tool name: _ensure-compiler
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{tools_dir}}"
+    ril_bin="{{compiler}}"
+    if [ "$ril_bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
+        if [ -z "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+            && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
+            && [ ! Cargo.toml -nt ./target/release/ril ] \
+            && [ ! Cargo.lock -nt ./target/release/ril ]; then
+            ril_bin="./target/release/ril"
+        fi
+    fi
     bin="{{tools_dir}}/$1"
-    if [ ! -x "$bin" ] || [ "{{compiler}}" -nt "$bin" ] || [ -n "$(find "tools/$1" -type f -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find "tools/$1" -type f -newer "$bin" -print -quit)" ]; then
         tmp="{{tools_dir}}/.$1.tmp.$$"
         trap 'rm -f "$tmp"' EXIT
         echo "[tools] building $1 -> $bin" >&2
-        "{{compiler}}" build "tools/$1" -o "$tmp"
+        "$ril_bin" build "tools/$1" -o "$tmp"
         mv -f "$tmp" "$bin"
     fi
 
@@ -89,39 +135,39 @@ fuzz-check:
     cargo check --manifest-path fuzz/Cargo.toml --locked
 
 # Format specific source files (used by prek)
-fmt-lang *files: _ensure-compiler
-    "{{compiler}}" fmt "$@"
+fmt-lang *files:
+    just compiler="{{compiler}}" _run-ril fmt "$@"
 
 # Check formatting for all targets configured in ril.toml
-fmt-lang-check: _ensure-compiler
-    "{{compiler}}" fmt --check
+fmt-lang-check:
+    just compiler="{{compiler}}" _run-ril fmt --check
 
 # Lint all targets configured in ril.toml
-lint-lang: _ensure-compiler
-    "{{compiler}}" lint --deny warnings
+lint-lang:
+    just compiler="{{compiler}}" _run-ril lint --deny warnings
 
 # Run all showcase examples
-examples: _ensure-compiler
-    "{{compiler}}" run examples/hello
-    "{{compiler}}" run examples/json_meta
-    "{{compiler}}" run examples/dag_check
+examples:
+    just compiler="{{compiler}}" _run-ril run examples/hello
+    just compiler="{{compiler}}" _run-ril run examples/json_meta
+    just compiler="{{compiler}}" _run-ril run examples/dag_check
 
 # Run embedded stdlib doc tests
-doc-test: _ensure-compiler
-    "{{compiler}}" test --doc std
+doc-test:
+    just compiler="{{compiler}}" _run-ril test --doc std
 
 # Run native tests for the standard library
-test-std *args: _ensure-compiler
-    "{{compiler}}" test std "$@"
+test-std *args:
+    just compiler="{{compiler}}" _run-ril test std "$@"
 
 # Run all native tests discovered from ril.toml (std, examples, tools)
-test-lang *args: _ensure-compiler
-    "{{compiler}}" test "$@"
+test-lang *args:
+    just compiler="{{compiler}}" _run-ril test "$@"
 
 # Validate SPEC.md and PARADIGMS.md snippets (full parse + type + access checking)
-spec-sync: _ensure-compiler
-    "{{compiler}}" test --sync-spec-md --stage access
-    "{{compiler}}" test --sync-spec-md --stage access doc/PARADIGMS.md
+spec-sync:
+    just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access
+    just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access doc/PARADIGMS.md
 
 # Run combined examples, doctests, and SPEC snippet verification
 verify-lang: examples doc-test spec-sync

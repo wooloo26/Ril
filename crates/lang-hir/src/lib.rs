@@ -8,8 +8,8 @@ mod imports;
 mod prelude;
 mod walk;
 
-pub use builtins::stdlib_module_specs;
 pub use builtins::{PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec, PrimitiveTypeSpec};
+pub use builtins::{stdlib_module_specs, stdlib_source};
 pub use collect::{lower, lower_partial};
 
 use std::{

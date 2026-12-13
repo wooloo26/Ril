@@ -744,6 +744,14 @@ pub fn stdlib_module_specs() -> impl Iterator<Item = (&'static str, &'static str
         })
 }
 
+/// Returns the compile-time embedded source text of built-in standard library module `stem`.
+pub fn stdlib_source(stem: &str) -> Option<&'static str> {
+    STD_SOURCES
+        .iter()
+        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("std/") == Some(stem))
+        .map(|&(_, _, _, text)| text)
+}
+
 pub(super) fn module(path: &Path) -> Option<&'static str> {
     let raw = path.to_str()?;
     let stem = raw.strip_prefix("std/")?.strip_suffix(".ril")?;

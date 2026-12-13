@@ -8,6 +8,7 @@
 //!    compiled in-process via `Compiler::compile_aot` on cache miss with lock-guarded atomic install.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
@@ -19,17 +20,17 @@ use std::{
 
 use lang_source::{
     diag::{Code, Diagnostic},
-    span::{SourceFile, Span},
+    span::{FileId, SourceFile, Span},
 };
-use lang_syntax::parser::FileKind;
-use lang_test::Unit;
+use lang_syntax::{lexer::lex, parser::FileKind};
+use lang_test::{Unit, VirtualPackage};
 use sha2::{Digest as _, Sha256};
 
-use crate::{CompileOptions, Compiler, collect_ril_files_checked, load_package};
+use crate::{CompileOptions, Compiler, load_package, package::scan_use_imports};
 
 const CACHE_SCHEMA_TAG: &[u8] = b"ril-fmt-v1\0";
-const LOCK_STALE_SECS: u64 = 180;
-const LOCK_WAIT_TIMEOUT_SECS: u64 = 180;
+const LOCK_STALE_SECS: u64 = 600;
+const LOCK_WAIT_TIMEOUT_SECS: u64 = 600;
 
 static CACHED_BIN: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
@@ -67,32 +68,72 @@ fn locate_repo_root() -> Option<PathBuf> {
     None
 }
 
-fn hash_tree(hasher: &mut Sha256, root: &Path, dir: &Path) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Ok(());
+fn scan_std_imports(name: &Path, bytes: &[u8], out: &mut Vec<String>) {
+    let Ok(source) = SourceFile::from_bytes(FileId(0), name.to_path_buf(), bytes) else {
+        return;
+    };
+    let Ok(tokens) = lex(&source) else {
+        return;
+    };
+    for parts in scan_use_imports(&source, &tokens) {
+        if parts.first().map(String::as_str) == Some("std")
+            && let Some(stem) = parts.get(1)
+        {
+            out.push(stem.clone());
+        }
     }
-    let mut files = collect_ril_files_checked(std::slice::from_ref(&dir.to_path_buf()), &[])?;
-    files.sort();
-    for file in files {
-        let rel = file.strip_prefix(root).unwrap_or(&file);
-        hasher.update(rel.to_string_lossy().as_bytes());
-        hasher.update([0]);
-        let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        hasher.update(bytes);
-        hasher.update([0]);
-    }
-    Ok(())
 }
 
-fn compute_compiler_digest(root: &Path) -> Result<String, String> {
+fn collect_transitive_embedded_std(pkg: &VirtualPackage) -> BTreeMap<String, &'static str> {
+    let mut visited = BTreeMap::new();
+    let mut work: Vec<String> = vec!["prelude".to_owned()];
+    for (path, file) in &pkg.files {
+        scan_std_imports(path, &file.bytes, &mut work);
+    }
+    let mut queued: BTreeSet<String> = work.iter().cloned().collect();
+    while let Some(stem) = work.pop() {
+        if visited.contains_key(&stem) {
+            continue;
+        }
+        let Some(text) = lang_hir::stdlib_source(&stem) else {
+            continue;
+        };
+        visited.insert(stem.clone(), text);
+        let mut next = Vec::new();
+        scan_std_imports(
+            Path::new(&format!("std/{stem}.ril")),
+            text.as_bytes(),
+            &mut next,
+        );
+        for dep in next {
+            if queued.insert(dep.clone()) {
+                work.push(dep);
+            }
+        }
+    }
+    visited
+}
+
+fn compute_compiler_digest(root: &Path, pkg: &VirtualPackage) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hasher.update(CACHE_SCHEMA_TAG);
     let manifest = root.join("compiler/ril.toml");
     let manifest_bytes = fs::read(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     hasher.update(manifest_bytes);
     hasher.update([0]);
-    hash_tree(&mut hasher, root, &root.join("compiler/src"))?;
-    hash_tree(&mut hasher, root, &root.join("std"))?;
+    for (rel, file) in &pkg.files {
+        hasher.update(rel.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        hasher.update(&file.bytes);
+        hasher.update([0]);
+    }
+    for (stem, text) in collect_transitive_embedded_std(pkg) {
+        hasher.update(b"std/");
+        hasher.update(stem.as_bytes());
+        hasher.update([0]);
+        hasher.update(text.as_bytes());
+        hasher.update([0]);
+    }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(16);
     for byte in digest.iter().take(8) {
@@ -124,7 +165,7 @@ fn is_stale_lock(lock_path: &Path) -> bool {
         .is_ok_and(|age| age.as_secs() >= LOCK_STALE_SECS)
 }
 
-fn build_cached_fmt_binary(root: &Path, cached: &Path) -> Result<PathBuf, String> {
+fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBuf, String> {
     if cached.is_file() {
         return Ok(cached.to_path_buf());
     }
@@ -152,8 +193,6 @@ fn build_cached_fmt_binary(root: &Path, cached: &Path) -> Result<PathBuf, String
                 if cached.is_file() {
                     return Ok(cached.to_path_buf());
                 }
-                let entry = root.join("compiler/src/main.ril");
-                let pkg = load_package(&entry, Unit::Bin)?;
                 let compiler = Compiler::new(CompileOptions::default());
                 let tmp_name = format!(
                     "{}.tmp.{}",
@@ -164,7 +203,7 @@ fn build_cached_fmt_binary(root: &Path, cached: &Path) -> Result<PathBuf, String
                     std::process::id()
                 );
                 let tmp_path = cache_dir.join(tmp_name);
-                if let Err(diags) = compiler.compile_aot(&pkg, &tmp_path) {
+                if let Err(diags) = compiler.compile_aot(pkg, &tmp_path) {
                     let _ = fs::remove_file(&tmp_path);
                     let rendered = diags
                         .into_iter()
@@ -232,11 +271,13 @@ pub fn resolve_fmt_binary() -> Result<PathBuf, String> {
                         .to_owned(),
                 );
             };
-            let digest = compute_compiler_digest(&root)?;
+            let entry = root.join("compiler/src/main.ril");
+            let pkg = load_package(&entry, Unit::Bin)?;
+            let digest = compute_compiler_digest(&root, &pkg)?;
             let cached = root
                 .join("target/tools-cache")
                 .join(format!("{digest}-ril_fmt{}", exe_suffix()));
-            build_cached_fmt_binary(&root, &cached)
+            build_cached_fmt_binary(&pkg, &cached)
         })
         .clone()
 }
@@ -357,4 +398,35 @@ pub fn format_source(source: &SourceFile, kind: FileKind) -> Result<String, Vec<
 /// Formats `source` canonically while inferring `FileKind` from its top-level token stream.
 pub fn format_source_auto(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
     run_self_hosted_fmt(source, "auto")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatter_digest_tracks_only_loaded_compiler_files_and_transitive_embedded_std() {
+        let root = locate_repo_root().expect("repo root");
+        let entry = root.join("compiler/src/main.ril");
+        let pkg = load_package(&entry, Unit::Bin).expect("load compiler package");
+        assert!(
+            pkg.files
+                .keys()
+                .all(|p| !p.to_string_lossy().ends_with("_test.ril")),
+            "loaded compiler package must exclude *_test.ril files"
+        );
+        let std_deps = collect_transitive_embedded_std(&pkg);
+        for expected in ["prelude", "core", "string", "fs", "path", "platform"] {
+            assert!(
+                std_deps.contains_key(expected),
+                "expected transitive std dep `{expected}`"
+            );
+        }
+        for unused in ["toml", "regex", "json", "testing", "diff", "cli"] {
+            assert!(
+                !std_deps.contains_key(unused),
+                "unused std module `{unused}` should not invalidate ril_fmt cache"
+            );
+        }
+    }
 }
