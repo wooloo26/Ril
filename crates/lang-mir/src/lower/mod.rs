@@ -271,6 +271,7 @@ enum Work {
 pub(super) enum ScopeAction {
     PopHandler,
     LeaveFnHandler,
+    AbortDraft(Register),
     Defer {
         function: FunctionId,
         environment: Register,
@@ -571,11 +572,7 @@ impl<'a> Builder<'_, 'a> {
         let Some(ty) = ty else {
             return false;
         };
-        let mut concrete = self.concrete(ty).erased_base();
-        while let Ty::Draft(inner) = concrete {
-            concrete = *inner;
-        }
-        concrete == Ty::F64
+        self.concrete(ty).erased_base() == Ty::F64
     }
 
     pub(super) fn is_f64_expr(&self, expr: ExprId) -> bool {
@@ -586,11 +583,10 @@ impl<'a> Builder<'_, 'a> {
         let Some(ty) = ty else {
             return false;
         };
-        let mut concrete = self.concrete(ty).erased_base();
-        while let Ty::Draft(inner) = concrete {
-            concrete = *inner;
-        }
-        matches!(concrete, Ty::Array(elem) if elem.ty.erased_base() == Ty::F64)
+        matches!(
+            self.concrete(ty).erased_base(),
+            Ty::Array(elem) if elem.ty.erased_base() == Ty::F64
+        )
     }
 
     pub(super) fn is_f64_array_expr(&self, expr: ExprId) -> bool {
@@ -601,11 +597,10 @@ impl<'a> Builder<'_, 'a> {
         let Some(ty) = ty else {
             return false;
         };
-        let mut concrete = self.concrete(ty).erased_base();
-        while let Ty::Draft(inner) = concrete {
-            concrete = *inner;
-        }
-        matches!(concrete, Ty::Array(elem) if elem.ty.erased_base() != Ty::F64)
+        matches!(
+            self.concrete(ty).erased_base(),
+            Ty::Array(elem) if elem.ty.erased_base() != Ty::F64
+        )
     }
 
     pub(super) fn is_generic_array_expr(&self, expr: ExprId) -> bool {
@@ -616,23 +611,8 @@ impl<'a> Builder<'_, 'a> {
         self.invoke(Target::Draft(operation), arguments, false)
     }
 
-    fn is_draft(&self, expression: ExprId) -> bool {
-        matches!(
-            self.global
-                .typed
-                .types
-                .get(&self.ast().expr(expression).span),
-            Some(Ty::Draft(_))
-        )
-    }
-
     fn collection(&mut self, expression: ExprId) -> Result<Register> {
-        let handle = self.expr(expression)?;
-        if self.is_draft(expression) {
-            Ok(self.draft(DraftOp::Read, vec![handle]))
-        } else {
-            Ok(handle)
-        }
+        self.expr(expression)
     }
 
     fn unwind_pad(&mut self) -> BlockId {
@@ -647,9 +627,14 @@ impl<'a> Builder<'_, 'a> {
         let mut next = end;
         for action in &scopes {
             let block = self.block(0);
-            let (target, cleanup) = match *action {
-                ScopeAction::PopHandler => (Target::Runtime("lrt_handler_pop"), false),
-                ScopeAction::LeaveFnHandler => (Target::Runtime("lrt_handler_leave_fn"), false),
+            let (target, arguments, cleanup) = match *action {
+                ScopeAction::PopHandler => (Target::Runtime("lrt_handler_pop"), Vec::new(), false),
+                ScopeAction::LeaveFnHandler => {
+                    (Target::Runtime("lrt_handler_leave_fn"), Vec::new(), false)
+                }
+                ScopeAction::AbortDraft(draft) => {
+                    (Target::Draft(DraftOp::Abort), vec![draft], true)
+                }
                 ScopeAction::Defer {
                     function,
                     environment,
@@ -658,6 +643,7 @@ impl<'a> Builder<'_, 'a> {
                         function,
                         environment,
                     },
+                    Vec::new(),
                     true,
                 ),
             };
@@ -665,7 +651,7 @@ impl<'a> Builder<'_, 'a> {
                 block,
                 Terminator::Invoke {
                     target,
-                    arguments: Vec::new(),
+                    arguments,
                     normal: next,
                     unwind: next,
                     cleanup,
@@ -687,6 +673,9 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::LeaveFnHandler => {
                         self.runtime("lrt_handler_leave_fn", Vec::new());
+                    }
+                    ScopeAction::AbortDraft(draft) => {
+                        self.draft(DraftOp::Abort, vec![draft]);
                     }
                     ScopeAction::Defer {
                         function,

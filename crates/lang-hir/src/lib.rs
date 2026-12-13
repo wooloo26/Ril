@@ -54,7 +54,6 @@ pub enum PrimitivePhase {
 pub enum Intrinsic {
     Len,
     Clone,
-    Derive,
     UnwindCtl,
     RecoverPanic,
     TypeName,
@@ -149,7 +148,6 @@ impl Intrinsic {
         !matches!(
             self,
             Len | Clone
-                | Derive
                 | MetaDispatch
                 | UnwindCtl
                 | RecoverPanic
@@ -167,7 +165,6 @@ pub enum StdType {
     Option,
     Result,
     Set,
-    Derived,
     KeyOf,
     Access,
     Slot,
@@ -835,8 +832,23 @@ impl Program {
         stmt: Option<StmtId>,
         visibility: Visibility,
     ) -> DefinitionId {
+        self.new_def_inner(scope, name, kind, stmt, visibility, true)
+    }
+
+    fn new_def_inner(
+        &mut self,
+        scope: ScopeId,
+        name: Name,
+        kind: DefinitionKind,
+        stmt: Option<StmtId>,
+        visibility: Visibility,
+        record_resolution: bool,
+    ) -> DefinitionId {
         let id = DefinitionId(self.definitions.len());
-        if name.value != "_" && (stmt.is_some() || !matches!(kind, DefinitionKind::Primitive(_))) {
+        if record_resolution
+            && name.value != "_"
+            && (stmt.is_some() || !matches!(kind, DefinitionKind::Primitive(_)))
+        {
             self.resolutions
                 .insert(name.span, Resolution::Definition(id));
         }

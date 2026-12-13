@@ -429,6 +429,7 @@ pub type Expr {
     Interpolated([]StringPart)
     Block([]StmtId, []StmtId)
     WithBlock([]Handler, []StmtId, []StmtId)
+    DeriveExpr(ExprId, Name, ExprId, bool, ?Span)
     Unary(Name, ExprId)
     Binary(Name, ExprId, ExprId)
     Cast(ExprId, TypeId)

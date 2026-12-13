@@ -599,7 +599,7 @@ impl Checker<'_> {
         seen: &mut HashSet<DefinitionId>,
     ) -> bool {
         match ty {
-            Ty::Callable(_) | Ty::Draft(_) => false,
+            Ty::Callable(_) => false,
             Ty::Literal(_) => true,
             Ty::Refined(base, _) => self.equatable(env, base, seen),
             Ty::Array(item) => self.equatable(env, &item.ty, seen),
@@ -726,10 +726,7 @@ impl Checker<'_> {
             }
             syntax::InTarget::Expr(target_expr) => {
                 let target_ty = self.expr(env, *target_expr, None);
-                let mut norm_target = self.normalize(&target_ty).erased_base();
-                while let Ty::Draft(inner) = norm_target {
-                    norm_target = self.normalize(&inner).erased_base();
-                }
+                let norm_target = self.normalize(&target_ty).erased_base();
                 match norm_target {
                     Ty::Map(key_ty, _) => {
                         self.expect(env, value, &key_ty);

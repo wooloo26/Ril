@@ -728,6 +728,9 @@ impl Checker<'_> {
                         .collect(),
                 },
             ))),
+            Expr::Derive {
+                base, draft, body, ..
+            } => self.eval_derive_expr(env, slots, (*base, draft, *body), span, fuel),
             Expr::Hole => Err(nonstatic(span)),
         }
     }

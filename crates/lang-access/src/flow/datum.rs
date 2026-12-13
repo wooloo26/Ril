@@ -30,8 +30,7 @@ impl Datum {
                 anchor_scopes: BTreeSet::new(),
                 branches: BTreeMap::new(),
                 variant: None,
-                confined: None,
-                draft: false,
+                draft: None,
             }],
             requires_new: new,
             ..Self::default()
@@ -280,7 +279,7 @@ impl Datum {
     }
 
     pub(super) fn project_known(&self, member: &mut Self, coordinate: &Coordinate, mode: Mode) {
-        if !self.roots.is_empty() && self.roots.iter().all(|root| root.draft) {
+        if !self.roots.is_empty() && self.roots.iter().all(|root| root.draft.is_some()) {
             // Access is to the draft path. The stored value may have come
             // from an immutable source that the update does not mutate.
             let path = self.project_opaque(coordinate.clone(), mode);
@@ -341,7 +340,7 @@ impl Datum {
                 origin.snapshot_provider = None;
                 origin.variant = None;
                 origin.from_variable = false;
-                if !origin.draft {
+                if origin.draft.is_none() {
                     origin.project_mode(mode);
                     // The schema of an opaque member selection can expose authority
                     // which survived the transfer of its enclosing new object.

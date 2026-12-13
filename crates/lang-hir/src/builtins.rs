@@ -62,14 +62,12 @@ const fn ptype(
 
 /// Single central manifest of compiler-known standard library types.
 pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
-    use PrimitivePhase::Runtime;
     use StdType::*;
     &[
         ptype("Core", "Option", Option, None),
         ptype("Core", "Result", Result, None),
         ptype("Panic", "Report", PanicReport, None),
         ptype("Panic", "Error", PanicError, None),
-        ptype("Core", "Derived", Derived, Some(Runtime)),
         ptype("Meta", "KeyOf", KeyOf, None),
         ptype("Meta", "Access", Access, None),
         ptype("Meta", "Slot", Slot, None),
@@ -96,7 +94,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         // Core & Prelude
         prim("Core", "len", Both, Some("lrt_len"), Some(Len)),
         prim("Prelude", "clone", Both, Some("lrt_clone"), Some(Clone)),
-        prim("Prelude", "derive", Both, None, Some(Derive)),
         prim(
             "Core::Ctl",
             "unwind",

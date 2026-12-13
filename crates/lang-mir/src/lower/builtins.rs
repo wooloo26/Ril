@@ -6,7 +6,7 @@ use lang_syntax::syntax::{Argument, Expr, ExprId};
 use lang_ty::Value;
 
 use super::{Builder, Result};
-use crate::{DraftOp, FloatUnaryOp, Instruction, Register, Target, Terminator};
+use crate::{FloatUnaryOp, Instruction, Register, Terminator};
 
 impl Builder<'_, '_> {
     pub(super) fn primitive(
@@ -26,35 +26,6 @@ impl Builder<'_, '_> {
             && let [value_arg, handler_arg] = args
         {
             return self.lower_meta_dispatch(value_arg.value, handler_arg.value, span);
-        }
-        if intrinsic == Some(Intrinsic::Derive)
-            && let [base, update] = args
-        {
-            let base = self.expr(base.value)?;
-            let draft = self.draft(DraftOp::Begin, vec![base]);
-            let abort = self.block(0);
-            let done = self.block(1);
-            self.traps.push((self.scopes.len(), abort));
-            let callback = self.expr(update.value)?;
-            self.invoke_closure(callback, vec![draft]);
-            self.traps.pop();
-            let result = self.draft(DraftOp::Commit, vec![draft]);
-            self.terminate(Terminator::Jump(done, vec![result]));
-            self.current = Some(abort);
-            let outer_unwind = self.unwind_pad();
-            self.term_at(
-                abort,
-                Terminator::Invoke {
-                    target: Target::Draft(DraftOp::Abort),
-                    arguments: vec![draft],
-                    normal: outer_unwind,
-                    unwind: outer_unwind,
-                    cleanup: true,
-                    keep_result: false,
-                },
-            );
-            self.current = Some(done);
-            return Ok(self.result_param(done));
         }
         if intrinsic == Some(Intrinsic::StringRepr)
             && let [argument] = args

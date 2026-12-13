@@ -119,7 +119,7 @@ fn main() -> () {
 type Point = .{ x: int, y: int }
 
 meta fn transform_m(p: Point, dx: int) -> (int, int) {
-    let moved = derive(p) \mut d -> {
+    let moved = derive(p, d) {
         d.x += dx
         d.y *= 2
     }
@@ -127,7 +127,7 @@ meta fn transform_m(p: Point, dx: int) -> (int, int) {
 }
 
 fn transform_r(p: Point, dx: int) -> new (int, int) {
-    let moved = derive(p) \mut d -> {
+    let moved = p |> derive(d) {
         d.x += dx
         d.y *= 2
     }

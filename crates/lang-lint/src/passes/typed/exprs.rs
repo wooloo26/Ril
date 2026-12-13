@@ -60,6 +60,10 @@ pub(super) fn walk_expr(
                 super::walk_stmt(ctx, env, h, helper_flags);
             }
         }
+        Expr::Derive { base, body, .. } => {
+            walk_expr(ctx, env, *base, clean_flags);
+            walk_expr(ctx, env, *body, clean_flags);
+        }
         Expr::With {
             handlers,
             statements,

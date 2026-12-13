@@ -3760,7 +3760,7 @@ fn bad(ref b: Boxed) -> Boxed {
 -- @case linear_derive_rejected compile-fail E0536
 linear type Boxed(sub .{ n: int })
 fn bad(b: Boxed) -> Boxed {
-    derive(b) \mut d -> { () }
+    derive(b, _) {}
     -- ^ E0536
 }
 
@@ -3883,13 +3883,13 @@ fn bad() -> () {
     --      ^ E0720
 }
 
--- @case array_push_confined_value_rejected compile-fail E0604
+-- @case array_push_confined_value_rejected compile-fail E0607
 type Box = .{ var v: int }
 fn bad(mut out: [ref]Box, x: Box) -> () {
-    let _ = derive(x, \mut d -> {
+    let _ = derive(x, d) {
         Array::push(mut out, ref d)
-        --                   ^ E0604
-    })
+        --                   ^ E0607
+    }
 }
 
 -- @case array_insert_writer_closure_in_mut_rejected compile-fail E0510
@@ -4108,11 +4108,11 @@ let type Pos(.{ line: int, col: int })
 let type Span(.{ lo: Pos, hi: Pos })
 fn bad(s: Span) -> Pos {
     var escaped = s.hi
-    let _ = derive(s, \mut d -> {
+    let _ = derive(s, d) {
         d.hi.col = 10
         escaped = d.hi
         --        ^ E0607
-    })
+    }
     escaped
 }
 
@@ -4329,4 +4329,53 @@ fn bad() -> int {
     let copy = clone(ref ledger)
     --         ^ E0530
     copy.total()
+}
+
+-- @case derive_return_draft_escape_rejected compile-fail E0607
+type Box = .{ v: int }
+fn bad(b: Box) -> Box {
+    derive(b, d) {
+        d.v = 1
+        return d
+        -- ^ E0607
+    }
+}
+
+-- @case derive_question_mark_draft_escape_rejected compile-fail E0607
+type Box = .{ v: int }
+fn bad(b: Box) -> new !<int, Box> {
+    let _ = derive(b, d) {
+        d.v = 1
+        let _: int = Err(d)?
+        --                 ^ E0607
+    }
+    Ok(0)
+}
+
+-- @case derive_recur_jump_out_rejected compile-fail E0707
+type Box = .{ v: int }
+fn bad(b: Box) -> Box {
+    recur 0..2 as i, b as cur {
+        derive(cur, d) {
+            d.v = i
+            if i == 0 {
+                recur(1, cur)
+                -- ^ E0707
+            }
+        }
+    } else {
+        cur
+    }
+}
+
+-- @case derive_closure_capture_draft_escape_rejected compile-fail E0607
+type Box = .{ v: int }
+fn bad(b: Box) -> fn() -> int {
+    var f: fn() -> int = \-> 0
+    let _ = derive(b, d) {
+        d.v = 1
+        f = \-> d.v
+        --  ^ E0607
+    }
+    f
 }

@@ -88,51 +88,6 @@ impl Analyzer<'_> {
                 }
                 return Datum::source(span, Access::Mut, true);
             }
-            Some(Intrinsic::Derive) => {
-                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
-                    let cb_ty = syntax.get(1).map_or(&Ty::Unknown, |arg| {
-                        self.ty(self.ast(ctx.file).expr(arg.value).span)
-                    });
-                    if callback.uses_ctl_handler || self.has_unhandled_ctl(ctx, callback, cb_ty) {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            "derive callback cannot invoke outer ctl effects",
-                        );
-                    }
-                    self.invoke_callable_obligations(ctx, ledger, callback, span);
-                    if let Ty::Callable(actual) = cb_ty.clone() {
-                        for eff in &actual.effects {
-                            self.effect(ctx, ledger, eff, span);
-                        }
-                        for &var in &actual.effect_vars {
-                            self.use_effect_var(ctx, ledger, var, span);
-                        }
-                        if actual.open_effects || actual.direct_open_effects {
-                            self.use_open_effect(
-                                ctx,
-                                ledger,
-                                actual.direct_open_effects && !actual.open_effects,
-                                span,
-                            );
-                        }
-                    }
-                    if let Some(base) = first
-                        && ctx.runtime
-                        && ctx.reachable
-                        && !ctx.probing_defer
-                    {
-                        let index =
-                            self.storage_read_index(crate::check::storage::ReadSite::Derive(span));
-                        return self.derive_storage(
-                            ctx,
-                            ledger,
-                            (base, callback),
-                            (span, &[], index),
-                        );
-                    }
-                }
-            }
             Some(Intrinsic::MetaDispatch) => {
                 if let Some(val_arg) = syntax.first() {
                     let val_span = self.ast(ctx.file).expr(val_arg.value).span;

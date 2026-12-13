@@ -459,10 +459,10 @@ impl Analyzer<'_> {
         }
         if result.origins().any(|origin| {
             origin
-                .confined
+                .draft
                 .is_some_and(|id| span.start <= id.start && id.end <= span.end)
         }) {
-            self.error(Code::E0604, span, "resource or draft escapes its block");
+            self.error(Code::E0607, span, "draft escapes its block");
         }
         ledger.slots.retain(|id, _| prior.contains(id));
         ledger.holds.truncate(prior_holds);

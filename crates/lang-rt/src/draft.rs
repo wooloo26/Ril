@@ -49,21 +49,6 @@ impl GcRuntime {
         }
     }
 
-    pub fn draft_write(&mut self, draft: Value, value: Value) -> Result<(), &'static str> {
-        self.draft_read(draft)?;
-        self.pin(draft);
-        let copy = self.copy_draft_node(value);
-        self.unpin(draft);
-        let copy = copy.ok_or("draft needs a shared object")?;
-        let Some(ObjMut::Draft { copy: root }) = self.object_mut(draft) else {
-            return Err("invalid draft");
-        };
-        *root = Some(copy);
-        self.write_barrier(draft, copy);
-        self.mark_draft_root(draft, copy);
-        Ok(())
-    }
-
     pub fn draft_commit(&mut self, draft: Value) -> Result<Value, &'static str> {
         let copy = self.draft_read(draft)?;
         self.draft_abort(draft)?;

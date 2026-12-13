@@ -61,6 +61,37 @@ impl<'a> Builder<'_, 'a> {
                 self.read(def, span)
             }
             Expr::Block { statements, .. } => self.lower_statements(statements),
+            Expr::Derive {
+                base, draft, body, ..
+            } => {
+                let base_val = self.expr(*base)?;
+                let token = self.draft(DraftOp::Begin, vec![base_val]);
+                let copy = self.draft(DraftOp::Read, vec![token]);
+                let scope_depth = self.scopes.len();
+                let names: Vec<_> = self.locals.keys().copied().collect();
+                if draft.value != "_"
+                    && let Some(id) = self.global.typed.hir.def_by_name_span(draft.span)
+                {
+                    let bound = if self.global.boxed.contains(&id) {
+                        let cell = self.runtime("lrt_tuple", Vec::new());
+                        self.runtime("lrt_append", vec![cell, copy]);
+                        cell
+                    } else {
+                        copy
+                    };
+                    self.locals.insert(id, bound);
+                }
+                self.scopes.push(ScopeAction::AbortDraft(token));
+                let _ = self.expr(*body)?;
+                self.scopes.truncate(scope_depth);
+                self.locals
+                    .retain(|&name, _| names.binary_search(&name).is_ok());
+                if self.current.is_some() {
+                    Ok(self.draft(DraftOp::Commit, vec![token]))
+                } else {
+                    Ok(self.unit())
+                }
+            }
             Expr::With {
                 handlers,
                 statements,
@@ -550,7 +581,6 @@ impl<'a> Builder<'_, 'a> {
         let mut depth = 0usize;
         loop {
             match concrete {
-                Ty::Draft(inner) => concrete = inner.erased_base(),
                 Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Nominal && depth < 16 => {
                     depth += 1;
                     concrete = self.global.typed.nominal_layout(&adt)?.erased_base();
@@ -618,12 +648,8 @@ impl<'a> Builder<'_, 'a> {
         }
         if let Some(spread_id) = spread {
             let spread_span = self.ast().expr(spread_id).span;
-            let mut base = self.expr(spread_id)?;
+            let base = self.expr(spread_id)?;
             let raw_ty = self.global.typed.types.get(&spread_span).cloned();
-            let concrete_ty = raw_ty.as_ref().map(|t| self.concrete(t).erased_base());
-            if matches!(concrete_ty, Some(Ty::Draft(_))) {
-                base = self.draft(DraftOp::Read, vec![base]);
-            }
             if let Some(ref ty) = raw_ty
                 && let Some((spread_fields, _)) = self.unwrap_record_ty(ty)
             {

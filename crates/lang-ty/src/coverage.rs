@@ -15,10 +15,6 @@ pub(super) enum Shape {
 impl Checker<'_> {
     pub(super) fn pattern_shape(&mut self, env: &Env, id: PatternId, input: &Ty) -> Shape {
         use Shape::{Any, Constructor, Or};
-        let input = match input {
-            Ty::Draft(inner) => inner,
-            ty => ty,
-        };
         match &self.ast(env.ctx.file).pattern(id).value {
             Pattern::Binding(..) | Pattern::Wildcard | Pattern::Rest(_) => Any,
             Pattern::Unit => Constructor("()".into(), Vec::new()),
@@ -66,10 +62,7 @@ impl Checker<'_> {
                 if self.packed_tuple_patterns.contains(&pat_span)
                     && let Some(part_ids) = parts.as_ref()
                 {
-                    let mut inner = payload.first().cloned().unwrap_or(Ty::Unknown);
-                    while let Ty::Draft(d) = inner {
-                        inner = *d;
-                    }
+                    let inner = payload.first().cloned().unwrap_or(Ty::Unknown);
                     let elems = match inner.erased_base() {
                         Ty::Tuple(elems) => elems,
                         _ => Vec::new(),
@@ -303,7 +296,6 @@ impl Checker<'_> {
 
     fn constructors(&mut self, env: &Env, ty: &Ty) -> Option<Vec<(String, Vec<Ty>)>> {
         Some(match ty {
-            Ty::Draft(inner) => return self.constructors(env, inner),
             Ty::Literal(v) => vec![(super::render(v), Vec::new())],
             Ty::Refined(base, refs) => {
                 for r in refs {

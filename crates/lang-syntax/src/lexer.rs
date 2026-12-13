@@ -39,6 +39,7 @@ pub enum Kw {
     As,
     Ctl,
     Defer,
+    Derive,
     Eff,
     Else,
     Fn,
@@ -77,6 +78,7 @@ impl Kw {
             "as" => Some(Self::As),
             "ctl" => Some(Self::Ctl),
             "defer" => Some(Self::Defer),
+            "derive" => Some(Self::Derive),
             "eff" => Some(Self::Eff),
             "else" => Some(Self::Else),
             "fn" => Some(Self::Fn),
@@ -109,6 +111,7 @@ impl Kw {
             Self::As => "as",
             Self::Ctl => "ctl",
             Self::Defer => "defer",
+            Self::Derive => "derive",
             Self::Eff => "eff",
             Self::Else => "else",
             Self::Fn => "fn",
@@ -150,6 +153,7 @@ impl Kw {
             | Self::Infer => KwSemanticRole::Modifier,
             Self::As
             | Self::Defer
+            | Self::Derive
             | Self::Else
             | Self::If
             | Self::In
@@ -200,9 +204,9 @@ impl Prim {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "ctl", "defer", "eff", "else", "fn", "if", "in", "infer", "let", "match", "meta", "mut",
-    "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via", "where",
-    "with",
+    "as", "ctl", "defer", "derive", "eff", "else", "fn", "if", "in", "infer", "let", "match",
+    "meta", "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var",
+    "via", "where", "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f64", "str", "bytes", "never"];

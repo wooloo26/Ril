@@ -183,7 +183,6 @@ impl fmt::Display for Display<'_> {
                 }
                 Ok(())
             }
-            Ty::Draft(ty) => write!(f, "Derived<{}>", show(ty)),
             Ty::Literal(v) => write!(f, "{}", render_preview(v)),
             Ty::Refined(base, refs) => {
                 let fmt_bound = |b: &BoundExpr| -> String {

@@ -288,13 +288,6 @@ fn duplicate(ref value: Message) -> new Message {
     -- ^ E0301
 }
 
--- @case clone_rejects_a_graph_containing_a_draft compile-fail E0301
-type Packet = .{ slot: Derived<[]int> }
-fn duplicate(packet: Packet) -> new Packet {
-    clone(packet)
-    -- ^ E0301
-}
-
 -- @case clone_accepts_nested_ordinary_payloads compile-pass
 type Box<T>(.{ item: T })
 type Message { Empty; Full(Box<Box<int>>) }
@@ -407,7 +400,7 @@ fn bad() -> () {
 -- @case zero_cost_value_nominal_forbids_derive compile-fail E0536
 type UserId(int)
 fn bad() -> () {
-    let _ = derive(UserId::(1)) \mut _ -> ()
+    let _ = derive(UserId::(1), _) {}
     -- ^ E0536
 }
 
@@ -703,14 +696,27 @@ pub fn bad() -> new Span {
     Span::(.{ start: 0, end: 1 })
 }
 
--- @case let_type_derive_early_return_rechecks_invariant compile-fail E0323 unit=lib
+-- @case let_type_derive_broken_invariant_rechecked compile-fail E0323 unit=lib
 pub type ValidSpan = \s: .{ start: int, end: int } -> s.start <= s.end
 pub let type Span(.{ start: int, end: int }) |> ValidSpan
 pub fn bad(s: Span) -> Span {
-    derive(s, \mut d -> {
+    derive(s, d) {
+    -- ^ E0323
         d.start = 10
         d.end = 5
-        return ()
-        -- ^ E0323
-    })
+    }
+}
+
+-- @case let_type_derive_early_return_aborts_draft compile-pass unit=lib
+pub type ValidSpan = \s: .{ start: int, end: int } -> s.start <= s.end
+pub let type Span(.{ start: int, end: int }) |> ValidSpan
+pub fn abort_early(s: Span, flag: bool) -> Span {
+    derive(s, d) {
+        d.start = 10
+        d.end = 5
+        if flag {
+            return s
+        }
+        d.end = 15
+    }
 }

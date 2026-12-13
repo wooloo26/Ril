@@ -294,6 +294,32 @@ fn walk_expr(
                 walk_stmt(ctx, env, h, false, false);
             }
         }
+        Expr::Derive { base, body, .. } => {
+            if ctx.may_fire(&registry::NOOP_DERIVE) && is_noop_derive_body(ast, *body) {
+                let base_span = ast.expr(*base).span;
+                let mut builder = ctx.report(
+                    &registry::NOOP_DERIVE,
+                    span,
+                    "`derive` block performs no writes on its draft",
+                );
+                if let Some(base_txt) = src.get(base_span.start..base_span.end) {
+                    let fix = Fix {
+                        id: format!("noop_derive:{}:{}", file_id.0, span.start),
+                        title: format!("Replace no-op `derive` with `{base_txt}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(span, base_txt.to_owned())],
+                        delta: None,
+                    };
+                    builder = builder.with_fix(fix);
+                }
+                let _ = builder;
+            }
+            walk_expr(ctx, env, *base, in_loop, false);
+            walk_expr(ctx, env, *body, in_loop, false);
+        }
         Expr::With {
             handlers,
             statements,
@@ -347,70 +373,12 @@ fn walk_expr(
                 .with_help("hoist invariant clones outside the loop or share immutable snapshots");
             }
 
-            // `noop_derive`: `derive(x, \mut _d -> ())` with zero writes to `d`.
-            if is_intrinsic_call(typed, ast, *callee, Intrinsic::Derive)
-                && args.len() == 2
-                && let (Some(base_arg), Some(updater_arg)) = (args.first(), args.get(1))
-                && ctx.may_fire(&registry::NOOP_DERIVE)
-                && is_noop_derive_closure(ast, updater_arg.value)
-            {
-                let base_span = ast.expr(base_arg.value).span;
-                let mut builder = ctx.report(
-                    &registry::NOOP_DERIVE,
-                    span,
-                    "`derive` updater performs no writes on its `Derived<T>` handle",
-                );
-                if let Some(base_txt) = src.get(base_span.start..base_span.end) {
-                    let fix = Fix {
-                        id: format!("noop_derive:{}:{}", file_id.0, span.start),
-                        title: format!("Replace no-op `derive` with `{base_txt}`"),
-                        safety: FixSafety::Safe,
-                        kind: FixKind::Lint,
-                        is_preferred: true,
-                        is_organize_imports: false,
-                        edits: vec![TextEdit::new(span, base_txt.to_owned())],
-                        delta: None,
-                    };
-                    builder = builder.with_fix(fix);
-                }
-                let _ = builder;
-            }
-
             walk_expr(ctx, env, *callee, in_loop, false);
             for a in args {
                 walk_expr(ctx, env, a.value, in_loop, false);
             }
         }
         Expr::Pipeline { value, target, .. } => {
-            // `x |> derive \mut _d -> ()`
-            if ctx.may_fire(&registry::NOOP_DERIVE)
-                && let Expr::Call { callee, args } = &ast.expr(*target).value
-                && is_intrinsic_call(typed, ast, *callee, Intrinsic::Derive)
-                && args.len() == 1
-                && let Some(updater_arg) = args.first()
-                && is_noop_derive_closure(ast, updater_arg.value)
-            {
-                let base_span = ast.expr(*value).span;
-                let mut builder = ctx.report(
-                    &registry::NOOP_DERIVE,
-                    span,
-                    "`derive` updater performs no writes on its `Derived<T>` handle",
-                );
-                if let Some(base_txt) = src.get(base_span.start..base_span.end) {
-                    let fix = Fix {
-                        id: format!("noop_derive:{}:{}", file_id.0, span.start),
-                        title: format!("Replace no-op `derive` with `{base_txt}`"),
-                        safety: FixSafety::Safe,
-                        kind: FixKind::Lint,
-                        is_preferred: true,
-                        is_organize_imports: false,
-                        edits: vec![TextEdit::new(span, base_txt.to_owned())],
-                        delta: None,
-                    };
-                    builder = builder.with_fix(fix);
-                }
-                let _ = builder;
-            }
             walk_expr(ctx, env, *value, in_loop, false);
             walk_expr(ctx, env, *target, in_loop, false);
         }
@@ -665,9 +633,11 @@ fn check_redundant_clone(
         return;
     }
     let arg_span = ast.expr(arg0.value).span;
-    if typed.types.get(&arg_span).is_some_and(|ty| {
-        ty.contains_writable_member_schema() || matches!(ty, lang_ty::Ty::Draft(_))
-    }) {
+    if typed
+        .types
+        .get(&arg_span)
+        .is_some_and(|ty| ty.contains_writable_member_schema())
+    {
         return;
     }
     if let Some(arg_txt) = src.get(arg_span.start..arg_span.end) {
@@ -783,11 +753,8 @@ fn is_intrinsic_call(typed: &TypedProgram, ast: &Ast, callee: ExprId, want: Intr
         .is_some_and(|id| typed.hir.intrinsic(id) == Some(want))
 }
 
-fn is_noop_derive_closure(ast: &Ast, expr_id: ExprId) -> bool {
-    let Expr::Closure { body, .. } = &ast.expr(expr_id).value else {
-        return false;
-    };
-    match &ast.expr(*body).value {
+fn is_noop_derive_body(ast: &Ast, body: ExprId) -> bool {
+    match &ast.expr(body).value {
         Expr::Unit => true,
         Expr::Block {
             statements,

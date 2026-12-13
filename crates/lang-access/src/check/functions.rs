@@ -177,10 +177,6 @@ impl Analyzer<'_> {
             value.transform(&mut |origin| {
                 origin.dependencies.insert(span.into());
                 origin.enter_formal(ctx.owner, param.mode);
-                if matches!(param.ty, Ty::Draft(_)) {
-                    origin.draft = true;
-                    origin.confined = Some(ctx.scope);
-                }
             });
             value = results::receive_results(
                 self.program,
@@ -525,7 +521,7 @@ impl Analyzer<'_> {
                     || slot
                         .value
                         .origins()
-                        .any(|o| o.mode != Access::Immutable || o.draft || o.confined.is_some());
+                        .any(|o| o.mode != Access::Immutable || o.draft.is_some());
                 (
                     decl,
                     OuterSlotInfo {

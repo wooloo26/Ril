@@ -221,7 +221,7 @@ meta fn check_paths() -> bool {
     let cell = Cell.{ count: 7 }
     let row = [cell]
     let base = (row, row)
-    let updated = derive(base) \mut draft -> {
+    let updated = derive(base, draft) {
         Array::push(mut draft.0, cell)
         if len(ref draft.0) > 0 { draft.0[0].count = 8 }
     }
@@ -233,8 +233,8 @@ meta let CHECK = assert(check_paths())
 -- @case static_derive_preserves_unit_payloads compile-pass
 type Kind { Present(); Empty }
 meta fn check_payloads() -> bool {
-    let some = derive(Some()) \mut _ -> ()
-    let tagged = derive(Kind::Present()) \mut _ -> ()
+    let some = derive(Some(), _) {}
+    let tagged = derive(Kind::Present(), _) {}
     some == Some(()) && tagged == Kind::Present(())
 }
 meta let CHECK = assert(check_payloads())
@@ -273,7 +273,7 @@ fn invalid() -> int { read(<int>) }
 type Cell = .{ count: int }
 type Item { Present(Cell); Missing }
 meta fn edit(base: Item) -> Item {
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         match draft {
             Item::Present(mut cell) -> { cell.count += 1 }
             Item::Missing -> ()
@@ -285,7 +285,7 @@ meta let CHECK = assert(edit(Item::Present(Cell.{ count: 41 })) == Item::Present
 -- @case static_draft_alternative_binding_updates_only_selected_tuple_path compile-pass stage=access
 type Cell = .{ count: int }
 meta fn edit(base: (bool, Cell, Cell)) -> (bool, Cell, Cell) {
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         let (true, mut cell, _) | (false, _, mut cell) = draft
         cell.count += 10
     }
@@ -300,7 +300,7 @@ type Cell = .{ count: int }
 type State = .{ items: []?Cell }
 meta fn edit(base: State, index: int) -> State {
     var evaluations = 0
-    let updated = derive(base) \mut draft -> {
+    let updated = derive(base, draft) {
         let idx = { evaluations += 1; index }
         if 0 <= idx && idx < len(ref draft.items) {
             if let Some(mut cell) = draft.items[idx] { cell.count += 1 }
@@ -315,7 +315,7 @@ meta let CHECK = assert(edit(State.{ items: [None, Some(Cell.{ count: 41 })] }, 
 -- @case static_draft_raw_updates_nominal_array_payload compile-pass stage=access
 type Bag([]int)
 meta fn append(base: Bag) -> Bag {
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         draft::_ |> mut Array::push(42)
     }
 }
@@ -325,7 +325,7 @@ meta let CHECK = assert(append(Bag::([1]))::_ == [1, 42])
 type Cell = .{ count: int }
 type Item { Present(Cell); Missing }
 meta fn edit(base: Item) -> Item {
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         match draft {
             Item::Present(mut cell) if { cell.count = 7; false } -> ()
             Item::Present(.{ count: 7 }) -> ()
@@ -339,7 +339,7 @@ meta let CHECK = assert(edit(Item::Present(Cell.{ count: 41 })) == Item::Present
 -- @case static_draft_raw_writes_nominal_tuple_coordinates compile-pass stage=access
 type Pair(int, int)
 meta fn edit(base: Pair) -> Pair {
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         draft::_.0 = 41
         draft::_.1 += 1
     }

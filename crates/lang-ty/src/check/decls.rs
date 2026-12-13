@@ -1257,7 +1257,7 @@ impl Checker<'_> {
         let ty = self.normalize(&ty);
         let mut invalid = false;
         transform(&ty, &mut |part| {
-            invalid |= matches!(part, Ty::Callable(_) | Ty::Draft(_));
+            invalid |= matches!(part, Ty::Callable(_));
             None
         });
         let result = if ty.contains_type_value() {

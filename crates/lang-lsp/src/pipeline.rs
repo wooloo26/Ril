@@ -508,7 +508,7 @@ fn collect_pipe_candidates(
         }
     }
 
-    // 2. Prelude scope entries (bare functions like `len`, `clone`, `derive`, `inner`, `println`
+    // 2. Prelude scope entries (bare functions like `len`, `clone`, `inner`, `println`
     //    AND prelude-reexported modules like `Array`, `String`, `Map`, `Set`, `Bytes`, `Numeric`).
     for (name, res, vis) in hir.scope_entries(prelude_scope) {
         if !hir.is_visible(prelude_scope, viewer_scope, vis) {
@@ -574,7 +574,7 @@ fn collect_pipe_candidates(
 
     let insert_import_line = import_insert_line(source_text);
 
-    candidates
+    let mut items: Vec<Value> = candidates
         .into_iter()
         .enumerate()
         .map(|(rank, cand)| {
@@ -588,7 +588,42 @@ fn collect_pipe_candidates(
                 insert_import_line,
             )
         })
-        .collect()
+        .collect();
+
+    if typed_mode.is_none()
+        && qualifier_filter.is_none()
+        && satisfies_known_guard("SharedObject", lhs_ty, typed)
+        && (prefix.is_empty() || "derive".contains(&prefix.to_ascii_lowercase()))
+    {
+        let snippet = if is_dot_postfix {
+            " |> derive(${1:d}) {\n    $0\n}"
+        } else {
+            "derive(${1:d}) {\n    $0\n}"
+        };
+        let label = if is_dot_postfix {
+            "|> derive(d) { ... }"
+        } else {
+            "derive(d) { ... }"
+        };
+        items.push(json!({
+            "label": label,
+            "kind": 14, // Keyword
+            "detail": format!("-> {}", lhs_ty.display(hir)),
+            "documentation": {
+                "kind": "markdown",
+                "value": "Copy-on-write functional update block for a `SharedObject` snapshot."
+            },
+            "filterText": "derive",
+            "sortText": format!("0_{:04}_derive", items.len()),
+            "insertTextFormat": 2,
+            "textEdit": {
+                "range": replace_range,
+                "newText": snippet,
+            },
+        }));
+    }
+
+    items
 }
 
 fn derive_module_alias(import_path: &str) -> Option<String> {
@@ -1037,7 +1072,6 @@ fn ast_type_matches_concrete_depth(
                 "str" => matches!(actual, Ty::Str),
                 "bytes" => matches!(actual, Ty::Bytes),
                 "never" => matches!(actual, Ty::Never),
-                "Derived" => matches!(actual, Ty::Draft(_)),
                 _ => {
                     if let Some(Resolution::Definition(def_id)) = hir.resolve(path.span) {
                         let def = hir.definition(def_id);
@@ -1076,11 +1110,10 @@ fn satisfies_known_guard(guard: &str, ty: &Ty, typed: &TypedProgram) -> bool {
     let hir = &typed.hir;
     match guard {
         "LenTarget" => match ty {
-            Ty::Draft(inner) => satisfies_known_guard(guard, inner, typed),
             Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _) => true,
             _ => ty.is_set(hir),
         },
-        "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::Draft(_) | Ty::TypeValue(_)),
+        "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::TypeValue(_)),
         _ => true,
     }
 }
@@ -1150,10 +1183,6 @@ fn unify_ty(
                 }
             }
             Some(if min_s == 100 { 100 } else { 85 })
-        }
-        (Ty::Draft(a), Ty::Draft(b)) => {
-            let inner = unify_ty(a, b, hir, subst)?;
-            Some(if inner == 100 { 100 } else { 85 })
         }
         (Ty::TypeValue(Some(a)), Ty::TypeValue(Some(b))) => {
             let inner = unify_ty(a, b, hir, subst)?;

@@ -248,6 +248,9 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         Expr::Interpolated(parts) => parts.iter().any(
             |p| matches!(p, StringPart::Interpolation(e) if contains_control_transfer(ast, *e)),
         ),
+        Expr::Derive { base, body, .. } => {
+            contains_control_transfer(ast, *base) || contains_control_transfer(ast, *body)
+        }
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             statements.iter().any(|&s| match &ast.stmt(s).value.kind {
                 StmtKind::Expr(e) | StmtKind::Defer(e) => contains_control_transfer(ast, *e),
@@ -357,7 +360,7 @@ pub(super) fn may_contain_f64(ty: &Ty) -> bool {
             .arguments
             .iter()
             .any(|arg| matches!(arg, GenericValue::Type(t) if may_contain_f64(t))),
-        Ty::Draft(inner) | Ty::Refined(inner, _) => may_contain_f64(inner),
+        Ty::Refined(inner, _) => may_contain_f64(inner),
         Ty::Unit
         | Ty::Bool
         | Ty::Int

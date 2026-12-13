@@ -781,6 +781,13 @@ pub enum Expr {
         target: InTarget,
         pipe_span: Option<Span>,
     },
+    Derive {
+        base: ExprId,
+        draft: Name,
+        body: ExprId,
+        shorthand: bool,
+        pipe_span: Option<Span>,
+    },
     Member {
         base: ExprId,
         member: Member,

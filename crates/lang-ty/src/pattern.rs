@@ -38,13 +38,8 @@ impl Checker<'_> {
     pub(super) fn pattern(&mut self, env: &mut Env, id: PatternId, input: &Ty) {
         let ast = self.ast(env.ctx.file);
         let node = ast.pattern(id);
-        let mut normalized = self.normalize(input);
+        let normalized = self.normalize(input);
         self.types.insert(node.span, normalized.clone());
-        if !matches!(node.value, Pattern::Binding(..) | Pattern::Wildcard)
-            && let Ty::Draft(representation) = normalized
-        {
-            normalized = *representation;
-        }
         match &node.value {
             Pattern::Binding(_, name) | Pattern::Rest(Some(name)) => {
                 self.define_name(name, normalized);
@@ -248,24 +243,14 @@ impl Checker<'_> {
                     && let Some(parts) = items.as_ref()
                     && parts.len() >= 2
                 {
-                    let mut inner = self.normalize(only_payload);
-                    let mut is_draft = false;
-                    while let Ty::Draft(d) = inner {
-                        is_draft = true;
-                        inner = self.normalize(&d);
-                    }
+                    let inner = self.normalize(only_payload);
                     let base = inner.erased_base();
                     if let Ty::Tuple(elems) = base
                         && elems.len() == parts.len()
                     {
                         self.packed_tuple_patterns.insert(node.span);
                         for (&item, elem) in parts.iter().zip(elems) {
-                            let elem_ty = if is_draft {
-                                Ty::Draft(Box::new(elem.ty))
-                            } else {
-                                elem.ty
-                            };
-                            self.pattern(env, item, &elem_ty);
+                            self.pattern(env, item, &elem.ty);
                         }
                         return;
                     }

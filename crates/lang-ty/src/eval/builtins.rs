@@ -156,7 +156,6 @@ impl Checker<'_> {
                     Ty::Map(..) => "Map",
                     Ty::Callable(c) if c.is_ctl => "Ctl",
                     Ty::Callable(_) => "Fn",
-                    Ty::Draft(_) => "Derived",
                     Ty::Adt(adt) => match adt.kind {
                         AdtKind::Nominal => "Nominal",
                         AdtKind::Sum => "Sum",

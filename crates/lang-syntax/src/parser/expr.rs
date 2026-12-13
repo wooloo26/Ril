@@ -186,6 +186,15 @@ impl Parser<'_> {
                             ));
                         }
                         self.in_expr_piped(left, op_span)?
+                    } else if self.is("derive") {
+                        if mode != Mode::Plain {
+                            return Err(self.error(
+                                Code::E0120,
+                                mode_span.unwrap_or(self.current().span),
+                                "piped 'derive(...)' does not accept an access mode modifier",
+                            ));
+                        }
+                        self.derive_expr_piped(left, op_span)?
                     } else {
                         let target = self.atom(context)?;
                         let target = self.postfix(target, false, context)?;
@@ -619,6 +628,7 @@ impl Parser<'_> {
             }
             "if" => self.if_expr(false, context)?,
             "in" => self.in_expr()?,
+            "derive" => self.derive_expr()?,
             "recur" => {
                 self.bump();
                 if self.tight("(") {
@@ -938,6 +948,118 @@ impl Parser<'_> {
         Ok(Expr::In {
             value,
             target,
+            pipe_span: Some(pipe_span),
+        })
+    }
+
+    pub(super) fn derive_expr(&mut self) -> Result<Expr> {
+        self.bump();
+        if self.tight("(") {
+            self.open("(", ")", Layout::List)?;
+            self.skip_lines();
+            let base = self.expr()?;
+            self.skip_lines();
+            if self.is(")") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'derive(expr, ident) { ... }' requires a draft binding name after ','; use 'derive ident { ... }' for same-name shorthand",
+                ));
+            }
+            self.require(",")?;
+            self.skip_lines();
+            let draft = self.name(Some(Word::Value), true)?;
+            self.skip_lines();
+            let _ = self.eat(",");
+            self.skip_lines();
+            self.close(")")?;
+            self.skip_lines();
+            let body = self.block()?;
+            return Ok(Expr::Derive {
+                base,
+                draft,
+                body,
+                shorthand: false,
+                pipe_span: None,
+            });
+        }
+        if self.is("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "'derive(...)' requires tightly attached '(' as 'derive(expr, ident) { ... }'",
+            ));
+        }
+        if self.current().kind.word() != Some(Word::Value) {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "shorthand 'derive ident { ... }' only accepts a local variable name; use 'derive(expr, ident) { ... }' or 'expr |> derive(ident) { ... }'",
+            ));
+        }
+        let draft = self.name(Some(Word::Value), false)?;
+        self.skip_lines();
+        if !self.is("{") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "shorthand 'derive ident { ... }' only accepts a local variable name; use 'derive(expr, ident) { ... }' or 'expr |> derive(ident) { ... }'",
+            ));
+        }
+        let base = self.ast.add_expr(
+            draft.span,
+            Expr::Path(crate::syntax::Path {
+                segments: vec![crate::syntax::Segment {
+                    name: draft.clone(),
+                    arguments: Vec::new(),
+                }],
+                span: draft.span,
+            }),
+        );
+        let body = self.block()?;
+        Ok(Expr::Derive {
+            base,
+            draft,
+            body,
+            shorthand: true,
+            pipe_span: None,
+        })
+    }
+
+    fn derive_expr_piped(
+        &mut self,
+        base: ExprId,
+        pipe_span: lang_source::span::Span,
+    ) -> Result<Expr> {
+        self.bump();
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "piped 'derive' requires tightly attached '(' as 'value |> derive(ident) { ... }'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let draft = self.name(Some(Word::Value), true)?;
+        self.skip_lines();
+        let _ = self.eat(",");
+        self.skip_lines();
+        if !self.is(")") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "piped 'derive(ident) { ... }' takes only the draft binding name; the base expression comes from the left of '|>'",
+            ));
+        }
+        self.close(")")?;
+        self.skip_lines();
+        let body = self.block()?;
+        Ok(Expr::Derive {
+            base,
+            draft,
+            body,
+            shorthand: false,
             pipe_span: Some(pipe_span),
         })
     }

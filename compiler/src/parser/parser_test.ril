@@ -276,3 +276,32 @@ fn parses_snippet_expressions_and_record_types() -> () {
     }
     Testing::eq(len(expr_fields), 2)
 }
+
+meta(Testing::Test)
+fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
+    let ast = parse_ok(
+        31,
+        "fn f(user: User, state: State) -> User {{\n    let a = derive user {{ user.x = 1 }}\n    let b = derive(state.user, u) {{ u.x = 2 }}\n    state.user |> derive(u) {{ u.x = 3 }}\n}}\n",
+        FileKind::Module,
+    )
+    Testing::eq(len(ast.items), 1)
+    Testing::eq(parse_err_code(32, "type Box(sub)\n", FileKind::Module), Code::E0120)
+    let ok_iface = parse_ok(33, "pub type Box(sub)\n", FileKind::Interface)
+    Testing::eq(len(ok_iface.items), 1)
+    Testing::eq(
+        parse_err_code(
+            34,
+            "fn f(s: S) -> S {{ derive s.user {{ s.x = 1 }} }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(
+            35,
+            "fn f(u: U) -> U {{ u |> derive u {{ u.x = 1 }} }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+}

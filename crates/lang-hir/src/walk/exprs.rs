@@ -86,6 +86,23 @@ impl Walk<'_> {
                     lang_syntax::syntax::InTarget::Expr(e) => self.expr(*e),
                 }
             }
+            Expr::Derive {
+                base,
+                draft,
+                body,
+                shorthand,
+                ..
+            } => {
+                self.expr(*base);
+                self.frames.push(Frame::default());
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                if draft.value != "_" {
+                    self.declare_derive_draft(draft, *shorthand);
+                }
+                self.expr(*body);
+                self.fn_top_block = prev_top;
+                self.frames.pop();
+            }
             Expr::Interpolated(parts) => {
                 for part in parts {
                     if let StringPart::Interpolation(id) = part {

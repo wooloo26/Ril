@@ -275,7 +275,7 @@ impl Analyzer<'_> {
                         if matches!(requested, Mode::Mut | Mode::Shared)
                             && mode != Mode::Via
                             && !member_mode.writes()
-                            && !child.origins().any(|origin| origin.draft)
+                            && !child.origins().any(|origin| origin.draft.is_some())
                             && !linear_mut_ok
                         {
                             self.error(
@@ -421,7 +421,7 @@ impl Analyzer<'_> {
                                 if matches!(requested, Mode::Mut | Mode::Shared)
                                     && mode != Mode::Via
                                     && !member_mode.writes()
-                                    && !child.origins().any(|origin| origin.draft)
+                                    && !child.origins().any(|origin| origin.draft.is_some())
                                 {
                                     self.error(
                                         Code::E0551,
@@ -509,7 +509,7 @@ impl Analyzer<'_> {
                             && self.program.is_linear_root(item_ty)
                             && !self.program.is_ctl_ty(item_ty);
                         if matches!(requested, Mode::Mut | Mode::Shared)
-                            && !child.origins().any(|origin| origin.draft)
+                            && !child.origins().any(|origin| origin.draft.is_some())
                             && !linear_mut_ok
                         {
                             self.error(
@@ -598,7 +598,8 @@ impl Analyzer<'_> {
                     if matches!(requested, Mode::Mut | Mode::Shared)
                         && !linear_field_mut_ok
                         && !(child.writers()
-                            && (member_mode.writes() || child.origins().any(|origin| origin.draft)))
+                            && (member_mode.writes()
+                                || child.origins().any(|origin| origin.draft.is_some())))
                     {
                         self.error(
                             Code::E0521,

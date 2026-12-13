@@ -267,8 +267,7 @@ pub(super) struct Origin {
     pub anchor_scopes: BTreeSet<Span>,
     pub branches: Choices,
     variant: Option<String>,
-    pub confined: Option<Span>,
-    pub draft: bool,
+    pub draft: Option<Span>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]

@@ -392,7 +392,7 @@ impl<'p> Analyzer<'p> {
             return self.primitive(ctx, ledger, (intrinsic, sig), &values, args, span);
         }
         for (i, (_, mode, target)) in values.iter().enumerate() {
-            if *mode == Mode::Mut && target.roots.iter().any(|r| r.draft) {
+            if *mode == Mode::Mut && target.roots.iter().any(|r| r.draft.is_some()) {
                 for (j, ((_, _, other), &other_span)) in values.iter().zip(&value_spans).enumerate()
                 {
                     if i != j {
@@ -612,25 +612,7 @@ impl<'p> Analyzer<'p> {
             } else {
                 parameter.map_or(arg.mode, |p| p.mode)
             };
-            let mut value = if meta.primitive && meta.name == "derive" && index == 0 {
-                let mut snapshot = ledger.snapshot(&value);
-                let message = "derive requires an immutable snapshot";
-                if mode != Mode::Plain {
-                    self.error(Code::E0536, node.span, message);
-                } else {
-                    self.require_snapshot(
-                        (ctx, ledger),
-                        &snapshot,
-                        Code::E0536,
-                        node.span,
-                        message,
-                    );
-                }
-                snapshot.freeze();
-                snapshot
-            } else {
-                self.prepare_argument(ctx, ledger, arg, value, node.span, mode)
-            };
+            let mut value = self.prepare_argument(ctx, ledger, arg, value, node.span, mode);
             // Packing preserves inspection in the payload; passing a must-consume value
             // by value (plain/new/via) consumes its linear binding (constructors mint a new
             // LinearOccurrence on the constructed composite in expr.rs).
@@ -968,12 +950,12 @@ impl<'p> Analyzer<'p> {
                 if ledger
                     .loop_snapshot(value)
                     .origins()
-                    .any(|origin| origin.confined.is_some())
+                    .any(|origin| origin.draft.is_some())
                 {
                     self.error(
-                        Code::E0604,
+                        Code::E0607,
                         value_span,
-                        "confined value cannot be stored in an outer object",
+                        "draft cannot be stored in an outer object",
                     );
                 }
                 if place.origins().any(|origin| {

@@ -280,12 +280,6 @@ impl Analyzer<'_> {
                     while let Ty::Refined(inner, _) = spread_ty {
                         spread_ty = *inner;
                     }
-                    if let Ty::Draft(inner) = spread_ty {
-                        spread_ty = *inner;
-                    }
-                    while let Ty::Refined(inner, _) = spread_ty {
-                        spread_ty = *inner;
-                    }
                     let spread_ty = self.program.unwrap_wrapper(&spread_ty).erased_base();
                     let base_is_linear = self.program.is_must_consume(&spread_ty);
                     if let Ty::Record(spread_fields, _) = &spread_ty {
@@ -455,12 +449,12 @@ impl Analyzer<'_> {
                 };
                 let mut projected =
                     self.project_observed(ctx, ledger, &value, (coordinate, mode, span));
-                if value.origins().any(|origin| origin.draft)
+                if value.origins().any(|origin| origin.draft.is_some())
                     && let Ty::Adt(adt) = self.ty(ast.expr(*base).span)
                     && self.program.has_type_invariants(adt.definition)
                 {
                     projected.transform(&mut |origin| {
-                        origin.draft = false;
+                        origin.draft = None;
                         origin.mode = Access::Immutable;
                     });
                 }
@@ -590,10 +584,10 @@ impl Analyzer<'_> {
                 local_ctx.defers.truncate(prior_defers);
                 if result.origins().any(|origin| {
                     origin
-                        .confined
+                        .draft
                         .is_some_and(|id| span.start <= id.start && id.end <= span.end)
                 }) {
-                    self.error(Code::E0604, span, "resource or draft escapes its block");
+                    self.error(Code::E0607, span, "draft escapes its block");
                 }
                 ledger.slots.retain(|id, _| prior.contains(id));
                 ledger.holds.truncate(prior_holds);
@@ -601,6 +595,9 @@ impl Analyzer<'_> {
                     .extend(local_ctx.return_values.into_iter().skip(start_returns));
                 result
             }
+            Expr::Derive {
+                base, draft, body, ..
+            } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),
             Expr::With { .. } => self.check_with_access(ctx, ledger, id, None),
             Expr::If { .. } => self.check_if_access(ctx, ledger, id, None),
             Expr::RecurLoop {
@@ -939,12 +936,8 @@ impl Analyzer<'_> {
                         };
                         let mut cap = ledger.loop_snapshot(&slot.value).into_owned();
                         cap.transform(&mut |origin| origin.new = false);
-                        if cap.origins().any(|origin| origin.confined.is_some()) {
-                            self.error(
-                                Code::E0604,
-                                span,
-                                "closure cannot capture a scoped resource",
-                            );
+                        if cap.origins().any(|origin| origin.draft.is_some()) {
+                            self.error(Code::E0607, span, "closure cannot capture a derive draft");
                         }
                         let is_ref_only = matches!(declared, Some((false, Mode::Ref)));
                         if is_ref_only {

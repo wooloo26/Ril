@@ -75,13 +75,7 @@ impl Builder<'_, '_> {
                     .ok_or_else(|| self.unsupported(node.span, "invalid constructor pattern"))?;
                 let is_unit_variant = payload.as_ref().is_none_or(Vec::is_empty)
                     && resolved.is_some_and(|id| self.global.typed.is_unit_variant(id));
-                let is_draft = self
-                    .global
-                    .typed
-                    .types
-                    .get(&node.span)
-                    .is_some_and(|t| matches!(t, Ty::Draft(_)));
-                let test = self.is_tag(value, tag, is_unit_variant && !is_draft);
+                let test = self.is_tag(value, tag, is_unit_variant);
                 let Some(items) = payload.as_ref().filter(|items| !items.is_empty()) else {
                     self.terminate(Terminator::Branch {
                         condition: test,
@@ -343,10 +337,7 @@ impl Builder<'_, '_> {
                 }
                 if let Some(rest_name) = rest.binding() {
                     let mut provided = std::collections::BTreeMap::new();
-                    let mut peeled = pat_ty.as_ref().map(|t| self.concrete(t).erased_base());
-                    while let Some(Ty::Draft(inner)) = peeled {
-                        peeled = Some(inner.erased_base());
-                    }
+                    let peeled = pat_ty.as_ref().map(|t| self.concrete(t).erased_base());
                     if let Some(Ty::Record(all_fields, _)) = peeled {
                         for fname in all_fields.keys() {
                             if matched.contains(fname.as_str()) {

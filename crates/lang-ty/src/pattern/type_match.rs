@@ -78,7 +78,7 @@ impl Checker<'_> {
         target: &Ty,
         strict_eval: bool,
     ) -> crate::eval::Eval<bool> {
-        use lang_hir::{DefinitionKind, StdType};
+        use lang_hir::DefinitionKind;
         use lang_syntax::syntax::{FieldTail, GenericArg};
         let target = self.normalize(target);
         let pattern_span = self.ast(env.ctx.file).ty(pattern).span;
@@ -400,16 +400,6 @@ impl Checker<'_> {
                     .segments
                     .last()
                     .map_or(&[][..], |s| s.arguments.as_slice());
-                if let Some(std_ty) = self.hir.std_type(id)
-                    && std_ty == StdType::Derived
-                {
-                    return match (args, &target) {
-                        ([GenericArg::Type(p)], Ty::Draft(t)) => {
-                            self.match_type_pattern_inner(env, *p, t, strict_eval)
-                        }
-                        _ => Ok(false),
-                    };
-                }
                 if matches!(self.hir.definition(id).kind, DefinitionKind::Primitive(_))
                     && self.hir.definition(id).name.value == "Type"
                 {

@@ -29,36 +29,28 @@ pub type Ordering {
 -- Closed type set of built-in totally ordered primitive types.
 pub type Orderable = int | f64 | str | bytes
 
--- Confined mutable handle to a `SharedObject` snapshot inside a `derive` callback.
--- Permits path-targeted field, tuple-slot, collection, and variant updates without mutating
--- the original snapshot; cannot escape the `derive` closure (`E0607`).
-pub type Derived<T>(sub)
-
 -- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
 -- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
 pub type Set<T>(pkg [T: ()])
 
 pkg meta fn compile_error_code(code: str, message: str) -> never
 
--- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, maps,
--- and `Derived<T>` wrapping any of them.
+-- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, and maps.
 pub type LenTarget = \T -> match <T> {
-    <Derived<let Payload>> -> LenTarget<Payload>
     <str> | <bytes> | <Set<_>> -> true
     <[]_> -> true
     <[_: _]> -> true
     _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
 }
 
--- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
+-- Static type function extracting the key/element type of a map or `Set<T>`.
 pub type KeyType = \C -> match <C> {
-    <Derived<let Payload>> -> <Payload |> KeyType>
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
     _ -> compile_error_code("E0301", "In requires a map or Set")
 }
 
--- Erased static-layer symbolic length of a string, bytes, array, map, `Set<T>`, or `Derived<T>`.
+-- Erased static-layer symbolic length of a string, bytes, array, map, or `Set<T>`.
 pub type Len<xs: T, T |> LenTarget> -> int
 
 -- Erased static-layer operator referring to a parameter's call-entry state in postconditions.
@@ -84,10 +76,9 @@ pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
 pub type Rank<measure: int> -> bool
 
 -- Static type function extracting the element or key type of an `In` target:
--- unary predicate type function (`type(Elem) -> bool`), range, map, `Set<T>`, or `Derived<T>`.
+-- unary predicate type function (`type(Elem) -> bool`), range, map, or `Set<T>`.
 pub type InElem = \Target -> match <Target> {
     <type(let Elem) -> bool> -> <Elem>
-    <Derived<let Payload>> -> <Payload |> InElem>
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
     _ -> compile_error_code("E0301", "In requires a predicate type function, range, map, or Set")
@@ -95,7 +86,7 @@ pub type InElem = \Target -> match <Target> {
 
 -- Erased static-layer membership predicate accepting any unary predicate type function
 -- (including static ranges `lo..hi` / `lo..=hi` and named predicates like `Nat` or `Even`),
--- or a map / `Set<T>` / `Derived<T>` container.
+-- or a map / `Set<T>` container.
 pub type In = \x: Target |> InElem, target: Target, Target -> match <Target> {
     <type(_) -> bool> -> target<x>
     _ -> KeyIn<x, target>

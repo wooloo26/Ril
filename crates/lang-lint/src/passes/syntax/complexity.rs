@@ -109,6 +109,10 @@ pub(super) fn check_deep_nesting_expr(
             }
             stack.pop();
         }
+        Expr::Derive { base, body, .. } => {
+            check_deep_nesting_expr(ctx, ast, *base, depth, stack);
+            check_deep_nesting_expr(ctx, ast, *body, depth, stack);
+        }
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
@@ -227,6 +231,9 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
             })
             .max()
             .unwrap_or(current + 1),
+        Expr::Derive { base, body, .. } => {
+            peak_nesting_depth(ast, *base, current).max(peak_nesting_depth(ast, *body, current))
+        }
         Expr::Block { statements, .. } | Expr::With { statements, .. } => statements
             .iter()
             .map(|&s| match &ast.stmt(s).value.kind {
@@ -435,6 +442,10 @@ fn collect_cognitive(
                     }
                 }
             }
+        }
+        Expr::Derive { base, body, .. } => {
+            collect_cognitive(ast, src, *base, nesting, total, hotspots);
+            collect_cognitive(ast, src, *body, nesting, total, hotspots);
         }
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             for &s in statements {

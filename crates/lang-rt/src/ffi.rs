@@ -1023,12 +1023,6 @@ runtime_functions! {
         let result = rt.gc.draft_read(draft);
         rt.checked(result)
     }
-    fn lrt_draft_write(rt, draft: Value, key: Value, value: Value) -> Value {
-        match rt.gc.draft_read(draft) {
-            Ok(copy) => store(rt, copy, key, value),
-            Err(message) => rt.checked(Err(message)),
-        }
-    }
     fn lrt_draft_commit(rt, draft: Value) -> Value {
         let result = rt.gc.draft_commit(draft);
         rt.checked(result)

@@ -857,6 +857,16 @@ fn walk_expr(
                 walk_stmt(ctx, env, h, false, false, referenced_defs, &mut local_live);
             }
         }
+        Expr::Derive {
+            base, draft, body, ..
+        } => {
+            walk_expr(ctx, env, *base, referenced_defs, outer_live);
+            let mut local_live = outer_live.clone();
+            if draft.value != "_" {
+                local_live.insert(draft.value.clone(), draft.span);
+            }
+            walk_expr(ctx, env, *body, referenced_defs, &local_live);
+        }
         Expr::With {
             handlers,
             statements,

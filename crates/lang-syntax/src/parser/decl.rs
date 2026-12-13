@@ -973,11 +973,11 @@ impl Parser<'_> {
                 let full_span = opening.join(self.last);
                 match rep_vis {
                     crate::syntax::RepVisibility::Sub => {
-                        if is_let && self.kind != FileKind::Interface {
+                        if self.kind != FileKind::Interface {
                             return Err(self.error(
                                 Code::E0120,
                                 full_span,
-                                "let type cannot be a bodyless sealed '(sub)' declaration",
+                                "bodyless sealed '(sub)' type declarations are only permitted in interface files",
                             ));
                         }
                         if self.is("|>") {

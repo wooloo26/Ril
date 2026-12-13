@@ -527,9 +527,9 @@ pub fn section(actions: []Leaf) &return(actions) -> new []Leaf {
 pub fn one(actions: []Leaf) &return(actions) -> new []Leaf {
     if len(actions) >= 2 { actions[1..2] } else { [] }
 }
-pub fn stamp(base: Frame) -> Frame { derive(base) \mut d -> { d.stamp = 42 } }
-pub fn freeze_frame(base: Frame) -> Frame { derive(base) \mut d -> { d.action = freeze } }
-pub fn read_frame(base: Frame) -> Frame { derive(base) \mut d -> { d.action = count } }
+pub fn stamp(base: Frame) -> Frame { derive(base, d) { d.stamp = 42 } }
+pub fn freeze_frame(base: Frame) -> Frame { derive(base, d) { d.action = freeze } }
+pub fn read_frame(base: Frame) -> Frame { derive(base, d) { d.action = count } }
 "#;
     let mut library = VirtualPackage::new(Unit::Lib);
     library.entry = "pkg/snapshot.ril".into();

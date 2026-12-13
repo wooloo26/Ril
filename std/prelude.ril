@@ -13,7 +13,6 @@ pub use std/core::(
     BetweenF,
     Byte,
     Ctl,
-    Derived,
     Err,
     Finite,
     IffFinite,
@@ -71,7 +70,7 @@ pub use std/string
 
 -- Dual-phase deep copy of a clonable `SharedObject` graph into an isolated `new T`,
 -- preserving internal aliases and cycles. Rejects value roots, callables, and graphs
--- containing `ctl(...)` or `Derived<T>`.
+-- containing `ctl(...)` or confined `derive` drafts.
 --
 -- ```ril
 -- let base = [1, 2, 3]
@@ -79,15 +78,3 @@ pub use std/string
 -- Array::push(mut copy, 4) -- base remains [1, 2, 3]
 -- ```
 pub fn clone<T |> Meta::SharedObject>(via value: T) -> new T
-
--- Dual-phase functional update on an immutable `SharedObject` snapshot via a confined
--- `mut Derived<T>` handle. Leaves `base` unchanged and returns the updated snapshot.
---
--- ```ril
--- let user = .{ name: "Ada", tags: ["dev"] }
--- let updated = derive(user, \mut d -> {
---     d.name = "Ada Lovelace"
---     Array::push(mut d.tags, "ril")
--- })
--- ```
-pub fn derive<T |> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T

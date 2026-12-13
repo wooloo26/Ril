@@ -166,7 +166,6 @@ impl Checker<'_> {
                 crate::GenericValue::Type(t) => Self::ty_contains_refinement(t),
                 _ => false,
             }),
-            Ty::Draft(inner) => Self::ty_contains_refinement(inner),
             _ => false,
         }
     }

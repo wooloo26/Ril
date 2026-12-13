@@ -483,7 +483,6 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
-            | Ty::Draft(_)
             | Ty::Domain(_) => false,
             Ty::Array(m) => {
                 m.mode == MemberMode::PLAIN
@@ -593,7 +592,6 @@ impl TypedProgram {
                 | Ty::Never
                 | Ty::Callable(_)
                 | Ty::TypeFn { .. }
-                | Ty::Draft(_)
                 | Ty::TypeValue(_) => return Some(false),
                 Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
                     return None;
@@ -703,7 +701,6 @@ impl TypedProgram {
                     self.collect_type_params_inner(&field.ty, out, seen);
                 }
             }
-            Ty::Draft(inner) => self.collect_type_params_inner(inner, out, seen),
             Ty::Callable(c) => {
                 for p in &c.parameters {
                     self.collect_type_params_inner(&p.ty, out, seen);
@@ -1140,7 +1137,7 @@ impl TypedProgram {
             Ty::Map(k, m) => {
                 self.ty_may_carry_callable(k, visited) || self.ty_may_carry_callable(&m.ty, visited)
             }
-            Ty::Draft(inner) | Ty::Refined(inner, _) => self.ty_may_carry_callable(inner, visited),
+            Ty::Refined(inner, _) => self.ty_may_carry_callable(inner, visited),
             Ty::Adt(adt) => {
                 if !visited.insert(adt.definition) {
                     return false;

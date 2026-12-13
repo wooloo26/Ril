@@ -63,10 +63,7 @@ impl Checker<'_> {
                     && (matches!(
                         self.hir.definition(id).kind,
                         lang_hir::DefinitionKind::Variant(_) | lang_hir::DefinitionKind::Type
-                    ) || self
-                        .hir
-                        .intrinsic(id)
-                        .is_some_and(|intr| !matches!(intr, lang_hir::Intrinsic::Derive))
+                    ) || self.hir.intrinsic(id).is_some()
                         || self.callables.get(&id).is_some_and(|sig| {
                             !sig.open_effects
                                 && !sig.direct_open_effects

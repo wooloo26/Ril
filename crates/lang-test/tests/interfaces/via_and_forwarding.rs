@@ -119,7 +119,7 @@ fn derive_snapshot_domains_survive_interface_only_forwarding() {
     let single_mode_src = br#"
 pub type Cell = .{ var count: int }
 pub fn root(via base: Cell) -> Cell {
-    derive(base) \mut draft -> { draft.count += 1 }
+    derive(base, draft) { draft.count += 1 }
 }
 "#;
     let mut single_pkg = VirtualPackage::new(Unit::Lib);
@@ -134,7 +134,7 @@ pub fn root(via base: Cell) -> Cell {
     let provider_source = br#"
 pub type Cell = .{ var count: int }
 pub fn member(via box: .{ via item: Cell, var stamp: int }) -> Cell {
-    derive(box.item) \mut draft -> { draft.count += 1 }
+    derive(box.item, draft) { draft.count += 1 }
 }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);

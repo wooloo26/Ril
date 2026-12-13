@@ -850,7 +850,6 @@ impl<'a> Checker<'a> {
             | Ty::Never
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
-            | Ty::Draft(_)
             | Ty::TypeValue(_)
             | Ty::Domain(_) => Some(false),
             Ty::Adt(adt) => match adt.kind {
@@ -902,12 +901,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn unwrap_raw_ty(&mut self, env: &Env, ty: &Ty, span: Span) -> Ty {
         let norm = self.normalize(ty);
-        let is_draft = matches!(norm, Ty::Draft(_));
-        let target = match &norm {
-            Ty::Draft(wrapped) => wrapped.as_ref(),
-            other => other,
-        };
-        let inner_ty = match target {
+        match &norm {
             Ty::Adt(adt)
                 if adt.kind == super::AdtKind::Nominal
                     && !self.is_fully_accessible_in(adt, env.effective_scope()) =>
@@ -931,11 +925,6 @@ impl<'a> Checker<'a> {
                 );
                 Ty::Unknown
             }
-        };
-        if is_draft && inner_ty != Ty::Unknown {
-            Ty::Draft(Box::new(inner_ty))
-        } else {
-            inner_ty
         }
     }
 
@@ -976,7 +965,6 @@ impl<'a> Checker<'a> {
     ) -> bool {
         match self.normalize(ty) {
             Ty::Refined(base, _) => self.contains_live_member_schema_deep(env, &base, seen),
-            Ty::Draft(_) => true,
             Ty::Array(m) | Ty::Map(_, m) => {
                 m.mode.variable
                     || m.mode.mode != Mode::Plain
@@ -1113,7 +1101,6 @@ impl<'a> Checker<'a> {
             }
             Ty::Callable(_)
             | Ty::TypeFn { .. }
-            | Ty::Draft(_)
             | Ty::Param(_)
             | Ty::Domain(_)
             | Ty::Infer(_)

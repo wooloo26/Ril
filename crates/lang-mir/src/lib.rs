@@ -101,7 +101,6 @@ pub enum MirTy {
     Map,
     Closure,
     Continuation,
-    Draft,
     RawFnPtr,
     RawU64,
     #[default]
@@ -602,7 +601,6 @@ impl Terminator {
 pub enum DraftOp {
     Begin,
     Read,
-    Write,
     Commit,
     Abort,
 }
@@ -612,7 +610,6 @@ impl DraftOp {
         match self {
             Self::Begin => "lrt_draft_begin",
             Self::Read => "lrt_draft_read",
-            Self::Write => "lrt_draft_write",
             Self::Commit => "lrt_draft_commit",
             Self::Abort => "lrt_draft_abort",
         }

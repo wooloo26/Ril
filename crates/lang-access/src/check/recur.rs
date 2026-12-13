@@ -466,6 +466,9 @@ impl Analyzer<'_> {
                     expr_has_transfer_or_recur(ast, *base)
                         || expr_has_transfer_or_recur(ast, *index)
                 }
+                Expr::Derive { base, body, .. } => {
+                    expr_has_transfer_or_recur(ast, *base) || expr_has_transfer_or_recur(ast, *body)
+                }
                 Expr::In { value, target, .. } => {
                     expr_has_transfer_or_recur(ast, *value)
                         || match target {
@@ -1117,6 +1120,13 @@ impl Analyzer<'_> {
                     }
                 }
                 let mut d = self.expr(ctx, ledger, arg.value);
+                if ledger
+                    .loop_snapshot(&d)
+                    .origins()
+                    .any(|origin| origin.draft.is_some())
+                {
+                    self.error(Code::E0607, arg_span, "draft cannot escape via recur jump");
+                }
                 if let Some(idx) = target_idx
                     && let Some(slot) = slots.get(idx)
                     && !slot.is_range
@@ -1149,6 +1159,13 @@ impl Analyzer<'_> {
                     }
                 } else {
                     let mut d = self.expr(ctx, ledger, arg.value);
+                    if ledger
+                        .loop_snapshot(&d)
+                        .origins()
+                        .any(|origin| origin.draft.is_some())
+                    {
+                        self.error(Code::E0607, arg_span, "draft cannot escape via recur jump");
+                    }
                     if let Some(slot) = slots.get(idx) {
                         if !slot.is_range {
                             self.check_recur_arg_mode(ctx, ledger, slot, arg, &mut d, arg_span);

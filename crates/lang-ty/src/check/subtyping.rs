@@ -48,7 +48,6 @@ impl Checker<'_> {
                     _ => None,
                 })
                 .is_some_and(|found| found != &expected && self.fits(env, &actual, found)),
-            (Ty::Draft(a), Ty::Draft(b)) => self.equiv(env, a, b),
             (Ty::TypeValue(Some(a)), Ty::TypeValue(Some(b))) => {
                 self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
             }
@@ -225,7 +224,7 @@ impl Checker<'_> {
         let norm = self.normalize(ty);
         match &norm {
             Ty::Param(id) => *id == param_id,
-            Ty::Projection(base, _) | Ty::Draft(base) | Ty::Refined(base, _) => {
+            Ty::Projection(base, _) | Ty::Refined(base, _) => {
                 self.ty_mentions_param(base, param_id)
             }
             Ty::TypeValue(Some(inner)) => self.ty_mentions_param(inner, param_id),
@@ -264,9 +263,7 @@ impl Checker<'_> {
         let norm = self.normalize(ty);
         match &norm {
             Ty::Param(_) => true,
-            Ty::Draft(inner) | Ty::Refined(inner, _) => {
-                self.ty_is_covariant_in(env, inner, param_id, active)
-            }
+            Ty::Refined(inner, _) => self.ty_is_covariant_in(env, inner, param_id, active),
             Ty::Array(m) => {
                 if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
                     !self.ty_mentions_param(&m.ty, param_id)
@@ -360,7 +357,6 @@ impl Checker<'_> {
                     _ => None,
                 })
                 .is_some_and(|found| found != &b && self.equiv(env, &a, found)),
-            (Ty::Draft(x), Ty::Draft(y)) => self.equiv(env, x, y),
             (Ty::TypeValue(Some(x)), Ty::TypeValue(Some(y))) => self.equiv(env, x, y),
             (Ty::Domain(x), Ty::Domain(y)) => {
                 x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.equiv(env, a, b))

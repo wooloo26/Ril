@@ -432,6 +432,10 @@ impl<'a> Collector<'a> {
                 self.walk_block(ctx, statements, helpers, span, all_fns);
                 ctx.handlers.truncate(saved);
             }
+            Expr::Derive { base, body, .. } => {
+                self.walk_expr(ctx, *base, all_fns);
+                self.walk_expr(ctx, *body, all_fns);
+            }
             Expr::Unary { value, .. } => {
                 self.walk_expr(ctx, *value, all_fns);
             }

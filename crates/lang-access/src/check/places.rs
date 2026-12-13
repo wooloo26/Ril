@@ -59,8 +59,10 @@ impl<'a> Analyzer<'a> {
                 let value = self.expr(ctx, ledger, *base);
                 let coordinate = self.coordinate(ctx, ledger, member);
                 let (_, variable) = self.member_schema(ast.expr(*base).span, &coordinate);
-                if variable || value.origins().any(|origin| origin.draft) {
-                    if value.origins().any(|origin| origin.draft)
+                if variable || value.origins().any(|origin| origin.draft.is_some()) {
+                    if value
+                        .origins()
+                        .any(|origin| origin.draft.is_some() && !origin.region.selection.is_empty())
                         && let Ty::Adt(adt) = self.ty(ast.expr(*base).span)
                         && self.program.has_type_invariants(adt.definition)
                     {
@@ -120,11 +122,12 @@ impl<'a> Analyzer<'a> {
                     return;
                 }
                 self.seed(ctx, Obligation::Replace(decl));
-                for origin in value.origins().filter(|origin| origin.draft) {
-                    if origin
-                        .confined
-                        .is_some_and(|scope| decl.start < scope.start)
-                    {
+                for origin in value.origins() {
+                    if origin.draft.is_some_and(|scope| {
+                        !(scope.file == decl.file
+                            && scope.start <= decl.start
+                            && decl.end <= scope.end)
+                    }) {
                         self.error(
                             Code::E0607,
                             span,
@@ -234,12 +237,12 @@ impl<'a> Analyzer<'a> {
         if ledger
             .loop_snapshot(&value)
             .origins()
-            .any(|origin| origin.confined.is_some())
+            .any(|origin| origin.draft.is_some())
         {
             self.error(
-                Code::E0604,
+                Code::E0607,
                 span,
-                "confined value cannot be stored in an outer object",
+                "draft cannot be stored in an outer object",
             );
         }
         if place.origins().any(|origin| {
@@ -274,7 +277,7 @@ impl<'a> Analyzer<'a> {
         value: &Datum,
         span: Span,
     ) {
-        if target.roots.iter().any(|root| root.draft) {
+        if target.roots.iter().any(|root| root.draft.is_some()) {
             let snapshot = ledger.loop_snapshot(value);
             let message =
                 "draft insertion requires an immutable snapshot or an isolated local value";
@@ -409,7 +412,6 @@ impl<'a> Analyzer<'a> {
     }
 
     pub(super) fn collection_coordinate(&self, ctx: &Context, ty: &Ty, id: ExprId) -> Coordinate {
-        let ty = if let Ty::Draft(inner) = ty { inner } else { ty };
         if matches!(ty, Ty::Map(..)) {
             self.constant_map_key(ctx, id)
                 .unwrap_or(Coordinate::Dynamic)
@@ -460,12 +462,8 @@ impl<'a> Analyzer<'a> {
         if !self.program.is_let_type(projected_ty) {
             return projected;
         }
-        let is_draft_or_confined = base
-            .origins()
-            .any(|origin| origin.draft || origin.confined.is_some())
-            || projected
-                .origins()
-                .any(|origin| origin.draft || origin.confined.is_some());
+        let is_draft_or_confined = base.origins().any(|origin| origin.draft.is_some())
+            || projected.origins().any(|origin| origin.draft.is_some());
         if is_draft_or_confined {
             return projected;
         }
@@ -504,12 +502,8 @@ impl<'a> Analyzer<'a> {
         projected_ty: &Ty,
     ) -> Datum {
         let mut selected = ledger.project_schema(base, coordinate.clone(), mode);
-        let is_draft_or_confined = base
-            .origins()
-            .any(|origin| origin.draft || origin.confined.is_some())
-            || selected
-                .origins()
-                .any(|origin| origin.draft || origin.confined.is_some());
+        let is_draft_or_confined = base.origins().any(|origin| origin.draft.is_some())
+            || selected.origins().any(|origin| origin.draft.is_some());
         if self.program.is_let_type(projected_ty) && !is_draft_or_confined {
             if self.program.is_detachable_let_type(projected_ty) {
                 return self.finalize_let_type_projection(base, selected, projected_ty, span);
@@ -581,9 +575,7 @@ impl<'a> Analyzer<'a> {
         if self.program.is_value(&element.ty)
             || length == Some(0)
             || (self.program.is_detachable_let_type(&element.ty)
-                && !array
-                    .origins()
-                    .any(|origin| origin.draft || origin.confined.is_some()))
+                && !array.origins().any(|origin| origin.draft.is_some()))
         {
             return slice;
         }
@@ -675,7 +667,7 @@ impl<'a> Analyzer<'a> {
         let mut active: Vec<std::sync::Arc<lang_ty::Adt>> = Vec::new();
         loop {
             match cur.as_ref() {
-                Ty::Draft(inner) | Ty::Refined(inner, _) => {
+                Ty::Refined(inner, _) => {
                     cur = std::borrow::Cow::Owned((**inner).clone());
                 }
                 Ty::Adt(adt) if adt.kind == AdtKind::Nominal => {

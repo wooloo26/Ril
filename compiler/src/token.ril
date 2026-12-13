@@ -21,11 +21,12 @@ pub type IdentKind {
     Wildcard
 }
 
--- All 26 reserved keywords in Ril v0.1.0.
+-- All 27 reserved keywords in Ril v0.1.0.
 pub type Kw {
     As
     Ctl
     Defer
+    Derive
     Eff
     Else
     Fn
@@ -188,6 +189,7 @@ pub fn kw_parse(word: str) -> new ?Kw {
         "as" -> Some(Kw::As)
         "ctl" -> Some(Kw::Ctl)
         "defer" -> Some(Kw::Defer)
+        "derive" -> Some(Kw::Derive)
         "eff" -> Some(Kw::Eff)
         "else" -> Some(Kw::Else)
         "fn" -> Some(Kw::Fn)
@@ -221,6 +223,7 @@ pub fn kw_as_str(kw: Kw) -> str {
         Kw::As -> "as"
         Kw::Ctl -> "ctl"
         Kw::Defer -> "defer"
+        Kw::Derive -> "derive"
         Kw::Eff -> "eff"
         Kw::Else -> "else"
         Kw::Fn -> "fn"

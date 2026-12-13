@@ -109,6 +109,10 @@ fn collect_where_helper_groups_expr(
             collect_where_helper_groups(index, ast, statements, visible_locals, out);
             collect_where_helper_groups(index, ast, helpers, &block_locals, out);
         }
+        Expr::Derive { base, body, .. } => {
+            collect_where_helper_groups_expr(index, ast, *base, visible_locals, out);
+            collect_where_helper_groups_expr(index, ast, *body, visible_locals, out);
+        }
         Expr::With {
             handlers,
             statements,

@@ -223,6 +223,20 @@ fn loop_spec_where_comments_and_unified_diff() -> () {
         ],
     )
     Testing::eq(fmt_idempotent(diverge_src), diverge_src)
+
+    let derive_src = lines(
+        [
+            "fn edit(user: User, state: State) -> User {{",
+            "    let a = derive user {{ user.age += 1 }}",
+            "    let b = derive(state.user, u) {{",
+            "        u.age += 1",
+            "        u.active = true",
+            "    }}",
+            "    state.user |> derive(u) {{ u.age = a.age + b.age }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(derive_src), derive_src)
 }
 
 fn next_rand(seed: int) -> int {

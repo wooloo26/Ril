@@ -96,6 +96,10 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                     self.visit_stmt_list(ast, helpers);
                     self.in_closure_or_ctl = prev;
                 }
+                Expr::Derive { base, body, .. } => {
+                    self.visit_expr(ast, *base);
+                    self.visit_expr(ast, *body);
+                }
                 Expr::With {
                     handlers,
                     statements,

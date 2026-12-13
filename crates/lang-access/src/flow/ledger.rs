@@ -528,7 +528,7 @@ impl Ledger {
                 && region
                     .append_parent()
                     .is_some_and(|parent| !parent.iter().any(Coordinate::is_range));
-            if origin.draft && self.drafts.contains_key(&region.allocation_root()) {
+            if origin.draft.is_some() && self.drafts.contains_key(&region.allocation_root()) {
                 if draft_paths.insert(region) {
                     let mut stored = self.snapshot_for_draft(&value);
                     stored.freeze();
@@ -542,7 +542,7 @@ impl Ledger {
                 }
                 continue;
             }
-            if strong_store && origin.draft {
+            if strong_store && origin.draft.is_some() {
                 self.replacements.retain(|prior, _| {
                     prior.selection.len() <= region.selection.len()
                         || !prior.selection.starts_with(&region.selection)
@@ -554,7 +554,7 @@ impl Ledger {
                 let definite = strong_store || single_append;
                 // Draft writes keep the same path when an earlier step
                 // replaces the object currently stored there.
-                if !origin.draft
+                if origin.draft.is_none()
                     && let Some(parent) = &origin.storage_read
                     && let Some(member) = region.selection.last()
                 {
@@ -661,11 +661,9 @@ impl Ledger {
     }
 
     pub(crate) fn append_coordinate(&mut self, array: &Datum, single_push: bool) -> Coordinate {
-        if array
-            .roots
-            .iter()
-            .any(|root| root.draft && self.drafts.contains_key(&root.region.allocation_root()))
-        {
+        if array.roots.iter().any(|root| {
+            root.draft.is_some() && self.drafts.contains_key(&root.region.allocation_root())
+        }) {
             // A draft append selects its position in the working graph.
             return Coordinate::ArrayTail(0);
         }

@@ -500,6 +500,13 @@ fn collect_ast_roles(
 
     for expr in file.ast.expressions() {
         match &expr.value {
+            Expr::Derive { draft, .. } => {
+                if draft.value != "_"
+                    && let Some(&id) = def_by_span.get(&(draft.span.start, draft.span.end))
+                {
+                    mutable_defs.insert(id);
+                }
+            }
             Expr::Closure { params, .. } => {
                 for param in params {
                     if let Some(name) = &param.name

@@ -1031,7 +1031,53 @@ mod tests {
             FileKind::Module,
         );
         must_parse("type Token(pkg int)\n", FileKind::Module);
-        must_parse("type Derived<T>(sub)\n", FileKind::Module);
+        must_parse("type Opaque<T>(sub)\n", FileKind::Interface);
+        must_fail_parse("type Opaque<T>(sub)\n", FileKind::Module);
+        must_parse(
+            "fn f(u: User) -> User { derive u { u.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "fn f(s: S) -> User { derive(s.u, u) { u.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "fn f(s: S) -> User { s.u |> derive(u) { u.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "fn f(s: S) -> User { derive(s.u, _) {} }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "fn f(s: S) -> User { s.u |> derive(_) {} }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f(s: S) -> User { derive s.u { u.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f(u: User) -> User { derive(u) { u.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f(u: User) -> User { derive (u, d) { d.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f(u: User) -> User { u |> derive d { d.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f(u: User) -> User { u |> mut derive(d) { d.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f(u: User) -> User { u |> derive(a, b) { a.x = 1 } }\n",
+            FileKind::Module,
+        );
+        must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
         must_parse("type Secret sub { A; B(int) }\n", FileKind::Module);
         must_parse(
             "type Marker\nsub Helpers { fn f() -> int { 1 } }\n",

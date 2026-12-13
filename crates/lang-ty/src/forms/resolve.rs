@@ -692,15 +692,6 @@ impl Checker<'_> {
                     .unwrap_or(Ty::Unknown)
             };
             if let Some(std_ty) = std_ty {
-                let expected_arity = match std_ty {
-                    StdType::Derived => Some(1),
-                    _ => None,
-                };
-                if let Some(expected) = expected_arity
-                    && last.arguments.len() != expected
-                {
-                    self.error(Code::E0340, path.span, "incorrect number of type arguments");
-                }
                 match std_ty {
                     StdType::Option
                     | StdType::Result
@@ -711,7 +702,6 @@ impl Checker<'_> {
                     | StdType::AttrSpec
                     | StdType::PanicReport
                     | StdType::PanicError => {}
-                    StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
                     StdType::KeyOf
                     | StdType::Len
                     | StdType::Pre

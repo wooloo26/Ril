@@ -2797,6 +2797,7 @@ fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> 
         }
         tok_txt == "if" -> parse_if_expr(mut p, false, context)?
         tok_txt == "in" -> parse_in_expr(mut p)?
+        tok_txt == "derive" -> parse_derive_expr(mut p)?
         tok_txt == "recur" -> parse_recur_expr(mut p)?
         tok_txt == "match" -> parse_match_expr(mut p, false)?
         tok_txt == "with" -> parse_with_expr(mut p)?
@@ -3106,6 +3107,109 @@ fn parse_in_expr_piped(mut p: Parser, value: ExprId, pipe_span: Span) -> new !<E
     State::skip_lines(mut p)
     State::close_delim(mut p, ")")?
     Ok(Expr::InExpr(value, target, Some(pipe_span)))
+}
+
+fn parse_derive_draft_name(mut p: Parser, message: str) -> new !<Name, Diagnostic> {
+    let ck = State::current(ref p).kind
+    if ck == Kind::Ident(IdentKind::Value) || ck == Kind::Ident(IdentKind::Wildcard) {
+        let (txt, sp) = State::bump_text_span(mut p)
+        Ok(Name::(.{ value: txt, span: sp }))
+    } else {
+        Err(Diag::error(Code::E0120, cur_span(ref p), message))
+    }
+}
+
+fn parse_derive_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span(mut p)
+    if State::tight_text(ref p, "(") {
+        let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+        State::skip_lines(mut p)
+        let base = parse_expr(mut p)?
+        State::skip_lines(mut p)
+        if !State::eat_text(mut p, ",") {
+            return Err(
+                Diag::error(
+                    Code::E0120,
+                    cur_span(ref p),
+                    "derive(...) requires a draft binding name as 'derive(expr, name) {{ ... }}'",
+                ),
+            )
+        }
+        State::skip_lines(mut p)
+        let draft = parse_derive_draft_name(
+            mut p,
+            "expected draft binding name in derive(expr, name)",
+        )?
+        State::skip_lines(mut p)
+        let _ = State::eat_text(mut p, ",")
+        State::skip_lines(mut p)
+        State::close_delim(mut p, ")")?
+        State::skip_lines(mut p)
+        let body = parse_block(mut p)?
+        return Ok(Expr::DeriveExpr(base, draft, body, false, None))
+    }
+    if State::is_text(ref p, "(") {
+        return Err(
+            Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "'derive(...)' requires tightly attached '(' as 'derive(expr, name) {{ ... }}'",
+            ),
+        )
+    }
+    if State::at_kind(ref p, Kind::Ident(IdentKind::Value)) {
+        let (txt, sp) = State::bump_text_span(mut p)
+        let draft = Name::(.{ value: txt, span: sp })
+        if State::is_text(ref p, ".") || State::is_text(ref p, "[") || State::is_text(ref p, "::") {
+            return Err(
+                Diag::error(
+                    Code::E0120,
+                    cur_span(ref p),
+                    "shorthand 'derive name {{ ... }}' only accepts a local identifier; use 'derive(expr, draft) {{ ... }}' or 'expr |> derive(draft) {{ ... }}'",
+                ),
+            )
+        }
+        let seg = Nodes::make_segment(draft, [])
+        let path = Nodes::make_path([seg], sp)
+        let base = Arena::add_expr(mut p.ast, sp, Expr::PathExpr(path))
+        State::skip_lines(mut p)
+        let body = parse_block(mut p)?
+        return Ok(Expr::DeriveExpr(base, draft, body, true, None))
+    }
+    Err(
+        Diag::error(
+            Code::E0120,
+            cur_span(ref p),
+            "expected local identifier or '(expr, name)' after 'derive'",
+        ),
+    )
+}
+
+fn parse_derive_expr_piped(
+    mut p: Parser,
+    base: ExprId,
+    pipe_span: Span,
+) -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span(mut p)
+    if !State::tight_text(ref p, "(") {
+        return Err(
+            Diag::error(
+                Code::E0120,
+                cur_span(ref p),
+                "piped 'derive' requires tightly attached '(' as 'value |> derive(name) {{ ... }}'",
+            ),
+        )
+    }
+    let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+    State::skip_lines(mut p)
+    let draft = parse_derive_draft_name(mut p, "expected draft binding name in '|> derive(name)'")?
+    State::skip_lines(mut p)
+    let _ = State::eat_text(mut p, ",")
+    State::skip_lines(mut p)
+    State::close_delim(mut p, ")")?
+    State::skip_lines(mut p)
+    let body = parse_block(mut p)?
+    Ok(Expr::DeriveExpr(base, draft, body, false, Some(pipe_span)))
 }
 
 fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
@@ -4645,7 +4749,7 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
             }
             (TypeKind::Alias, rv, TypeDefinition::Sum(variants), [])
         }
-        State::tight_text(ref p, "(") -> parse_nominal_type_payload(mut p, is_linear, is_let)?
+        State::tight_text(ref p, "(") -> parse_nominal_type_payload(mut p, is_linear)?
         State::is_text(
             ref p,
             "|>",
@@ -4679,7 +4783,6 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
 fn parse_nominal_type_payload(
     mut p: Parser,
     is_linear: bool,
-    is_let: bool,
 ) -> new !<(TypeKind, RepVisibility, TypeDefinition, []Path), Diagnostic> {
     let opening = State::open_delim(mut p, "(", ")", Layout::List)?
     State::skip_lines(mut p)
@@ -4694,12 +4797,12 @@ fn parse_nominal_type_payload(
         let full_span = join_last(ref p, opening)
         return match rv {
             RepVisibility::Sub -> {
-                if is_let && p.kind != FileKind::Interface {
+                if p.kind != FileKind::Interface {
                     return Err(
                         Diag::error(
                             Code::E0120,
                             full_span,
-                            "let type cannot be a bodyless sealed '(sub)' declaration",
+                            "bodyless sealed '(sub)' type declarations are not allowed in source files",
                         ),
                     )
                 }
@@ -5217,6 +5320,19 @@ fn parse_pipe_rhs(
             )
         }
         return parse_in_expr_piped(mut p, left, op_sp)
+    }
+    if State::is_text(ref p, "derive") {
+        if mode != Mode::Plain {
+            let err_sp = mode_span ?? cur_span(ref p)
+            return Err(
+                Diag::error(
+                    Code::E0120,
+                    err_sp,
+                    "piped 'derive(...)' does not accept an access mode modifier",
+                ),
+            )
+        }
+        return parse_derive_expr_piped(mut p, left, op_sp)
     }
     let t0 = parse_atom(mut p, context)?
     let target = parse_postfix(mut p, t0, false, context)?

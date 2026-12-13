@@ -187,7 +187,7 @@ impl Analyzer<'_> {
                         mapped.region.set_invocation(entry.invocation);
                         mapped.dependencies.clear();
                         mapped.anchor_scopes.clear();
-                        mapped.confined = None;
+                        mapped.draft = None;
                     }
                     Some(Datum {
                         roots: vec![mapped],
@@ -469,7 +469,7 @@ impl Analyzer<'_> {
                                 .find(|(position, ..)| *position == formal)
                         })
                         .is_some_and(|(_, _, actual)| {
-                            actual.roots.iter().any(|origin| origin.draft)
+                            actual.roots.iter().any(|origin| origin.draft.is_some())
                         });
                     if draft_formal {
                         // A mutable argument selects the draft path. A read

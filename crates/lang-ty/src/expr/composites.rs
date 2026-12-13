@@ -101,12 +101,6 @@ impl Checker<'_> {
         while let Ty::Refined(inner, _) = base {
             base = self.normalize(&inner);
         }
-        if let Ty::Draft(inner) = base {
-            base = self.normalize(&inner);
-        }
-        while let Ty::Refined(inner, _) = base {
-            base = self.normalize(&inner);
-        }
         let is_record = match &base {
             Ty::Record(..) => true,
             Ty::Adt(adt) if adt.kind == AdtKind::Nominal => {
@@ -347,12 +341,6 @@ impl Checker<'_> {
         let spread_span = self.ast(env.ctx.file).expr(spread_id).span;
         let raw_ty = self.expr(env, spread_id, None);
         let mut inner = self.normalize(&raw_ty);
-        while let Ty::Refined(base, _) = inner {
-            inner = self.normalize(&base);
-        }
-        if let Ty::Draft(base) = inner {
-            inner = self.normalize(&base);
-        }
         while let Ty::Refined(base, _) = inner {
             inner = self.normalize(&base);
         }
@@ -643,9 +631,6 @@ impl Checker<'_> {
                     if let Some(base_ty) = self.types.get(&base_span).cloned() {
                         let mut norm = self.normalize(&base_ty);
                         while let Ty::Refined(inner, _) = norm {
-                            norm = self.normalize(&inner);
-                        }
-                        if let Ty::Draft(inner) = norm {
                             norm = self.normalize(&inner);
                         }
                         if norm.sigma_referenced_fields().contains(&fname.value) {

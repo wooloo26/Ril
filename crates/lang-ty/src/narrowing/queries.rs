@@ -210,7 +210,6 @@ impl Checker<'_> {
                 self.ty_contains_f64_rec(generics, &k, seen)
                     || self.ty_contains_f64_rec(generics, &v.ty, seen)
             }
-            Ty::Draft(inner) => self.ty_contains_f64_rec(generics, &inner, seen),
             Ty::Adt(adt) if seen.insert(adt.definition) => {
                 let res = adt.arguments.iter().any(|arg| match arg {
                     crate::GenericValue::Type(t) => self.ty_contains_f64_rec(generics, t, seen),
@@ -240,10 +239,7 @@ impl Checker<'_> {
         let Some(ty) = ty else {
             return true;
         };
-        let mut norm = self.normalize(&ty);
-        if let Ty::Draft(inner) = norm {
-            norm = self.normalize(&inner);
-        }
+        let norm = self.normalize(&ty);
         if let Some(elem) = norm.as_set(self.hir) {
             return self.ty_contains_f64_in(dctx.generics, elem);
         }
@@ -277,10 +273,7 @@ impl Checker<'_> {
             self.resolve_local_in(file, *base)
                 .and_then(|id| self.bindings.get(&id).cloned())
         })?;
-        let mut norm = self.normalize(&base_ty);
-        if let Ty::Draft(inner) = norm {
-            norm = self.normalize(&inner);
-        }
+        let norm = self.normalize(&base_ty);
         matches!(norm, Ty::Map(..)).then_some((*base, *index))
     }
 
@@ -303,10 +296,7 @@ impl Checker<'_> {
             self.resolve_local_in(file, *base)
                 .and_then(|id| self.bindings.get(&id).cloned())
         })?;
-        let mut norm = self.normalize(&base_ty);
-        if let Ty::Draft(inner) = norm {
-            norm = self.normalize(&inner);
-        }
+        let norm = self.normalize(&base_ty);
         matches!(norm, Ty::Map(..)).then_some((*base, *index))
     }
 

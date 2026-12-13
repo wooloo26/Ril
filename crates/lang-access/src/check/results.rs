@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::DefinitionId;
-use lang_source::span::Span;
+use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{Mode, Pattern, PatternId};
 
 use super::{Access, Analyzer, Context, Coordinate, Datum, Ledger, Ty};
@@ -414,13 +414,27 @@ impl Analyzer<'_> {
                     path.inspect(&value);
                     self.check_results(&path, &Inspections::new());
                     self.storage_exit(ctx, &path);
+                    let snap = path.snapshot(&value);
+                    if snap.origins().any(|origin| origin.draft.is_some()) {
+                        self.error(Code::E0607, site, "draft cannot escape via '?' propagation");
+                    }
                     if ctx.runtime && !ctx.probing_defer {
-                        ctx.return_values.push(path.snapshot(&value));
+                        ctx.return_values.push(snap);
                     }
                     continue;
                 }
                 // An unknown Result can stop here. A payload known to occur
                 // only in Err leaves with the returned error.
+                if ty
+                    .as_result(&self.program.hir)
+                    .is_some_and(|(_, err)| !self.program.is_value(err))
+                    && path
+                        .snapshot(&value)
+                        .origins()
+                        .any(|origin| origin.draft.is_some())
+                {
+                    self.error(Code::E0607, site, "draft cannot escape via '?' propagation");
+                }
                 let transfer = if let Some((ok, _)) = ty.as_result(&self.program.hir)
                     && self.program.is_value(ok)
                 {

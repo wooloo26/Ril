@@ -162,6 +162,10 @@ fn walk_expr_for_nested_decls(
 ) {
     let TypedEnv { ast, .. } = env;
     match &ast.expr(expr_id).value {
+        Expr::Derive { base, body, .. } => {
+            walk_expr_for_nested_decls(ctx, env, *base, inherited_tag, ctl_handlers);
+            walk_expr_for_nested_decls(ctx, env, *body, inherited_tag, ctl_handlers);
+        }
         Expr::Block {
             statements,
             helpers,
@@ -527,6 +531,10 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
                 }
             }
         }
+        Expr::Derive { base, body, .. } => {
+            count_computation_nodes(ast, *base, has_recur, branches);
+            count_computation_nodes(ast, *body, has_recur, branches);
+        }
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
@@ -609,6 +617,10 @@ fn collect_ctl_handlers_expr(
     out: &mut HashMap<DefinitionId, Vec<ExprId>>,
 ) {
     match &ast.expr(expr_id).value {
+        Expr::Derive { base, body, .. } => {
+            collect_ctl_handlers_expr(typed, ast, *base, out);
+            collect_ctl_handlers_expr(typed, ast, *body, out);
+        }
         Expr::With {
             handlers,
             statements,

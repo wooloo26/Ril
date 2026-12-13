@@ -126,7 +126,6 @@ impl Checker<'_> {
             }
         };
         match (&ty, coordinate) {
-            (Ty::Draft(inner), _) => self.project(env, field, inner, span, type_level),
             (Ty::Record(fields, open), Some(Value::Str(name))) => {
                 fields.get(&name).map(|m| m.ty.clone()).unwrap_or_else(|| {
                     if !open {
@@ -317,7 +316,7 @@ impl Checker<'_> {
     ) -> bool {
         let immutable = |m: &Member| m.mode == crate::MemberMode::PLAIN;
         match self.normalize(ty) {
-            Ty::F64 | Ty::Callable(_) | Ty::Draft(_) | Ty::TypeValue(_) => false,
+            Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
             Ty::Array(member) => immutable(&member) && self.eligible_key(env, &member.ty, seen),
             Ty::Map(key, member) => {
                 immutable(&member)
@@ -371,7 +370,7 @@ impl Checker<'_> {
         seen: &mut HashSet<DefinitionId>,
     ) -> bool {
         match self.normalize(ty) {
-            Ty::Callable(_) | Ty::Draft(_) | Ty::TypeValue(_) => false,
+            Ty::Callable(_) | Ty::TypeValue(_) => false,
             Ty::Array(member) => {
                 !matches!(member.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                     && self.meta_exportable(env, &member.ty, seen)

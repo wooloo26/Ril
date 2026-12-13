@@ -100,10 +100,10 @@ fn main() @io -> () {
     with Io::with_host
     let base = Box.{ x: 10 }
     let res = Panic::recover(\-> {
-        derive(base, \mut d -> {
-            d.x = 99
+        derive base {
+            base.x = 99
             panic("abort draft")
-        })
+        }
     })
     match res {
         Ok(_) -> Io::println("unexpected ok")
@@ -319,7 +319,7 @@ fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
 }
 
 fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
-    let updated = derive(base, \mut d -> {
+    let updated = derive(base, d) {
         d.val = with {
             ctl Stop::halt = \v -> v
             Range::each(0, 50, \i -> {
@@ -329,9 +329,9 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
             })
             -1
         }
-    })
+    }
     let aborted = Panic::recover(\-> {
-        derive(base, \mut d -> {
+        derive(base, d) {
             d.val = 999
             let hit = with {
                 ctl Stop::halt = \v -> v
@@ -345,7 +345,7 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
             if hit == 170 {
                 panic("abort draft")
             }
-        })
+        }
     })
     match aborted {
         Ok(_) -> (-1, -1)

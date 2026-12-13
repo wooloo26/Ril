@@ -119,6 +119,9 @@ impl Analyzer<'_> {
         for (mode, val, _) in new_holds {
             ledger.holds.push((mode, val));
         }
+        for op in installed.keys() {
+            ctx.outer_ctl_handlers.remove(op);
+        }
         ctx.handlers.extend(installed);
     }
 
@@ -269,10 +272,6 @@ impl Analyzer<'_> {
                 value.transform(&mut |origin| {
                     origin.dependencies.insert(name.span.into());
                     origin.enter_formal(inner.owner, p.mode);
-                    if matches!(param_ty, Some(Ty::Draft(_))) {
-                        origin.confined = Some(node.span);
-                        origin.draft = true;
-                    }
                 });
                 locals.slots.insert(
                     name.span,
@@ -422,14 +421,8 @@ impl Analyzer<'_> {
                 &closure_captures,
             );
         }
-        if output.origins().any(|origin| origin.draft) {
-            self.error(Code::E0607, node.span, "draft escapes update callback");
-        } else if output.origins().any(|origin| origin.confined.is_some()) {
-            self.error(
-                Code::E0604,
-                node.span,
-                "closure result escapes its confinement",
-            );
+        if output.origins().any(|origin| origin.draft.is_some()) {
+            self.error(Code::E0607, node.span, "draft escapes closure");
         }
         let used: BTreeSet<_> = self
             .rules
@@ -487,11 +480,11 @@ impl Analyzer<'_> {
         {
             let mut value = ledger.loop_snapshot(&slot.value).into_owned();
             value.transform(&mut |origin| origin.new = false);
-            if value.origins().any(|origin| origin.confined.is_some()) {
+            if value.origins().any(|origin| origin.draft.is_some()) {
                 self.error(
-                    Code::E0604,
+                    Code::E0607,
                     node.span,
-                    "closure cannot capture a scoped resource",
+                    "closure cannot capture a derive draft",
                 );
             }
             if slot.variable {

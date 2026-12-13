@@ -202,6 +202,32 @@ impl Walk<'_> {
         true
     }
 
+    fn declare_derive_draft(&mut self, name: &Name, shorthand: bool) -> DefinitionId {
+        if !shorthand {
+            return self.declare(name, DefinitionKind::Local, None, false);
+        }
+        // In shorthand `derive user { ... }`, `name.span` is shared with the outer `base`
+        // `Expr::Path` whose resolution in `self.program.resolutions` must stay pointing to the
+        // outer binding, while the new draft `DefinitionId` is indexed by `defs_by_name_span`
+        // and bound in the inner frame for the body.
+        let id = self.program.new_def_inner(
+            self.scope,
+            name.clone(),
+            DefinitionKind::Local,
+            None,
+            Visibility::Private,
+            false,
+        );
+        if name.value != "_"
+            && !self.frames.is_empty()
+            && self.check_shadowing(name, DefinitionKind::Local, false)
+            && let Some(frame) = self.frames.last_mut()
+        {
+            frame.bound.insert(name.value.clone(), id);
+        }
+        id
+    }
+
     fn declare(
         &mut self,
         name: &Name,

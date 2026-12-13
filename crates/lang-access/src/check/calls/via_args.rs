@@ -326,13 +326,9 @@ impl Analyzer<'_> {
                 if ledger
                     .loop_snapshot(&value)
                     .origins()
-                    .any(|origin| origin.confined.is_some())
+                    .any(|origin| origin.draft.is_some())
                 {
-                    self.error(
-                        Code::E0604,
-                        span,
-                        "resource or draft cannot satisfy a new parameter",
-                    );
+                    self.error(Code::E0607, span, "draft cannot satisfy a new parameter");
                 } else if !value.requires_new {
                     let mut diag = Diagnostic::error(
                         Code::E0548,
@@ -374,8 +370,8 @@ impl Analyzer<'_> {
                         SchemaRequirement::Writable
                     },
                 );
-                if mode == Mode::Shared && value.origins().any(|origin| origin.confined.is_some()) {
-                    self.error(Code::E0604, span, "resource authority cannot be retained");
+                if mode == Mode::Shared && value.origins().any(|origin| origin.draft.is_some()) {
+                    self.error(Code::E0607, span, "draft authority cannot be retained");
                 }
                 if mode == Mode::Shared {
                     if value.roots.iter().any(|origin| origin.call_scoped_access) {

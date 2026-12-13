@@ -190,7 +190,6 @@ pub enum Ty {
     TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
     Domain(Vec<Ty>),
-    Draft(Box<Ty>),
     Literal(Value),
     Refined(Box<Ty>, Vec<TypeRefinement>),
 }
@@ -305,7 +304,6 @@ impl Ty {
                 erased.result = erased.result.erased_base();
                 Self::Callable(Arc::new(erased))
             }
-            Self::Draft(inner) => Self::Draft(Box::new(inner.erased_base())),
             Self::TypeFn { params, result } => Self::TypeFn {
                 params: params.iter().map(Self::erased_base).collect(),
                 result: Box::new(result.erased_base()),
@@ -378,7 +376,6 @@ impl Ty {
             Self::Array(member) | Self::Map(_, member) => is_live(member),
             Self::Tuple(members) => members.iter().any(is_live),
             Self::Record(fields, _) => fields.values().any(is_live),
-            Self::Draft(_) => true,
             _ => false,
         }
     }
@@ -405,7 +402,7 @@ impl Ty {
             Self::Map(key, item) => key.contains_type_value() || item.ty.contains_type_value(),
             Self::Tuple(items) => items.iter().any(|m| m.ty.contains_type_value()),
             Self::Record(items, _) => items.values().any(|m| m.ty.contains_type_value()),
-            Self::Projection(inner, _) | Self::Draft(inner) => inner.contains_type_value(),
+            Self::Projection(inner, _) => inner.contains_type_value(),
             Self::Adt(adt) => adt
                 .arguments
                 .iter()
@@ -429,7 +426,7 @@ impl Ty {
             Self::Map(key, item) => key.contains_type_fn() || item.ty.contains_type_fn(),
             Self::Tuple(items) => items.iter().any(|m| m.ty.contains_type_fn()),
             Self::Record(items, _) => items.values().any(|m| m.ty.contains_type_fn()),
-            Self::Projection(inner, _) | Self::Draft(inner) => inner.contains_type_fn(),
+            Self::Projection(inner, _) => inner.contains_type_fn(),
             Self::TypeValue(Some(inner)) => inner.contains_type_fn(),
             Self::Domain(items) => items.iter().any(Self::contains_type_fn),
             Self::Adt(adt) => adt
@@ -856,7 +853,6 @@ impl Ty {
             Ty::Array(m) => m.ty.any_nested_callable(pred),
             Ty::Map(k, v) => k.any_nested_callable(pred) || v.ty.any_nested_callable(pred),
             Ty::Refined(base, _) => base.any_nested_callable(pred),
-            Ty::Draft(inner) => inner.any_nested_callable(pred),
             Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
                 GenericValue::Type(t) => t.any_nested_callable(pred),
                 _ => false,
@@ -894,7 +890,6 @@ impl Ty {
                     m.ty.collect_self_fields(out);
                 }
             }
-            Ty::Draft(inner) => inner.collect_self_fields(out),
             Ty::Adt(adt) => {
                 for arg in &adt.arguments {
                     if let GenericValue::Type(t) = arg {
@@ -1037,7 +1032,6 @@ impl Ty {
                     .collect(),
                 *open,
             ),
-            Ty::Draft(inner) => Ty::Draft(Box::new(inner.map_bound_exprs(f))),
             other => other.clone(),
         }
     }

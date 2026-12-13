@@ -160,11 +160,23 @@ eff Bad {
 eff Yield { ctl emit() -> () }
 type Box = .{ v: int }
 fn bad(b: Box) @Yield -> Box {
-    derive(b, \mut d -> {
-    -- ^ E0616
+    derive(b, d) {
         Yield::emit()
+        -- ^ E0616
         d.v = 1
-    })
+    }
+}
+
+-- @case derive_forbids_outer_handled_ctl compile-fail E0616
+eff Yield { ctl emit() -> () }
+type Box = .{ v: int }
+fn bad(b: Box) -> Box {
+    with ctl Yield::emit = \k -> k()
+    derive b {
+        Yield::emit()
+        -- ^ E0616
+        b.v = 1
+    }
 }
 
 -- @case panic_recover_forbids_outer_ctl_handler compile-fail E0608

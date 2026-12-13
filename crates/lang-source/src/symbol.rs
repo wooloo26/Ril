@@ -70,7 +70,6 @@ pub const PREINTERNED: &[&str] = &[
     "Array",
     "Map",
     "Set",
-    "Derived",
     "Access",
     "Slot",
     "Field",

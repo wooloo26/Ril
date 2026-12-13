@@ -176,8 +176,8 @@ impl Checker<'_> {
             Expr::Raw(base) => {
                 let base_ty = self.expr(env, *base, None);
                 let norm = self.normalize(&base_ty);
-                if let Ty::Draft(wrapped) = &norm
-                    && let Ty::Adt(adt) = self.normalize(wrapped)
+                if let Some(wrapped) = self.active_draft_ty(env, *base)
+                    && let Ty::Adt(adt) = self.normalize(&wrapped)
                     && self.has_type_invariants(adt.definition)
                 {
                     self.error(
@@ -236,6 +236,9 @@ impl Checker<'_> {
                 }
             }
             Expr::In { value, target, .. } => self.check_in_expr(env, *value, target, span),
+            Expr::Derive {
+                base, draft, body, ..
+            } => self.check_derive_expr(env, *base, draft, *body, expected, span),
             Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, span),
             Expr::Wrap { path, args } => self.wrap(env, path, args, expected, span),
             Expr::DynamicMember { path, member, args } => {

@@ -151,22 +151,10 @@ impl Checker<'_> {
             );
             env.flow.refinements.unpacked.clear();
         }
-        if !env.flags.shadow
-            && !env.flow.refinements.dbm.unsat
-            && !env.fn_ctx.draft_params.is_empty()
-        {
-            let mut exit_env = env.clone();
-            let defers = exit_env.frame.active_defers.clone();
-            for defer_expr in defers {
-                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
-            }
-            let draft_params = exit_env.fn_ctx.draft_params.clone();
-            self.verify_draft_param_invariants(&mut exit_env, &draft_params, span);
-        }
         self.verify_fn_return_proofs(env, value, span);
     }
 
-    fn verify_draft_param_invariants(
+    pub(crate) fn verify_draft_param_invariants(
         &mut self,
         env: &mut Env,
         draft_params: &[(DefinitionId, Ty)],
@@ -521,26 +509,8 @@ impl Checker<'_> {
             local.fn_ctx_mut().inferred_return = Some(self.implicit_exits.len());
             self.implicit_exits.push(ImplicitExits::default());
         }
-        let draft_params: Vec<(DefinitionId, Ty)> = parameters
-            .iter()
-            .zip(&closure_param_ids)
-            .filter_map(|(param, opt_id)| {
-                let draft_id = (*opt_id)?;
-                if let Ty::Draft(inner) = self.normalize(&param.ty) {
-                    Some((draft_id, *inner))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        local.fn_ctx_mut().draft_params = draft_params.clone();
         let target = local.fn_ctx.expected_return.clone();
         let result = self.expr(&mut local, body, target.as_ref());
-        // Re-verify static type invariants on `Derived<T>` parameters at `derive` closure exit.
-        if !local.flags.shadow && !local.flow.refinements.dbm.unsat && !draft_params.is_empty() {
-            let body_span = self.ast(env.ctx.file).expr(body).span;
-            self.verify_draft_param_invariants(&mut local, &draft_params, body_span);
-        }
         let closure_postconditions = if let Some(exp_call) = expected_call
             && !exp_call.postconditions.is_empty()
         {
@@ -1262,11 +1232,7 @@ impl Checker<'_> {
                 && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(arg.value).value
             {
                 let base_ty = self.expr(env, *base, None);
-                let norm_base = self.normalize(&base_ty);
-                let inner_base = match &norm_base {
-                    Ty::Draft(w) => self.normalize(w),
-                    other => other.clone(),
-                };
+                let inner_base = self.normalize(&base_ty);
                 if let Ty::Adt(adt) = &inner_base
                     && self.has_type_invariants(adt.definition)
                     && (arg.mode == Mode::Shared
@@ -1284,49 +1250,22 @@ impl Checker<'_> {
             } else {
                 parameter.mode
             };
-            let allows_draft_receiver = matches!(effective_mode, Mode::Mut | Mode::Ref)
+            if matches!(effective_mode, Mode::Mut | Mode::Ref)
                 && !matches!(arg.mode, Mode::Shared | Mode::New)
-                && !matches!(self.normalize(&param_ty), Ty::Draft(_));
-            if allows_draft_receiver {
-                let actual = self.expr(env, arg.value, None);
-                let normalized = self.normalize(&actual);
-                if let Ty::Draft(inner) = normalized {
-                    if matches!(effective_mode, Mode::Mut | Mode::Ref) {
-                        let inner_norm = self.normalize(&inner);
-                        if matches!(&inner_norm, Ty::Adt(adt) if self.has_type_invariants(adt.definition))
-                            || inner_norm.is_sigma_record()
-                        {
-                            self.error(
-                                Code::E0536,
-                                arg_span,
-                                "cannot pass a draft of a type with a static invariant as ref or mut",
-                            );
-                        }
-                    }
-                    self.require(env, arg_span, &inner, &param_ty);
-                } else {
-                    self.require(env, arg_span, &normalized, &param_ty);
-                    if matches!(effective_mode, Mode::Mut | Mode::Shared)
-                        && !env.flags.shadow
-                        && self.violates_mutable_refinement_invariance(
-                            env,
-                            &normalized,
-                            &param_ty,
-                            effective_mode,
-                        )
-                    {
-                        self.error(
-                            Code::E0306,
-                            arg_span,
-                            format!(
-                                "mutable argument type '{}' must match parameter type '{}' invariantly",
-                                normalized.display(self.hir),
-                                self.normalize(&param_ty).display(self.hir)
-                            ),
-                        );
-                    }
+                && let Some(inner) = self.active_draft_ty(env, arg.value)
+            {
+                let inner_norm = self.normalize(&inner);
+                if matches!(&inner_norm, Ty::Adt(adt) if self.has_type_invariants(adt.definition))
+                    || inner_norm.is_sigma_record()
+                {
+                    self.error(
+                        Code::E0536,
+                        arg_span,
+                        "cannot pass a draft of a type with a static invariant as ref or mut",
+                    );
                 }
-            } else if parameter.is_meta {
+            }
+            if parameter.is_meta {
                 let mut arg_env = env.clone();
                 arg_env.ctx.phase = Phase::MetaValue;
                 if env.ctx.phase == Phase::Runtime {

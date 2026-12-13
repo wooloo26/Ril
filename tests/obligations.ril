@@ -261,7 +261,7 @@ pub let hidden: Secret = Secret::(.{ value: 42 })
 -- @file pkg/main.ril
 use pkg/secret
 fn update() -> Secret::Secret {
-    derive(Secret::hidden) \mut d -> {
+    derive(Secret::hidden, d) {
         let _ = d::_
         --      ^ E0308
     }
@@ -270,20 +270,20 @@ fn update() -> Secret::Secret {
 -- @case derive_rejects_an_opaque_value_representation compile-fail E0536
 type Scalar(sub int)
 fn update(value: Scalar) -> Scalar {
-    derive(value) \mut _ -> ()
+    derive(value, _) {}
     -- ^ E0536
 }
 
 -- @case derive_rejects_unit_as_a_root compile-fail E0536
 fn update() -> () {
-    derive(()) \mut _ -> ()
+    derive((), _) {}
     -- ^ E0536
 }
 
 -- @case derive_rejects_a_live_via_argument_after_forwarding compile-fail E0520
 type Cell = .{ var count: int }
 fn update(via base: Cell) -> Cell {
-    derive(base) \mut draft -> { draft.count += 1 }
+    derive(base, draft) { draft.count += 1 }
 }
 fn relay(via base: Cell) -> Cell { update(base) }
 fn read() -> int {
@@ -296,7 +296,7 @@ fn read() -> int {
 -- @case derive_rejects_joint_live_root_and_member_modes compile-fail E0520
 type Cell = .{ count: int }
 fn update(via box: .{ via item: Cell, var stamp: int }) -> Cell {
-    derive(box.item) \mut draft -> { draft.count += 1 }
+    derive(box.item, draft) { draft.count += 1 }
 }
 fn read() -> int {
     let mut writer = .{ mut item: Cell.{ count: 1 }, var stamp: 0 }
@@ -309,14 +309,14 @@ fn read() -> int {
 type Cell = .{ var count: int }
 fn update(via base: Cell) -> Cell {
     base.count += 1
-    derive(base) \mut draft -> { draft.count += 1 }
+    derive(base, draft) { draft.count += 1 }
     -- ^ E0536
 }
 
 -- @case derive_requires_a_plain_input_to_a_forwarded_callback compile-fail E0520
 type Cell = .{ var count: int }
 fn update(via base: Cell) -> Cell {
-    let apply = \ -> derive(base) \mut draft -> { draft.count += 1 }
+    let apply = \ -> derive(base, draft) { draft.count += 1 }
     apply()
 }
 fn forward(action: fn(via Cell) -> Cell, via base: Cell) -> Cell { action(base) }
@@ -331,7 +331,7 @@ fn read() -> int {
 -- @forbid E0535
 type Cell = .{ var count: int }
 fn update(ref base: Cell) -> Cell {
-    derive(base) \mut _ -> ()
+    derive(base, _) {}
     -- ^ E0536
 }
 
@@ -341,13 +341,13 @@ type Cell = .{ var count: int }
 fn update() -> Cell {
     let mut base = Cell.{ count: 1 }
     base.count += 1
-    derive(base) \mut _ -> ()
+    derive(base, _) {}
     -- ^ E0536
 }
 
 -- @case derive_rejects_a_callable_root compile-fail E0536
 fn create() -> () {
-    let _ = derive(Some) \mut _ -> ()
+    let _ = derive(Some, _) {}
     -- ^ E0536
 }
 
@@ -355,7 +355,7 @@ fn create() -> () {
 type Cell = .{ var count: int }
 fn insert(ref live: Cell) -> []Cell {
     let base = [Cell.{ count: 1 }]
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         if len(ref draft) > 0 {
             draft[0] = live
             -- ^ E0535
@@ -376,7 +376,7 @@ fn invalid() -> Root {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = Root.{ item: ^mut Cell.{ count: 3 } }
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         draft.item = ^mut live
         -- ^ E0535
     }
@@ -388,7 +388,7 @@ fn invalid() -> [^mut]Cell {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base: [^mut]Cell = [^mut Cell.{ count: 3 }]
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         Array::push(mut draft, ^mut live)
         -- ^ E0535
     }
@@ -397,7 +397,7 @@ fn invalid() -> [^mut]Cell {
 -- @case derive_preserves_the_array_element_type compile-fail E0301
 fn update() -> []int {
     let base = [1]
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         Array::push(mut draft, "text")
         -- ^ E0301
     }
@@ -479,7 +479,7 @@ fn run() -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = Holder.{ action: freeze, stamp: 1 }
-    let next = derive(base) \mut draft -> { draft.stamp = 2 }
+    let next = derive(base, draft) { draft.stamp = 2 }
     let _ = next.action(Shelf.{ item: ^mut live })
     -- ^ E0535
     live.count += 8
@@ -502,7 +502,7 @@ fn run() -> int {
         source.action = freeze
         source
     }
-    let next = derive(base) \mut draft -> { draft.action = count }
+    let next = derive(base, draft) { draft.action = count }
     let _ = next.action(Shelf.{ item: ^mut live })
     live.count += 8
     live.count
@@ -521,7 +521,7 @@ fn run() -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = Holder.{ leaf: Leaf.{ action: count } }
-    let next = derive(base) \mut draft -> {
+    let next = derive(base, draft) {
         draft.leaf = Leaf.{ action: count }
         draft.leaf.action = freeze
     }
@@ -544,7 +544,7 @@ fn run() -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = Holder.{ leaf: Leaf.{ action: count } }
-    let next = derive(base) \mut draft -> {
+    let next = derive(base, draft) {
         draft.leaf.action = freeze
         draft.leaf = Leaf.{ action: count }
     }
@@ -567,7 +567,7 @@ fn run() -> int {
     live.count += 1
     let shared = Leaf.{ action: count }
     let base = Holder.{ left: shared, right: shared }
-    let next = derive(base) \mut draft -> { draft.left.action = freeze }
+    let next = derive(base, draft) { draft.left.action = freeze }
     let _ = next.right.action(Shelf.{ item: ^mut live })
     live.count += 8
     live.count
@@ -583,11 +583,11 @@ fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn edit(base: Holder, flag: bool) -> Holder {
     let transform = if flag {
-        \mut draft: Derived<Holder> -> { draft.action = count }
+        \mut draft: Holder -> { draft.action = count }
     } else {
-        \mut draft: Derived<Holder> -> { draft.stamp = 2 }
+        \mut draft: Holder -> { draft.stamp = 2 }
     }
-    derive(base, transform)
+    derive(base, d) { transform(mut d) }
 }
 fn run(flag: bool) -> int {
     let mut live = Cell.{ count: 1 }
@@ -610,7 +610,7 @@ fn run() -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = [count]
-    let next = derive(base) \mut draft -> { Array::push(mut draft, freeze) }
+    let next = derive(base, draft) { Array::push(mut draft, freeze) }
     if len(next) > 1 {
         let _ = next[1](Shelf.{ item: ^mut live })
         -- ^ E0535
@@ -629,7 +629,7 @@ fn run() -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = [count]
-    let next = derive(base) \mut draft -> { Array::push(mut draft, freeze) }
+    let next = derive(base, draft) { Array::push(mut draft, freeze) }
     if len(next) > 0 {
         let _ = next[0](Shelf.{ item: ^mut live })
     }
@@ -648,7 +648,7 @@ fn run() -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let mut slot = Slot.{ action: count }
-    let next = derive([1]) \mut draft -> {
+    let next = derive([1], draft) {
         Array::push(mut draft, 2)
         slot.action = freeze
     }
@@ -667,7 +667,7 @@ fn run(flag: bool) -> int {
     let mut live = Cell.{ count: 1 }
     live.count += 1
     let base = [count]
-    let next = if flag { derive(base) \mut draft -> { Array::push(mut draft, freeze) } }
+    let next = if flag { derive(base, draft) { Array::push(mut draft, freeze) } }
         else { [count, count] }
     if len(next) > 1 {
         let _ = next[1](Shelf.{ item: ^mut live })
@@ -1262,10 +1262,10 @@ fn use_invariants(p: Port, sp: Span, pr: Pair, xs: NonEmptyList<int>, nz: NonZer
 
 type Holder(.{ span: Span })
 fn replace_whole_span_in_derive(h: Holder) -> Holder {
-    derive(h, \mut d -> {
+    derive(h, d) {
         let _ = d.span.lo
         d.span = Span::(.{ lo: 10, hi: 20 })
-    })
+    }
 }
 
 -- @case type_invariant_const_violation_is_e0323 compile-fail E0323
@@ -1305,15 +1305,15 @@ type Bad(.{ var x: int }) |> Valid
 type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 fn widen(s: Span) -> Span {
-    derive(s, \mut d -> { d.hi += 1 })
+    derive(s, d) { d.hi += 1 }
 }
 
 -- @case type_invariant_derive_recheck_violation_is_e0323 compile-fail E0323
 type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad(s: Span) -> Span {
-    derive(s, \mut d -> { d.lo = 100 })
-    --                  ^ E0323
+    derive(s, d) { d.lo = 100 }
+    -- ^ E0323
 }
 
 -- @case type_invariant_derive_dirty_draft_ref_is_e0536 compile-fail E0536
@@ -1321,12 +1321,12 @@ type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 fn read_span(ref s: Span) -> int { s.hi - s.lo }
 fn bad(s: Span) -> Span {
-    derive(s, \mut d -> {
+    derive(s, d) {
         d.lo = 100
         let _ = read_span(ref d)
         --                ^ E0536
         d.hi = 200
-    })
+    }
 }
 
 -- @case type_invariant_forbids_nested_derive_mutation_is_e0536 compile-fail E0536
@@ -1334,10 +1334,10 @@ type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 type Holder(.{ span: Span })
 fn bad(h: Holder) -> Holder {
-    derive(h, \mut d -> {
+    derive(h, d) {
         d.span.lo = 100
         -- ^ E0536
-    })
+    }
 }
 
 -- @case type_invariant_forbids_raw_mut_is_e0406 compile-fail E0406
@@ -3572,9 +3572,9 @@ fn main() -> () {
     c.hi = c.lo
     assert(c.hi == 1)
     -- `derive` re-verifies dependent fields on exit.
-    let s2 = derive(s, \mut d -> {
+    let s2 = derive(s, d) {
         d.hi = d.lo
-    })
+    }
     assert(slice_sum(s2) == 0)
 }
 
@@ -3597,9 +3597,9 @@ fn bad() -> () {
 -- @case stage3_sigma_derive_violation_rejected_e0323 compile-fail E0323
 type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
 fn bad(s: Slice<int>) -> Slice<int> {
-    derive(s, \mut d -> {
+    derive(s, d) {
         d.hi = d.lo - 1
-    })
+    }
 }
 
 -- @case stage3_matrix_type_fn_zeros_matmul_and_runtime run-pass

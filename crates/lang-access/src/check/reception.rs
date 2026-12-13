@@ -190,7 +190,9 @@ impl Analyzer<'_> {
 
     pub(super) fn check_exclusive_reception(&mut self, value: &Datum, span: Span) {
         // A Draft projection remains confined to the derive callback.
-        if value.requires_new || value.writers() && value.roots.iter().all(|root| root.draft) {
+        if value.requires_new
+            || value.writers() && value.roots.iter().all(|root| root.draft.is_some())
+        {
             return;
         }
         if value.writers() {
@@ -337,14 +339,14 @@ impl Analyzer<'_> {
             return false;
         }
         if value.roots.iter().any(|r| {
-            r.mode != Access::Mut || r.confined.is_some() || r.from_variable || r.call_scoped_access
+            r.mode != Access::Mut || r.draft.is_some() || r.from_variable || r.call_scoped_access
         }) {
             return false;
         }
         if ledger
             .loop_snapshot(value)
             .origins()
-            .any(|o| o.confined.is_some())
+            .any(|o| o.draft.is_some())
         {
             return false;
         }
@@ -546,10 +548,10 @@ impl Analyzer<'_> {
                 local_ctx.defers.truncate(block_defers);
                 if result.origins().any(|origin| {
                     origin
-                        .confined
+                        .draft
                         .is_some_and(|id| span.start <= id.start && id.end <= span.end)
                 }) {
-                    self.error(Code::E0604, span, "resource or draft escapes its block");
+                    self.error(Code::E0607, span, "draft escapes its block");
                 }
                 ledger.slots.retain(|id, _| block_prior.contains(id));
                 ledger.holds.truncate(block_holds);
@@ -598,12 +600,6 @@ impl Analyzer<'_> {
                         Self::promote_datum_to_new(&mut base);
                     }
                     let mut spread_ty = self.ty(spread_span).clone();
-                    while let Ty::Refined(inner, _) = spread_ty {
-                        spread_ty = *inner;
-                    }
-                    if let Ty::Draft(inner) = spread_ty {
-                        spread_ty = *inner;
-                    }
                     while let Ty::Refined(inner, _) = spread_ty {
                         spread_ty = *inner;
                     }
@@ -1063,8 +1059,8 @@ impl Analyzer<'_> {
         }
         ledger.inspect(&value);
         ledger.consume_datum_linear(&value);
-        if value.origins().any(|origin| origin.confined.is_some()) {
-            self.error(Code::E0604, span, "confined authority cannot be returned");
+        if value.origins().any(|origin| origin.draft.is_some()) {
+            self.error(Code::E0607, span, "draft cannot be returned");
         }
         if !ctx.runtime || ctx.probing_defer {
             return;

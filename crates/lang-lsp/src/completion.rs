@@ -30,6 +30,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("recur", "recur ${1:0..n} as ${2:i} {\n    $0\n}"),
     ("return", "return $0"),
     ("defer", "defer $0"),
+    ("derive", "derive ${1:value} {\n    $0\n}"),
     ("use", "use $0"),
     ("with", "with ${1:Eff::op} = $0"),
     ("where", "where $0"),
@@ -414,7 +415,6 @@ fn collect_member_fields(typed: &TypedProgram, ty: &Ty, prefix: &str, out: &mut 
                 }));
             }
         }
-        Ty::Draft(inner) => collect_member_fields(typed, inner, prefix, out),
         Ty::Adt(adt) => {
             if let Some(layout) = typed.nominal_layout(adt) {
                 collect_member_fields(typed, &layout, prefix, out);
@@ -582,7 +582,7 @@ fn completion_item_for_resolution(typed: &TypedProgram, name: &str, res: Resolut
             let kind = if let Some(info) = &builtin {
                 info.kind
             } else if is_primitive_type {
-                22 // Struct/Type (e.g. Derived<T>)
+                22 // Struct/Type
             } else {
                 match def.kind {
                     DefinitionKind::Function | DefinitionKind::Primitive(_) => 3, // Function

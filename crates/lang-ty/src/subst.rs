@@ -123,7 +123,6 @@ pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
         ),
         Ty::Array(item) => Ty::Array(Box::new(member(item, f))),
         Ty::Map(key, item) => Ty::Map(wrap(key, f), Box::new(member(item, f))),
-        Ty::Draft(ty) => Ty::Draft(wrap(ty, f)),
         Ty::Projection(ty, key) => Ty::Projection(wrap(ty, f), *key),
         Ty::TypeValue(Some(ty)) => Ty::TypeValue(Some(wrap(ty, f))),
         Ty::TypeFn { params, result } => Ty::TypeFn {

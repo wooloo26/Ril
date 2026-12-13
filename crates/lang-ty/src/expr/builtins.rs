@@ -3,13 +3,13 @@ use std::{
     sync::Arc,
 };
 
-use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, StdType};
+use lang_hir::{DefinitionId, Intrinsic, StdType};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, Mode};
 
 use crate::{
     Adt, AdtKind, Callable, GenericValue, Member, Parameter, Ty, Value,
-    check::{Checker, Env, Phase, substitute, unknown_callable},
+    check::{Checker, Env, unknown_callable},
 };
 
 #[derive(Default)]
@@ -28,9 +28,7 @@ impl Checker<'_> {
         callee: bool,
     ) -> Ty {
         match name {
-            "bool" | "int" | "f64" | "str" | "bytes" | "never" | "Type" | "Set" | "Derived"
-                if !callee =>
-            {
+            "bool" | "int" | "f64" | "str" | "bytes" | "never" | "Type" | "Set" if !callee => {
                 self.error(Code::E0319, span, "type value requires angle quotation");
                 Ty::Unknown
             }
@@ -38,7 +36,87 @@ impl Checker<'_> {
         }
     }
 
-    fn check_derive_root(&mut self, env: &Env, ty: &Ty, span: Span, inline_closure: bool) {
+    pub(crate) fn check_derive_expr(
+        &mut self,
+        env: &mut Env,
+        base: syntax::ExprId,
+        draft: &syntax::Name,
+        body: syntax::ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let base_ty = self.expr(env, base, expected);
+        self.check_derive_root(env, &base_ty, span);
+        let prev_defers = env.frame.active_defers.len();
+        let prev_drafts = env.fn_ctx.draft_params.len();
+        let mut body_env = env.clone();
+        let draft_id = if draft.value != "_" {
+            self.hir.def_by_name_span(draft.span)
+        } else {
+            None
+        };
+        if let Some(id) = draft_id {
+            self.bindings.insert(id, base_ty.clone());
+            self.types.insert(draft.span, base_ty.clone());
+            let mut dbm = body_env.flow.refinements.dbm.clone();
+            let target = crate::dbm::Atom::Len(crate::dbm::Place::local(id));
+            self.constrain_len_expr(env.dbm_ctx(), &mut dbm, &target, base);
+            body_env.flow.refinements.dbm = dbm;
+            self.seed_type_invariants(&mut body_env, &crate::dbm::Place::local(id), &base_ty);
+            body_env
+                .fn_ctx_mut()
+                .draft_params
+                .push((id, base_ty.clone()));
+        }
+        let body_ty = self.expr(&mut body_env, body, Some(&Ty::Unit));
+        let body_span = self.ast(env.ctx.file).expr(body).span;
+        if self.normalize(&body_ty) != Ty::Never {
+            self.require(&body_env, body_span, &body_ty, &Ty::Unit);
+        }
+        if !body_env.flags.shadow && !body_env.flow.refinements.dbm.unsat {
+            if let Some(inner_defers) = body_env.frame.active_defers.get(prev_defers..) {
+                let inner_defers: Vec<_> = inner_defers.to_vec();
+                for defer_expr in inner_defers.into_iter().rev() {
+                    self.invalidate_loop_mutations(&mut body_env, defer_expr);
+                }
+            }
+            if let Some(added) = body_env.fn_ctx.draft_params.get(prev_drafts..) {
+                let added: Vec<_> = added.to_vec();
+                self.verify_draft_param_invariants(&mut body_env, &added, body_span);
+            }
+        }
+        body_env.frame.active_defers.truncate(prev_defers);
+        body_env.fn_ctx_mut().draft_params.truncate(prev_drafts);
+        if !env.flags.shadow {
+            env.merge_effects_from(&body_env);
+        }
+        self.invalidate_live(
+            env,
+            Code::E0533,
+            span,
+            crate::NarrowDropCause::OpenStateCall,
+        );
+        base_ty
+    }
+
+    pub(crate) fn active_draft_ty(&self, env: &Env, expr: syntax::ExprId) -> Option<Ty> {
+        if env.fn_ctx.draft_params.is_empty() {
+            return None;
+        }
+        let ast = self.ast(env.ctx.file);
+        let Expr::Path(path) = &ast.expr(expr).value else {
+            return None;
+        };
+        let id = self.resolve(path.span)?;
+        env.fn_ctx
+            .draft_params
+            .iter()
+            .rev()
+            .find(|(d, _)| *d == id)
+            .map(|(_, ty)| ty.clone())
+    }
+
+    fn check_derive_root(&mut self, env: &Env, ty: &Ty, span: Span) {
         let mut ty = self.normalize(ty);
         if self.is_must_consume_ty(env, &ty) {
             self.error(
@@ -67,14 +145,13 @@ impl Checker<'_> {
         let mut active: Vec<Arc<Adt>> = Vec::new();
         while let Ty::Adt(adt) = &ty {
             if self.has_type_invariants(adt.definition) {
-                let can_recheck = inline_closure
-                    && self.is_fully_accessible_in(adt, env.ctx.scope)
+                let can_recheck = self.is_fully_accessible_in(adt, env.ctx.scope)
                     && self.representation(env, adt).is_some();
                 if !can_recheck {
                     self.error(
                         Code::E0536,
                         span,
-                        "derive cannot mutate a type with a static invariant unless using an inline closure with accessible representation",
+                        "derive cannot mutate a sealed type with a static invariant",
                     );
                     return;
                 }
@@ -96,15 +173,7 @@ impl Checker<'_> {
             };
             ty = self.normalize(&representation);
         }
-        if ty.is_sigma_record() && !inline_closure {
-            self.error(
-                Code::E0536,
-                span,
-                "derive cannot mutate a dependent record unless using an inline closure",
-            );
-            return;
-        }
-        if ty.is_primitive_value() || matches!(ty, Ty::Callable(_) | Ty::Draft(_)) {
+        if ty.is_primitive_value() || matches!(ty, Ty::Callable(_)) {
             self.error(
                 Code::E0536,
                 span,
@@ -134,7 +203,7 @@ impl Checker<'_> {
             return true;
         }
         match ty {
-            Ty::Draft(_) | Ty::TypeValue(_) => true,
+            Ty::TypeValue(_) => true,
             Ty::Callable(c) if c.is_ctl => true,
             Ty::Param(id) => {
                 // A type match can select one type from the declared domain.
@@ -231,83 +300,6 @@ impl Checker<'_> {
         if intrinsic == Some(Intrinsic::MetaDispatch) {
             return self.check_meta_dispatch(env, args, expected, span);
         }
-        if intrinsic == Some(Intrinsic::Derive)
-            && let [base_arg, update] = args
-        {
-            let base = self.expr(env, base_arg.value, expected);
-            let is_inline_closure = matches!(
-                self.ast(env.ctx.file).expr(update.value).value,
-                syntax::Expr::Closure { .. }
-            );
-            self.check_derive_root(env, &base, span, is_inline_closure);
-            let callback = Ty::Callable(Arc::new(Callable {
-                parameters: vec![Parameter {
-                    label: None,
-                    mode: Mode::Mut,
-                    ty: Ty::Draft(Box::new(base.clone())),
-                    optional: false,
-                    is_meta: false,
-                }],
-                result: Ty::Unit,
-                result_mode: Mode::Infer,
-                open_state: true,
-                direct_open_effects: true,
-                ..unknown_callable()
-            }));
-            let mut cb_env = env.clone();
-            if let syntax::Expr::Closure { params, .. } =
-                &self.ast(env.ctx.file).expr(update.value).value
-                && let Some(first_param) = params.first()
-                && let Some(param_name) = &first_param.name
-                && let Some(draft_id) = self.resolve(param_name.span)
-            {
-                let mut dbm = cb_env.flow.refinements.dbm.clone();
-                let target = crate::dbm::Atom::Len(crate::dbm::Place::local(draft_id));
-                self.constrain_len_expr(env.dbm_ctx(), &mut dbm, &target, base_arg.value);
-                cb_env.flow.refinements.dbm = dbm;
-                self.seed_type_invariants(&mut cb_env, &crate::dbm::Place::local(draft_id), &base);
-            }
-            let actual_cb = if env.ctx.phase == Phase::MetaValue
-                && let syntax::Expr::Path(path) = &self.ast(env.ctx.file).expr(update.value).value
-                && let Some(fn_id) = self.resolve(path.span)
-                && self.hir.definition(fn_id).kind == DefinitionKind::Function
-                && self.is_meta_fn(fn_id)
-                && !self
-                    .declare_function(fn_id)
-                    .parameters
-                    .iter()
-                    .any(|p| p.is_meta)
-            {
-                let path = path.clone();
-                let update_span = self.ast(env.ctx.file).expr(update.value).span;
-                let fn_ty = self.path_expr(&mut cb_env, &path, Some(&callback), true);
-                let fn_ty = if let Some(seg) = path.segments.last()
-                    && !seg.arguments.is_empty()
-                {
-                    let generic =
-                        self.call_argument_types(&mut cb_env, fn_id, &seg.arguments, path.span);
-                    substitute(&fn_ty, &generic)
-                } else {
-                    fn_ty
-                };
-                self.types.insert(update_span, fn_ty.clone());
-                self.require(&cb_env, update_span, &fn_ty, &callback);
-                fn_ty
-            } else {
-                self.expect(&mut cb_env, update.value, &callback)
-            };
-            self.invalidate_live(
-                env,
-                Code::E0533,
-                span,
-                crate::NarrowDropCause::OpenStateCall,
-            );
-            if !env.flags.shadow {
-                env.merge_effects_from(&cb_env);
-                self.collect_open_callback_effects_seen(env, &callback, &actual_cb);
-            }
-            return base;
-        }
         let context_arg = if intrinsic == Some(Intrinsic::Clone) {
             expected
         } else {
@@ -326,7 +318,6 @@ impl Checker<'_> {
                 | Intrinsic::RecoverPanic
                 | Intrinsic::UnwindCtl,
             ) => Some(1..=1),
-            Some(Intrinsic::Derive) => Some(2..=2),
             _ => None,
         };
         if arity.is_some_and(|range| !range.contains(&args.len())) {
@@ -352,10 +343,7 @@ impl Checker<'_> {
                         self.error(Code::E0406, arg_span, "len accepts plain or ref access");
                     }
                 }
-                let len_target = match first.erased_base() {
-                    Ty::Draft(inner) => inner.erased_base(),
-                    other => other,
-                };
+                let len_target = first.erased_base();
                 if !matches!(
                     &len_target,
                     Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..) | Ty::Unknown | Ty::Param(_)
@@ -396,7 +384,6 @@ impl Checker<'_> {
                 }
                 Ty::Unit
             }
-            Some(Intrinsic::Derive) => first,
             Some(Intrinsic::RecoverPanic) => match self.normalize(&first) {
                 Ty::Callable(call) if call.parameters.is_empty() => {
                     if args.first().is_some_and(|arg| {

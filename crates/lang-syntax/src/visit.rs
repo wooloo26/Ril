@@ -387,6 +387,16 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 InTarget::Expr(expr) => v.visit_expr(ast, *expr),
             }
         }
+        Expr::Derive {
+            base,
+            draft: _,
+            body,
+            shorthand: _,
+            pipe_span: _,
+        } => {
+            v.visit_expr(ast, *base);
+            v.visit_expr(ast, *body);
+        }
         Expr::Member {
             base,
             member,

@@ -164,7 +164,6 @@ impl Checker<'_> {
                 DefinitionKind::Primitive(_) => {
                     use lang_hir::Intrinsic;
                     match self.hir.intrinsic(id) {
-                        Some(Intrinsic::Derive) => self.eval_derive(env, slots, args, span, fuel),
                         Some(Intrinsic::MetaDispatch) => {
                             self.eval_meta_dispatch(env, slots, args, span, fuel)
                         }
@@ -427,65 +426,23 @@ impl Checker<'_> {
         }
     }
 
-    fn eval_derive(
+    pub(super) fn eval_derive_expr(
         &mut self,
         env: &mut Env,
         slots: &mut Frame,
-        args: &[Argument],
+        (base_expr, draft, body): (ExprId, &syntax::Name, ExprId),
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
-        let [base, update] = args else {
-            return Err(nonstatic(span));
-        };
-        let base = self.evaluate(env, slots, base.value, fuel)?;
-        let ast = self.ast(env.ctx.file);
-        let Expr::Closure { params, body, .. } = &ast.expr(update.value).value else {
-            if let Expr::Path(path) = &ast.expr(update.value).value
-                && let Some(fn_id) = self.resolve(path.span)
-                && self.hir.definition(fn_id).kind == DefinitionKind::Function
-            {
-                let arg_val = base.clone();
-                let prev = slots.locals.insert(fn_id, base);
-                let place = Place {
-                    root: fn_id,
-                    path: Vec::new(),
-                    span,
-                };
-                let result = self.eval_function_with_writeback(
-                    env,
-                    Some(slots),
-                    fn_id,
-                    vec![(None, arg_val, Some(place))],
-                    span,
-                    fuel,
-                );
-                let updated = slots.locals.remove(&fn_id);
-                if let Some(prev) = prev {
-                    slots.locals.insert(fn_id, prev);
-                }
-                return match result {
-                    Ok(_) | Err(Signal::Return(_)) => updated.ok_or_else(|| nonstatic(span)),
-                    Err(signal) => Err(signal),
-                };
-            }
-            return Err(nonstatic(span));
-        };
-        let [parameter] = params.as_slice() else {
-            return Err(nonstatic(span));
-        };
-        let name = if let Some(pattern) = parameter.pattern {
-            match &ast.pattern(pattern).value {
-                syntax::Pattern::Binding(_, name) => Some(name),
-                syntax::Pattern::Wildcard => None,
-                _ => return Err(nonstatic(span)),
-            }
-        } else {
-            parameter.name.as_ref()
-        };
+        let base = self.evaluate(env, slots, base_expr, fuel)?;
         fuel.step(span)?;
-        let Some(id) = name.and_then(|name| self.resolve(name.span)) else {
-            self.eval_closure(env, slots, update.value, vec![base.clone()], span, fuel)?;
+        let draft_id = if draft.value != "_" {
+            self.hir.def_by_name_span(draft.span)
+        } else {
+            None
+        };
+        let Some(id) = draft_id else {
+            self.evaluate(env, slots, body, fuel)?;
             return Ok(base);
         };
         let previous = slots.locals.insert(id, base);
@@ -498,14 +455,14 @@ impl Checker<'_> {
                 span,
             },
         );
-        let result = self.evaluate(env, slots, *body, fuel);
+        let result = self.evaluate(env, slots, body, fuel);
         slots.draft_places = outer_places;
         let updated = slots.locals.remove(&id);
         if let Some(previous) = previous {
             slots.locals.insert(id, previous);
         }
         match result {
-            Ok(_) | Err(Signal::Return(_)) => updated.ok_or_else(|| nonstatic(span)),
+            Ok(_) => updated.ok_or_else(|| nonstatic(span)),
             Err(signal) => Err(signal),
         }
     }

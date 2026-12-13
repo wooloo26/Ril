@@ -696,6 +696,10 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_stmt(ctx, env, h, false, nesting);
             }
         }
+        Expr::Derive { base, body, .. } => {
+            walk_expr(ctx, env, *base, nesting);
+            walk_expr(ctx, env, *body, nesting + 1);
+        }
         Expr::With {
             handlers,
             statements,

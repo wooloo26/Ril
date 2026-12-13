@@ -18,7 +18,7 @@ fn main() -> () {
         assert(out_val(actions[1](Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
         actions
     }
-    let next = derive(base) \mut draft -> { Array::push(mut draft, count) }
+    let next = derive(base, draft) { Array::push(mut draft, count) }
     assert(len(base) == 2 && len(next) == 3)
     assert(out_val(next[2](Shelf.{ item: ^mut Cell.{ count: 4 } })) == 4)
     live.count += 8
@@ -215,13 +215,13 @@ type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
-type Update = fn(mut Derived<[]Action>) -> ()
+type Update = fn(mut []Action) -> ()
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-fn append_count(mut draft: Derived<[]Action>) -> () { Array::push(mut draft, count) }
-fn append_freeze(mut draft: Derived<[]Action>) -> () { Array::push(mut draft, freeze) }
-fn forward(base: []Action, edit: Update) -> []Action { derive(base, edit) }
+fn append_count(mut draft: []Action) -> () { Array::push(mut draft, count) }
+fn append_freeze(mut draft: []Action) -> () { Array::push(mut draft, freeze) }
+fn forward(base: []Action, edit: Update) -> []Action { derive(base, draft) { edit(mut draft) } }
 fn main() -> () {
     let mut live = Cell.{ count: 41 }
     live.count += 1
@@ -252,7 +252,7 @@ fn main() -> () {
     var action: Action = freeze
     let saved = slot.action
     let base = [1]
-    let next = derive(base) \mut draft -> {
+    let next = derive(base, draft) {
         Array::push(mut draft, 2)
         slot.action = count
         action = count
@@ -278,13 +278,13 @@ fn main() -> () {
     let shared = [count]
     let seed = [count, count]
     let base = Pair.{ left: shared, right: shared }
-    let first = derive(base) \mut draft -> {
+    let first = derive(base, draft) {
         Array::push(mut draft.left, freeze)
         draft.left = seed
         Array::push(mut draft.left, count)
         Array::push(mut draft.left, freeze)
     }
-    let second = derive(first) \mut draft -> { Array::push(mut draft.left, count) }
+    let second = derive(first, draft) { Array::push(mut draft.left, count) }
     assert(len(base.left) == 1 && len(base.right) == 1 && len(seed) == 2)
     assert(len(first.left) == 4 && len(second.left) == 5 && len(second.right) == 1)
     assert(out_val(second.right[0](Shelf.{ item: ^mut live })) == 42)
@@ -1114,7 +1114,7 @@ fn main() -> () { assert(make().value == 42) }
 type Bag([]int)
 fn main() -> () {
     let base = Bag::([1, 2])
-    let next = base |> derive \mut draft -> {
+    let next = base |> derive(draft) {
         draft::_ |> mut Array::push(3)
     }
     assert(base::_ == [1, 2] && next::_ == [1, 2, 3])
@@ -1457,7 +1457,7 @@ fn main() -> () {
 
     let p = Point::(1, 2)
     assert(p::_ == (1, 2))
-    let p_updated = derive(p) \mut d -> { d::_.0 = 9 }
+    let p_updated = derive(p, d) { d::_.0 = 9 }
     assert(p_updated::_ == (9, 2))
     let mut bag = Bag::([1])
     Array::push(mut bag::_, 3)
@@ -2275,11 +2275,11 @@ fn main() -> () {
     }
     assert(drained == 7)
 
-    let m2 = derive(m, \mut d -> {
+    let m2 = derive(m, d) {
         assert(in("a", d))
         d["c"] = 3
         assert(in("c", d))
-    })
+    }
     assert(in("c", m2) && !in("c", m))
 
     -- Dynamic range patterns in match, if let, let...else, and closures
@@ -2396,17 +2396,17 @@ fn main() -> () {
 -- @case batch_e_exit_map_promotion_and_static_named_derive run-pass backend=both
 type Counter = .{ var n: int }
 
-fn bump_draft(mut d: Derived<Counter>) -> () {
+fn bump_draft(mut d: Counter) -> () {
     d.n += 10
 }
 
-meta fn meta_bump_draft(mut d: Derived<Counter>) -> () {
+meta fn meta_bump_draft(mut d: Counter) -> () {
     d.n += 10
 }
 
 meta fn static_named_derive() -> int {
     let base = Counter.{ n: 5 }
-    let updated = derive(base, meta_bump_draft)
+    let updated = derive base { meta_bump_draft(mut base) }
     updated.n
 }
 
@@ -2425,7 +2425,7 @@ fn main() -> () {
     } else {
         assert(false)
     }
-    let updated = derive(Counter.{ n: 2 }, bump_draft)
+    let updated = Counter.{ n: 2 } |> derive(d) { bump_draft(mut d) }
     assert(updated.n == 12)
 }
 
@@ -2596,16 +2596,16 @@ fn main() -> () {
     let s_spread = Span::(.{ hi: Pos::(.{ line: 2, col: 9 }), ..s })
     assert(s_spread.lo.line == 1 && s_spread.hi.line == 2 && s_spread.hi.col == 9)
 
-    let s2 = derive(s, \mut d -> {
-        d.hi.col = 10
-    })
+    let s2 = derive s {
+        s.hi.col = 10
+    }
     assert(s.hi.col == 5 && s2.hi.col == 10)
 
     let cfg = Config::(.{ items: [1, 2], span: s })
-    let cfg2 = derive(cfg, \mut d -> {
+    let cfg2 = cfg |> derive(d) {
         Array::push(mut d.items, 3)
         d.span.lo.line = 99
-    })
+    }
     assert(len(cfg.items) == 2 && cfg.span.lo.line == 1)
     assert(len(cfg2.items) == 3 && cfg2.items[2] == 3 && cfg2.span.lo.line == 99)
 

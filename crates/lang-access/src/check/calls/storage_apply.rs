@@ -253,11 +253,7 @@ impl<'program> Analyzer<'program> {
         coordinate: &Coordinate,
         stored: &mut Datum,
     ) {
-        if parent.roots.is_empty()
-            || stored
-                .origins()
-                .any(|origin| origin.draft || origin.confined.is_some())
-        {
+        if parent.roots.is_empty() || stored.origins().any(|origin| origin.draft.is_some()) {
             return;
         }
         let mut target_tys = Vec::with_capacity(parent.roots.len());
@@ -305,10 +301,7 @@ impl<'program> Analyzer<'program> {
         if datum.roots.is_empty() && datum.members.is_empty() {
             return;
         }
-        if datum
-            .origins()
-            .any(|origin| origin.draft || origin.confined.is_some())
-        {
+        if datum.origins().any(|origin| origin.draft.is_some()) {
             return;
         }
         let ty = ty.base_ty();
@@ -401,9 +394,7 @@ impl<'program> Analyzer<'program> {
                         } else if matching
                             .iter()
                             .all(|t| self.program.is_detachable_let_type(t))
-                            && !member
-                                .origins()
-                                .any(|origin| origin.draft || origin.confined.is_some())
+                            && !member.origins().any(|origin| origin.draft.is_some())
                         {
                             let mut detached = Datum::source(
                                 Span::new(lang_source::span::FileId::BUILTIN, 0, 0),

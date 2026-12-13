@@ -167,6 +167,22 @@ impl Analyzer<'_> {
             _ => lang_source::ice!("expected effect obligation"),
         };
         if !operations.is_empty() && operations.iter().all(|id| ctx.handlers.contains_key(id)) {
+            if ctx.no_ctl.is_some()
+                && operations
+                    .iter()
+                    .any(|op| ctx.outer_ctl_handlers.contains(op))
+            {
+                let diag = Diagnostic::error(
+                    Code::E0616,
+                    span,
+                    "outer ctl effect handler cannot be invoked inside derive",
+                );
+                if let Some(fact) = &if_exercised {
+                    self.deferred_errors.push((vec![fact.clone()], diag));
+                } else {
+                    self.error_diag(diag);
+                }
+            }
             for op in &operations {
                 if self.program.hir.is_ctl_operation(op.id)
                     && ctx.ctl_boundary.is_none_or(|b| {
@@ -226,7 +242,7 @@ impl Analyzer<'_> {
             let diag = Diagnostic::error(
                 Code::E0616,
                 span,
-                "unhandled ctl effect is prohibited in defer cleanup or fn handler arm",
+                "unhandled ctl effect is prohibited in defer cleanup, fn handler arm, or derive",
             );
             if let Some(fact) = &if_exercised {
                 self.deferred_errors.push((vec![fact.clone()], diag));
@@ -449,10 +465,6 @@ impl Analyzer<'_> {
                 span,
             );
         }
-    }
-
-    pub(super) fn has_unhandled_ctl(&self, ctx: &Context, value: &Datum, ty: &Ty) -> bool {
-        self.has_unhandled_ctl_filtered(ctx, value, ty, &[])
     }
 
     pub(super) fn has_unhandled_ctl_filtered(

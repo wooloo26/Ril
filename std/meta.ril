@@ -3,7 +3,7 @@
 -- Layer 1 of the standard library DAG.
 
 use std/array
-use std/core::(Derived, compile_error_code, len)
+use std/core::(compile_error_code, len)
 pub use std/core::KeyType
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
@@ -93,8 +93,6 @@ pub type TypeKind {
     Fn
     -- One-shot delimited continuation type `ctl(...) -> ...`.
     Ctl
-    -- Confined functional-update handle `Derived<T>` inside `derive`.
-    Derived
     -- Purely static type (`Type`, `Type<T>`, or closed type set).
     Meta
 }
@@ -110,7 +108,7 @@ pub meta fn is_linear<T>(target: Type<T>) -> bool
 
 -- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
 -- arrays, maps, sums, and nominal wrappers over them).
--- Rejects value types, callables, `Derived<T>`, and static meta types.
+-- Rejects value types, callables, and static meta types.
 pub type SharedObject = \T ->
     if is_shared_object(<T>) {
         true

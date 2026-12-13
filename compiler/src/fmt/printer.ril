@@ -101,6 +101,7 @@ type EffMember {
 type PipeStepKind {
     CallStep(Mode, ExprId, bool)
     InStep(InTarget)
+    DeriveStep(Name, ExprId)
 }
 
 type PipeStep = .{
@@ -1921,7 +1922,11 @@ fn print_type_function_def(
         recur(i + 1)
     }
     let body_is_block_or_match = match Arena::expr(ref pr.ast, body_id).value {
-        Expr::Block(_, _) | Expr::MatchExpr(_, _, _, _) | Expr::WithBlock(_, _, _) -> true
+        Expr::Block(_, _) |
+        Expr::MatchExpr(_, _, _, _) |
+        Expr::WithBlock(_, _, _) |
+        Expr::DeriveExpr(_, _, _, _, None) ->
+            true
         _ -> false
     }
     let body_doc = print_expr(mut pr, body_id)
@@ -2490,6 +2495,16 @@ fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             } else {
                 print_in_expr(mut pr, value, target, sp)
             }
+        Expr::DeriveExpr(base, draft, body, shorthand, pipe_span) ->
+            match {
+                pipe_span != None -> print_pipeline_chain(mut pr, id)
+                shorthand -> {
+                    let head = DocMod::text(mut pr.arena, "derive {draft.value} ")
+                    let body_doc = print_expr(mut pr, body)
+                    DocMod::concat(mut pr.arena, [head, body_doc])
+                }
+                _ -> print_derive_expr(mut pr, base, draft, body, sp)
+            }
         Expr::Call(callee, args) -> print_call(mut pr, callee, args, sp)
         Expr::Wrap(path, args) -> {
             let p_end = path.span.end
@@ -2658,6 +2673,28 @@ fn print_in_expr(mut pr: Printer, value: ExprId, target: InTarget, sp: Span) -> 
     ]
     let list = print_delimited_list(mut pr, "(", ")", ref items, (sp.start + 2, sp.end))
     DocMod::concat(mut pr.arena, [prefix, list])
+}
+
+fn print_derive_expr(
+    mut pr: Printer,
+    base: ExprId,
+    draft: Name,
+    body: ExprId,
+    sp: Span,
+) -> DocId {
+    let prefix = DocMod::text(mut pr.arena, "derive")
+    let base_sp = Arena::expr(ref pr.ast, base).span
+    let base_doc = print_expr(mut pr, base)
+    let draft_doc = DocMod::text(mut pr.arena, draft.value)
+    let body_sp = Arena::expr(ref pr.ast, body).span
+    let items: []SpannedDoc = [
+        SpannedDoc.{ span: base_sp, doc: base_doc },
+        SpannedDoc.{ span: draft.span, doc: draft_doc },
+    ]
+    let list = print_delimited_list(mut pr, "(", ")", ref items, (sp.start + 6, body_sp.start))
+    let sp_doc = DocMod::text(mut pr.arena, " ")
+    let body_doc = print_expr(mut pr, body)
+    DocMod::concat(mut pr.arena, [prefix, list, sp_doc, body_doc])
 }
 
 fn print_dynamic_member(
@@ -3087,6 +3124,16 @@ fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
                 )
                 recur(iter + 1, value)
             }
+            Expr::DeriveExpr(base, draft, body, _, Some(pipe_span)) -> {
+                Array::push(
+                    mut rev_steps,
+                    PipeStep.{
+                        kind: PipeStepKind::DeriveStep(draft, body),
+                        pipe_span,
+                    },
+                )
+                recur(iter + 1, base)
+            }
             _ -> cur
         }
     } else {
@@ -3144,6 +3191,11 @@ fn finish_pipeline_chain(
                 let r = DocMod::text(mut pr.arena, ")")
                 Array::push(mut tail, DocMod::concat(mut pr.arena, [l, t, r]))
             }
+            PipeStepKind::DeriveStep(draft, body) -> {
+                let head = DocMod::text(mut pr.arena, "derive({draft.value}) ")
+                let b = print_expr(mut pr, body)
+                Array::push(mut tail, DocMod::concat(mut pr.arena, [head, b]))
+            }
         }
         recur(offset + 1)
     }
@@ -3157,7 +3209,11 @@ fn is_huggable_arg(ref ast: Ast, expr_id: ExprId) -> bool {
             Expr::Block(_, _) -> true
             _ -> false
         }
-        Expr::Block(_, _) | Expr::WithBlock(_, _, _) | Expr::MatchExpr(_, _, _, _) -> true
+        Expr::Block(_, _) |
+        Expr::WithBlock(_, _, _) |
+        Expr::MatchExpr(_, _, _, _) |
+        Expr::DeriveExpr(_, _, _, _, None) ->
+            true
         _ -> false
     }
 }
@@ -3417,7 +3473,11 @@ fn print_match_arm(mut pr: Printer, arm: MatchArm) -> DocId {
     }
     Array::push(mut arm_parts, DocMod::text(mut pr.arena, " ->"))
     let body_is_block = match Arena::expr(ref pr.ast, arm.body).value {
-        Expr::Block(_, _) | Expr::MatchExpr(_, _, _, _) | Expr::WithBlock(_, _, _) -> true
+        Expr::Block(_, _) |
+        Expr::MatchExpr(_, _, _, _) |
+        Expr::WithBlock(_, _, _) |
+        Expr::DeriveExpr(_, _, _, _, None) ->
+            true
         _ -> false
     }
     let body_doc = print_expr(mut pr, arm.body)

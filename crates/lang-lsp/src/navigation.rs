@@ -156,7 +156,7 @@ pub(crate) fn rename(state: &mut LspState, params: &Value) -> Option<Value> {
         return None;
     }
 
-    let spans = collect_symbol_spans(&typed, target_id, true);
+    let spans = collect_rename_spans(&typed, target_id);
     let changes = build_rename_changes(
         state.workspace_root.as_deref(),
         &ws,
@@ -166,6 +166,47 @@ pub(crate) fn rename(state: &mut LspState, params: &Value) -> Option<Value> {
         new_name,
     );
     Some(json!({ "changes": changes }))
+}
+
+fn collect_rename_spans(typed: &TypedProgram, target_id: DefinitionId) -> Vec<Span> {
+    let mut ids = vec![target_id];
+    let mut idx = 0;
+    while let Some(&current) = ids.get(idx) {
+        idx += 1;
+        let def_file = typed.hir.definition(current).name.span.file;
+        if def_file == FileId::BUILTIN || typed.hir.is_embedded_stdlib_file(def_file) {
+            continue;
+        }
+        let file = typed.hir.file(def_file);
+        for expr in file.ast.expressions() {
+            if let lang_syntax::syntax::Expr::Derive {
+                draft,
+                shorthand: true,
+                ..
+            } = &expr.value
+            {
+                let draft_id = typed.hir.def_by_name_span(draft.span);
+                let base_id = typed.hir.resolve(draft.span).and_then(|r| r.definition());
+                if let (Some(d), Some(b)) = (draft_id, base_id) {
+                    if current == d && !ids.contains(&b) {
+                        ids.push(b);
+                    } else if current == b && !ids.contains(&d) {
+                        ids.push(d);
+                    }
+                }
+            }
+        }
+    }
+    let mut seen: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        for s in collect_symbol_spans(typed, id, true) {
+            if seen.insert((s.file.0, s.start, s.end)) {
+                out.push(s);
+            }
+        }
+    }
+    out
 }
 
 fn is_renameable(typed: &TypedProgram, id: DefinitionId) -> bool {

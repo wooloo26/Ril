@@ -276,7 +276,7 @@ pub const NOOP_DERIVE: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Access,
-    summary: "`derive` updater performs no writes on its `Derived<T>` handle",
+    summary: "`derive` block performs no writes on its draft",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,

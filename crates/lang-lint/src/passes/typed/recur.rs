@@ -164,6 +164,10 @@ pub(super) fn check_recur_lints(
             | Expr::Closure { .. }
             | Expr::Meta(_)
             | Expr::MetaBlock { .. } => {}
+            Expr::Derive { base, body, .. } => {
+                collect_jumps(typed, ast, *base, out);
+                collect_jumps(typed, ast, *body, out);
+            }
             Expr::Block { statements, .. } => {
                 for &s in statements {
                     collect_stmt_jumps(typed, ast, s, out);
@@ -1336,6 +1340,9 @@ pub(super) fn contains_nested_control_flow(ast: &Ast, expr_id: ExprId) -> bool {
     match &ast.expr(expr_id).value {
         Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. } | Expr::RecurLoop { .. } => {
             true
+        }
+        Expr::Derive { base, body, .. } => {
+            contains_nested_control_flow(ast, *base) || contains_nested_control_flow(ast, *body)
         }
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             statements.iter().any(|&s| match &ast.stmt(s).value.kind {

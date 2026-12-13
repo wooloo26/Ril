@@ -102,24 +102,6 @@ impl<'a> Collector<'a> {
                         }
                         return;
                     }
-                    Intrinsic::Derive => {
-                        if let Some(&arg1) = args.get(1)
-                            && let Some(cb_owner) = self.callable_owner(ctx, arg1)
-                        {
-                            self.link_all_in_ctx(
-                                cb_owner,
-                                ctx,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some("derive".into()),
-                                    cause: None,
-                                    detail: None,
-                                    follow_premise: Some(0),
-                                },
-                            );
-                        }
-                        return;
-                    }
                     Intrinsic::MetaDispatch => {
                         if let Some(&arg1) = args.get(1)
                             && let Some(cb_owner) = self.callable_owner(ctx, arg1)

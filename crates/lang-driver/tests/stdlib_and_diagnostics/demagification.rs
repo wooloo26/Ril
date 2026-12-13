@@ -60,10 +60,10 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
 
             -- Self-hosted Set + derive + inspect + len + recur
             let s0 = Set::from_array([10, 20])
-            let s1 = derive(s0, \mut d -> {
+            let s1 = derive(s0, d) {
                 Set::insert(mut d, 30)
                 let _ = Set::remove(mut d, 10)
-            })
+            }
             assert(len(s0) == 2 && in(10, s0) && !in(30, s0))
             assert(len(s1) == 2 && !in(10, s1) && in(30, s1))
             assert(String::repr(s1) == "Set([20, 30])")
@@ -74,15 +74,15 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
 
             -- Self-hosted Array::sort (including NaN), Map, String, Bytes under Draft too
             let a0 = [3, 1, 2]
-            let a1 = derive(a0, \mut d -> {
+            let a1 = derive(a0, d) {
                 Array::sort(mut d)
-            })
+            }
             assert(a0 == [3, 1, 2] && a1 == [1, 2, 3])
             let m0: [str: int] = ["k": 1, "z": 2]
-            let m1 = derive(m0, \mut d -> {
+            let m1 = derive(m0, d) {
                 Map::clear(mut d)
                 Map::insert(mut d, "n", 9)
-            })
+            }
             assert(len(m0) == 2 && m1?["n"] == Some(9) && Map::keys(m1) == ["n"] && Map::values(m1) == [9])
             assert(String::split("ab", "") == ["", "a", "b", ""])
             assert(String::split("", ",") == [""])
@@ -369,7 +369,6 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         meta let _ = assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Nominal)
         meta let _ = assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Nominal)
         meta let _ = assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
-        meta let _ = assert(Meta::type_kind(<Derived<[]int>>) == Meta::TypeKind::Derived)
         meta let _ = assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
 
         meta let _ = assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
@@ -405,10 +404,10 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             assert(node::_.val == 1)
             let s = check_shared(Set::from_array([1, 2]))
             assert(check_len(s) == 2)
-            let updated = derive([1, 2], \mut d -> {
+            let updated = [1, 2] |> derive(d) {
                 assert(len(ref d) == 2)
                 Array::push(mut d, 3)
-            })
+            }
             assert(len(updated) == 3)
 
             -- Third-party opaque Queue<T> inside derive
@@ -417,10 +416,10 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
                 Custom::push(mut q_init, 10)
                 q_init
             }
-            let q1 = derive(q0, \mut d -> {
+            let q1 = derive(q0, d) {
                 Custom::push(mut d, 20)
                 assert(Custom::size(ref d) == 2)
-            })
+            }
             assert(Custom::size(q0) == 1 && Custom::size(q1) == 2)
 
             assert(generic_kind(Some(1)) == 10)
@@ -448,9 +447,9 @@ type Box = .{ var n: int }
 fn main() -> () {
     let mut outer = Box.{ n: 1 }
     let base: Custom::Bag<Box> = Custom::empty()
-    let _ = derive(base, \mut d -> {
+    let _ = derive(base, d) {
         Custom::put(mut d, mut outer)
-    })
+    }
 }
 "#
         .to_vec(),

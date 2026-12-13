@@ -144,7 +144,7 @@ impl Datum {
                     && local_data(origin.region.source)
                     && origin.callback_result.is_none()
                     && origin.snapshot_provider.is_none()
-                    && origin.confined.is_none()
+                    && origin.draft.is_none()
             });
         if plain && !self.roots.is_empty() {
             // A frozen, locally allocated graph cannot carry caller sources
@@ -184,9 +184,8 @@ impl Datum {
                     && origin.callback_result.is_none()
                     && origin.snapshot_provider.is_none()
                     && origin.storage_read.is_none()
-                    && origin.confined.is_none()
                     && origin.capture.is_none()
-                    && !origin.draft
+                    && origin.draft.is_none()
             })
     }
 
@@ -276,7 +275,7 @@ impl Datum {
                     && origin.callback_result.is_none()
                     && origin.snapshot_provider.is_none()
                     && origin.storage_read.is_none()
-                    && origin.confined.is_none()
+                    && origin.draft.is_none()
                     && origin.entry_graph.is_none()
                     && origin.capture.is_none()
                     && !origin.call_scoped_access
@@ -321,7 +320,7 @@ impl Datum {
                     && origin.callback_result.is_none()
                     && origin.snapshot_provider.is_none()
                     && (allow_internal_reads || origin.storage_read.is_none())
-                    && origin.confined.is_none()
+                    && origin.draft.is_none()
                     && (allow_internal_reads || origin.entry_graph.is_none())
                     && origin.capture.is_none()
                     && !origin.call_scoped_access
@@ -649,8 +648,8 @@ impl Ledger {
         let mut cursor = Datum::source(span, Access::Mut, true);
         cursor.transform(&mut |root| {
             root.region = region.clone();
-            root.draft = true;
-            root.confined = Some(span);
+            root.draft = Some(span);
+            root.call_scoped_access = true;
         });
         cursor
     }
@@ -667,15 +666,13 @@ impl Ledger {
                 .iter()
                 .flat_map(StorageFlow::values)
                 .flat_map(Datum::origins)
-                .any(|root| root.draft && root.region.allocation_root() == cursor.region)
+                .any(|root| root.draft.is_some() && root.region.allocation_root() == cursor.region)
         })
     }
 
     pub(crate) fn read_draft(&self, cursor: &Datum) -> Option<Datum> {
         cursor.roots.iter().try_fold(None, |selected, origin| {
-            if !origin.draft {
-                return None;
-            }
+            origin.draft?;
             let working = self.drafts.get(&origin.region.allocation_root())?;
             let value = origin
                 .region

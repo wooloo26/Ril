@@ -583,59 +583,59 @@ pub type Shelf = .{ ^mut item: Cell }
 pub type Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Pair = .{ left: []Action, right: []Action }
-pub type Update = fn(mut Derived<Pair>) -> ()
+pub type Update = fn(mut []Action) -> ()
 pub type EditItems = fn(mut []Action) -> ()
 pub type Slot = .{ var action: Action }
-pub type StateUpdate = fn(mut Derived<[]int>) &up -> ()
+pub type StateUpdate = fn(mut []int) &up -> ()
 pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-pub fn extend(mut draft: Derived<Pair>) -> () {
-    Array::push(mut draft.left, count)
-    Array::push(mut draft.left, freeze)
+pub fn extend(mut left: []Action) -> () {
+    Array::push(mut left, count)
+    Array::push(mut left, freeze)
 }
-pub fn extend_safe(mut draft: Derived<Pair>) -> () {
-    Array::push(mut draft.left, count)
+pub fn extend_safe(mut left: []Action) -> () {
+    Array::push(mut left, count)
 }
-pub fn forward(base: Pair, edit: Update) -> Pair { derive(base, edit) }
+pub fn forward(base: Pair, edit: Update) -> Pair { derive(base, draft) { edit(mut draft.left) } }
 pub fn twice(base: Pair, first: Update, second: Update) -> Pair {
     forward(forward(base, first), second)
 }
-fn update_draft(mut draft: Derived<Pair>, edit: Update) -> () { edit(mut draft) }
+fn update_draft(mut left: []Action, edit: Update) -> () { edit(mut left) }
 pub fn forward_inside(base: Pair, edit: Update) -> Pair {
-    derive(base) \mut draft -> {
+    derive(base, draft) {
         Array::push(mut draft.left, count)
-        update_draft(mut draft, edit)
+        update_draft(mut draft.left, edit)
     }
 }
 pub fn append_freeze(mut items: []Action) -> () { Array::push(mut items, freeze) }
-fn update_items(mut draft: Derived<Pair>, edit: EditItems) -> () {
-    Array::push(mut draft.left, count)
-    edit(mut draft.left)
+fn update_items(mut left: []Action, edit: EditItems) -> () {
+    Array::push(mut left, count)
+    edit(mut left)
 }
 pub fn forward_items(base: Pair, edit: EditItems) -> Pair {
-    derive(base) \mut draft -> { update_items(mut draft, edit) }
+    derive(base, draft) { update_items(mut draft.left, edit) }
 }
 pub fn forwarder() -> fn(Pair, Update) -> Pair {
-    \base: Pair, edit: Update -> derive(base, edit)
+    \base: Pair, edit: Update -> derive(base, draft) { edit(mut draft.left) }
 }
 pub fn updater(first: Action) &capture &return(first) -> new Update {
-    \mut draft: Derived<Pair> -> { Array::push(mut draft.left, first); Array::push(mut draft.left, freeze) }
+    \mut left: []Action -> { Array::push(mut left, first); Array::push(mut left, freeze) }
 }
 pub fn finished() -> Pair {
     let shared = [count]
-    derive(Pair.{ left: shared, right: shared }, extend)
+    derive(Pair.{ left: shared, right: shared }, draft) { extend(mut draft.left) }
 }
 pub fn slot_updater(^mut slot: Slot, action: Action) &capture &^mut &return(^mut slot, action) -> new StateUpdate {
-    \mut draft: Derived<[]int> -> { Array::push(mut draft, 2); slot.action = action }
+    \mut draft: []int -> { Array::push(mut draft, 2); slot.action = action }
 }
 pub fn edit_slot(mut slot: Slot, action: Action) -> []int {
-    derive([1]) \mut draft -> { Array::push(mut draft, 2); slot.action = action }
+    derive([1], draft) { Array::push(mut draft, 2); slot.action = action }
 }
 pub fn edit_through(mut slot: Slot, edit: fn(mut Slot) -> ()) -> []int {
-    derive([1]) \mut draft -> { Array::push(mut draft, 2); edit(mut slot) }
+    derive([1], draft) { Array::push(mut draft, 2); edit(mut slot) }
 }
-pub fn forward_state(base: []int, edit: StateUpdate) -> []int {
-    derive(base, edit)
+pub fn forward_state(base: []int, mut edit: StateUpdate) -> []int {
+    derive(base, draft) { edit(mut draft) }
 }
 "#;
     let mut library = VirtualPackage::new(Unit::Lib);
@@ -667,10 +667,13 @@ pub fn slot_updater(^mut slot: Updates::Slot, action: Updates::Action) &capture 
         ("library/updates.rili", interface.as_slice()),
     ] {
         for (update, frozen) in [
-            ("derive(base, Updates::extend)", "left[2]"),
-            ("derive(base, Updates::updater(Updates::count))", "left[2]"),
+            ("derive(base, d) { Updates::extend(mut d.left) }", "left[2]"),
             (
-                "derive(base, Forwarding::updater(Updates::count))",
+                "derive(base, d) { Updates::updater(Updates::count)(mut d.left) }",
+                "left[2]",
+            ),
+            (
+                "derive(base, d) { Forwarding::updater(Updates::count)(mut d.left) }",
                 "left[2]",
             ),
             ("Updates::finished()", "left[2]"),
@@ -729,11 +732,11 @@ fn observe() -> int {{
             }
         }
         for update in [
-            "derive([1], Updates::slot_updater(^mut slot, {action}))",
-            "derive([1], Forwarding::slot_updater(^mut slot, {action}))",
+            "derive([1], d) { let mut u = Updates::slot_updater(^mut slot, {action}); u(mut d) }",
+            "derive([1], d) { let mut u = Forwarding::slot_updater(^mut slot, {action}); u(mut d) }",
             "Updates::edit_slot(mut slot, {action})",
             "Updates::edit_through(mut slot, \\mut target: Updates::Slot -> { target.action = {action} })",
-            "Updates::forward_state([1], Updates::slot_updater(^mut slot, {action}))",
+            "{ let mut u = Updates::slot_updater(^mut slot, {action}); Updates::forward_state([1], mut u) }",
         ] {
             for (initial, action, freezes) in [
                 ("freeze", "Updates::count", false),

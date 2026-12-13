@@ -330,7 +330,7 @@ impl<R: RootId> Dbm<R> {
         if let Some(parent_atom) = inner_len_parent
             && let Some(parent_idx) = self.ensure_atom(parent_atom)
         {
-            // Axiom: `len(inner(w)) == len(w)` for nominal/opaque collection wrappers (`Set<T>`, `Derived<T>`).
+            // Axiom: `len(inner(w)) == len(w)` for nominal/opaque collection wrappers (`Set<T>`).
             self.add_le_idx(old_n, parent_idx, 0);
             self.add_le_idx(parent_idx, old_n, 0);
         }

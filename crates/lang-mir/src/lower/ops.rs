@@ -36,16 +36,14 @@ impl Builder<'_, '_> {
                     member,
                     safe: false,
                 } => {
-                    let is_draft = self.is_draft(*base);
                     let base_ty = self.global.typed.types.get(&self.ast().expr(*base).span);
                     let base_reg = self.expr(*base)?;
-                    if !is_draft
-                        && let Member::Name(name) = member
+                    if let Member::Name(name) = member
                         && let Some((slot, is_f64)) = self.record_field_info(base_ty, &name.value)
                     {
                         Destination::RecordField(base_reg, slot, is_f64)
                     } else {
-                        Destination::Object(base_reg, self.member_key(member)?, is_draft)
+                        Destination::Object(base_reg, self.member_key(member)?)
                     }
                 }
                 Expr::Index {
@@ -53,9 +51,8 @@ impl Builder<'_, '_> {
                     index,
                     safe: false,
                 } => {
-                    let is_draft = self.is_draft(*base);
-                    let is_f64_arr = !is_draft && self.is_f64_array_expr(*base);
-                    let is_arr = !is_draft && self.is_generic_array_expr(*base);
+                    let is_f64_arr = self.is_f64_array_expr(*base);
+                    let is_arr = self.is_generic_array_expr(*base);
                     let base_reg = self.expr(*base)?;
                     let idx_reg = self.expr(*index)?;
                     if is_f64_arr {
@@ -63,7 +60,7 @@ impl Builder<'_, '_> {
                     } else if is_arr {
                         Destination::ArrayElement(base_reg, idx_reg)
                     } else {
-                        Destination::Object(base_reg, idx_reg, is_draft)
+                        Destination::Object(base_reg, idx_reg)
                     }
                 }
                 _ => return Err(self.unsupported(node.span, "non-addressable assignment")),
@@ -89,14 +86,7 @@ impl Builder<'_, '_> {
                     Destination::ArrayElement(base, idx) => {
                         self.runtime("lrt_array_get", vec![base, idx])
                     }
-                    Destination::Object(base, key, draft) => {
-                        let base = if draft {
-                            self.draft(DraftOp::Read, vec![base])
-                        } else {
-                            base
-                        };
-                        self.runtime("lrt_load", vec![base, key])
-                    }
+                    Destination::Object(base, key) => self.runtime("lrt_load", vec![base, key]),
                 })
             };
             let lhs_is_f64 = self.is_f64_expr(left);
@@ -160,10 +150,7 @@ impl Builder<'_, '_> {
                 Destination::ArrayElement(base, idx) => {
                     self.runtime("lrt_array_set", vec![base, idx, right]);
                 }
-                Destination::Object(base, key, true) => {
-                    self.draft(DraftOp::Write, vec![base, key, right]);
-                }
-                Destination::Object(base, key, false) => {
+                Destination::Object(base, key) => {
                     self.runtime("lrt_store", vec![base, key, right]);
                 }
             }
@@ -552,5 +539,5 @@ enum Destination {
     RecordField(Register, usize, bool),
     FloatArrayElement(Register, Register),
     ArrayElement(Register, Register),
-    Object(Register, Register, bool),
+    Object(Register, Register),
 }
