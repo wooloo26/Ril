@@ -76,7 +76,7 @@ pub(super) fn collect_boxed_var_captures(hir: &Program) -> BTreeSet<DefinitionId
             {
                 if let Some(Resolution::Definition(target)) = hir.resolve(path.span) {
                     ups.push(target);
-                    if storage.variable {
+                    if storage.variable || all_var_defs.contains(&target) {
                         boxed.insert(target);
                     }
                 }
