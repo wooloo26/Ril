@@ -7,17 +7,17 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw)
 
 -- Depth-0 prescan result inside `[...]` type brackets.
-pub type BracketScan = .{
-    has_colon: bool,
-    has_semi: bool,
-}
+pkg let type BracketScan(.{
+    has_colon: bool = false,
+    has_semi: bool = false,
+})
 
 -- Depth-0 prescan result inside `(...)` type parentheses.
-pub type ParenScan = .{
+pkg let type ParenScan(.{
     has_comma: bool,
     has_expr_op: bool,
     has_type_only: bool,
-}
+})
 
 fn kind_at(via p: Parser, idx: int) -> new ?Kind {
     State::token_at(p, idx)?.kind
@@ -311,13 +311,13 @@ pub fn looks_like_mapped_clause(via p: Parser, close: str) -> bool {
 }
 
 -- Depth-0 prescan inside `[...]` type brackets looking for `:` (map) or `;` (dual-slot sized array).
-pub fn prescan_bracket_type(via p: Parser) -> new BracketScan {
+pkg fn prescan_bracket_type(via p: Parser) -> BracketScan {
     let start = Cursor::pos(ref p.cur)
     let total = len(p.tokens)
     recur start..total as idx, 0 as p_depth, 0 as a_depth {
         let k = p.tokens[idx].kind
         if p_depth == 0 && a_depth == 0 && k == Kind::RightBracket {
-            return BracketScan.{ has_colon: false, has_semi: false }
+            return BracketScan::(.{ has_colon: false })
         }
         match k {
             Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
@@ -326,15 +326,13 @@ pub fn prescan_bracket_type(via p: Parser) -> new BracketScan {
                 recur(idx + 1, if p_depth > 0 { p_depth - 1 } else { 0 }, a_depth)
             Kind::Lt -> recur(idx + 1, p_depth, a_depth + 1)
             Kind::Gt if a_depth > 0 -> recur(idx + 1, p_depth, a_depth - 1)
-            Kind::Colon if p_depth == 0 && a_depth == 0 ->
-                BracketScan.{ has_colon: true, has_semi: false }
-            Kind::Semi if p_depth == 0 && a_depth == 0 ->
-                BracketScan.{ has_colon: false, has_semi: true }
-            Kind::Eof -> BracketScan.{ has_colon: false, has_semi: false }
+            Kind::Colon if p_depth == 0 && a_depth == 0 -> BracketScan::(.{ has_colon: true })
+            Kind::Semi if p_depth == 0 && a_depth == 0 -> BracketScan::(.{ has_semi: true })
+            Kind::Eof -> BracketScan::(.{ has_colon: false })
             _ -> recur(idx: idx + 1)
         }
     } else {
-        BracketScan.{ has_colon: false, has_semi: false }
+        BracketScan::(.{ has_colon: false })
     }
 }
 
@@ -396,7 +394,7 @@ fn is_paren_expr_op_kind(k: Kind) -> bool {
 }
 
 -- Depth-0 prescan inside `(...)` type parentheses to distinguish tuples, static exprs, and grouped types.
-pub fn prescan_paren_type(via p: Parser, pattern: bool) -> new ParenScan {
+pkg fn prescan_paren_type(via p: Parser, pattern: bool) -> ParenScan {
     let first_pos = Cursor::pos(ref p.cur)
     let total = len(p.tokens)
     var has_comma = false
@@ -405,15 +403,15 @@ pub fn prescan_paren_type(via p: Parser, pattern: bool) -> new ParenScan {
     var depth = 0
     recur first_pos..total as idx {
         let Some(tok) = p.tokens?[idx] else {
-            return ParenScan.{ has_comma, has_expr_op, has_type_only }
+            return ParenScan::(.{ has_comma, has_expr_op, has_type_only })
         }
         if (depth == 0 && tok.kind == Kind::RightParen) || tok.kind == Kind::Eof {
-            return ParenScan.{ has_comma, has_expr_op, has_type_only }
+            return ParenScan::(.{ has_comma, has_expr_op, has_type_only })
         }
         if depth == 0 {
             if tok.kind == Kind::Comma {
                 has_comma = true
-                return ParenScan.{ has_comma, has_expr_op, has_type_only }
+                return ParenScan::(.{ has_comma, has_expr_op, has_type_only })
             }
             match {
                 is_paren_type_only_kind(tok.kind) -> {
@@ -480,5 +478,5 @@ pub fn prescan_paren_type(via p: Parser, pattern: bool) -> new ParenScan {
         }
         recur(idx + 1)
     }
-    ParenScan.{ has_comma, has_expr_op, has_type_only }
+    ParenScan::(.{ has_comma, has_expr_op, has_type_only })
 }

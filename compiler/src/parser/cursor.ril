@@ -1,7 +1,6 @@
 -- Token stream cursor with `sub`-sealed Pack/Unpack bounds invariant, `FileKind`, and lookahead helpers.
 
 use pkg/span::(SourceFile)
-use pkg/span as SpanMod
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Token)
 
@@ -26,11 +25,6 @@ pub fn pos(via c: TokenCursor) -> |> Nat {
     c::_.pos
 }
 
--- Returns total number of tokens in `c`.
-pub fn token_len(via c: TokenCursor) -> |> Nat {
-    len(ref c::_.tokens)
-}
-
 -- Sets the token index of `c` (clamped to `0..=len`).
 pub fn set_pos(mut c: TokenCursor, target: int) -> () {
     let n = len(ref c::_.tokens)
@@ -42,44 +36,12 @@ pub fn set_pos(mut c: TokenCursor, target: int) -> () {
     c::_.pos = clamped
 }
 
--- Returns the token at `pos + offset`, or `None` if out of bounds.
-pub fn peek_at(via c: TokenCursor, offset: int) -> new ?Token {
-    let idx = c::_.pos + offset
-    if in(idx, 0..len(ref c::_.tokens)) {
-        Some(c::_.tokens[idx])
-    } else {
-        None
-    }
-}
-
--- Returns the token at `pos`, or a synthetic `Eof` token at end of `source`.
-pub fn current(via c: TokenCursor, source: SourceFile) -> Token {
-    peek_at(c, 0)
-        ?? {
-            let end = len(source.data)
-            Token::(.{
-                kind: Kind::Eof,
-                span: SpanMod::span(source, end, end),
-                tight_left: false,
-            })
-        }
-}
-
 -- Advances `c` by 1 token if not at EOF.
 pub fn advance(mut c: TokenCursor) -> () {
     let n = len(ref c::_.tokens)
     let cur = c::_.pos
     if cur < n {
         c::_.pos = cur + 1
-    }
-}
-
--- Returns the token at absolute index `idx`, or `None`.
-pub fn token_at(via c: TokenCursor, idx: int) -> new ?Token {
-    if in(idx, 0..len(ref c::_.tokens)) {
-        Some(c::_.tokens[idx])
-    } else {
-        None
     }
 }
 

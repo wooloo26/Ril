@@ -1262,7 +1262,7 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             let value = parse_expression(
                 mut p,
                 1,
-                ExprContext.{ angle: true, ..State::default_expr_ctx() },
+                ExprContext::(.{ angle: true }),
             )?
             State::skip_lines(mut p)
             State::close_delim(mut p, ">")?
@@ -1481,7 +1481,7 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
         let iterable = parse_expression(
             mut p,
             1,
-            ExprContext.{ stop_at_as: true, allow_range: true, ..State::default_expr_ctx() },
+            ExprContext::(.{ stop_at_as: true, allow_range: true }),
         )?
         State::require_text(mut p, "as")?
         let pat = parse_pattern(mut p, false)?
@@ -1788,7 +1788,7 @@ fn try_parse_mapped_record_body(mut p: Parser) -> new !<?TypeNode, Diagnostic> {
     let iterable = parse_expression(
         mut p,
         6,
-        ExprContext.{ stop_at_as: true, allow_range: true, ..State::default_expr_ctx() },
+        ExprContext::(.{ stop_at_as: true, allow_range: true }),
     )?
     State::require_text(mut p, "as")?
     let pat = parse_pattern(mut p, false)?
@@ -2004,7 +2004,7 @@ fn parse_generic_arg(mut p: Parser) -> new !<GenericArg, Diagnostic> {
         let end = parse_expression(
             mut p,
             8,
-            ExprContext.{ angle: true, ..State::default_expr_ctx() },
+            ExprContext::(.{ angle: true }),
         )?
         Arena::add_expr(
             mut p.ast,
@@ -2015,12 +2015,7 @@ fn parse_generic_arg(mut p: Parser) -> new !<GenericArg, Diagnostic> {
         parse_expression(
             mut p,
             1,
-            ExprContext.{
-                angle: true,
-                allow_range: true,
-                in_range: true,
-                ..State::default_expr_ctx(),
-            },
+            ExprContext::(.{ angle: true, allow_range: true, in_range: true }),
         )?
     }
     Ok(GenericArg::ValueArg(value))
@@ -2258,11 +2253,11 @@ fn parse_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
 }
 
 fn parse_type_static_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    parse_expression(mut p, 3, ExprContext.{ static_only: true, ..State::default_expr_ctx() })
+    parse_expression(mut p, 3, ExprContext::(.{ static_only: true }))
 }
 
 fn parse_range_bound_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    parse_expression(mut p, 9, ExprContext.{ static_only: true, ..State::default_expr_ctx() })
+    parse_expression(mut p, 9, ExprContext::(.{ static_only: true }))
 }
 
 fn parse_static_unary(mut p: Parser) -> new !<ExprId, Diagnostic> {
@@ -2270,7 +2265,7 @@ fn parse_static_unary(mut p: Parser) -> new !<ExprId, Diagnostic> {
     defer {
         State::exit_nested(mut p)
     }
-    parse_prefix(mut p, ExprContext.{ static_only: true, ..State::default_expr_ctx() })
+    parse_prefix(mut p, ExprContext::(.{ static_only: true }))
 }
 
 fn parse_expression(mut p: Parser, min: int, context: ExprContext) -> new !<ExprId, Diagnostic> {
@@ -2762,11 +2757,7 @@ fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> 
                 let iterable = parse_expression(
                     mut p,
                     1,
-                    ExprContext.{
-                        stop_at_as: true,
-                        allow_range: true,
-                        ..State::default_expr_ctx(),
-                    },
+                    ExprContext::(.{ stop_at_as: true, allow_range: true }),
                 )?
                 State::require_text(mut p, "as")?
                 let pat = parse_pattern(mut p, false)?
@@ -2826,7 +2817,7 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
             let val = parse_expression(
                 mut pr,
                 1,
-                ExprContext.{ allow_range: true, ..State::default_expr_ctx() },
+                ExprContext::(.{ allow_range: true }),
             )?
             Ok(RecurArg.{ name, mode, mode_span, value: val })
         })?
@@ -2867,7 +2858,7 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
             let value = parse_expression(
                 mut p,
                 1,
-                ExprContext.{ stop_at_as: true, allow_range: true, ..State::default_expr_ctx() },
+                ExprContext::(.{ stop_at_as: true, allow_range: true }),
             )?
             if !State::is_text(ref p, "as") && started_with_paren && len(ref inits) == 0 {
                 return Err(Diag::error(
@@ -3139,7 +3130,7 @@ fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
     let expr = parse_expression(
         mut p,
         1,
-        ExprContext.{ allow_range: true, in_range: true, ..State::default_expr_ctx() },
+        ExprContext::(.{ allow_range: true, in_range: true }),
     )?
     let node = Arena::expr(ref p.ast, expr)
     match node.value {
@@ -3479,11 +3470,7 @@ fn parse_record_or_mapped(mut p: Parser, name: ?Path) -> new !<Expr, Diagnostic>
                     let iterable = parse_expression(
                         mut p,
                         1,
-                        ExprContext.{
-                            stop_at_as: true,
-                            allow_range: true,
-                            ..State::default_expr_ctx(),
-                        },
+                        ExprContext::(.{ stop_at_as: true, allow_range: true }),
                     )?
                     State::require_text(mut p, "as")?
                     let pat = parse_pattern(mut p, false)?
@@ -5206,7 +5193,7 @@ fn parse_index_inner_expr(mut p: Parser, static_only: bool) -> new !<ExprId, Dia
     if static_only {
         return parse_type_static_expr(mut p)
     }
-    let index_ctx = ExprContext.{ slice: true, ..State::default_expr_ctx() }
+    let index_ctx = ExprContext::(.{ slice: true })
     let ck = State::current(ref p).kind
     if ck == Kind::DotDot || ck == Kind::DotDotEq {
         let tok_sp = State::bump_span(mut p)

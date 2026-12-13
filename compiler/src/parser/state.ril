@@ -40,32 +40,25 @@ pub type DeclContext {
 }
 
 -- Open delimiter stack frame.
-pub type Delimiter = .{
+pub let type Delimiter(.{
     close: str,
     opening: Span,
     layout: Layout,
-}
+})
 
 -- Context flags governing expression parsing.
-pub type ExprContext = .{
-    angle: bool,
-    stop_at_as: bool,
-    allow_range: bool,
-    in_range: bool,
-    slice: bool,
-    static_only: bool,
-}
+pub let type ExprContext(.{
+    angle: bool = false,
+    stop_at_as: bool = false,
+    allow_range: bool = false,
+    in_range: bool = false,
+    slice: bool = false,
+    static_only: bool = false,
+})
 
 -- Default expression context.
-pub fn default_expr_ctx() -> new ExprContext {
-    ExprContext.{
-        angle: false,
-        stop_at_as: false,
-        allow_range: false,
-        in_range: false,
-        slice: false,
-        static_only: false,
-    }
+pub fn default_expr_ctx() -> ExprContext {
+    ExprContext::(.{ angle: false })
 }
 
 -- Truncates the open delimiter stack back to `depth` during error recovery.
@@ -74,14 +67,14 @@ pub fn truncate_delimiters(mut p: Parser, depth: int) -> () {
 }
 
 -- Saved parser snapshot for speculative rollback.
-pub type AstCheckpoint = .{
+pub let type AstCheckpoint(.{
     pos: int,
     last: Span,
     delimiters: int,
     ast: AstLen,
     diagnostics: int,
     recover: bool,
-}
+})
 
 -- Mutable parser state for a single source file (nominal record for O(1) type identity).
 pub type Parser(.{
@@ -121,17 +114,17 @@ pub fn new_parser(
 }
 
 -- Saves a speculative rollback checkpoint and temporarily disables error recovery.
-pub fn checkpoint(mut p: Parser) -> new AstCheckpoint {
+pub fn checkpoint(mut p: Parser) -> AstCheckpoint {
     let prev_recover = p.recover
     p.recover = false
-    AstCheckpoint.{
+    AstCheckpoint::(.{
         pos: Cursor::pos(ref p.cur),
         last: p.last,
         delimiters: len(ref p.delimiters),
         ast: Arena::snapshot_len(ref p.ast),
         diagnostics: len(ref p.diagnostics),
         recover: prev_recover,
-    }
+    })
 }
 
 -- Commits a speculative parse, restoring the prior recovery flag.
@@ -192,6 +185,11 @@ pub fn peek_token(via p: Parser, offset: int) -> new ?Token {
     } else {
         None
     }
+}
+
+-- Returns the token kind at `pos + offset`, or `None`.
+pkg fn peek_kind(via p: Parser, offset: int) -> new ?Kind {
+    peek_token(p, offset)?.kind
 }
 
 -- Returns the source text of the current token.
@@ -355,13 +353,24 @@ pub fn continue_lines(mut p: Parser, via accepts: fn(ref Parser, int) @& -> bool
 -- Consumes one or more `;` or newline separators, returning `true` if any were consumed.
 pub fn separators(mut p: Parser) -> bool {
     let initial = Cursor::pos(ref p.cur)
-    recur @diverge {
-        if at_kind(ref p, Kind::Semi) || at_kind(ref p, Kind::Newline) {
-            let _ = bump_span(mut p)
-            recur()
+    let end = recur initial..len(p.tokens) as i {
+        let k = p.tokens[i].kind
+        if k == Kind::Semi || k == Kind::Newline {
+            recur(i + 1)
         }
+        i
+    } else {
+        len(p.tokens)
     }
-    Cursor::pos(ref p.cur) != initial
+    if end > initial {
+        if in(end - 1, 0..len(p.tokens)) {
+            p.last = p.tokens[end - 1].span
+        }
+        Cursor::set_pos(mut p.cur, end)
+        true
+    } else {
+        false
+    }
 }
 
 -- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
@@ -409,11 +418,6 @@ pub fn peek_binary_op(via p: Parser) -> new ?(str, int) {
     Some(op, 1)
 }
 
--- Constructs a diagnostic at `sp`.
-pub fn make_error(code: Code, sp: Span, message: str) -> Diagnostic {
-    Diag::error(code, sp, message)
-}
-
 -- Produces an unexpected-token / unclosed-delimiter / mismatched-delimiter diagnostic.
 pub fn unexpected(via p: Parser, message: str) -> Diagnostic {
     let tok = current(p)
@@ -459,7 +463,7 @@ pub fn open_delim(
     lay: Layout,
 ) -> new !<Span, Diagnostic> {
     let opening = require_text(mut p, open_txt)?
-    Array::push(mut p.delimiters, Delimiter.{ close: close_txt, opening, layout: lay })
+    Array::push(mut p.delimiters, Delimiter::(.{ close: close_txt, opening, layout: lay }))
     Ok(opening)
 }
 
@@ -468,7 +472,7 @@ pub fn open_result_angle(mut p: Parser) -> new !<Span, Diagnostic> {
     let Some(opening) = eat_glue(mut p, Kind::Bang, Kind::Lt) else {
         return Err(unexpected(ref p, "expected \"!<\""))
     }
-    Array::push(mut p.delimiters, Delimiter.{ close: ">", opening, layout: Layout::List })
+    Array::push(mut p.delimiters, Delimiter::(.{ close: ">", opening, layout: Layout::List }))
     Ok(opening)
 }
 
@@ -630,15 +634,7 @@ pub fn is_colon_colon_stop(via p: Parser, offset: int) -> bool {
 }
 
 fn mode_in_list(m: Mode, allowed: []Mode) -> bool {
-    recur 0..len(allowed) as i {
-        if allowed[i] == m {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
-    }
+    Array::any(allowed, \x -> x == m)
 }
 
 -- Parses an optional access mode in `allowed`, returning `(mode, span)`.
