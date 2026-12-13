@@ -58,6 +58,11 @@ impl Checker<'_> {
         if let Some(id) = draft_id {
             self.bindings.insert(id, base_ty.clone());
             self.types.insert(draft.span, base_ty.clone());
+            self.locals.live.insert(id);
+            self.locals.exclusive_mut_locals.insert(id);
+            if !self.locals.captured_locals.contains(&id) {
+                self.locals.confined_locals.insert(id);
+            }
             let mut dbm = body_env.flow.refinements.dbm.clone();
             let target = crate::dbm::Atom::Len(crate::dbm::Place::local(id));
             self.constrain_len_expr(env.dbm_ctx(), &mut dbm, &target, base);

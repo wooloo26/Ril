@@ -99,6 +99,31 @@ impl Analyzer<'_> {
                 }
             }
             if let Some(binding) = self.declaration(path.span) {
+                let is_draft = outer
+                    .slots
+                    .get(&binding)
+                    .is_some_and(|s| s.value.origins().any(|o| o.draft.is_some()));
+                if is_draft {
+                    if storage.variable {
+                        self.error(
+                            Code::E0510,
+                            path.span,
+                            "derive draft cannot be captured as 'var' via '&up(...)'",
+                        );
+                    } else if storage.mode == Mode::Shared {
+                        self.error(
+                            Code::E0528,
+                            path.span,
+                            "derive draft cannot be captured as '^mut' via '&up(...)'",
+                        );
+                    } else if !matches!(storage.mode, Mode::Mut | Mode::Ref) {
+                        self.error(
+                            Code::E0510,
+                            path.span,
+                            "derive draft must be captured as 'mut' or 'ref' via '&up(...)'",
+                        );
+                    }
+                }
                 capture_modes.insert(binding, storage.mode);
                 capture_decls.insert(binding, (storage.variable, storage.mode));
             }
@@ -106,6 +131,20 @@ impl Analyzer<'_> {
         let captures: BTreeSet<_> = capture_modes.keys().copied().collect();
         ctx.capture_modes = Some(capture_modes);
         let mut ledger = Box::new(outer.clone());
+        for (&binding, &(_, mode)) in &capture_decls {
+            if mode == Mode::Ref
+                && let Some(slot) = ledger.slots.get_mut(&binding)
+                && slot.value.origins().any(|o| o.draft.is_some())
+            {
+                slot.mode = Mode::Ref;
+                slot.variable = false;
+                slot.value.transform(&mut |origin| {
+                    if origin.draft.is_some() {
+                        origin.mode = Access::Ref;
+                    }
+                });
+            }
+        }
         ledger.enter_capture_storage(ctx.owner, &ctx.formals, |binding| {
             captures.contains(&binding)
         });

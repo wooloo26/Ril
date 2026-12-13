@@ -569,6 +569,7 @@ impl Ledger {
             }
         }
         if !slot.roots.is_empty()
+            && slot.capture_paths.is_empty()
             && slot
                 .roots
                 .iter()

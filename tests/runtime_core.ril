@@ -2725,3 +2725,49 @@ fn main() -> () {
     assert(range_disambig((5, 99, 7)) == 7)
     assert(range_disambig((12, 99, 7)) == 14)
 }
+
+-- @case derive_where_helpers_and_var_capture_runtime run-pass
+let type Counter(.{ total: int, log: []int })
+
+fn run_derive(base: Counter) -> Counter {
+    var bonus = 1
+    let updated = base |> derive(c) {
+        push_val(10)
+        push_val(peek() + 5)
+    where
+        fn peek() &up(ref c) -> int { c.total }
+        fn push_val(n: int) &up(mut c, mut bonus) -> () {
+            c.total += n + bonus
+            bonus += 1
+            Array::push(mut c.log, n)
+        }
+    }
+    assert(bonus == 3)
+    updated
+}
+
+fn main() -> () {
+    let base = Counter::(.{ total: 0, log: [] })
+    let out = run_derive(base)
+    assert(base.total == 0)
+    assert(len(base.log) == 0)
+    assert(out.total == 29)
+    assert(out.log == [10, 16])
+}
+
+-- @case via_readonly_fn_passed_as_callback_runtime run-pass
+use std/json
+
+fn main() -> () {
+    let parsed = match Json::parse("[\"hi\", 42]") {
+        Ok(v) -> v
+        Err(_) -> Json::Value::Null
+    }
+    let arr = Options::and_then(Some(parsed), Json::as_array)
+    let first = arr
+        |> Options::and_then(Array::first<Json::Value>)
+        |> Options::and_then(Json::as_str)
+    assert(first == Some("hi"))
+    let lens = Array::map([[1, 2], [3, 4, 5]], len<[]int>)
+    assert(lens == [2, 3])
+}

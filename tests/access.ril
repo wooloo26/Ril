@@ -4379,3 +4379,154 @@ fn bad(b: Box) -> fn() -> int {
     }
     f
 }
+
+-- @case derive_where_helper_mut_and_ref_capture compile-pass
+let type Doc(.{ total: int, items: []int })
+fn build(base: Doc) -> Doc {
+    base |> derive(d) {
+        add(10)
+        add(read() + 5)
+    where
+        fn read() &up(ref d) -> int { d.total }
+        fn add(n: int) &up(mut d) -> () {
+            d.total += n
+            Array::push(mut d.items, n)
+        }
+    }
+}
+
+-- @case derive_where_helper_direct_escape_rejected compile-fail E0607
+type Box = .{ var v: int }
+fn bad(b: Box) -> fn() &up -> () {
+    var escaped: fn() &up -> () = \-> ()
+    let _ = derive(b, d) {
+        escaped = bump
+        --        ^ E0607
+    where
+        fn bump() &up(mut d) -> () { d.v += 1 }
+    }
+    escaped
+}
+
+-- @case derive_where_helper_closure_escape_rejected compile-fail E0607
+type Box = .{ var v: int }
+fn bad(b: Box) -> fn() &up -> () {
+    var escaped: fn() &up -> () = \-> ()
+    let _ = derive(b, d) {
+        escaped = \-> bump()
+        --        ^ E0607
+    where
+        fn bump() &up(mut d) -> () { d.v += 1 }
+    }
+    escaped
+}
+
+-- @case derive_where_helper_return_draft_rejected compile-fail E0607
+type Box = .{ var v: int }
+fn bad(b: Box) -> Box {
+    derive(b, d) {
+        let _ = leak()
+    where
+        fn leak() &up(mut d) -> new Box {
+        --                              ^ E0607
+            d
+        }
+    }
+}
+
+-- @case derive_where_helper_ref_draft_write_rejected compile-fail E0520
+type Box = .{ var v: int }
+fn bad(b: Box) -> Box {
+    derive(b, d) {
+        mutate()
+    where
+        fn mutate() &up(ref d) -> () {
+            d.v = 1
+            -- ^ E0520
+        }
+    }
+}
+
+-- @case derive_where_helper_shared_mut_draft_rejected compile-fail E0528
+type Box = .{ var v: int }
+fn bad(b: Box) -> Box {
+    derive(b, d) {
+        bump()
+    where
+        fn bump() &up(^mut d) -> () {
+        --                 ^ E0528
+            d.v += 1
+        }
+    }
+}
+
+-- @case derive_where_helper_plain_draft_rejected compile-fail E0510
+type Box = .{ var v: int }
+fn bad(b: Box) -> Box {
+    derive(b, d) {
+        let _ = read()
+    where
+        fn read() &up(d) -> int {
+        --            ^ E0510
+            d.v
+        }
+    }
+}
+
+-- @case derive_where_helper_invariant_adt_draft_rejected compile-fail E0536
+type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
+type Span(.{ lo: int, hi: int }) |> ValidSpan
+fn bad(x: Span) -> Span {
+    derive(x, d) {
+        bump()
+    where
+        fn bump() &up(mut d) -> () {
+        --        ^ E0536
+            d.hi += 1
+        }
+    }
+}
+
+-- @case derive_where_helper_sigma_record_draft_rejected compile-fail E0536
+type SpanRec = .{ lo: int, hi |> (\v -> v >= lo) }
+fn bad(s: SpanRec) -> SpanRec {
+    derive(s, d) {
+        bump()
+    where
+        fn bump() &up(mut d) -> () {
+        --        ^ E0536
+            d.hi += 1
+        }
+    }
+}
+
+-- @case derive_where_helper_live_value_insert_rejected compile-fail E0535
+type Item = .{ var v: int }
+type Holder = .{ var items: []Item }
+fn bad(h: Holder) -> Holder {
+    let mut live = Item.{ v: 1 }
+    let out = derive(h, d) {
+        insert()
+    where
+        fn insert() &up(mut d, ref live) -> () {
+            Array::push(mut d.items, live)
+            --                       ^ E0535
+        }
+    }
+    live.v = 2
+    out
+}
+
+-- @case derive_where_helper_invalidates_dbm_facts compile-fail E0323
+type Box = .{ var n: int }
+fn take_pos(x: int |> (\v -> v > 0)) -> int { x }
+fn bad(b: Box) -> Box {
+    derive(b, d) {
+        d.n = 5
+        reset()
+        let _ = take_pos(d.n)
+        --               ^ E0323
+    where
+        fn reset() &up(mut d) -> () { d.n = 0 }
+    }
+}

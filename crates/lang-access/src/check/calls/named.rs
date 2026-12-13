@@ -358,6 +358,22 @@ impl<'program> Analyzer<'program> {
             ..Datum::default()
         };
         self.link_invocation(ctx, &enclosing);
+        if ctx.in_function
+            && let Some(callee_id) = self.definition(fun.name.span)
+        {
+            let outer_caps = self.named_outer_captures(callee_id, ledger);
+            for decl in outer_caps.into_keys() {
+                if ctx.caller_slots.contains(&decl) && !ctx.formals.contains(&Some(decl)) {
+                    let is_draft = ledger
+                        .slots
+                        .get(&decl)
+                        .is_some_and(|s| s.value.origins().any(|o| o.draft.is_some()));
+                    if ctx.capture_modes.is_none() || is_draft {
+                        self.seed(ctx, Obligation::ReadUp(decl));
+                    }
+                }
+            }
+        }
         let has_body = fun.body.is_some();
         let formals: Vec<_> = fun
             .signature

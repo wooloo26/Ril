@@ -129,6 +129,51 @@ impl Checker<'_> {
             return;
         }
         let mut local = env.clone();
+        // Nested `where` helpers are checked after the enclosing block body and may be called
+        // before or after mutations / early exits; wipe outer live facts, call proofs, and unsat.
+        if !self.locals.live.is_empty() {
+            local
+                .flow
+                .refinements
+                .options
+                .retain(|p, _| !self.locals.live.contains(&p.root));
+            local.flow.refinements.dbm.forget_matching(|a| match a {
+                crate::dbm::Atom::Val(p) | crate::dbm::Atom::Len(p) => {
+                    self.locals.live.contains(&p.root)
+                }
+                _ => false,
+            });
+            local.flow.refinements.call_proofs.clear();
+        }
+        local.flow.refinements.dbm.unsat = false;
+        for (_, path) in fun
+            .signature
+            .obligations
+            .state
+            .iter()
+            .filter(|clause| clause.kind == lang_syntax::syntax::StateKind::Environment)
+            .flat_map(|clause| &clause.bindings)
+        {
+            if let Some(cap_id) = self.resolve(path.span)
+                && let Some((_, draft_ty)) = env
+                    .fn_ctx
+                    .draft_params
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| *id == cap_id)
+            {
+                let norm = self.normalize(draft_ty);
+                if matches!(&norm, Ty::Adt(adt) if self.has_type_invariants(adt.definition))
+                    || norm.is_sigma_record()
+                {
+                    self.error(
+                        Code::E0536,
+                        path.span,
+                        "cannot capture a draft of a type with a static invariant via '&up(...)'",
+                    );
+                }
+            }
+        }
         local.ctx.phase = if fun.is_meta {
             Phase::MetaValue
         } else {
