@@ -2,7 +2,10 @@
 
 use std/string
 use std/testing
+use pkg/fmt/comments
+use pkg/fmt/doc as DocMod
 use pkg/fmt/mod as Fmt
+use pkg/lexer
 use pkg/parser/cursor::(FileKind)
 use pkg/span as SpanMod
 use pkg/span::(FileId)
@@ -306,4 +309,70 @@ fn deterministic_prng_formatter_idempotency_property() -> () {
         }
         recur(trial + 1, next_seed)
     }
+}
+
+meta(Testing::Test)
+fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
+    let mut arena = DocMod::new_arena()
+    let mut parts: []DocMod::DocId = []
+    recur 0..16 as i {
+        let label = DocMod::text(mut arena, "item_{i}")
+        let suf = DocMod::line_suffix(mut arena, DocMod::text(mut arena, " -- note {i}"))
+        let body = DocMod::group_concat(
+            mut arena,
+            [
+                DocMod::text(mut arena, "let x_{i} ="),
+                DocMod::indent_concat(mut arena, [DocMod::line(mut arena), label, suf]),
+            ],
+        )
+        Array::push(mut parts, body)
+        if i + 1 < 16 {
+            Array::push(mut parts, DocMod::hard_line(mut arena))
+        }
+        recur(i + 1)
+    }
+    let root = DocMod::concat(mut arena, ref parts)
+    let rendered = DocMod::render(ref arena, root)
+    assert(String::contains(rendered, "let x_0 =\n    item_0 -- note 0\n"))
+    assert(String::contains(rendered, "let x_15 =\n    item_15 -- note 15\n"))
+    assert(String::ends_with(rendered, "\n"))
+}
+
+meta(Testing::Test)
+fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
+    let multiline_src = lines([
+        "-- Leading doc comment",
+        "fn greet() -> str {{",
+        "    let msg = #\"line1\nline2\nline3\"# -- trailing after multiline raw string",
+        "    msg",
+        "}}",
+    ])
+    let source = SpanMod::from_str(FileId::(1), "pkg/multiline_test.ril", multiline_src)
+    let lexed = Lexer::lex_with_recovery(source)
+    let store = Comments::build(ref source, lexed.tokens, lexed.trivia)
+    let first = Comments::peek(ref store)
+    assert(first != None)
+    Testing::eq(fmt_idempotent(multiline_src), multiline_src)
+
+    let interleaved_where = lines([
+        "fn checked(n: 0..) -> int",
+        "where",
+        "    type NonNeg = 0..",
+        "    (n >= 0)",
+        "    fn id(x: NonNeg) -> int {{",
+        "        x",
+        "    }}",
+        "    -> (n >= 0)",
+        "{{",
+        "    id(n)",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(interleaved_where), interleaved_where)
+
+    let old_text = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+    let new_text = "L1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nL12\n"
+    let diff = Fmt::unified_diff("pkg/multi.ril", old_text, new_text)
+    assert(String::contains(diff, "-l1\n+L1\n"))
+    assert(String::contains(diff, "-l12\n+L12\n"))
+    Testing::eq(Fmt::unified_diff("pkg/same.ril", old_text, old_text), "")
 }
