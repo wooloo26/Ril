@@ -118,9 +118,10 @@ test-std *args: _ensure-compiler
 test-lang *args: _ensure-compiler
     "{{compiler}}" test "$@"
 
-# Validate SPEC.md snippets (full parse + type + access checking)
+# Validate SPEC.md and PARADIGMS.md snippets (full parse + type + access checking)
 spec-sync: _ensure-compiler
     "{{compiler}}" test --sync-spec-md --stage access
+    "{{compiler}}" test --sync-spec-md --stage access doc/PARADIGMS.md
 
 # Run combined examples, doctests, and SPEC snippet verification
 verify-lang: examples doc-test spec-sync

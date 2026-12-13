@@ -24,7 +24,7 @@ Use `just` targets to verify changes before committing:
 
 ## Repository structure
 
-- `doc/` — [`doc/SPEC.md`](doc/SPEC.md) (v0.1.0 canonical language specification and 173-code diagnostic summary) and `doc/doc_check.toml` (EBNF externals and notation-section config).
+- `doc/` — [`doc/SPEC.md`](doc/SPEC.md) (v0.1.0 canonical language specification and 173-code diagnostic summary), [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise programming paradigms guide), and `doc/doc_check.toml` (EBNF externals and notation-section config).
 - `std/` — embedded standard library (28 modules in a strict acyclic DAG, plus `std/tests/`):
   - **Layer 0 (zero imports)**: `core`, `panic`, `platform`.
   - **Prelude-reexported (11 modules → `prelude`)**: `core`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (`prelude` also defines `clone` and `derive`).

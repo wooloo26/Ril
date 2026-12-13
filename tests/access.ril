@@ -4256,3 +4256,77 @@ fn caller(mut st: State) -> new !<?Wrap, str> {
     }
     Ok(r)
 }
+
+-- @case where_functions_capturing_shared_local_return_in_record run-pass
+type Ledger = .{
+    ^mut record: fn(int) &up -> (),
+    ref total: fn() &up(ref) -> int,
+    ref count: fn() &up(ref) -> int,
+}
+fn new_ledger() &capture -> new Ledger {
+    let mut state = State.{ total: 0, entries: [] }
+    Ledger.{
+        record: append_entry,
+        total: ref total,
+        count: ref count,
+    }
+where
+    type State = .{ var total: int, mut entries: []int }
+    fn append_entry(delta: int) &up(^mut state) -> () {
+        state.total += delta
+        Array::push(mut state.entries, delta)
+    }
+    fn total() &up(ref state) -> int { state.total }
+    fn count() &up(ref state) -> int { len(ref state.entries) }
+}
+fn main() -> () {
+    let mut ledger = new_ledger()
+    ledger.record(10)
+    ledger.record(20)
+    ledger.record(5)
+    assert(ledger.total() == 35)
+    assert(ledger.count() == 3)
+}
+
+-- @case where_function_readonly_capture_still_requires_writable_use compile-fail E0527
+type Obs = .{ ref total: fn() &up(ref) -> int }
+fn bad() &capture -> new Obs {
+    let mut state = State.{ total: 0 }
+    --      ^ E0527
+    Obs.{ total: ref total }
+where
+    type State = .{ var total: int }
+    fn total() &up(ref state) -> int { state.total }
+}
+
+-- @case where_function_writer_capture_rejects_unshared_mut_field compile-fail E0510
+type Bad = .{ mut record: fn(int) &up -> () }
+fn bad() &capture -> new Bad {
+    let mut state = State.{ total: 0 }
+    Bad.{ record: append_entry }
+    --            ^ E0510
+where
+    type State = .{ var total: int }
+    fn append_entry(delta: int) &up(^mut state) -> () { state.total += delta }
+}
+
+-- @case where_function_writer_capture_rejects_clone compile-fail E0530
+type Ledger = .{
+    ^mut record: fn(int) &up -> (),
+    ref total: fn() &up(ref) -> int,
+}
+fn new_ledger() &capture -> new Ledger {
+    let mut state = State.{ total: 0 }
+    Ledger.{ record: append_entry, total: ref total }
+where
+    type State = .{ var total: int }
+    fn append_entry(delta: int) &up(^mut state) -> () { state.total += delta }
+    fn total() &up(ref state) -> int { state.total }
+}
+fn bad() -> int {
+    let mut ledger = new_ledger()
+    ledger.record(1)
+    let copy = clone(ref ledger)
+    --         ^ E0530
+    copy.total()
+}

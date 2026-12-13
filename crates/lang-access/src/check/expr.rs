@@ -174,7 +174,9 @@ impl Analyzer<'_> {
                         value.requires_new = false;
                     }
                     "^mut" => {
-                        if !value.writers() {
+                        let closure_with_writer = value.creates_environment()
+                            && value.origins().any(|origin| origin.mode.writes());
+                        if !value.writers() && !closure_with_writer {
                             self.error(Code::E0520, span, "sharing requires writable authority");
                         }
                         self.require_schema(ctx, &value, SchemaRequirement::Writable);
@@ -900,17 +902,86 @@ impl Analyzer<'_> {
                 DefinitionKind::Constant | DefinitionKind::Function
             )
         {
-            let mut value = Datum::source(decl, Access::Immutable, false);
             if definition.kind == DefinitionKind::Function {
+                let captures = self.named_outer_captures(id, ledger);
+                let has_writable_capture = captures.iter().any(|(&binding, declared)| {
+                    declared.is_some_and(|(variable, mode)| {
+                        variable || matches!(mode, Mode::Mut | Mode::Shared)
+                    }) || ledger.slots.get(&binding).is_some_and(|slot| {
+                        slot.variable || (declared.is_none() && slot.value.writers())
+                    })
+                });
+                let new =
+                    !captures.is_empty() && (ctx.expected == Mode::New || has_writable_capture);
+                let mut value = Datum::source(
+                    if captures.is_empty() { decl } else { span },
+                    if new { Access::Mut } else { Access::Immutable },
+                    new,
+                );
                 for root in &mut value.roots {
                     root.snapshot_provider = Some(decl);
                 }
                 value.live_callable_state = self.named_value_has_live_state(id, ctx, ledger);
-                if self.named_captures_outer_local(id, ledger) {
-                    value.environments.insert(decl);
+                if !captures.is_empty() {
+                    let mut bindings = BTreeMap::new();
+                    for (index, (&binding, &declared)) in captures.iter().enumerate() {
+                        if ctx.in_function
+                            && binding.start < ctx.owner.start
+                            && !ctx.formals.contains(&Some(binding))
+                            && self.definition(binding).is_some_and(|def_id| {
+                                self.program.hir.definition(def_id).kind == DefinitionKind::Local
+                            })
+                        {
+                            self.seed(ctx, Obligation::ReadUp(binding));
+                        }
+                        let Some(slot) = ledger.slots.get(&binding) else {
+                            continue;
+                        };
+                        let mut cap = ledger.loop_snapshot(&slot.value).into_owned();
+                        cap.transform(&mut |origin| origin.new = false);
+                        if cap.origins().any(|origin| origin.confined.is_some()) {
+                            self.error(
+                                Code::E0604,
+                                span,
+                                "closure cannot capture a scoped resource",
+                            );
+                        }
+                        let is_ref_only = matches!(declared, Some((false, Mode::Ref)));
+                        if is_ref_only {
+                            for root in &mut cap.roots {
+                                root.fix_mode(Access::Ref);
+                            }
+                        } else if matches!(declared, Some((_, Mode::Shared))) {
+                            for root in &mut cap.roots {
+                                root.fix_mode(Access::Shared);
+                            }
+                        } else if slot.variable {
+                            let mut cell = Datum::source(slot.decl, Access::Mut, false);
+                            cell.transform(&mut |origin| {
+                                origin.region = Region::allocation(slot.decl);
+                                origin.dependencies.insert(slot.decl.into());
+                            });
+                            cell.members.insert(Coordinate::Index("0".into()), cap);
+                            cap = cell;
+                        }
+                        value
+                            .members
+                            .insert(Coordinate::Index(index.to_string()), cap);
+                        let sources = std::iter::once(binding)
+                            .chain(slot.value.root_dependencies())
+                            .collect();
+                        bindings.insert(binding, sources);
+                    }
+                    value.environments.insert(span);
+                    for root in &mut value.roots {
+                        root.region = Region::allocation(span);
+                    }
+                    value.invocations.insert(decl, bindings);
                 }
+                value
+            } else {
+                Datum::source(decl, Access::Immutable, false)
             }
-            value
         } else {
             Datum::default()
         }

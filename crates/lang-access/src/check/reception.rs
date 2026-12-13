@@ -1172,6 +1172,37 @@ impl Analyzer<'_> {
                     }
                 }
             }
+            let mut escaping_invocations = Vec::new();
+            fn collect_invocations<'a>(
+                datum: &'a Datum,
+                out: &mut Vec<(Span, &'a BTreeMap<Span, BTreeSet<Span>>)>,
+            ) {
+                for (&owner, bindings) in &datum.invocations {
+                    out.push((owner, bindings));
+                }
+                for member in datum.members.values() {
+                    collect_invocations(member, out);
+                }
+            }
+            collect_invocations(&value, &mut escaping_invocations);
+            for (closure_owner, bindings) in escaping_invocations {
+                for (&binding, sources) in bindings {
+                    for dep in std::iter::once(binding).chain(sources.iter().copied()) {
+                        if !ctx.formals.contains(&Some(dep)) {
+                            self.rules.push(Rule {
+                                premises: vec![Fact {
+                                    owner: closure_owner,
+                                    obligation: Obligation::Write(binding),
+                                }],
+                                conclusion: Fact {
+                                    owner: ctx.owner,
+                                    obligation: Obligation::Write(dep),
+                                },
+                            });
+                        }
+                    }
+                }
+            }
         }
         ctx.return_values.push(value);
     }

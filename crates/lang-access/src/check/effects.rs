@@ -542,35 +542,110 @@ impl Analyzer<'_> {
         })
     }
 
-    pub(super) fn named_captures_outer_local(&self, id: DefinitionId, ledger: &Ledger) -> bool {
-        let def = self.program.hir.definition(id);
-        let Some(stmt_id) = def.stmt else {
-            return false;
-        };
-        let file = def.name.span.file;
-        let ast = self.ast(file);
-        let fn_span = ast.stmt(stmt_id).span;
-        let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind else {
-            return false;
-        };
-        let Some(body_id) = fun.body else {
-            return false;
-        };
-        let body_span = ast.expr(body_id).span;
-        self.program
-            .hir
-            .references_within(body_span)
-            .any(|(_, ref_id)| {
-                if self.program.staging.meta_parameters.contains(&ref_id) {
-                    return false;
+    pub(super) fn named_outer_captures(
+        &self,
+        id: DefinitionId,
+        ledger: &Ledger,
+    ) -> BTreeMap<Span, Option<(bool, Mode)>> {
+        fn merge_capture(
+            existing: Option<(bool, Mode)>,
+            incoming: Option<(bool, Mode)>,
+        ) -> Option<(bool, Mode)> {
+            let rank = |mode: Mode| match mode {
+                Mode::Shared => 3,
+                Mode::Mut => 2,
+                Mode::Ref => 1,
+                _ => 0,
+            };
+            match (existing, incoming) {
+                (Some((v1, m1)), Some((v2, m2))) => {
+                    Some((v1 || v2, if rank(m2) > rank(m1) { m2 } else { m1 }))
                 }
-                let rdef = self.program.hir.definition(ref_id);
-                let rspan = rdef.name.span;
-                rdef.kind == DefinitionKind::Local
-                    && !(rspan.file == fn_span.file
-                        && rspan.start >= fn_span.start
-                        && rspan.end <= fn_span.end)
-                    && ledger.slots.contains_key(&rspan)
-            })
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            }
+        }
+
+        let root_def = self.program.hir.definition(id);
+        let Some(root_stmt) = root_def.stmt else {
+            return BTreeMap::new();
+        };
+        let root_file = root_def.name.span.file;
+        let root_ast = self.ast(root_file);
+        let root_fn_span = root_ast.stmt(root_stmt).span;
+        let mut captures: BTreeMap<Span, Option<(bool, Mode)>> = BTreeMap::new();
+        let mut visited_fns = BTreeSet::new();
+        let mut work = vec![id];
+        while let Some(cur_id) = work.pop() {
+            if !visited_fns.insert(cur_id) {
+                continue;
+            }
+            let cur_def = self.program.hir.definition(cur_id);
+            let Some(stmt_id) = cur_def.stmt else {
+                continue;
+            };
+            if cur_def.name.span.file != root_file {
+                continue;
+            }
+            let ast = self.ast(root_file);
+            let cur_stmt_span = ast.stmt(stmt_id).span;
+            let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind else {
+                continue;
+            };
+            for (storage, path) in fun
+                .signature
+                .obligations
+                .state
+                .iter()
+                .filter(|clause| clause.kind == StateKind::Environment)
+                .flat_map(|clause| &clause.bindings)
+            {
+                if let Some(binding) = self.declaration(path.span)
+                    && ledger.slots.contains_key(&binding)
+                {
+                    let entry = captures.entry(binding).or_insert(None);
+                    *entry = merge_capture(*entry, Some((storage.variable, storage.mode)));
+                }
+            }
+            let mut spans = Vec::new();
+            if let Some(body_id) = fun.body {
+                spans.push(ast.expr(body_id).span);
+            }
+            for &h in &fun.helpers {
+                spans.push(ast.stmt(h).span);
+            }
+            for scan_span in spans {
+                for (_, ref_id) in self.program.hir.references_within(scan_span) {
+                    if self.program.staging.meta_parameters.contains(&ref_id) {
+                        continue;
+                    }
+                    let rdef = self.program.hir.definition(ref_id);
+                    let rspan = rdef.name.span;
+                    match rdef.kind {
+                        DefinitionKind::Local => {
+                            let inside_cur = rspan.file == root_file
+                                && rspan.start >= cur_stmt_span.start
+                                && rspan.end <= cur_stmt_span.end;
+                            let inside_root = rspan.file == root_file
+                                && rspan.start >= root_fn_span.start
+                                && rspan.end <= root_fn_span.end;
+                            if !inside_cur && !inside_root && ledger.slots.contains_key(&rspan) {
+                                captures.entry(rspan).or_insert(None);
+                            }
+                        }
+                        DefinitionKind::Function => {
+                            if let Some(target_stmt) = rdef.stmt
+                                && rspan.file == root_file
+                                && !ast.items.contains(&target_stmt)
+                            {
+                                work.push(ref_id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        captures
     }
 }

@@ -28,7 +28,7 @@ impl Analyzer<'_> {
             }
             let rhs = self.ast(ctx.file).expr(handler.value);
             let inline = matches!(rhs.value, Expr::Closure { .. });
-            let mut value = if inline {
+            let value = if inline {
                 let mut local = ctx.clone();
                 if handler.mode == Mode::New {
                     local.expected = Mode::New;
@@ -37,37 +37,6 @@ impl Analyzer<'_> {
             } else {
                 self.expr(ctx, ledger, handler.value)
             };
-            if let Expr::Path(path) = &rhs.value
-                && let Some(id) = self.definition(path.span)
-            {
-                let def = self.program.hir.definition(id);
-                if let Some(stmt) = def.stmt
-                    && let StmtKind::Function(fun) =
-                        &self.ast(def.name.span.file).stmt(stmt).value.kind
-                {
-                    let bindings: BTreeSet<_> = fun
-                        .signature
-                        .obligations
-                        .state
-                        .iter()
-                        .filter(|clause| clause.kind == StateKind::Environment)
-                        .flat_map(|clause| &clause.bindings)
-                        .filter_map(|(_, path)| self.declaration(path.span))
-                        .collect();
-                    for (index, binding) in bindings.into_iter().enumerate() {
-                        if let Some(slot) = ledger.slots.get(&binding) {
-                            value
-                                .members
-                                .insert(Coordinate::Index(index.to_string()), slot.value.clone());
-                            value
-                                .invocations
-                                .entry(fun.name.span)
-                                .or_default()
-                                .insert(binding, BTreeSet::from([binding]));
-                        }
-                    }
-                }
-            }
             if matches!(
                 self.ty(rhs.span),
                 Ty::Callable(signature) if signature.is_ctl
@@ -517,6 +486,7 @@ impl Analyzer<'_> {
             .enumerate()
         {
             let mut value = ledger.loop_snapshot(&slot.value).into_owned();
+            value.transform(&mut |origin| origin.new = false);
             if value.origins().any(|origin| origin.confined.is_some()) {
                 self.error(
                     Code::E0604,
