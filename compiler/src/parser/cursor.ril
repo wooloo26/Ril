@@ -17,7 +17,7 @@ pub type FileKind {
 pub type TokenCursor(sub .{ tokens: []Token, var pos: int = 0 } |> (0 <= pos && pos <= Len<tokens>))
 
 -- Creates a `TokenCursor` starting at token index `0`.
-pub fn make_cursor(tokens: []Token) &return(tokens) -> new TokenCursor {
+pub fn make_cursor(tokens: []Token) -> new TokenCursor {
     TokenCursor::(.{ tokens })
 }
 
@@ -43,7 +43,7 @@ pub fn set_pos(mut c: TokenCursor, target: int) -> () {
 }
 
 -- Returns the token at `pos + offset`, or `None` if out of bounds.
-pub fn peek_at(via c: TokenCursor, offset: int) &return(c) -> new ?Token {
+pub fn peek_at(via c: TokenCursor, offset: int) -> new ?Token {
     let idx = c::_.pos + offset
     if in(idx, 0..len(ref c::_.tokens)) {
         Some(c::_.tokens[idx])
@@ -53,18 +53,18 @@ pub fn peek_at(via c: TokenCursor, offset: int) &return(c) -> new ?Token {
 }
 
 -- Returns the token at `pos`, or a synthetic `Eof` token at end of `source`.
-pub fn current(via c: TokenCursor, via source: SourceFile) &return(c) -> new Token {
-    match peek_at(c, 0) {
-        Some(tok) -> Token.{ kind: tok.kind, span: tok.span, tight_left: tok.tight_left }
-        None -> {
+pub fn current(via c: TokenCursor, via source: SourceFile) -> Token {
+    peek_at(c, 0)
+        ?? {
             let end = len(source.data)
-            Token.{
-                kind: Kind::Eof,
-                span: SpanMod::span(source, end, end),
-                tight_left: false,
-            }
+            Token::(
+                .{
+                    kind: Kind::Eof,
+                    span: SpanMod::span(source, end, end),
+                    tight_left: false,
+                },
+            )
         }
-    }
 }
 
 -- Advances `c` by 1 token if not at EOF.
@@ -77,7 +77,7 @@ pub fn advance(mut c: TokenCursor) -> () {
 }
 
 -- Returns the token at absolute index `idx`, or `None`.
-pub fn token_at(via c: TokenCursor, idx: int) &return(c) -> new ?Token {
+pub fn token_at(via c: TokenCursor, idx: int) -> new ?Token {
     if in(idx, 0..len(ref c::_.tokens)) {
         Some(c::_.tokens[idx])
     } else {

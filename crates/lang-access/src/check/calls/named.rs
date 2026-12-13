@@ -652,7 +652,7 @@ impl<'program> Analyzer<'program> {
                         .get(&span)
                         .unwrap_or_else(|| self.ty(span))
                         .clone();
-                    self.prune_immutable_members(&result_ty, &mut result, span);
+                    self.prune_immutable_members(&result_ty, &mut result);
                 }
                 return result;
             }

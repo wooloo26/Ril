@@ -28,27 +28,20 @@ type BracketEntry = .{
 
 -- Builds a `TokenIndex` from a full token stream.
 pub fn build(via tokens: []Token) -> new TokenIndex {
-    let mut code_tokens: []Token = []
-    let mut starts: []int = []
-    let mut matching_close: []int = []
+    let mut code_tokens = []
+    let mut starts = []
+    let mut matching_close = []
     recur 0..len(tokens) as i {
         let tok = tokens[i]
         if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
-            Array::push(
-                mut code_tokens,
-                Token.{
-                    kind: tok.kind,
-                    span: SpanMod::copy_span(tok.span),
-                    tight_left: tok.tight_left,
-                },
-            )
+            Array::push(mut code_tokens, tok)
             Array::push(mut starts, tok.span.start)
             Array::push(mut matching_close, -1)
         }
         recur(i + 1)
     }
 
-    let mut stack: []BracketEntry = []
+    let mut stack = []
     recur 0..len(ref code_tokens) as idx {
         let k = code_tokens[idx].kind
         match k {
@@ -86,7 +79,7 @@ pub fn build(via tokens: []Token) -> new TokenIndex {
 }
 
 -- Returns the token kind at `idx`, or `None` if out of bounds.
-pub fn kind(ref ti: TokenIndex, idx: int) &return(ti) -> new ?Kind {
+pub fn kind(ref ti: TokenIndex, idx: int) -> new ?Kind {
     if in(idx, 0..len(ref ti.code_tokens)) {
         Some(ti.code_tokens[idx].kind)
     } else {

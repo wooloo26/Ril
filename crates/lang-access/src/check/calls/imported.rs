@@ -448,7 +448,7 @@ impl<'program> Analyzer<'program> {
             ty,
         );
         let mut result = self.instantiate_return(formals, via, entry, &template, &mut Vec::new());
-        self.prune_immutable_members(ty, &mut result, entry.span);
+        self.prune_immutable_members(ty, &mut result);
         result
     }
 

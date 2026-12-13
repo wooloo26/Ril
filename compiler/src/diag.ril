@@ -46,15 +46,15 @@ pub type Code {
 }
 
 -- A syntax diagnostic with code, primary span, and message.
-pub type Diagnostic = .{
+pub let type Diagnostic(.{
     code: Code,
     span: Span,
     message: str,
-}
+})
 
 -- Constructs a syntax `Diagnostic`.
-pub fn error(code: Code, span: Span, message: str) &return(span) -> new Diagnostic {
-    Diagnostic.{ code, span, message }
+pub fn error(code: Code, span: Span, message: str) -> Diagnostic {
+    Diagnostic::(.{ code, span, message })
 }
 
 -- Formats a diagnostic `Code` as its canonical `"E0xxx"` string.

@@ -104,7 +104,7 @@ pub fn new_parser(
     tokens: []Token,
     kind: FileKind,
     recover: bool,
-) &return(source, tokens) -> new Parser {
+) -> new Parser {
     Parser::(
         .{
             source,
@@ -128,7 +128,7 @@ pub fn checkpoint(mut p: Parser) -> new AstCheckpoint {
     p.recover = false
     AstCheckpoint.{
         pos: Cursor::pos(ref p.cur),
-        last: SpanMod::copy_span(p.last),
+        last: p.last,
         delimiters: len(ref p.delimiters),
         ast: Arena::snapshot_len(ref p.ast),
         diagnostics: len(ref p.diagnostics),
@@ -163,7 +163,7 @@ pub fn rollback(mut p: Parser, cp: AstCheckpoint) -> () {
 }
 
 -- Returns the token at absolute index `idx`, or `None`.
-pub fn token_at(via p: Parser, idx: int) &return(p) -> new ?Token {
+pub fn token_at(via p: Parser, idx: int) -> new ?Token {
     if in(idx, 0..len(p.tokens)) {
         Some(p.tokens[idx])
     } else {
@@ -172,23 +172,24 @@ pub fn token_at(via p: Parser, idx: int) &return(p) -> new ?Token {
 }
 
 -- Returns the current token at cursor position (or synthetic `Eof`).
-pub fn current(via p: Parser) &return(p) -> new Token {
+pub fn current(via p: Parser) -> Token {
     let idx = Cursor::pos(ref p.cur)
     if in(idx, 0..len(p.tokens)) {
-        let tok = p.tokens[idx]
-        Token.{ kind: tok.kind, span: SpanMod::copy_span(tok.span), tight_left: tok.tight_left }
+        p.tokens[idx]
     } else {
         let end = len(p.source.data)
-        Token.{
-            kind: Kind::Eof,
-            span: SpanMod::span(p.source, end, end),
-            tight_left: false,
-        }
+        Token::(
+            .{
+                kind: Kind::Eof,
+                span: SpanMod::span(p.source, end, end),
+                tight_left: false,
+            },
+        )
     }
 }
 
 -- Returns the token at `pos + offset`, or `None`.
-pub fn peek_token(via p: Parser, offset: int) &return(p) -> new ?Token {
+pub fn peek_token(via p: Parser, offset: int) -> new ?Token {
     let idx = Cursor::pos(ref p.cur) + offset
     if in(idx, 0..len(p.tokens)) {
         Some(p.tokens[idx])
@@ -256,31 +257,31 @@ pub fn tight_text(via p: Parser, want: str) -> bool {
     is_text(p, want) && current(p).tight_left
 }
 
--- Consumes the current token (stopping at `Eof`) and returns its fresh detached `Span`.
-pub fn bump_span(mut p: Parser) -> new Span {
+-- Consumes the current token (stopping at `Eof`) and returns its `Span`.
+pub fn bump_span(mut p: Parser) -> Span {
     let idx = Cursor::pos(ref p.cur)
     if in(idx, 0..len(p.tokens)) {
         let tok = p.tokens[idx]
-        let sp = SpanMod::copy_span(tok.span)
+        let sp = tok.span
         if tok.kind != Kind::Eof {
             p.last = sp
             Cursor::advance(mut p.cur)
         }
-        SpanMod::copy_span(sp)
+        sp
     } else {
         let end = len(p.source.data)
         SpanMod::span(p.source, end, end)
     }
 }
 
--- Consumes the current token (stopping at `Eof`) and returns its text and fresh `Span`.
+-- Consumes the current token (stopping at `Eof`) and returns its text and `Span`.
 pub fn bump_text_span(mut p: Parser) -> new (str, Span) {
     let sp = bump_span(mut p)
     (SpanMod::slice_span(p.source, sp), sp)
 }
 
 -- Consumes `count` tokens (`count >= 1`) and returns their joined span.
-pub fn bump_tokens(mut p: Parser, count |> 1..) -> new Span {
+pub fn bump_tokens(mut p: Parser, count |> 1..) -> Span {
     let first = bump_span(mut p)
     let last_sp = recur 1..count as i, first as acc {
         recur(i + 1, bump_span(mut p))
@@ -330,7 +331,7 @@ pub fn skip_lines(mut p: Parser) -> () {
     let end = Cursor::skip_newlines_from(ref p.cur, start)
     if end > start {
         if in(end - 1, 0..len(p.tokens)) {
-            p.last = SpanMod::copy_span(p.tokens[end - 1].span)
+            p.last = p.tokens[end - 1].span
         }
         Cursor::set_pos(mut p.cur, end)
     }
@@ -413,20 +414,19 @@ pub fn peek_binary_op(via p: Parser) -> new ?(str, int) {
 }
 
 -- Constructs a diagnostic at `sp`.
-pub fn make_error(code: Code, sp: Span, message: str) &return(sp) -> new Diagnostic {
+pub fn make_error(code: Code, sp: Span, message: str) -> Diagnostic {
     Diag::error(code, sp, message)
 }
 
 -- Produces an unexpected-token / unclosed-delimiter / mismatched-delimiter diagnostic.
-pub fn unexpected(via p: Parser, message: str) -> new Diagnostic {
+pub fn unexpected(via p: Parser, message: str) -> Diagnostic {
     let tok = current(p)
-    let tok_sp = SpanMod::copy_span(tok.span)
+    let tok_sp = tok.span
     let dn = len(ref p.delimiters)
     if tok.kind == Kind::Eof {
         if dn > 0 {
             let d = p.delimiters[dn - 1]
-            let open_sp = SpanMod::copy_span(d.opening)
-            return Diag::error(Code::E0122, open_sp, "unclosed delimiter, expected {d.close}")
+            return Diag::error(Code::E0122, d.opening, "unclosed delimiter, expected {d.close}")
         }
         return Diag::error(Code::E0121, tok_sp, message)
     }
@@ -450,8 +450,7 @@ pub fn require_text(mut p: Parser, want: str) -> new !<Span, Diagnostic> {
     let msg = "expected \"{want}\""
     let diag = unexpected(ref p, msg)
     if diag.code == Code::E0120 && (want == "->" || want == "=" || want == ":") {
-        let sp = SpanMod::copy_span(current(ref p).span)
-        return Err(Diag::error(Code::E0124, sp, msg))
+        return Err(Diag::error(Code::E0124, current(ref p).span, msg))
     }
     Err(diag)
 }
@@ -464,10 +463,7 @@ pub fn open_delim(
     lay: Layout,
 ) -> new !<Span, Diagnostic> {
     let opening = require_text(mut p, open_txt)?
-    Array::push(
-        mut p.delimiters,
-        Delimiter.{ close: close_txt, opening: SpanMod::copy_span(opening), layout: lay },
-    )
+    Array::push(mut p.delimiters, Delimiter.{ close: close_txt, opening, layout: lay })
     Ok(opening)
 }
 
@@ -476,10 +472,7 @@ pub fn open_result_angle(mut p: Parser) -> new !<Span, Diagnostic> {
     let Some(opening) = eat_glue(mut p, Kind::Bang, Kind::Lt) else {
         return Err(unexpected(ref p, "expected \"!<\""))
     }
-    Array::push(
-        mut p.delimiters,
-        Delimiter.{ close: ">", opening: SpanMod::copy_span(opening), layout: Layout::List },
-    )
+    Array::push(mut p.delimiters, Delimiter.{ close: ">", opening, layout: Layout::List })
     Ok(opening)
 }
 
@@ -539,15 +532,14 @@ pub fn exit_nested(mut p: Parser) -> () {
 }
 
 -- Converts a span inside `p.source` to an owned `Name` (`Spanned<str>`).
-pub fn owned_name_from_span(via p: Parser, via sp: Span) -> new Name {
-    let detached = SpanMod::copy_span(sp)
-    Ids::spanned(SpanMod::slice_span(p.source, detached), detached)
+pub fn owned_name_from_span(via p: Parser, sp: Span) -> new Name {
+    Ids::spanned(SpanMod::slice_span(p.source, sp), sp)
 }
 
 -- Parses an identifier optionally constrained to `role` and/or `_`.
 pub fn parse_name(mut p: Parser, role: ?Word, wildcard: bool) -> new !<Name, Diagnostic> {
     let tok = current(ref p)
-    let tok_sp = SpanMod::copy_span(tok.span)
+    let tok_sp = tok.span
     if tok.kind == Kind::Bool {
         return Err(Diag::error(Code::E0113, tok_sp, "reserved identifier"))
     }

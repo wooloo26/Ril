@@ -122,11 +122,13 @@ fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
     }
     Array::push(
         mut st.tokens,
-        Token.{
-            kind,
-            span: SpanMod::span(st.source, start, end),
-            tight_left,
-        },
+        Token::(
+            .{
+                kind,
+                span: SpanMod::span(st.source, start, end),
+                tight_left,
+            },
+        ),
     )
 }
 
@@ -141,7 +143,7 @@ fn make_err(
     code: Code,
     start: int,
     message: str,
-) -> new Diagnostic {
+) -> Diagnostic {
     Diag::error(code, SpanMod::span(st.source, start, Bytes::pos(ref st.cur)), message)
 }
 
@@ -613,10 +615,12 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
         Bytes::skip_while(mut st.cur, is_space_or_tab)
         Array::push(
             mut st.trivia,
-            Trivia.{
-                kind: TriviaKind::Whitespace,
-                span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
-            },
+            Trivia::(
+                .{
+                    kind: TriviaKind::Whitespace,
+                    span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
+                },
+            ),
         )
         return Ok()
     }
@@ -630,10 +634,12 @@ fn scan_code_mode(mut st: LexerState) -> new !<(), Diagnostic> {
         Bytes::skip_until_byte(mut st.cur, '\n')
         Array::push(
             mut st.trivia,
-            Trivia.{
-                kind: TriviaKind::LineComment,
-                span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
-            },
+            Trivia::(
+                .{
+                    kind: TriviaKind::LineComment,
+                    span: SpanMod::span(st.source, start, Bytes::pos(ref st.cur)),
+                },
+            ),
         )
         return Ok()
     }

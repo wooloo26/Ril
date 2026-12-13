@@ -226,7 +226,7 @@ impl Analyzer<'_> {
                     out.members.insert(Coordinate::Dynamic, key_datum);
                 }
                 let out_ty = self.ty(span).clone();
-                self.prune_immutable_members(&out_ty, &mut out, span);
+                self.prune_immutable_members(&out_ty, &mut out);
                 return out;
             }
             Some(Intrinsic::MapEntries) => {
@@ -263,7 +263,7 @@ impl Analyzer<'_> {
                     out.results.extend(map_datum.results.clone());
                 }
                 let out_ty = self.ty(span).clone();
-                self.prune_immutable_members(&out_ty, &mut out, span);
+                self.prune_immutable_members(&out_ty, &mut out);
                 return out;
             }
             _ => {}

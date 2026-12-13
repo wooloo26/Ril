@@ -94,7 +94,7 @@ pub type Transfer {
 }
 
 -- Constructs a `Spanned<T>`.
-pub fn spanned<T>(value: T, span: Span) &return(value, span) -> new Spanned<T> {
+pub fn spanned<T>(value: T, span: Span) -> new Spanned<T> {
     Spanned<T>::(.{ value, span })
 }
 

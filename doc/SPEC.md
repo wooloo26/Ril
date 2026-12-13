@@ -479,7 +479,7 @@ TypeReference         ::= QualifiedName [ GenericArgs ]
 
 ### Value Types
 
-`bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`, unit nominal types (`type Marker`), and nominal types wrapping a value type (e.g., `type UserId(int)`, `type Report(sub str)`) copy by value and have no object identity.
+`bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`, unit nominal types (`type Marker`), pure-tag sum types where every variant has no payload (e.g., `type Color { Red; Green; Blue }`), and nominal types wrapping a value type (e.g., `type UserId(int)`, `type Report(sub str)`) copy by value and have no object identity.
 
 ```ril
 let a = "hello"
@@ -492,7 +492,7 @@ Value types forbid `ref`, `mut`, `^mut`, `new`, `via`, `clone`, and `derive` (`E
 
 ### Shared Object Types
 
-Records (`.{...}`), nonempty tuples `(A, B)`, arrays `[M]T`, maps `[K: M V]`, `Set<T>`, sums, and nominal types wrapping a shared object have automatically reclaimed object identity. Immutable bindings (`let`) alias deeply immutable snapshots freely; shared write access requires explicit `^mut`.
+Records (`.{...}`), nonempty tuples `(A, B)`, arrays `[M]T`, maps `[K: M V]`, `Set<T>`, sums with at least one payload-bearing variant, and nominal types wrapping a shared object (including deeply immutable `let type` declarations) have automatically reclaimed object identity. Immutable bindings (`let`) alias deeply immutable snapshots freely; shared write access requires explicit `^mut`.
 
 ### Record Types and Open Record Tails
 
@@ -573,6 +573,7 @@ assert(xs[0] == 10 && table?["ok"] == Some(200) && pair.1 == "one")
 - **Array lengths (`E0323`, `E0815`)**: Arrays admit first-class length specifications (`[n]T`, `[mut; n]T`, `[1..]T`, `[..=n]T`, `[Nat]T`) requiring non-negative bounds (`E0815` negative constant, `E0323` unproved; `[..hi]T` implies lower bound `0` and `hi >= 0`). Exclusive `mut []T` with proved `Len == n` may pass to `mut [n]T` ([Dependent, Range, Sized-Array, and Literal Types](#dependent-range-sized-array-and-literal-types)).
 - **Linear containers (`E0328`, `E0356`, `E0532`, `E0548`, `E0625`)**: Must-consume linear values (`ctl(...)` and `linear type`s) live strictly in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) extracted destructively (`match`, `let`, or popping/removing in `recur`). They forbid `var` (`E0532`), member access modes (`E0356`), non-destructive indexing (`xs[i]`, `m?[k]`, `E0548`), overwriting/clearing (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections still support linear-safe `in(k, m)` / `Map::keys` and scoped `ref`/`mut` access inside `recur`.
 - **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if in(k, m)`, `if m?[k] != None`, `m[k] = v`, or `In<k, m>`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. `Map::entries`, `Map::keys`, `Map::values`, `Map::each`, `Set::to_array`, and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
+- **Empty container inference (`E0344`, `E0328`)**: Unannotated empty array `[]` and empty map `[:]` literals defer element/key/value inference within their enclosing function or module item (rejecting unresolved types with `E0344` and invalid inferred map keys with `E0328`).
 - **Tuples (`E0312`)**: Zero-element `()` or $\ge 2$ elements `(A, B)`. `(T)` is grouping. Tuple slots are immutable.
 
 ```ebnf
@@ -614,7 +615,7 @@ assert(opt == Some(99) && res == Ok(42))
 -- type BadSingleRes = !<int>          -- Error [E0120]: '!<T, E>' requires both Ok and Err types
 ```
 
-- **Scoping, construction & sugars**: Sum variants are default-qualified (`Shape::Origin`, `Shape::Circle(5.0)`), residing only in their defining sum's namespace unless explicitly imported via `use` (module- or block-level; prelude exports `Some`, `None`, `Ok`, and `Err`). Unit variants stand alone (`None`, `Shape::Origin`; `Shape::Origin()` fails `E0338`). Payload variants use tight `(...)` (`Ok(42)`, `Ok()`, `Shape::Rect(10.0, 20.0)`; `Some::(42)` fails `E0338`, named labels fail `E0339`, `mut` args fail `E0406`), and bare payload-variant names act as first-class callables `fn(Payload) -> Sum` (`42 |> Ok`, `5.0 |> Shape::Circle`). `?T` ≡ `Option<T>`; `!<T, E>` ≡ `Result<T, E>`.
+- **Scoping, construction & sugars**: Sum variants are default-qualified (`Shape::Origin`, `Shape::Circle(5.0)`), residing only in their defining sum's namespace unless explicitly imported via `use` (module- or block-level; prelude exports `Some`, `None`, `Ok`, and `Err`). Unit variants stand alone (`None`, `Shape::Origin`; `Shape::Origin()` fails `E0338`). Payload variants use tight `(...)` (`Ok(42)`, `Ok()`, `Shape::Rect(10.0, 20.0)`; `Some::(42)` fails `E0338`, named labels fail `E0339`, `mut` args fail `E0406`). Any single-argument variant whose payload is `()` or a tuple `(A, B, ...)` accepts both direct shorthand (`Ok()`, `Ok(1, 2)`, `Some(a, b)` in expressions and patterns) and explicit single-value form (`Ok(())`, `Ok((1, 2))`), and bare payload-variant names act as first-class callables `fn(Payload) -> Sum` (`42 |> Ok`, `5.0 |> Shape::Circle`). `?T` ≡ `Option<T>`; `!<T, E>` ≡ `Result<T, E>`. Pure-tag sums (where every variant omits a payload) are value types.
 - **Payload modes**: Single-payload constructors (`Some(ref x)`, `Some(^mut x)`) restrict the outer sum's authority to the payload's mode (`E0522`/`E0510` on unshared `mut`/`[mut]Sum`). Multi-arg tuple payloads (`Pair(a, b)`) have immutable slots (`E0535` on `ref`/`^mut`).
 
 ```ebnf
@@ -662,7 +663,7 @@ fn widen_demo(e: DbErr) -> ApiErr { e as ApiErr } -- OK: DbErr <= ApiErr
 
 ### Nominal Types, Type Aliases, and Representation Visibility
 
-Ril defines three data type declaration forms (`type A = ...`, `type A(...)`, `type A { ... }`) plus orthogonal `sub` / `pkg` representation visibility and contextual `linear`:
+Ril defines three data type declaration forms (`type A = ...`, `type A(...)`, `type A { ... }`) plus orthogonal `sub` / `pkg` representation visibility and contextual `linear` / `let` modifiers:
 
 ```ril
 pub type Disconnected
@@ -713,6 +714,7 @@ close_conn(dial(open_raw(), 3))
 | Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Method = "GET" \| "POST"` | Transparently equivalent to target; zero overhead |
 | Closed type set | `type Orderable = int \| f64 \| str \| bytes` | Compile-time generic domain only (`E0318` in runtime storage) |
 | Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Token(sub str)` | Compile-time erased distinct type (`<A> != <B>`, `E0305`); wraps via `::(...)`, unwraps via `::_` |
+| Deeply immutable nominal | `let type Span(.{ start: int, end: int })` | Deeply immutable `SharedObject` nominal born `let`; omits `-> new`, supports `derive`, forbids `mut`/`^mut`/`ref`/`via` |
 | Linear type | `linear type File(sub .{ fd: int, var pos: int })` | Must-consume nominal or sum (`E0625` / `E0549`); supports scoped `ref`/`mut` access |
 | Sum type | `type Secret sub { A; B(int) }` | Closed tagged union; optional `sub`/`pkg` seals representation (`E0308`) |
 
@@ -732,6 +734,9 @@ close_conn(dial(open_raw(), 3))
   - Refinement payloads (`type Port(1..=65535)`) and trailing `|> Pred` invariants on non-linear payload nominals verify at every `Name::(...)` (`E0323`), auto-seed into the solver on use, support inline-closure `derive` with exit re-verification (`E0323`; mid-closure draft coercion fails `E0536`), and remain bidirectional across `.rili` when transparent (`E0552`).
   - Mutable invariants are permitted iff the payload is a `SharedObject` with no `ref`/`^mut` members recursively at any depth, and either the whole payload or every `var`/live/`SharedObject` root record field is `sub`-sealed (`E0356` otherwise; outer `^mut` sharing is forbidden).
   - Mutating a field unpacks the binding locally and requires re-establishing the invariant (`E0323`) before passing the whole object to any call, before any non-leaf potentially re-entrant/unwinding call, before `defer` / branch joins / `recur(...)` jumps, or at function exit.
+- **Deeply immutable `let type` (`E0120`, `E0356`, `E0401`, `E0402`, `E0546`, `E0550`)**:
+  - Contextual `let` (`[Visibility] "let" "type" Name(...)`) declares a deeply immutable payload nominal type (`=` aliases, sums, unit nominals, and bodyless `(sub)` fail `E0120`; payloads must be deeply immutable `SharedObject` types without `var`/member modes/`linear` payloads, `E0356`/`E0625`).
+  - Values of a `let type` are born deeply immutable (`let`): construction yields an immutable snapshot without `new`, named functions return `-> T` (never `-> new T`, `E0546`), and concrete `let type` bindings/parameters/members forbid `mut`, `^mut`, `ref`, `new`, and `via` (`E0401`/`E0402`/`E0411`/`E0550`), while still supporting functional updates via `derive` and copy via `clone`. Pure-data `let type` values (containing no callables, `!<T, E>`, must-consume linear values, or unresolved type parameters) detach cleanly on projection without requiring `&return(...)`.
 - **Must-consume `linear type` (`E0625`, `E0549`)**:
   - Contextual `linear` (`[Visibility] ["linear"] "type"`; forbids `=` aliases, `E0120`) marks nominal and sum declarations must-consume; wrapping a must-consume payload behind `sub`/`pkg` requires `linear type` (`E0625`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer linearity.
   - Admits pinned `let`/`let mut`, call-scoped `ref`/`mut` parameters (including value-backed `linear type Fd(sub int)`), 1:1 `recur` threading, and plain root consumption. Direct linear returns omit `-> new` (`-> File`), while `SharedObject` wrappers keep `-> new` (`-> new !<File, IoErr>`).
@@ -739,10 +744,11 @@ close_conn(dial(open_raw(), 3))
 
 ```ebnf
 TypeDecl           ::= TypeDeclHead "=" ( TypeSetKind | TypeExpression | TypeFunctionExpr )
-NominalTypeDecl    ::= ( TypeDeclHead | LinearTypeHead ) [ "(" ( "sub" | [ RepVisibility ] NominalPayloadType ) ")" { StaticProof } ]
+NominalTypeDecl    ::= ( TypeDeclHead | LinearTypeHead | LetTypeHead ) [ "(" ( "sub" | [ RepVisibility ] NominalPayloadType ) ")" { StaticProof } ]
 NominalPayloadType ::= TypeExpression { "," TypeExpression } [ "," ]
 TypeDeclHead       ::= { MetaAttr } [ Visibility ] "type" PascalCase [ GenericParams ]
 LinearTypeHead     ::= { MetaAttr } [ Visibility ] "linear" "type" PascalCase [ GenericParams ]
+LetTypeHead        ::= { MetaAttr } [ Visibility ] "let" "type" PascalCase [ GenericParams ]
 LocalTypeDecl      ::= TypeDecl | NominalTypeDecl | SumTypeDecl
 ```
 
@@ -1379,7 +1385,7 @@ assert(find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1))
   - **Positional & named partial updates (`E0203`, `E0204`, `E0210`, `E0314`)**: Tight `recur(...)` (no intervening whitespace before `(`) accepts either full positional arguments matching slot arity or named partial updates `recur(slot: expr, ...)` listing only changed slots (including `lo`/`hi` endpoints of a `lo..hi` pattern; omitted slots carry forward unchanged). Mixing positional and named arguments or passing empty `recur()` to a stateful loop fails `E0314`; duplicate labels fail `E0210`; unknown labels fail `E0204`; omitting a state slot shadowed by an inner local binding fails `E0203`.
   - **Strict tail position (`E0707`)**: Tight `recur(...)` has type `never`, must match the types and modes of the innermost enclosing `recur` initializers, and must occur in strict tail position of that innermost `recur`. Tail position passes through `if`/`match`/blocks, non-`ctl` `with`, statement-level `if cond { recur(...) }`, and diverging `let Pat = expr else { recur(...) }`. Non-tail expression positions, jumps outside any `recur`, and jumps crossing a closure, `defer`, `with ctl`, or targeting an outer `recur` fail `E0707`. Non-`recur(...)` exit branches (plus any `else` block) determine the `recur` expression's value type via `K-JOIN` (a `recur` whose every path jumps or diverges has type `never`).
   - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0625`, `E0720`)**: Every `recur(...)` jump evaluates next-iteration arguments first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), then binds the next state and jumps in constant stack space (never incurring `@abort` stack overflow). Must-consume linear values / `ctl(...)` may be threaded 1:1 as `recur` state parameters (including unchanged carry-through); consuming an outer linear value inside `recur` fails `E0549`, draining a linear container until the solver proves `Len<xs> == 0` on loop exit satisfies `E0625`, and uninspected `Result`s cannot be discarded across a jump (`E0720`).
-  - **Loop invariants & termination (`where Rank<...>` / SCT)**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `Rank<e1, ...>`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Explicit `where Rank<...>` measures and automatic GC-cycle-safe Lee–Jones–Ben-Amram size-change termination (clearing `@diverge` for decreasing lower-bounded integers/lengths/range widths and deeply immutable strictly positive algebraic substructures not traversing sealed representations) are specified in [Static Refinements, Termination, and the Layered Proof Solver](#static-refinements-termination-and-the-layered-proof-solver).
+  - **Loop invariants, termination gate (`E0709`), & `recur @diverge`**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `Rank<e1, ...>`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Every `recur` loop must be proved terminating by explicit `where Rank<...>` or automatic GC-cycle-safe Lee–Jones–Ben-Amram size-change termination (covering bounded/doubling cursors with `w >= 1`, composite linear upper bounds, invariant lower bounds, `Array::pop`/`Array::pop_front`/`Map::pop_entry`/`Map::remove` draining, and deeply immutable strictly positive algebraic substructures); otherwise the loop fails `E0709` unless explicitly opted out via tight `recur @diverge` (forbidden inside erased `type` functions, `E0810`, and still tracked as `@diverge` in behavioral inspection). See [Static Refinements, Termination, and the Layered Proof Solver](#static-refinements-termination-and-the-layered-proof-solver).
   - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, try_each, each_indexed, build, map, filter, fold, ...}` (`std/array`), and `Map::{entries, each, ...}` (`std/map`) are implemented directly via `recur`.
 - **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
@@ -1767,7 +1773,7 @@ test_defaults()
 | `-> new T` | `new`-qualified root with no independent surviving aliases into `new` subgraphs (`E0546`); target selects modes for `new` subgraphs while preserving contained existing sources |
 | `-> ref(x \| y) T` | Read-only view rooted in formal `x` or `y`'s call-entry graph (`E0545` on local or temporary sum-subset wrapper) |
 | `-> ^mut(x \| y) T` | Shared writable result rooted in `^mut` formal `x` or `y`'s call-entry graph (`E0545` on call-scoped `mut`; needs no duplicate `&^mut`, `E0529`) |
-| `&return(x, ref y, ^mut z)` | Records contained existing immutable, live read-only, and shared writable object sources; normalized metadata maps each source to its return paths |
+| `&return(x, ref y, ^mut z)` | Records contained existing live read-only (`ref y`) and shared writable (`^mut z`) object sources; plain immutable `let` parameters may be omitted while the compiler still tracks their provenance in summaries |
 
 **1. Root returns (`ref(...)` and `-> new`)**:
 
@@ -1838,12 +1844,11 @@ test_contained_sources()
 
 ```ril
 -- Rejected root and contained-source returns:
--- fn bad_wrap(n: Node) -> new []Node { [n] }                         -- Error [E0510]: missing '&return(n)'
--- fn bad_src(mut a: Node) -> ^mut(a) Node { a.val += 1; a }     -- Error [E0545] / [E0528]
+-- fn bad_wrap_ref(ref n: Node) -> new [ref]Node { [n] }              -- Error [E0510]: missing '&return(ref n)'
+-- fn bad_src(mut a: Node) -> ^mut(a) Node { a.val += 1; a }          -- Error [E0545] / [E0528]
 -- fn bad_new(ref a: Node) -> new Node { a }                          -- Error [E0546]: 'ref' is not 'new'-qualified
 -- type WrongShelf = .{ mut rows: [mut]Cell }
 -- fn bad_shelf(^mut c: Cell) &^mut &return(^mut c) -> new WrongShelf { WrongShelf.{ rows: [^mut c] } } -- Error [E0357]
--- let bad_factory: fn(Cell) -> new []Cell = wrap_snapshot            -- Error [E0534]: existing source cannot be erased
 -- let frozen = shared_shelf(^mut cell)                               -- Error [E0535]: surviving outside writer
 -- let mut bad_view: [mut]Cell = wrap_view(ref cell)                  -- Error [E0522]: existing read-only element
 -- let _ = id_new(wrap_snapshot(snapshot))                            -- Error [E0548]: non-'via' '-> new' rejects contained sources
@@ -1851,7 +1856,7 @@ test_contained_sources()
 -- let mut bad_opt = wrap_option(cell)?                               -- Error [E0520]: payload itself is not new
 ```
 
-- **Contained existing sources (`E0510`, `E0545`)**: Named definitions declare every contained existing object source in `&return(...)` (`E0510` if omitted); with none, `-> new` promises a complete `new` graph. `&return(x)` requires a deeply immutable source (`E0545`); value copies and plain `-> T` returns need no `&return(...)`.
+- **Contained existing sources (`E0510`, `E0522`, `E0545`)**: Named definitions must declare every contained existing live (`ref y`) and shared writable (`^mut z`) object source in `&return(...)` (`E0510` if omitted). Plain deeply immutable `let` parameters may be omitted from `&return(...)` (explicit `&return(x)` remains accepted if `x` is actually contained): the compiler still records their immutable provenance in function summaries and `.rili` interfaces so direct calls forbid retargeting existing elements to writable modes (`E0522`/`E0520`), while indirect/opaque `fn(...) -> new R` returns mark an opaque fresh root that allows mutating the fresh outer container (`let mut xs: []T = f()`) without retargeting inner elements (`let mut xs: [mut]T = f()`, `E0522`). `&return(x)` requires a deeply immutable source (`E0545`); value copies and plain `-> T` returns need no `&return(...)`.
 - **`new` parameter forwarding (`E0548`)**: A non-`via` `new x: T` parameter cannot supply existing-source boundaries to a `-> new R` result (`E0548` at call sites when `x` carries contained existing sources). Forward arbitrary contained sources with `fn f<T>(via x: T) -> infer R`.
 - **Deep source tracking (`E0546`, `E0528`)**: Sources are tracked through arbitrary nesting, cycles, and aliases; projection, pattern decomposition, `::_`, `?`, and sum re-wrapping preserve the selected subgraph's qualification.
   - An outside path back into a `new` subgraph invalidates `new` qualification (`E0546`); escalating authority on a returned existing source fails `E0528`.
@@ -3341,7 +3346,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 -- use pkg/net/a_b                     -- Error [E0102]: derived 'AB' violates PascalCase acronym rule
 ```
 
-- **Package Roots & Dependency Acyclicity (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies (mount names `pkg` and `std` are prohibited; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`). Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0208` / `E0204`). Both cross-package dependency cycles and intra-package module (file) dependency cycles are prohibited (`E0208`), while mutually recursive declarations within the same module file remain allowed. Standard-library modules form a strict acyclic DAG (`std/core` -> core collection/meta modules -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
+- **Package Roots & Dependency Acyclicity (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies (mount names `pkg` and `std` are prohibited; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`). Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0208` / `E0204`). Cross-package dependency cycles and cross-directory intra-package cycles are prohibited (`E0208`), while modules in the same directory may import each other cyclically (Go-style directory-level DAG) and mutually recursive declarations within a file remain allowed. Standard-library modules form a strict acyclic DAG (`std/core` -> core collection/meta modules -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
 - **Default Module Binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case("http_server")`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
 - **Visibility Hierarchy & Local Imports (`E0201`)**: `private(scope) < pkg < pub`. Reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant`, `E0201`). Private `use` declarations may also appear inside function/expression blocks to import sum variants or items into the local block scope (e.g., `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface Consistency (`E0910`)**: Every type, transparent field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`sub`-sealed internal representations remain private; `pkg`-sealed internal representations must be at least `pkg`-accessible).

@@ -4228,3 +4228,31 @@ fn map_keys_and_get_or(ref m: [Span: Span], fallback: Span) -> new ([]Span, [](S
     let v = Map::get_or(ref m, fallback, fallback)
     (ks, es, v)
 }
+
+-- @case detached_let_type_update_does_not_overlap_return_alloc compile-pass
+let type Span(.{ s: int, e: int })
+type State = .{ var last: Span, var n: int }
+type Wrap { Mk([]int) }
+fn make_and_touch<T>(mut st: State, via f: fn(mut State) @& -> !<T, str>) -> infer !<[]T, str> {
+    st.last = Span::(.{ s: 1, e: 2 })
+    let mut out: []T = []
+    recur @diverge {
+        if st.n > 0 {
+            st.n -= 1
+            let x = f(mut st)?
+            Array::push(mut out, x)
+            recur()
+        }
+    }
+    Ok(out)
+}
+fn caller(mut st: State) -> new !<?Wrap, str> {
+    let r: ?Wrap = if true {
+        let mut xs = make_and_touch(mut st, \mut _ -> Ok(42))?
+        Array::push(mut xs, 99)
+        Some(Wrap::Mk(xs))
+    } else {
+        None
+    }
+    Ok(r)
+}

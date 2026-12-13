@@ -81,22 +81,22 @@ use pkg/token::(ContextualTypeModifier, IdentKind, Kind, Kw, Word)
 
 -- === Shared Cursor & Span Helpers ===
 
-fn cur_span(via p: Parser) -> new Span {
-    SpanMod::copy_span(State::current(p).span)
+fn cur_span(via p: Parser) -> Span {
+    State::current(p).span
 }
 
-fn last_span(via p: Parser) -> new Span {
-    SpanMod::copy_span(p.last)
+fn last_span(via p: Parser) -> Span {
+    p.last
 }
 
-fn join_last(via p: Parser, via start: Span) -> new Span {
+fn join_last(via p: Parser, start: Span) -> Span {
     SpanMod::join(start, p.last)
 }
 
-fn member_span(via member: Member, via fallback: Span) -> new Span {
+fn member_span(via member: Member, fallback: Span) -> Span {
     match member {
-        Member::Name(n) | Member::Index(n) -> SpanMod::copy_span(n.span)
-        Member::Computed(_) -> SpanMod::copy_span(fallback)
+        Member::Name(n) | Member::Index(n) -> n.span
+        Member::Computed(_) -> fallback
     }
 }
 
@@ -294,7 +294,7 @@ fn parse_pattern_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Diagnos
         Array::extend(mut all, ref alts)
         all
     }
-    let first_span = SpanMod::copy_span(Arena::pattern(ref p.ast, first).span)
+    let first_span = Arena::pattern(ref p.ast, first).span
     Ok(Arena::add_pattern(mut p.ast, join_last(ref p, first_span), Pattern::Or(all)))
 }
 
@@ -440,7 +440,7 @@ fn parse_pascal_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
             ),
         )
         State::eat_text(mut p, "as") -> {
-            let ty = Arena::add_ty(mut p.ast, SpanMod::copy_span(path.span), TypeNode::Named(path))
+            let ty = Arena::add_ty(mut p.ast, path.span, TypeNode::Named(path))
             State::enter_nested(mut p)?
             defer {
                 State::exit_nested(mut p)
@@ -534,7 +534,7 @@ fn parse_pattern_atom_fallback(
             Err(
                 Diag::error(
                     Code::E0103,
-                    SpanMod::copy_span(start),
+                    start,
                     "uppercase constant cannot bind in a pattern",
                 ),
             )
@@ -556,7 +556,7 @@ fn parse_pattern_atom_fallback(
                     Err(
                         Diag::error(
                             Code::E0349,
-                            SpanMod::copy_span(start),
+                            start,
                             "interpolation is not a literal pattern",
                         ),
                     )
@@ -632,7 +632,7 @@ fn parse_ty(mut p: Parser) -> new !<TypeId, Diagnostic> {
 fn parse_guarded_type_slot(
     mut p: Parser,
     base: ?TypeId,
-) &return(base) -> new !<(?TypeId, []Path), Diagnostic> {
+) -> new !<(?TypeId, []Path), Diagnostic> {
     State::enter_nested(mut p)?
     defer {
         State::exit_nested(mut p)
@@ -687,7 +687,7 @@ fn parse_guarded_type_slot(
         return Ok(base, paths)
     }
     let start = match base {
-        Some(id) -> SpanMod::copy_span(Arena::ty(ref p.ast, id).span)
+        Some(id) -> Arena::ty(ref p.ast, id).span
         None -> first_pipe_span
     }
     let refined = Arena::add_ty(
@@ -746,7 +746,7 @@ fn parse_type_refinement(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnost
     if !State::is_text(ref p, "|>") {
         return Ok(base)
     }
-    let start = SpanMod::copy_span(Arena::ty(ref p.ast, base).span)
+    let start = Arena::ty(ref p.ast, base).span
     let preds = {
         let mut preds: []RefinementPred = []
         recur @diverge {
@@ -833,7 +833,7 @@ fn parse_refinement_pred(mut p: Parser) -> new !<RefinementPred, Diagnostic> {
     }
     let path = parse_path(mut p, Angle::TypeAngle, false)?
     if State::is_text(ref p, "..") || State::is_text(ref p, "..=") {
-        let lhs = Arena::add_ty(mut p.ast, SpanMod::copy_span(path.span), TypeNode::Named(path))
+        let lhs = Arena::add_ty(mut p.ast, path.span, TypeNode::Named(path))
         return finish_range_refinement(mut p, start, lhs)
     }
     Ok(RefinementPred::Named(path))
@@ -878,7 +878,7 @@ fn parse_type_union(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic> {
     if !State::is_text(ref p, "|") {
         return Ok(first)
     }
-    let start = SpanMod::copy_span(Arena::ty(ref p.ast, first).span)
+    let start = Arena::ty(ref p.ast, first).span
     let members = {
         let mut members: []TypeId = [first]
         recur @diverge {
@@ -1016,7 +1016,7 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
                     if has_args || !last_is_pascal {
                         let expr = Arena::add_expr(
                             mut p.ast,
-                            SpanMod::copy_span(path.span),
+                            path.span,
                             Expr::PathExpr(path),
                         )
                         return Ok(
@@ -1175,7 +1175,7 @@ fn parse_type_range(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic> {
 
 fn type_to_static_expr(mut p: Parser, ty_id: TypeId) -> new !<ExprId, Diagnostic> {
     let node = Arena::ty(ref p.ast, ty_id)
-    let sp = SpanMod::copy_span(node.span)
+    let sp = node.span
     match node.value {
         TypeNode::LiteralTy(lit) -> Ok(Arena::add_expr(mut p.ast, sp, Expr::LiteralExpr(lit)))
         TypeNode::Named(path) -> Ok(Arena::add_expr(mut p.ast, sp, Expr::PathExpr(path)))
@@ -1330,7 +1330,7 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             if !pattern {
                 let op = State::owned_name_from_span(ref p, minus_sp)
                 let value = parse_static_unary(mut p)?
-                let v_sp = SpanMod::copy_span(Arena::expr(ref p.ast, value).span)
+                let v_sp = Arena::expr(ref p.ast, value).span
                 let expr = Arena::add_expr(
                     mut p.ast,
                     SpanMod::join(start, v_sp),
@@ -1563,7 +1563,7 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
 fn parse_nominal_or_sum_pattern(
     mut p: Parser,
     outer: ?Name,
-) &return(outer) -> new !<TypeNode, Diagnostic> {
+) -> new !<TypeNode, Diagnostic> {
     State::require_text(mut p, "::")?
     if State::is_text(ref p, "(") {
         let start = State::open_delim(mut p, "(", ")", Layout::List)?
@@ -2360,7 +2360,7 @@ fn parse_expr_tail(
         if previous_nonassoc == Some(power) {
             let code = if power == 1 { Code::E0701 } else { Code::E0120 }
             let end_sp = match State::peek_token(ref p, op_count - 1) {
-                Some(t) -> SpanMod::copy_span(t.span)
+                Some(t) -> t.span
                 None -> cur_span(ref p)
             }
             return Err(
@@ -2376,7 +2376,7 @@ fn parse_expr_tail(
         let op_span = State::bump_tokens(mut p, safe_count)
         let op = Ids::spanned(op_str, op_span)
         State::skip_lines(mut p)
-        let start = SpanMod::copy_span(Arena::expr(ref p.ast, left).span)
+        let start = Arena::expr(ref p.ast, left).span
         let node = match op_str {
             "as" -> Expr::Cast(left, parse_type_prefix(mut p, false)?)
             "|>" -> parse_pipe_rhs(mut p, left, op_span, context)?
@@ -2422,7 +2422,7 @@ fn parse_expr_tail(
                             return Err(
                                 Diag::error(
                                     Code::E0120,
-                                    SpanMod::copy_span(rnode.span),
+                                    rnode.span,
                                     "control transfer is not allowed in '??' fallback; use 'let ... else {{ ... }}'",
                                 ),
                             )
@@ -2539,7 +2539,7 @@ fn parse_postfix(
                     Cursor::is_glue_at(pr.tokens, idx, Kind::Question, Kind::Dot)
             })
         }
-        let start = SpanMod::copy_span(Arena::expr(ref p.ast, value).span)
+        let start = Arena::expr(ref p.ast, value).span
         let next_expr: ?Expr = match {
             State::tight_text(ref p, "(") -> {
                 let _ = State::open_delim(mut p, "(", ")", Layout::List)?
@@ -3105,7 +3105,7 @@ fn parse_in_expr_piped(mut p: Parser, value: ExprId, pipe_span: Span) -> new !<E
     let _ = State::eat_text(mut p, ",")
     State::skip_lines(mut p)
     State::close_delim(mut p, ")")?
-    Ok(Expr::InExpr(value, target, Some(SpanMod::copy_span(pipe_span))))
+    Ok(Expr::InExpr(value, target, Some(pipe_span)))
 }
 
 fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
@@ -3127,7 +3127,7 @@ fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
     let node = Arena::expr(ref p.ast, expr)
     match node.value {
         Expr::RangeExpr(start, end, inclusive) ->
-            Ok(InTarget::RangeTarget(start, end, inclusive, SpanMod::copy_span(node.span)))
+            Ok(InTarget::RangeTarget(start, end, inclusive, node.span))
         _ -> Ok(InTarget::ExprTarget(expr))
     }
 }
@@ -3319,7 +3319,7 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
         }
         if State::at_glue(ref p, Kind::Question, Kind::Question) {
             let end_sp = match State::peek_token(ref p, 1) {
-                Some(t) -> SpanMod::copy_span(t.span)
+                Some(t) -> t.span
                 None -> cur_span(ref p)
             }
             return Err(
@@ -3353,7 +3353,7 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
         acc
     }
     let full = parse_expr_tail(mut p, folded, 1, State::default_expr_ctx())?
-    let full_sp = SpanMod::copy_span(Arena::expr(ref p.ast, full).span)
+    let full_sp = Arena::expr(ref p.ast, full).span
     Ok(Condition.{ items: [ConditionItem::ExprCond(full)], span: full_sp })
 }
 
@@ -3395,7 +3395,7 @@ fn desugar_with_exprs(mut p: Parser, statements: []StmtId, block_span: Span) -> 
         let idx = n - 1 - step
         let stmt_id = statements[idx]
         let stmt_node = Arena::stmt(ref p.ast, stmt_id)
-        let stmt_sp = SpanMod::copy_span(stmt_node.span)
+        let stmt_sp = stmt_node.span
         match stmt_node.value.kind {
             StmtKind::WithExpr(expr, _) -> {
                 let desugared_span = SpanMod::make_span(stmt_sp.file, stmt_sp.start, block_span.end)
@@ -3445,7 +3445,7 @@ fn desugar_with_exprs(mut p: Parser, statements: []StmtId, block_span: Span) -> 
     }
 }
 
-fn parse_record_or_mapped(mut p: Parser, name: ?Path) &return(name) -> new !<Expr, Diagnostic> {
+fn parse_record_or_mapped(mut p: Parser, name: ?Path) -> new !<Expr, Diagnostic> {
     let _ = State::open_delim(mut p, ".{{", "}}", Layout::List)?
     State::skip_lines(mut p)
     if Lookahead::looks_like_mapped_clause(ref p, "}}") {
@@ -3618,13 +3618,7 @@ fn pattern_list_var_span(via p: Parser, items: []PatternId) -> new ?Span {
 fn pattern_var_span(via p: Parser, id: PatternId) -> new ?Span {
     let node = Arena::pattern(ref p.ast, id)
     match node.value {
-        Pattern::Binding(storage, _) if storage.variable ->
-            Some(
-                match storage.keyword_span {
-                    Some(ks) -> SpanMod::copy_span(ks)
-                    None -> SpanMod::copy_span(node.span)
-                },
-            )
+        Pattern::Binding(storage, _) if storage.variable -> Some(storage.keyword_span ?? node.span)
         Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
             pattern_list_var_span(p, items)
         Pattern::Slice(_, elems) -> pattern_list_var_span(p, elems)
@@ -3634,12 +3628,7 @@ fn pattern_var_span(via p: Parser, id: PatternId) -> new ?Span {
             recur 0..n as i {
                 let f = fields[i]
                 if f.storage.variable {
-                    return Some(
-                        match f.storage.keyword_span {
-                            Some(ks) -> SpanMod::copy_span(ks)
-                            None -> SpanMod::copy_span(f.name.span)
-                        },
-                    )
+                    return Some(f.storage.keyword_span ?? f.name.span)
                 }
                 match f.pattern {
                     Some(pid) -> match pattern_var_span(p, pid) {
@@ -3722,7 +3711,7 @@ fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
 
 -- === Declarations & Statements ===
 
-fn is_fatal_recovery_diag(via diag: Diagnostic) -> bool {
+fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
     diag.code == Code::E0122 || diag.code == Code::E0123
 }
 
@@ -4602,7 +4591,7 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
                         return Err(
                             Diag::error(
                                 Code::E0544,
-                                SpanMod::copy_span(param.name.span),
+                                param.name.span,
                                 "value type-function parameter requires a type or guard",
                             ),
                         )
@@ -4669,7 +4658,7 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
                 return Err(
                     Diag::error(
                         Code::E0120,
-                        SpanMod::copy_span(name.span),
+                        name.span,
                         "unit nominal type is already a value type; omit 'let'",
                     ),
                 )
@@ -4834,8 +4823,7 @@ fn parse_nominal_type_payload(
     let (refined_ty, guards) = parse_guarded_type_slot(mut p, Some(ty))?
     let final_ty = refined_ty ?? ty
     if is_linear && (pipe_span != None || len(guards) > 0) {
-        let err_sp = pipe_span
-            ?? if len(guards) > 0 { SpanMod::copy_span(guards[0].span) } else { last_span(ref p) }
+        let err_sp = pipe_span ?? if len(guards) > 0 { guards[0].span } else { last_span(ref p) }
         return Err(Diag::error(Code::E0120, err_sp, "linear types cannot carry static invariants"))
     }
     Ok(TypeKind::Nominal, rv, TypeDefinition::Data(final_ty), guards)
@@ -4934,7 +4922,7 @@ fn parse_resource_decl(mut p: Parser) -> new !<ResourceDecl, Diagnostic> {
     }
     let expr_id = parse_string(mut p)?
     let expr_node = Arena::expr(ref p.ast, expr_id)
-    let path_span = SpanMod::copy_span(expr_node.span)
+    let path_span = expr_node.span
     let path_raw = match expr_node.value {
         Expr::LiteralExpr(lit) -> {
             let raw = lit.text
@@ -5019,7 +5007,7 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
         } else {
             State::parse_name(mut p, Some(Word::Value), true)?
         }
-        let bspan = SpanMod::copy_span(bname.span)
+        let bspan = bname.span
         let pkind = if bname.value == "_" {
             Pattern::Wildcard
         } else {
@@ -5049,7 +5037,7 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
     var ty = init_ty
     var guards = init_guards
     let first_guard_sp: ?Span = if len(guards) > 0 {
-        Some(SpanMod::copy_span(guards[0].span))
+        Some(guards[0].span)
     } else {
         guard_pipe_span
     }
@@ -5093,8 +5081,8 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
         }
         let ng = len(guards)
         if ng > 0 {
-            let first_sp = SpanMod::copy_span(guards[0].span)
-            let end_sp = SpanMod::copy_span(guards[ng - 1].span)
+            let first_sp = guards[0].span
+            let end_sp = guards[ng - 1].span
             let preds = {
                 let mut preds: []RefinementPred = []
                 recur 0..ng as i {
@@ -5215,7 +5203,7 @@ fn parse_pipe_rhs(
     op_span: Span,
     context: ExprContext,
 ) -> new !<Expr, Diagnostic> {
-    let op_sp = SpanMod::copy_span(op_span)
+    let op_sp = op_span
     let (mode, mode_span) = State::parse_mode_spanned(mut p, arg_modes())
     if State::is_text(ref p, "in") {
         if mode != Mode::Plain {
@@ -5288,7 +5276,7 @@ fn parse_sum_variants(mut p: Parser) -> new !<[]Variant, Diagnostic> {
 fn parse_sum_constructor(
     mut p: Parser,
     attrs: []ExprId,
-) &return(attrs) -> new !<Variant, Diagnostic> {
+) -> new !<Variant, Diagnostic> {
     let vname = State::parse_name(mut p, Some(Word::Pascal), false)?
     let payload = if State::tight_text(ref p, "(") {
         let opening = State::open_delim(mut p, "(", ")", Layout::List)?
@@ -5326,7 +5314,7 @@ fn check_tuple_elem_record_vis(via p: Parser, elem_ty: TypeId) -> new !<(), Diag
             return Err(
                 Diag::error(
                     Code::E0120,
-                    SpanMod::copy_span(f.name.span),
+                    f.name.span,
                     "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
                 ),
             )

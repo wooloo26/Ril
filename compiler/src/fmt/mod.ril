@@ -23,7 +23,7 @@ pub fn format_source_with_lex(
     source: SourceFile,
     kind: FileKind,
     lexed: LexOutput,
-) &return(lexed) -> new !<str, []Diagnostic> {
+) -> new !<str, []Diagnostic> {
     if len(lexed.diagnostics) > 0 {
         return Err(lexed.diagnostics)
     }

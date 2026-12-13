@@ -148,7 +148,7 @@ pub fn new_printer(
     ast: Ast,
     tokens: TokenIndex,
     new comments: CommentStore,
-) &return(source, ast, tokens) -> new Printer {
+) -> new Printer {
     Printer::(.{ source, ast, tokens, comments, arena: DocMod::new_arena() })
 }
 
@@ -209,7 +209,7 @@ fn print_stmt_list(
 
     recur 0..n as idx {
         let stmt_id = stmts[idx]
-        let sp = SpanMod::copy_span(Arena::stmt(ref pr.ast, stmt_id).span)
+        let sp = Arena::stmt(ref pr.ast, stmt_id).span
         let next_limit = if idx + 1 < n {
             Arena::stmt(ref pr.ast, stmts[idx + 1]).span.start
         } else {
@@ -311,7 +311,7 @@ fn print_meta_attrs(
         let mut items: []SpannedDoc = []
         recur 0..len(g.attrs) as ai {
             let e = g.attrs[ai]
-            let esp = SpanMod::copy_span(Arena::expr(ref pr.ast, e).span)
+            let esp = Arena::expr(ref pr.ast, e).span
             let edoc = print_expr(mut pr, e)
             Array::push(mut items, SpannedDoc.{ span: esp, doc: edoc })
             recur(ai + 1)
@@ -512,18 +512,12 @@ fn print_segment(mut pr: Printer, seg: Segment, path_end: int) -> DocId {
     DocMod::concat(mut pr.arena, ref parts)
 }
 
-fn generic_arg_span(ref ast: Ast, arg: GenericArg, fallback: Span) -> new Span {
+fn generic_arg_span(ref ast: Ast, arg: GenericArg, fallback: Span) -> Span {
     match arg {
-        GenericArg::TypeArg(t) -> SpanMod::copy_span(Arena::ty(ref ast, t).span)
-        GenericArg::ValueArg(e) -> SpanMod::copy_span(Arena::expr(ref ast, e).span)
-        GenericArg::ModeArg(s) -> match s.mode_span {
-            Some(ms) -> SpanMod::copy_span(ms)
-            None -> match s.keyword_span {
-                Some(ks) -> SpanMod::copy_span(ks)
-                None -> SpanMod::copy_span(fallback)
-            }
-        }
-        GenericArg::EffectArg(_, sp) -> SpanMod::copy_span(sp)
+        GenericArg::TypeArg(t) -> Arena::ty(ref ast, t).span
+        GenericArg::ValueArg(e) -> Arena::expr(ref ast, e).span
+        GenericArg::ModeArg(s) -> s.mode_span ?? s.keyword_span ?? fallback
+        GenericArg::EffectArg(_, sp) -> sp
     }
 }
 
@@ -559,10 +553,10 @@ fn print_literal(mut pr: Printer, lit: Literal) -> DocId {
     }
 }
 
-fn where_entry_span(entry: WhereEntry) -> new Span {
+fn where_entry_span(entry: WhereEntry) -> Span {
     match entry {
-        WhereEntry::StmtEntry(_, sp) -> SpanMod::copy_span(sp)
-        WhereEntry::ProofEntry(wp) -> SpanMod::copy_span(wp.span)
+        WhereEntry::StmtEntry(_, sp) -> sp
+        WhereEntry::ProofEntry(wp) -> wp.span
     }
 }
 
@@ -601,7 +595,7 @@ fn append_where_clause(
     let mut entries: []WhereEntry = []
     recur 0..len(helpers) as i {
         let h = helpers[i]
-        let sp = SpanMod::copy_span(Arena::stmt(ref pr.ast, h).span)
+        let sp = Arena::stmt(ref pr.ast, h).span
         Array::push(mut entries, WhereEntry::StmtEntry(h, sp))
         recur(i + 1)
     }
@@ -735,7 +729,7 @@ fn append_where_helpers(
 
 fn print_pattern(mut pr: Printer, id: PatternId) -> DocId {
     let spanned = Arena::pattern(ref pr.ast, id)
-    let sp = SpanMod::copy_span(spanned.span)
+    let sp = spanned.span
     let pat = spanned.value
     let self_is_parens = match pat {
         Pattern::Unit | Pattern::TuplePat(_) -> true
@@ -842,7 +836,7 @@ fn print_pattern_items(mut pr: Printer, via pats: []PatternId) -> new []SpannedD
     let mut docs: []SpannedDoc = []
     recur 0..len(pats) as i {
         let p = pats[i]
-        let psp = SpanMod::copy_span(Arena::pattern(ref pr.ast, p).span)
+        let psp = Arena::pattern(ref pr.ast, p).span
         let doc = print_pattern(mut pr, p)
         Array::push(mut docs, SpannedDoc.{ span: psp, doc })
         recur(i + 1)
@@ -859,7 +853,7 @@ fn print_record_pattern(
     let mut items: []SpannedDoc = []
     recur 0..len(fields) as i {
         let f = fields[i]
-        let fsp = SpanMod::copy_span(f.name.span)
+        let fsp = f.name.span
         let fdoc = print_pattern_field(mut pr, f)
         Array::push(mut items, SpannedDoc.{ span: fsp, doc: fdoc })
         recur(i + 1)
@@ -880,7 +874,7 @@ fn print_record_pattern(
             Array::push(
                 mut items,
                 SpannedDoc.{
-                    span: SpanMod::copy_span(name.span),
+                    span: name.span,
                     doc: DocMod::concat(mut pr.arena, [dots, nm]),
                 },
             )
@@ -907,7 +901,7 @@ fn print_pattern_field(mut pr: Printer, f: PatternField) -> DocId {
 
 fn print_type(mut pr: Printer, id: TypeId) -> DocId {
     let spanned = Arena::ty(ref pr.ast, id)
-    let sp = SpanMod::copy_span(spanned.span)
+    let sp = spanned.span
     let ty = spanned.value
     let self_is_parens = match ty {
         TypeNode::Unit |
@@ -948,8 +942,8 @@ fn print_type(mut pr: Printer, id: TypeId) -> DocId {
             DocMod::concat(mut pr.arena, [l, kd, col, st, vd, r])
         }
         TypeNode::ResultTy(ok, err) -> {
-            let ok_sp = SpanMod::copy_span(Arena::ty(ref pr.ast, ok).span)
-            let err_sp = SpanMod::copy_span(Arena::ty(ref pr.ast, err).span)
+            let ok_sp = Arena::ty(ref pr.ast, ok).span
+            let err_sp = Arena::ty(ref pr.ast, err).span
             let ok_doc = print_type(mut pr, ok)
             let err_doc = print_type(mut pr, err)
             let items: []SpannedDoc = [
@@ -1064,7 +1058,7 @@ fn print_tuple_type(mut pr: Printer, via elems: [](Storage, TypeId), sp: Span) -
         let (st, tid) = elems[i]
         let s = print_storage(mut pr, st, true)
         let t = print_type(mut pr, tid)
-        let tsp = SpanMod::copy_span(Arena::ty(ref pr.ast, tid).span)
+        let tsp = Arena::ty(ref pr.ast, tid).span
         Array::push(mut items, SpannedDoc.{ span: tsp, doc: DocMod::concat(mut pr.arena, [s, t]) })
         recur(i + 1)
     }
@@ -1282,7 +1276,7 @@ fn print_record_type(
         Array::push(
             mut items,
             SpannedDoc.{
-                span: SpanMod::copy_span(f.name.span),
+                span: f.name.span,
                 doc: DocMod::concat(mut pr.arena, ref fparts),
             },
         )
@@ -1314,7 +1308,7 @@ fn print_record_type(
                 Array::push(
                     mut items,
                     SpannedDoc.{
-                        span: SpanMod::copy_span(name.span),
+                        span: name.span,
                         doc: DocMod::concat(mut pr.arena, [p, n]),
                     },
                 )
@@ -1331,7 +1325,7 @@ fn print_record_type(
 
 fn print_stmt(mut pr: Printer, id: StmtId) -> DocId {
     let spanned = Arena::stmt(ref pr.ast, id)
-    let stmt_span = SpanMod::copy_span(spanned.span)
+    let stmt_span = spanned.span
     let stmt = spanned.value
     let mut parts: []DocId = []
 
@@ -1592,7 +1586,7 @@ fn print_state_clause(mut pr: Printer, clause: StateClause, _limit_end: int) -> 
             let mut items: []SpannedDoc = []
             recur 0..len(clause.bindings) as i {
                 let (storage, path) = clause.bindings[i]
-                let psp = SpanMod::copy_span(path.span)
+                let psp = path.span
                 let d = if len(path.segments) == 0 && storage.mode == Mode::Ref {
                     DocMod::text(mut pr.arena, "ref")
                 } else {
@@ -1615,7 +1609,7 @@ fn print_state_clause(mut pr: Printer, clause: StateClause, _limit_end: int) -> 
             let mut items: []SpannedDoc = []
             recur 0..len(clause.bindings) as i {
                 let (storage, path) = clause.bindings[i]
-                let psp = SpanMod::copy_span(path.span)
+                let psp = path.span
                 let s = print_storage(mut pr, storage, true)
                 let p = print_path(mut pr, path)
                 Array::push(
@@ -1635,18 +1629,18 @@ fn print_state_clause(mut pr: Printer, clause: StateClause, _limit_end: int) -> 
     }
 }
 
-fn param_span(ref ast: Ast, p: Parameter, fallback: Span) -> new Span {
+fn param_span(ref ast: Ast, p: Parameter, fallback: Span) -> Span {
     if let Some(sp) = p.mode_span {
-        return SpanMod::copy_span(sp)
+        return sp
     }
     if let Some(pat) = p.pattern {
-        return SpanMod::copy_span(Arena::pattern(ref ast, pat).span)
+        return Arena::pattern(ref ast, pat).span
     }
     if let Some(name) = p.name {
-        return SpanMod::copy_span(name.span)
+        return name.span
     }
     if let Some(ty) = p.ty {
-        return SpanMod::copy_span(Arena::ty(ref ast, ty).span)
+        return Arena::ty(ref ast, ty).span
     }
     SpanMod::make_span(fallback.file, 0, 0)
 }
@@ -1723,7 +1717,7 @@ fn print_generic_params(
         Array::push(
             mut items,
             SpannedDoc.{
-                span: SpanMod::copy_span(g.name.span),
+                span: g.name.span,
                 doc: DocMod::concat(mut pr.arena, ref parts),
             },
         )
@@ -1872,7 +1866,7 @@ fn print_type_data_def(
             } else {
                 DocMod::concat(mut pr.arena, [s, t])
             }
-            let tsp = SpanMod::copy_span(Arena::ty(ref pr.ast, tid).span)
+            let tsp = Arena::ty(ref pr.ast, tid).span
             Array::push(mut items, SpannedDoc.{ span: tsp, doc })
             recur(idx + 1)
         }
@@ -1944,7 +1938,7 @@ fn print_type_function_def(
     }
 }
 
-fn variant_span(ref ast: Ast, variant: Variant) -> new Span {
+fn variant_span(ref ast: Ast, variant: Variant) -> Span {
     match variant {
         Variant::Constructor(name, payload, attrs) -> {
             let start = if len(attrs) > 0 {
@@ -1963,7 +1957,7 @@ fn variant_span(ref ast: Ast, variant: Variant) -> new Span {
             }
             SpanMod::make_span(name.span.file, start, end)
         }
-        Variant::Spread(t) -> SpanMod::copy_span(Arena::ty(ref ast, t).span)
+        Variant::Spread(t) -> Arena::ty(ref ast, t).span
     }
 }
 
@@ -1987,7 +1981,7 @@ fn print_variant(mut pr: Printer, variant: Variant, next_limit: int) -> DocId {
                     let mut items: []SpannedDoc = []
                     recur 0..len(types) as i {
                         let t = types[i]
-                        let tsp = SpanMod::copy_span(Arena::ty(ref pr.ast, t).span)
+                        let tsp = Arena::ty(ref pr.ast, t).span
                         let tdoc = print_type(mut pr, t)
                         Array::push(mut items, SpannedDoc.{ span: tsp, doc: tdoc })
                         recur(i + 1)
@@ -2111,9 +2105,9 @@ fn print_sum_variants_block(
     finish_braced_block(mut pr, mut inner, close_byte, nv > 0)
 }
 
-fn eff_member_span(m: EffMember) -> new Span {
+fn eff_member_span(m: EffMember) -> Span {
     match m {
-        EffMember::OpMember(_, sp) | EffMember::SpreadMember(_, sp) -> SpanMod::copy_span(sp)
+        EffMember::OpMember(_, sp) | EffMember::SpreadMember(_, sp) -> sp
     }
 }
 
@@ -2154,13 +2148,13 @@ fn print_effect(mut pr: Printer, vis: DocId, spec: EffectSpec) -> DocId {
     let mut members: []EffMember = []
     recur 0..len(spec.operations) as i {
         let op = spec.operations[i]
-        let sp = SpanMod::copy_span(Arena::stmt(ref pr.ast, op).span)
+        let sp = Arena::stmt(ref pr.ast, op).span
         Array::push(mut members, EffMember::OpMember(op, sp))
         recur(i + 1)
     }
     recur 0..len(spec.spreads) as i {
         let sp_id = spec.spreads[i]
-        let sp = SpanMod::copy_span(Arena::ty(ref pr.ast, sp_id).span)
+        let sp = Arena::ty(ref pr.ast, sp_id).span
         Array::push(mut members, EffMember::SpreadMember(sp_id, sp))
         recur(i + 1)
     }
@@ -2215,7 +2209,7 @@ fn print_effect(mut pr: Printer, vis: DocId, spec: EffectSpec) -> DocId {
 
 fn print_eff_op_stmt(mut pr: Printer, stmt_id: StmtId) -> DocId {
     let s = Arena::stmt(ref pr.ast, stmt_id)
-    let ssp = SpanMod::copy_span(s.span)
+    let ssp = s.span
     let mut op_parts: []DocId = []
     if len(s.value.attrs) > 0 {
         Array::push(mut op_parts, print_meta_attrs(mut pr, ssp.start, ssp.end, s.value.attrs))
@@ -2320,7 +2314,7 @@ fn print_import(mut pr: Printer, vis: DocId, imp: Import, stmt_span: Span) -> Do
                     Array::push(
                         mut docs,
                         SpannedDoc.{
-                            span: SpanMod::copy_span(nm.span),
+                            span: nm.span,
                             doc: DocMod::concat(mut pr.arena, ref p),
                         },
                     )
@@ -2444,7 +2438,7 @@ fn print_storage(mut pr: Printer, storage: Storage, trailing_space: bool) -> Doc
 
 fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
     let spanned = Arena::expr(ref pr.ast, id)
-    let sp = SpanMod::copy_span(spanned.span)
+    let sp = spanned.span
     let expr = spanned.value
     let self_is_parens = match expr {
         Expr::Unit | Expr::TupleExpr(_) | Expr::MappedTuple(_, _, _) -> true
@@ -2652,10 +2646,10 @@ fn print_unary(mut pr: Printer, op: Name, value: ExprId) -> DocId {
 fn print_in_expr(mut pr: Printer, value: ExprId, target: InTarget, sp: Span) -> DocId {
     let prefix = DocMod::text(mut pr.arena, "in")
     let target_span = match target {
-        InTarget::RangeTarget(_, _, _, rsp) -> SpanMod::copy_span(rsp)
-        InTarget::ExprTarget(e) -> SpanMod::copy_span(Arena::expr(ref pr.ast, e).span)
+        InTarget::RangeTarget(_, _, _, rsp) -> rsp
+        InTarget::ExprTarget(e) -> Arena::expr(ref pr.ast, e).span
     }
-    let val_sp = SpanMod::copy_span(Arena::expr(ref pr.ast, value).span)
+    let val_sp = Arena::expr(ref pr.ast, value).span
     let val_doc = print_expr(mut pr, value)
     let target_doc = print_in_target(mut pr, target)
     let items: []SpannedDoc = [
@@ -2706,7 +2700,7 @@ fn print_record_expr(
     let mut items: []SpannedDoc = []
     recur 0..len(fields) as i {
         let f = fields[i]
-        let fsp = SpanMod::copy_span(f.name.span)
+        let fsp = f.name.span
         let fdoc = print_value_field(mut pr, f)
         Array::push(mut items, SpannedDoc.{ span: fsp, doc: fdoc })
         recur(i + 1)
@@ -2714,7 +2708,7 @@ fn print_record_expr(
     if let Some(spread_id) = spread {
         let dots = DocMod::text(mut pr.arena, "..")
         let expr_doc = print_expr(mut pr, spread_id)
-        let ssp = SpanMod::copy_span(Arena::expr(ref pr.ast, spread_id).span)
+        let ssp = Arena::expr(ref pr.ast, spread_id).span
         Array::push(
             mut items,
             SpannedDoc.{ span: ssp, doc: DocMod::concat(mut pr.arena, [dots, expr_doc]) },
@@ -2745,7 +2739,7 @@ fn print_expr_items(mut pr: Printer, via items: []ExprId) -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
     recur 0..len(items) as i {
         let e = items[i]
-        let esp = SpanMod::copy_span(Arena::expr(ref pr.ast, e).span)
+        let esp = Arena::expr(ref pr.ast, e).span
         let doc = print_expr(mut pr, e)
         Array::push(mut docs, SpannedDoc.{ span: esp, doc })
         recur(i + 1)
@@ -2757,7 +2751,7 @@ fn print_arg_items(mut pr: Printer, via args: []Argument) -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
     recur 0..len(args) as i {
         let a = args[i]
-        let asp = SpanMod::copy_span(Arena::expr(ref pr.ast, a.value).span)
+        let asp = Arena::expr(ref pr.ast, a.value).span
         let doc = print_argument(mut pr, a)
         Array::push(mut docs, SpannedDoc.{ span: asp, doc })
         recur(i + 1)
@@ -2851,13 +2845,10 @@ fn print_recur_jump(mut pr: Printer, via args: []RecurArg, sp: Span) -> DocId {
     let mut docs: []SpannedDoc = []
     recur 0..len(args) as i {
         let arg = args[i]
-        let end_span = SpanMod::copy_span(Arena::expr(ref pr.ast, arg.value).span)
+        let end_span = Arena::expr(ref pr.ast, arg.value).span
         let start_span = match arg.name {
-            Some(n) -> SpanMod::copy_span(n.span)
-            None -> match arg.mode_span {
-                Some(ms) -> SpanMod::copy_span(ms)
-                None -> SpanMod::copy_span(end_span)
-            }
+            Some(n) -> n.span
+            None -> arg.mode_span ?? end_span
         }
         let mut aparts: []DocId = []
         if let Some(nm) = arg.name {
@@ -2884,7 +2875,7 @@ fn print_recur_jump(mut pr: Printer, via args: []RecurArg, sp: Span) -> DocId {
 
 fn print_block(mut pr: Printer, id: ExprId, always_multiline: bool) -> DocId {
     let spanned = Arena::expr(ref pr.ast, id)
-    let sp = SpanMod::copy_span(spanned.span)
+    let sp = spanned.span
     let Expr::Block(statements, helpers) = spanned.value else {
         return print_expr(mut pr, id)
     }
@@ -3081,7 +3072,7 @@ fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
                     mut rev_steps,
                     PipeStep.{
                         kind: PipeStepKind::CallStep(mode, target, propagate),
-                        pipe_span: SpanMod::copy_span(pipe_span),
+                        pipe_span,
                     },
                 )
                 recur(iter + 1, value)
@@ -3091,7 +3082,7 @@ fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
                     mut rev_steps,
                     PipeStep.{
                         kind: PipeStepKind::InStep(target),
-                        pipe_span: SpanMod::copy_span(pipe_span),
+                        pipe_span,
                     },
                 )
                 recur(iter + 1, value)
@@ -3111,9 +3102,9 @@ fn finish_pipeline_chain(
     ref rev_steps: []PipeStep,
 ) -> DocId {
     let ns = len(ref rev_steps)
-    let root_span = SpanMod::copy_span(Arena::expr(ref pr.ast, root_id).span)
+    let root_span = Arena::expr(ref pr.ast, root_id).span
     let root_doc = print_expr(mut pr, root_id)
-    let top_span = SpanMod::copy_span(Arena::expr(ref pr.ast, top).span)
+    let top_span = Arena::expr(ref pr.ast, top).span
     let force_break = (ns >= 2 && Tokens::has_newline_in_span(ref pr.source, top_span)) ||
         Comments::has_comment_in(ref pr.comments, root_span.end, top_span.end)
 
@@ -3172,7 +3163,7 @@ fn is_huggable_arg(ref ast: Ast, expr_id: ExprId) -> bool {
 }
 
 fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -> DocId {
-    let callee_span = SpanMod::copy_span(Arena::expr(ref pr.ast, callee).span)
+    let callee_span = Arena::expr(ref pr.ast, callee).span
     let callee_doc = print_expr(mut pr, callee)
     let na = len(args)
 
@@ -3187,7 +3178,7 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
                     let mut init_items: []SpannedDoc = []
                     recur 0..(na - 1) as i {
                         let a = args[i]
-                        let asp = SpanMod::copy_span(Arena::expr(ref pr.ast, a.value).span)
+                        let asp = Arena::expr(ref pr.ast, a.value).span
                         let adoc = print_argument(mut pr, a)
                         Array::push(mut init_items, SpannedDoc.{ span: asp, doc: adoc })
                         recur(i + 1)
@@ -3337,14 +3328,14 @@ fn print_if(
     Array::push(mut parts, print_condition(mut pr, condition))
     Array::push(mut parts, DocMod::text(mut pr.arena, " "))
 
-    let yes_span = SpanMod::copy_span(Arena::expr(ref pr.ast, yes).span)
+    let yes_span = Arena::expr(ref pr.ast, yes).span
     let no_has_nl = match no {
         Some(n) -> Tokens::has_newline_in_span(ref pr.source, Arena::expr(ref pr.ast, n).span)
         None -> false
     }
     let total_span = match no {
         Some(n) -> SpanMod::join(yes_span, Arena::expr(ref pr.ast, n).span)
-        None -> SpanMod::copy_span(yes_span)
+        None -> yes_span
     }
     let force_multiline = Tokens::has_newline_in_span(ref pr.source, yes_span) || no_has_nl ||
         sat_sub(total_span.end, total_span.start) > 80
@@ -3442,7 +3433,7 @@ fn print_match_arm(mut pr: Printer, arm: MatchArm) -> DocId {
     }
 }
 
-fn guard_arm_span(ref pr: Printer, arm: GuardArm) -> new Span {
+fn guard_arm_span(ref pr: Printer, arm: GuardArm) -> Span {
     match arm {
         GuardArm::Wildcard(e) -> {
             let e_span = Arena::expr(ref pr.ast, e).span

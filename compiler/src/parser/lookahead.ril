@@ -19,7 +19,7 @@ pub type ParenScan = .{
     has_type_only: bool,
 }
 
-fn kind_at(via p: Parser, idx: int) &return(p) -> new ?Kind {
+fn kind_at(via p: Parser, idx: int) -> new ?Kind {
     State::token_at(p, idx)?.kind
 }
 

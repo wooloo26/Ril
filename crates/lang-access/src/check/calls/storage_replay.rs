@@ -180,7 +180,7 @@ impl Analyzer<'_> {
                 } else {
                     member.clone()
                 };
-                self.prune_observed_store(&parent, &coordinate, &mut value, entry.span);
+                self.prune_observed_store(&parent, &coordinate, &mut value);
                 let place = parent.slot_projection(coordinate);
                 self.apply_storage_member(
                     ctx,

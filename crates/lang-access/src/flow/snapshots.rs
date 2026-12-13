@@ -48,7 +48,17 @@ impl Datum {
                 }
             });
         }
+        // If the call creates allocations in both its return value(s) and a storage update
+        // to a caller slot, number them so distinct allocations do not collapse onto the same
+        // unnumbered call-site `Region` prefix and falsely overlap at exit promotion.
+        let has_return_alloc = regions
+            .values()
+            .any(|occs| occs.iter().any(|(output, ..)| *output < return_count));
+        let has_update_alloc = regions
+            .values()
+            .any(|occs| occs.iter().any(|(output, ..)| *output >= return_count));
         if !force_mark
+            && !(has_return_alloc && has_update_alloc)
             && !values
                 .iter()
                 .any(|value| value.has_array_layout() || value.creates_environment())

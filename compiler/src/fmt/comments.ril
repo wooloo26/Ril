@@ -151,7 +151,7 @@ pub fn build(
             Array::push(
                 mut comments,
                 Comment.{
-                    span: SpanMod::copy_span(triv.span),
+                    span: triv.span,
                     text: raw,
                     line,
                     is_trailing,
@@ -173,7 +173,7 @@ pub fn peek(ref store: CommentStore) -> new ?Comment {
         let c = store.comments[idx]
         Some(
             Comment.{
-                span: SpanMod::copy_span(c.span),
+                span: c.span,
                 text: c.text,
                 line: c.line,
                 is_trailing: c.is_trailing,

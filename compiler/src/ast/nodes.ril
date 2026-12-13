@@ -24,7 +24,7 @@ pub type Path(.{
 })
 
 -- Constructs a `Path`.
-pub fn make_path(segments: []Segment, span: Span) &return(segments, span) -> new Path {
+pub fn make_path(segments: []Segment, span: Span) -> new Path {
     Path::(.{ segments, span })
 }
 
@@ -35,7 +35,7 @@ pub type Segment(.{
 })
 
 -- Constructs a `Segment`.
-pub fn make_segment(name: Name, arguments: []GenericArg) &return(name, arguments) -> new Segment {
+pub fn make_segment(name: Name, arguments: []GenericArg) -> new Segment {
     Segment::(.{ name, arguments })
 }
 

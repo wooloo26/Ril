@@ -154,11 +154,11 @@ pub type SigilModifier {
 }
 
 -- A single semantic token with its byte span and tight-left adjacency flag.
-pub type Token = .{
+pub let type Token(.{
     kind: Kind,
     span: Span,
     tight_left: bool,
-}
+})
 
 -- Trivia kind (whitespace or `--` line comment).
 pub type TriviaKind {
@@ -167,10 +167,10 @@ pub type TriviaKind {
 }
 
 -- A single non-semantic trivia item.
-pub type Trivia = .{
+pub let type Trivia(.{
     kind: TriviaKind,
     span: Span,
-}
+})
 
 -- Converts an `IdentKind` to its corresponding `Word` category.
 pub fn ident_as_word(ident: IdentKind) -> Word {
