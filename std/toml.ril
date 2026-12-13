@@ -219,11 +219,10 @@ fn parse_key_part(mut c: Bytes::Cursor) -> new !<str, str> {
     Ok(part)
 }
 
--- lint: allow(may_diverge) -- each iteration consumes a '.' and non-empty key segment within finite input
 fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
-    recur {
+    recur @diverge {
         skip_inline_ws(mut c)
         if Bytes::eat_byte(mut c, '.') {
             Array::push(mut parts, parse_key_part(mut c)?)
@@ -460,7 +459,7 @@ fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
         Some('[') -> {
             Bytes::advance(mut c)
             let mut items: []Value = []
-            recur {
+            recur @diverge {
                 skip_ws_and_comments(mut c)
                 if Bytes::eat_byte(mut c, ']') {
                     return Ok(Value::Array(items))
@@ -481,7 +480,7 @@ fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
             if Bytes::eat_byte(mut c, '}') {
                 return Ok(Value::Table(obj))
             }
-            recur {
+            recur @diverge {
                 let key = parse_key_part(mut c)?
                 skip_inline_ws(mut c)
                 if !Bytes::eat_byte(mut c, '=') {
@@ -520,11 +519,10 @@ fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
     Err("invalid TOML value '{raw}' at byte {pos}")
 }
 
--- lint: allow(may_diverge) -- each iteration consumes a TOML header or key-value line within finite input
 fn parse_entries(mut c: Bytes::Cursor) -> new !<[]Entry, str> {
     let mut entries: []Entry = []
     let init_table: []str = []
-    recur init_table as current_table, false as in_array_table {
+    recur @diverge init_table as current_table, false as in_array_table {
         skip_ws_and_comments(mut c)
         if !Bytes::is_eof(ref c) {
             if Bytes::eat(mut c, bytes"[[") {

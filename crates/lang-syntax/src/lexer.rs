@@ -513,6 +513,8 @@ pub enum SigilModifier {
     EffectIo,
     /// `@fn` (2 tokens)
     EffectFn,
+    /// `@diverge` (2 tokens)
+    RecurDiverge,
     /// `@&` open effect + open state (2 tokens, only when `&` does not start a named `&...` clause)
     EffectAndState,
 }
@@ -553,6 +555,11 @@ pub fn sigil_modifier_at(
             Kind::Keyword(Kw::Fn) => Some((SigilModifier::EffectFn, 2)),
             Kind::Ident(IdentKind::Value) if tok_slice(tokens, text, idx + 1) == Some("io") => {
                 Some((SigilModifier::EffectIo, 2))
+            }
+            Kind::Ident(IdentKind::Value)
+                if tok_slice(tokens, text, idx + 1) == Some("diverge") =>
+            {
+                Some((SigilModifier::RecurDiverge, 2))
             }
             Kind::Amp => {
                 // If `&` begins a named state clause (e.g. `@&^mut`, `@&up`), leave `@` standalone

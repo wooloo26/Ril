@@ -106,7 +106,10 @@ pub fn run(ctx: &mut LintContext<'_>) {
     if ctx.may_fire(&registry::MAY_DIVERGE) {
         let mut seen = std::collections::HashSet::new();
         for site in &analysis.behavior.direct_diverges {
-            if !ctx.is_target_file(site.span.file) || !seen.insert((site.span, site.cause)) {
+            if site.explicit
+                || !ctx.is_target_file(site.span.file)
+                || !seen.insert((site.span, site.cause))
+            {
                 continue;
             }
             let (msg, help) = match site.cause {
@@ -312,6 +315,7 @@ fn walk_expr(
             spec,
             body,
             exit,
+            ..
         } => {
             for init in inits {
                 walk_expr(ctx, env, init.value, in_loop, false);

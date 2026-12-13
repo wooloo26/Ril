@@ -18,8 +18,7 @@ use pkg/token
 
 fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
     let mut stack: []str = [root]
-    -- lint: allow(may_diverge) -- finite directory tree traversal via explicit stack
-    recur {
+    recur @diverge {
         let Some(dir) = Array::pop(mut stack) else {
             return Ok(())
         }

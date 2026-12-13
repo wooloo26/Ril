@@ -409,6 +409,16 @@ impl Checker<'_> {
                         dbm.add_le(Atom::Zero, target.clone(), -1);
                         dbm.add_le(a.clone(), target.clone(), 0);
                         dbm.add_le(b.clone(), target.clone(), 0);
+                        if dbm.lb(&b).is_some_and(|k| k >= 2) {
+                            // a >= 1, b >= 2 => a * b >= a + 1 and a * b >= 2
+                            dbm.add_le(a.clone(), target.clone(), -1);
+                            dbm.add_le(Atom::Zero, target.clone(), -2);
+                        }
+                        if dbm.lb(&a).is_some_and(|k| k >= 2) {
+                            // b >= 1, a >= 2 => a * b >= b + 1 and a * b >= 2
+                            dbm.add_le(b.clone(), target.clone(), -1);
+                            dbm.add_le(Atom::Zero, target.clone(), -2);
+                        }
                     } else if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
                         dbm.add_le(Atom::Zero, target.clone(), 0);
                     }
@@ -706,6 +716,11 @@ impl Checker<'_> {
                     if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
                         dbm.add_le(Atom::Zero, target.clone(), 0);
                         dbm.add_le(a.clone(), target.clone(), 0);
+                        if dbm.is_pos(&a) && dbm.is_pos(&b) {
+                            // a >= 1, b >= 1 => (a << b) >= a + 1 and >= 2
+                            dbm.add_le(a.clone(), target.clone(), -1);
+                            dbm.add_le(Atom::Zero, target.clone(), -2);
+                        }
                     }
                     if let Some(s) = dbm.exact(&b)
                         && (0..=120).contains(&s)

@@ -178,6 +178,19 @@ fn try_effect_completion(
     }
     let prefix = before.get(i..offset)?;
     let mut items = Vec::new();
+    let after_recur = before
+        .get(..i.saturating_sub(1))
+        .is_some_and(|pre| pre.trim_end().ends_with("recur"));
+    if after_recur {
+        if "diverge".starts_with(prefix) {
+            items.push(json!({
+                "label": "diverge",
+                "kind": 14, // Keyword
+                "detail": "Allow an unproved-termination recur loop"
+            }));
+        }
+        return Some(items);
+    }
     for (name, desc) in [("io", "Built-in I/O system effect")] {
         if name.starts_with(prefix) {
             items.push(json!({

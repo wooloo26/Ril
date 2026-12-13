@@ -119,11 +119,10 @@ pub fn reverse<T>(mut xs: [via]T) -> () {
     }
 }
 
--- lint: allow(may_diverge) -- each cycle step marks a fresh done[cur] bit in finite 0..n
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     let n = Core::len(ref xs)
     let mut done: []bool = repeat(false, n)
-    recur 0..n as start, -1 as cur {
+    recur @diverge 0..n as start, -1 as cur {
         match {
             cur < 0 -> {
                 if start < Core::len(ref done) && !done[start] {
@@ -197,7 +196,6 @@ fn merge_order_run<
 }
 
 -- Sorts `xs` in ascending order in place (stable O(n log n) merge sort; `f64` `NaN` sorts last).
--- lint: allow(may_diverge) -- width doubles each outer pass and left advances by 2*width up to n
 pub fn sort<T: Orderable>(mut xs: []T) -> () {
     let n = Core::len(ref xs)
     if n <= 1 {
@@ -225,7 +223,6 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
 }
 
 -- Sorts `xs` in place using comparator `cmp` (stable O(n log n) merge sort).
--- lint: allow(may_diverge) -- width doubles each outer pass and left advances by 2*width up to n
 pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
     let n = Core::len(ref xs)
     if n <= 1 {

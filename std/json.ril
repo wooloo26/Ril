@@ -74,7 +74,6 @@ fn parse_unicode_escape(mut c: Bytes::Cursor) -> new !<str, str> {
     Ok(String::from_scalar(full) ?? "")
 }
 
--- lint: allow(may_diverge) -- each iteration consumes one byte or escape sequence within finite input
 fn parse_string(mut c: Bytes::Cursor) -> new !<str, str> {
     let start = Bytes::pos(ref c)
     if !Bytes::eat_byte(mut c, '"') {
@@ -84,7 +83,7 @@ fn parse_string(mut c: Bytes::Cursor) -> new !<str, str> {
     let n = len(data)
     let mut b = String::builder()
     let init_pos = Bytes::pos(ref c)
-    recur init_pos as pos, init_pos as seg_start
+    recur @diverge init_pos as pos, init_pos as seg_start
     where
         (0 <= pos && pos <= n)
     {
@@ -200,7 +199,7 @@ fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
         if Bytes::eat_byte(mut c, ']') {
             return Ok(Value::Array(items))
         }
-        recur {
+        recur @diverge {
             Array::push(mut items, parse_value(mut c)?)
             skip_ws(mut c)
             match {
@@ -217,7 +216,7 @@ fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
         if Bytes::eat_byte(mut c, '}') {
             return Ok(Value::Object(obj))
         }
-        recur {
+        recur @diverge {
             skip_ws(mut c)
             let key = parse_string(mut c)?
             skip_ws(mut c)

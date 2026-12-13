@@ -149,6 +149,7 @@ pub struct DirectBehaviorSite {
     pub enclosing_fn: Option<DefinitionId>,
     pub cause: WitnessCause,
     pub detail: Option<String>,
+    pub explicit: bool,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -149,6 +149,7 @@ diagnostic_codes! {
     (E0706, SignatureTypeNotInSignatureWhereError),
     (E0707, InvalidControlTransferContextError),
     (E0708, InvalidMetadataPlacementError),
+    (E0709, UnprovedLoopTerminationError),
     (E0712, InvalidPropagationOperandError),
     (E0713, IncompatiblePropagationTargetError),
     (E0714, InvalidFallbackOperandError),

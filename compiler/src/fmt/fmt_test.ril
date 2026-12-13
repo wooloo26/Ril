@@ -208,6 +208,21 @@ fn loop_spec_where_comments_and_unified_diff() -> () {
     let diff = Fmt::unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n")
     assert(String::contains(diff, "--- a/pkg/a.ril"))
     assert(String::contains(diff, "-b\n+B\n"))
+
+    let diverge_src = lines(
+        [
+            "fn spin(n: int) -> int {{",
+            "    recur @diverge n as x {{",
+            "        if x == 0 {{",
+            "            0",
+            "        }} else {{",
+            "            recur(x - 1)",
+            "        }}",
+            "    }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(diverge_src), diverge_src)
 }
 
 fn next_rand(seed: int) -> int {

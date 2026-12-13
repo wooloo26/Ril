@@ -18,7 +18,7 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
         fn narrow_or(x: ?int) -> bool { x == None || x > 5 }
 
         fn exit_from_let_else(xs: []?int) -> int {
-            recur 0 as i {
+            recur @diverge 0 as i {
                 let Some(Some(v)) = xs?[i] else { return i }
                 let _ = v
                 recur(i + 1)

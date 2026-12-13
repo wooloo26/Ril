@@ -523,6 +523,7 @@ impl<'a> Collector<'a> {
                                 enclosing_fn: ctx.enclosing_fn,
                                 cause: WitnessCause::BigShift,
                                 detail: Some("unbounded left shift allocation".into()),
+                                explicit: false,
                             });
                         }
                     }
@@ -633,6 +634,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::RecurLoop {
+                allow_diverge,
                 inits,
                 spec,
                 body,
@@ -657,7 +659,12 @@ impl<'a> Collector<'a> {
                         span,
                         enclosing_fn: ctx.enclosing_fn,
                         cause: WitnessCause::Loop,
-                        detail: Some("unproved `recur` loop".into()),
+                        detail: Some(if *allow_diverge {
+                            "explicit `recur @diverge` loop".into()
+                        } else {
+                            "unproved `recur` loop".into()
+                        }),
+                        explicit: *allow_diverge,
                     });
                 }
                 self.walk_block(ctx, &[], &spec.helpers, span, all_fns);

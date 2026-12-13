@@ -230,10 +230,9 @@ fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd,
     }
 }
 
--- lint: allow(may_diverge) -- explicit stack traversal over finite DocArena DAG
 fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> bool {
     let mut stack: []Cmd = [extra]
-    recur start_rem as remaining, len(ref initial) as next_outer {
+    recur @diverge start_rem as remaining, len(ref initial) as next_outer {
         if remaining < 0 {
             return false
         }
@@ -405,7 +404,6 @@ fn trim_end_spaces_and_newlines(s: str) -> str {
 }
 
 -- Renders `root` from `arena` into canonical LF-terminated text.
--- lint: allow(may_diverge) -- explicit stack traversal over finite DocArena DAG
 pub fn render(ref arena: DocArena, root: DocId) -> str {
     let mut chunks: []str = []
     let mut suffixes: []SuffixItem = []
@@ -415,7 +413,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
     var pending_newlines = 0
     var pending_indent = 0
 
-    recur {
+    recur @diverge {
         if len(ref stack) == 0 && len(ref suffixes) > 0 {
             requeue_suffixes(mut stack, mut suffixes)
         }

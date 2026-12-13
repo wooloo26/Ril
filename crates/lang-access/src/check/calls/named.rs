@@ -619,7 +619,10 @@ impl<'program> Analyzer<'program> {
         ) || crate::check::results::carries_result(
             self.program,
             self.hir_scope(ctx),
-            self.ty(span),
+            self.program
+                .propagation_inputs
+                .get(&span)
+                .unwrap_or_else(|| self.ty(span)),
         ) || crate::check::higher_order::carries_callable(self.program, self.ty(span))
         {
             self.function(fun, ledger);
@@ -643,7 +646,12 @@ impl<'program> Analyzer<'program> {
                     }
                 }
                 if !fun.generics.is_empty() {
-                    let result_ty = self.ty(span).clone();
+                    let result_ty = self
+                        .program
+                        .propagation_inputs
+                        .get(&span)
+                        .unwrap_or_else(|| self.ty(span))
+                        .clone();
                     self.prune_immutable_members(&result_ty, &mut result, span);
                 }
                 return result;

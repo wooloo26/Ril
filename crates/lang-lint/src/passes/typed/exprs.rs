@@ -488,6 +488,7 @@ pub(super) fn walk_expr(
             spec,
             body,
             exit,
+            ..
         } => {
             super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
             for init in inits {

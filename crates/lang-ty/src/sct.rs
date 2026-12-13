@@ -112,12 +112,19 @@ impl SctMatrix {
 }
 
 #[derive(Clone)]
+pub(super) enum NonAdvancingHint {
+    StalledCursor { arg_span: Span, cursor_name: String },
+    IdentityJump { jump_span: Span },
+}
+
+#[derive(Clone)]
 pub(super) struct RecurTerminationTrack {
     pub(super) jump_count: usize,
     pub(super) invalid_jump: bool,
     pub(super) has_rank: bool,
     pub(super) rank_all_ok: bool,
     pub(super) matrices: Vec<SctMatrix>,
+    pub(super) hints: Vec<NonAdvancingHint>,
 }
 
 impl Default for RecurTerminationTrack {
@@ -128,6 +135,7 @@ impl Default for RecurTerminationTrack {
             has_rank: false,
             rank_all_ok: true,
             matrices: Vec::new(),
+            hints: Vec::new(),
         }
     }
 }

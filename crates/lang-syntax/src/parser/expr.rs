@@ -651,6 +651,31 @@ impl Parser<'_> {
                     })?;
                     Expr::RecurJump { args }
                 } else {
+                    let mut allow_diverge = false;
+                    if self.current().kind == Kind::At {
+                        let is_tight_diverge = self.peek_token(1).is_some_and(|t| {
+                            t.tight_left
+                                && t.kind == Kind::Ident(IdentKind::Value)
+                                && self.next_text() == "diverge"
+                        });
+                        if !is_tight_diverge {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "expected '@diverge' after 'recur'",
+                            ));
+                        }
+                        self.bump();
+                        self.bump();
+                        allow_diverge = true;
+                        if self.tight("(") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
+                            ));
+                        }
+                    }
                     self.skip_lines();
                     let mut inits = Vec::new();
                     if !self.is("{") && !self.is("where") {
@@ -710,6 +735,7 @@ impl Parser<'_> {
                         None
                     };
                     Expr::RecurLoop {
+                        allow_diverge,
                         inits,
                         spec,
                         body,

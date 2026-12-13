@@ -234,8 +234,8 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
         "    x << k\n",
         "}\n",
         "\n",
-        "pub fn bad_loop(x: int) -> int {\n",
-        "    recur x as v {\n",
+        "pub fn explicit_diverge_loop(x: int) -> int {\n",
+        "    recur @diverge x as v {\n",
         "        if v == 0 { 0 } else { recur(v + 1) }\n",
         "    }\n",
         "}\n",
@@ -280,8 +280,8 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
     );
     assert_eq!(
         diverges.len(),
-        2,
-        "expected 2 may_diverge hits (bad_rec + bad_loop), got: {diverges:?}"
+        1,
+        "expected 1 may_diverge hit (bad_rec only; explicit recur @diverge is exempt), got: {diverges:?}"
     );
     assert!(
         diverges
@@ -299,10 +299,8 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
         "}\n",
         "\n",
         "-- lint: allow(all)\n",
-        "pub fn bare_all_loop(x: int) -> int {\n",
-        "    recur x as v {\n",
-        "        if v == 0 { 0 } else { recur(v + 1) }\n",
-        "    }\n",
+        "pub fn bare_all_rec(x: int) -> int {\n",
+        "    if x == 0 { 0 } else { bare_all_rec(x + 1) }\n",
         "}\n",
     );
     let bare_report = run(bare_src, &LintConfig::default())?;

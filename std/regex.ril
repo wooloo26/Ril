@@ -167,7 +167,6 @@ fn finish_alts(mut nodes: []Node, alts: []int) -> int {
     }
 }
 
--- lint: allow(may_diverge) -- every match arm strictly advances pos within finite pattern bytes
 fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     let mut nodes: []Node = []
     let mut alt_stack: [][]int = []
@@ -176,7 +175,7 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     var mut cur_seq: []int = []
     let n = len(pat)
 
-    recur 0 as pos {
+    recur @diverge 0 as pos {
         if in(pos, 0..n) {
             let ch = pat[pos]
             match ch {
@@ -275,12 +274,11 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     Ok((nodes, root))
 }
 
--- lint: allow(may_diverge) -- explicit worklist traverses finite acyclic regex AST nodes
 fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
     let mut out: []Inst = []
     let mut work: []EmitOp = [EmitOp::Visit(root)]
 
-    recur {
+    recur @diverge {
         if let Some(op) = Array::pop(mut work) {
             match op {
                 EmitOp::Visit(id) -> emit_visit(id)
@@ -481,7 +479,6 @@ pub fn is_match(re: Regex, text: str) -> bool {
     } else {
         false
     }
--- lint: allow(may_diverge) -- visited[pc] == gen visits each instruction at most once per step
 where
     fn push_stack(val: int, sp: int) &up(mut stack) -> int {
         if in(sp, 0..len(ref stack)) {
@@ -494,8 +491,7 @@ where
 
     fn add_state(start_pc: int, pos: int, mut list: []int) &up(mut visited, mut stack, gen) -> () {
         let init_sp = push_stack(start_pc, 0)
-        -- lint: allow(may_diverge) -- visited[pc] == gen visits each instruction at most once per step
-        recur init_sp as sp {
+        recur @diverge init_sp as sp {
             if sp > 0 && sp - 1 < len(ref stack) {
                 let next_sp = sp - 1
                 let pc = stack[next_sp]

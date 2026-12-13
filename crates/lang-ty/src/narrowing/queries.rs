@@ -111,7 +111,10 @@ impl Checker<'_> {
             }
             Expr::Unary { op, value } if op.value == "-" => self.is_int_expr_in(file, *value),
             Expr::Binary { op, left, right }
-                if matches!(op.value.as_str(), "+" | "-" | "*" | "/" | "%") =>
+                if matches!(
+                    op.value.as_str(),
+                    "+" | "-" | "*" | "/" | "%" | "<<" | ">>" | "&" | "|" | "^"
+                ) =>
             {
                 self.is_int_expr_in(file, *left) && self.is_int_expr_in(file, *right)
             }

@@ -119,6 +119,7 @@ pub(super) fn check_recur_lints(
         spec,
         body,
         exit,
+        ..
     } = &spanned.value
     else {
         return;

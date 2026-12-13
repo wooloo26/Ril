@@ -142,6 +142,7 @@ impl<'a> Collector<'a> {
                     enclosing_fn,
                     cause: WitnessCause::DeferDoublePanic,
                     detail: Some("panic in defer during unwind".into()),
+                    explicit: false,
                 });
             }
             if self.program.hir.is_stdlib_file(defer_span.file) {
@@ -175,6 +176,7 @@ impl<'a> Collector<'a> {
                     enclosing_fn,
                     cause: WitnessCause::DeferDoublePanic,
                     detail: Some("panicking callback invoked in callee defer".into()),
+                    explicit: false,
                 });
             }
         }

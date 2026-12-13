@@ -15,8 +15,7 @@ impl Checker<'_> {
         env: &mut Env,
         inits: &[syntax::RecurInit],
         spec: &syntax::LoopSpec,
-        body: ExprId,
-        exit: Option<ExprId>,
+        (allow_diverge, body, exit): (bool, ExprId, Option<ExprId>),
         ctx: &mut super::ExprCheckCtx<'_>,
     ) -> Ty {
         let super::ExprCheckCtx {
@@ -25,6 +24,13 @@ impl Checker<'_> {
             check_tail,
             ref mut tail_checked_inside,
         } = *ctx;
+        if allow_diverge && env.ctx.phase == crate::env::Phase::TypeEval {
+            self.error(
+                Code::E0810,
+                span,
+                "'recur @diverge' is not allowed inside erased type functions",
+            );
+        }
         use crate::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
         use crate::dbm::{Atom, Place};
 
@@ -650,6 +656,38 @@ impl Checker<'_> {
             }
             if track.is_terminating() {
                 self.proofs.proved_terminating_loops.insert(span);
+            } else if !allow_diverge && !env.flags.shadow && !(track.has_rank && !track.rank_all_ok)
+            {
+                let mut diag = lang_source::diag::Diagnostic::error(
+                    Code::E0709,
+                    span,
+                    "recur loop is not proved to terminate; use a bounded cursor, add 'where Rank<...>', or mark explicitly as 'recur @diverge'",
+                );
+                if let Some(crate::sct::NonAdvancingHint::StalledCursor {
+                    arg_span,
+                    cursor_name,
+                }) = track
+                    .hints
+                    .iter()
+                    .find(|h| matches!(h, crate::sct::NonAdvancingHint::StalledCursor { .. }))
+                {
+                    diag = diag.with_label(
+                        *arg_span,
+                        format!(
+                            "cursor '{cursor_name}' does not strictly advance toward its upper bound; did you mean '{cursor_name} + 1'?"
+                        ),
+                    );
+                } else if let Some(crate::sct::NonAdvancingHint::IdentityJump { jump_span }) = track
+                    .hints
+                    .iter()
+                    .find(|h| matches!(h, crate::sct::NonAdvancingHint::IdentityJump { .. }))
+                {
+                    diag = diag.with_label(
+                        *jump_span,
+                        "recur(...) jump passes all loop state unchanged",
+                    );
+                }
+                self.diagnostics.push(diag);
             }
         }
 
@@ -927,6 +965,17 @@ impl Checker<'_> {
         varying_roots.extend(frame.all_state_defs.iter().copied());
         let mut inv_val_updates: Vec<(DefinitionId, Option<ExprId>)> = Vec::new();
         let mut inv_len_updates: Vec<(DefinitionId, Option<ExprId>)> = Vec::new();
+        let mut stalled_cursor: Option<(Span, String)> = None;
+        let mut all_identity = !frame.slots.is_empty();
+        let jump_file = env.ctx.file;
+        let expr_resolves_to = |checker: &Self, expr_id: ExprId, target: Option<DefinitionId>| {
+            target.is_some_and(|def| {
+                matches!(
+                    &checker.ast(jump_file).expr(expr_id).value,
+                    Expr::Path(p) if checker.resolve(p.span) == Some(def)
+                )
+            })
+        };
 
         for (slot_idx, (update, slot)) in resolved.into_iter().zip(frame.slots.iter()).enumerate() {
             if let Some(rs) = &slot.is_range {
@@ -939,6 +988,9 @@ impl Checker<'_> {
                             sct_mat.set(slot_idx * 2, slot_idx * 2, SctRel::Le);
                         }
                         ResolvedSlot::Value(arg, arg_span) => {
+                            if !expr_resolves_to(self, arg, rs.lo_def) {
+                                all_identity = false;
+                            }
                             let arg_ty = self.expr(env, arg, Some(&slot.ty));
                             self.require(env, arg_span, &arg_ty, &slot.ty);
                             if !env.flags.shadow
@@ -972,6 +1024,12 @@ impl Checker<'_> {
                                     sct_mat.set(slot_idx * 2, slot_idx * 2, SctRel::Lt);
                                 } else {
                                     sct_mat.set(slot_idx * 2, slot_idx * 2, SctRel::Le);
+                                    if stalled_cursor.is_none() {
+                                        stalled_cursor = Some((
+                                            arg_span,
+                                            self.hir.definition(ld).name.value.clone(),
+                                        ));
+                                    }
                                 }
                                 inv_val_updates.push((ld, Some(arg)));
                             }
@@ -995,6 +1053,11 @@ impl Checker<'_> {
                             inclusive,
                             arg_span,
                         } => {
+                            if lo.is_some_and(|(s, _)| !expr_resolves_to(self, s, rs.lo_def))
+                                || hi.is_some_and(|(e, _)| !expr_resolves_to(self, e, rs.hi_def))
+                            {
+                                all_identity = false;
+                            }
                             if inclusive.is_some_and(|inc| inc != rs.inclusive) {
                                 self.error(
                                     Code::E0301,
@@ -1093,7 +1156,7 @@ impl Checker<'_> {
                             let cur_dbm = &env.flow.refinements.dbm;
                             if !cur_dbm.unsat && slot.ty.erased_base() == Ty::Int {
                                 let cur = Atom::Val(Place::local(def_id));
-                                if cur_dbm.entails_le(&Atom::Zero, &cur, 0) {
+                                if cur_dbm.has_lower_bound_atom(&cur, &varying_roots) {
                                     sct_mat.set(slot_idx * 2, slot_idx * 2, SctRel::Le);
                                 }
                                 sct_mat.set(slot_idx * 2 + 1, slot_idx * 2 + 1, SctRel::Le);
@@ -1107,6 +1170,9 @@ impl Checker<'_> {
                         }
                     }
                     ResolvedSlot::Value(arg, arg_span) => {
+                        if !expr_resolves_to(self, arg, slot.simple_def) {
+                            all_identity = false;
+                        }
                         let arg_ty = self.expr(env, arg, Some(&slot.ty));
                         self.require(env, arg_span, &arg_ty, &slot.ty);
                         if !env.flags.shadow
@@ -1131,7 +1197,7 @@ impl Checker<'_> {
                                         && let Some(src_def) = src_slot.simple_def
                                     {
                                         let src_atom = Atom::Val(Place::local(src_def));
-                                        if arg_dbm.entails_le(&Atom::Zero, &src_atom, 0) {
+                                        if arg_dbm.has_lower_bound_atom(&src_atom, &varying_roots) {
                                             if arg_dbm.entails_le(&next_atom, &src_atom, -1) {
                                                 sct_mat.set(src_idx * 2, slot_idx * 2, SctRel::Lt);
                                             } else if arg_dbm.entails_le(&next_atom, &src_atom, 0) {
@@ -1218,6 +1284,7 @@ impl Checker<'_> {
         }
 
         // Re-verify explicit loop invariants and `where Rank<...>` termination measures for the next iteration state.
+        let post_unsat = post_env.flow.refinements.dbm.unsat;
         let mut jump_rank_ok = true;
         if (!frame.invariants.is_empty() || !frame.rank_measures.is_empty())
             && !env.flags.shadow
@@ -1336,11 +1403,27 @@ impl Checker<'_> {
             );
         }
 
-        if let Some(track) = self.proof_scratch.recur_sct.get_mut(&frame.loop_span) {
+        if let Some(track) = self.proof_scratch.recur_sct.get_mut(&frame.loop_span)
+            && !post_unsat
+        {
             track.jump_count += 1;
             if !jump_rank_ok {
                 track.rank_all_ok = false;
                 track.invalid_jump = true;
+            }
+            if !frame.slots.is_empty() && !sct_mat.has_strict_diagonal() {
+                if let Some((arg_span, cursor_name)) = stalled_cursor {
+                    track
+                        .hints
+                        .push(crate::sct::NonAdvancingHint::StalledCursor {
+                            arg_span,
+                            cursor_name,
+                        });
+                } else if all_identity {
+                    track
+                        .hints
+                        .push(crate::sct::NonAdvancingHint::IdentityJump { jump_span: span });
+                }
             }
             track.matrices.push(sct_mat);
         }
@@ -1377,7 +1460,8 @@ impl Checker<'_> {
                     && (matches!(
                         self.checker.hir.intrinsic(def_id),
                         Some(Intrinsic::ArrayPop | Intrinsic::MapPopEntry | Intrinsic::MapRemove)
-                    ) || self.checker.is_array_stdlib_callee(def_id, "remove"))
+                    ) || self.checker.is_array_stdlib_callee(def_id, "remove")
+                        || self.checker.is_array_stdlib_callee(def_id, "pop_front"))
                     && let Some(arg0) = first_arg
                     && let Expr::Path(ap) = &ast.expr(arg0).value
                     && let Some(root) = self.checker.resolve(ap.span)

@@ -311,8 +311,7 @@ fn build_raw_end(hashes: int) -> bytes {
 
 fn scan_raw(mut st: LexerState, start: int, hashes: int, is_bytes: bool) -> new !<(), Diagnostic> {
     let end_pat = build_raw_end(hashes)
-    -- lint: allow(may_diverge) -- cursor advances by >= 1 byte per iteration until EOF
-    recur {
+    recur @diverge {
         if Bytes::is_eof(ref st.cur) {
             return Err(make_err(ref st, Code::E0107, start, "unterminated raw literal"))
         }
@@ -333,8 +332,7 @@ fn scan_raw(mut st: LexerState, start: int, hashes: int, is_bytes: bool) -> new 
 }
 
 fn scan_bytes(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
-    -- lint: allow(may_diverge) -- cursor advances by >= 1 byte per iteration until EOF
-    recur {
+    recur @diverge {
         let offset = Bytes::pos(ref st.cur)
         if Bytes::is_eof(ref st.cur) {
             return Err(make_err(ref st, Code::E0107, start, "unterminated byte literal"))
@@ -392,8 +390,7 @@ fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
     if next_cp < 0 || next_cp == '\n' || next_cp == '\r' {
         return Err(make_err(ref st, Code::E0107, start, "unterminated character literal"))
     }
-    -- lint: allow(may_diverge) -- cursor advances by >= 1 byte per iteration until EOL/quote
-    recur {
+    recur @diverge {
         let (c, _) = peek_cp(ref st)
         if c < 0 || c == '\n' || c == '\r' {
             return Err(
@@ -422,8 +419,7 @@ fn scan_char_lit(mut st: LexerState, start: int) -> new !<(), Diagnostic> {
 
 fn scan_string_mode(mut st: LexerState) -> new !<(), Diagnostic> {
     let chunk = Bytes::pos(ref st.cur)
-    -- lint: allow(may_diverge) -- cursor advances by >= 1 byte per iteration until quote/EOL/EOF
-    recur {
+    recur @diverge {
         if Bytes::is_eof(ref st.cur) {
             let start = match top_mode(ref st) {
                 Some(LexMode::String(s)) -> s
@@ -726,8 +722,7 @@ pub fn lex_with_recovery(source: SourceFile) -> new LexOutput {
             trivia: [],
             modes: [],
         }
-        -- lint: allow(may_diverge) -- recovery guarantees cursor advances >= 1 byte per step
-        recur {
+        recur @diverge {
             if !Bytes::is_eof(ref st.cur) {
                 let before = Bytes::pos(ref st.cur)
                 let step = match top_mode(ref st) {

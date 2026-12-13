@@ -81,7 +81,7 @@ fn demo() -> str {
 | 9 | [Static Computation, Refinements, and Introspection](#static-computation-refinements-and-introspection) | `fn`/`meta`/`type` phases, refinements, 4-layer proof solver, termination SCT, `Type<T>`, `meta match`, `Meta`, and `meta(...)` |
 | 10 | [Modules, Packages, Visibility, and Prelude](#modules-packages-visibility-and-prelude) | Acyclic module DAG, imports/`pub`/`pkg`/`sub`, embedded resources, `main`, and language-coupled prelude primitives |
 | 11 | [Formal Static Semantics and Type Kernel](#formal-static-semantics-and-type-kernel) | Judgments, type equivalence, subtyping, bidirectional checking, Horn provenance rules, and `.rili` interfaces |
-| 12 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 172 `E0xxx` diagnostics |
+| 12 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 173 `E0xxx` diagnostics |
 ---
 
 ## Conformance, Abstract Machine, and Failure Model
@@ -1389,7 +1389,7 @@ IfExpr          ::= [ "meta" ] "if" ConditionChain Block
 ConditionChain  ::= ConditionItem { "&&" ConditionItem }
 ConditionItem   ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression
                   | Expression
-RecurLoopExpr   ::= "recur" [ RecurInitList ] [ LoopSpec ] Block [ "else" Block ]
+RecurLoopExpr   ::= "recur" [ "@diverge" ] [ RecurInitList ] [ LoopSpec ] Block [ "else" Block ]
 RecurInitList   ::= RecurInit { "," RecurInit } [ "," ]
 RecurInit       ::= [ "mut" | "ref" | "^mut" ] RecurArgExpr "as" RecurPattern
 RecurPattern    ::= SinglePattern [ ":" TypeExpression | StaticProof { StaticProof } ]
@@ -1784,13 +1784,9 @@ fn make_staged() -> new [2]Node {
     xs
 }
 fn edit_factory(factory: fn() -> new []Node) -> int {
-    let mut xs: [mut]Node = factory()         -- OK: 'new' qualification survives callable storage
-    if len(ref xs) > 0 {
-        xs[0].val += 1
-        xs[0].val
-    } else {
-        0
-    }
+    let mut xs: []Node = factory()            -- OK: 'new' qualification survives callable storage
+    Array::push(mut xs, Node.{ val: 3 })
+    len(ref xs)
 }
 
 fn test_returns() -> () {
@@ -1799,7 +1795,7 @@ fn test_returns() -> () {
     edit[0].val = 10
     let mut shared: [^mut; 2]Node = make_nodes()
     shared[0].val += 1
-    assert(snap[0].val == 1 && edit[0].val == 10 && edit_factory(make_staged) == 2)
+    assert(snap[0].val == 1 && edit[0].val == 10 && edit_factory(make_staged) == 3)
 }
 test_returns()
 ```
@@ -2575,7 +2571,7 @@ fn run_fifo(entry: fn() @Sched -> ()) -> () {
             }
         }
     }
-    recur {
+    recur @diverge {
         if let Some(item) = Array::pop_front(mut ready) {
             let outcome = match item {
                 TaskItem::Fresh(f) -> step_fresh(f)
@@ -3781,6 +3777,7 @@ assert(len(out.first) == 0 && out.second.v == 2 && a.v == 9)
 | **`E0706`** | [`SignatureTypeNotInSignatureWhereError`](#dual-tier-where-invariants) |
 | **`E0707`** | [`InvalidControlTransferContextError`](#conditional-and-loop-expressions) |
 | **`E0708`** | [`InvalidMetadataPlacementError`](#declaration-metadata-attributes) |
+| **`E0709`** | [`UnprovedLoopTerminationError`](#conditional-and-loop-expressions) |
 | **`E0712`** | [`InvalidPropagationOperandError`](#pipeline-and-fallible-operators) |
 | **`E0713`** | [`IncompatiblePropagationTargetError`](#pipeline-and-fallible-operators) |
 | **`E0714`** | [`InvalidFallbackOperandError`](#pipeline-and-fallible-operators) |

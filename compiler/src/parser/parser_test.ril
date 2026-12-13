@@ -202,6 +202,46 @@ fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
     Testing::eq(parse_err_code(28, "type Bad()\n", FileKind::Module), Code::E0120)
     Testing::eq(parse_err_code(29, "fn f() -> int {{ (1 + 2 }}\n", FileKind::Module), Code::E0123)
     Testing::eq(parse_err_code(31, "fn f() -> int {{ (1 + 2\n", FileKind::Module), Code::E0122)
+    Testing::eq(
+        parse_err_code(32, "fn f() -> int {{ recur @other {{ 1 }} }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(33, "fn f() -> int {{ recur @diverge() }}\n", FileKind::Module),
+        Code::E0120,
+    )
+}
+
+meta(Testing::Test)
+fn parses_recur_diverge_modifier() -> () {
+    let ast = parse_ok(
+        34,
+        "fn spin(n: int) -> int {{\n    recur @diverge n as x {{\n        if x == 0 {{ 0 }} else {{ recur(x - 1) }}\n    }}\n}}\n",
+        FileKind::Module,
+    )
+    assert(len(ast.items) == 1)
+    let StmtKind::Function(fun) = Arena::stmt(ast, ast.items[0]).value.kind else {
+        Testing::fail("expected Function")
+        return ()
+    }
+    let Some(body_id) = fun.body else {
+        Testing::fail("expected function body")
+        return ()
+    }
+    let Expr::Block(stmts, _) = Arena::expr(ast, body_id).value else {
+        Testing::fail("expected Block")
+        return ()
+    }
+    assert(len(stmts) == 1)
+    let StmtKind::ExprStmt(loop_id) = Arena::stmt(ast, stmts[0]).value.kind else {
+        Testing::fail("expected Expr stmt")
+        return ()
+    }
+    let Expr::RecurLoop(allow_diverge, _, _, _, _) = Arena::expr(ast, loop_id).value else {
+        Testing::fail("expected RecurLoop")
+        return ()
+    }
+    assert(allow_diverge)
 }
 
 meta(Testing::Test)

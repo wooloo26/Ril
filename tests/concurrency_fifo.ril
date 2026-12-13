@@ -50,7 +50,7 @@ fn run_fifo(entry: fn() @Sched @Io::Ops -> ()) @Io::Ops -> () {
             }
         }
     }
-    recur {
+    recur @diverge {
         if let Some(item) = Array::pop_front(mut ready) {
             let outcome = match item {
                 TaskItem::Fresh(f) -> step_fresh(f)

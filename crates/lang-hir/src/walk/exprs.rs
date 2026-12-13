@@ -235,6 +235,7 @@ impl Walk<'_> {
                 spec,
                 body,
                 exit,
+                ..
             } => {
                 for init in inits {
                     self.expr(init.value);

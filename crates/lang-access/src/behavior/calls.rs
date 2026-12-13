@@ -338,6 +338,7 @@ impl<'a> Collector<'a> {
             enclosing_fn: ctx.enclosing_fn,
             cause: WitnessCause::IndirectCall,
             detail,
+            explicit: false,
         });
     }
 
@@ -417,6 +418,7 @@ impl<'a> Collector<'a> {
             enclosing_fn: ctx.enclosing_fn,
             cause: WitnessCause::IndirectCall,
             detail: Some("dynamic callback".into()),
+            explicit: false,
         });
     }
 }

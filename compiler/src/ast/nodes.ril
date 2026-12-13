@@ -451,7 +451,7 @@ pub type Expr {
     MetaExpr(ExprId)
     MetaBlock([]Name, ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
-    RecurLoop([]RecurInit, LoopSpec, ExprId, ?ExprId)
+    RecurLoop(bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)
     GuardMatch(bool, []GuardArm, []StmtId)

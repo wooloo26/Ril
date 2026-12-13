@@ -182,6 +182,7 @@ fn collect_where_helper_groups_expr(
             spec,
             body,
             exit,
+            ..
         } => {
             let mut loop_locals = visible_locals.clone();
             for init in inits {

@@ -509,6 +509,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             spec,
             body,
             exit,
+            ..
         } => {
             for init in inits {
                 v.visit_recur_init(ast, init);

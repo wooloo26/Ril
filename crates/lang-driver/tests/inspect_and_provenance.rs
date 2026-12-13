@@ -399,7 +399,7 @@ fn sum_list(xs: IntList) -> int {
 }
 
 fn walk_cyclic(node: MutNode) -> int {
-    recur node as cur, 0 as acc {
+    recur @diverge node as cur, 0 as acc {
         match cur {
             MutNode::(.{ val, next: None }) -> acc + val
             MutNode::(.{ val, next: Some(nxt) }) -> recur(nxt, acc + val)
@@ -408,7 +408,7 @@ fn walk_cyclic(node: MutNode) -> int {
 }
 
 fn unbounded_count(n: int) -> int {
-    recur n as k {
+    recur @diverge n as k {
         if k != 0 {
             recur(k + 1)
         } else {
@@ -492,7 +492,7 @@ fn main() -> () {
 fn recur_ljba_sct_and_soundness_regressions() {
     let src = r#"
 fn ping_pong(a0 |> Nat, b0 |> Nat) -> int {
-    recur a0 as a, b0 as b {
+    recur @diverge a0 as a, b0 as b {
         match {
             a <= 0 || b <= 0 -> 0
             a > b -> recur(a - 1, b + 100)
@@ -513,7 +513,7 @@ fn lex_decrease(a0 |> Nat, b0 |> Nat) -> int {
 
 fn moving_upper_bound() -> int {
     var limit = 10
-    recur 0 as i {
+    recur @diverge 0 as i {
         if i < limit {
             limit += 2
             recur(i + 1)
@@ -615,7 +615,7 @@ fn drain_map(mut m: [str: int]) -> int {
 }
 
 fn defer_refill_unsound_probe(mut xs: []int) -> () {
-    recur {
+    recur @diverge {
         if let Some(v) = Array::pop(mut xs) {
             defer {
                 Array::push(mut xs, v)
@@ -627,7 +627,7 @@ fn defer_refill_unsound_probe(mut xs: []int) -> () {
 
 fn where_capture_refill_probe(init: int) -> () {
     let mut work: []int = [init]
-    recur {
+    recur @diverge {
         if let Some(v) = Array::pop(mut work) {
             refill(v)
             recur()
@@ -642,7 +642,7 @@ where
 type SharedBox = .{ ^mut items: []int }
 
 fn shared_drain_probe(^mut xs: []int) &^mut &return(^mut xs) -> new SharedBox {
-    recur {
+    recur @diverge {
         if let Some(_) = Array::pop(mut xs) {
             recur()
         }

@@ -843,6 +843,7 @@ pub enum Expr {
         no: Option<ExprId>,
     },
     RecurLoop {
+        allow_diverge: bool,
         inits: Vec<RecurInit>,
         spec: LoopSpec,
         body: ExprId,

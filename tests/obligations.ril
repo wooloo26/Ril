@@ -79,7 +79,7 @@ fn scoped() @Io::Ops -> int {
 
 -- @case synchronous_cleanup_may_diverge compile-pass
 type Handle(sub .{ id: int })
-fn close(ref _resource: Handle) -> () { recur { recur() } }
+fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ id: 1 })
     defer close(ref handle)
@@ -3728,4 +3728,119 @@ fn main() -> () {
     let cube = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     assert(get3d_horner(cube, 2, 2, 3, 1, 1, 2) == 11)
     assert(get3d_flat(cube, 2, 2, 3, 1, 0, 1) == 7)
+}
+
+-- @case recur_stalled_cursor_rejected_e0709 compile-fail E0709
+fn bad_cursor(n |> Nat) -> () {
+    recur 0..n as i {
+        recur(i)
+    }
+}
+
+-- @case recur_identity_jump_rejected_e0709 compile-fail E0709
+fn bad_identity(n |> Nat) -> () {
+    recur 0 as i {
+        if i < n {
+            recur(i)
+        }
+    }
+}
+
+-- @case recur_doubling_from_zero_rejected_e0709 compile-fail E0709
+fn bad_double(n |> Nat) -> () {
+    recur 0 as w {
+        if w < n {
+            recur(w * 2)
+        }
+    }
+}
+
+-- @case recur_diverge_in_type_fn_rejected_e0810 compile-fail E0810
+type BadTypeLoop = \n: int -> {
+    recur @diverge 0 as i {
+        if i < n { recur(i + 1) }
+    }
+    <int>
+}
+
+-- @case recur_termination_solver_upgrades_compile_and_run run-pass
+fn count_doubling(n |> Nat) -> int {
+    recur 1 as w, 0 as steps {
+        if w < n {
+            recur(w * 2, steps + 1)
+        } else {
+            steps
+        }
+    }
+}
+
+fn count_shift_doubling(n |> Nat) -> int {
+    recur 1 as w, 0 as steps {
+        if w < n {
+            recur(w << 1, steps + 1)
+        } else {
+            steps
+        }
+    }
+}
+
+fn compound_upper_bound(m |> Nat, n |> Nat) -> int {
+    recur 0 as i, 0 as acc {
+        if i + m <= n {
+            recur(i + 1, acc + 1)
+        } else {
+            acc
+        }
+    }
+}
+
+fn decrement_to_invariant_lower(lo: int, hi: int) -> int {
+    recur hi as i, 0 as acc {
+        if i > lo {
+            recur(i - 1, acc + 1)
+        } else {
+            acc
+        }
+    }
+}
+
+fn decrement_to_negative_const() -> int {
+    recur 0 as i, 0 as acc {
+        if i > -5 {
+            recur(i - 1, acc + 1)
+        } else {
+            acc
+        }
+    }
+}
+
+fn drain_fifo(mut q: []int) -> int {
+    recur 0 as sum {
+        if let Some(v) = Array::pop_front(mut q) {
+            recur(sum + v)
+        } else {
+            sum
+        }
+    }
+}
+
+meta fn meta_diverge_allowed(flag: bool) -> int {
+    recur @diverge flag as again, 0 as acc {
+        if again {
+            recur(false, acc + 1)
+        } else {
+            acc
+        }
+    }
+}
+
+fn main() -> () {
+    assert(count_doubling(16) == 4)
+    assert(count_shift_doubling(16) == 4)
+    assert(compound_upper_bound(3, 7) == 5)
+    assert(decrement_to_invariant_lower(-3, 2) == 5)
+    assert(decrement_to_negative_const() == 5)
+    let mut q = [1, 2, 3, 4]
+    assert(drain_fifo(mut q) == 10)
+    assert(meta meta_diverge_allowed(true) == 1)
 }

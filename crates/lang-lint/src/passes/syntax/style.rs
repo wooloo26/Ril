@@ -764,6 +764,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             spec,
             body,
             exit,
+            ..
         } => {
             let next_nesting = nesting + 1;
             for init in inits {

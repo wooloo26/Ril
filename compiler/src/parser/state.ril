@@ -359,8 +359,7 @@ pub fn continue_lines(mut p: Parser, via accepts: fn(ref Parser, int) @& -> bool
 -- Consumes one or more `;` or newline separators, returning `true` if any were consumed.
 pub fn separators(mut p: Parser) -> bool {
     let initial = Cursor::pos(ref p.cur)
-    -- lint: allow(may_diverge) -- cursor strictly advances by 1 token per iteration
-    recur {
+    recur @diverge {
         if at_kind(ref p, Kind::Semi) || at_kind(ref p, Kind::Newline) {
             let _ = bump_span(mut p)
             recur()
@@ -511,8 +510,7 @@ pub fn parse_list<
 ) -> infer !<[]T, Diagnostic> {
     let mut out: []T = []
     skip_lines(mut p)
-    -- lint: allow(may_diverge) -- each iteration parses a non-empty item or exits on close delimiter
-    recur {
+    recur @diverge {
         if !at_end(ref p, close_txt) {
             let item = parse_item(mut p)?
             Array::push(mut out, item)

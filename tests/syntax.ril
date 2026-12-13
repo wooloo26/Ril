@@ -171,3 +171,17 @@ where
 {
     main()
 }
+
+-- @case recur_diverge_on_jump_rejected_e0120 compile-fail E0120
+fn bad() -> () {
+    recur @diverge {
+        recur @diverge()
+    }
+}
+
+-- @case recur_unknown_at_modifier_rejected_e0120 compile-fail E0120
+fn bad() -> () {
+    recur @other {
+        recur()
+    }
+}

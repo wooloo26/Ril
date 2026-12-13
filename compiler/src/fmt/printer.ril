@@ -2559,8 +2559,8 @@ fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             DocMod::concat(mut pr.arena, ref segs)
         }
         Expr::IfExpr(is_meta, condition, yes, no) -> print_if(mut pr, is_meta, condition, yes, no)
-        Expr::RecurLoop(inits, spec, body, exit) ->
-            print_recur_loop(mut pr, inits, spec, body, exit)
+        Expr::RecurLoop(allow_diverge, inits, spec, body, exit) ->
+            print_recur_loop(mut pr, allow_diverge, inits, spec, (body, exit))
         Expr::RecurJump(args) -> print_recur_jump(mut pr, args, sp)
         Expr::MatchExpr(is_meta, mode, value, arms) ->
             print_match(mut pr, MatchSpec.{ is_meta, mode, value, arms, sp })
@@ -2793,12 +2793,16 @@ fn print_map_expr(mut pr: Printer, via entries: [](ExprId, ExprId), sp: Span) ->
 
 fn print_recur_loop(
     mut pr: Printer,
+    allow_diverge: bool,
     via inits: []RecurInit,
     spec: LoopSpec,
-    body: ExprId,
-    exit: ?ExprId,
+    body_exit: (ExprId, ?ExprId),
 ) -> DocId {
+    let (body, exit) = body_exit
     let mut parts: []DocId = [DocMod::text(mut pr.arena, "recur")]
+    if allow_diverge {
+        Array::push(mut parts, DocMod::text(mut pr.arena, " @diverge"))
+    }
     if len(inits) > 0 {
         Array::push(mut parts, DocMod::text(mut pr.arena, " "))
         recur 0..len(inits) as idx {

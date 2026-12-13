@@ -397,11 +397,12 @@ impl Checker<'_> {
                 no,
             } => self.check_if(env, *is_meta, condition, *yes, *no, &mut ctx),
             Expr::RecurLoop {
+                allow_diverge,
                 inits,
                 spec,
                 body,
                 exit,
-            } => self.check_recur_loop(env, inits, spec, *body, *exit, &mut ctx),
+            } => self.check_recur_loop(env, inits, spec, (*allow_diverge, *body, *exit), &mut ctx),
             Expr::RecurJump { args } => {
                 if check_tail {
                     ctx.tail_checked_inside = true;

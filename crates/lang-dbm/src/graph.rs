@@ -1130,8 +1130,39 @@ impl<R: RootId> Dbm<R> {
         false
     }
 
-    /// Returns `true` iff `lhs` has a finite upper bound `lhs <= rhs + c` against a loop-invariant atom `rhs`
-    /// (i.e., `Zero`, an `EntryLen`, or a `Val`/`Len` whose root is not in `varying_roots`).
+    fn is_loop_invariant_atom(
+        atom: &Atom<R>,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        match atom {
+            Atom::Zero | Atom::EntryVal(_) | Atom::EntryLen(_) | Atom::LoopBound(_) => true,
+            Atom::Val(p) | Atom::Len(p) => !varying_roots.contains(&p.root),
+            _ => false,
+        }
+    }
+
+    fn is_term_lower_bounded(
+        &self,
+        idx: usize,
+        coeff: i128,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        if self
+            .atoms
+            .get(idx)
+            .is_some_and(|atom| Self::is_loop_invariant_atom(atom, varying_roots))
+        {
+            return true;
+        }
+        if coeff > 0 {
+            self.get(0, idx).is_some()
+        } else {
+            self.get(idx, 0).is_some()
+        }
+    }
+
+    /// Returns `true` iff `lhs` has a finite loop-invariant upper bound (via direct DBM edge,
+    /// `sum_le`, or general `lin_le` where all remaining terms are loop-invariant or lower-bounded).
     pub fn has_upper_bound_atom(
         &self,
         lhs: &Atom<R>,
@@ -1144,15 +1175,76 @@ impl<R: RootId> Dbm<R> {
             return false;
         };
         for (v, atom) in self.atoms.iter().enumerate() {
-            if v == u {
-                continue;
+            if v != u
+                && Self::is_loop_invariant_atom(atom, varying_roots)
+                && self.get(u, v).is_some()
+            {
+                return true;
             }
-            let invariant = match atom {
-                Atom::Zero | Atom::EntryVal(_) | Atom::EntryLen(_) | Atom::LoopBound(_) => true,
-                Atom::Val(p) | Atom::Len(p) => !varying_roots.contains(&p.root),
-                _ => false,
-            };
-            if invariant && self.get(u, v).is_some() {
+        }
+        for &(a, b, c, _k) in &self.sum_le {
+            // a + b <= c + k
+            if a == u
+                && self.is_term_lower_bounded(b, 1, varying_roots)
+                && self.is_term_lower_bounded(c, -1, varying_roots)
+            {
+                return true;
+            }
+            if b == u
+                && self.is_term_lower_bounded(a, 1, varying_roots)
+                && self.is_term_lower_bounded(c, -1, varying_roots)
+            {
+                return true;
+            }
+        }
+        for (terms, _rhs) in &self.lin_le {
+            if terms.iter().any(|&(idx, coeff)| idx == u && coeff > 0)
+                && terms.iter().all(|&(idx, coeff)| {
+                    idx == u || self.is_term_lower_bounded(idx, coeff, varying_roots)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` iff `lhs` has a finite loop-invariant lower bound (e.g., `lhs >= const`,
+    /// `lhs >= lo`, or via `sum_le` / `lin_le` against loop-invariant or lower-bounded terms).
+    pub fn has_lower_bound_atom(
+        &self,
+        lhs: &Atom<R>,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let Some(u) = self.atom_idx(lhs) else {
+            return false;
+        };
+        for (v, atom) in self.atoms.iter().enumerate() {
+            if v != u
+                && Self::is_loop_invariant_atom(atom, varying_roots)
+                && self.get(v, u).is_some()
+            {
+                return true;
+            }
+        }
+        for &(a, b, c, _k) in &self.sum_le {
+            // a + b <= c + k => c >= a + b - k
+            if c == u
+                && self.is_term_lower_bounded(a, 1, varying_roots)
+                && self.is_term_lower_bounded(b, 1, varying_roots)
+            {
+                return true;
+            }
+        }
+        for (terms, _rhs) in &self.lin_le {
+            if terms.iter().any(|&(idx, coeff)| idx == u && coeff < 0)
+                && terms.iter().all(|&(idx, coeff)| {
+                    idx == u || self.is_term_lower_bounded(idx, coeff, varying_roots)
+                })
+            {
                 return true;
             }
         }

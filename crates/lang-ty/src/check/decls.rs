@@ -205,7 +205,7 @@ impl Checker<'_> {
                     self.locals.live.insert(param_id);
                     if p.mode == Mode::Shared {
                         self.locals.shared_live.insert(param_id);
-                    } else if p.mode == Mode::Mut {
+                    } else if matches!(p.mode, Mode::Mut | Mode::New) {
                         self.locals.exclusive_mut_locals.insert(param_id);
                     } else if p.mode == Mode::Ref
                         && !self.locals.captured_locals.contains(&param_id)

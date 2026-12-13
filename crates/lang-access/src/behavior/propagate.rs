@@ -75,6 +75,7 @@ impl<'a> Collector<'a> {
                     enclosing_fn: Some(fn_id),
                     cause: WitnessCause::Recursion,
                     detail: Some(format!("recursive call cycle in `{name}`")),
+                    explicit: false,
                 });
             }
             self.seed(
@@ -93,6 +94,7 @@ impl<'a> Collector<'a> {
                 enclosing_fn: Some(fn_id),
                 cause: WitnessCause::StackOverflow,
                 detail: Some(format!("recursive call cycle in `{name}`")),
+                explicit: false,
             });
         }
     }

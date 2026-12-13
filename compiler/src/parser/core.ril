@@ -131,7 +131,7 @@ fn parse_path(
     let start = cur_span(ref p)
     let segments = {
         let mut segments: []Segment = []
-        recur {
+        recur @diverge {
             let is_prim = match State::current(ref p).kind {
                 Kind::Primitive(_) -> primitive
                 _ -> false
@@ -281,7 +281,7 @@ fn parse_pattern_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Diagnos
         allow_typed: ctx.allow_typed,
         allow_range_bind: false,
     }
-    recur {
+    recur @diverge {
         if State::eat_text(mut p, "|") {
             State::skip_lines(mut p)
             Array::push(mut alts, parse_pattern_atom_ctx(mut p, alt_ctx)?)
@@ -591,7 +591,7 @@ fn parse_record_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
     State::skip_lines(mut p)
     let mut fields: []PatternField = []
     var rest = RecordRest::Absent
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             if State::eat_text(mut p, "..") {
                 rest =
@@ -648,7 +648,7 @@ fn parse_guarded_type_slot(
     var all_named = true
     let preds = {
         let mut preds: []RefinementPred = []
-        recur {
+        recur @diverge {
             if State::eat_text(mut p, "|>") {
                 State::skip_lines(mut p)
                 let pred = parse_refinement_pred(mut p)?
@@ -709,7 +709,7 @@ fn parse_guard_only_type(mut p: Parser) -> new !<TypeId, Diagnostic> {
     let start = cur_span(ref p)
     let preds = {
         let mut preds: []RefinementPred = []
-        recur {
+        recur @diverge {
             if State::eat_text(mut p, "|>") {
                 State::skip_lines(mut p)
                 Array::push(mut preds, parse_refinement_pred(mut p)?)
@@ -751,7 +751,7 @@ fn parse_type_refinement(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnost
     let start = SpanMod::copy_span(Arena::ty(ref p.ast, base).span)
     let preds = {
         let mut preds: []RefinementPred = []
-        recur {
+        recur @diverge {
             if State::eat_text(mut p, "|>") {
                 State::skip_lines(mut p)
                 Array::push(mut preds, parse_refinement_pred(mut p)?)
@@ -883,7 +883,7 @@ fn parse_type_union(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic> {
     let start = SpanMod::copy_span(Arena::ty(ref p.ast, first).span)
     let members = {
         let mut members: []TypeId = [first]
-        recur {
+        recur @diverge {
             if State::eat_text(mut p, "|") {
                 State::skip_lines(mut p)
                 Array::push(mut members, parse_type_prefix(mut p, pattern)?)
@@ -1206,7 +1206,7 @@ fn parse_type_postfix(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic>
     let start = cur_span(ref p)
     let ty = parse_type_atom(mut p, pattern)?
     var node = Arena::add_ty(mut p.ast, join_last(ref p, start), ty)
-    recur {
+    recur @diverge {
         if State::tight_kind(ref p, Kind::ColonColon) &&
             State::at_glue(ref p, Kind::ColonColon, Kind::Ident(IdentKind::Wildcard)) {
             State::bump_tokens(mut p, 2)
@@ -1379,7 +1379,7 @@ fn parse_type_fn_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
         any_params = true
         State::skip_lines(mut p)
     } else {
-        recur {
+        recur @diverge {
             if !State::at_end(ref p, ")") {
                 Array::push(mut params, parse_type_expr(mut p, pattern)?)
                 State::skip_lines(mut p)
@@ -1424,7 +1424,7 @@ fn try_parse_mapped_storage(mut p: Parser) -> new ?Storage {
     var mode_span = base_st.mode_span
     let mut exprs: []ExprId = []
     let modes = storage_modes()
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "[") && len(ref exprs) < 2 {
             if mode == Mode::Plain {
                 let (m, ms) = State::parse_mode_spanned(mut p, modes)
@@ -1593,7 +1593,7 @@ fn parse_nominal_or_sum_pattern(
     State::skip_lines(mut p)
     let mut variants: []SumVariantPattern = []
     var rest = false
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             if State::eat_text(mut p, "..") {
                 rest = true
@@ -1658,7 +1658,7 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
     State::skip_lines(mut p)
     let mut fields: []TypeField = []
     var tail: ?FieldTail = None
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             if State::eat_text(mut p, "..") {
                 let _ = State::eat_text(mut p, "let")
@@ -1756,7 +1756,7 @@ fn parse_mapped_mode_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
     let start = cur_span(ref p)
     let path = parse_path(mut p, Angle::ExprAngle, false)?
     var node = Arena::add_expr(mut p.ast, join_last(ref p, start), Expr::PathExpr(path))
-    recur {
+    recur @diverge {
         if State::at_kind(ref p, Kind::Dot) {
             let _ = State::bump_span(mut p)
             let (first, second) = parse_members(mut p, false)?
@@ -1952,7 +1952,7 @@ fn parse_type_pattern_path(mut p: Parser) -> new !<Path, Diagnostic> {
     let start = cur_span(ref p)
     let segments = {
         let mut segments: []Segment = []
-        recur {
+        recur @diverge {
             let is_prim = match State::current(ref p).kind {
                 Kind::Primitive(_) -> true
                 _ -> false
@@ -2010,7 +2010,7 @@ fn parse_generic_arg(mut p: Parser) -> new !<GenericArg, Diagnostic> {
     if State::is_text(ref p, "@") {
         let start = cur_span(ref p)
         let mut paths: []Path = []
-        recur {
+        recur @diverge {
             if !State::eat_text(mut p, "@") {
                 return Ok(GenericArg::EffectArg(paths, join_last(ref p, start)))
             }
@@ -2152,7 +2152,7 @@ fn parse_generic_param(mut p: Parser) -> new !<GenericParam, Diagnostic> {
                 ),
             )
         }
-        recur {
+        recur @diverge {
             Array::push(mut bound, parse_type_prefix(mut p, false)?)
             State::layout(mut p)
             if State::eat_text(mut p, "|") {
@@ -2334,7 +2334,7 @@ fn parse_expr_tail(
 ) -> new !<ExprId, Diagnostic> {
     var left = init_left
     var previous_nonassoc: ?int = None
-    recur {
+    recur @diverge {
         if !context.static_only {
             State::layout(mut p)
             State::continue_lines(mut p, \ref pr, idx -> {
@@ -2533,7 +2533,7 @@ fn parse_postfix(
     context: ExprContext,
 ) -> new !<ExprId, Diagnostic> {
     var value = init_value
-    recur {
+    recur @diverge {
         if !context.static_only {
             State::layout(mut p)
             State::continue_lines(mut p, \ref pr, idx -> {
@@ -2890,10 +2890,36 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
         })?
         return Ok(Expr::RecurJump(args))
     }
+    var allow_diverge = false
+    if State::at_kind(ref p, Kind::At) {
+        let is_tight_diverge = match State::peek_token(ref p, 1) {
+            Some(t) ->
+                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                    Token::token_text(p.source, t) == "diverge"
+            None -> false
+        }
+        if !is_tight_diverge {
+            return Err(
+                Diag::error(Code::E0120, cur_span(ref p), "expected '@diverge' after 'recur'"),
+            )
+        }
+        let _ = State::bump_span(mut p)
+        let _ = State::bump_span(mut p)
+        allow_diverge = true
+        if State::tight_text(ref p, "(") {
+            return Err(
+                Diag::error(
+                    Code::E0120,
+                    cur_span(ref p),
+                    "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
+                ),
+            )
+        }
+    }
     State::skip_lines(mut p)
     let mut inits: []RecurInit = []
     if !State::is_text(ref p, "{{") && !State::is_text(ref p, "where") {
-        recur {
+        recur @diverge {
             let started_with_paren = State::is_text(ref p, "(")
             let (mode, mode_span) = State::parse_mode_spanned(mut p, arg_modes())
             let value = parse_expression(
@@ -2943,7 +2969,7 @@ fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     } else {
         None
     }
-    Ok(Expr::RecurLoop(inits, spec, body, exit))
+    Ok(Expr::RecurLoop(allow_diverge, inits, spec, body, exit))
 }
 
 fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
@@ -3148,7 +3174,7 @@ fn parse_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic> {
     let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
     let _ = State::separators(mut p)
     let mut arms: []MatchArm = []
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             let pat = parse_pattern(mut p, true)?
             let guard = if State::eat_text(mut p, "if") {
@@ -3174,7 +3200,7 @@ fn parse_guard_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnosti
     let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
     let _ = State::separators(mut p)
     let mut arms: []GuardArm = []
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") && !State::is_text(ref p, "where") {
             let arm = if State::eat_text(mut p, "_") {
                 State::continue_lines(
@@ -3220,7 +3246,7 @@ fn parse_with_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     let start = State::open_delim(mut p, "{{", "}}", Layout::Block)?
     let _ = State::separators(mut p)
     let mut handlers: []Handler = []
-    recur {
+    recur @diverge {
         if Lookahead::is_handler_arm(ref p) {
             Array::push(mut handlers, parse_handler(mut p)?)
             if State::separators(mut p) {
@@ -3267,7 +3293,7 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
         has_let = true
     }
     Array::push(mut items, first_item)
-    recur {
+    recur @diverge {
         if State::at_kind(ref p, Kind::AmpAmp) {
             Array::push(mut op_spans, State::bump_span(mut p))
             State::skip_lines(mut p)
@@ -3455,7 +3481,7 @@ fn parse_record_or_mapped(mut p: Parser, name: ?Path) &return(name) -> new !<Exp
     }
     let mut fields: []ValueField = []
     var spread: ?ExprId = None
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             if State::eat_text(mut p, "..") {
                 spread = Some(parse_expr(mut p)?)
@@ -3537,7 +3563,7 @@ fn parse_closure(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnosti
     let expr = if State::at_kind(ref p, Kind::Dot) ||
         State::at_glue(ref p, Kind::Question, Kind::Dot) {
         let mut path: [](bool, Member) = []
-        recur {
+        recur @diverge {
             if State::at_kind(ref p, Kind::Dot) ||
                 State::at_glue(ref p, Kind::Question, Kind::Dot) {
                 let safe = match State::eat_glue(mut p, Kind::Question, Kind::Dot) {
@@ -3559,7 +3585,7 @@ fn parse_closure(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnosti
     } else {
         let mut params: []Parameter = []
         if !is_closure_param_end(State::text(ref p)) {
-            recur {
+            recur @diverge {
                 Array::push(mut params, parse_parameter(mut p, false, false)?)
                 if State::eat_text(mut p, ",") && !is_closure_param_end(State::text(ref p)) {
                     recur()
@@ -3653,7 +3679,7 @@ fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
     var interpolated = false
     let parts = {
         let mut parts: []StringPart = []
-        recur {
+        recur @diverge {
             match State::current(ref p).kind {
                 Kind::StringChunk -> {
                     let (txt, _) = State::bump_text_span(mut p)
@@ -3725,7 +3751,7 @@ pub fn parse_sequence(
 ) -> new !<[]StmtId, Diagnostic> {
     let mut items: []StmtId = []
     let _ = State::separators(mut p)
-    recur {
+    recur @diverge {
         let stop = State::at_kind(ref p, Kind::Eof) || at_close(ref p, close) ||
             (context == DeclContext::Block && State::is_text(ref p, "where"))
         if stop {
@@ -3773,7 +3799,7 @@ pub fn parse_sequence(
 
 fn sync_statement(mut p: Parser, close: ?str, context: DeclContext) -> () {
     var brace_depth = 0
-    recur {
+    recur @diverge {
         if State::at_kind(ref p, Kind::Eof) {
             return ()
         }
@@ -4025,7 +4051,7 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
 
 fn parse_tight_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
     let mut attrs: []ExprId = []
-    recur {
+    recur @diverge {
         let next_tight_lparen = match State::peek_token(ref p, 1) {
             Some(t) -> t.tight_left && Token::token_text(p.source, t) == "("
             None -> false
@@ -4045,7 +4071,7 @@ fn parse_tight_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
 
 fn parse_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
     let mut attrs: []ExprId = []
-    recur {
+    recur @diverge {
         if State::is_text(ref p, "meta") && State::next_text(ref p) == "(" {
             let _ = State::bump_span(mut p)
             if !State::tight_text(ref p, "(") {
@@ -4110,7 +4136,7 @@ fn parse_function(
 fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
     let mut invariants: []WhereProof = []
     let mut helpers: []StmtId = []
-    recur {
+    recur @diverge {
         if State::at_kind(ref p, Kind::Ident(IdentKind::Pascal)) {
             let start = cur_span(ref p)
             let path = parse_path(mut p, Angle::TypeAngle, false)?
@@ -4133,7 +4159,7 @@ fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
             )
         }
         let _ = State::separators(mut p)
-        recur {
+        recur @diverge {
             if !State::at_kind(ref p, Kind::Eof) && !State::is_text(ref p, "{{") {
                 match {
                     State::at_kind(ref p, Kind::Ident(IdentKind::Pascal)) ||
@@ -4188,7 +4214,7 @@ fn parse_signature_where(
     let mut helpers: []StmtId = []
     let mut proofs: []WhereProof = []
     let _ = State::separators(mut p)
-    recur {
+    recur @diverge {
         if State::at_kind(ref p, Kind::Eof) || State::is_text(ref p, "{{") {
             return Ok((helpers, proofs))
         }
@@ -4292,7 +4318,7 @@ fn parse_signature(
     let mut result_sources: []Name = []
     if result_mode == Mode::Ref || result_mode == Mode::Shared {
         let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-        recur {
+        recur @diverge {
             State::skip_lines(mut p)
             Array::push(mut result_sources, State::parse_name(mut p, Some(Word::Value), false)?)
             State::skip_lines(mut p)
@@ -4392,7 +4418,7 @@ fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
     var direct_open_effects = false
     let mut state: []StateClause = []
     var open_state = false
-    recur {
+    recur @diverge {
         State::continue_lines(mut p, \ref pr, idx -> {
             is_token_kind_at(ref pr, idx, Kind::At) || is_token_kind_at(ref pr, idx, Kind::Amp)
         })
@@ -4571,7 +4597,7 @@ fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool) -> new !<TypeDe
                     )
                 }
                 let mut params: []GenericParam = []
-                recur {
+                recur @diverge {
                     let param = parse_generic_param(mut p)?
                     if starts_with_ascii_lower(param.name.value) && len(param.bound) == 0 &&
                         len(param.guards) == 0 {
@@ -4851,7 +4877,7 @@ fn parse_effect(mut p: Parser) -> new !<StmtKind, Diagnostic> {
     let mut operations: []StmtId = []
     let mut spreads: []TypeId = []
     let _ = State::separators(mut p)
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             if State::eat_text(mut p, "..") {
                 Array::push(mut spreads, parse_ty(mut p)?)
@@ -5122,7 +5148,7 @@ fn parse_import(mut p: Parser) -> new !<Import, Diagnostic> {
             }
             let segs = {
                 let mut segs: []Name = [root]
-                recur {
+                recur @diverge {
                     if State::eat_text(mut p, "/") {
                         let is_kw_or_prim = match State::current(ref p).kind {
                             Kind::Primitive(_) | Kind::Keyword(_) -> true
@@ -5148,7 +5174,7 @@ fn parse_import(mut p: Parser) -> new !<Import, Diagnostic> {
             Diag::error(Code::E0208, sp, "import requires a package path or qualified module"),
         )
     }
-    let target = recur {
+    let target = recur @diverge {
         if !State::eat_text(mut p, "::") {
             let alias = if State::eat_text(mut p, "as") {
                 Some(State::parse_name(mut p, Some(Word::Pascal), false)?)
@@ -5244,7 +5270,7 @@ fn is_closure_param_end(t: str) -> bool {
 fn parse_sum_variants(mut p: Parser) -> new !<[]Variant, Diagnostic> {
     let mut variants: []Variant = []
     let _ = State::separators(mut p)
-    recur {
+    recur @diverge {
         if !State::is_text(ref p, "}}") {
             let attrs = parse_attributes(mut p)?
             let v = if State::eat_text(mut p, "..") {

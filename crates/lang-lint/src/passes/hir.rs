@@ -805,6 +805,7 @@ fn walk_expr(
             spec,
             body,
             exit,
+            ..
         } => {
             for init in inits {
                 walk_expr(ctx, env, init.value, referenced_defs, outer_live);
