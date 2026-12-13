@@ -1,11 +1,11 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-pub type SpecReport = .{
+pub let type SpecReport(.{
     codes: []str,
     code_fences: int,
     ebnf_fences: int,
     errors: []str,
-}
+})
 
 fn is_digit(b: int) -> bool {
     in(b, '0'..='9')
@@ -35,10 +35,7 @@ pub fn code_at(data: bytes, pos: int) -> new ?str {
             return None
         }
     }
-    match data?[pos..pos + 5] {
-        Some(chunk) -> String::decode_utf8(chunk)
-        None -> None
-    }
+    String::decode_utf8(data[pos..pos + 5])
 }
 
 -- Scans arbitrary text and returns all distinct `E0xxx` codes in order of appearance.
@@ -88,25 +85,63 @@ fn fence_language(info: str) -> str {
     }
 }
 
--- Audits `doc/SPEC.md`: extracts canonical `E0xxx` table entries and validates code fences.
-pub fn audit_spec(spec_text: str) -> new SpecReport {
-    let lines = String::lines(spec_text)
-    let mut codes: []str = []
-    let mut code_seen: Set<str> = Set::empty<str>()
-    let mut errors: []str = []
+type AuditState = .{
+    mut codes: []str,
+    mut code_seen: Set<str>,
+    mut errors: []str,
+    var in_fence: bool,
+    var fence_ticks: int,
+    var fence_open_line: int,
+    var code_fences: int,
+    var ebnf_fences: int,
+}
 
-    let (
-        in_fence,
-        fence_open_line,
-        code_fences,
-        ebnf_fences,
-    ) = recur 0..len(
-        lines,
-    ) as li, false as in_fence, 0 as fence_ticks, 0 as fence_open_line, 0 as code_fences, 0 as ebnf_fences {
-        let raw = lines[li]
-        let line_no = li + 1
-        let trimmed = String::trim_start(raw)
-        if String::starts_with(trimmed, "```") {
+-- Audits `doc/SPEC.md`: extracts canonical `E0xxx` table entries and validates code fences.
+pub fn audit_spec(spec_text: str) -> SpecReport {
+    let lines = String::lines(spec_text)
+    let frozen = {
+        let mut st = AuditState.{
+            codes: [],
+            code_seen: Set::empty<str>(),
+            errors: [],
+            in_fence: false,
+            fence_ticks: 0,
+            fence_open_line: 0,
+            code_fences: 0,
+            ebnf_fences: 0,
+        }
+
+        recur 0..len(lines) as li {
+            let line_no = li + 1
+            let trimmed = String::trim_start(lines[li])
+            if String::starts_with(trimmed, "```") {
+                handle_fence(trimmed, line_no)
+                recur(li + 1)
+            }
+            if st.in_fence {
+                recur(li + 1)
+            }
+            if String::starts_with(trimmed, "| **`E0") &&
+                let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
+                if in(code, ref st.code_seen) {
+                    Array::push(
+                        mut st.errors,
+                        "doc/SPEC.md:{line_no}: duplicate diagnostic code {code}",
+                    )
+                } else {
+                    Set::insert(mut st.code_seen, code)
+                    Array::push(mut st.codes, code)
+                }
+            }
+            recur(li + 1)
+        }
+
+        if st.in_fence {
+            Array::push(mut st.errors, "doc/SPEC.md:{st.fence_open_line}: unclosed code fence")
+        }
+        st
+    where
+        fn handle_fence(trimmed: str, line_no: int) &up(mut st) -> () {
             let data = String::encode_utf8(trimmed)
             let ticks = recur 0..len(data) as t {
                 if data[t] == '`' {
@@ -117,59 +152,38 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
             } else {
                 t
             }
-            let info = match data?[ticks..len(data)] {
-                Some(rest) -> String::trim(String::decode_utf8(rest) ?? "")
-                None -> ""
-            }
+            let info = String::trim(Bytes::slice_utf8(data, ticks, len(data)))
             match {
-                !in_fence -> {
-                    let (next_cf, next_ef) = match fence_language(info) {
-                        "" -> {
+                !st.in_fence -> {
+                    match fence_language(info) {
+                        "" ->
                             Array::push(
-                                mut errors,
+                                mut st.errors,
                                 "doc/SPEC.md:{line_no}: code fence missing language tag",
                             )
-                            (code_fences, ebnf_fences)
-                        }
-                        "ril" -> (code_fences + 1, ebnf_fences)
-                        "ebnf" -> (code_fences, ebnf_fences + 1)
-                        _ -> (code_fences, ebnf_fences)
+                        "ril" -> st.code_fences += 1
+                        "ebnf" -> st.ebnf_fences += 1
+                        _ -> ()
                     }
-                    recur(li + 1, true, ticks, line_no, next_cf, next_ef)
+                    st.in_fence = true
+                    st.fence_ticks = ticks
+                    st.fence_open_line = line_no
                 }
-                ticks >= fence_ticks && info == "" -> recur(
-                    li: li + 1,
-                    in_fence: false,
-                    fence_ticks: 0,
-                )
-                _ -> recur(li: li + 1)
+                ticks >= st.fence_ticks && info == "" -> {
+                    st.in_fence = false
+                    st.fence_ticks = 0
+                }
+                _ -> ()
             }
         }
-        if in_fence {
-            recur(li: li + 1)
-        }
-        if String::starts_with(trimmed, "| **`E0") &&
-            let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
-            if in(code, code_seen) {
-                Array::push(
-                    mut errors,
-                    "doc/SPEC.md:{line_no}: duplicate diagnostic code {code}",
-                )
-            } else {
-                Set::insert(mut code_seen, code)
-                Array::push(mut codes, code)
-            }
-        }
-        recur(li: li + 1)
-    } else {
-        (in_fence, fence_open_line, code_fences, ebnf_fences)
     }
 
-    if in_fence {
-        Array::push(mut errors, "doc/SPEC.md:{fence_open_line}: unclosed code fence")
-    }
-
-    SpecReport.{ codes, code_fences, ebnf_fences, errors }
+    SpecReport::(.{
+        codes: frozen.codes,
+        code_fences: frozen.code_fences,
+        ebnf_fences: frozen.ebnf_fences,
+        errors: frozen.errors,
+    })
 }
 
 -- Audits a `std/*.ril` file, ensuring every public top-level declaration has a `--` doc comment.

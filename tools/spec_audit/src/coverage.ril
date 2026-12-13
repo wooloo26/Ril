@@ -3,7 +3,7 @@
 use std/fs
 use pkg/spec
 
-pub type TraceReport = .{
+pub let type TraceReport(.{
     spec_code_count: int,
     rust_code_count: int,
     covered_code_count: int,
@@ -12,7 +12,7 @@ pub type TraceReport = .{
     uncovered_codes: []str,
     unknown_codes: []str,
     errors: []str,
-}
+})
 
 type ScanState = .{
     mut covered: Set<str>,
@@ -26,7 +26,7 @@ pub fn analyze_traceability(
     rust_codes: []str,
     suite_paths: []str,
     rust_test_paths: []str,
-) @Fs::Read -> new TraceReport {
+) @Fs::Read -> TraceReport {
     let spec_set = Set::from_array(spec_codes)
     let rust_set = Set::from_array(rust_codes)
     let (suite_files, rust_test_files, frozen) = {
@@ -88,7 +88,7 @@ pub fn analyze_traceability(
     let uncovered_codes = spec_codes |> Array::filter(\code -> !in(code, frozen.covered))
     let covered_code_count = len(spec_codes) - len(uncovered_codes)
 
-    TraceReport.{
+    TraceReport::(.{
         spec_code_count: len(spec_codes),
         rust_code_count: len(rust_codes),
         covered_code_count,
@@ -97,5 +97,5 @@ pub fn analyze_traceability(
         uncovered_codes,
         unknown_codes: frozen.unknown_codes,
         errors: frozen.errors,
-    }
+    })
 }

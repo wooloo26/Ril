@@ -98,17 +98,15 @@ fn run_audit(
     }
 
     if json_mode {
-        let obj: [str: Json::Value] = {
-            let mut m: [str: Json::Value] = [:]
-            m["spec_codes"] = Json::Value::Int(trace.spec_code_count)
-            m["rust_codes"] = Json::Value::Int(trace.rust_code_count)
-            m["covered_codes"] = Json::Value::Int(trace.covered_code_count)
-            m["code_fences"] = Json::Value::Int(spec_report.code_fences)
-            m["ebnf_fences"] = Json::Value::Int(spec_report.ebnf_fences)
-            m["std_files_checked"] = Json::Value::Int(std_files_checked)
-            m["error_count"] = Json::Value::Int(len(ref all_errors))
-            m
-        }
+        let obj: [str: Json::Value] = [
+            "spec_codes": Json::Value::Int(trace.spec_code_count),
+            "rust_codes": Json::Value::Int(trace.rust_code_count),
+            "covered_codes": Json::Value::Int(trace.covered_code_count),
+            "code_fences": Json::Value::Int(spec_report.code_fences),
+            "ebnf_fences": Json::Value::Int(spec_report.ebnf_fences),
+            "std_files_checked": Json::Value::Int(std_files_checked),
+            "error_count": Json::Value::Int(len(ref all_errors)),
+        ]
         Io::println(Json::stringify_pretty(Json::Value::Object(obj)))
     } else {
         Io::println(
@@ -133,11 +131,9 @@ fn run_audit(
 fn main() @io -> () {
     with Os::with_host
     let t0 = Time::now_ms()
-    let raw_args = Env::args()
-    let argv: []str = if len(raw_args) > 1 {
-        raw_args[1..len(raw_args)]
-    } else {
-        []
+    let argv: []str = match Env::args() {
+        [_, ..rest] -> rest
+        _ -> []
     }
     let spec = Cli::Spec::(.{
         flags: ["json", "no-std-docs", "help", "h"],
