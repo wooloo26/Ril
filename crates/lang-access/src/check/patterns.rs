@@ -438,12 +438,23 @@ impl Analyzer<'_> {
                 if linear_destruct {
                     self.consume_linear(ctx, ledger, &mut value);
                 }
+                let packed_tuple = self.program.packed_tuple_patterns.contains(&node.span);
+                let source_value = if packed_tuple {
+                    self.project_observed(
+                        ctx,
+                        ledger,
+                        &value,
+                        (Coordinate::Index("0".to_owned()), Mode::Plain, node.span),
+                    )
+                } else {
+                    value
+                };
                 for (i, &item) in items.iter().enumerate() {
                     let item_span = self.ast(ctx.file).pattern(item).span;
                     let mut child = self.project_observed(
                         ctx,
                         ledger,
-                        &value,
+                        &source_value,
                         (Coordinate::Index(i.to_string()), Mode::Plain, item_span),
                     );
                     if linear_destruct {

@@ -61,7 +61,32 @@ impl Checker<'_> {
                     .resolve(path.span)
                     .map(|id| self.hir.definition(id).name.value.as_str())
                     .unwrap_or_else(|| path.segments.last().map_or("", |s| s.name.value.as_str()));
+                let pat_span = self.ast(env.ctx.file).pattern(id).span;
                 let payload = self.constructor_payload(env, input, name);
+                if self.packed_tuple_patterns.contains(&pat_span)
+                    && let Some(part_ids) = parts.as_ref()
+                {
+                    let mut inner = payload.first().cloned().unwrap_or(Ty::Unknown);
+                    while let Ty::Draft(d) = inner {
+                        inner = *d;
+                    }
+                    let elems = match inner.erased_base() {
+                        Ty::Tuple(elems) => elems,
+                        _ => Vec::new(),
+                    };
+                    let child_shapes = part_ids
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &id)| {
+                            let ty = elems.get(i).map_or(&Ty::Unknown, |m| &m.ty);
+                            self.pattern_shape(env, id, ty)
+                        })
+                        .collect();
+                    return Constructor(
+                        name.into(),
+                        vec![Constructor("tuple".into(), child_shapes)],
+                    );
+                }
                 let typed = parts
                     .iter()
                     .flatten()

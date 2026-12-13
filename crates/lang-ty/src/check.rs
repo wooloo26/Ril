@@ -186,6 +186,8 @@ fn check_impl(
         inspection_scopes,
         subset_tags,
         tuple_payloads,
+        packed_tuple_payloads,
+        packed_tuple_patterns,
         receptions,
         ..
     } = ck;
@@ -204,6 +206,8 @@ fn check_impl(
         subset_tags,
         subset_types,
         tuple_payloads,
+        packed_tuple_payloads,
+        packed_tuple_patterns,
         receptions,
         boxed_var_captures: std::collections::BTreeSet::new(),
         inspection_scopes,
@@ -284,6 +288,8 @@ pub(super) struct Checker<'a> {
     pub(super) subset_tags: HashMap<Span, Vec<String>>,
     pub(super) subset_types: HashMap<Span, Ty>,
     pub(super) tuple_payloads: HashMap<Span, usize>,
+    pub(super) packed_tuple_payloads: HashSet<Span>,
+    pub(super) packed_tuple_patterns: HashSet<Span>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
     pub(super) inspection_scopes: HashMap<Span, ScopeId>,
     pub(super) staging: StagingTables,
@@ -322,6 +328,8 @@ impl<'a> Checker<'a> {
             subset_tags: HashMap::new(),
             subset_types: HashMap::new(),
             tuple_payloads: HashMap::new(),
+            packed_tuple_payloads: HashSet::new(),
+            packed_tuple_patterns: HashSet::new(),
             receptions: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: StagingTables::default(),
@@ -539,6 +547,12 @@ impl<'a> Checker<'a> {
             .navigation_values
             .clone_from(&program.navigation_values);
         checker.tuple_payloads.clone_from(&program.tuple_payloads);
+        checker
+            .packed_tuple_payloads
+            .clone_from(&program.packed_tuple_payloads);
+        checker
+            .packed_tuple_patterns
+            .clone_from(&program.packed_tuple_patterns);
         checker
             .adts
             .nominal_layouts

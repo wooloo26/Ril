@@ -367,6 +367,22 @@ impl<'a> Builder<'_, 'a> {
             .or_else(|| self.global.typed.tuple_payloads.get(&span).copied())
     }
 
+    pub(super) fn lookup_packed_tuple_payload(&self, span: Span) -> bool {
+        self.overlays
+            .iter()
+            .rev()
+            .any(|o| o.packed_tuple_payloads.contains(&span))
+            || self.global.typed.packed_tuple_payloads.contains(&span)
+    }
+
+    pub(super) fn lookup_packed_tuple_pattern(&self, span: Span) -> bool {
+        self.overlays
+            .iter()
+            .rev()
+            .any(|o| o.packed_tuple_patterns.contains(&span))
+            || self.global.typed.packed_tuple_patterns.contains(&span)
+    }
+
     pub(super) fn lookup_dynamic_target(&self, span: Span) -> Option<DefinitionId> {
         self.overlays
             .iter()

@@ -600,3 +600,21 @@ pub fn closure_empty_array() -> new []int {
     let xs: []int = make()
     clone(xs)
 }
+
+-- @case packed_tuple_variant_rejects_named_args compile-fail E0339 unit=lib
+pub fn bad_named() -> new !<(int, int), str> {
+    Ok(a: 1, 2)
+    -- ^ E0339
+}
+
+-- @case packed_tuple_variant_rejects_non_plain_mode compile-fail E0406 unit=lib
+pub fn bad_mode(ref xs: []int) -> new !<([]int, int), str> {
+    Ok(ref xs, 2)
+    --     ^ E0406
+}
+
+-- @case packed_tuple_variant_rejects_non_tuple_target compile-fail E0314 unit=lib
+pub fn bad_non_tuple() -> new !<int, str> {
+    Ok(1, 2)
+    -- ^ E0314
+}

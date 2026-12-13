@@ -676,7 +676,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0707,
                         self.ast(env.ctx.file).expr(body).span,
-                        "single-cursor recur loop without 'else' must end every body path with recur(...), return, ?, or panic; add 'else { ... }' for an explicit exit value",
+                        "single-cursor recur loop without 'else' must end every body path with recur(...), return, ?, or panic; for early exit add 'else { () }' (returning '()' on exit branches) or 'else { ... }'",
                     );
                 }
                 let mut exit_dbm = exit_env.flow.refinements.dbm;

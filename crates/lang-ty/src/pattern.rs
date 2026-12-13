@@ -244,6 +244,32 @@ impl Checker<'_> {
                     self.pattern_payload(env, name, resolved_ctor, &normalized, node.span);
                 let unit_payload =
                     payload.as_slice() == [Ty::Unit] && items.as_ref().is_some_and(Vec::is_empty);
+                if let [only_payload] = payload.as_slice()
+                    && let Some(parts) = items.as_ref()
+                    && parts.len() >= 2
+                {
+                    let mut inner = self.normalize(only_payload);
+                    let mut is_draft = false;
+                    while let Ty::Draft(d) = inner {
+                        is_draft = true;
+                        inner = self.normalize(&d);
+                    }
+                    let base = inner.erased_base();
+                    if let Ty::Tuple(elems) = base
+                        && elems.len() == parts.len()
+                    {
+                        self.packed_tuple_patterns.insert(node.span);
+                        for (&item, elem) in parts.iter().zip(elems) {
+                            let elem_ty = if is_draft {
+                                Ty::Draft(Box::new(elem.ty))
+                            } else {
+                                elem.ty
+                            };
+                            self.pattern(env, item, &elem_ty);
+                        }
+                        return;
+                    }
+                }
                 if !unit_payload && payload.len() != items.as_ref().map_or(0, Vec::len) {
                     self.error(
                         Code::E0314,

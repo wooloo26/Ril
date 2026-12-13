@@ -847,6 +847,7 @@ impl Analyzer<'_> {
                         Ty::Callable(sig) => Some(sig.as_ref()),
                         _ => None,
                     });
+                let packed_tuple = self.program.packed_tuple_payloads.contains(&span);
                 let mut evaluated = Vec::with_capacity(args.len());
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                 for (index, arg) in args.iter().enumerate() {
@@ -869,10 +870,13 @@ impl Analyzer<'_> {
                             promoted_origins.push((index, new_origins));
                         }
                     }
-                    let inferred = sig
-                        .and_then(|s| s.parameters.get(index))
-                        .is_some_and(|p| p.mode == Mode::Via);
-                    let effective_mode = if inferred {
+                    let inferred = !packed_tuple
+                        && sig
+                            .and_then(|s| s.parameters.get(index))
+                            .is_some_and(|p| p.mode == Mode::Via);
+                    let effective_mode = if packed_tuple {
+                        Mode::Plain
+                    } else if inferred {
                         match arg.mode {
                             Mode::Plain
                                 if value.requires_new && (already_new || !from_new_formal) =>
@@ -897,8 +901,18 @@ impl Analyzer<'_> {
                 }
                 self.check_exit_sibling_overlap(ledger, &evaluated, &promoted_origins);
                 let mut result = Datum::source(span, Access::Mut, true);
-                for (coord, val, _) in evaluated {
-                    result.members.insert(coord, val);
+                if packed_tuple {
+                    let mut tuple = Datum::source(span, Access::Mut, true);
+                    for (coord, val, _) in evaluated {
+                        tuple.members.insert(coord, val);
+                    }
+                    result
+                        .members
+                        .insert(Coordinate::Index("0".to_owned()), tuple);
+                } else {
+                    for (coord, val, _) in evaluated {
+                        result.members.insert(coord, val);
+                    }
                 }
                 if let Some(def) = def
                     && matches!(def.kind, DefinitionKind::Variant(_))

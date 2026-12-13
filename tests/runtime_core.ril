@@ -2487,3 +2487,57 @@ where
 {
     ()
 }
+
+-- @case single_param_variant_tuple_shorthand_runtime_and_meta run-pass backend=both
+fn make_pair(a: int, b: str) -> new !<(int, str), str> {
+    Ok(a, b)
+}
+
+fn make_with_empty(n: int) -> new !<(int, []str), str> {
+    Ok(n, [])
+}
+
+fn classify_bools(r: !<(bool, bool), int>) -> int {
+    match r {
+        Ok(true, true) -> 1
+        Ok((true, false)) -> 2
+        Ok(false, _) -> 3
+        Err(e) -> e
+    }
+}
+
+meta fn meta_tuple_variant(a: int, b: int) -> int {
+    let r: !<(int, int), str> = Ok(a, b)
+    let unit_r: !<(), str> = Ok()
+    let base = match unit_r {
+        Ok() -> 10
+        Err(_) -> 0
+    }
+    match r {
+        Ok(x, y) -> base + x * 100 + y
+        Err(_) -> -1
+    }
+}
+
+fn main() -> () {
+    let r = make_pair(7, "hi")
+    let Ok(n, s) = r else { panic("expected ok") }
+    assert(n == 7 && s == "hi")
+
+    let r2 = make_with_empty(3)
+    let Ok(k, xs) = r2 else { panic("expected ok") }
+    assert(k == 3 && len(xs) == 0)
+
+    let opt: ?(int, int) = Some(4, 5)
+    assert(opt == Some((4, 5)))
+    let Some(p, q) = opt else { panic("expected some") }
+    assert(p + q == 9)
+
+    assert(classify_bools(Ok(true, true)) == 1)
+    assert(classify_bools(Ok(true, false)) == 2)
+    assert(classify_bools(Ok(false, true)) == 3)
+    assert(classify_bools(Err(99)) == 99)
+
+    let m = meta meta_tuple_variant(2, 5)
+    assert(m == 215)
+}

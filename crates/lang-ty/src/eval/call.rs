@@ -359,7 +359,9 @@ impl Checker<'_> {
                     {
                         values.push(Value::Unit);
                     }
-                    if self.tuple_payloads.contains_key(&span)
+                    if self.packed_tuple_payloads.contains(&span) {
+                        Ok(Value::Tag(name.into(), vec![Value::Tuple(values)]))
+                    } else if self.tuple_payloads.contains_key(&span)
                         && let [Value::Tuple(items)] = values.as_slice()
                     {
                         Ok(Value::Tag(name.into(), items.clone()))

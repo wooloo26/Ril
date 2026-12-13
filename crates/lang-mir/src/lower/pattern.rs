@@ -97,7 +97,13 @@ impl Builder<'_, '_> {
                     no,
                 });
                 self.current = Some(entry);
-                self.test_parts(items, value, yes, no)?;
+                let target = if self.lookup_packed_tuple_pattern(node.span) {
+                    let key = self.integer("0");
+                    self.runtime("lrt_load", vec![value, key])
+                } else {
+                    value
+                };
+                self.test_parts(items, target, yes, no)?;
             }
             Pattern::Tuple(items) => self.test_parts(items, value, yes, no)?,
             Pattern::Slice { text, elements } => {
@@ -311,9 +317,15 @@ impl Builder<'_, '_> {
                 }
             },
             Pattern::Constructor(_, Some(items)) => {
+                let target = if self.lookup_packed_tuple_pattern(node.span) {
+                    let key = self.integer("0");
+                    self.runtime("lrt_load", vec![value, key])
+                } else {
+                    value
+                };
                 for (index, &item) in items.iter().enumerate() {
                     let key = self.integer(&index.to_string());
-                    let next = self.runtime("lrt_load", vec![value, key]);
+                    let next = self.runtime("lrt_load", vec![target, key]);
                     self.bind(item, next)?;
                 }
             }

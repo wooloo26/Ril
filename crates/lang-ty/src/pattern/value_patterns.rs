@@ -231,9 +231,30 @@ impl Checker<'_> {
                             .last()
                             .map(|segment| segment.name.value.as_str())
                     });
-                if expected != Some(tag.as_str())
-                    || parts.as_ref().map_or(0, Vec::len) != values.len()
+                if expected != Some(tag.as_str()) {
+                    return Ok(false);
+                }
+                if parts.as_ref().is_some_and(Vec::is_empty)
+                    && matches!(values.as_slice(), [Value::Unit])
                 {
+                    return Ok(true);
+                }
+                if let Some(part_ids) = parts.as_ref()
+                    && part_ids.len() >= 2
+                    && let [Value::Tuple(elems)] = values.as_slice()
+                    && elems.len() == part_ids.len()
+                {
+                    let tuple_place = next_coordinate(place, || Value::Int(0.into()));
+                    for (index, (&id, value)) in part_ids.iter().zip(elems).enumerate() {
+                        let child =
+                            next_coordinate(tuple_place.as_deref(), || Value::Int(index.into()));
+                        if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                if parts.as_ref().map_or(0, Vec::len) != values.len() {
                     return Ok(false);
                 }
                 for (index, (&id, value)) in parts.iter().flatten().zip(values).enumerate() {

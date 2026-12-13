@@ -3125,7 +3125,7 @@ fn parse_if_expr(mut p: Parser, is_meta: bool, _context: ExprContext) -> new !<E
                 Diag::error(
                     Code::E0120,
                     cur_span(ref p),
-                    "'else if' is not supported; use 'match {{ cond -> ...; _ -> ... }}' (or 'meta match {{ ... }}') for multi-way branches",
+                    "'else if' is not supported; use 'match {{ cond1 -> ...; cond2 -> ...; _ -> ... }}' (or 'meta match {{ ... }}') for multi-way branches",
                 ),
             )
         }

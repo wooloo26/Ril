@@ -190,6 +190,7 @@ impl<'p> Analyzer<'p> {
             })
         });
         let is_constructor = def.is_some_and(data_constructor);
+        let packed_tuple = self.program.packed_tuple_payloads.contains(&span);
         let EvaluatedCallArgs {
             mut values,
             value_spans,
@@ -210,6 +211,7 @@ impl<'p> Analyzer<'p> {
                 is_constructor,
             },
             args,
+            packed_tuple,
         );
 
         // Constructors store identities. Materialize the argument graph for
@@ -329,6 +331,12 @@ impl<'p> Analyzer<'p> {
             }
         }
         if let Some(fields) = fields {
+            let fields = if packed_tuple {
+                let tuple = constructor(span, fields);
+                vec![(0, Mode::New, tuple)]
+            } else {
+                fields
+            };
             let mut result = constructor(span, fields);
             if def.is_some_and(|def| matches!(def.kind, DefinitionKind::Variant(_))) {
                 result.set_variant(name);
@@ -472,12 +480,17 @@ impl<'p> Analyzer<'p> {
         ledger: &mut Ledger,
         meta: &CallTargetMeta<'_>,
         args: &[Argument],
+        packed_tuple: bool,
     ) -> EvaluatedCallArgs {
         let ast = self.ast(ctx.file);
         let mut given = vec![
             false;
-            meta.sig
-                .map_or(args.len(), |signature| signature.parameters.len())
+            if packed_tuple {
+                args.len()
+            } else {
+                meta.sig
+                    .map_or(args.len(), |signature| signature.parameters.len())
+            }
         ];
         let mut values = Vec::new();
         let mut value_spans = Vec::new();
@@ -509,7 +522,11 @@ impl<'p> Analyzer<'p> {
             if let Some(given) = given.get_mut(index) {
                 *given = true;
             }
-            let parameter = meta.sig.and_then(|sig| sig.parameters.get(index));
+            let parameter = if packed_tuple {
+                None
+            } else {
+                meta.sig.and_then(|sig| sig.parameters.get(index))
+            };
             let value = if matches!(node.value, Expr::Closure { .. }) {
                 if parameter.is_some_and(|p| p.mode == Mode::New) {
                     let mut arg_ctx = ctx.clone();

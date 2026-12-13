@@ -154,7 +154,13 @@ impl Builder<'_, '_> {
             if unit_payload {
                 args.push(self.unit());
             }
-            if let Some(arity) = self.lookup_tuple_payload(span)
+            if self.lookup_packed_tuple_payload(span) {
+                let tuple = self.runtime("lrt_tuple", Vec::new());
+                for item in args {
+                    self.runtime("lrt_append", vec![tuple, item]);
+                }
+                args = vec![tuple];
+            } else if let Some(arity) = self.lookup_tuple_payload(span)
                 && let [tuple] = args.as_slice()
             {
                 let tuple = *tuple;

@@ -697,8 +697,9 @@ impl Checker<'_> {
         if let Some(expect) = expected {
             self.fits(env, &result, expect);
         }
-        if def_id
-            .is_some_and(|id| matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)))
+        let is_variant = def_id
+            .is_some_and(|id| matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)));
+        let variant_shorthand_handled = is_variant
             && (args.is_empty()
                 && matches!(call.parameters.as_slice(), [parameter] if {
                     let norm = self.normalize(&parameter.ty);
@@ -713,8 +714,26 @@ impl Checker<'_> {
                         .map(|p| p.ty.clone())
                         .collect::<Vec<_>>(),
                     span,
-                ))
-        {
+                )
+                || self.check_packed_tuple_payload(env, args, &call.parameters, span));
+
+        if variant_shorthand_handled {
+            if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+                for arg in args {
+                    if let Some(place) = self.resolve_place(env, arg.value)
+                        && place.path.is_empty()
+                        && env.flow.refinements.unpacked.contains(&place.root)
+                    {
+                        let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                        self.repack_local(
+                            env,
+                            place.root,
+                            arg_span,
+                            "mutable invariant must be restored before passing object to call",
+                        );
+                    }
+                }
+            }
             return self.normalize(&result);
         }
 
@@ -2630,6 +2649,63 @@ impl Checker<'_> {
         }
         self.expect(env, argument.value, &tuple);
         self.tuple_payloads.insert(span, parts.len());
+        true
+    }
+
+    fn check_packed_tuple_payload(
+        &mut self,
+        env: &mut Env,
+        arguments: &[Argument],
+        parameters: &[Parameter],
+        span: Span,
+    ) -> bool {
+        if arguments.len() < 2 {
+            return false;
+        }
+        let [parameter] = parameters else {
+            return false;
+        };
+        let mut expected_base = self.normalize(&parameter.ty);
+        while let Ty::Refined(base, _) = expected_base {
+            expected_base = self.normalize(&base);
+        }
+        let expected_elems = match &expected_base {
+            Ty::Tuple(elems) if elems.len() == arguments.len() => Some(elems.clone()),
+            Ty::Infer(_) | Ty::Unknown => None,
+            _ => return false,
+        };
+        let mut members = Vec::with_capacity(arguments.len());
+        for (i, arg) in arguments.iter().enumerate() {
+            let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+            if let Some(name) = &arg.name {
+                self.error(
+                    Code::E0339,
+                    name.span,
+                    "variant constructor does not accept named arguments",
+                );
+            }
+            if arg.mode != Mode::Plain {
+                self.error(Code::E0406, arg_span, "tuple payload must be plain");
+            }
+            let elem_expected = expected_elems.as_ref().and_then(|e| e.get(i));
+            let ty = self.expr(env, arg.value, elem_expected.map(|m| &m.ty));
+            if !env.flags.shadow
+                && let Some(m) = elem_expected
+                && matches!(self.normalize(&m.ty), Ty::Refined(..) | Ty::Literal(_))
+            {
+                self.verify_ty_refinements(
+                    env,
+                    arg.value,
+                    &m.ty,
+                    arg_span,
+                    "tuple element does not satisfy refined type",
+                );
+            }
+            members.push(Member::plain(ty));
+        }
+        let tuple = Ty::Tuple(members);
+        self.require(env, span, &tuple, &parameter.ty);
+        self.packed_tuple_payloads.insert(span);
         true
     }
 

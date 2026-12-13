@@ -105,6 +105,8 @@ pub struct MappedIterationOverlay {
     pub dynamic_tags: HashMap<Span, String>,
     pub dynamic_targets: HashMap<Span, DefinitionId>,
     pub tuple_payloads: HashMap<Span, usize>,
+    pub packed_tuple_payloads: HashSet<Span>,
+    pub packed_tuple_patterns: HashSet<Span>,
     pub bound_statics: BTreeMap<DefinitionId, Value>,
 }
 
@@ -495,6 +497,8 @@ impl TypedProgram {
             dynamic_tags: checker.staging.concrete_dynamic_tags,
             dynamic_targets: checker.staging.concrete_dynamic_targets,
             tuple_payloads: checker.tuple_payloads,
+            packed_tuple_payloads: checker.packed_tuple_payloads,
+            packed_tuple_patterns: checker.packed_tuple_patterns,
             bound_statics: bound.into_iter().collect(),
         }
     }
@@ -646,6 +650,8 @@ impl TypedProgram {
             dynamic_tags: checker.staging.concrete_dynamic_tags,
             dynamic_targets: checker.staging.concrete_dynamic_targets,
             tuple_payloads: checker.tuple_payloads,
+            packed_tuple_payloads: checker.packed_tuple_payloads,
+            packed_tuple_patterns: checker.packed_tuple_patterns,
             bound_statics: bound,
         })
     }

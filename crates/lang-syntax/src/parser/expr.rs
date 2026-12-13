@@ -977,7 +977,7 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'else if' is not supported; use 'match { cond -> ...; _ -> ... }' (or 'meta match { ... }') for multi-way branches",
+                    "'else if' is not supported; use 'match { cond1 -> ...; cond2 -> ...; _ -> ... }' (or 'meta match { ... }') for multi-way branches",
                 ));
             }
             Some(self.block()?)
