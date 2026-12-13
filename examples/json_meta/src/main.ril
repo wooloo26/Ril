@@ -109,6 +109,7 @@ fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
     m |> Meta::dispatch \meta c, _payload -> "{c.tag}/{c.arity}"
 }
 
+-- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
 fn main() @io -> () {
     with Io::with_host
     assert(String::contains(TYPE_NAME, "ServiceConfig"))

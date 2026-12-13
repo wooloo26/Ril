@@ -67,6 +67,7 @@ fn find_cycle(graph: [str: []str], names: []str) -> new ?str {
     }
 }
 
+-- lint: allow(unhandled_panic_in_main) -- example aborts via panic on DAG failure
 fn main() @io -> () {
     with Io::with_host
     with Fs::with_read_host

@@ -135,6 +135,42 @@ pub fn run(ctx: &mut LintContext<'_>) {
         }
     }
 
+    // 1d. `unhandled_panic_in_main` (default Warn): executable root `fn main` with unhandled `@panic`.
+    if ctx.may_fire(&registry::UNHANDLED_PANIC_IN_MAIN) {
+        for (def_id, def) in typed.hir.definitions() {
+            let file_id = def.name.span.file;
+            if def.kind != DefinitionKind::Function
+                || def.name.value != "main"
+                || !ctx.is_target_file(file_id)
+                || typed.hir.file(file_id).kind != lang_syntax::parser::FileKind::Executable
+                || def.scope != typed.hir.module_scope(file_id)
+            {
+                continue;
+            }
+            let Some(beh) = analysis.behavior.summaries.get(&def_id) else {
+                continue;
+            };
+            if !beh.may_panic {
+                continue;
+            }
+            let mut builder = ctx
+                .report(
+                    &registry::UNHANDLED_PANIC_IN_MAIN,
+                    def.name.span,
+                    "executable `main` has an unhandled `@panic` path",
+                )
+                .with_help(
+                    "prove panicking operations safe, isolate pure fallible work with `Panic::recover`, or justify with `-- lint: allow(unhandled_panic_in_main) -- <reason>`",
+                );
+            if let Some(w) = analysis.behavior.witnesses.get(&def_id)
+                && let Some(chain) = format_witness(&w.may_panic)
+            {
+                builder = builder.with_note(format!("panic path: {chain}"));
+            }
+            let _ = builder;
+        }
+    }
+
     // 2. `unused_effect_handler`: check `analysis.behavior.with_sites` against `effect_calls`.
     if ctx.may_fire(&registry::UNUSED_EFFECT_HANDLER) {
         for site in &analysis.behavior.with_sites {

@@ -59,6 +59,20 @@
         "path": "./syntaxes/ril.tmLanguage.json"
       }
     ],
+    "semanticTokenModifiers": [
+      {
+        "id": "panic",
+        "description": "Function with an implicit @panic path"
+      },
+      {
+        "id": "abort",
+        "description": "Function with an implicit @abort path"
+      },
+      {
+        "id": "diverge",
+        "description": "Function not statically proved terminating (@diverge)"
+      }
+    ],
     "semanticTokenScopes": [
       {
         "language": "ril",
@@ -86,6 +100,18 @@
           ],
           "variable.readonly": [
             "constant.other.constant.ril"
+          ],
+          "function.abort": [
+            "entity.name.function.abort.ril",
+            "entity.name.function.ril"
+          ],
+          "function.panic": [
+            "entity.name.function.panic.ril",
+            "entity.name.function.ril"
+          ],
+          "function.diverge": [
+            "entity.name.function.diverge.ril",
+            "entity.name.function.ril"
           ],
           "function.defaultLibrary": [
             "support.function.ril"
@@ -129,6 +155,21 @@
         }
       }
     ],
+    "configurationDefaults": {
+      "editor.semanticTokenColorCustomizations": {
+        "rules": {
+          "function.diverge:ril": {
+            "fontStyle": "italic"
+          },
+          "function.panic:ril": {
+            "foreground": "#E5A54B"
+          },
+          "function.abort:ril": {
+            "foreground": "#E06C75"
+          }
+        }
+      }
+    },
     "commands": [
       {
         "command": "ril.restartServer",

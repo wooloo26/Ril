@@ -27,7 +27,10 @@ pub struct LintDescriptor {
 impl LintDescriptor {
     /// Rules whose `-- lint: allow(...)` suppression MUST include an explanatory `-- <reason>` comment.
     pub const fn requires_allow_reason(&self) -> bool {
-        matches!(self.id.as_bytes(), b"may_abort" | b"may_diverge")
+        matches!(
+            self.id.as_bytes(),
+            b"may_abort" | b"may_diverge" | b"unhandled_panic_in_main"
+        )
     }
 }
 
@@ -183,6 +186,16 @@ pub const MAY_DIVERGE: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Access,
     summary: "Loop, recursion, or indirect call is not statically proved terminating (`@diverge`)",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const UNHANDLED_PANIC_IN_MAIN: LintDescriptor = LintDescriptor {
+    id: "unhandled_panic_in_main",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Access,
+    summary: "Executable `main` function has an unhandled implicit `@panic` path",
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,
@@ -1216,6 +1229,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &MANUAL_CLONE_VIA_EXTEND,
     &PREFER_CHAR_LITERAL,
     &PREFER_RANGE_TYPE_OVER_BETWEEN,
+    &UNHANDLED_PANIC_IN_MAIN,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

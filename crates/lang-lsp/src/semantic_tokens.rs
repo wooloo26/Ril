@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
-use lang_hir::{DefinitionId, DefinitionKind, Program};
+use lang_access::Analysis;
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Program};
 use lang_source::span::{FileId, SourceFile, Span};
 use lang_syntax::{
     lexer::{
@@ -38,6 +39,9 @@ pub(crate) const TOKEN_MODIFIERS: &[&str] = &[
     "modification",   // bit 2 (4)
     "defaultLibrary", // bit 3 (8)
     "documentation",  // bit 4 (16)
+    "panic",          // bit 5 (32)
+    "abort",          // bit 6 (64)
+    "diverge",        // bit 7 (128)
 ];
 
 const TT_NAMESPACE: u32 = 0;
@@ -61,6 +65,9 @@ const MOD_READONLY: u32 = 1 << 1;
 const MOD_MODIFICATION: u32 = 1 << 2;
 const MOD_DEFAULT_LIB: u32 = 1 << 3;
 const MOD_DOCUMENTATION: u32 = 1 << 4;
+const MOD_PANIC: u32 = 1 << 5;
+const MOD_ABORT: u32 = 1 << 6;
+const MOD_DIVERGE: u32 = 1 << 7;
 
 pub(crate) fn legend_json() -> Value {
     json!({
@@ -93,11 +100,11 @@ pub(crate) fn semantic_tokens_full(state: &mut LspState, params: &Value) -> Valu
 
     // Only overlay HIR/AST semantic tokens when the cached `TypedProgram` matches `live_text`
     // byte-for-byte; otherwise fall back cleanly to the live lexer+trivia pass (zero stale drift).
-    let data = if let Some((ws, typed)) = state.best_typed(uri)
+    let data = if let Some((ws, typed, analysis)) = state.best_analysis(uri)
         && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
         && file.source_text() == live_text
     {
-        compute_tokens_for_file(&typed, file.id, &live_source)
+        compute_tokens_for_file(&typed, analysis.as_deref(), file.id, &live_source)
     } else {
         compute_lexical_tokens_only(&live_source)
     };
@@ -114,6 +121,7 @@ fn compute_lexical_tokens_only(source: &SourceFile) -> Vec<u32> {
 
 pub(crate) fn compute_tokens_for_file(
     typed: &TypedProgram,
+    analysis: Option<&Analysis>,
     file_id: FileId,
     live_source: &SourceFile,
 ) -> Vec<u32> {
@@ -139,7 +147,8 @@ pub(crate) fn compute_tokens_for_file(
         if def.name.span.file != file_id || def.name.value == "_" {
             continue;
         }
-        let Some((tt, mut mods)) = classify_definition(hir, def_id, &param_defs, &mutable_defs)
+        let Some((tt, mut mods)) =
+            classify_definition(hir, analysis, def_id, &param_defs, &mutable_defs)
         else {
             continue;
         };
@@ -164,7 +173,9 @@ pub(crate) fn compute_tokens_for_file(
             multi_segment_refs.push((span, res));
             continue;
         }
-        if let Some((tt, mods)) = classify_resolution(hir, res, &param_defs, &mutable_defs) {
+        if let Some((tt, mods)) =
+            classify_resolution(hir, analysis, res, &param_defs, &mutable_defs)
+        {
             insert_token(&mut tokens_by_start, text, span, tt, mods);
         }
     }
@@ -177,7 +188,9 @@ pub(crate) fn compute_tokens_for_file(
         if let Some(colon_idx) = slice.rfind("::") {
             let tail_start = span.start + colon_idx + 2;
             let tail_span = Span::new(file_id, tail_start, span.end);
-            if let Some((tt, mods)) = classify_resolution(hir, res, &param_defs, &mutable_defs) {
+            if let Some((tt, mods)) =
+                classify_resolution(hir, analysis, res, &param_defs, &mutable_defs)
+            {
                 insert_token(&mut tokens_by_start, text, tail_span, tt, mods);
             }
         }
@@ -193,17 +206,18 @@ pub(crate) fn compute_tokens_for_file(
 
 fn classify_resolution(
     hir: &Program,
+    analysis: Option<&Analysis>,
     res: lang_hir::Resolution,
     param_defs: &HashSet<DefinitionId>,
     mutable_defs: &HashSet<DefinitionId>,
 ) -> Option<(u32, u32)> {
     match res {
         lang_hir::Resolution::Definition(def_id) => {
-            classify_definition(hir, def_id, param_defs, mutable_defs)
+            classify_definition(hir, analysis, def_id, param_defs, mutable_defs)
         }
         lang_hir::Resolution::Module(_) => Some((TT_NAMESPACE, 0)),
         lang_hir::Resolution::TypeAndModule(def_id, _) => {
-            classify_definition(hir, def_id, param_defs, mutable_defs)
+            classify_definition(hir, analysis, def_id, param_defs, mutable_defs)
         }
     }
 }
@@ -585,8 +599,26 @@ fn collect_ast_roles(
     }
 }
 
+fn behavior_modifiers(analysis: Option<&Analysis>, def_id: DefinitionId) -> u32 {
+    let Some(beh) = analysis.and_then(|a| a.behavior.summaries.get(&def_id)) else {
+        return 0;
+    };
+    let mut mods = 0;
+    if beh.may_panic {
+        mods |= MOD_PANIC;
+    }
+    if beh.may_abort {
+        mods |= MOD_ABORT;
+    }
+    if beh.may_diverge {
+        mods |= MOD_DIVERGE;
+    }
+    mods
+}
+
 fn classify_definition(
     hir: &Program,
+    analysis: Option<&Analysis>,
     def_id: DefinitionId,
     param_defs: &HashSet<DefinitionId>,
     mutable_defs: &HashSet<DefinitionId>,
@@ -597,7 +629,9 @@ fn classify_definition(
     let std_mod = if is_std { MOD_DEFAULT_LIB } else { 0 };
 
     match def.kind {
-        DefinitionKind::Function => Some((TT_FUNCTION, std_mod)),
+        DefinitionKind::Function => {
+            Some((TT_FUNCTION, std_mod | behavior_modifiers(analysis, def_id)))
+        }
         DefinitionKind::Primitive(_) => {
             let first_upper = def
                 .name
@@ -608,7 +642,11 @@ fn classify_definition(
             if first_upper || lexer::PRIMITIVES.contains(&def.name.value.as_str()) {
                 Some((TT_TYPE, MOD_DEFAULT_LIB))
             } else {
-                Some((TT_FUNCTION, MOD_DEFAULT_LIB))
+                let mut mods = MOD_DEFAULT_LIB | behavior_modifiers(analysis, def_id);
+                if matches!(hir.intrinsic(def_id), Some(Intrinsic::Panic)) {
+                    mods |= MOD_PANIC;
+                }
+                Some((TT_FUNCTION, mods))
             }
         }
         DefinitionKind::Type | DefinitionKind::Sum(_) => Some((TT_TYPE, std_mod)),

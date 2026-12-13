@@ -43,7 +43,7 @@ fn parse_lsp_frames(bytes: &[u8]) -> Result<Vec<Value>, String> {
 fn lsp_jsonrpc_diagnostics_hover_definition_and_formatting() -> Result<(), String> {
     let uri = "file:///workspace/pkg/demo.ril";
     let broken = "fn helper(x: int) -> int { x + 1 }\nfn main() -> () { let _: int = \"oops\" }\n";
-    let fixed = "fn helper(x: int) -> int {\n    x + 1\n}\n\nfn main() -> () {\n    let y = helper(41)\n    assert(y == 42)\n}\n";
+    let fixed = "fn helper(x: int) -> int {\n    x + 1\n}\n\nfn main() -> () {\n    let y = helper(41)\n    let _ = y\n}\n";
 
     let mut input = Vec::new();
     input.extend(frame_lsp(&json!({
@@ -1182,6 +1182,9 @@ let x = 42
     assert!(token_types.contains(&"number"));
     assert!(token_types.contains(&"operator"));
     assert!(token_mods.contains(&"documentation"));
+    assert!(token_mods.contains(&"panic"));
+    assert!(token_mods.contains(&"abort"));
+    assert!(token_mods.contains(&"diverge"));
 
     let decode = |data: &[Value], src: &str| -> Vec<(usize, &str, String)> {
         let lines: Vec<&str> = src.lines().collect();
@@ -1343,5 +1346,176 @@ fn main() -> () {
             && hover_text.contains("name: str"),
         "expected evaluated concrete type in hover for ReadonlyUser, got:\n{hover_text}"
     );
+    Ok(())
+}
+
+#[test]
+fn semantic_tokens_color_panic_abort_and_diverge_functions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let uri = "file:///behavior_colors.ril";
+    let source = concat!(
+        "use std/panic\n",
+        "pub fn pure_add(a: int, b: int) -> int { a + b }\n",
+        "pub fn may_boom(x: int) -> int {\n",
+        "    if x < 0 { panic(\"neg\") } else { x }\n",
+        "}\n",
+        "pub fn may_spin(x: int) -> int {\n",
+        "    recur @diverge x as v {\n",
+        "        if v == 0 { 0 } else { recur(v + 1) }\n",
+        "    }\n",
+        "}\n",
+        "pub fn may_overflow(n |> Nat) -> int where Rank<n> {\n",
+        "    if n == 0 { 0 } else { may_overflow(n - 1) }\n",
+        "}\n",
+        "pub fn recovered(x: int) -> int {\n",
+        "    match Panic::recover(\\-> may_boom(x)) {\n",
+        "        Ok(v) -> v\n",
+        "        Err(_) -> 0\n",
+        "    }\n",
+        "}\n",
+        "pub fn caller(x: int) -> int {\n",
+        "    let a = pure_add(x, 1)\n",
+        "    let b = may_boom(a)\n",
+        "    let c = may_spin(b)\n",
+        "    let d = may_overflow(0)\n",
+        "    recovered(c + d)\n",
+        "}\n",
+    );
+
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "rootUri": null, "capabilities": {} }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {}
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": source
+            }
+        }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/semanticTokens/full",
+        "params": { "textDocument": { "uri": uri } }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+
+    let init_frame = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(1))
+        .ok_or("missing initialize response")?;
+    let token_types: Vec<&str> = init_frame
+        .pointer("/result/capabilities/semanticTokensProvider/legend/tokenTypes")
+        .and_then(Value::as_array)
+        .ok_or("missing legend.tokenTypes")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let token_mods: Vec<&str> = init_frame
+        .pointer("/result/capabilities/semanticTokensProvider/legend/tokenModifiers")
+        .and_then(Value::as_array)
+        .ok_or("missing legend.tokenModifiers")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mod_bit = |name: &str| -> u32 {
+        let idx = token_mods
+            .iter()
+            .position(|m| *m == name)
+            .expect("modifier in legend");
+        1u32 << idx
+    };
+    let bit_decl = mod_bit("declaration");
+    let bit_panic = mod_bit("panic");
+    let bit_abort = mod_bit("abort");
+    let bit_diverge = mod_bit("diverge");
+    let bit_behavior = bit_panic | bit_abort | bit_diverge;
+
+    let data = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(2))
+        .and_then(|f| f.pointer("/result/data"))
+        .and_then(Value::as_array)
+        .ok_or("missing semanticTokens data")?;
+    let lines: Vec<&str> = source.lines().collect();
+    let mut line = 0usize;
+    let mut col = 0usize;
+    let mut decoded: Vec<(usize, &str, u32, String)> = Vec::new();
+    for chunk in data.chunks_exact(5) {
+        let dl = chunk[0].as_u64().unwrap_or(0) as usize;
+        let ds = chunk[1].as_u64().unwrap_or(0) as usize;
+        let len = chunk[2].as_u64().unwrap_or(0) as usize;
+        let ty_idx = chunk[3].as_u64().unwrap_or(0) as usize;
+        let mods = chunk[4].as_u64().unwrap_or(0) as u32;
+        if dl > 0 {
+            line += dl;
+            col = ds;
+        } else {
+            col += ds;
+        }
+        let slice: String = lines
+            .get(line)
+            .copied()
+            .unwrap_or("")
+            .chars()
+            .skip(col)
+            .take(len)
+            .collect();
+        let ty_name = token_types.get(ty_idx).copied().unwrap_or("?");
+        decoded.push((line, ty_name, mods, slice));
+    }
+
+    let find_fn = |name: &str, is_decl: bool| -> u32 {
+        decoded
+            .iter()
+            .find(|(_, ty, mods, text)| {
+                *ty == "function" && text == name && ((*mods & bit_decl != 0) == is_decl)
+            })
+            .map(|(_, _, mods, _)| *mods)
+            .unwrap_or_else(|| panic!("missing function token `{name}` (decl={is_decl})"))
+    };
+
+    // Pure & recovered functions carry zero behavior modifiers on both decl and call site.
+    assert_eq!(find_fn("pure_add", true) & bit_behavior, 0);
+    assert_eq!(find_fn("pure_add", false) & bit_behavior, 0);
+    assert_eq!(find_fn("recovered", true) & bit_behavior, 0);
+    assert_eq!(find_fn("recovered", false) & bit_behavior, 0);
+
+    // Panicking function + `panic(...)` primitive carry `panic` modifier on decl & call site.
+    assert_eq!(find_fn("may_boom", true) & bit_behavior, bit_panic);
+    assert_eq!(find_fn("may_boom", false) & bit_behavior, bit_panic);
+    assert_eq!(find_fn("panic", false) & bit_behavior, bit_panic);
+
+    // Diverging `recur @diverge` carries `diverge` modifier only.
+    assert_eq!(find_fn("may_spin", true) & bit_behavior, bit_diverge);
+    assert_eq!(find_fn("may_spin", false) & bit_behavior, bit_diverge);
+
+    // Terminating recursive function carries `abort` (stack overflow) only.
+    assert_eq!(find_fn("may_overflow", true) & bit_behavior, bit_abort);
+    assert_eq!(find_fn("may_overflow", false) & bit_behavior, bit_abort);
+
+    // Caller inherits all three behaviors.
+    assert_eq!(find_fn("caller", true) & bit_behavior, bit_behavior);
     Ok(())
 }

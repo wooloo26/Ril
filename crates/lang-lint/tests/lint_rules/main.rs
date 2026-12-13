@@ -15,6 +15,12 @@ pub(crate) fn run(src: &str, config: &LintConfig) -> Result<lang_lint::LintRepor
     Ok(lint_source(&source, FileKind::Module, config))
 }
 
+pub(crate) fn run_exec(src: &str, config: &LintConfig) -> Result<lang_lint::LintReport, String> {
+    let source = SourceFile::from_bytes(FileId(1), PathBuf::from("pkg/main.ril"), src.as_bytes())
+        .map_err(|d| d.message)?;
+    Ok(lint_source(&source, FileKind::Executable, config))
+}
+
 pub(crate) fn apply_safe_fixes(src: &str, report: &lang_lint::LintReport) -> String {
     let mut edits: Vec<(usize, usize, String)> = report
         .diagnostics

@@ -1,6 +1,6 @@
 use lang_lint::{LintConfig, LintLevel};
 
-use super::run;
+use super::{run, run_exec};
 
 #[test]
 fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callback()
@@ -330,6 +330,132 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
         2,
         "neither bare allow(may_diverge) nor bare allow(all) may suppress may_diverge: {:?}",
         bare_report.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
+-> Result<(), String> {
+    // 1. Unhandled panic in executable `main` warns with panic witness note.
+    let panicking = concat!(
+        "fn boom(x: int) -> int {\n",
+        "    if x < 0 { panic(\"neg\") } else { x }\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "    let _ = boom(1)\n",
+        "}\n",
+    );
+    let report = run_exec(panicking, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unhandled_panic_in_main")
+        .collect();
+    assert_eq!(hits.len(), 1, "expected 1 hit, got: {hits:?}");
+    assert_eq!(hits[0].level, LintLevel::Warn);
+    assert!(
+        hits[0].notes.iter().any(|n| n.contains("panic path:")),
+        "expected panic witness note, got: {:?}",
+        hits[0].notes
+    );
+
+    // 2. Isolated with `Panic::recover` -> clean.
+    let recovered = concat!(
+        "use std/panic\n",
+        "fn boom(x: int) -> int {\n",
+        "    if x < 0 { panic(\"neg\") } else { x }\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "    let _ = Panic::recover(\\-> boom(1))\n",
+        "}\n",
+    );
+    let rec_report = run_exec(recovered, &LintConfig::default())?;
+    assert!(
+        !rec_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unhandled_panic_in_main"),
+        "Panic::recover should clear unhandled_panic_in_main: {:?}",
+        rec_report.diagnostics
+    );
+
+    // 3. `@abort` only (no `@panic`) in `main` -> does NOT trigger `unhandled_panic_in_main`.
+    let abort_only = concat!(
+        "-- lint: allow(may_abort) -- bounded recursion\n",
+        "fn rec(n |> Nat) -> int where Rank<n> {\n",
+        "    if n == 0 { 0 } else { rec(n - 1) }\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "    let _ = rec(5)\n",
+        "}\n",
+    );
+    let abort_report = run_exec(abort_only, &LintConfig::default())?;
+    assert!(
+        !abort_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unhandled_panic_in_main"),
+        "@abort alone must not fire unhandled_panic_in_main: {:?}",
+        abort_report.diagnostics
+    );
+
+    // 4. Non-executable module `pub fn main()` -> does NOT fire.
+    let lib_main = concat!(
+        "pub fn main() -> () {\n",
+        "    panic(\"library helper named main\")\n",
+        "}\n",
+    );
+    let lib_report = run(lib_main, &LintConfig::default())?;
+    assert!(
+        !lib_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unhandled_panic_in_main"),
+        "module fn main must not fire unhandled_panic_in_main: {:?}",
+        lib_report.diagnostics
+    );
+
+    // 5. Bare allow without `-- <reason>` is rejected; allow with `-- <reason>` suppresses cleanly.
+    let bare = concat!(
+        "-- lint: allow(unhandled_panic_in_main)\n",
+        "fn main() -> () {\n",
+        "    assert(1 == 1)\n",
+        "}\n",
+    );
+    let bare_report = run_exec(bare, &LintConfig::default())?;
+    assert!(
+        bare_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "malformed_lint_directive"
+                && d.message.contains("requires an explanatory `-- <reason>`")),
+        "expected malformed_lint_directive for bare allow, got: {:?}",
+        bare_report.diagnostics
+    );
+    assert!(
+        bare_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unhandled_panic_in_main"),
+        "bare allow must not suppress unhandled_panic_in_main: {:?}",
+        bare_report.diagnostics
+    );
+
+    let justified = concat!(
+        "-- lint: allow(unhandled_panic_in_main) -- CLI assertions\n",
+        "fn main() -> () {\n",
+        "    assert(1 == 1)\n",
+        "}\n",
+    );
+    let just_report = run_exec(justified, &LintConfig::default())?;
+    assert!(
+        !just_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unhandled_panic_in_main"),
+        "allow with reason should suppress unhandled_panic_in_main: {:?}",
+        just_report.diagnostics
     );
     Ok(())
 }

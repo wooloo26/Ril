@@ -35,6 +35,9 @@ const CLIENT_SEMANTIC_TOKEN_MODIFIERS = [
   "modification",
   "defaultLibrary",
   "documentation",
+  "panic",
+  "abort",
+  "diverge",
 ] as const;
 
 function isStringArray(value: unknown): value is readonly string[] {

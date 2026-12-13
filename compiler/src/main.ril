@@ -491,6 +491,7 @@ fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
     }
 }
 
+-- lint: allow(unhandled_panic_in_main) -- AST arena index assertions are internal parser invariants
 fn main() @io -> () {
     let code = Io::with_host(\-> {
         Fs::with_host(\-> {

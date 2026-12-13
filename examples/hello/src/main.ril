@@ -14,6 +14,7 @@ fn emit_squares(nums: []int) @Emit -> () {
     }
 }
 
+-- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
 fn main() @io -> () {
     with Io::with_host
     let nums = [2, 3, 4, 5]
