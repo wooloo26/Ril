@@ -234,70 +234,56 @@ fn decode_arms(rt: &Runtime, entries: Value) -> Option<Vec<HandlerEntry>> {
     Some(arms)
 }
 
-#[cfg(miri)]
-pub(crate) fn with_ctl(rt: &mut Runtime, _entries: Value, _body_thunk: Value) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
+macro_rules! ctl_entry_points {
+    (
+        $(
+            $name:ident => $raw:ident ( $($arg:ident : $ty:ty),* ) ; miri: $msg:literal ;
+        )*
+    ) => {
+        $(
+            #[cfg(miri)]
+            pub(crate) fn $name(rt: &mut Runtime, $($arg: $ty),*) -> Value {
+                $(let _ = $arg;)*
+                rt.raise($msg);
+                Value::UNIT
+            }
+
+            #[cfg(not(miri))]
+            #[allow(
+                unsafe_code,
+                reason = "entry points into native corosensei ctl runtime"
+            )]
+            pub(crate) fn $name(rt: &mut Runtime, $($arg: $ty),*) -> Value {
+                // SAFETY: rt is the unique live Runtime for this thread.
+                unsafe { native::$raw(std::ptr::from_mut(rt), $($arg),*) }
+            }
+        )*
+    };
 }
 
-#[cfg(miri)]
-pub(crate) fn with_ctl_fast(rt: &mut Runtime, _entries: Value, _body_thunk: Value) -> Value {
-    rt.raise("ctl handlers are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn perform_ctl(rt: &mut Runtime, _op: u64, _args: Value) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn perform_ctl0(rt: &mut Runtime, _op: u64) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn perform_ctl1(rt: &mut Runtime, _op: u64, _a0: Value) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn perform_ctl2(rt: &mut Runtime, _op: u64, _a0: Value, _a1: Value) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn call_fn_handler0(rt: &mut Runtime, _op: u64) -> Value {
-    rt.raise("fn effect handler calls are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn call_fn_handler1(rt: &mut Runtime, _op: u64, _a0: Value) -> Value {
-    rt.raise("fn effect handler calls are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn call_fn_handler2(rt: &mut Runtime, _op: u64, _a0: Value, _a1: Value) -> Value {
-    rt.raise("fn effect handler calls are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn resume_ctl(rt: &mut Runtime, _k: Value, _arg: Value) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
-}
-
-#[cfg(miri)]
-pub(crate) fn abort_ctl(rt: &mut Runtime, _k: Value) -> Value {
-    rt.raise("ctl delimited continuations are not supported under Miri");
-    Value::UNIT
+ctl_entry_points! {
+    with_ctl => with_ctl_raw(entries: Value, body_thunk: Value);
+        miri: "ctl delimited continuations are not supported under Miri";
+    with_ctl_fast => with_ctl_fast_raw(entries: Value, body_thunk: Value);
+        miri: "ctl handlers are not supported under Miri";
+    perform_ctl => perform_ctl_raw(op: u64, args: Value);
+        miri: "ctl delimited continuations are not supported under Miri";
+    perform_ctl0 => perform_ctl0_raw(op: u64);
+        miri: "ctl delimited continuations are not supported under Miri";
+    perform_ctl1 => perform_ctl1_raw(op: u64, a0: Value);
+        miri: "ctl delimited continuations are not supported under Miri";
+    perform_ctl2 => perform_ctl2_raw(op: u64, a0: Value, a1: Value);
+        miri: "ctl delimited continuations are not supported under Miri";
+    call_fn_handler0 => call_fn_handler0_raw(op: u64);
+        miri: "fn effect handler calls are not supported under Miri";
+    call_fn_handler1 => call_fn_handler1_raw(op: u64, a0: Value);
+        miri: "fn effect handler calls are not supported under Miri";
+    call_fn_handler2 => call_fn_handler2_raw(op: u64, a0: Value, a1: Value);
+        miri: "fn effect handler calls are not supported under Miri";
+    resume_ctl => resume_ctl_raw(k: Value, arg: Value);
+        miri: "ctl delimited continuations are not supported under Miri";
+    abort_ctl => abort_ctl_raw(k: Value);
+        miri: "ctl delimited continuations are not supported under Miri";
 }
 
 #[cfg(not(miri))]
@@ -338,87 +324,60 @@ mod native {
         }
     }
 
-    unsafe fn invoke0(raw: Raw, closure: Value) -> Value {
-        // SAFETY: raw is unique and live.
-        let Some(parts) = (unsafe { closure_parts(ctx(raw), closure) }) else {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("expected 0-arg thunk in ctl prompt");
-            return Value::UNIT;
+    macro_rules! define_invoke {
+        (
+            $name:ident ( $($arg:ident : $ty:ty),* )
+            arity: $arity:expr,
+            expected: $expected_msg:literal,
+            invalid: $invalid_msg:literal
+        ) => {
+            unsafe fn $name(raw: Raw, closure: Value, $($arg: $ty),*) -> Value {
+                // SAFETY: raw is unique and live.
+                let Some(parts) = (unsafe { closure_parts(ctx(raw), closure) }) else {
+                    // SAFETY: raw is unique and live.
+                    unsafe { ctx(raw) }.raise($expected_msg);
+                    return Value::UNIT;
+                };
+                if parts.arity != $arity || parts.function.is_null() {
+                    // SAFETY: raw is unique and live.
+                    unsafe { ctx(raw) }.raise($invalid_msg);
+                    return Value::UNIT;
+                }
+                // SAFETY: lowered Ril closures of matching arity use the C ABI `(rt, env, args...) -> Value`.
+                let f = unsafe {
+                    std::mem::transmute::<*const u8, extern "C" fn(Raw, Value, $($ty),*) -> Value>(
+                        parts.function,
+                    )
+                };
+                f(raw, parts.env, $($arg),*)
+            }
         };
-        if parts.arity != 0 || parts.function.is_null() {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("invalid 0-arg thunk in ctl prompt");
-            return Value::UNIT;
-        }
-        // SAFETY: lowered 0-arg Ril closures use the C ABI `(rt, env) -> Value`.
-        let f = unsafe {
-            std::mem::transmute::<*const u8, extern "C" fn(Raw, Value) -> Value>(parts.function)
-        };
-        f(raw, parts.env)
     }
 
-    unsafe fn invoke1(raw: Raw, closure: Value, arg0: Value) -> Value {
-        // SAFETY: raw is unique and live.
-        let Some(parts) = (unsafe { closure_parts(ctx(raw), closure) }) else {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("expected 1-arg handler closure");
-            return Value::UNIT;
-        };
-        if parts.arity != 1 || parts.function.is_null() {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("invalid 1-arg handler closure");
-            return Value::UNIT;
-        }
-        // SAFETY: lowered 1-arg Ril closures use the C ABI `(rt, env, arg0) -> Value`.
-        let f = unsafe {
-            std::mem::transmute::<*const u8, extern "C" fn(Raw, Value, Value) -> Value>(
-                parts.function,
-            )
-        };
-        f(raw, parts.env, arg0)
-    }
-
-    unsafe fn invoke2(raw: Raw, closure: Value, arg0: Value, arg1: Value) -> Value {
-        // SAFETY: raw is unique and live.
-        let Some(parts) = (unsafe { closure_parts(ctx(raw), closure) }) else {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("expected 2-arg ctl arm adapter");
-            return Value::UNIT;
-        };
-        if parts.arity != 2 || parts.function.is_null() {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("invalid 2-arg ctl arm adapter");
-            return Value::UNIT;
-        }
-        // SAFETY: lowered 2-arg Ril closures use the C ABI `(rt, env, arg0, arg1) -> Value`.
-        let f = unsafe {
-            std::mem::transmute::<*const u8, extern "C" fn(Raw, Value, Value, Value) -> Value>(
-                parts.function,
-            )
-        };
-        f(raw, parts.env, arg0, arg1)
-    }
-
-    unsafe fn invoke3(raw: Raw, closure: Value, arg0: Value, arg1: Value, arg2: Value) -> Value {
-        // SAFETY: raw is unique and live.
-        let Some(parts) = (unsafe { closure_parts(ctx(raw), closure) }) else {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("expected 3-arg handler closure");
-            return Value::UNIT;
-        };
-        if parts.arity != 3 || parts.function.is_null() {
-            // SAFETY: raw is unique and live.
-            unsafe { ctx(raw) }.raise("invalid 3-arg handler closure");
-            return Value::UNIT;
-        }
-        // SAFETY: lowered 3-arg Ril closures use the C ABI `(rt, env, arg0, arg1, arg2) -> Value`.
-        let f = unsafe {
-            std::mem::transmute::<*const u8, extern "C" fn(Raw, Value, Value, Value, Value) -> Value>(
-                parts.function,
-            )
-        };
-        f(raw, parts.env, arg0, arg1, arg2)
-    }
+    define_invoke!(
+        invoke0()
+        arity: 0,
+        expected: "expected 0-arg thunk in ctl prompt",
+        invalid: "invalid 0-arg thunk in ctl prompt"
+    );
+    define_invoke!(
+        invoke1(arg0: Value)
+        arity: 1,
+        expected: "expected 1-arg handler closure",
+        invalid: "invalid 1-arg handler closure"
+    );
+    define_invoke!(
+        invoke2(arg0: Value, arg1: Value)
+        arity: 2,
+        expected: "expected 2-arg ctl arm adapter",
+        invalid: "invalid 2-arg ctl arm adapter"
+    );
+    define_invoke!(
+        invoke3(arg0: Value, arg1: Value, arg2: Value)
+        arity: 3,
+        expected: "expected 3-arg handler closure",
+        invalid: "invalid 3-arg handler closure"
+    );
 
     fn stack_size() -> usize {
         static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -860,61 +819,53 @@ mod native {
         }
     }
 
+    unsafe fn find_ctl_handler(raw: Raw, op: u64) -> Option<(usize, HandlerArmKind, Value)> {
+        // SAFETY: raw is live and unique.
+        let rt = unsafe { ctx(raw) };
+        rt.ctl
+            .handler_stack
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, frame)| {
+                frame
+                    .arms
+                    .iter()
+                    .find(|arm| arm.op == op && arm.kind.is_ctl())
+                    .map(|arm| (idx, arm.kind, arm.handler))
+            })
+    }
+
+    unsafe fn run_detached_ctl(raw: Raw, idx: usize, invoke: impl FnOnce() -> Value) -> Value {
+        // SAFETY: detach target frame and inner frames so arm runs against parent stack.
+        unsafe { ctx(raw) }.ctl.detach_from(idx);
+        let result = invoke();
+        // SAFETY: restore detached frames.
+        unsafe { ctx(raw) }.ctl.restore_detached();
+        result
+    }
+
     pub(super) unsafe fn perform_ctl0_raw(raw: Raw, op: u64) -> Value {
-        let found = {
-            // SAFETY: raw is live and unique.
-            let rt = unsafe { ctx(raw) };
-            rt.ctl
-                .handler_stack
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(idx, frame)| {
-                    frame
-                        .arms
-                        .iter()
-                        .find(|arm| arm.op == op && arm.kind.is_ctl())
-                        .map(|arm| (idx, arm.kind, arm.handler))
-                })
-        };
+        // SAFETY: raw is live and unique.
+        let found = unsafe { find_ctl_handler(raw, op) };
         if let Some((idx, HandlerArmKind::CtlTailDirect0, arm_handler)) = found {
-            // SAFETY: detach target frame and inner frames so arm runs against parent stack.
-            unsafe { ctx(raw) }.ctl.detach_from(idx);
             // SAFETY: invoke 0-arg tail-resumptive handler closure `(rt, env, k)`.
-            let result = unsafe { invoke1(raw, arm_handler, Value::UNIT) };
-            // SAFETY: restore detached frames.
-            unsafe { ctx(raw) }.ctl.restore_detached();
-            return result;
+            return unsafe {
+                run_detached_ctl(raw, idx, || invoke1(raw, arm_handler, Value::UNIT))
+            };
         }
         // SAFETY: fallback to generic packed perform_ctl for coroutine/abort arms.
         unsafe { perform_ctl_raw(raw, op, Value::UNIT) }
     }
 
     pub(super) unsafe fn perform_ctl1_raw(raw: Raw, op: u64, a0: Value) -> Value {
-        let found = {
-            // SAFETY: raw is live and unique.
-            let rt = unsafe { ctx(raw) };
-            rt.ctl
-                .handler_stack
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(idx, frame)| {
-                    frame
-                        .arms
-                        .iter()
-                        .find(|arm| arm.op == op && arm.kind.is_ctl())
-                        .map(|arm| (idx, arm.kind, arm.handler))
-                })
-        };
+        // SAFETY: raw is live and unique.
+        let found = unsafe { find_ctl_handler(raw, op) };
         if let Some((idx, HandlerArmKind::CtlTailDirect1, arm_handler)) = found {
-            // SAFETY: detach target frame and inner frames so arm runs against parent stack.
-            unsafe { ctx(raw) }.ctl.detach_from(idx);
             // SAFETY: invoke 1-arg tail-resumptive handler closure `(rt, env, a0, k)`.
-            let result = unsafe { invoke2(raw, arm_handler, a0, Value::UNIT) };
-            // SAFETY: restore detached frames.
-            unsafe { ctx(raw) }.ctl.restore_detached();
-            return result;
+            return unsafe {
+                run_detached_ctl(raw, idx, || invoke2(raw, arm_handler, a0, Value::UNIT))
+            };
         }
         // SAFETY: fallback allocates tuple only on non-tail (coroutine/abort) arms.
         let packed = unsafe { ctx(raw) }.gc.alloc(Object::Tuple(vec![a0]));
@@ -923,30 +874,13 @@ mod native {
     }
 
     pub(super) unsafe fn perform_ctl2_raw(raw: Raw, op: u64, a0: Value, a1: Value) -> Value {
-        let found = {
-            // SAFETY: raw is live and unique.
-            let rt = unsafe { ctx(raw) };
-            rt.ctl
-                .handler_stack
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(idx, frame)| {
-                    frame
-                        .arms
-                        .iter()
-                        .find(|arm| arm.op == op && arm.kind.is_ctl())
-                        .map(|arm| (idx, arm.kind, arm.handler))
-                })
-        };
+        // SAFETY: raw is live and unique.
+        let found = unsafe { find_ctl_handler(raw, op) };
         if let Some((idx, HandlerArmKind::CtlTailDirect2, arm_handler)) = found {
-            // SAFETY: detach target frame and inner frames so arm runs against parent stack.
-            unsafe { ctx(raw) }.ctl.detach_from(idx);
             // SAFETY: invoke 2-arg tail-resumptive handler closure `(rt, env, a0, a1, k)`.
-            let result = unsafe { invoke3(raw, arm_handler, a0, a1, Value::UNIT) };
-            // SAFETY: restore detached frames.
-            unsafe { ctx(raw) }.ctl.restore_detached();
-            return result;
+            return unsafe {
+                run_detached_ctl(raw, idx, || invoke3(raw, arm_handler, a0, a1, Value::UNIT))
+            };
         }
         // SAFETY: fallback allocates tuple only on non-tail (coroutine/abort) arms.
         let packed = unsafe { ctx(raw) }.gc.alloc(Object::Tuple(vec![a0, a1]));
@@ -954,46 +888,36 @@ mod native {
         unsafe { perform_ctl_raw(raw, op, packed) }
     }
 
-    pub(super) unsafe fn call_fn_handler0_raw(raw: Raw, op: u64) -> Value {
+    unsafe fn call_fn_handler_with(
+        raw: Raw,
+        op: u64,
+        invoke: impl FnOnce(Value) -> Value,
+    ) -> Value {
         // SAFETY: raw is live.
         let handler = enter_fn_handler(unsafe { ctx(raw) }, op);
         // SAFETY: raw is live.
         if unsafe { ctx(raw) }.unwinding != 0 {
             return Value::UNIT;
         }
-        // SAFETY: invoke 0-arg fn handler closure `(rt, env)`.
-        let result = unsafe { invoke0(raw, handler) };
+        let result = invoke(handler);
         // SAFETY: restore detached handler frames unconditionally (including on unwind).
         leave_fn_handler(unsafe { ctx(raw) });
         result
+    }
+
+    pub(super) unsafe fn call_fn_handler0_raw(raw: Raw, op: u64) -> Value {
+        // SAFETY: raw is live; invoke 0-arg fn handler closure `(rt, env)`.
+        unsafe { call_fn_handler_with(raw, op, |h| invoke0(raw, h)) }
     }
 
     pub(super) unsafe fn call_fn_handler1_raw(raw: Raw, op: u64, a0: Value) -> Value {
-        // SAFETY: raw is live.
-        let handler = enter_fn_handler(unsafe { ctx(raw) }, op);
-        // SAFETY: raw is live.
-        if unsafe { ctx(raw) }.unwinding != 0 {
-            return Value::UNIT;
-        }
-        // SAFETY: invoke 1-arg fn handler closure `(rt, env, a0)`.
-        let result = unsafe { invoke1(raw, handler, a0) };
-        // SAFETY: restore detached handler frames unconditionally (including on unwind).
-        leave_fn_handler(unsafe { ctx(raw) });
-        result
+        // SAFETY: raw is live; invoke 1-arg fn handler closure `(rt, env, a0)`.
+        unsafe { call_fn_handler_with(raw, op, |h| invoke1(raw, h, a0)) }
     }
 
     pub(super) unsafe fn call_fn_handler2_raw(raw: Raw, op: u64, a0: Value, a1: Value) -> Value {
-        // SAFETY: raw is live.
-        let handler = enter_fn_handler(unsafe { ctx(raw) }, op);
-        // SAFETY: raw is live.
-        if unsafe { ctx(raw) }.unwinding != 0 {
-            return Value::UNIT;
-        }
-        // SAFETY: invoke 2-arg fn handler closure `(rt, env, a0, a1)`.
-        let result = unsafe { invoke2(raw, handler, a0, a1) };
-        // SAFETY: restore detached handler frames unconditionally (including on unwind).
-        leave_fn_handler(unsafe { ctx(raw) });
-        result
+        // SAFETY: raw is live; invoke 2-arg fn handler closure `(rt, env, a0, a1)`.
+        unsafe { call_fn_handler_with(raw, op, |h| invoke2(raw, h, a0, a1)) }
     }
 
     pub(super) unsafe fn resume_ctl_raw(raw: Raw, k: Value, arg: Value) -> Value {
@@ -1032,114 +956,4 @@ mod native {
         // SAFETY: drive_prompt unwinds the continuation's defers LIFO via UNWIND_ABORT.
         unsafe { drive_prompt(raw, cont, ResumeMsg::Abort) }
     }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native corosensei ctl runtime"
-)]
-pub(crate) fn with_ctl(rt: &mut Runtime, entries: Value, body_thunk: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::with_ctl_raw(std::ptr::from_mut(rt), entries, body_thunk) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native zero-stack ctl runtime"
-)]
-pub(crate) fn with_ctl_fast(rt: &mut Runtime, entries: Value, body_thunk: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::with_ctl_fast_raw(std::ptr::from_mut(rt), entries, body_thunk) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native corosensei ctl runtime"
-)]
-pub(crate) fn perform_ctl(rt: &mut Runtime, op: u64, args: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::perform_ctl_raw(std::ptr::from_mut(rt), op, args) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native fast zero-alloc ctl runtime"
-)]
-pub(crate) fn perform_ctl0(rt: &mut Runtime, op: u64) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::perform_ctl0_raw(std::ptr::from_mut(rt), op) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native fast zero-alloc ctl runtime"
-)]
-pub(crate) fn perform_ctl1(rt: &mut Runtime, op: u64, a0: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::perform_ctl1_raw(std::ptr::from_mut(rt), op, a0) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native fast zero-alloc ctl runtime"
-)]
-pub(crate) fn perform_ctl2(rt: &mut Runtime, op: u64, a0: Value, a1: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::perform_ctl2_raw(std::ptr::from_mut(rt), op, a0, a1) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native fast fn effect handler dispatch"
-)]
-pub(crate) fn call_fn_handler0(rt: &mut Runtime, op: u64) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::call_fn_handler0_raw(std::ptr::from_mut(rt), op) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native fast fn effect handler dispatch"
-)]
-pub(crate) fn call_fn_handler1(rt: &mut Runtime, op: u64, a0: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::call_fn_handler1_raw(std::ptr::from_mut(rt), op, a0) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native fast fn effect handler dispatch"
-)]
-pub(crate) fn call_fn_handler2(rt: &mut Runtime, op: u64, a0: Value, a1: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::call_fn_handler2_raw(std::ptr::from_mut(rt), op, a0, a1) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native corosensei ctl runtime"
-)]
-pub(crate) fn resume_ctl(rt: &mut Runtime, k: Value, arg: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::resume_ctl_raw(std::ptr::from_mut(rt), k, arg) }
-}
-
-#[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "entry points into native corosensei ctl runtime"
-)]
-pub(crate) fn abort_ctl(rt: &mut Runtime, k: Value) -> Value {
-    // SAFETY: rt is the unique live Runtime for this thread.
-    unsafe { native::abort_ctl_raw(std::ptr::from_mut(rt), k) }
 }

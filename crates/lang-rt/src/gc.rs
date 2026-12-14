@@ -189,19 +189,22 @@ pub struct GcRecordHeader {
 }
 
 #[repr(C, align(8))]
-pub struct GcArray {
+pub struct GcRawVec<T> {
     pub header: GcHeader,
-    pub ptr: *mut Value,
+    pub ptr: *mut T,
     pub len: usize,
     pub cap: usize,
 }
 
+pub type GcArray = GcRawVec<Value>;
+pub type GcFloatArray = GcRawVec<f64>;
+
 #[allow(
     unsafe_code,
-    reason = "GcArray stores raw Vec parts at fixed C offsets for inline Cranelift access"
+    reason = "GcRawVec stores raw Vec parts at fixed C offsets for inline Cranelift access"
 )]
-impl GcArray {
-    fn from_vec(header: GcHeader, vec: Vec<Value>) -> Self {
+impl<T> GcRawVec<T> {
+    fn from_vec(header: GcHeader, vec: Vec<T>) -> Self {
         let mut md = std::mem::ManuallyDrop::new(vec);
         Self {
             header,
@@ -212,21 +215,21 @@ impl GcArray {
     }
 
     #[inline]
-    pub(crate) fn as_slice(&self) -> &[Value] {
+    pub(crate) fn as_slice(&self) -> &[T] {
         if self.len == 0 {
             &[]
         } else {
-            // SAFETY: `ptr` and `len` come from a valid `Vec<Value>` owned by this `GcArray`.
+            // SAFETY: `ptr` and `len` come from a valid `Vec<T>` owned by this `GcRawVec`.
             unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
         }
     }
 
     #[inline]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [Value] {
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         if self.len == 0 {
             &mut []
         } else {
-            // SAFETY: `ptr` and `len` come from a valid `Vec<Value>` uniquely borrowed via `&mut self`.
+            // SAFETY: `ptr` and `len` come from a valid `Vec<T>` uniquely borrowed via `&mut self`.
             unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
         }
     }
@@ -236,8 +239,8 @@ impl GcArray {
         self.len
     }
 
-    pub(crate) fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<Value>) -> R) -> R {
-        // SAFETY: `ptr`, `len`, and `cap` were produced by `Vec<Value>` and are written back before returning.
+    pub(crate) fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        // SAFETY: `ptr`, `len`, and `cap` were produced by `Vec<T>` and are written back before returning.
         let mut vec = unsafe { Vec::from_raw_parts(self.ptr, self.len, self.cap) };
         let res = f(&mut vec);
         let mut md = std::mem::ManuallyDrop::new(vec);
@@ -247,91 +250,11 @@ impl GcArray {
         res
     }
 
-    pub(crate) fn push(&mut self, value: Value) {
+    pub(crate) fn push(&mut self, value: T) {
         self.with_vec(|v| v.push(value));
     }
 
-    pub(crate) fn pop(&mut self) -> Option<Value> {
-        self.with_vec(Vec::pop)
-    }
-
-    pub(crate) fn swap(&mut self, i: usize, j: usize) {
-        self.as_mut_slice().swap(i, j);
-    }
-
-    fn drop_backing(&mut self) {
-        // SAFETY: called exactly once during GC sweep or `GcRuntime::drop`.
-        let _ = unsafe { Vec::from_raw_parts(self.ptr, self.len, self.cap) };
-        self.ptr = std::ptr::NonNull::dangling().as_ptr();
-        self.len = 0;
-        self.cap = 0;
-    }
-}
-
-#[repr(C, align(8))]
-pub struct GcFloatArray {
-    pub header: GcHeader,
-    pub ptr: *mut f64,
-    pub len: usize,
-    pub cap: usize,
-}
-
-#[allow(
-    unsafe_code,
-    reason = "GcFloatArray stores raw Vec<f64> parts at fixed C offsets for inline Cranelift access"
-)]
-impl GcFloatArray {
-    fn from_vec(header: GcHeader, vec: Vec<f64>) -> Self {
-        let mut md = std::mem::ManuallyDrop::new(vec);
-        Self {
-            header,
-            ptr: md.as_mut_ptr(),
-            len: md.len(),
-            cap: md.capacity(),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn as_slice(&self) -> &[f64] {
-        if self.len == 0 {
-            &[]
-        } else {
-            // SAFETY: `ptr` and `len` come from a valid `Vec<f64>` owned by this `GcFloatArray`.
-            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [f64] {
-        if self.len == 0 {
-            &mut []
-        } else {
-            // SAFETY: `ptr` and `len` come from a valid `Vec<f64>` uniquely borrowed via `&mut self`.
-            unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(crate) fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<f64>) -> R) -> R {
-        // SAFETY: `ptr`, `len`, and `cap` were produced by `Vec<f64>` and are written back before returning.
-        let mut vec = unsafe { Vec::from_raw_parts(self.ptr, self.len, self.cap) };
-        let res = f(&mut vec);
-        let mut md = std::mem::ManuallyDrop::new(vec);
-        self.ptr = md.as_mut_ptr();
-        self.len = md.len();
-        self.cap = md.capacity();
-        res
-    }
-
-    pub(crate) fn push(&mut self, value: f64) {
-        self.with_vec(|v| v.push(value));
-    }
-
-    pub(crate) fn pop(&mut self) -> Option<f64> {
+    pub(crate) fn pop(&mut self) -> Option<T> {
         self.with_vec(Vec::pop)
     }
 
