@@ -30,7 +30,7 @@ impl Analyzer<'_> {
         match &node.value {
             Pattern::Binding(own, name) => self.bind_binding(&args, ledger, own, name, value),
             Pattern::Wildcard | Pattern::Rest(None) => {
-                self.check_via_pattern(ctx, id, storage.mode);
+                self.discard(ledger, &value);
             }
             Pattern::Tuple(items) => self.bind_tuple(&args, ledger, items, value),
             Pattern::Slice { text, elements } => {
