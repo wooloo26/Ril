@@ -1,0 +1,528 @@
+use lang_source::diag::Code;
+
+use crate::{
+    lexer::{IdentKind, Kind, Kw, Word},
+    syntax::{Expr, LiteralKind, Mode, Storage, SumVariantPattern, Type},
+};
+
+use super::super::{Angle, Layout, Parser, Result, expr::ExprContext};
+
+impl Parser<'_> {
+    pub(super) fn type_atom(&mut self, pattern: bool) -> Result<Type> {
+        self.layout();
+        let start = self.current().span;
+        if !pattern && self.current().kind == Kind::Float {
+            return Err(self.error(
+                Code::E0318,
+                start,
+                "floating-point literal is not a valid singleton type",
+            ));
+        }
+        let ty = match self.text() {
+            "fn" if !pattern => {
+                self.bump();
+                Type::Callable(Box::new(self.signature(false, true, false)?))
+            }
+            "fn" if pattern => self.callable_pattern(false)?,
+            "ctl" if !pattern => {
+                self.bump();
+                Type::Callable(Box::new(self.signature(false, true, true)?))
+            }
+            "ctl" if pattern => self.callable_pattern(true)?,
+            "type" => self.type_fn_type(pattern)?,
+            "<" if !pattern => {
+                self.open("<", ">", Layout::List)?;
+                let value = self.expression(
+                    1,
+                    ExprContext {
+                        angle: true,
+                        ..ExprContext::default()
+                    },
+                )?;
+                self.skip_lines();
+                self.close(">")?;
+                Type::Unquote(value)
+            }
+            "!" if self.at_glue(Kind::Bang, Kind::Lt) => {
+                self.open_result_angle()?;
+                let ok = self.type_expr(pattern)?;
+                self.skip_lines();
+                self.require(",")?;
+                let err = self.type_expr(pattern)?;
+                self.skip_lines();
+                self.eat(",");
+                self.skip_lines();
+                self.close(">")?;
+                Type::Result(ok, err)
+            }
+            "(" => self.paren_type_or_static_expr(pattern)?,
+            ".{" => self.record_type(pattern)?,
+            "let" if pattern => {
+                self.bump();
+                let outer = self.name(None, false)?;
+                if self.is("::") && matches!(self.next_text(), "(" | "{") {
+                    self.nominal_or_sum_pattern(Some(outer))?
+                } else {
+                    Type::PatternBinding(outer)
+                }
+            }
+            "_" if pattern => {
+                self.bump();
+                if self.is("::") && matches!(self.next_text(), "(" | "{") {
+                    self.nominal_or_sum_pattern(None)?
+                } else {
+                    Type::PatternWildcard
+                }
+            }
+            "-" => {
+                let minus_tok = self.bump();
+                if !pattern && self.current().kind == Kind::Float {
+                    return Err(self.error(
+                        Code::E0318,
+                        start.join(self.current().span),
+                        "floating-point literal is not a valid singleton type",
+                    ));
+                }
+                if self.current().kind == Kind::Int
+                    || (pattern && self.current().kind == Kind::Float)
+                {
+                    let mut literal = self.literal()?;
+                    literal.text.insert(0, '-');
+                    if pattern {
+                        Type::PatternLiteral(literal)
+                    } else {
+                        Type::Literal(literal)
+                    }
+                } else if !pattern {
+                    let op = self.owned(minus_tok);
+                    let value = self.static_unary()?;
+                    let expr = self.ast.add_expr(
+                        start.join(self.ast.expr(value).span),
+                        Expr::Unary { op, value },
+                    );
+                    Type::StaticExpr(expr)
+                } else {
+                    let mut literal = self.literal()?;
+                    literal.text.insert(0, '-');
+                    Type::PatternLiteral(literal)
+                }
+            }
+            _ if matches!(
+                self.current().kind,
+                Kind::Int
+                    | Kind::Char
+                    | Kind::Bool
+                    | Kind::RawString
+                    | Kind::Bytes
+                    | Kind::RawBytes
+            ) || (pattern && self.current().kind == Kind::Float) =>
+            {
+                let lit = self.literal()?;
+                if pattern {
+                    Type::PatternLiteral(lit)
+                } else {
+                    Type::Literal(lit)
+                }
+            }
+            _ if self.current().kind == Kind::StringStart => {
+                let expr = self.string()?;
+                let text = match &self.ast.expr(expr).value {
+                    crate::syntax::Expr::Literal(literal) => literal.text.clone(),
+                    _ => {
+                        return Err(self.error(
+                            if pattern { Code::E0120 } else { Code::E0318 },
+                            start.join(self.last),
+                            "interpolated string is not a valid literal type",
+                        ));
+                    }
+                };
+                let lit = crate::syntax::Literal {
+                    text,
+                    kind: LiteralKind::String,
+                };
+                if pattern {
+                    Type::PatternLiteral(lit)
+                } else {
+                    Type::Literal(lit)
+                }
+            }
+            _ if pattern => Type::Named(self.type_pattern_path()?),
+            _ => Type::Named(self.path(Angle::Type, true)?),
+        };
+        Ok(ty)
+    }
+
+    pub(super) fn type_fn_type(&mut self, pattern: bool) -> Result<Type> {
+        self.bump(); // consume `type`
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let mut any_params = false;
+        let mut params = Vec::new();
+        if pattern && self.eat("..") {
+            any_params = true;
+            self.skip_lines();
+        } else {
+            while !self.at_end(")") {
+                params.push(self.type_expr(pattern)?);
+                self.skip_lines();
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_lines();
+            }
+        }
+        self.close(")")?;
+        self.require("->")?;
+        let result = self.type_expr(pattern)?;
+        Ok(Type::TypeFn {
+            any_params,
+            params,
+            result,
+        })
+    }
+
+    pub(super) fn paren_type_or_static_expr(&mut self, pattern: bool) -> Result<Type> {
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        if pattern && self.eat("..") {
+            self.skip_lines();
+            self.close(")")?;
+            return Ok(Type::TupleAny);
+        }
+        if self.is(")") {
+            self.close(")")?;
+            return Ok(Type::Unit);
+        }
+        // Check for type-level tuple comprehension `([S as pat]: Elem)` before `has_expr_op` prescan.
+        if !pattern && self.looks_like_mapped_clause(")") {
+            let cp = self.checkpoint();
+            if let Ok(mut mapped_storage) = self.storage(true) {
+                let mut exprs = Vec::new();
+                while !self.is("[") && exprs.len() < 2 {
+                    if mapped_storage.mode == Mode::Plain {
+                        let (m, ms) =
+                            self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+                        if m != Mode::Plain {
+                            mapped_storage.mode = m;
+                            mapped_storage.mode_span = ms;
+                            continue;
+                        }
+                    }
+                    if matches!(
+                        self.current().kind,
+                        Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+                    ) {
+                        if let Ok(expr) = self.mapped_mode_expr() {
+                            exprs.push(expr);
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if self.eat("[") {
+                    self.commit(cp);
+                    match exprs.as_slice() {
+                        [only] => {
+                            if mapped_storage.mode_path.is_some() {
+                                mapped_storage.slot_path = mapped_storage.mode_path.take();
+                            }
+                            mapped_storage.access_expr = Some(*only);
+                        }
+                        [first, second] => {
+                            mapped_storage.slot_expr = Some(*first);
+                            mapped_storage.access_expr = Some(*second);
+                        }
+                        _ => {}
+                    }
+                    let iterable = self.expression(
+                        1,
+                        ExprContext {
+                            stop_at_as: true,
+                            allow_range: true,
+                            ..ExprContext::default()
+                        },
+                    )?;
+                    self.require("as")?;
+                    let pat = self.pattern(false)?;
+                    self.require("]")?;
+                    self.require(":")?;
+                    let elem = self.ty()?;
+                    self.skip_lines();
+                    self.close(")")?;
+                    return Ok(Type::MappedTuple {
+                        storage: mapped_storage,
+                        pattern: pat,
+                        iterable,
+                        elem,
+                    });
+                }
+            }
+            self.rollback(cp);
+        }
+        // Depth-0 prescan inside `(...)` to distinguish:
+        // - Tuple (contains depth-0 `,`)
+        // - TypeStaticExpr (contains expr-only op at depth 0, and no `|`, `|>`, `..`, `..=`, `->`)
+        // - Grouped TypeExpression
+        let mut has_comma = false;
+        let mut has_expr_op = false;
+        let mut has_type_only = false;
+        let mut depth = 0usize;
+        let first_pos = self.pos;
+        let mut look = self.lookahead();
+        while let Some(tok) = look.current() {
+            if depth == 0 && tok.kind == Kind::RParen {
+                break;
+            }
+            if tok.kind == Kind::Eof {
+                break;
+            }
+            if depth == 0 {
+                match tok.kind {
+                    Kind::Comma => {
+                        has_comma = true;
+                        break;
+                    }
+                    Kind::Pipe
+                    | Kind::PipeGt
+                    | Kind::DotDot
+                    | Kind::DotDotEq
+                    | Kind::Arrow
+                    | Kind::Keyword(Kw::Fn | Kw::Ctl | Kw::Type)
+                    | Kind::Question => {
+                        has_type_only = true;
+                    }
+                    Kind::Plus
+                    | Kind::Star
+                    | Kind::Slash
+                    | Kind::Percent
+                    | Kind::Amp
+                    | Kind::EqEq
+                    | Kind::BangEq
+                    | Kind::AmpAmp
+                    | Kind::PipePipe
+                    | Kind::Tilde => {
+                        has_expr_op = true;
+                    }
+                    Kind::Caret if !look.at_glue(Kind::Caret, Kind::Keyword(Kw::Mut)) => {
+                        has_expr_op = true;
+                    }
+                    Kind::Bang if !look.at_glue(Kind::Bang, Kind::Lt) => {
+                        has_expr_op = true;
+                    }
+                    Kind::Minus => {
+                        // Infix `-` or unary `-` before a non-literal (e.g. `(-n)`) is an expression operator;
+                        // leading `-1` is a negative int literal.
+                        let is_neg_lit = look.pos() == first_pos
+                            && look.peek(1).is_some_and(|next| {
+                                next.kind == Kind::Int || (pattern && next.kind == Kind::Float)
+                            });
+                        if !is_neg_lit {
+                            has_expr_op = true;
+                        }
+                    }
+                    Kind::Lt | Kind::Gt => {
+                        // Distinguish comparison `a < b` from generic args `Foo<T>`, `!<T, E>`, `foo<T, U>(x)`.
+                        let prev = (look.pos() > first_pos)
+                            .then(|| self.tokens.get(look.pos() - 1))
+                            .flatten();
+                        let prev_is_pascal =
+                            prev.is_some_and(|p| matches!(p.kind, Kind::Ident(IdentKind::Pascal)));
+                        let prev_is_value =
+                            prev.is_some_and(|p| matches!(p.kind, Kind::Ident(IdentKind::Value)));
+                        let prev_is_bang = prev.is_some_and(|p| p.kind == Kind::Bang);
+                        if tok.kind == Kind::Lt
+                            && tok.tight_left
+                            && (prev_is_pascal || prev_is_bang)
+                        {
+                            depth += 1;
+                            look.advance();
+                            continue;
+                        }
+                        if tok.kind == Kind::Lt && tok.tight_left && prev_is_value {
+                            // Check if `<...>` closes before `(` or `::` (generic call / path).
+                            let mut a_depth = 1usize;
+                            let mut scan = look;
+                            scan.advance();
+                            let mut is_generic_call = false;
+                            while let Some(t) = scan.current() {
+                                match t.kind {
+                                    Kind::Lt => a_depth += 1,
+                                    Kind::Gt => {
+                                        a_depth -= 1;
+                                        if a_depth == 0 {
+                                            is_generic_call = matches!(
+                                                scan.peek_kind(1),
+                                                Some(Kind::LParen | Kind::ColonColon)
+                                            );
+                                            break;
+                                        }
+                                    }
+                                    Kind::Semi | Kind::RBrace | Kind::RParen | Kind::Eof => break,
+                                    _ => {}
+                                }
+                                scan.advance();
+                            }
+                            if is_generic_call {
+                                has_expr_op = true;
+                                depth += 1;
+                                look.advance();
+                                continue;
+                            }
+                        }
+                        has_expr_op = true;
+                    }
+                    Kind::LParen | Kind::LBracket if look.pos() > first_pos && tok.tight_left => {
+                        has_expr_op = true;
+                    }
+                    _ => {}
+                }
+            }
+            match tok.kind {
+                Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => depth += 1,
+                Kind::Lt if depth > 0 && tok.tight_left => depth += 1,
+                Kind::RParen | Kind::RBracket | Kind::RBrace => depth = depth.saturating_sub(1),
+                Kind::Gt if depth > 0 => depth -= 1,
+                _ => {}
+            }
+            look.advance();
+        }
+        if !pattern && !has_comma && has_expr_op && !has_type_only {
+            let expr = self.type_static_expr()?;
+            self.skip_lines();
+            self.close(")")?;
+            return Ok(Type::StaticExpr(expr));
+        }
+        let mut elements = self.list(")", |p| {
+            let storage_span = p.current().span;
+            let storage = p.storage(false)?;
+            let ty = p.type_expr(pattern)?;
+            if matches!(p.text(), "@" | "&") {
+                return Err(p.error(
+                    Code::E0333,
+                    p.current().span,
+                    "element effect/state belongs on a callable type",
+                ));
+            }
+            Ok((storage_span, storage, ty))
+        })?;
+        match elements.len() {
+            0 => Ok(Type::Unit),
+            1 => {
+                let (storage_span, storage, only) = elements
+                    .pop()
+                    .unwrap_or_else(|| lang_source::ice!("missing grouped type"));
+                if !storage.is_plain() {
+                    return Err(self.error(
+                        Code::E0356,
+                        storage_span,
+                        "parenthesized single type cannot carry a member storage mode",
+                    ));
+                }
+                Ok(self.ast.ty(only).value.clone())
+            }
+            _ => Ok(Type::Tuple(
+                elements
+                    .into_iter()
+                    .map(|(_, storage, ty)| (storage, ty))
+                    .collect(),
+            )),
+        }
+    }
+
+    pub(super) fn nominal_or_sum_pattern(
+        &mut self,
+        outer: Option<crate::syntax::Name>,
+    ) -> Result<Type> {
+        self.require("::")?;
+        if self.is("(") {
+            let start = self.open("(", ")", Layout::List)?;
+            let mut items = self.list(")", |p| p.type_expr(true))?;
+            let span = start.join(self.last);
+            let payload = match items.len() {
+                0 => self.ast.add_ty(span, Type::Unit),
+                1 => items
+                    .pop()
+                    .unwrap_or_else(|| lang_source::ice!("missing nominal pattern payload")),
+                _ => self.ast.add_ty(
+                    span,
+                    Type::Tuple(
+                        items
+                            .into_iter()
+                            .map(|ty| (Storage::default(), ty))
+                            .collect(),
+                    ),
+                ),
+            };
+            Ok(Type::NominalPattern { outer, payload })
+        } else {
+            self.open("{", "}", Layout::List)?;
+            self.skip_lines();
+            let mut variants = Vec::new();
+            let mut rest = false;
+            while !self.is("}") {
+                if self.eat("..") {
+                    rest = true;
+                    self.skip_lines();
+                    let _ = self.eat(",") || self.eat(";");
+                    self.skip_lines();
+                    break;
+                }
+                let name = self.name(Some(Word::Pascal), false)?;
+                let payload = if self.tight("(") {
+                    self.open("(", ")", Layout::List)?;
+                    Some(self.list(")", |p| p.type_expr(true))?)
+                } else {
+                    None
+                };
+                variants.push(SumVariantPattern { name, payload });
+                self.skip_lines();
+                if !(self.eat(",") || self.eat(";")) {
+                    break;
+                }
+                self.skip_lines();
+            }
+            self.close("}")?;
+            Ok(Type::SumPattern {
+                outer,
+                variants,
+                rest,
+            })
+        }
+    }
+
+    pub(super) fn callable_pattern(&mut self, is_ctl: bool) -> Result<Type> {
+        self.bump();
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let (any_params, params) = if self.eat("..") {
+            self.skip_lines();
+            self.close(")")?;
+            (true, Vec::new())
+        } else {
+            let params = self.list(")", |p| {
+                let (mode, _) =
+                    p.mode_spanned(&[Mode::Ref, Mode::Mut, Mode::Shared, Mode::New, Mode::Via]);
+                let ty = p.type_expr(true)?;
+                Ok((mode, ty))
+            })?;
+            (false, params)
+        };
+        let obligations = self.obligations()?;
+        self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
+        self.require("->")?;
+        self.skip_lines();
+        let (rm, rm_span) = self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared]);
+        let result_mode = rm_span.map(|_| rm);
+        let result = self.type_expr(true)?;
+        Ok(Type::CallablePattern {
+            is_ctl,
+            any_params,
+            params,
+            obligations,
+            result_mode,
+            result,
+        })
+    }
+}
