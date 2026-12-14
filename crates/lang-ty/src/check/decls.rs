@@ -1390,174 +1390,31 @@ impl Checker<'_> {
             .insert(handler.operation.span, recorded_ops);
 
         let rhs_span = self.ast(env.ctx.file).expr(handler.value).span;
-        let inline_record = match &self.ast(env.ctx.file).expr(handler.value).value {
-            syntax::Expr::Record {
-                name: None,
-                fields,
-                spread,
-            } => Some((fields.clone(), *spread)),
-            _ => None,
-        };
-
-        if let Some((fields, spread)) = inline_record {
-            let expected_by_name: HashMap<&str, (DefinitionId, &Callable)> = expected_ops
-                .iter()
-                .map(|(op_id, name, sig)| (name.as_str(), (*op_id, sig)))
-                .collect();
-            let mut provided = std::collections::BTreeMap::new();
-            let mut explicit_names = HashSet::new();
-
-            for field in &fields {
-                explicit_names.insert(field.name.value.clone());
-                let field_span = field.value.map_or(field.name.span, |expr| {
-                    self.ast(env.ctx.file).expr(expr).span
-                });
-                let member_mode = match field.value.map(|id| &self.ast(env.ctx.file).expr(id).value)
-                {
-                    Some(syntax::Expr::Unary { op, .. }) if op.value == "ref" => {
-                        crate::MemberMode {
+        let is_inline_record = matches!(
+            self.ast(env.ctx.file).expr(handler.value).value,
+            syntax::Expr::Record { name: None, .. }
+        );
+        let expected_fields: std::collections::BTreeMap<String, crate::Member> = expected_ops
+            .iter()
+            .map(|(_, op_name, sig)| {
+                let mut exp = sig.clone();
+                if is_inline_record && exp.result_mode == Mode::New {
+                    exp.result_mode = Mode::Infer;
+                }
+                (
+                    op_name.clone(),
+                    crate::Member {
+                        mode: crate::MemberMode {
                             variable: false,
-                            mode: Mode::Ref,
-                        }
-                    }
-                    Some(syntax::Expr::Unary { op, .. }) if op.value == "^mut" => {
-                        crate::MemberMode {
-                            variable: false,
-                            mode: Mode::Shared,
-                        }
-                    }
-                    _ => crate::MemberMode::PLAIN,
-                };
-                if let Some(&(op_id, base_expected)) =
-                    expected_by_name.get(field.name.value.as_str())
-                {
-                    let op_file = self.hir.definition(op_id).name.span.file;
-                    let is_inline_closure = field.value.is_some_and(|expr| {
-                        let ast = self.ast(env.ctx.file);
-                        match &ast.expr(expr).value {
-                            syntax::Expr::Closure { .. } => true,
-                            syntax::Expr::Unary { op, value }
-                                if matches!(op.value.as_str(), "ref" | "^mut") =>
-                            {
-                                matches!(ast.expr(*value).value, syntax::Expr::Closure { .. })
-                            }
-                            _ => false,
-                        }
-                    });
-                    let mut exp = base_expected.clone();
-                    if is_inline_closure && exp.result_mode == Mode::New {
-                        exp.result_mode = Mode::Infer;
-                    }
-                    let exp_ty = Ty::Callable(Arc::new(exp));
-                    if !env.flags.shadow && is_inline_closure {
-                        self.proof_scratch.pending_handler_proofs =
-                            Some(super::PendingHandlerProofs {
-                                op_id,
-                                op_file,
-                                is_ctl: false,
-                            });
-                    }
-                    let actual_ty = if let Some(val_expr) = field.value {
-                        let actual = self.expr(env, val_expr, Some(&exp_ty));
-                        self.require(env, field_span, &actual, &exp_ty);
-                        actual
-                    } else {
-                        let actual = if let Some(id) = self.resolve(field.name.span) {
-                            self.def_type(env, id, field.name.span, false)
-                        } else {
-                            Ty::Unknown
-                        };
-                        self.types.insert(field.name.span, actual.clone());
-                        self.require(env, field.name.span, &actual, &exp_ty);
-                        actual
-                    };
-                    self.proof_scratch.pending_handler_proofs = None;
-                    if !env.flags.shadow
-                        && !is_inline_closure
-                        && let Some(val_expr) = field.value
-                    {
-                        self.verify_non_closure_handler_proofs(env, op_id, val_expr, false);
-                    }
-                    provided.insert(
-                        field.name.value.clone(),
-                        crate::Member {
-                            mode: member_mode,
-                            ty: actual_ty,
+                            mode: Mode::Via,
                         },
-                    );
-                } else {
-                    let actual_ty = if let Some(val_expr) = field.value {
-                        self.expr(env, val_expr, None)
-                    } else {
-                        let actual = if let Some(id) = self.resolve(field.name.span) {
-                            self.def_type(env, id, field.name.span, false)
-                        } else {
-                            Ty::Unknown
-                        };
-                        self.types.insert(field.name.span, actual.clone());
-                        actual
-                    };
-                    provided.insert(
-                        field.name.value.clone(),
-                        crate::Member {
-                            mode: member_mode,
-                            ty: actual_ty,
-                        },
-                    );
-                }
-            }
-
-            if let Some(spread_expr) = spread {
-                let spread_span = self.ast(env.ctx.file).expr(spread_expr).span;
-                let spread_ty = self.expr(env, spread_expr, None);
-                let mut norm_spread = self.normalize(&spread_ty);
-                while let Ty::Refined(inner, _) = norm_spread {
-                    norm_spread = self.normalize(&inner);
-                }
-                match &norm_spread {
-                    Ty::Unknown | Ty::Never => {}
-                    Ty::Record(spread_fields, _) => {
-                        for (name, member) in spread_fields {
-                            if explicit_names.contains(name) {
-                                continue;
-                            }
-                            if let Some(&(_, base_expected)) = expected_by_name.get(name.as_str()) {
-                                let exp_ty = Ty::Callable(Arc::new(base_expected.clone()));
-                                self.require(env, spread_span, &member.ty, &exp_ty);
-                            }
-                            provided.insert(name.clone(), member.clone());
-                        }
-                    }
-                    _ => {
-                        self.error(
-                            Code::E0301,
-                            spread_span,
-                            format!(
-                                "record spread requires a record, found {}",
-                                norm_spread.display(self.hir)
-                            ),
-                        );
-                    }
-                }
-            }
-
-            for (_, op_name, _) in &expected_ops {
-                if !provided.contains_key(op_name) {
-                    self.error(
-                        Code::E0307,
-                        rhs_span,
-                        format!(
-                            "handler record for effect '{}' is missing operation '{}'",
-                            eff_label, op_name
-                        ),
-                    );
-                }
-            }
-            self.types.insert(rhs_span, Ty::Record(provided, false));
-            return;
-        }
-
-        let actual = self.expr(env, handler.value, None);
+                        ty: Ty::Callable(Arc::new(exp)),
+                    },
+                )
+            })
+            .collect();
+        let expected_record = Ty::Record(expected_fields, true);
+        let actual = self.expr(env, handler.value, Some(&expected_record));
         let mut norm = self.normalize(&actual);
         while let Ty::Refined(inner, _) = norm {
             norm = self.normalize(&inner);
@@ -1567,8 +1424,10 @@ impl Checker<'_> {
             Ty::Record(fields, _) => {
                 for (_, op_name, expected_op) in &expected_ops {
                     if let Some(member) = fields.get(op_name) {
-                        let exp_ty = Ty::Callable(Arc::new(expected_op.clone()));
-                        self.require(env, rhs_span, &member.ty, &exp_ty);
+                        if !is_inline_record {
+                            let exp_ty = Ty::Callable(Arc::new(expected_op.clone()));
+                            self.require(env, rhs_span, &member.ty, &exp_ty);
+                        }
                     } else {
                         self.error(
                             Code::E0307,

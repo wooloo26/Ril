@@ -392,8 +392,20 @@ impl Checker<'_> {
         let mut deferred_sigma: Vec<(Option<ExprId>, Span, Ty, Ty)> = Vec::new();
         for field in fields {
             let found = required.get_mut(&field.name.value);
-            if found.is_none() && !open {
-                self.error(Code::E0302, field.name.span, "unexpected record field");
+            if found.is_none() {
+                if !open {
+                    self.error(Code::E0302, field.name.span, "unexpected record field");
+                }
+                let mut mode = self.member_mode(env, &field.storage);
+                if mode == MemberMode::PLAIN {
+                    mode = self.literal_element_mode(env, field.value);
+                }
+                let ty = self.field_expr(env, field, None);
+                if open {
+                    required.insert(field.name.value.clone(), Member { mode, ty });
+                }
+                provided.insert(field.name.value.clone());
+                continue;
             }
             let ty = self.field_expr(env, field, found.as_ref().map(|m| &m.ty));
             if let Some(val_expr) = field.value {
@@ -466,10 +478,14 @@ impl Checker<'_> {
                         );
                     }
                 }
-                if fits && !named_schema && found.ty.has_via_members() && ty != Ty::Never {
+                if fits && !named_schema && (open || found.ty.has_via_members()) && ty != Ty::Never
+                {
                     found.ty = ty;
                 }
-                let written = self.member_mode(env, &field.storage);
+                let mut written = self.member_mode(env, &field.storage);
+                if !named_schema && found.mode.mode == Mode::Via && written == MemberMode::PLAIN {
+                    written = self.literal_element_mode(env, field.value);
+                }
                 if !named_schema && found.mode.mode == Mode::Via {
                     if written.variable != found.mode.variable {
                         self.error(
@@ -542,7 +558,11 @@ impl Checker<'_> {
                             },
                         );
                     }
-                    if fits && !named_schema && found.ty.has_via_members() && smem.ty != Ty::Never {
+                    if fits
+                        && !named_schema
+                        && (open || found.ty.has_via_members())
+                        && smem.ty != Ty::Never
+                    {
                         found.ty = smem.ty.clone();
                     }
                     if !named_schema && found.mode.mode == Mode::Via {
@@ -608,7 +628,10 @@ impl Checker<'_> {
                 );
             }
         }
-        Ty::Record(required, open)
+        if open {
+            required.retain(|field, _| provided.contains(field) || defaults.contains(field));
+        }
+        Ty::Record(required, false)
     }
 
     pub(crate) fn check_sigma_frozen_field_mutation(

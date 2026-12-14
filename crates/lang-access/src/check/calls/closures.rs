@@ -55,45 +55,25 @@ impl Analyzer<'_> {
             } else {
                 self.expr(ctx, ledger, handler.value)
             };
-            if matches!(
-                self.ty(rhs.span),
-                Ty::Callable(signature) if signature.is_ctl
-            ) {
-                self.error(
-                    Code::E0534,
-                    rhs.span,
-                    "deep handler arm cannot use a ctl continuation",
-                );
-            }
-            let mut effect_ctx = ctx.clone();
-            if !handler.is_ctl {
-                effect_ctx.no_ctl = Some(rhs.span);
-            }
-            self.charge_latent_effects(&effect_ctx, ledger, &value, rhs.span);
-            if !inline && let Ty::Callable(signature) = self.ty(rhs.span) {
-                let signature = signature.clone();
-                for effect in &signature.effects {
-                    self.effect(&effect_ctx, ledger, effect, rhs.span);
-                }
-                for &var in &signature.effect_vars {
-                    self.use_effect_var(&effect_ctx, ledger, var, rhs.span);
-                }
-                if signature.open_effects {
-                    self.use_open_effect(&effect_ctx, ledger, false, rhs.span);
-                } else if signature.direct_open_effects {
-                    self.use_open_effect(&effect_ctx, ledger, true, rhs.span);
-                }
-            }
-            self.link_invocation(ctx, &value);
-            let capture_mode = value
-                .members
-                .values()
-                .flat_map(Datum::origins)
-                .map(|origin| origin.mode)
-                .max();
+            let rhs_ty = self.ty(rhs.span).clone();
+            self.charge_handler_callable(
+                ctx,
+                ledger,
+                &value,
+                &rhs_ty,
+                handler.is_ctl,
+                !inline,
+                rhs.span,
+            );
             let held_mode = match handler.mode {
                 specified @ (Mode::Ref | Mode::Mut | Mode::Shared) => Some(specified),
-                _ => match capture_mode {
+                _ => match value
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .map(|origin| origin.mode)
+                    .max()
+                {
                     Some(Access::Shared) => Some(Mode::Shared),
                     Some(Access::Mut) => Some(Mode::Mut),
                     Some(Access::Ref) => Some(Mode::Ref),
@@ -160,6 +140,73 @@ impl Analyzer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn charge_handler_callable(
+        &mut self,
+        ctx: &Context,
+        ledger: &mut Ledger,
+        value: &Datum,
+        ty: &Ty,
+        is_ctl: bool,
+        charge_sig_effects: bool,
+        rhs_span: Span,
+    ) -> (bool, bool) {
+        let mut effect_ctx = ctx.clone();
+        if !is_ctl {
+            effect_ctx.no_ctl = Some(rhs_span);
+        }
+        let mut unwrapped = ty;
+        while let Ty::Refined(inner, _) = unwrapped {
+            unwrapped = inner;
+        }
+        let mut has_up = false;
+        let mut requires_writer = false;
+        if let Ty::Callable(sig) = unwrapped {
+            if sig.is_ctl {
+                self.error(
+                    Code::E0534,
+                    rhs_span,
+                    "deep handler arm cannot use a ctl continuation",
+                );
+            }
+            if charge_sig_effects {
+                for effect in &sig.effects {
+                    self.effect(&effect_ctx, ledger, effect, rhs_span);
+                }
+                for &var in &sig.effect_vars {
+                    self.use_effect_var(&effect_ctx, ledger, var, rhs_span);
+                }
+                if sig.open_effects {
+                    self.use_open_effect(&effect_ctx, ledger, false, rhs_span);
+                } else if sig.direct_open_effects {
+                    self.use_open_effect(&effect_ctx, ledger, true, rhs_span);
+                }
+            }
+            has_up = sig.open_state
+                || sig
+                    .state
+                    .iter()
+                    .any(|s| s == "up" || s == "up(ref)" || s.starts_with("up("));
+            requires_writer = sig.open_state
+                || sig.state.iter().any(|s| {
+                    s == "up"
+                        || s.strip_prefix("up(")
+                            .and_then(|inner| inner.strip_suffix(')'))
+                            .is_some_and(|inner| {
+                                inner.split(',').any(|binding| {
+                                    let b = binding.trim();
+                                    b.starts_with("mut ")
+                                        || b.starts_with("^mut ")
+                                        || b.starts_with("var ")
+                                })
+                            })
+                });
+        }
+        self.charge_latent_effects(&effect_ctx, ledger, value, rhs_span);
+        self.link_invocation(ctx, value);
+        (has_up, requires_writer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn whole_effect_handler_arm(
         &mut self,
         ctx: &mut Context,
@@ -172,8 +219,7 @@ impl Analyzer<'_> {
         new_holds: &mut Vec<(usize, Mode, Datum, Span)>,
     ) {
         let span = handler.operation.span;
-        let rhs = self.ast(ctx.file).expr(handler.value);
-        let rhs_span = rhs.span;
+        let rhs_span = self.ast(ctx.file).expr(handler.value).span;
         let record_val = self.expr(ctx, ledger, handler.value);
         let record_ty = self.ty(rhs_span).clone();
 
@@ -186,18 +232,11 @@ impl Analyzer<'_> {
                 "mutable handler mode requires an addressable place",
             );
         }
-        if handler.mode == Mode::Shared {
-            if record_val.origins().any(|origin| origin.draft.is_some()) {
-                self.error(Code::E0607, rhs_span, "draft authority cannot be retained");
-            }
-            if self.program.is_must_consume(&record_ty) {
-                self.error(
-                    Code::E0510,
-                    rhs_span,
-                    "must-consume linear record cannot be shared as a handler",
-                );
-            }
-        } else if matches!(handler.mode, Mode::Mut | Mode::Ref)
+        if handler.mode == Mode::Shared && record_val.origins().any(|origin| origin.draft.is_some())
+        {
+            self.error(Code::E0607, rhs_span, "draft authority cannot be retained");
+        }
+        if matches!(handler.mode, Mode::Mut | Mode::Ref | Mode::Shared)
             && self.program.is_must_consume(&record_ty)
         {
             self.error(
@@ -226,22 +265,16 @@ impl Analyzer<'_> {
         }
 
         let mut projected_base = record_val.clone();
-        match handler.mode {
-            Mode::Ref => {
-                for root in &mut projected_base.roots {
-                    root.fix_mode(Access::Ref);
-                    root.new = false;
-                }
-                projected_base.requires_new = false;
+        if let Some(fixed) = match handler.mode {
+            Mode::Ref => Some(Access::Ref),
+            Mode::Shared => Some(Access::Shared),
+            _ => None,
+        } {
+            for root in &mut projected_base.roots {
+                root.fix_mode(fixed);
+                root.new = false;
             }
-            Mode::Shared => {
-                for root in &mut projected_base.roots {
-                    root.fix_mode(Access::Shared);
-                    root.new = false;
-                }
-                projected_base.requires_new = false;
-            }
-            _ => {}
+            projected_base.requires_new = false;
         }
 
         let eff_label = self
@@ -251,17 +284,13 @@ impl Analyzer<'_> {
             .get(&span)
             .cloned()
             .unwrap_or_else(|| self.program.hir.effect_label(eff_def));
-        let ops = self.effect_operations(&eff_label);
-
-        let mut effect_ctx = ctx.clone();
-        effect_ctx.no_ctl = Some(rhs_span);
 
         let mut any_matched_ref = false;
         let mut any_matched_live = false;
-        let mut matched_mut_fields: Vec<Datum> = Vec::new();
-        let mut fresh_matched_holds: Vec<(Mode, Datum)> = Vec::new();
+        let mut matched_mut_fields = Vec::new();
+        let mut fresh_matched_holds = Vec::new();
 
-        for op in ops {
+        for op in self.effect_operations(&eff_label) {
             if !operations.insert(op.clone()) {
                 self.error(Code::E0622, span, "duplicate operation in handler group");
             }
@@ -271,59 +300,16 @@ impl Analyzer<'_> {
             let member_mode = member.as_ref().map_or(Mode::Plain, |m| m.mode.mode);
             let mut field_datum = ledger.project_schema(&projected_base, coord, member_mode);
 
-            let mut field_requires_writer = false;
-            let mut field_sig_has_up = false;
-            if let Some(member) = member {
-                let mut field_ty = member.ty.clone();
-                while let Ty::Refined(inner, _) = field_ty {
-                    field_ty = *inner;
-                }
-                if let Ty::Callable(sig) = field_ty {
-                    if sig.is_ctl {
-                        self.error(
-                            Code::E0534,
-                            rhs_span,
-                            "deep handler arm cannot use a ctl continuation",
-                        );
-                    }
-                    for effect in &sig.effects {
-                        self.effect(&effect_ctx, ledger, effect, rhs_span);
-                    }
-                    for &var in &sig.effect_vars {
-                        self.use_effect_var(&effect_ctx, ledger, var, rhs_span);
-                    }
-                    if sig.open_effects {
-                        self.use_open_effect(&effect_ctx, ledger, false, rhs_span);
-                    } else if sig.direct_open_effects {
-                        self.use_open_effect(&effect_ctx, ledger, true, rhs_span);
-                    }
-                    field_sig_has_up = sig.open_state
-                        || sig
-                            .state
-                            .iter()
-                            .any(|s| s == "up" || s == "up(ref)" || s.starts_with("up("));
-                    field_requires_writer = sig.open_state
-                        || sig.state.iter().any(|s| {
-                            if s == "up" {
-                                true
-                            } else if let Some(inner) =
-                                s.strip_prefix("up(").and_then(|s| s.strip_suffix(')'))
-                            {
-                                inner.split(',').any(|binding| {
-                                    let b = binding.trim();
-                                    b.starts_with("mut ")
-                                        || b.starts_with("^mut ")
-                                        || b.starts_with("var ")
-                                })
-                            } else {
-                                false
-                            }
-                        });
-                }
-            }
-
-            self.charge_latent_effects(&effect_ctx, ledger, &field_datum, rhs_span);
-            self.link_invocation(ctx, &field_datum);
+            let field_ty = member.map_or(Ty::Unknown, |m| m.ty);
+            let (field_sig_has_up, field_requires_writer) = self.charge_handler_callable(
+                ctx,
+                ledger,
+                &field_datum,
+                &field_ty,
+                false,
+                true,
+                rhs_span,
+            );
             if field_requires_writer {
                 if !field_datum.writers() {
                     self.error(Code::E0520, rhs_span, "callable requires a writable path");
@@ -336,16 +322,13 @@ impl Analyzer<'_> {
                 field_datum.live_callable_state = true;
             }
 
-            let field_capture_mode = field_datum
+            let field_origin_mode = field_datum.origins().map(|o| o.mode).max();
+            let field_member_mut = field_datum
                 .members
                 .values()
                 .flat_map(Datum::origins)
-                .map(|o| o.mode)
-                .max();
-            let field_is_ref = member_mode == Mode::Ref
-                || field_datum.origins().any(|o| o.mode == Access::Ref)
-                || field_capture_mode == Some(Access::Ref);
-            if field_is_ref {
+                .any(|o| o.mode == Access::Mut);
+            if member_mode == Mode::Ref || field_datum.origins().any(|o| o.mode == Access::Ref) {
                 any_matched_ref = true;
             }
             if field_datum.live_callable_state
@@ -353,26 +336,16 @@ impl Analyzer<'_> {
             {
                 any_matched_live = true;
             }
-            if field_datum
-                .members
-                .values()
-                .flat_map(Datum::origins)
-                .any(|o| o.mode == Access::Mut)
-            {
+            if field_member_mut {
                 matched_mut_fields.push(field_datum.clone());
             }
             if record_val.requires_new {
-                let field_origin_mode = field_datum.origins().map(|o| o.mode).max();
-                let held =
-                    if member_mode == Mode::Shared || field_origin_mode == Some(Access::Shared) {
-                        Some(Mode::Shared)
-                    } else if member_mode == Mode::Mut || field_origin_mode == Some(Access::Mut) {
-                        Some(Mode::Mut)
-                    } else if member_mode == Mode::Ref || field_origin_mode == Some(Access::Ref) {
-                        Some(Mode::Ref)
-                    } else {
-                        None
-                    };
+                let held = match (member_mode, field_origin_mode) {
+                    (Mode::Shared, _) | (_, Some(Access::Shared)) => Some(Mode::Shared),
+                    (Mode::Mut, _) | (_, Some(Access::Mut)) => Some(Mode::Mut),
+                    (Mode::Ref, _) | (_, Some(Access::Ref)) => Some(Mode::Ref),
+                    _ => None,
+                };
                 if let Some(m) = held {
                     fresh_matched_holds.push((m, field_datum.clone()));
                 }
@@ -401,34 +374,24 @@ impl Analyzer<'_> {
                 new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
             }
         } else {
-            match handler.mode {
-                Mode::Mut => {
-                    new_holds.push((arm_idx, Mode::Mut, record_val.clone(), rhs_span));
-                    if any_matched_ref {
-                        new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
-                    }
-                }
-                Mode::Shared => {
-                    new_holds.push((arm_idx, Mode::Shared, record_val.clone(), rhs_span));
-                    if any_matched_ref {
-                        new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
-                    }
-                    for field_datum in matched_mut_fields {
-                        new_holds.push((arm_idx, Mode::Mut, field_datum, rhs_span));
-                    }
-                }
-                Mode::Ref => {
-                    new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
-                }
-                _ => {
-                    if root_live || any_matched_live {
-                        let fallback_mode = if record_val.writers() {
-                            Mode::Mut
-                        } else {
-                            Mode::Ref
-                        };
-                        new_holds.push((arm_idx, fallback_mode, record_val, rhs_span));
-                    }
+            let primary = match handler.mode {
+                m @ (Mode::Mut | Mode::Shared | Mode::Ref) => Some(m),
+                _ if root_live || any_matched_live => Some(if record_val.writers() {
+                    Mode::Mut
+                } else {
+                    Mode::Ref
+                }),
+                _ => None,
+            };
+            if let Some(m) = primary {
+                new_holds.push((arm_idx, m, record_val.clone(), rhs_span));
+            }
+            if any_matched_ref && matches!(handler.mode, Mode::Mut | Mode::Shared) {
+                new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
+            }
+            if handler.mode == Mode::Shared {
+                for field_datum in matched_mut_fields {
+                    new_holds.push((arm_idx, Mode::Mut, field_datum, rhs_span));
                 }
             }
         }

@@ -191,7 +191,6 @@ impl<'a> Collector<'a> {
             formal_indices,
             parametric_formals,
             local_closures: BTreeMap::new(),
-            local_record_fields: BTreeMap::new(),
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),
             handlers: Vec::new(),
@@ -215,7 +214,6 @@ impl<'a> Collector<'a> {
         let saved_post_defers = ctx.active_post_defers.len();
         let saved_handlers = ctx.handlers.len();
         let saved_closures = ctx.local_closures.clone();
-        let saved_records = ctx.local_record_fields.clone();
         let saved_non_zero = ctx.non_zero_locals.clone();
 
         for &stmt_id in statements {
@@ -240,16 +238,13 @@ impl<'a> Collector<'a> {
                         if let Pattern::Binding(_, name) =
                             &self.ast(ctx.file).pattern(*pattern).value
                             && let Some(binding_id) = self.resolve_def(name.span)
-                        {
-                            if matches!(
+                            && matches!(
                                 &self.ast(ctx.file).expr(*expr).value,
                                 Expr::Closure { .. } | Expr::Accessor(_)
-                            ) {
-                                ctx.local_closures
-                                    .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
-                            } else if let Some(fields) = self.record_field_owners(ctx, *expr, 0) {
-                                ctx.local_record_fields.insert(binding_id, fields);
-                            }
+                            )
+                        {
+                            ctx.local_closures
+                                .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
                         }
                     }
                     if let Some(fb) = fallback {
@@ -269,7 +264,6 @@ impl<'a> Collector<'a> {
                         formal_indices: ctx.formal_indices.clone(),
                         parametric_formals: ctx.parametric_formals.clone(),
                         local_closures: ctx.local_closures.clone(),
-                        local_record_fields: ctx.local_record_fields.clone(),
                         non_zero_locals: ctx.non_zero_locals.clone(),
                         active_post_defers: Vec::new(),
                         handlers: ctx.handlers.clone(),
@@ -354,7 +348,6 @@ impl<'a> Collector<'a> {
         ctx.active_post_defers.truncate(saved_post_defers);
         ctx.handlers.truncate(saved_handlers);
         ctx.local_closures = saved_closures;
-        ctx.local_record_fields = saved_records;
         ctx.non_zero_locals = saved_non_zero;
     }
 
@@ -373,7 +366,7 @@ impl<'a> Collector<'a> {
                 DefinitionKind::Effect(_)
             )
         {
-            let fields = self.record_field_owners(ctx, handler.value, 0);
+            let fields = self.inline_record_field_owners(ctx, handler.value);
             if ctx.user_file {
                 let handler_span = self.ast(ctx.file).expr(handler.value).span;
                 let eff_name = self.program.hir.definition(eff_def).name.value.clone();
@@ -417,103 +410,39 @@ impl<'a> Collector<'a> {
         ctx.handlers.push((handler_key, with_span, handler_owner));
     }
 
-    fn record_field_owners(
+    fn inline_record_field_owners(
         &self,
         ctx: &WalkCtx,
         expr_id: ExprId,
-        depth: usize,
     ) -> Option<BTreeMap<String, Option<Owner>>> {
-        if depth > 4 {
+        let mut cur = expr_id;
+        while let Expr::Unary { op, value } = &self.ast(ctx.file).expr(cur).value
+            && matches!(op.value.as_str(), "ref" | "^mut")
+        {
+            cur = *value;
+        }
+        let Expr::Record { fields, .. } = &self.ast(ctx.file).expr(cur).value else {
             return None;
+        };
+        let mut map = BTreeMap::new();
+        for field in fields {
+            let owner = if let Some(val) = field.value {
+                self.callable_owner(ctx, val)
+            } else if let Some(def_id) = self.resolve_def(field.name.span) {
+                ctx.local_closures
+                    .get(&def_id)
+                    .copied()
+                    .map(Owner::Closure)
+                    .or_else(|| {
+                        (self.program.hir.definition(def_id).kind == DefinitionKind::Function)
+                            .then_some(Owner::Fn(def_id))
+                    })
+            } else {
+                None
+            };
+            map.insert(field.name.value.clone(), owner);
         }
-        let node = self.ast(ctx.file).expr(expr_id);
-        match &node.value {
-            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
-                self.record_field_owners(ctx, *value, depth + 1)
-            }
-            Expr::Record { fields, spread, .. } => {
-                let mut map = spread
-                    .and_then(|s| self.record_field_owners(ctx, s, depth + 1))
-                    .unwrap_or_default();
-                for field in fields {
-                    let owner = if let Some(val) = field.value {
-                        self.callable_owner(ctx, val)
-                    } else if let Some(def_id) = self.resolve_def(field.name.span) {
-                        if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
-                            Some(Owner::Closure(closure_span))
-                        } else if self.program.hir.definition(def_id).kind
-                            == DefinitionKind::Function
-                        {
-                            Some(Owner::Fn(def_id))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    map.insert(field.name.value.clone(), owner);
-                }
-                Some(map)
-            }
-            Expr::Path(path) => {
-                let def_id = self.resolve_def(path.span)?;
-                ctx.local_record_fields.get(&def_id).cloned()
-            }
-            Expr::Call { callee, .. } => {
-                let Expr::Path(path) = &self.ast(ctx.file).expr(*callee).value else {
-                    return None;
-                };
-                let def_id = self.resolve_def(path.span)?;
-                let def = self.program.hir.definition(def_id);
-                if def.kind != DefinitionKind::Function {
-                    return None;
-                }
-                let stmt_id = def.stmt?;
-                let callee_file = def.name.span.file;
-                let StmtKind::Function(fun) = &self.ast(callee_file).stmt(stmt_id).value.kind
-                else {
-                    return None;
-                };
-                let body = fun.body?;
-                let mut callee_ctx = WalkCtx {
-                    owner: Owner::Fn(def_id),
-                    enclosing_fn: Some(def_id),
-                    file: callee_file,
-                    in_defer: false,
-                    formal_indices: BTreeMap::new(),
-                    parametric_formals: BTreeSet::new(),
-                    local_closures: BTreeMap::new(),
-                    local_record_fields: BTreeMap::new(),
-                    non_zero_locals: BTreeSet::new(),
-                    active_post_defers: Vec::new(),
-                    handlers: Vec::new(),
-                    user_file: false,
-                };
-                self.tail_record_field_owners(&mut callee_ctx, body, depth + 1)
-            }
-            _ => None,
-        }
-    }
-
-    fn tail_record_field_owners(
-        &self,
-        ctx: &mut WalkCtx,
-        expr_id: ExprId,
-        depth: usize,
-    ) -> Option<BTreeMap<String, Option<Owner>>> {
-        if depth > 4 {
-            return None;
-        }
-        match &self.ast(ctx.file).expr(expr_id).value {
-            Expr::Block { statements, .. } | Expr::With { statements, .. } => {
-                let last = *statements.last()?;
-                let StmtKind::Expr(tail) = self.ast(ctx.file).stmt(last).value.kind else {
-                    return None;
-                };
-                self.tail_record_field_owners(ctx, tail, depth + 1)
-            }
-            _ => self.record_field_owners(ctx, expr_id, depth + 1),
-        }
+        Some(map)
     }
 
     pub(super) fn callable_owner(&self, ctx: &WalkCtx, expr_id: ExprId) -> Option<Owner> {
@@ -893,7 +822,6 @@ impl<'a> Collector<'a> {
                     formal_indices,
                     parametric_formals,
                     local_closures: BTreeMap::new(),
-                    local_record_fields: BTreeMap::new(),
                     non_zero_locals: BTreeSet::new(),
                     active_post_defers: Vec::new(),
                     handlers: Vec::new(), // Route 1: closures never capture outer `with` handlers!
