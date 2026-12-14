@@ -3884,3 +3884,25 @@ fn bad() -> () {
     take_direct(Ask::ask)
     --          ^ E0616
 }
+
+-- @case sequential_with_statements_overlapping_mut_hold_rejected compile-fail E0523
+eff A { fn write_a(x: int) -> () }
+eff B { fn read_b() -> int }
+fn bad() -> int {
+    let mut state = .{ var n: 0 }
+    with A::write_a = \x -> { state.n += x }
+    with B::read_b = \-> state.n
+    --               ^ E0523
+    A::write_a(1)
+    B::read_b()
+}
+
+-- @case shared_handler_hold_downgrade_across_unhandled_effect_rejected compile-fail E0523
+eff Inner { fn bump() -> () }
+eff Outer { fn ping() -> () }
+fn bad(^mut f: fn() &up -> ()) @Outer -> () {
+    with Inner::bump = mut f
+    Outer::ping()
+    -- ^ E0523
+    Inner::bump()
+}

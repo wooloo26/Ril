@@ -277,6 +277,8 @@ impl Analyzer<'_> {
                     ),
                     span,
                     message: "via parameter whose length is proved across an open call cannot accept ^mut",
+                    secondary: None,
+                    help: None,
                 });
             }
         }

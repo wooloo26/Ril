@@ -247,6 +247,8 @@ struct CaptureConflict {
     code: Code,
     span: Span,
     message: &'static str,
+    secondary: Option<(Span, &'static str)>,
+    help: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -477,7 +479,16 @@ fn analyze_with_mode_inner(
             .iter()
             .all(|(fact, expected)| facts.contains(fact) == *expected)
         {
-            analyzer.error(conflict.code, conflict.span, conflict.message);
+            let mut diag = Diagnostic::error(conflict.code, conflict.span, conflict.message);
+            if let Some((sec_span, sec_msg)) = conflict.secondary
+                && sec_span != conflict.span
+            {
+                diag = diag.with_label(sec_span, sec_msg);
+            }
+            if let Some(help) = conflict.help {
+                diag = diag.with_help(help);
+            }
+            analyzer.error_diag(diag);
         }
     }
     for (premises, diagnostic) in std::mem::take(&mut analyzer.deferred_errors) {
@@ -715,6 +726,20 @@ impl<'a> Analyzer<'a> {
         span: Span,
         message: &'static str,
     ) {
+        self.check_conflict_with_guidance(ctx, conflict, condition, span, message, None, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_conflict_with_guidance(
+        &mut self,
+        ctx: &Context,
+        conflict: AccessConflict,
+        condition: Option<(Fact, bool)>,
+        span: Span,
+        message: &'static str,
+        secondary: Option<(Span, &'static str)>,
+        help: Option<&'static str>,
+    ) {
         let mut conditions: Vec<_> = condition.into_iter().collect();
         if let Some(capture) = conflict.capture.filter(|capture| capture.inferred) {
             conditions.push((
@@ -743,18 +768,31 @@ impl<'a> Analyzer<'a> {
                     test: domains::ModeTest::Overlap(via),
                     span,
                     message,
+                    secondary,
+                    help,
                 });
                 return;
             }
         };
         if conditions.is_empty() {
-            self.error(code, span, message);
+            let mut diag = Diagnostic::error(code, span, message);
+            if let Some((sec_span, sec_msg)) = secondary
+                && sec_span != span
+            {
+                diag = diag.with_label(sec_span, sec_msg);
+            }
+            if let Some(help) = help {
+                diag = diag.with_help(help);
+            }
+            self.error_diag(diag);
         } else {
             self.capture_conflicts.push(CaptureConflict {
                 conditions,
                 code,
                 span,
                 message,
+                secondary,
+                help,
             });
         }
     }
@@ -949,6 +987,47 @@ mod stdlib_verification_tests {
         assert!(
             ok.is_empty(),
             "monotonic recur slot and confined var += 1 should retain Nat, got {ok:?}"
+        );
+    }
+
+    #[test]
+    fn handler_hold_overlap_emits_secondary_label_and_help() {
+        let diags = check_module_access(
+            "eff Ledger {\n\
+             \x20   fn record(delta: int) -> ()\n\
+             \x20   fn total() -> int\n\
+             }\n\
+             pub fn bad() -> int {\n\
+             \x20   let mut state = .{ var total: 0 }\n\
+             \x20   with {\n\
+             \x20       Ledger::record = \\d -> { state.total += d }\n\
+             \x20       Ledger::total = \\-> state.total\n\
+             \x20       Ledger::record(1)\n\
+             \x20       Ledger::total()\n\
+             \x20   }\n\
+             }\n",
+        );
+        let overlap = diags
+            .iter()
+            .find(|d| {
+                matches!(d.code, Some(Code::E0523 | Code::E0524))
+                    && d.message
+                        .contains("handler overlaps an active lexical handler hold")
+            })
+            .unwrap_or_else(|| panic!("expected E0523/E0524 overlap diagnostic, got {diags:?}"));
+        assert!(
+            overlap
+                .labels()
+                .iter()
+                .any(|l| l.message.contains("earlier handler hold starts here")),
+            "expected earlier hold secondary label, got {overlap:?}"
+        );
+        assert!(
+            overlap
+                .help()
+                .iter()
+                .any(|h| h.contains("^mut") && h.contains("with Eff =")),
+            "expected actionable ^mut / record-with help text, got {overlap:?}"
         );
     }
 }

@@ -285,18 +285,26 @@ impl Ledger {
     }
 
     pub(crate) fn hold_conflicts(&self, value: &Datum, mode: Mode) -> Vec<AccessConflict> {
+        self.hold_conflicts_with_span(value, mode)
+            .into_iter()
+            .map(|(conflict, _)| conflict)
+            .collect()
+    }
+
+    pub(crate) fn hold_conflicts_with_span(
+        &self,
+        value: &Datum,
+        mode: Mode,
+    ) -> Vec<(AccessConflict, Span)> {
         if self.holds.is_empty() {
             return Vec::new();
         }
         let value = self.loop_snapshot(value);
         let mut result = Vec::new();
-        for (held_mode, held) in &self.holds {
-            result.extend(conflicts(
-                &value,
-                mode,
-                &self.loop_snapshot(held),
-                *held_mode,
-            ));
+        for (held_mode, held, held_span) in &self.holds {
+            for conflict in conflicts(&value, mode, &self.loop_snapshot(held), *held_mode) {
+                result.push((conflict, *held_span));
+            }
         }
         result
     }
@@ -417,7 +425,7 @@ impl Ledger {
                     .map(|update| &mut update.value),
             )
             .chain(self.loop_members.values_mut())
-            .chain(self.holds.iter_mut().map(|(_, value)| value))
+            .chain(self.holds.iter_mut().map(|(_, value, _)| value))
         {
             value
                 .rewrite_results(&mut |item| (!samples.contains(&item.occurrence)).then_some(item));
@@ -571,7 +579,7 @@ impl Ledger {
             .holds
             .iter()
             .enumerate()
-            .map(|(id, (_, value))| (ResultHolder::Handler(id), value));
+            .map(|(id, (_, value, _))| (ResultHolder::Handler(id), value));
         // A carried identity is determined by its surviving paths. Different
         // evaluations of one site remain distinct when held in different slots.
         if !carried.is_empty() {

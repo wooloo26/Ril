@@ -100,24 +100,40 @@ impl Analyzer<'_> {
                 installed.insert(operation, value);
             }
         }
-        for (i, &(m1, ref v1, _)) in new_holds.iter().enumerate() {
+        const HANDLER_OVERLAP_HELP: &str = "prefix sibling handlers sharing mutable state with '^mut' (e.g. 'Eff::op = ^mut \\... -> ...'), or bundle the operations into a record and bind with 'with Eff = ...'";
+        for &(m2, ref v2, s2) in &new_holds {
+            for (conflict, held_span) in ledger.hold_conflicts_with_span(v2, m2) {
+                self.check_conflict_with_guidance(
+                    ctx,
+                    conflict,
+                    None,
+                    s2,
+                    "handler overlaps an active lexical handler hold",
+                    Some((held_span, "earlier handler hold starts here")),
+                    Some(HANDLER_OVERLAP_HELP),
+                );
+            }
+        }
+        for (i, &(m1, ref v1, s1)) in new_holds.iter().enumerate() {
             for &(m2, ref v2, s2) in new_holds.iter().skip(i + 1) {
                 if m1 == Mode::Shared && m2 == Mode::Shared {
                     continue;
                 }
                 for conflict in conflicts(v2, m2, v1, m1) {
-                    self.check_conflict(
+                    self.check_conflict_with_guidance(
                         ctx,
                         conflict,
                         None,
                         s2,
                         "handler overlaps an active lexical handler hold",
+                        Some((s1, "earlier handler hold starts here")),
+                        Some(HANDLER_OVERLAP_HELP),
                     );
                 }
             }
         }
-        for (mode, val, _) in new_holds {
-            ledger.holds.push((mode, val));
+        for (mode, val, hold_span) in new_holds {
+            ledger.holds.push((mode, val, hold_span));
         }
         for op in installed.keys() {
             ctx.outer_ctl_handlers.remove(op);

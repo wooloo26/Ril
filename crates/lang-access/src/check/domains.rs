@@ -19,6 +19,8 @@ pub(super) struct ModeConstraint {
     pub test: ModeTest,
     pub span: Span,
     pub message: &'static str,
+    pub secondary: Option<(Span, &'static str)>,
+    pub help: Option<&'static str>,
 }
 
 pub(super) enum ModeTest {
@@ -441,7 +443,17 @@ impl Analyzer<'_> {
                 constraint.test.violation(|_| None)
             };
             if let Some(code) = bad {
-                self.error(code, constraint.span, constraint.message);
+                let mut diag =
+                    lang_source::diag::Diagnostic::error(code, constraint.span, constraint.message);
+                if let Some((sec_span, sec_msg)) = constraint.secondary
+                    && sec_span != constraint.span
+                {
+                    diag = diag.with_label(sec_span, sec_msg);
+                }
+                if let Some(help) = constraint.help {
+                    diag = diag.with_help(help);
+                }
+                self.error_diag(diag);
             }
         }
         let applications = std::mem::take(&mut self.mode_applications);

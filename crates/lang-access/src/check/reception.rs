@@ -144,6 +144,8 @@ impl Analyzer<'_> {
                         test: domains::ModeTest::Immutable(expressions, code),
                         span,
                         message,
+                        secondary: None,
+                        help: None,
                     }
                 }));
         }
@@ -373,7 +375,7 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            if ledger.holds.iter().take(prior_holds).any(|(_, held)| {
+            if ledger.holds.iter().take(prior_holds).any(|(_, held, _)| {
                 ledger
                     .loop_snapshot(held)
                     .origins()

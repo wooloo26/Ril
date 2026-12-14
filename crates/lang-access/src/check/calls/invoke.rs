@@ -261,6 +261,7 @@ impl<'p> Analyzer<'p> {
         );
         self.check_unhandled_effect_downgrades(
             ctx,
+            ledger,
             DowngradeCheckCtx {
                 sig,
                 target: target.as_ref(),
@@ -657,7 +658,12 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    fn check_unhandled_effect_downgrades(&mut self, ctx: &Context, info: DowngradeCheckCtx<'_>) {
+    fn check_unhandled_effect_downgrades(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        info: DowngradeCheckCtx<'_>,
+    ) {
         let DowngradeCheckCtx {
             sig,
             target,
@@ -731,6 +737,27 @@ impl<'p> Analyzer<'p> {
                     self.record_non_shared_downgrade(ctx, value, code, Vec::new(), argument_span);
                 }
             }
+            for (held_mode, held, held_span) in &ledger.holds {
+                if matches!(held_mode, Mode::Mut | Mode::Ref) {
+                    let code = if *held_mode == Mode::Mut {
+                        Code::E0523
+                    } else {
+                        Code::E0524
+                    };
+                    if held.roots.iter().any(|root| root.mode == Access::Shared) {
+                        let mut diag = Diagnostic::error(
+                            code,
+                            span,
+                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                        );
+                        if *held_span != span {
+                            diag = diag.with_label(*held_span, "handler hold starts here");
+                        }
+                        self.error_diag(diag);
+                    }
+                    self.record_non_shared_downgrade(ctx, held, code, Vec::new(), span);
+                }
+            }
         }
     }
 
@@ -760,6 +787,8 @@ impl<'p> Analyzer<'p> {
                 test: super::super::domains::ModeTest::NonShared(expressions, code),
                 span,
                 message: "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                secondary: None,
+                help: None,
             });
         }
     }

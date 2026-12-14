@@ -542,7 +542,7 @@ pub(super) struct Ledger {
     pub linear_obligations: BTreeSet<LinearOccurrence>,
     pub linear_consumed: BTreeSet<LinearOccurrence>,
     pub linear_armed: BTreeMap<LinearOccurrence, Span>,
-    pub holds: Vec<(Mode, Datum)>,
+    pub holds: Vec<(Mode, Datum, Span)>,
     pub choices: Choices,
     pub no_continuation: bool,
     replacements: BTreeMap<Region, Replacement>,

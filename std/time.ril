@@ -106,12 +106,12 @@ pub fn with_fake_clock<
     via action: fn() @Clock @E & -> infer T,
 ) @E -> infer T {
     var current = start_ns
-    with Clock::now_ns = \-> {
+    with Clock::now_ns = ^mut \-> {
         let now = current
         current += step_ns
         if now >= 0 { now } else { 0 }
     }
-    with Clock::now_ms = \-> {
+    with Clock::now_ms = ^mut \-> {
         let now = current
         current += step_ns
         let ms = now / 1000000
