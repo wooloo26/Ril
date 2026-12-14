@@ -28,7 +28,7 @@ use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, DeclContext, Layout, Parse)
+use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
@@ -39,7 +39,7 @@ pkg fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
     diag.code == Code::E0122 || diag.code == Code::E0123
 }
 
-pkg fn parse_statement_nested(context: DeclContext) @Parse -> new !<StmtId, Diagnostic> {
+pkg fn parse_statement_nested(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -47,7 +47,7 @@ pkg fn parse_statement_nested(context: DeclContext) @Parse -> new !<StmtId, Diag
     parse_statement(context)
 }
 
-fn at_close(close: ?str) @Parse -> bool {
+fn at_close(close: ?str) @Parser -> bool {
     match close {
         Some(c) -> State::is_text(c)
         None -> false
@@ -58,7 +58,7 @@ fn at_close(close: ?str) @Parse -> bool {
 pkg fn parse_sequence(
     close: ?str,
     context: DeclContext,
-) @Parse -> new !<[]StmtId, Diagnostic> {
+) @Parser -> new !<[]StmtId, Diagnostic> {
     let mut items: []StmtId = []
     let _ = State::separators()
     recur @diverge {
@@ -67,9 +67,9 @@ pkg fn parse_sequence(
         if stop {
             return Ok(items)
         }
-        let before = Parse::pos()
+        let before = Parser::pos()
         let start = State::cur_span()
-        let delimiter_depth = Parse::delimiters_len()
+        let delimiter_depth = Parser::delimiters_len()
         match parse_statement_nested(context) {
             Ok(stmt) -> {
                 Array::push(mut items, stmt)
@@ -78,25 +78,25 @@ pkg fn parse_sequence(
                     (context == DeclContext::Block && State::is_text("where"))
                 if !had_sep && !at_stop {
                     let diag = State::unexpected("expected a newline or semicolon")
-                    if !Parse::recover() || is_fatal_recovery_diag(diag) {
+                    if !Parser::recover() || is_fatal_recovery_diag(diag) {
                         return Err(diag)
                     }
-                    Parse::push_diag(diag)
+                    Parser::push_diag(diag)
                     sync_statement(close, context)
                 }
             }
             Err(diag) -> {
-                if !Parse::recover() || is_fatal_recovery_diag(diag) {
+                if !Parser::recover() || is_fatal_recovery_diag(diag) {
                     return Err(diag)
                 }
                 State::truncate_delimiters(delimiter_depth)
-                Parse::push_diag(diag)
-                let err_stmt = Parse::add_stmt(
+                Parser::push_diag(diag)
+                let err_stmt = Parser::add_stmt(
                     State::join_last(start),
                     Stmt.{ attrs: [], visibility: Visibility::Private, kind: StmtKind::Error },
                 )
                 Array::push(mut items, err_stmt)
-                if Parse::pos() == before {
+                if Parser::pos() == before {
                     let _ = State::bump_span()
                 }
                 sync_statement(close, context)
@@ -106,8 +106,8 @@ pkg fn parse_sequence(
     }
 }
 
-pkg fn sync_statement(close: ?str, context: DeclContext) @Parse -> () {
-    let max_steps = len(Parse::tokens()) - Parse::pos() + 1
+pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
+    let max_steps = len(Parser::tokens()) - Parser::pos() + 1
     var brace_depth = 0
     recur 0..max_steps as step {
         if State::at_kind(Kind::Eof) {
@@ -151,7 +151,7 @@ fn is_local_decl_context(context: DeclContext) -> bool {
     }
 }
 
-fn parse_statement(context: DeclContext) @Parse -> new !<StmtId, Diagnostic> {
+fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let start = State::cur_span()
     let attrs = if context == DeclContext::Block || context == DeclContext::Snippet {
         parse_tight_attributes()?
@@ -171,7 +171,7 @@ fn parse_statement(context: DeclContext) @Parse -> new !<StmtId, Diagnostic> {
             "visibility modifier is not allowed in local scope",
         ))
     }
-    if context == DeclContext::Module && Parse::kind() == FileKind::Executable &&
+    if context == DeclContext::Module && Parser::kind() == FileKind::Executable &&
         visibility != Visibility::Private {
         return Err(Diag::error(Code::E0905, start, "executable root declarations are private"))
     }
@@ -210,9 +210,9 @@ fn parse_statement(context: DeclContext) @Parse -> new !<StmtId, Diagnostic> {
         ))
     }
     let type_mod = Token::contextual_type_modifier_at(
-        Parse::tokens(),
-        Parse::source(),
-        Parse::pos(),
+        Parser::tokens(),
+        Parser::source(),
+        Parser::pos(),
     )
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
     let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
@@ -248,14 +248,14 @@ fn parse_statement(context: DeclContext) @Parse -> new !<StmtId, Diagnostic> {
     }
     let with_is_stmt = cur_t == "with" && !top &&
         {
-            let after = State::skip_newlines_from(Parse::pos() + 1)
+            let after = State::skip_newlines_from(Parser::pos() + 1)
             !State::is_token_kind_at(after, Kind::LeftBrace)
         }
     let kind = match {
         cur_t == "fn" -> {
             if State::next_text() == "main" &&
                 (is_meta || context == DeclContext::Sub ||
-                    (context == DeclContext::Module && Parse::kind() != FileKind::Executable)) {
+                    (context == DeclContext::Module && Parser::kind() != FileKind::Executable)) {
                 return Err(Diag::error(
                     Code::E0904,
                     start,
@@ -342,18 +342,18 @@ fn parse_statement(context: DeclContext) @Parse -> new !<StmtId, Diagnostic> {
     if len(attrs) > 0 && forbids_attrs {
         return Err(Diag::error(Code::E0708, start, "metadata is prohibited on this declaration"))
     }
-    Ok(Parse::add_stmt(State::join_last(start), Stmt.{ visibility, attrs, kind }))
+    Ok(Parser::add_stmt(State::join_last(start), Stmt.{ visibility, attrs, kind }))
 }
 
-fn parse_tight_attributes() @Parse -> new !<[]ExprId, Diagnostic> {
+fn parse_tight_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
     let mut attrs: []ExprId = []
     recur @diverge {
         let next_tight_lparen = match State::peek_token(1) {
-            Some(t) -> t.tight_left && Token::token_text(Parse::source(), t) == "("
+            Some(t) -> t.tight_left && Token::token_text(Parser::source(), t) == "("
             None -> false
         }
         if State::is_text("meta") && next_tight_lparen &&
-            !Lookahead::meta_paren_followed_by_brace(Parse::pos() + 1) {
+            !Lookahead::meta_paren_followed_by_brace(Parser::pos() + 1) {
             let _ = State::bump_span()
             let _ = State::open_delim("(", ")", Layout::List)?
             let more = State::parse_list(")", ParseExpr::parse_expr)?
@@ -365,7 +365,7 @@ fn parse_tight_attributes() @Parse -> new !<[]ExprId, Diagnostic> {
     Ok(attrs)
 }
 
-pkg fn parse_attributes() @Parse -> new !<[]ExprId, Diagnostic> {
+pkg fn parse_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
     let mut attrs: []ExprId = []
     recur @diverge {
         if State::is_text("meta") && State::next_text() == "(" {
@@ -383,7 +383,7 @@ pkg fn parse_attributes() @Parse -> new !<[]ExprId, Diagnostic> {
     Ok(attrs)
 }
 
-fn parse_binding(is_meta: bool, top: bool) @Parse -> new !<StmtKind, Diagnostic> {
+fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic> {
     let variable = State::eat_text("var")
     let keyword_span = if variable {
         Some(State::last_span())
@@ -424,7 +424,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parse -> new !<StmtKind, Diagnostic>
         } else {
             Pattern::Binding(Nodes::plain_storage(), bname)
         }
-        Parse::add_pattern(bspan, pkind)
+        Parser::add_pattern(bspan, pkind)
     } else {
         if State::at_kind(Kind::Ident(IdentKind::Constant)) && !Lookahead::is_range_pattern() {
             return Err(Diag::error(
@@ -496,10 +496,10 @@ fn parse_binding(is_meta: bool, top: bool) @Parse -> new !<StmtKind, Diagnostic>
             }
             guards = []
             let (sp, base_opt) = match ty {
-                Some(base_ty) -> (Spans::join(Parse::ty(base_ty).span, end_sp), Some(base_ty))
+                Some(base_ty) -> (Spans::join(Parser::ty(base_ty).span, end_sp), Some(base_ty))
                 None -> (Spans::join(first_sp, end_sp), None)
             }
-            ty = Some(Parse::add_ty(sp, TypeNode::Refined(base_opt, preds)))
+            ty = Some(Parser::add_ty(sp, TypeNode::Refined(base_opt, preds)))
         }
         State::skip_lines()
         Some(Control::parse_block()?)
@@ -516,7 +516,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parse -> new !<StmtKind, Diagnostic>
     Ok(StmtKind::Binding(Binding.{ storage, pattern: pat, ty, guards, value, fallback, is_meta }))
 }
 
-pkg fn parse_handler() @Parse -> new !<Handler, Diagnostic> {
+pkg fn parse_handler() @Parser -> new !<Handler, Diagnostic> {
     let is_ctl = State::eat_text("ctl")
     let operation = ParsePath::parse_path(Angle::TypeAngle, false)?
     State::require_text("=")?

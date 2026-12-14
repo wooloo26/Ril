@@ -6,7 +6,7 @@ use pkg/parser/cursor
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/parse_stmt
 use pkg/parser/state
-use pkg/parser/state::(DeclContext, Parse)
+use pkg/parser/state::(DeclContext, Parser)
 use pkg/spans::(SourceFile)
 use pkg/token::(Token)
 
@@ -31,11 +31,11 @@ fn run_parse(
     }
     let mut handle = State::new_parser(source, tokens, kind, recover)
     let parsed_items = with {
-        Parse = mut handle
+        Parser = mut handle
         match ParseStmt::parse_sequence(None, context) {
             Ok(items) -> Some(items)
             Err(diag) -> {
-                Parse::push_diag(diag)
+                Parser::push_diag(diag)
                 None
             }
         }

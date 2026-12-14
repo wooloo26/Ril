@@ -31,14 +31,14 @@ use pkg/parser/parse_path
 use pkg/parser/parse_stmt
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parse)
+use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
-pkg fn parse_recur_expr() @Parse -> new !<Expr, Diagnostic> {
+pkg fn parse_recur_expr() @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     if State::tight_text("(") {
         let _ = State::open_delim("(", ")", Layout::List)?
@@ -65,7 +65,7 @@ pkg fn parse_recur_expr() @Parse -> new !<Expr, Diagnostic> {
         let is_tight_diverge = match State::peek_token(1) {
             Some(t) ->
                 t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
-                    Token::token_text(Parse::source(), t) == "diverge"
+                    Token::token_text(Parser::source(), t) == "diverge"
             None -> false
         }
         if !is_tight_diverge {
@@ -134,7 +134,7 @@ pkg fn parse_recur_expr() @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::RecurLoop(allow_diverge, inits, spec, body, exit))
 }
 
-pkg fn parse_if_expr(is_meta: bool) @Parse -> new !<Expr, Diagnostic> {
+pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     let cond = parse_condition()?
     State::skip_lines()
@@ -156,7 +156,7 @@ pkg fn parse_if_expr(is_meta: bool) @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::IfExpr(is_meta, cond, yes, no))
 }
 
-pkg fn parse_match_expr(is_meta: bool) @Parse -> new !<Expr, Diagnostic> {
+pkg fn parse_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     State::skip_lines()
     if State::is_text("{{") {
@@ -193,7 +193,7 @@ pkg fn parse_match_expr(is_meta: bool) @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::MatchExpr(is_meta, mode, value, arms))
 }
 
-fn parse_guard_match_expr(is_meta: bool) @Parse -> new !<Expr, Diagnostic> {
+fn parse_guard_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let _ = State::separators()
     let mut arms: []GuardArm = []
@@ -233,7 +233,7 @@ fn parse_guard_match_expr(is_meta: bool) @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::GuardMatch(is_meta, arms, helpers))
 }
 
-pkg fn parse_with_expr() @Parse -> new !<Expr, Diagnostic> {
+pkg fn parse_with_expr() @Parser -> new !<Expr, Diagnostic> {
     State::require_text("with")?
     State::skip_lines()
     let start = State::open_delim("{{", "}}", Layout::Block)?
@@ -269,7 +269,7 @@ pkg fn parse_with_expr() @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::WithBlock(handlers, statements, helpers))
 }
 
-fn parse_condition() @Parse -> new !<Condition, Diagnostic> {
+fn parse_condition() @Parser -> new !<Condition, Diagnostic> {
     State::skip_lines()
     let start = State::cur_span()
     let mut items: []ConditionItem = []
@@ -295,7 +295,7 @@ fn parse_condition() @Parse -> new !<Condition, Diagnostic> {
     if has_let {
         State::continue_lines(\idx -> {
             State::is_token_kind_at(idx, Kind::PipePipe) ||
-                Cursor::is_glue_at(Parse::tokens(), idx, Kind::Question, Kind::Question)
+                Cursor::is_glue_at(Parser::tokens(), idx, Kind::Question, Kind::Question)
         })
         if State::at_kind(Kind::PipePipe) {
             return Err(Diag::error(
@@ -329,20 +329,20 @@ fn parse_condition() @Parse -> new !<Condition, Diagnostic> {
         }
         let op = State::owned_name_from_span(op_spans[i])
         let sp = Spans::join(
-            Parse::expr(acc).span,
-            Parse::expr(right).span,
+            Parser::expr(acc).span,
+            Parser::expr(right).span,
         )
-        let next = Parse::add_expr(sp, Expr::Binary(op, acc, right))
+        let next = Parser::add_expr(sp, Expr::Binary(op, acc, right))
         recur(i + 1, next)
     } else {
         acc
     }
     let full = ParseExpr::parse_expr_tail(folded, 1, State::default_expr_ctx())?
-    let full_sp = Parse::expr(full).span
+    let full_sp = Parser::expr(full).span
     Ok(Condition.{ items: [ConditionItem::ExprCond(full)], span: full_sp })
 }
 
-fn parse_condition_item() @Parse -> new !<(ConditionItem, bool), Diagnostic> {
+fn parse_condition_item() @Parser -> new !<(ConditionItem, bool), Diagnostic> {
     State::skip_lines()
     let start = State::cur_span()
     if State::eat_text("let") {
@@ -359,7 +359,7 @@ fn parse_condition_item() @Parse -> new !<(ConditionItem, bool), Diagnostic> {
     )
 }
 
-pkg fn parse_block() @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_block() @Parser -> new !<ExprId, Diagnostic> {
     let start = State::open_delim("{{", "}}", Layout::Block)?
     let statements = ParseStmt::parse_sequence(Some("}}"), DeclContext::Block)?
     let helpers: []StmtId = if State::eat_text("where") {
@@ -371,10 +371,10 @@ pkg fn parse_block() @Parse -> new !<ExprId, Diagnostic> {
     State::close_delim("}}")?
     let block_span = State::join_last(start)
     desugar_with_exprs(statements, block_span)
-    Ok(Parse::add_expr(block_span, Expr::Block(statements, helpers)))
+    Ok(Parser::add_expr(block_span, Expr::Block(statements, helpers)))
 }
 
-fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parse -> () {
+fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
     let n = len(statements)
     if n == 0 {
         return ()
@@ -382,7 +382,7 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parse -> () {
     recur 0..n as step {
         let idx = n - 1 - step
         let stmt_id = statements[idx]
-        let stmt_node = Parse::stmt(stmt_id)
+        let stmt_node = Parser::stmt(stmt_id)
         let stmt_sp = stmt_node.span
         match stmt_node.value.kind {
             StmtKind::WithExpr(expr, _) -> {
@@ -394,13 +394,13 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parse -> () {
                 )
                 let rest_span = Spans::make_span(stmt_sp.file, stmt_sp.start + 2, block_span.end)
                 let rest = statements[(idx + 1)..n]
-                let rest_block = Parse::add_expr(rest_span, Expr::Block(rest, []))
-                Parse::mark_synthetic(rest_block)
-                let closure = Parse::add_expr(
+                let rest_block = Parser::add_expr(rest_span, Expr::Block(rest, []))
+                Parser::mark_synthetic(rest_block)
+                let closure = Parser::add_expr(
                     closure_span,
                     Expr::Closure([], Nodes::empty_obligations(), rest_block),
                 )
-                Parse::mark_synthetic(closure)
+                Parser::mark_synthetic(closure)
                 let closure_arg = Argument.{
                     name: None,
                     mode: Mode::Plain,
@@ -408,19 +408,19 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parse -> () {
                     pipe_span: None,
                     value: closure,
                 }
-                let call_expr = match Parse::expr(expr).value {
+                let call_expr = match Parser::expr(expr).value {
                     Expr::Call(callee, args) ->
                         Expr::Call(callee, derive args { Array::push(mut args, closure_arg) })
                     _ -> Expr::Call(expr, [closure_arg])
                 }
-                let desugared = Parse::add_expr(desugared_span, call_expr)
-                Parse::mark_synthetic(desugared)
+                let desugared = Parser::add_expr(desugared_span, call_expr)
+                Parser::mark_synthetic(desugared)
                 let updated = Stmt.{
                     visibility: stmt_node.value.visibility,
                     attrs: stmt_node.value.attrs,
                     kind: StmtKind::WithExpr(expr, desugared),
                 }
-                Parse::set_stmt(stmt_id, Ids::spanned(updated, stmt_sp))
+                Parser::set_stmt(stmt_id, Ids::spanned(updated, stmt_sp))
             }
             _ -> ()
         }
@@ -428,7 +428,7 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parse -> () {
     }
 }
 
-fn parse_loop_spec() @Parse -> new !<LoopSpec, Diagnostic> {
+fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
     let mut invariants: []WhereProof = []
     let mut helpers: []StmtId = []
     recur @diverge {

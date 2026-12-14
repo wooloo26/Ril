@@ -48,7 +48,7 @@ use pkg/parser/parse_path
 use pkg/parser/parse_stmt
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, DeclContext, Layout, Parse)
+use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
@@ -58,7 +58,7 @@ pkg fn parse_function(
     is_meta: bool,
     operation: bool,
     is_ctl: bool,
-) @Parse -> new !<Function, Diagnostic> {
+) @Parser -> new !<Function, Diagnostic> {
     if is_ctl {
         State::require_text("ctl")?
     } else {
@@ -79,8 +79,8 @@ pkg fn parse_function(
     let signature = Signature.{ where_proofs, ..base_sig }
     let body = if State::is_text("{{") && !operation {
         let block = Control::parse_block()?
-        let is_empty_iface_block = !is_meta && Parse::kind() == FileKind::Interface &&
-            match Parse::expr(block).value {
+        let is_empty_iface_block = !is_meta && Parser::kind() == FileKind::Interface &&
+            match Parser::expr(block).value {
                 Expr::Block(stmts, h) -> len(stmts) == 0 && len(h) == 0
                 _ -> false
             }
@@ -91,16 +91,16 @@ pkg fn parse_function(
     Ok(Function.{ name, is_meta, generics, signature, helpers, body })
 }
 
-fn is_where_proof_start() @Parse -> bool {
+fn is_where_proof_start() @Parser -> bool {
     State::is_text("->") || State::is_text("(") || State::at_kind(Kind::Ident(IdentKind::Pascal))
 }
 
-fn is_bodyless_stop_tok() @Parse -> bool {
+fn is_bodyless_stop_tok() @Parser -> bool {
     let t = State::text()
     t == "pub" || t == "pkg" || t == "}}"
 }
 
-fn parse_signature_where(operation: bool) @Parse -> new !<([]StmtId, []WhereProof), Diagnostic> {
+fn parse_signature_where(operation: bool) @Parser -> new !<([]StmtId, []WhereProof), Diagnostic> {
     let mut helpers: []StmtId = []
     let mut proofs: []WhereProof = []
     let _ = State::separators()
@@ -126,7 +126,7 @@ fn parse_signature_where(operation: bool) @Parse -> new !<([]StmtId, []WhereProo
                 mut proofs,
                 WhereProof.{ is_exit, pred, span: State::join_last(start) },
             )
-            let before_sep = Parse::pos()
+            let before_sep = Parser::pos()
             let had_sep = State::separators()
             let next_is_proof = is_where_proof_start()
             let stops_bodyless = if operation {
@@ -136,7 +136,7 @@ fn parse_signature_where(operation: bool) @Parse -> new !<([]StmtId, []WhereProo
             }
             if stops_bodyless {
                 if had_sep {
-                    Parse::set_pos(before_sep)
+                    Parser::set_pos(before_sep)
                 }
                 return Ok(helpers, proofs)
             }
@@ -145,33 +145,33 @@ fn parse_signature_where(operation: bool) @Parse -> new !<([]StmtId, []WhereProo
             }
             recur()
         }
-        let before = Parse::pos()
+        let before = Parser::pos()
         let start = State::cur_span()
-        let delimiter_depth = Parse::delimiters_len()
+        let delimiter_depth = Parser::delimiters_len()
         match ParseStmt::parse_statement_nested(DeclContext::SignatureWhere) {
             Ok(stmt) -> {
                 Array::push(mut helpers, stmt)
                 if !State::separators() && !State::at_kind(Kind::Eof) && !State::is_text("{{") {
                     let diag = State::unexpected("expected a newline or semicolon")
-                    if !Parse::recover() || ParseStmt::is_fatal_recovery_diag(diag) {
+                    if !Parser::recover() || ParseStmt::is_fatal_recovery_diag(diag) {
                         return Err(diag)
                     }
-                    Parse::push_diag(diag)
+                    Parser::push_diag(diag)
                     ParseStmt::sync_statement(Some("{{"), DeclContext::SignatureWhere)
                 }
             }
             Err(diag) -> {
-                if !Parse::recover() || ParseStmt::is_fatal_recovery_diag(diag) {
+                if !Parser::recover() || ParseStmt::is_fatal_recovery_diag(diag) {
                     return Err(diag)
                 }
                 State::truncate_delimiters(delimiter_depth)
-                Parse::push_diag(diag)
-                let err_stmt = Parse::add_stmt(
+                Parser::push_diag(diag)
+                let err_stmt = Parser::add_stmt(
                     State::join_last(start),
                     Stmt.{ attrs: [], visibility: Visibility::Private, kind: StmtKind::Error },
                 )
                 Array::push(mut helpers, err_stmt)
-                if Parse::pos() == before {
+                if Parser::pos() == before {
                     let _ = State::bump_span()
                 }
                 ParseStmt::sync_statement(Some("{{"), DeclContext::SignatureWhere)
@@ -185,7 +185,7 @@ pkg fn parse_signature(
     named: bool,
     parameter_types: bool,
     is_ctl: bool,
-) @Parse -> new !<Signature, Diagnostic> {
+) @Parser -> new !<Signature, Diagnostic> {
     let _ = State::open_delim("(", ")", Layout::List)?
     let params = State::parse_list(")", \-> {
         parse_parameter(named, parameter_types)
@@ -239,7 +239,7 @@ pkg fn parse_signature(
     })
 }
 
-pkg fn parse_parameter(named: bool, types_only: bool) @Parse -> new !<Parameter, Diagnostic> {
+pkg fn parse_parameter(named: bool, types_only: bool) @Parser -> new !<Parameter, Diagnostic> {
     State::layout()
     let is_meta = !types_only && State::eat_text("meta")
     let (mode, mode_span) = State::parse_mode_spanned(State::param_modes())
@@ -256,7 +256,7 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parse -> new !<Parameter,
         None
     }
     let name = match pat {
-        Some(pid) -> match Parse::pattern(pid).value {
+        Some(pid) -> match Parser::pattern(pid).value {
             Pattern::Binding(_, n) -> Some(n)
             _ -> None
         }
@@ -297,7 +297,7 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parse -> new !<Parameter,
     Ok(Parameter.{ name, pattern: pat, is_meta, mode, mode_span, ty, guards, default })
 }
 
-pkg fn parse_obligations() @Parse -> new !<Obligations, Diagnostic> {
+pkg fn parse_obligations() @Parser -> new !<Obligations, Diagnostic> {
     let mut effects: []Path = []
     let mut effect_spans: []Span = []
     var open_effects = false
@@ -412,7 +412,7 @@ fn starts_with_ascii_lower(s: str) -> bool {
     len(raw) > 0 && in(raw[0], 'a'..='z')
 }
 
-pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parse -> new !<TypeDecl, Diagnostic> {
+pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl, Diagnostic> {
     State::require_text("type")?
     let name = State::parse_name(Some(Word::Pascal), false)?
     var generics = ParsePath::parse_generics()?
@@ -562,7 +562,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parse -> new !<TypeDecl, 
 }
 
 fn parse_nominal_type_payload(is_linear: bool)
-    @Parse
+    @Parser
     -> new !<(TypeKind, RepVisibility, TypeDefinition, []Path), Diagnostic> {
     let opening = State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
@@ -577,7 +577,7 @@ fn parse_nominal_type_payload(is_linear: bool)
         let full_span = State::join_last(opening)
         return match rv {
             RepVisibility::Sub -> {
-                if Parse::kind() != FileKind::Interface {
+                if Parser::kind() != FileKind::Interface {
                     return Err(Diag::error(
                         Code::E0120,
                         full_span,
@@ -622,9 +622,9 @@ fn parse_nominal_type_payload(is_linear: bool)
         let allow_field_vis = rv == RepVisibility::Transparent &&
             Nodes::storage_is_plain(storage) &&
             State::is_text(".{{")
-        let prev_allow = Parse::swap_allow_record_field_vis(allow_field_vis)
+        let prev_allow = Parser::swap_allow_record_field_vis(allow_field_vis)
         let ty_res = Ty::parse_ty()
-        let _ = Parse::swap_allow_record_field_vis(prev_allow)
+        let _ = Parser::swap_allow_record_field_vis(prev_allow)
         let ty = ty_res?
         let ct1 = State::text()
         if ct1 == "@" || ct1 == "&" {
@@ -674,7 +674,7 @@ fn parse_nominal_type_payload(is_linear: bool)
                 }
                 tuple
             }
-            Parse::add_ty(full_span, TypeNode::Tuple(tuple))
+            Parser::add_ty(full_span, TypeNode::Tuple(tuple))
         }
     }
     let ct = State::text()
@@ -695,7 +695,7 @@ fn parse_nominal_type_payload(is_linear: bool)
     Ok(TypeKind::Nominal, rv, TypeDefinition::Data(final_ty), guards)
 }
 
-fn parse_data_type_definition() @Parse -> new !<TypeDefinition, Diagnostic> {
+fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {
     let ct0 = State::text()
     if ct0 == "@" || ct0 == "&" {
         let code = if ct0 == "@" { Code::E0330 } else { Code::E0331 }
@@ -717,7 +717,7 @@ fn parse_data_type_definition() @Parse -> new !<TypeDefinition, Diagnostic> {
     Ok(TypeDefinition::Data(ty))
 }
 
-pkg fn parse_effect() @Parse -> new !<StmtKind, Diagnostic> {
+pkg fn parse_effect() @Parser -> new !<StmtKind, Diagnostic> {
     State::require_text("eff")?
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
@@ -734,7 +734,7 @@ pkg fn parse_effect() @Parse -> new !<StmtKind, Diagnostic> {
                 let attrs = ParseStmt::parse_attributes()?
                 let is_ctl = State::is_text("ctl")
                 let func = parse_function(false, true, is_ctl)?
-                let stmt = Parse::add_stmt(
+                let stmt = Parser::add_stmt(
                     State::join_last(start),
                     Stmt.{
                         visibility: Visibility::Public,
@@ -768,7 +768,7 @@ fn has_escape_or_control(s: str) -> bool {
     }
 }
 
-pkg fn parse_resource_decl() @Parse -> new !<ResourceDecl, Diagnostic> {
+pkg fn parse_resource_decl() @Parser -> new !<ResourceDecl, Diagnostic> {
     State::require_text("use")?
     let k = State::current().kind
     if k == Kind::RawString || k == Kind::Bytes || k == Kind::RawBytes {
@@ -780,7 +780,7 @@ pkg fn parse_resource_decl() @Parse -> new !<ResourceDecl, Diagnostic> {
         ))
     }
     let expr_id = ParseExpr::parse_string()?
-    let expr_node = Parse::expr(expr_id)
+    let expr_node = Parser::expr(expr_id)
     let path_span = expr_node.span
     let path_raw = match expr_node.value {
         Expr::LiteralExpr(lit) -> {
@@ -827,7 +827,7 @@ pkg fn parse_resource_decl() @Parse -> new !<ResourceDecl, Diagnostic> {
     Ok(ResourceDecl.{ path_raw, path_span, name, kind })
 }
 
-pkg fn parse_import() @Parse -> new !<Import, Diagnostic> {
+pkg fn parse_import() @Parser -> new !<Import, Diagnostic> {
     let sp = State::cur_span()
     State::require_text("use")?
     var file: ?[]Name = None
@@ -899,7 +899,7 @@ pkg fn parse_import() @Parse -> new !<Import, Diagnostic> {
     Ok(Import.{ file, modules, target })
 }
 
-fn parse_import_item() @Parse -> new !<(Name, ?Name), Diagnostic> {
+fn parse_import_item() @Parser -> new !<(Name, ?Name), Diagnostic> {
     let name = State::parse_name(None, false)?
     let alias = if State::eat_text("as") {
         Some(State::parse_name(None, false)?)
@@ -909,7 +909,7 @@ fn parse_import_item() @Parse -> new !<(Name, ?Name), Diagnostic> {
     Ok(name, alias)
 }
 
-fn parse_sum_variants() @Parse -> new !<[]Variant, Diagnostic> {
+fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     let mut variants: []Variant = []
     let _ = State::separators()
     recur @diverge {
@@ -929,7 +929,7 @@ fn parse_sum_variants() @Parse -> new !<[]Variant, Diagnostic> {
     Ok(variants)
 }
 
-fn parse_sum_constructor(attrs: []ExprId) @Parse -> new !<Variant, Diagnostic> {
+fn parse_sum_constructor(attrs: []ExprId) @Parser -> new !<Variant, Diagnostic> {
     let vname = State::parse_name(Some(Word::Pascal), false)?
     let payload = if State::tight_text("(") {
         let opening = State::open_delim("(", ")", Layout::List)?
@@ -937,7 +937,7 @@ fn parse_sum_constructor(attrs: []ExprId) @Parse -> new !<Variant, Diagnostic> {
         if len(ref fields) == 0 {
             Array::push(
                 mut fields,
-                Parse::add_ty(State::join_last(opening), TypeNode::Unit),
+                Parser::add_ty(State::join_last(opening), TypeNode::Unit),
             )
         }
         Some(fields)
@@ -955,8 +955,8 @@ fn parse_sum_constructor(attrs: []ExprId) @Parse -> new !<Variant, Diagnostic> {
     Ok(Variant::Constructor(vname, payload, attrs))
 }
 
-fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parse -> new !<(), Diagnostic> {
-    let TypeNode::Record(fields, _) = Parse::ty(elem_ty).value else {
+fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> new !<(), Diagnostic> {
+    let TypeNode::Record(fields, _) = Parser::ty(elem_ty).value else {
         return Ok()
     }
     recur 0..len(fields) as j {

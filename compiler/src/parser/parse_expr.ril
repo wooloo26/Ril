@@ -16,7 +16,7 @@ use pkg/parser/lookahead
 use pkg/parser/parse_path
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, ExprContext, Layout, Parse)
+use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
@@ -85,19 +85,19 @@ fn is_static_forbidden_op(op: str) -> bool {
     }
 }
 
-pkg fn parse_expr() @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_expr() @Parser -> new !<ExprId, Diagnostic> {
     parse_expression(1, State::default_expr_ctx())
 }
 
-pkg fn parse_type_static_expr() @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_type_static_expr() @Parser -> new !<ExprId, Diagnostic> {
     parse_expression(3, ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_range_bound_expr() @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_range_bound_expr() @Parser -> new !<ExprId, Diagnostic> {
     parse_expression(9, ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_static_unary() @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_static_unary() @Parser -> new !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -105,7 +105,7 @@ pkg fn parse_static_unary() @Parse -> new !<ExprId, Diagnostic> {
     parse_prefix(ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_expression(min: int, context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_expression(min: int, context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -113,7 +113,7 @@ pkg fn parse_expression(min: int, context: ExprContext) @Parse -> new !<ExprId, 
     parse_expr_inner(min, context)
 }
 
-fn parse_expr_inner(min: int, context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+fn parse_expr_inner(min: int, context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     State::layout()
     let left = parse_prefix(context)?
     parse_expr_tail(left, min, context)
@@ -123,7 +123,7 @@ pkg fn parse_expr_tail(
     init_left: ExprId,
     min: int,
     context: ExprContext,
-) @Parse -> new !<ExprId, Diagnostic> {
+) @Parser -> new !<ExprId, Diagnostic> {
     var left = init_left
     var previous_nonassoc: ?int = None
     recur @diverge {
@@ -132,7 +132,7 @@ pkg fn parse_expr_tail(
             State::continue_lines(\idx -> {
                 State::is_token_kind_at(idx, Kind::PipeGt) ||
                     State::is_token_kind_at(idx, Kind::Keyword(Kw::As)) ||
-                    Cursor::is_glue_at(Parse::tokens(), idx, Kind::Question, Kind::Question)
+                    Cursor::is_glue_at(Parser::tokens(), idx, Kind::Question, Kind::Question)
             })
         }
         if (context.angle && State::at_kind(Kind::Gt)) ||
@@ -168,7 +168,7 @@ pkg fn parse_expr_tail(
         let op_span = State::bump_tokens(safe_count)
         let op = Ids::spanned(op_str, op_span)
         State::skip_lines()
-        let start = Parse::expr(left).span
+        let start = Parser::expr(left).span
         let node = match op_str {
             "as" -> Expr::Cast(left, Ty::parse_type_prefix(false)?)
             "|>" -> parse_pipe_rhs(left, op_span, context)?
@@ -203,7 +203,7 @@ pkg fn parse_expr_tail(
                 let next_min = if assoc == Assoc::Right { power } else { power + 1 }
                 let right = parse_expression(next_min, context)?
                 if op_str == "??" {
-                    let rnode = Parse::expr(right)
+                    let rnode = Parser::expr(right)
                     match rnode.value {
                         Expr::TransferExpr(..) ->
                             return Err(Diag::error(
@@ -217,7 +217,7 @@ pkg fn parse_expr_tail(
                 Expr::Binary(op, left, right)
             }
         }
-        left = Parse::add_expr(State::join_last(start), node)
+        left = Parser::add_expr(State::join_last(start), node)
         if power == PREC_PIPE {
             left = parse_postfix(left, true, context)?
         }
@@ -225,7 +225,7 @@ pkg fn parse_expr_tail(
     }
 }
 
-fn eat_tight_propagate() @Parse -> bool {
+fn eat_tight_propagate() @Parser -> bool {
     if State::tight_kind(Kind::Question) && !State::at_glue(Kind::Question, Kind::Question) &&
         !State::at_glue(Kind::Question, Kind::Dot) &&
         !State::at_glue(Kind::Question, Kind::LeftBracket) {
@@ -236,7 +236,7 @@ fn eat_tight_propagate() @Parse -> bool {
     }
 }
 
-fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+fn parse_prefix(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     let next_is_if_or_match = match State::peek_token(1) {
         Some(t) -> t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match)
         None -> false
@@ -244,7 +244,7 @@ fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
     if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_if_or_match {
         let tok_sp = State::bump_span()
         if State::tight_text("(") {
-            if Lookahead::meta_paren_followed_by_brace(Parse::pos()) {
+            if Lookahead::meta_paren_followed_by_brace(Parser::pos()) {
                 let _ = State::open_delim("(", ")", Layout::List)?
                 let deps = State::parse_list(
                     ")",
@@ -252,7 +252,7 @@ fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
                 )?
                 State::skip_lines()
                 let body = Control::parse_block()?
-                return Ok(Parse::add_expr(
+                return Ok(Parser::add_expr(
                     State::join_last(tok_sp),
                     Expr::MetaBlock(deps, body),
                 ))
@@ -265,7 +265,7 @@ fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
         }
         State::skip_lines()
         let value = parse_expression(PREC_UNARY, context)?
-        return Ok(Parse::add_expr(
+        return Ok(Parser::add_expr(
             State::join_last(tok_sp),
             Expr::MetaExpr(value),
         ))
@@ -279,7 +279,7 @@ fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
         State::skip_lines()
         let a = parse_atom(context)?
         let value = parse_postfix(a, true, context)?
-        return Ok(Parse::add_expr(
+        return Ok(Parser::add_expr(
             State::join_last(op_span),
             Expr::Unary(op, value),
         ))
@@ -300,7 +300,7 @@ fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
         } else {
             parse_expression(PREC_UNARY, context)?
         }
-        return Ok(Parse::add_expr(
+        return Ok(Parser::add_expr(
             State::join_last(tok_sp),
             Expr::Unary(op, value),
         ))
@@ -313,17 +313,17 @@ fn parse_postfix(
     init_value: ExprId,
     propagate: bool,
     context: ExprContext,
-) @Parse -> new !<ExprId, Diagnostic> {
+) @Parser -> new !<ExprId, Diagnostic> {
     var value = init_value
     recur @diverge {
         if !context.static_only {
             State::layout()
             State::continue_lines(\idx -> {
                 State::is_token_kind_at(idx, Kind::Dot) ||
-                    Cursor::is_glue_at(Parse::tokens(), idx, Kind::Question, Kind::Dot)
+                    Cursor::is_glue_at(Parser::tokens(), idx, Kind::Question, Kind::Dot)
             })
         }
-        let start = Parse::expr(value).span
+        let start = Parser::expr(value).span
         let next_expr: ?Expr = match {
             State::tight_text("(") -> {
                 let _ = State::open_delim("(", ")", Layout::List)?
@@ -374,9 +374,9 @@ fn parse_postfix(
                 let (first, second) = parse_members(false)?
                 match second {
                     Some(sec) -> {
-                        let first_end = member_span(first, Parse::last())
+                        let first_end = member_span(first, Parser::last())
                         value =
-                            Parse::add_expr(
+                            Parser::add_expr(
                                 Spans::join(start, first_end),
                                 Expr::MemberExpr(value, first, safe),
                             )
@@ -386,7 +386,7 @@ fn parse_postfix(
                 }
             }
             !context.static_only && State::tight_text(".{{") -> {
-                match Parse::expr(value).value {
+                match Parser::expr(value).value {
                     Expr::PathExpr(name) -> Some(parse_record_or_mapped(Some(name))?)
                     _ -> None
                 }
@@ -414,7 +414,7 @@ fn parse_postfix(
         }
         match next_expr {
             Some(ex) -> {
-                value = Parse::add_expr(State::join_last(start), ex)
+                value = Parser::add_expr(State::join_last(start), ex)
                 recur()
             }
             None -> return Ok(value)
@@ -422,7 +422,7 @@ fn parse_postfix(
     }
 }
 
-pkg fn has_word_before_colon() @Parse -> bool {
+pkg fn has_word_before_colon() @Parser -> bool {
     let has_word = Token::kind_word(State::current().kind) != None
     let next_colon = match State::peek_token(1) {
         Some(t) -> t.kind == Kind::Colon
@@ -431,7 +431,7 @@ pkg fn has_word_before_colon() @Parse -> bool {
     has_word && next_colon
 }
 
-fn parse_argument() @Parse -> new !<Argument, Diagnostic> {
+fn parse_argument() @Parser -> new !<Argument, Diagnostic> {
     let name = if has_word_before_colon() {
         let n = State::parse_name(Some(Word::Value), false)?
         State::require_text(":")?
@@ -459,7 +459,7 @@ fn all_ascii_digits(s: str) -> bool {
     }
 }
 
-pkg fn parse_members(type_member: bool) @Parse -> new !<(Member, ?Member), Diagnostic> {
+pkg fn parse_members(type_member: bool) @Parser -> new !<(Member, ?Member), Diagnostic> {
     if State::at_kind(Kind::LeftParen) {
         let _ = State::open_delim("(", ")", Layout::List)?
         let expr = parse_expr()?
@@ -497,7 +497,7 @@ pkg fn parse_members(type_member: bool) @Parse -> new !<(Member, ?Member), Diagn
         let first_len = len(String::encode_utf8(first))
         let first_span = Spans::make_span(sp.file, sp.start, sp.start + first_len)
         let second_span = Spans::make_span(sp.file, sp.start + first_len + 1, sp.end)
-        Parse::set_last(second_span)
+        Parser::set_last(second_span)
         return Ok((
             Member::Index(Ids::spanned(first, first_span)),
             Some(Member::Index(Ids::spanned(second, second_span))),
@@ -520,7 +520,7 @@ pkg fn is_literal_kind(k: Kind) -> bool {
     }
 }
 
-fn parse_atom(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     let start = State::cur_span()
     if context.static_only {
         let k = State::current().kind
@@ -535,7 +535,7 @@ fn parse_atom(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
                     let inner = parse_type_static_expr()?
                     State::skip_lines()
                     State::close_delim(")")?
-                    return Ok(Parse::add_group(State::join_last(start), inner))
+                    return Ok(Parser::add_group(State::join_last(start), inner))
                 }
             }
             Kind::Lt -> {
@@ -554,7 +554,7 @@ fn parse_atom(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
                 Expr::PathExpr(ParsePath::parse_path(Angle::ExprAngle, false)?)
             _ -> return Err(State::unexpected("expected static expression"))
         }
-        return Ok(Parse::add_expr(State::join_last(start), expr))
+        return Ok(Parser::add_expr(State::join_last(start), expr))
     }
     let tok_txt = State::text()
     let expr = match {
@@ -607,7 +607,7 @@ fn parse_atom(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
                 let n_el = len(elems)
                 match {
                     n_el == 0 -> Expr::Unit
-                    n_el == 1 -> return Ok(Parse::add_group(
+                    n_el == 1 -> return Ok(Parser::add_group(
                         State::join_last(start),
                         elems[0],
                     ))
@@ -631,10 +631,10 @@ fn parse_atom(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
         State::at_kind(Kind::StringStart) -> return parse_string()
         _ -> parse_atom_fallback()?
     }
-    Ok(Parse::add_expr(State::join_last(start), expr))
+    Ok(Parser::add_expr(State::join_last(start), expr))
 }
 
-fn parse_atom_fallback() @Parse -> new !<Expr, Diagnostic> {
+fn parse_atom_fallback() @Parser -> new !<Expr, Diagnostic> {
     let k = State::current().kind
     match k {
         _ if is_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal()?))
@@ -709,7 +709,7 @@ fn parse_atom_fallback() @Parse -> new !<Expr, Diagnostic> {
     }
 }
 
-fn parse_in_expr() @Parse -> new !<Expr, Diagnostic> {
+fn parse_in_expr() @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     if !State::tight_text("(") {
         return Err(Diag::error(
@@ -732,7 +732,7 @@ fn parse_in_expr() @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::InExpr(value, target, None))
 }
 
-fn parse_in_expr_piped(value: ExprId, pipe_span: Span) @Parse -> new !<Expr, Diagnostic> {
+fn parse_in_expr_piped(value: ExprId, pipe_span: Span) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     if !State::tight_text("(") {
         return Err(Diag::error(
@@ -751,7 +751,7 @@ fn parse_in_expr_piped(value: ExprId, pipe_span: Span) @Parse -> new !<Expr, Dia
     Ok(Expr::InExpr(value, target, Some(pipe_span)))
 }
 
-fn parse_derive_draft_name(message: str) @Parse -> new !<Name, Diagnostic> {
+fn parse_derive_draft_name(message: str) @Parser -> new !<Name, Diagnostic> {
     let ck = State::current().kind
     if ck == Kind::Ident(IdentKind::Value) || ck == Kind::Ident(IdentKind::Wildcard) {
         let (txt, sp) = State::bump_text_span()
@@ -761,7 +761,7 @@ fn parse_derive_draft_name(message: str) @Parse -> new !<Name, Diagnostic> {
     }
 }
 
-fn parse_derive_expr() @Parse -> new !<Expr, Diagnostic> {
+fn parse_derive_expr() @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     if State::tight_text("(") {
         let _ = State::open_delim("(", ")", Layout::List)?
@@ -804,7 +804,7 @@ fn parse_derive_expr() @Parse -> new !<Expr, Diagnostic> {
         }
         let seg = Nodes::make_segment(draft, [])
         let path = Nodes::make_path([seg], sp)
-        let base = Parse::add_expr(sp, Expr::PathExpr(path))
+        let base = Parser::add_expr(sp, Expr::PathExpr(path))
         State::skip_lines()
         let body = Control::parse_block()?
         return Ok(Expr::DeriveExpr(base, draft, body, true, None))
@@ -819,7 +819,7 @@ fn parse_derive_expr() @Parse -> new !<Expr, Diagnostic> {
 fn parse_derive_expr_piped(
     base: ExprId,
     pipe_span: Span,
-) @Parse -> new !<Expr, Diagnostic> {
+) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::bump_span()
     if !State::tight_text("(") {
         return Err(Diag::error(
@@ -840,7 +840,7 @@ fn parse_derive_expr_piped(
     Ok(Expr::DeriveExpr(base, draft, body, false, Some(pipe_span)))
 }
 
-fn parse_in_target() @Parse -> new !<InTarget, Diagnostic> {
+fn parse_in_target() @Parser -> new !<InTarget, Diagnostic> {
     if State::is_text("..") || State::is_text("..=") {
         let (op_txt, op_sp) = State::bump_text_span()
         let inclusive = op_txt == "..="
@@ -855,7 +855,7 @@ fn parse_in_target() @Parse -> new !<InTarget, Diagnostic> {
         1,
         ExprContext::(.{ allow_range: true, in_range: true }),
     )?
-    let node = Parse::expr(expr)
+    let node = Parser::expr(expr)
     match node.value {
         Expr::RangeExpr(
             start,
@@ -866,7 +866,7 @@ fn parse_in_target() @Parse -> new !<InTarget, Diagnostic> {
     }
 }
 
-fn parse_record_or_mapped(name: ?Path) @Parse -> new !<Expr, Diagnostic> {
+fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::open_delim(".{{", "}}", Layout::List)?
     State::skip_lines()
     if Lookahead::looks_like_mapped_clause("}}") {
@@ -923,7 +923,7 @@ fn parse_record_or_mapped(name: ?Path) @Parse -> new !<Expr, Diagnostic> {
     Ok(Expr::Record(name, fields, spread))
 }
 
-fn parse_collection() @Parse -> new !<ExprId, Diagnostic> {
+fn parse_collection() @Parser -> new !<ExprId, Diagnostic> {
     let start = State::open_delim("[", "]", Layout::List)?
     State::skip_lines()
     let expr = match {
@@ -964,10 +964,10 @@ fn parse_collection() @Parse -> new !<ExprId, Diagnostic> {
             }
         }
     }
-    Ok(Parse::add_expr(State::join_last(start), expr))
+    Ok(Parser::add_expr(State::join_last(start), expr))
 }
 
-fn parse_closure(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+fn parse_closure(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -1014,10 +1014,10 @@ fn parse_closure(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
         }
         Expr::Closure(params, obligations, body)
     }
-    Ok(Parse::add_expr(State::join_last(start), expr))
+    Ok(Parser::add_expr(State::join_last(start), expr))
 }
 
-pkg fn parse_literal() @Parse -> new !<Literal, Diagnostic> {
+pkg fn parse_literal() @Parser -> new !<Literal, Diagnostic> {
     let kind = match State::current().kind {
         Kind::Int -> LiteralKind::Int
         Kind::Char -> LiteralKind::Char
@@ -1032,7 +1032,7 @@ pkg fn parse_literal() @Parse -> new !<Literal, Diagnostic> {
     Ok(Literal::(.{ kind, text: txt }))
 }
 
-pkg fn parse_string() @Parse -> new !<ExprId, Diagnostic> {
+pkg fn parse_string() @Parser -> new !<ExprId, Diagnostic> {
     let start = State::bump_span()
     var interpolated = false
     let parts = {
@@ -1071,18 +1071,18 @@ pkg fn parse_string() @Parse -> new !<ExprId, Diagnostic> {
     let node = if interpolated {
         Expr::Interpolated(parts)
     } else {
-        let body_span = Spans::make_span(start.file, start.end, Parse::last().start)
-        let txt = Spans::slice_span(Parse::source(), body_span)
+        let body_span = Spans::make_span(start.file, start.end, Parser::last().start)
+        let txt = Spans::slice_span(Parser::source(), body_span)
         Expr::LiteralExpr(Literal::(.{ kind: LiteralKind::String, text: txt }))
     }
-    Ok(Parse::add_expr(State::join_last(start), node))
+    Ok(Parser::add_expr(State::join_last(start), node))
 }
 
 fn parse_pipe_rhs(
     left: ExprId,
     op_span: Span,
     context: ExprContext,
-) @Parse -> new !<Expr, Diagnostic> {
+) @Parser -> new !<Expr, Diagnostic> {
     let op_sp = op_span
     let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
     if State::is_text("in") {
@@ -1113,7 +1113,7 @@ fn parse_pipe_rhs(
     Ok(Expr::Pipeline(left, op_sp, mode, mode_span, target, propagate))
 }
 
-fn parse_index_inner_expr(static_only: bool) @Parse -> new !<ExprId, Diagnostic> {
+fn parse_index_inner_expr(static_only: bool) @Parser -> new !<ExprId, Diagnostic> {
     if static_only {
         return parse_type_static_expr()
     }
@@ -1127,7 +1127,7 @@ fn parse_index_inner_expr(static_only: bool) @Parse -> new !<ExprId, Diagnostic>
         } else {
             Some(parse_expression(PREC_RANGE + 1, index_ctx)?)
         }
-        return Ok(Parse::add_expr(
+        return Ok(Parser::add_expr(
             State::join_last(tok_sp),
             Expr::RangeExpr(None, end, ck == Kind::DotDotEq),
         ))
