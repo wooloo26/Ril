@@ -1,0 +1,530 @@
+use super::super::*;
+
+impl Analyzer<'_> {
+    pub(in crate::check) fn finish_function(
+        &mut self,
+        facts: &BTreeSet<Fact>,
+        fun: &DefinitionCheck,
+    ) -> Summary {
+        let mut summary = Summary {
+            return_sources: fun.return_sources.clone(),
+            return_allocations: Datum::return_allocations(&fun.returns),
+            constructs: fun.returned_new,
+            nonreturning: !fun.normal_exit,
+            invocations: self
+                .invocation_summaries
+                .remove(&fun.owner)
+                .into_iter()
+                .flatten()
+                .collect(),
+            mode_calls: self
+                .mode_call_summaries
+                .remove(&fun.owner)
+                .into_iter()
+                .flatten()
+                .collect(),
+            callback_returns: fun
+                .returns
+                .iter()
+                .flat_map(|value| self.callback_return_contracts(&fun.formals, value))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            storage_updates: self.storage_contracts(fun),
+            snapshot_inputs: self.snapshots.inputs(fun.owner, &fun.formals),
+            ..Summary::default()
+        };
+        self.publish_snapshot_contract(fun, &mut summary);
+        let mut up = BTreeSet::new();
+        let mut used_effect_vars = BTreeSet::new();
+        let mut used_open_effect = false;
+        let mut used_direct_open_effect = false;
+        for fact in facts.iter().filter(|fact| fact.owner == fun.owner) {
+            match &fact.obligation {
+                Obligation::Write(span) => {
+                    if let Some(param) = fun.formals.iter().position(|decl| *decl == Some(*span))
+                        && fun
+                            .declared
+                            .parameters
+                            .get(param)
+                            .is_some_and(|formal| formal.mode != Mode::New)
+                    {
+                        summary.writes.push(param);
+                    }
+                }
+                Obligation::WriteExisting(span) => {
+                    if let Some(param) = fun.formals.iter().position(|decl| *decl == Some(*span)) {
+                        summary.writes.push(param);
+                    }
+                }
+                Obligation::Share(span) | Obligation::StoreShare(span) => {
+                    if let Some(param) = fun.formals.iter().position(|decl| *decl == Some(*span)) {
+                        summary.retained.push(param);
+                        if matches!(fact.obligation, Obligation::Share(_)) {
+                            summary.independent_retention.push(param);
+                        }
+                    }
+                }
+                Obligation::ReadUp(span) => {
+                    if fun.outer_slots.get(span).is_none_or(|info| info.live) {
+                        up.insert(*span);
+                    }
+                }
+                Obligation::Invoke(span) => {
+                    if let Some(formal) = fun.formals.iter().position(|decl| *decl == Some(*span)) {
+                        summary.invoked.push(formal);
+                    }
+                }
+                Obligation::EffectVar(var) => {
+                    used_effect_vars.insert(*var);
+                }
+                Obligation::OpenEffect => {
+                    used_open_effect = true;
+                }
+                Obligation::DirectOpenEffect => {
+                    used_direct_open_effect = true;
+                }
+                Obligation::Effect(effect) => {
+                    self.record_effect_use(fun, &mut summary, effect, None);
+                }
+                Obligation::Operation(operation) => {
+                    self.record_effect_use(
+                        fun,
+                        &mut summary,
+                        &operation.effect,
+                        Some(operation.id),
+                    );
+                }
+                Obligation::Capture => summary.captures = true,
+                _ => {}
+            }
+        }
+        summary.writes.sort_unstable();
+        summary.writes.dedup();
+        summary.retained.sort_unstable();
+        summary.retained.dedup();
+        summary.independent_retention.sort_unstable();
+        summary.invoked.sort_unstable();
+        summary.effects.sort();
+        summary.effects.dedup();
+        summary.effect_uses.sort_unstable();
+        summary.effect_uses.dedup();
+        summary.normalize_invocations();
+        let name = fun.owner;
+        let sig = &fun.declared;
+        let exercised = |slots: &[usize]| {
+            slots.iter().any(|&i| {
+                fun.formals
+                    .get(i)
+                    .and_then(|decl| *decl)
+                    .is_some_and(|span| !fun.via.contains(&span))
+            })
+        };
+        let fn_syntax = self.function_syntax(fun.id);
+        for (state, actual, ast_kind) in [
+            (
+                ty::StateClause::Share,
+                exercised(&summary.retained),
+                StateKind::Share,
+            ),
+            (
+                ty::StateClause::Capture,
+                summary.captures,
+                StateKind::Capture,
+            ),
+        ] {
+            let declared = sig.state.contains(&state);
+            if actual && !declared {
+                let mut diag =
+                    Diagnostic::error(Code::E0510, name, format!("missing &{state} obligation"));
+                if state == ty::StateClause::Share {
+                    for &slot_idx in &summary.retained {
+                        if let Some(Some(param_span)) = fun.formals.get(slot_idx)
+                            && !fun.via.contains(param_span)
+                            && *param_span != name
+                        {
+                            diag = diag.with_label(
+                                *param_span,
+                                "shared '^mut' parameter retained by this function",
+                            );
+                        }
+                    }
+                }
+                diag = diag.with_help(format!(
+                    "add '&{state}' to the signature (or run `ril fix --signatures`)"
+                ));
+                self.diagnostics.push(diag);
+            } else if !actual && declared && fun.via.is_empty() {
+                let mut diag =
+                    Diagnostic::error(Code::E0529, name, format!("unused &{state} obligation"));
+                if let Some(syntax) = fn_syntax
+                    && let Some(clause) = syntax
+                        .signature
+                        .obligations
+                        .state
+                        .iter()
+                        .find(|c| c.kind == ast_kind)
+                    && clause.span != name
+                {
+                    diag = diag.with_label(clause.span, "unused state clause declared here");
+                }
+                diag = diag.with_help(format!("remove '&{state}' from the signature"));
+                self.diagnostics.push(diag);
+            }
+        }
+        for effect in &summary.effects {
+            if !sig
+                .effects
+                .iter()
+                .any(|declared| self.program.effect_covers(declared, effect))
+            {
+                self.error(Code::E0612, name, format!("unhandled @{effect}"));
+            }
+        }
+        for effect in &sig.effects {
+            if !summary
+                .effects
+                .iter()
+                .any(|actual| self.program.effect_covers(effect, actual))
+            {
+                self.error(
+                    Code::E0626,
+                    name,
+                    format!("declared @{effect} is never exercised"),
+                );
+            }
+        }
+        for &var in &used_effect_vars {
+            if !sig.effect_vars.contains(&var) {
+                let var_name = &self.program.hir.definition(var).name.value;
+                self.error(Code::E0612, name, format!("unhandled @{var_name}"));
+            }
+        }
+        for &var in &sig.effect_vars {
+            if !used_effect_vars.contains(&var) {
+                let var_name = &self.program.hir.definition(var).name.value;
+                self.error(
+                    Code::E0626,
+                    name,
+                    format!("declared @{var_name} is never exercised"),
+                );
+            }
+        }
+        let has_unrestricted_open_param = sig.has_unrestricted_open_effect_param();
+        let has_direct_open_param = sig.has_direct_open_effect_param();
+        if used_open_effect && !has_unrestricted_open_param {
+            if has_direct_open_param {
+                self.error(
+                    Code::E0616,
+                    name,
+                    "open '@' callback may perform ctl and cannot be covered by '@fn'",
+                );
+            } else {
+                self.error(
+                    Code::E0612,
+                    name,
+                    "unhandled open-effect callback invocation",
+                );
+            }
+        }
+        if used_direct_open_effect && !has_unrestricted_open_param && !has_direct_open_param {
+            self.error(
+                Code::E0612,
+                name,
+                "unhandled direct open-effect callback invocation",
+            );
+        }
+        let missing_up: Vec<Span> = up.difference(&fun.capture_names).copied().collect();
+        let (up_replaced, up_written, up_shared) =
+            if !missing_up.is_empty() || !fun.capture_names.is_empty() {
+                self.collect_up_usage(fun, facts)
+            } else {
+                (BTreeSet::new(), BTreeSet::new(), BTreeSet::new())
+            };
+        if !missing_up.is_empty() {
+            let mut entries: Vec<String> = missing_up
+                .iter()
+                .filter_map(|&span| {
+                    let binding_name = self.binding_name_for_span(span)?;
+                    let (variable, mode) =
+                        Self::infer_up_mode(fun, span, &up_replaced, &up_written, &up_shared);
+                    Some(Self::format_up_entry(&binding_name, variable, mode))
+                })
+                .collect();
+            entries.sort();
+            entries.dedup();
+            let message = if entries.is_empty() {
+                "missing &up dependency".to_owned()
+            } else {
+                format!("missing &up({})", entries.join(", "))
+            };
+            let mut diag = Diagnostic::error(Code::E0510, name, &message);
+            for &decl_span in &missing_up {
+                if decl_span != name {
+                    diag = diag.with_label(decl_span, "captured outer binding declared here");
+                }
+            }
+            if !entries.is_empty() {
+                diag = diag.with_help(format!(
+                    "add '&up({})' to the signature",
+                    entries.join(", ")
+                ));
+            }
+            self.diagnostics.push(diag);
+        }
+        let unused_up: Vec<Span> = fun.capture_names.difference(&up).copied().collect();
+        if !unused_up.is_empty() {
+            let mut entries: Vec<String> = unused_up
+                .iter()
+                .filter_map(|&span| {
+                    let binding_name = self.binding_name_for_span(span)?;
+                    let (variable, mode) = fun
+                        .capture_decls
+                        .get(&span)
+                        .copied()
+                        .unwrap_or((false, Mode::Plain));
+                    Some(Self::format_up_entry(&binding_name, variable, mode))
+                })
+                .collect();
+            entries.sort();
+            entries.dedup();
+            let message = if entries.is_empty() {
+                "unused &up dependency".to_owned()
+            } else {
+                format!("unused &up({})", entries.join(", "))
+            };
+            let mut diag = Diagnostic::error(Code::E0529, name, &message);
+            if let Some(syntax) = fn_syntax
+                && let Some(clause) = syntax
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .find(|c| c.kind == StateKind::Environment)
+                && clause.span != name
+            {
+                diag = diag.with_label(clause.span, "declared in '&up(...)' here");
+            }
+            diag = diag.with_help("remove unused captures from '&up(...)'");
+            self.diagnostics.push(diag);
+        }
+        for &span in up.intersection(&fun.capture_names) {
+            if fun.invalid_captures.contains(&span) {
+                continue;
+            }
+            let Some(&(decl_var, decl_mode)) = fun.capture_decls.get(&span) else {
+                continue;
+            };
+            let Some(binding_name) = self.binding_name_for_span(span) else {
+                continue;
+            };
+            if !decl_var && up_replaced.contains(&span) {
+                let code = if decl_mode == Mode::Plain {
+                    Code::E0501
+                } else {
+                    Code::E0502
+                };
+                self.error(
+                    code,
+                    name,
+                    format!(
+                        "captured binding '{binding_name}' cannot be reassigned without 'var' in '&up(...)'"
+                    ),
+                );
+                continue;
+            }
+            if decl_mode == Mode::Ref && (up_written.contains(&span) || up_shared.contains(&span)) {
+                self.error(
+                    Code::E0520,
+                    name,
+                    format!("read-only '&up(ref {binding_name})' capture cannot be mutated"),
+                );
+                continue;
+            }
+            if decl_mode == Mode::Mut && up_shared.contains(&span) {
+                self.error(
+                    Code::E0528,
+                    name,
+                    format!(
+                        "mutable '&up(mut {binding_name})' capture cannot be shared without '^mut'"
+                    ),
+                );
+                continue;
+            }
+            let (need_var, need_mode) =
+                Self::infer_up_mode(fun, span, &up_replaced, &up_written, &up_shared);
+            let mode_rank = |m: Mode| match m {
+                Mode::Plain => 0,
+                Mode::Ref => 1,
+                Mode::Mut => 2,
+                Mode::Shared => 3,
+                _ => 0,
+            };
+            if (decl_var && !need_var) || mode_rank(decl_mode) > mode_rank(need_mode) {
+                let declared_text = Self::format_up_entry(&binding_name, decl_var, decl_mode);
+                let needed_text = Self::format_up_entry(&binding_name, need_var, need_mode);
+                let mut diag = Diagnostic::error(
+                    Code::E0529,
+                    name,
+                    format!("excessive &up({declared_text}); use &up({needed_text})"),
+                );
+                if let Some(syntax) = fn_syntax
+                    && let Some(clause) = syntax
+                        .signature
+                        .obligations
+                        .state
+                        .iter()
+                        .find(|c| c.kind == StateKind::Environment)
+                    && clause.span != name
+                {
+                    diag = diag.with_label(clause.span, "narrow this '&up(...)' capture mode");
+                }
+                self.diagnostics.push(diag);
+            }
+        }
+        if let Some(syntax) = self.function_syntax(fun.id)
+            && let Some(body) = syntax.body
+            && !syntax.generics.is_empty()
+        {
+            let (drop_set, dup_set, suspend_set) =
+                self.compute_generic_linearity(syntax, body, &summary);
+            summary.forbids_linear_drop = drop_set;
+            summary.forbids_linear_dup = dup_set;
+            summary.forbids_linear_suspend = suspend_set;
+        }
+        summary
+    }
+
+    pub(super) fn binding_name_for_span(&self, span: Span) -> Option<String> {
+        let name = self
+            .definition(span)
+            .map(|id| self.program.hir.definition(id).name.value.clone())?;
+        (!name.is_empty()).then_some(name)
+    }
+
+    pub(super) fn collect_up_usage(
+        &self,
+        fun: &DefinitionCheck,
+        facts: &BTreeSet<Fact>,
+    ) -> (BTreeSet<Span>, BTreeSet<Span>, BTreeSet<Span>) {
+        let mut up_replaced = BTreeSet::new();
+        let mut up_written = BTreeSet::new();
+        let mut up_shared = BTreeSet::new();
+        for fact in facts.iter().filter(|f| f.owner == fun.owner) {
+            match &fact.obligation {
+                Obligation::Replace(span) => {
+                    up_replaced.insert(*span);
+                }
+                Obligation::Write(span) | Obligation::WriteExisting(span) => {
+                    up_written.insert(*span);
+                }
+                Obligation::Share(span)
+                | Obligation::StoreShare(span)
+                | Obligation::NeedsSharing(span) => {
+                    up_shared.insert(*span);
+                }
+                _ => {}
+            }
+        }
+        for (&decl, info) in &fun.outer_slots {
+            if let Some(draft_span) = info.draft_source {
+                if up_written.contains(&draft_span) {
+                    up_written.insert(decl);
+                }
+                if up_shared.contains(&draft_span) {
+                    up_shared.insert(decl);
+                }
+            }
+        }
+        (up_replaced, up_written, up_shared)
+    }
+
+    pub(super) fn infer_up_mode(
+        fun: &DefinitionCheck,
+        span: Span,
+        up_replaced: &BTreeSet<Span>,
+        up_written: &BTreeSet<Span>,
+        up_shared: &BTreeSet<Span>,
+    ) -> (bool, Mode) {
+        let outer_info = fun
+            .outer_slots
+            .get(&span)
+            .copied()
+            .unwrap_or(OuterSlotInfo {
+                mode: Mode::Plain,
+                live: true,
+                draft_source: None,
+            });
+        let variable = up_replaced.contains(&span);
+        let mode = if up_shared.contains(&span) {
+            Mode::Shared
+        } else if up_written.contains(&span) {
+            if outer_info.mode == Mode::Shared {
+                Mode::Shared
+            } else {
+                Mode::Mut
+            }
+        } else if variable {
+            outer_info.mode
+        } else if outer_info.mode != Mode::Plain {
+            Mode::Ref
+        } else {
+            Mode::Plain
+        };
+        (variable, mode)
+    }
+
+    fn format_up_entry(name: &str, variable: bool, mode: Mode) -> String {
+        let var_prefix = if variable { "var " } else { "" };
+        let mode_prefix = match mode {
+            Mode::Mut => "mut ",
+            Mode::Shared => "^mut ",
+            Mode::Ref => "ref ",
+            _ => "",
+        };
+        format!("{var_prefix}{mode_prefix}{name}")
+    }
+
+    pub(in crate::check) fn storage_contracts(&self, fun: &DefinitionCheck) -> Vec<StorageUpdate> {
+        self.describe_storage_updates(&fun.formals, &fun.updates)
+    }
+
+    pub(in crate::check) fn describe_storage_updates(
+        &self,
+        formals: &[Option<Span>],
+        entries: &BTreeMap<Region, Replacement>,
+    ) -> Vec<StorageUpdate> {
+        let formal_index = |source| formals.iter().position(|formal| *formal == Some(source));
+        let mut updates: Vec<_> = entries
+            .iter()
+            .filter_map(|(region, update)| {
+                let formal = formal_index(region.source)?;
+                let mut sources = BTreeSet::new();
+                update
+                    .value
+                    .visit_origins(&mut Vec::new(), &mut |result_path, origin| {
+                        if let Some(formal) = formal_index(origin.region.source) {
+                            sources.insert(ReturnSource {
+                                formal,
+                                source_path: origin.region.selection.clone(),
+                                result_path: result_path.to_vec(),
+                                access: origin.mode,
+                            });
+                        }
+                    });
+                Some(StorageUpdate {
+                    formal,
+                    path: region.selection.clone(),
+                    sources: sources.into_iter().collect(),
+                    callback_returns: self.callback_return_contracts(formals, &update.value),
+                    snapshot_projections: Vec::new(),
+                    allocations: Datum::return_allocations(std::slice::from_ref(&update.value)),
+                    definite: update.definite,
+                    constructs: update.value.requires_new,
+                })
+            })
+            .collect();
+        updates.sort_unstable();
+        updates
+    }
+}
