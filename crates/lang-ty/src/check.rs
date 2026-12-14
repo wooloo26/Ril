@@ -2,6 +2,7 @@ mod decls;
 mod subtyping;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
@@ -19,7 +20,9 @@ pub(super) use super::env::{
 pub(super) use super::sct::{
     RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack, SctMatrix, SctRel,
 };
-pub(super) use super::subst::{path_name, substitute, transform, unknown_callable};
+pub(super) use super::subst::{
+    any_ty, path_name, substitute, transform, try_transform, unknown_callable, visit_ty,
+};
 use super::{
     AdtKind, AdtTables, Callable, EffectTables, GenericValue, ImportedTables, MemberMode,
     Parameter, ProofTables, StagingTables, Ty, TypedProgram, Value,
@@ -360,15 +363,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn contains_infer(&self, ty: &Ty) -> bool {
-        let norm = self.normalize(ty);
-        let mut found = false;
-        transform(&norm, &mut |part| {
-            if matches!(part, Ty::Infer(_)) {
-                found = true;
-            }
-            None
-        });
-        found
+        let norm = self.normalize_cow(ty);
+        any_ty(&norm, &mut |part| matches!(part, Ty::Infer(_)))
     }
 
     pub(super) fn drain_pending_infer_checks(&mut self, start: usize) {
@@ -607,14 +603,11 @@ impl<'a> Checker<'a> {
         ty: &Ty,
         mut confined: impl FnMut(DefinitionId) -> bool,
     ) -> bool {
-        let mut escaped = false;
-        transform(&self.normalize(ty), &mut |part| {
-            if let Ty::Adt(adt) = part {
-                escaped |= confined(adt.definition);
-            }
-            None
-        });
-        escaped
+        let norm = self.normalize_cow(ty);
+        any_ty(
+            &norm,
+            &mut |part| matches!(part, Ty::Adt(adt) if confined(adt.definition)),
+        )
     }
 
     pub(super) fn closure_exits(&mut self, index: usize) -> &mut ImplicitExits {
@@ -689,18 +682,28 @@ impl<'a> Checker<'a> {
         })
     }
 
-    pub(super) fn normalize(&self, ty: &Ty) -> Ty {
+    pub(super) fn normalize_cow<'b>(&self, ty: &'b Ty) -> Cow<'b, Ty> {
+        if self.infer.substitutions.is_empty() {
+            return Cow::Borrowed(ty);
+        }
         if let Ty::Infer(var) = ty
             && let Some(replace) = self.infer.substitutions.get(var)
         {
-            return self.normalize(replace);
+            return Cow::Owned(self.normalize(replace));
         }
-        transform(ty, &mut |ty| match ty {
+        match try_transform(ty, &mut |part| match part {
             Ty::Infer(var) if self.infer.substitutions.contains_key(var) => {
-                Some(self.normalize(ty))
+                Some(self.normalize(part))
             }
             _ => None,
-        })
+        }) {
+            Some(changed) => Cow::Owned(changed),
+            None => Cow::Borrowed(ty),
+        }
+    }
+
+    pub(super) fn normalize(&self, ty: &Ty) -> Ty {
+        self.normalize_cow(ty).into_owned()
     }
 
     pub(super) fn finalize(&self, ty: &Ty) -> Ty {
@@ -943,11 +946,7 @@ impl<'a> Checker<'a> {
     }
 
     fn bind_variable(&mut self, id: u32, ty: &Ty) -> bool {
-        let mut occurs = false;
-        transform(ty, &mut |found| {
-            occurs |= *found == Ty::Infer(id);
-            None
-        });
+        let occurs = any_ty(ty, &mut |found| *found == Ty::Infer(id));
         if !occurs {
             self.infer.substitutions.insert(id, ty.clone());
         }

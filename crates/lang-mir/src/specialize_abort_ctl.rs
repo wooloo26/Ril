@@ -14,22 +14,25 @@ use super::{
 /// `body_fn` (no escaping indirect/external calls), inlines `body_fn` into the caller and lowers
 /// each matching `lrt_perform_ctl` to a direct MIR `Jump` (running any active LIFO `defer` /
 /// `DraftAbort` unwind chain first via a cloned cleanup pad).
-pub(crate) fn specialize_program(program: &mut Program) -> bool {
-    let mut any_changed = false;
+pub(crate) fn specialize_program(program: &mut Program) -> BTreeSet<FunctionId> {
+    let mut dirty = BTreeSet::new();
     // Iterate bottom-up so inner `with ctl` thunks specialize first, unblocking outer ones.
     for _ in 0..4 {
         let performs = compute_transitive_ctl_performs(program);
         let mut round_changed = false;
         let count = program.functions.len();
         for caller_idx in (0..count).rev() {
-            round_changed |= specialize_function(program, FunctionId(caller_idx), &performs);
+            let fid = FunctionId(caller_idx);
+            if specialize_function(program, fid, &performs) {
+                round_changed = true;
+                dirty.insert(fid);
+            }
         }
-        any_changed |= round_changed;
         if !round_changed {
             break;
         }
     }
-    any_changed
+    dirty
 }
 
 /// Computes for each function `Some(op_ids)` if we know the exact set of `ctl` op IDs it may

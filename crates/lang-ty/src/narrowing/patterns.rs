@@ -511,13 +511,13 @@ impl Checker<'_> {
             }
             Pattern::Or(alts) => {
                 let alts = alts.clone();
-                let mut acc: Option<Dbm> = None;
+                let mut acc: Option<super::CowDbm> = None;
                 for alt in alts {
                     let mut branch = env.clone();
                     self.seed_pattern_proofs(&mut branch, alt, value_expr);
                     acc = Some(match acc {
                         None => branch.flow.refinements.dbm,
-                        Some(cur) => Dbm::join(&cur, &branch.flow.refinements.dbm),
+                        Some(cur) => super::CowDbm::join(&cur, &branch.flow.refinements.dbm),
                     });
                 }
                 if let Some(joined) = acc {

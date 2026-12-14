@@ -84,6 +84,28 @@ impl<R: RootId> Default for Dbm<R> {
 }
 
 impl<R: RootId> Dbm<R> {
+    /// Returns `true` when this DBM holds no facts (and is not `unsat`).
+    pub fn is_empty(&self) -> bool {
+        !self.unsat
+            && self.atoms.len() <= 1
+            && self.contains.is_empty()
+            && self.not_contains.is_empty()
+            && self.bool_facts.is_empty()
+            && self.tag_eq.is_empty()
+            && self.tag_ne.is_empty()
+            && self.lin_le.is_empty()
+            && self.euf.is_empty()
+            && self.mul_le.is_empty()
+            && self.prod_eq.is_empty()
+            && self.float_facts.is_empty()
+            && self.float_rel.is_empty()
+            && self.tnum.is_empty()
+            && self.foralls.is_empty()
+            && self.clauses.is_empty()
+    }
+}
+
+impl<R: RootId> Dbm<R> {
     pub fn new() -> Self {
         let mut index = HashMap::new();
         index.insert(Atom::Zero, 0);

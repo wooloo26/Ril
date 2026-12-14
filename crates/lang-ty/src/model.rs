@@ -511,14 +511,9 @@ impl Ty {
     }
 
     pub(crate) fn has_unresolved_static_type(&self) -> bool {
-        let mut unresolved = false;
-        check::transform(self, &mut |ty| {
-            if matches!(ty, Self::Param(_) | Self::Projection(..) | Self::Infer(_)) {
-                unresolved = true;
-            }
-            None
-        });
-        unresolved
+        check::any_ty(self, &mut |ty| {
+            matches!(ty, Self::Param(_) | Self::Projection(..) | Self::Infer(_))
+        })
     }
 
     pub fn specialize(&self, arguments: &BTreeMap<DefinitionId, Ty>) -> Self {
@@ -532,34 +527,18 @@ impl Ty {
     }
 
     pub fn contains_writable_member_schema(&self) -> bool {
-        let mut found = false;
-        check::transform(self, &mut |ty| {
-            match ty {
-                Ty::Array(m) | Ty::Map(_, m) => {
-                    if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
-                        found = true;
-                    }
-                }
-                Ty::Tuple(ms) => {
-                    if ms
-                        .iter()
-                        .any(|m| m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared))
-                    {
-                        found = true;
-                    }
-                }
-                Ty::Record(fields, _)
-                    if fields.values().any(|m| {
-                        m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared)
-                    }) =>
-                {
-                    found = true;
-                }
-                _ => {}
+        check::any_ty(self, &mut |ty| match ty {
+            Ty::Array(m) | Ty::Map(_, m) => {
+                m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared)
             }
-            None
-        });
-        found
+            Ty::Tuple(ms) => ms
+                .iter()
+                .any(|m| m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .any(|m| m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared)),
+            _ => false,
+        })
     }
 
     pub fn display<'a>(&'a self, hir: &'a Program) -> Display<'a> {
@@ -836,12 +815,10 @@ pub fn nested_type_argument(outer: &Adt, inner: &Adt) -> bool {
         let GenericValue::Type(ty) = argument else {
             return false;
         };
-        let mut nested = false;
-        check::transform(ty, &mut |part| {
-            nested |= matches!(part, Ty::Adt(application) if application.as_ref() == inner);
-            None
-        });
-        nested
+        check::any_ty(
+            ty,
+            &mut |part| matches!(part, Ty::Adt(application) if application.as_ref() == inner),
+        )
     })
 }
 

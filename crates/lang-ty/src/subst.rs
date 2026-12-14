@@ -30,6 +30,9 @@ pub(super) fn substitute_effect_row(
 }
 
 pub(super) fn substitute(ty: &Ty, generics: &HashMap<DefinitionId, GenericValue>) -> Ty {
+    if generics.is_empty() {
+        return ty.clone();
+    }
     transform(ty, &mut |ty| match ty {
         Ty::Param(id) => {
             if let Some(GenericValue::Type(ty)) = generics.get(id) {
@@ -92,59 +95,220 @@ pub(super) fn substitute(ty: &Ty, generics: &HashMap<DefinitionId, GenericValue>
     })
 }
 
-pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
-    if let Some(replaced) = f(ty) {
-        return replaced;
+/// Read-only pre-order traversal of `ty`. Returning `false` from `f` skips descending into
+/// the current node's children. Allocates nothing.
+pub(crate) fn visit_ty(ty: &Ty, f: &mut impl FnMut(&Ty) -> bool) {
+    if !f(ty) {
+        return;
     }
-    let wrap = |t, f: &mut _| Box::new(transform(t, f));
-    let member = |m: &Member, f: &mut _| Member {
-        mode: m.mode,
-        ty: transform(&m.ty, f),
-    };
     match ty {
-        Ty::Adt(adt) => Ty::Adt(Arc::new(Adt {
-            arguments: adt
-                .arguments
-                .iter()
-                .map(|arg| match arg {
-                    GenericValue::Type(ty) => GenericValue::Type(transform(ty, f)),
-                    arg => arg.clone(),
-                })
-                .collect(),
-            ..(**adt).clone()
-        })),
-        Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| member(item, f)).collect()),
-        Ty::Record(items, open) => Ty::Record(
-            items
-                .iter()
-                .map(|(name, item)| (name.clone(), member(item, f)))
-                .collect(),
-            *open,
-        ),
-        Ty::Array(item) => Ty::Array(Box::new(member(item, f))),
-        Ty::Map(key, item) => Ty::Map(wrap(key, f), Box::new(member(item, f))),
-        Ty::Projection(ty, key) => Ty::Projection(wrap(ty, f), *key),
-        Ty::TypeValue(Some(ty)) => Ty::TypeValue(Some(wrap(ty, f))),
-        Ty::TypeFn { params, result } => Ty::TypeFn {
-            params: params.iter().map(|p| transform(p, f)).collect(),
-            result: wrap(result, f),
-        },
-        Ty::Domain(items) => Ty::Domain(items.iter().map(|ty| transform(ty, f)).collect()),
-        Ty::Refined(base, refs) => Ty::Refined(wrap(base, f), refs.clone()),
-        Ty::Callable(call) => Ty::Callable(Arc::new(Callable {
-            result: transform(&call.result, f),
-            parameters: call
-                .parameters
-                .iter()
-                .map(|p| Parameter {
-                    ty: transform(&p.ty, f),
+        Ty::Adt(adt) => {
+            for arg in &adt.arguments {
+                if let GenericValue::Type(inner) = arg {
+                    visit_ty(inner, f);
+                }
+            }
+        }
+        Ty::Tuple(items) => {
+            for item in items {
+                visit_ty(&item.ty, f);
+            }
+        }
+        Ty::Record(items, _) => {
+            for item in items.values() {
+                visit_ty(&item.ty, f);
+            }
+        }
+        Ty::Array(item) => visit_ty(&item.ty, f),
+        Ty::Map(key, item) => {
+            visit_ty(key, f);
+            visit_ty(&item.ty, f);
+        }
+        Ty::Projection(inner, _) | Ty::TypeValue(Some(inner)) | Ty::Refined(inner, _) => {
+            visit_ty(inner, f);
+        }
+        Ty::TypeFn { params, result } => {
+            for param in params {
+                visit_ty(param, f);
+            }
+            visit_ty(result, f);
+        }
+        Ty::Domain(items) => {
+            for item in items {
+                visit_ty(item, f);
+            }
+        }
+        Ty::Callable(call) => {
+            visit_ty(&call.result, f);
+            for param in &call.parameters {
+                visit_ty(&param.ty, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Short-circuiting read-only predicate over every node in `ty`. Allocates nothing.
+pub(crate) fn any_ty(ty: &Ty, f: &mut impl FnMut(&Ty) -> bool) -> bool {
+    if f(ty) {
+        return true;
+    }
+    match ty {
+        Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+            GenericValue::Type(inner) => any_ty(inner, f),
+            _ => false,
+        }),
+        Ty::Tuple(items) => items.iter().any(|item| any_ty(&item.ty, f)),
+        Ty::Record(items, _) => items.values().any(|item| any_ty(&item.ty, f)),
+        Ty::Array(item) => any_ty(&item.ty, f),
+        Ty::Map(key, item) => any_ty(key, f) || any_ty(&item.ty, f),
+        Ty::Projection(inner, _) | Ty::TypeValue(Some(inner)) | Ty::Refined(inner, _) => {
+            any_ty(inner, f)
+        }
+        Ty::TypeFn { params, result } => params.iter().any(|p| any_ty(p, f)) || any_ty(result, f),
+        Ty::Domain(items) => items.iter().any(|item| any_ty(item, f)),
+        Ty::Callable(call) => {
+            any_ty(&call.result, f) || call.parameters.iter().any(|p| any_ty(&p.ty, f))
+        }
+        _ => false,
+    }
+}
+
+fn try_map_slice<T: Clone>(items: &[T], mut map: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>> {
+    let mut out: Option<Vec<T>> = None;
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(new_item) = map(item) {
+            let vec = out.get_or_insert_with(|| {
+                let mut v = Vec::with_capacity(items.len());
+                v.extend(items.iter().take(idx).cloned());
+                v
+            });
+            vec.push(new_item);
+        } else if let Some(vec) = &mut out {
+            vec.push(item.clone());
+        }
+    }
+    out
+}
+
+/// Single-pass copy-on-change type rewrite. Returns `None` when no descendant changed,
+/// avoiding intermediate `Vec`/`BTreeMap`/`Arc` allocations along unchanged paths.
+pub(super) fn try_transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Option<Ty> {
+    if let Some(replaced) = f(ty) {
+        return Some(replaced);
+    }
+    match ty {
+        Ty::Adt(adt) => try_map_slice(&adt.arguments, |arg| match arg {
+            GenericValue::Type(inner) => try_transform(inner, f).map(GenericValue::Type),
+            _ => None,
+        })
+        .map(|arguments| {
+            Ty::Adt(Arc::new(Adt {
+                arguments,
+                ..(**adt).clone()
+            }))
+        }),
+        Ty::Tuple(items) => try_map_slice(items, |item| {
+            try_transform(&item.ty, f).map(|new_ty| Member {
+                mode: item.mode,
+                ty: new_ty,
+            })
+        })
+        .map(Ty::Tuple),
+        Ty::Record(items, open) => {
+            let mut changed_at = None;
+            let mut first_new = None;
+            for (idx, (_, item)) in items.iter().enumerate() {
+                if let Some(new_ty) = try_transform(&item.ty, f) {
+                    changed_at = Some(idx);
+                    first_new = Some(new_ty);
+                    break;
+                }
+            }
+            let target_idx = changed_at?;
+            let mut out = std::collections::BTreeMap::new();
+            for (idx, (name, item)) in items.iter().enumerate() {
+                let member = if idx < target_idx {
+                    item.clone()
+                } else if idx == target_idx {
+                    Member {
+                        mode: item.mode,
+                        ty: first_new.take().unwrap_or_else(|| item.ty.clone()),
+                    }
+                } else {
+                    Member {
+                        mode: item.mode,
+                        ty: try_transform(&item.ty, f).unwrap_or_else(|| item.ty.clone()),
+                    }
+                };
+                out.insert(name.clone(), member);
+            }
+            Some(Ty::Record(out, *open))
+        }
+        Ty::Array(item) => try_transform(&item.ty, f).map(|new_ty| {
+            Ty::Array(Box::new(Member {
+                mode: item.mode,
+                ty: new_ty,
+            }))
+        }),
+        Ty::Map(key, item) => {
+            let new_key = try_transform(key, f);
+            let new_val = try_transform(&item.ty, f);
+            if new_key.is_none() && new_val.is_none() {
+                return None;
+            }
+            Some(Ty::Map(
+                Box::new(new_key.unwrap_or_else(|| (**key).clone())),
+                Box::new(Member {
+                    mode: item.mode,
+                    ty: new_val.unwrap_or_else(|| item.ty.clone()),
+                }),
+            ))
+        }
+        Ty::Projection(inner, key) => {
+            try_transform(inner, f).map(|new_ty| Ty::Projection(Box::new(new_ty), *key))
+        }
+        Ty::TypeValue(Some(inner)) => {
+            try_transform(inner, f).map(|new_ty| Ty::TypeValue(Some(Box::new(new_ty))))
+        }
+        Ty::TypeFn { params, result } => {
+            let new_params = try_map_slice(params, |p| try_transform(p, f));
+            let new_result = try_transform(result, f);
+            if new_params.is_none() && new_result.is_none() {
+                return None;
+            }
+            Some(Ty::TypeFn {
+                params: new_params.unwrap_or_else(|| params.clone()),
+                result: Box::new(new_result.unwrap_or_else(|| (**result).clone())),
+            })
+        }
+        Ty::Domain(items) => try_map_slice(items, |item| try_transform(item, f)).map(Ty::Domain),
+        Ty::Refined(base, refs) => {
+            try_transform(base, f).map(|new_base| Ty::Refined(Box::new(new_base), refs.clone()))
+        }
+        Ty::Callable(call) => {
+            let new_result = try_transform(&call.result, f);
+            let new_params = try_map_slice(&call.parameters, |p| {
+                try_transform(&p.ty, f).map(|nt| Parameter {
+                    ty: nt,
                     ..p.clone()
                 })
-                .collect(),
-            ..(**call).clone()
-        })),
-        _ => ty.clone(),
+            });
+            if new_result.is_none() && new_params.is_none() {
+                return None;
+            }
+            Some(Ty::Callable(Arc::new(Callable {
+                result: new_result.unwrap_or_else(|| call.result.clone()),
+                parameters: new_params.unwrap_or_else(|| call.parameters.clone()),
+                ..(**call).clone()
+            })))
+        }
+        _ => None,
     }
+}
+
+pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
+    try_transform(ty, f).unwrap_or_else(|| ty.clone())
 }
 
 pub(super) fn unknown_callable() -> Callable {

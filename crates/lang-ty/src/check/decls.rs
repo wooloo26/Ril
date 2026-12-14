@@ -7,7 +7,7 @@ use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Function, Mode, StmtId, StmtKind, TypeDefinition};
 
-use super::{Checker, Env, Phase, substitute, transform, unknown_callable};
+use super::{Checker, Env, Phase, any_ty, substitute, transform, unknown_callable};
 use crate::{AdtKind, Callable, GenericValue, Ty, Value};
 
 impl Checker<'_> {
@@ -52,25 +52,17 @@ impl Checker<'_> {
             );
         }
         if self.hir.operation_effect(id).is_some() {
-            let mut has_open = false;
-            for param in &call.parameters {
-                transform(&param.ty, &mut |part| {
-                    if let Ty::Callable(c) = part
-                        && (c.open_effects || c.direct_open_effects || c.open_state)
-                    {
-                        has_open = true;
-                    }
-                    None
-                });
-            }
-            transform(&call.result, &mut |part| {
-                if let Ty::Callable(c) = part
-                    && (c.open_effects || c.direct_open_effects || c.open_state)
-                {
-                    has_open = true;
-                }
-                None
-            });
+            let is_open_callable = |part: &Ty| {
+                matches!(
+                    part,
+                    Ty::Callable(c) if c.open_effects || c.direct_open_effects || c.open_state
+                )
+            };
+            let has_open = call
+                .parameters
+                .iter()
+                .any(|param| any_ty(&param.ty, &mut |p| is_open_callable(p)))
+                || any_ty(&call.result, &mut |p| is_open_callable(p));
             if has_open {
                 self.error(
                     Code::E0547,
@@ -1485,11 +1477,7 @@ impl Checker<'_> {
         local.ctx.phase = Phase::MetaValue;
         let ty = self.expr(&mut local, expression, None);
         let ty = self.normalize(&ty);
-        let mut invalid = false;
-        transform(&ty, &mut |part| {
-            invalid |= matches!(part, Ty::Callable(_));
-            None
-        });
+        let invalid = any_ty(&ty, &mut |part| matches!(part, Ty::Callable(_)));
         let result = if ty.contains_type_value() {
             self.error(Code::E0812, span, "type value in metadata");
             None

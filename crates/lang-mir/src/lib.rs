@@ -52,21 +52,24 @@ pub fn lower_tests_with_options(
 fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(), Diagnostic> {
     opt::optimize(lowered);
     inline::inline_program(lowered);
-    opt::optimize(lowered);
-    if specialize_abort_ctl::specialize_program(lowered) {
+    let abort_dirty = specialize_abort_ctl::specialize_program(lowered);
+    if !abort_dirty.is_empty() {
+        opt::optimize_functions(lowered, &abort_dirty);
         inline::inline_program(lowered);
-        opt::optimize(lowered);
     }
-    if specialize_fn_effects::specialize_program(lowered) {
+    let fn_dirty = specialize_fn_effects::specialize_program(lowered);
+    if !fn_dirty.is_empty() {
+        opt::optimize_functions(lowered, &fn_dirty);
         inline::inline_program(lowered);
-        opt::optimize(lowered);
     }
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;
     }
     if options.stack_promote {
-        promote::promote_program(lowered);
-        opt::optimize(lowered);
+        let promo_dirty = promote::promote_program(lowered);
+        if !promo_dirty.is_empty() {
+            opt::optimize_functions(lowered, &promo_dirty);
+        }
         if cfg!(debug_assertions) {
             verify::verify(lowered)?;
         }

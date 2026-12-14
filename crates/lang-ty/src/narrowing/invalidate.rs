@@ -7,10 +7,10 @@ use lang_syntax::syntax::{Expr, ExprId, Mode, StmtId, StmtKind};
 use crate::{
     NarrowDrop, NarrowDropCause, Ty,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, Place},
+    dbm::{Atom, Place},
 };
 
-use super::{Fact, Refinements};
+use super::{CowDbm, Fact, Refinements};
 
 impl Checker<'_> {
     // -------------------------------------------------------------------------
@@ -18,7 +18,8 @@ impl Checker<'_> {
     // -------------------------------------------------------------------------
 
     pub(crate) fn invalidate_loop_mutations(&mut self, env: &mut Env, body: ExprId) {
-        env.flow.refinements.dbm = self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body);
+        env.flow.refinements.dbm =
+            CowDbm::from(self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body));
     }
 
     pub(super) fn collect_call_mutations_in(
@@ -886,7 +887,7 @@ impl Checker<'_> {
                 );
             }
         }
-        let dbm = Dbm::join(&a.dbm, &b.dbm);
+        let dbm = CowDbm::join(&a.dbm, &b.dbm);
         let mut unpacked = HashSet::new();
         if !a.dbm.unsat {
             unpacked.extend(a.unpacked.iter().copied());

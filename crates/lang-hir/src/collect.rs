@@ -416,6 +416,9 @@ impl Program {
                     .push((span, id));
             }
         }
+        for entries in self.resolutions_by_file.values_mut() {
+            entries.sort_unstable_by_key(|(span, _)| (span.start, span.end));
+        }
         self.effect_by_label_map.clear();
         let effect_ids: Vec<_> = self
             .definitions

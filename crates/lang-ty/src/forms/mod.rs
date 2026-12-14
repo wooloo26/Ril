@@ -14,7 +14,7 @@ use lang_syntax::syntax::{
 
 use super::{
     Callable, GenericValue, Parameter, Ty,
-    check::{Checker, Env, Phase, path_name, transform},
+    check::{Checker, Env, Phase, path_name},
 };
 
 pub(crate) fn is_value_generic_param(param: &GenericParam) -> bool {
@@ -45,16 +45,10 @@ fn ty_mentions_any_param(ty: &Ty, params: &HashSet<DefinitionId>) -> bool {
     if params.is_empty() {
         return false;
     }
-    let mut found = false;
-    let _ = transform(ty, &mut |node| {
-        if let Ty::Param(id) = node
-            && params.contains(id)
-        {
-            found = true;
-        }
-        None
-    });
-    found
+    crate::check::any_ty(
+        ty,
+        &mut |node| matches!(node, Ty::Param(id) if params.contains(id)),
+    )
 }
 
 impl Checker<'_> {
@@ -717,9 +711,9 @@ impl Checker<'_> {
     }
 
     fn check_nested_callable_modes(&mut self, ty: &Ty, enclosing: bool, span: Span) {
-        transform(ty, &mut |ty| {
+        crate::check::visit_ty(ty, &mut |ty| {
             let Ty::Callable(callable) = ty else {
-                return None;
+                return true;
             };
             let template = enclosing || callable.has_via_inputs();
             if callable.result_mode == Mode::Infer && !template {
@@ -729,7 +723,7 @@ impl Checker<'_> {
                 self.check_nested_callable_modes(&param.ty, template, span);
             }
             self.check_nested_callable_modes(&callable.result, template, span);
-            Some(Ty::Unknown)
+            false
         });
     }
 }

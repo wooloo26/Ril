@@ -1265,9 +1265,10 @@ impl Checker<'_> {
                 _ => None,
             }
         };
-        crate::check::transform(&self.normalize(ty), &mut |part| {
+        let norm = self.normalize_cow(ty);
+        crate::check::visit_ty(&norm, &mut |part| {
             if unstable.is_some() {
-                return None;
+                return false;
             }
             if let Ty::Refined(_, refs) = part {
                 for r in refs {
@@ -1371,7 +1372,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            None
+            true
         });
         if let Some(id) = unstable {
             let name = &self.hir.definition(id).name.value;

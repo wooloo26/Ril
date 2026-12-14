@@ -592,7 +592,7 @@ impl Checker<'_> {
                 }
             }
         }
-        loop_env.flow.refinements.dbm = loop_dbm;
+        loop_env.flow.refinements.dbm = loop_dbm.into();
         for slot in &slots {
             if let Some(d) = slot.simple_def {
                 self.seed_ty_refinements(&mut loop_env, &Place::local(d), &slot.ty);

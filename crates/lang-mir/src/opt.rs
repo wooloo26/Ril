@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{
-    BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, Instruction, IntBinOp, IntUnaryOp,
-    MirTy, Program, Register, Terminator,
+    BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, FunctionId, Instruction, IntBinOp,
+    IntUnaryOp, MirTy, Program, Register, Terminator,
 };
 
 const SMALL_MIN: i64 = i64::MIN >> 1;
@@ -20,7 +20,16 @@ pub(crate) fn optimize(program: &mut Program) {
     }
 }
 
-fn optimize_function(function: &mut Function) {
+/// Runs intra-procedural SSA optimizations only on the specified dirty `FunctionId`s.
+pub(crate) fn optimize_functions(program: &mut Program, ids: &BTreeSet<FunctionId>) {
+    for &id in ids {
+        if let Some(function) = program.functions.get_mut(id.0) {
+            optimize_function(function);
+        }
+    }
+}
+
+pub(crate) fn optimize_function(function: &mut Function) {
     for _ in 0..6 {
         let mut changed = false;
         changed |= eliminate_redundant_block_params(function);

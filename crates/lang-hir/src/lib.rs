@@ -765,8 +765,16 @@ impl Program {
         self.resolutions_by_file
             .get(&outer.file)
             .into_iter()
-            .flat_map(|entries| entries.iter().copied())
-            .filter(move |(span, _)| span.start >= outer.start && span.end <= outer.end)
+            .flat_map(move |entries| {
+                let start = entries.partition_point(|(span, _)| span.start < outer.start);
+                entries
+                    .get(start..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .copied()
+                    .take_while(move |(span, _)| span.start <= outer.end)
+            })
+            .filter(move |(span, _)| span.end <= outer.end)
     }
 
     pub fn bindings_within(&self, outer: Span) -> BTreeSet<DefinitionId> {

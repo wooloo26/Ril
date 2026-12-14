@@ -7,7 +7,11 @@ mod widen;
 
 pub(crate) use widen::WidenLoopInput;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::{Deref, DerefMut},
+    sync::{Arc, OnceLock},
+};
 
 use lang_hir::DefinitionId;
 use lang_source::{
@@ -24,6 +28,92 @@ use super::{
     proofs::CallReturnProof,
 };
 
+/// Copy-on-Write `Arc<Dbm>` wrapper so `Env::clone()` is O(1), empty `Refinements` share a
+/// process-wide singleton without allocating, `join` short-circuits identical pointers in O(1),
+/// and invalidation methods skip `Arc::make_mut` whenever the DBM is empty or `unsat`.
+#[derive(Clone, Debug)]
+pub(super) struct CowDbm(Arc<Dbm>);
+
+impl CowDbm {
+    fn empty() -> Self {
+        static EMPTY: OnceLock<Arc<Dbm>> = OnceLock::new();
+        Self(Arc::clone(EMPTY.get_or_init(|| Arc::new(Dbm::new()))))
+    }
+
+    pub(super) fn join(a: &Self, b: &Self) -> Self {
+        if Arc::ptr_eq(&a.0, &b.0) {
+            return a.clone();
+        }
+        if a.0.unsat && !b.0.unsat {
+            return b.clone();
+        }
+        if b.0.unsat && !a.0.unsat {
+            return a.clone();
+        }
+        if (a.0.is_empty() && !b.0.unsat) || (b.0.is_empty() && !a.0.unsat) {
+            return Self::empty();
+        }
+        Self::from(Dbm::join(&a.0, &b.0))
+    }
+
+    pub(super) fn project_out<F>(&mut self, pred: F)
+    where
+        F: FnMut(&Atom) -> bool,
+    {
+        if self.0.unsat || self.0.is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut self.0).project_out(pred);
+    }
+
+    pub(super) fn forget_temps(&mut self) {
+        if self.0.unsat || self.0.is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut self.0).forget_temps();
+    }
+
+    pub(super) fn forget_matching<F>(&mut self, pred: F)
+    where
+        F: FnMut(&Atom) -> bool,
+    {
+        if self.0.unsat || self.0.is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut self.0).forget_matching(pred);
+    }
+}
+
+impl Default for CowDbm {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl From<Dbm> for CowDbm {
+    fn from(dbm: Dbm) -> Self {
+        if dbm.is_empty() {
+            Self::empty()
+        } else {
+            Self(Arc::new(dbm))
+        }
+    }
+}
+
+impl Deref for CowDbm {
+    type Target = Dbm;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for CowDbm {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Fact {
     pub(super) depth: usize,
@@ -34,7 +124,7 @@ pub(super) struct Fact {
 #[derive(Clone, Default)]
 pub(super) struct Refinements {
     pub(super) options: HashMap<Place, Fact>,
-    pub(super) dbm: Dbm,
+    pub(super) dbm: CowDbm,
     pub(super) call_proofs: HashMap<ExprId, Vec<CallReturnProof>>,
     /// Pre-`pop`/`pop_entry` length snapshot keyed by the call expression span, consumed on
     /// immediate `Some`/`None` pattern branching.

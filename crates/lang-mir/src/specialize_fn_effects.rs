@@ -21,7 +21,7 @@ const MIN_ADDED_BLOCKS_BUDGET: usize = 4096;
 /// - **Level 2**: Elides `lrt_handler_push_fn*` / `lrt_handler_pop` pairs for frames whose active
 ///   region has zero remaining dynamic lookups of the frame's ops, zero escaping indirect/ctl
 ///   calls, and no shared unwind pad ambiguity.
-pub(crate) fn specialize_program(program: &mut Program) -> bool {
+pub(crate) fn specialize_program(program: &mut Program) -> BTreeSet<FunctionId> {
     let summary = EffectSummary::compute(program);
     let mut ctx = SpecContext::new(program, &summary);
 
@@ -32,20 +32,19 @@ pub(crate) fn specialize_program(program: &mut Program) -> bool {
     }
 
     while let Some((spec_id, entry_frame)) = ctx.worklist.pop_front() {
+        ctx.dirty.insert(spec_id);
         ctx.rewrite_function(program, spec_id, &entry_frame);
     }
 
-    let mut changed = ctx.changed;
-    if changed {
-        super::opt::optimize(program);
+    let mut dirty = ctx.dirty;
+    if !dirty.is_empty() {
+        super::opt::optimize_functions(program, &dirty);
     }
 
     let post_summary = EffectSummary::compute(program);
-    if elide_dead_frames(program, &post_summary) {
-        changed = true;
-    }
+    elide_dead_frames(program, &post_summary, &mut dirty);
 
-    changed
+    dirty
 }
 
 // ============================================================================
@@ -819,7 +818,7 @@ struct SpecContext<'a> {
     worklist: VecDeque<(FunctionId, BTreeMap<u64, LocalHandler>)>,
     /// Cached `record_shapes` index for evidence records of a given slot count.
     ev_shapes: HashMap<usize, u32>,
-    changed: bool,
+    dirty: BTreeSet<FunctionId>,
 }
 
 impl<'a> SpecContext<'a> {
@@ -836,7 +835,7 @@ impl<'a> SpecContext<'a> {
             max_added_blocks: (orig_blocks * 2).max(MIN_ADDED_BLOCKS_BUDGET),
             worklist: VecDeque::new(),
             ev_shapes: HashMap::new(),
-            changed: false,
+            dirty: BTreeSet::new(),
         }
     }
 
@@ -1002,7 +1001,7 @@ impl<'a> SpecContext<'a> {
                         },
                     };
                     *arguments = call_args;
-                    self.changed = true;
+                    self.dirty.insert(fid);
                 }
             }
             for rw in arity3p_rewrites {
@@ -1027,7 +1026,7 @@ impl<'a> SpecContext<'a> {
                     *keep_result = rw.keep_result;
                 }
                 rewrite_to_unit_jump(func, rw.leave_block, rw.after_leave, rw.leave_keep_result);
-                self.changed = true;
+                self.dirty.insert(fid);
             }
         }
 
@@ -1055,7 +1054,7 @@ impl<'a> SpecContext<'a> {
                 {
                     *target = new_target;
                     arguments.extend_from_slice(&rw.slot_regs);
-                    self.changed = true;
+                    self.dirty.insert(fid);
                 }
             } else {
                 let shape_id = self.ev_record_shape(program, rw.slot_regs.len());
@@ -1072,7 +1071,7 @@ impl<'a> SpecContext<'a> {
                         rw.cleanup,
                         rw.keep_result,
                     );
-                    self.changed = true;
+                    self.dirty.insert(fid);
                 }
             }
         }
@@ -1601,18 +1600,20 @@ fn emit_packed_ev_call(
 // Level 2: Non-escaping handler frame push/pop elision
 // ============================================================================
 
-fn elide_dead_frames(program: &mut Program, summary: &EffectSummary) -> bool {
-    let mut changed = false;
-    for func in &mut program.functions {
+fn elide_dead_frames(
+    program: &mut Program,
+    summary: &EffectSummary,
+    dirty: &mut BTreeSet<FunctionId>,
+) {
+    for (idx, func) in program.functions.iter_mut().enumerate() {
         for _ in 0..4 {
             if elide_dead_frames_in_function(func, summary) {
-                changed = true;
+                dirty.insert(FunctionId(idx));
             } else {
                 break;
             }
         }
     }
-    changed
 }
 
 fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -> bool {

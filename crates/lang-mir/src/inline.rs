@@ -11,25 +11,26 @@ const ALWAYS_INLINE_MAX_BLOCKS: usize = 120;
 const CLOSURE_INLINE_MAX_BLOCKS: usize = 60;
 const CLOSURE_FACTORY_MAX_BLOCKS: usize = 256;
 
-/// Runs closure devirtualization, dead closure op elimination, and unwind-safe MIR inlining.
+/// Runs closure devirtualization, dead closure op elimination, and unwind-safe MIR inlining,
+/// optimizing only the functions modified in each round.
 pub(crate) fn inline_program(program: &mut Program) {
     for _ in 0..MAX_INLINE_ROUNDS {
-        let mut changed = false;
-        for function in &mut program.functions {
-            changed |= devirtualize_closures(function);
-            changed |= eliminate_dead_closure_ops(function);
+        let mut dirty = BTreeSet::new();
+        for (idx, function) in program.functions.iter_mut().enumerate() {
+            if devirtualize_closures(function) | eliminate_dead_closure_ops(function) {
+                dirty.insert(FunctionId(idx));
+            }
         }
         let recursive = find_recursive_functions(program);
-        let inlined = inline_pass(program, &recursive);
-        changed |= inlined;
-        if !changed {
+        inline_pass(program, &recursive, &mut dirty);
+        if dirty.is_empty() {
             break;
         }
-        super::opt::optimize(program);
+        super::opt::optimize_functions(program, &dirty);
     }
     for function in &mut program.functions {
         if devirtualize_closures(function) | eliminate_dead_closure_ops(function) {
-            // Re-run light cleanup when final devirtualization fires.
+            super::opt::optimize_function(function);
         }
     }
 }
@@ -393,9 +394,12 @@ fn should_inline_callee(
     callee.blocks.len() <= SMALL_CALLEE_BLOCKS
 }
 
-fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool {
+fn inline_pass(
+    program: &mut Program,
+    recursive: &BTreeSet<FunctionId>,
+    dirty: &mut BTreeSet<FunctionId>,
+) {
     let count = program.functions.len();
-    let mut any_changed = false;
 
     for caller_idx in 0..count {
         let caller_id = FunctionId(caller_idx);
@@ -504,10 +508,9 @@ fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool 
                 cleanup,
             );
             known_closures = caller_closure_regs(caller_mut);
-            any_changed = true;
+            dirty.insert(caller_id);
         }
     }
-    any_changed
 }
 
 pub(crate) fn clone_function(func: &Function) -> Function {

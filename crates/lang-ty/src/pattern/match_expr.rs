@@ -144,7 +144,7 @@ impl Checker<'_> {
         let mut result = Ty::Never;
         let staged = is_meta && self.stage_match(env, span, value, arms);
         let mut remaining_env = env.clone();
-        let mut merged_dbm: Option<crate::dbm::Dbm> = None;
+        let mut merged_dbm: Option<crate::narrowing::CowDbm> = None;
         let mut merged_unpacked: HashSet<lang_hir::DefinitionId> = HashSet::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut local = remaining_env.clone();
@@ -218,7 +218,7 @@ impl Checker<'_> {
             if found != Ty::Never {
                 merged_dbm = Some(match merged_dbm {
                     None => local.flow.refinements.dbm,
-                    Some(cur) => crate::dbm::Dbm::join(&cur, &local.flow.refinements.dbm),
+                    Some(cur) => crate::narrowing::CowDbm::join(&cur, &local.flow.refinements.dbm),
                 });
                 merged_unpacked.extend(local.flow.refinements.unpacked.iter().copied());
             }

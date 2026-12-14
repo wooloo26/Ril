@@ -1,17 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{BlockId, Function, Instruction, Program, Register, Target, Terminator};
+use super::{BlockId, Function, FunctionId, Instruction, Program, Register, Target, Terminator};
 
 const MAX_PASSES: usize = 8;
 
-pub(super) fn promote_program(program: &mut Program) {
+pub(super) fn promote_program(program: &mut Program) -> BTreeSet<FunctionId> {
     let shapes = &program.record_shapes;
-    for function in &mut program.functions {
-        promote_function(function, shapes);
+    let mut dirty = BTreeSet::new();
+    for (idx, function) in program.functions.iter_mut().enumerate() {
+        if promote_function(function, shapes) {
+            dirty.insert(FunctionId(idx));
+        }
     }
+    dirty
 }
 
-fn promote_function(function: &mut Function, shapes: &[Vec<(String, bool)>]) {
+fn promote_function(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool {
+    let mut any_changed = false;
     for _ in 0..MAX_PASSES {
         let promoted = promote_pass(function, shapes);
         let simplified = simplify_stack_slots(function);
@@ -20,8 +25,12 @@ fn promote_function(function: &mut Function, shapes: &[Vec<(String, bool)>]) {
         if !promoted && !simplified && !coalesced && !cleaned {
             break;
         }
+        any_changed = true;
     }
-    compact_stack_slots(function);
+    if any_changed {
+        compact_stack_slots(function);
+    }
+    any_changed
 }
 
 #[derive(Clone, Debug)]
@@ -101,7 +110,6 @@ struct Cfg {
     preds: Vec<Vec<usize>>,
     succs: Vec<Vec<usize>>,
     dom: Vec<Vec<u64>>,
-    reach: Vec<Vec<u64>>,
 }
 
 impl Cfg {
@@ -162,32 +170,12 @@ impl Cfg {
                 }
             }
         }
-        let mut reach = vec![vec![0_u64; words]; n];
-        for start in 0..n {
-            let mut work = vec![start];
-            let mut seen = vec![0_u64; words];
-            set_bit(&mut seen, start);
-            while let Some(node) = work.pop() {
-                if let Some(list) = succs.get(node) {
-                    for &next in list {
-                        if !has_bit(&seen, next) {
-                            set_bit(&mut seen, next);
-                            work.push(next);
-                        }
-                    }
-                }
-            }
-            if let Some(slot) = reach.get_mut(start) {
-                *slot = seen;
-            }
-        }
         Self {
             order,
             pos,
             preds,
             succs,
             dom,
-            reach,
         }
     }
 
@@ -202,7 +190,27 @@ impl Cfg {
         let (Some(&pf), Some(&pt)) = (self.pos.get(&from), self.pos.get(&to)) else {
             return false;
         };
-        self.reach.get(pf).is_some_and(|bits| has_bit(bits, pt))
+        if pf == pt {
+            return true;
+        }
+        let words = self.order.len().div_ceil(64).max(1);
+        let mut seen = vec![0_u64; words];
+        let mut work = vec![pf];
+        set_bit(&mut seen, pf);
+        while let Some(node) = work.pop() {
+            if let Some(list) = self.succs.get(node) {
+                for &next in list {
+                    if next == pt {
+                        return true;
+                    }
+                    if !has_bit(&seen, next) {
+                        set_bit(&mut seen, next);
+                        work.push(next);
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn single_pred(&self, block: BlockId, expected: BlockId) -> bool {
@@ -259,6 +267,32 @@ fn has_bit(words: &[u64], index: usize) -> bool {
 }
 
 fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool {
+    let has_promotable_ctor = function.blocks.iter().any(|block| {
+        matches!(
+            block.terminator,
+            Some(Terminator::Invoke {
+                target: Target::Runtime(
+                    "lrt_record0"
+                        | "lrt_record1"
+                        | "lrt_record2"
+                        | "lrt_record3"
+                        | "lrt_record4"
+                        | "lrt_record_new"
+                        | "lrt_tuple"
+                        | "lrt_array"
+                        | "lrt_tag1"
+                        | "lrt_tag2"
+                        | "lrt_tag_n"
+                ),
+                cleanup: false,
+                keep_result: true,
+                ..
+            })
+        )
+    });
+    if !has_promotable_ctor {
+        return false;
+    }
     let cfg = Cfg::build(function);
     let mut const_int = HashMap::new();
     let mut const_u64 = HashMap::new();
