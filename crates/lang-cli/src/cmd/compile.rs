@@ -11,7 +11,7 @@ use lang_test::Unit;
 
 use crate::common::{
     Backend, IrFormat, MessageFormat, compiler_for, exit, parse_opt_level, render_compile_errors,
-    resolve_incremental_dir, same_file,
+    resolve_incremental_dir, run_watch_loop, same_file,
 };
 
 #[derive(Args)]
@@ -35,6 +35,8 @@ pub(crate) struct BuildArgs {
     pub(crate) no_incremental: bool,
     #[arg(long)]
     pub(crate) timings: bool,
+    #[arg(long)]
+    pub(crate) watch: bool,
 }
 
 #[derive(Args)]
@@ -78,62 +80,53 @@ pub(crate) struct EmitIrArgs {
 }
 
 pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
-    let t0 = Instant::now();
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
-    let cache_dir = if args.cgus <= 1 {
-        resolve_incremental_dir(args.incremental, args.no_incremental, &args.path)
-    } else if args.no_incremental {
-        None
-    } else {
-        args.incremental
-    };
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
         args.opt_stack_promote || default_promote,
         opt_level,
         cache_dir,
     );
-    let package = load_package(&args.path, Unit::Bin)?;
-    let t_load = t0.elapsed();
     let output = args
         .output
         .unwrap_or_else(|| args.path.with_extension(std::env::consts::EXE_EXTENSION));
     if same_file(&args.path, &output) {
         return Err("output would overwrite the source file".into());
     }
-    let t1 = Instant::now();
-    if let Err(diags) = compiler.compile_aot_with_cgus(&package, &output, &args.link, args.cgus) {
-        return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
+    let run_once = || -> Result<ExitCode, String> {
+        let t0 = Instant::now();
+        let package = load_package(&args.path, Unit::Bin)?;
+        let t_load = t0.elapsed();
+        let t1 = Instant::now();
+        if let Err(diags) = compiler.compile_aot_with_cgus(&package, &output, &args.link, args.cgus)
+        {
+            return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
+        }
+        if args.timings {
+            eprintln!(
+                "timings: load={:.2}ms build={:.2}ms total={:.2}ms (cgus={})",
+                t_load.as_secs_f64() * 1000.0,
+                t1.elapsed().as_secs_f64() * 1000.0,
+                t0.elapsed().as_secs_f64() * 1000.0,
+                args.cgus.max(1),
+            );
+        }
+        Ok(ExitCode::SUCCESS)
+    };
+    if args.watch {
+        let label = format!("build {}", args.path.display());
+        run_watch_loop(std::slice::from_ref(&args.path), &label, run_once)
+    } else {
+        run_once()
     }
-    if args.timings {
-        eprintln!(
-            "timings: load={:.2}ms build={:.2}ms total={:.2}ms (cgus={})",
-            t_load.as_secs_f64() * 1000.0,
-            t1.elapsed().as_secs_f64() * 1000.0,
-            t0.elapsed().as_secs_f64() * 1000.0,
-            args.cgus.max(1),
-        );
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     if matches!(args.backend, Backend::Jit) && !args.link.is_empty() {
         return Err("select --backend aot to use --link".into());
     }
-    if matches!(args.backend, Backend::Jit) && !args.args.is_empty() {
-        return Err("select --backend aot to forward program arguments".into());
-    }
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
-    let cache_dir = match args.backend {
-        Backend::Aot => resolve_incremental_dir(args.incremental, args.no_incremental, &args.path),
-        Backend::Jit => {
-            if args.no_incremental {
-                None
-            } else {
-                args.incremental
-            }
-        }
-    };
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
         args.opt_stack_promote || default_promote,
         opt_level,
@@ -142,7 +135,8 @@ pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     let package = load_package(&args.path, Unit::Bin)?;
     match args.backend {
         Backend::Jit => {
-            let output = match compiler.execute_jit(&package) {
+            let argv = (!args.args.is_empty()).then_some(args.args.as_slice());
+            let output = match compiler.execute_jit_with_args(&package, argv) {
                 Ok(out) => out,
                 Err(diags) => {
                     return render_compile_errors(
@@ -200,7 +194,7 @@ pub(crate) fn run_emit_ir(args: EmitIrArgs) -> Result<ExitCode, String> {
     let package = load_package(&args.path, unit)?;
     let text = match args.format {
         IrFormat::Mir => match compiler.lower_arc(&package) {
-            Ok(mir) => format!("{mir:#?}"),
+            Ok(mir) => mir.format_pretty(),
             Err(diags) => {
                 return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
             }

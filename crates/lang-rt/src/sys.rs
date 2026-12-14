@@ -165,9 +165,13 @@ pub(crate) fn read_stdin_bytes(rt: &mut Runtime) -> Value {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn env_args(rt: &mut Runtime) -> Value {
+    let args: Vec<String> = match &rt.argv_override {
+        Some(list) => list.clone(),
+        None => std::env::args().collect(),
+    };
     let arr = rt.gc.alloc(Object::Array(Vec::new()));
     rt.gc.pin(arr);
-    for arg in std::env::args() {
+    for arg in args {
         let s = rt.gc.alloc(Object::Str(RtStr::new(arg)));
         if let Some(ObjMut::Array(items)) = rt.gc.object_mut(arr) {
             items.push(s);

@@ -27,13 +27,30 @@ impl Compiler {
     }
 
     pub fn lower_arc(&self, package: &VirtualPackage) -> Result<Arc<mir::Program>> {
-        let (typed, analysis, access, codegen_hashes) = self.analyze_arc(package)?;
+        let prepared = crate::prepare_inputs(package, self.cache());
+        let access = crate::incremental::TypeKey {
+            package: prepared.package_key.clone(),
+            budget: package.budget,
+        };
         let key = MirKey {
-            access,
-            codegen_hashes,
+            access: access.clone(),
+            codegen_hashes: prepared.codegen_hashes.clone(),
             options: self.options(),
         };
-        self.lower_with(typed, analysis, key)
+        if let Some(cache) = self.cache()
+            && let Some(hit) = cache.get_mir_disk(&key)
+        {
+            return hit;
+        }
+        let (typed, imports) = self.typed_with(package, prepared, access.clone())?;
+        let (typed, _analysis) = self.analyze_with(typed, &imports, access)?;
+        let result = mir::lower_with_options(&typed, self.options().lower_options())
+            .map(Arc::new)
+            .map_err(|err| vec![err]);
+        if let Some(cache) = self.cache() {
+            cache.put_mir_disk(key, result.clone());
+        }
+        result
     }
 
     pub fn clif(&self, package: &VirtualPackage) -> Result<String> {
@@ -98,8 +115,78 @@ impl Compiler {
             return Ok(vec![(*self.compile_object(package)?).clone()]);
         }
         let compiled = self.lower_arc(package)?;
-        cranelift::objects_with_opt(&compiled, cgu_count, self.options().opt_level.to_backend())
-            .map_err(|err| vec![err])
+        let opt = self.options().opt_level.to_backend();
+        let (count, owners) = cranelift::cgu_owners(&compiled, cgu_count);
+        if count <= 1 {
+            return Ok(vec![(*self.compile_object(package)?).clone()]);
+        }
+        let Some(cache) = self.cache() else {
+            return cranelift::objects_with_opt(&compiled, cgu_count, opt).map_err(|err| vec![err]);
+        };
+        let digests: Vec<[u8; 32]> = (0..count)
+            .map(|cgu| cranelift::cgu_fingerprint(&compiled, &owners, cgu, opt))
+            .collect();
+        let mut results: Vec<Option<Vec<u8>>> = digests
+            .iter()
+            .map(|digest| cache.get_cgu_object(digest))
+            .collect();
+        let misses: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(cgu, hit)| hit.is_none().then_some(cgu))
+            .collect();
+        if !misses.is_empty() {
+            let workers = std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+                .clamp(1, misses.len());
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            type CguSlot = std::sync::Mutex<Option<std::result::Result<Vec<u8>, Diagnostic>>>;
+            let built: Vec<CguSlot> = (0..misses.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        loop {
+                            let pos = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&cgu) = misses.get(pos) else {
+                                break;
+                            };
+                            let res = cranelift::compile_cgu_object(&compiled, &owners, cgu, opt);
+                            if let Ok(ref bytes) = res
+                                && let Some(digest) = digests.get(cgu)
+                            {
+                                cache.put_cgu_object(digest, bytes);
+                            }
+                            if let Some(slot) = built.get(pos)
+                                && let Ok(mut guard) = slot.lock()
+                            {
+                                *guard = Some(res);
+                            }
+                        }
+                    });
+                }
+            });
+            for (pos, slot) in built.into_iter().enumerate() {
+                let bytes = slot
+                    .into_inner()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        Err(Diagnostic::unsupported(
+                            "missing parallel CGU compilation result",
+                        ))
+                    })
+                    .map_err(|err| vec![err])?;
+                if let Some(&cgu) = misses.get(pos)
+                    && let Some(dest) = results.get_mut(cgu)
+                {
+                    *dest = Some(bytes);
+                }
+            }
+        }
+        Ok(results.into_iter().flatten().collect())
     }
 
     pub fn horn_json(&self, package: &VirtualPackage) -> Result<String> {
@@ -151,13 +238,28 @@ impl Compiler {
     }
 
     pub fn execute_jit(&self, package: &VirtualPackage) -> Result<ExecOutput> {
+        self.execute_jit_with_args(package, None)
+    }
+
+    pub fn execute_jit_with_args(
+        &self,
+        package: &VirtualPackage,
+        argv: Option<&[String]>,
+    ) -> Result<ExecOutput> {
+        let full_argv = argv.map(|extra| {
+            let mut list = Vec::with_capacity(extra.len() + 1);
+            list.push(package.entry.display().to_string());
+            list.extend(extra.iter().cloned());
+            list
+        });
         if std::env::var_os("RIL_TEST_ISOLATE").is_none() && package_safe_in_process(package) {
             let compiled = self.lower_arc(package)?;
             let gc_stress = std::env::var_os("RIL_GC_STRESS").is_some();
-            let (code, stdout, stderr) = cranelift::jit_captured_with_opt(
+            let (code, stdout, stderr) = cranelift::jit_captured_with_opt_and_args(
                 &compiled,
                 self.options().opt_level.to_backend(),
                 gc_stress,
+                full_argv,
             )
             .map_err(|err| vec![err])?;
             return Ok(ExecOutput {
@@ -166,17 +268,25 @@ impl Compiler {
                 status: exit_status_from_code(code),
             });
         }
-        self.execute_jit_isolated(package)
+        self.execute_jit_isolated_with_args(package, full_argv)
     }
 
     pub fn execute_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput> {
+        self.execute_jit_isolated_with_args(package, None)
+    }
+
+    fn execute_jit_isolated_with_args(
+        &self,
+        package: &VirtualPackage,
+        argv: Option<Vec<String>>,
+    ) -> Result<ExecOutput> {
         // Pre-check in the parent process so compile-time diagnostics are returned as
         // structured `Diagnostic` values (rendered with ariadne by the CLI) instead of
         // plain-text worker stderr.
         let _ = self.lower_arc(package)?;
         let executable = std::env::current_exe().map_err(failure)?;
         let temporary = tempfile::NamedTempFile::new().map_err(failure)?;
-        let wire = PackageWire::from_package(package, self.options());
+        let wire = PackageWire::from_package(package, self.options(), argv);
         serde_json::to_writer(temporary.as_file(), &wire).map_err(failure)?;
         run_worker(
             Command::new(executable)
@@ -227,9 +337,11 @@ impl Driver {
             opt_stack_promote: wire.opt_stack_promote,
             opt_level: wire.opt_level,
         };
+        let argv = wire.argv.clone();
         let package = wire.into_package()?;
         let program = self.with_options(options).lower(&package)?;
-        cranelift::jit_with_opt(&program, options.opt_level.to_backend()).map_err(|err| vec![err])
+        cranelift::jit_with_opt_and_args(&program, options.opt_level.to_backend(), argv)
+            .map_err(|err| vec![err])
     }
 }
 
@@ -502,10 +614,16 @@ struct PackageWire {
     resource_errors: Vec<(String, String, String)>,
     #[serde(default)]
     allow_resources: bool,
+    #[serde(default)]
+    argv: Option<Vec<String>>,
 }
 
 impl PackageWire {
-    fn from_package(package: &VirtualPackage, options: CompileOptions) -> Self {
+    fn from_package(
+        package: &VirtualPackage,
+        options: CompileOptions,
+        argv: Option<Vec<String>>,
+    ) -> Self {
         let unit = match package.unit {
             Unit::Bin => "bin",
             Unit::Lib => "lib",
@@ -540,6 +658,7 @@ impl PackageWire {
                 .map(|((m, p), e)| (m.clone(), p.clone(), e.clone()))
                 .collect(),
             allow_resources: package.allow_resources,
+            argv,
         }
     }
 

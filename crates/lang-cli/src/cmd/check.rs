@@ -1,9 +1,4 @@
-use std::{
-    io::IsTerminal as _,
-    path::PathBuf,
-    process::ExitCode,
-    time::{Duration, Instant},
-};
+use std::{io::IsTerminal as _, path::PathBuf, process::ExitCode, time::Instant};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit, load_package};
@@ -12,7 +7,7 @@ use lang_test::{Stage, Unit};
 
 use crate::common::{
     MessageFormat, compiler_for, display, render_diagnostic, resolve_incremental_dir,
-    watch_fingerprint,
+    run_watch_loop,
 };
 
 #[derive(Args)]
@@ -87,20 +82,8 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         Ok(ExitCode::SUCCESS)
     };
     if args.watch {
-        let mut last_state = watch_fingerprint(&args.path);
-        let _ = run_once()?;
-        loop {
-            std::thread::sleep(Duration::from_millis(250));
-            let current = watch_fingerprint(&args.path);
-            if current != last_state {
-                last_state = current;
-                eprintln!(
-                    "--- change detected, re-checking {} ---",
-                    args.path.display()
-                );
-                let _ = run_once()?;
-            }
-        }
+        let label = format!("check {}", args.path.display());
+        run_watch_loop(std::slice::from_ref(&args.path), &label, run_once)
     } else {
         run_once()
     }

@@ -12,4 +12,5 @@ lang-source.workspace = true
 lang-syntax.workspace = true
 lang-hir.workspace = true
 lang-ty.workspace = true
+serde.workspace = true
 sha2.workspace = true

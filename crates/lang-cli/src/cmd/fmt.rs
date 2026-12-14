@@ -116,6 +116,8 @@ pub(crate) fn run(args: FmtArgs) -> Result<ExitCode, String> {
     };
     let mut needs_formatting = false;
     let mut had_error = false;
+    let mut sources = lang_source::span::SourceMap::default();
+    let mut batch_items: Vec<(PathBuf, lang_source::span::FileId, String)> = Vec::new();
     for path in files {
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
@@ -136,10 +138,29 @@ pub(crate) fn run(args: FmtArgs) -> Result<ExitCode, String> {
         if lang_syntax::directive::is_suite_file(&original) {
             continue;
         }
-        let Some(formatted) = format_buffer(path.clone(), &bytes, args.message_format, use_color)?
-        else {
-            had_error = true;
-            continue;
+        match sources.add(path.clone(), &bytes) {
+            Ok(file_id) => batch_items.push((path, file_id, original)),
+            Err(diag) => {
+                render_diagnostic(&diag, &sources, args.message_format, use_color)?;
+                had_error = true;
+            }
+        }
+    }
+    let source_refs: Vec<&lang_source::span::SourceFile> = batch_items
+        .iter()
+        .filter_map(|(_, id, _)| sources.get(*id))
+        .collect();
+    let formatted_results = lang_driver::fmt_tool::format_batch_auto(&source_refs);
+    for ((path, _, original), result) in batch_items.into_iter().zip(formatted_results) {
+        let formatted = match result {
+            Ok(text) => text,
+            Err(diags) => {
+                for diag in &diags {
+                    render_diagnostic(diag, &sources, args.message_format, use_color)?;
+                }
+                had_error = true;
+                continue;
+            }
         };
         if formatted != original {
             if args.diff {

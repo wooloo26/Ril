@@ -12,7 +12,7 @@ use lang_test::Unit;
 
 use crate::common::{
     MessageFormat, compiler_for, prepare_lint_targets, render_diagnostic, render_lint_diagnostic,
-    resolve_incremental_dir, resolve_target_lint_config,
+    resolve_incremental_dir, resolve_target_lint_config, run_watch_loop,
 };
 
 #[derive(Args)]
@@ -40,6 +40,8 @@ pub(crate) struct LintArgs {
     pub(crate) list_rules: bool,
     #[arg(long)]
     pub(crate) timings: bool,
+    #[arg(long)]
+    pub(crate) watch: bool,
 }
 
 pub(crate) fn run(
@@ -75,7 +77,6 @@ pub(crate) fn run(
         Err(code) => return Ok(code),
     };
 
-    let t_all = Instant::now();
     let cache_anchor = prepared
         .targets
         .first()
@@ -97,98 +98,150 @@ pub(crate) fn run(
         p.display().to_string()
     };
 
-    let mut any_failed = false;
-    for target in &prepared.targets {
-        let lint_cfg = match resolve_target_lint_config(
-            target,
-            prepared.explicit_cfg.as_ref(),
-            &prepared.parsed_overrides,
-        ) {
-            Ok(cfg) => cfg,
-            Err(code) => return Ok(code),
+    let run_once = || -> Result<ExitCode, String> {
+        let t_all = Instant::now();
+        let mut target_configs = Vec::with_capacity(prepared.targets.len());
+        for target in &prepared.targets {
+            let lint_cfg = match resolve_target_lint_config(
+                target,
+                prepared.explicit_cfg.as_ref(),
+                &prepared.parsed_overrides,
+            ) {
+                Ok(cfg) => cfg,
+                Err(code) => return Ok(code),
+            };
+            target_configs.push((target, lint_cfg));
+        }
+
+        let lint_one = |(target, lint_cfg): &(&PathBuf, lang_lint::LintConfig)| {
+            let t0 = Instant::now();
+            let package = load_package(target, args.unit.unwrap_or_else(|| infer_unit(target)))?;
+            let t_load = t0.elapsed();
+            let t1 = Instant::now();
+            let linted = compiler.lint_package(&package, lint_cfg);
+            let t_lint = t1.elapsed();
+            Ok::<_, String>((linted, t_load, t_lint, t0.elapsed()))
         };
 
-        let t0 = Instant::now();
-        let package = load_package(target, args.unit.unwrap_or_else(|| infer_unit(target)))?;
-        let t_load = t0.elapsed();
-        let t1 = Instant::now();
-        let linted = compiler.lint_package(&package, &lint_cfg);
-        let t_lint = t1.elapsed();
+        let outcomes: Vec<Result<_, String>> = if target_configs.len() > 1 {
+            let workers = std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+                .clamp(1, target_configs.len());
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<Result<_, String>>>> = (0..target_configs.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        loop {
+                            let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(pair) = target_configs.get(idx) else {
+                                break;
+                            };
+                            let res = lint_one(pair);
+                            if let Some(slot) = slots.get(idx)
+                                && let Ok(mut guard) = slot.lock()
+                            {
+                                *guard = Some(res);
+                            }
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .filter_map(|s| s.into_inner().ok().flatten())
+                .collect()
+        } else {
+            target_configs.iter().map(lint_one).collect()
+        };
 
-        let mut fixable_count = 0usize;
-        for diag in &linted.partial.diagnostics {
-            if diag
-                .fixes()
-                .iter()
-                .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
-            {
-                fixable_count += 1;
+        let mut any_failed = false;
+        for ((target, _), outcome) in target_configs.iter().zip(outcomes) {
+            let (linted, t_load, t_lint, t_total) = outcome?;
+            let mut fixable_count = 0usize;
+            for diag in &linted.partial.diagnostics {
+                if diag
+                    .fixes()
+                    .iter()
+                    .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+                {
+                    fixable_count += 1;
+                }
+                render_diagnostic(
+                    diag,
+                    &linted.partial.sources,
+                    args.message_format,
+                    use_color,
+                )?;
             }
-            render_diagnostic(
-                diag,
-                &linted.partial.sources,
-                args.message_format,
-                use_color,
-            )?;
-        }
-        for diag in &linted.lint.diagnostics {
-            if diag
-                .fixes
-                .iter()
-                .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
-            {
-                fixable_count += 1;
+            for diag in &linted.lint.diagnostics {
+                if diag
+                    .fixes
+                    .iter()
+                    .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+                {
+                    fixable_count += 1;
+                }
+                render_lint_diagnostic(
+                    diag,
+                    &linted.partial.sources,
+                    args.message_format,
+                    use_color,
+                )?;
             }
-            render_lint_diagnostic(
-                diag,
-                &linted.partial.sources,
-                args.message_format,
-                use_color,
-            )?;
+            if matches!(args.message_format, MessageFormat::Human) && fixable_count > 0 {
+                eprintln!(
+                    "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
+                    display_target(target)
+                );
+            }
+            if args.timings {
+                if prepared.targets.len() == 1 {
+                    eprintln!(
+                        "timings: load={:.2}ms lint={:.2}ms total={:.2}ms",
+                        t_load.as_secs_f64() * 1000.0,
+                        t_lint.as_secs_f64() * 1000.0,
+                        t_total.as_secs_f64() * 1000.0,
+                    );
+                } else {
+                    eprintln!(
+                        "timings [{}]: load={:.2}ms lint={:.2}ms total={:.2}ms",
+                        display_target(target),
+                        t_load.as_secs_f64() * 1000.0,
+                        t_lint.as_secs_f64() * 1000.0,
+                        t_total.as_secs_f64() * 1000.0,
+                    );
+                }
+            }
+            let has_errors = linted
+                .partial
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error);
+            if has_errors || linted.lint.has_denied() {
+                any_failed = true;
+            }
         }
-        if matches!(args.message_format, MessageFormat::Human) && fixable_count > 0 {
+        if args.timings && prepared.targets.len() > 1 {
             eprintln!(
-                "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
-                display_target(target)
+                "timings: total={:.2}ms ({} targets)",
+                t_all.elapsed().as_secs_f64() * 1000.0,
+                prepared.targets.len()
             );
         }
-        if args.timings {
-            if prepared.targets.len() == 1 {
-                eprintln!(
-                    "timings: load={:.2}ms lint={:.2}ms total={:.2}ms",
-                    t_load.as_secs_f64() * 1000.0,
-                    t_lint.as_secs_f64() * 1000.0,
-                    t0.elapsed().as_secs_f64() * 1000.0,
-                );
-            } else {
-                eprintln!(
-                    "timings [{}]: load={:.2}ms lint={:.2}ms total={:.2}ms",
-                    display_target(target),
-                    t_load.as_secs_f64() * 1000.0,
-                    t_lint.as_secs_f64() * 1000.0,
-                    t0.elapsed().as_secs_f64() * 1000.0,
-                );
-            }
-        }
-        let has_errors = linted
-            .partial
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error);
-        if has_errors || linted.lint.has_denied() {
-            any_failed = true;
-        }
-    }
-    if args.timings && prepared.targets.len() > 1 {
-        eprintln!(
-            "timings: total={:.2}ms ({} targets)",
-            t_all.elapsed().as_secs_f64() * 1000.0,
-            prepared.targets.len()
-        );
-    }
-    Ok(if any_failed {
-        ExitCode::FAILURE
+        Ok(if any_failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        })
+    };
+
+    if args.watch {
+        run_watch_loop(&prepared.targets, "lint", run_once)
     } else {
-        ExitCode::SUCCESS
-    })
+        run_once()
+    }
 }

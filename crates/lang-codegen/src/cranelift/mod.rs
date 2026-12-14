@@ -12,8 +12,9 @@ use cranelift_codegen::{
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use lang_source::diag::Diagnostic;
+use sha2::{Digest as _, Sha256};
 
-use lang_mir::{self, FunctionId};
+use lang_mir::{self, FunctionId, Instruction, Target, Terminator};
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 
@@ -89,24 +90,15 @@ pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Resu
     module.finish().emit().map_err(diagnostic)
 }
 
-/// Compile a MIR program into `cgu_count` single-owner object files using deterministic
-/// canonical symbol partitioning (`Linkage::Export` in the owning CGU, `Linkage::Import`
-/// in all other CGUs). The executable `main` wrapper is emitted in CGU 0.
-pub fn objects_with_opt(
-    program: &lang_mir::Program,
-    cgu_count: usize,
-    opt_level: OptLevel,
-) -> Result<Vec<Vec<u8>>> {
+/// Deterministic CGU partition mapping each function index to its owning CGU index `0..count`.
+pub fn cgu_owners(program: &lang_mir::Program, cgu_count: usize) -> (usize, Vec<usize>) {
     let count = cgu_count.max(1).min(program.functions.len().max(1));
-    if count <= 1 {
-        return Ok(vec![object_with_opt(program, opt_level)?]);
-    }
-    let owners: Vec<usize> = program
+    let owners = program
         .functions
         .iter()
         .enumerate()
         .map(|(idx, function)| {
-            if FunctionId(idx) == program.entry {
+            if count <= 1 || FunctionId(idx) == program.entry {
                 0
             } else {
                 let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -118,16 +110,246 @@ pub fn objects_with_opt(
             }
         })
         .collect();
+    (count, owners)
+}
+
+fn hash_fn_ref(h: &mut Sha256, program: &lang_mir::Program, fid: FunctionId) {
+    if let Some(f) = program.functions.get(fid.0) {
+        h.update(f.symbol.as_bytes());
+        h.update([0]);
+        h.update((f.arity as u64).to_le_bytes());
+        h.update([u8::from(f.nounwind)]);
+    } else {
+        h.update(b"<missing>");
+    }
+}
+
+/// Computes a content-addressed SHA-256 fingerprint for a single CGU in `program`,
+/// normalizing `FunctionId` operands to `(symbol, arity, nounwind)` and rodata indices
+/// to their SHA-256 digests so unrelated edits in other CGUs do not invalidate this CGU.
+pub fn cgu_fingerprint(
+    program: &lang_mir::Program,
+    owners: &[usize],
+    cgu: usize,
+    opt_level: OptLevel,
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"ril-cgu-v1\0");
+    h.update(opt_level.as_cranelift().as_bytes());
+    h.update([0]);
+    h.update((cgu as u64).to_le_bytes());
+    if cgu == 0 {
+        hash_fn_ref(&mut h, program, program.entry);
+        h.update((program.tag_names.len() as u64).to_le_bytes());
+        for tag in &program.tag_names {
+            h.update(tag.as_bytes());
+            h.update([0]);
+        }
+        h.update((program.record_shapes.len() as u64).to_le_bytes());
+        for shape in &program.record_shapes {
+            h.update((shape.len() as u64).to_le_bytes());
+            for (name, is_f64) in shape {
+                h.update(name.as_bytes());
+                h.update([u8::from(*is_f64)]);
+            }
+        }
+        for blob in &program.rodata {
+            if blob.bytes.len() >= 256 {
+                h.update(b"rodata:");
+                h.update(blob.sha256);
+            }
+        }
+    }
+    for (idx, func) in program.functions.iter().enumerate() {
+        if owners.get(idx).copied() != Some(cgu) {
+            continue;
+        }
+        h.update(b"fn:");
+        h.update(func.symbol.as_bytes());
+        h.update([0]);
+        h.update((func.arity as u64).to_le_bytes());
+        h.update((func.registers as u64).to_le_bytes());
+        h.update((func.stack_slots as u64).to_le_bytes());
+        h.update([u8::from(func.nounwind)]);
+        if let Some(loc_id) = func.source_loc
+            && let Some(loc) = program.source_locs.get(loc_id as usize)
+        {
+            h.update(loc.file.as_bytes());
+            h.update(loc.line.to_le_bytes());
+            h.update(loc.column.to_le_bytes());
+        }
+        for ty in &func.reg_types {
+            h.update([*ty as u8]);
+        }
+        h.update((func.blocks.len() as u64).to_le_bytes());
+        for block in &func.blocks {
+            h.update((block.params.len() as u64).to_le_bytes());
+            for p in &block.params {
+                h.update((p.0 as u64).to_le_bytes());
+            }
+            h.update((block.instructions.len() as u64).to_le_bytes());
+            for (dst, inst) in &block.instructions {
+                h.update((dst.0 as u64).to_le_bytes());
+                match inst {
+                    Instruction::FunctionAddress(fid) => {
+                        h.update([1]);
+                        hash_fn_ref(&mut h, program, *fid);
+                    }
+                    Instruction::StaticText(i) => {
+                        h.update([2]);
+                        if let Some(blob) = program.rodata.get(*i) {
+                            h.update(blob.sha256);
+                            h.update((blob.bytes.len() as u64).to_le_bytes());
+                        }
+                    }
+                    Instruction::StaticBytes(i) => {
+                        h.update([3]);
+                        if let Some(blob) = program.rodata.get(*i) {
+                            h.update(blob.sha256);
+                            h.update((blob.bytes.len() as u64).to_le_bytes());
+                        }
+                    }
+                    other => {
+                        h.update([0]);
+                        h.update(format!("{other:?}").as_bytes());
+                    }
+                }
+            }
+            match &block.terminator {
+                None => h.update([0]),
+                Some(Terminator::Unreachable) => h.update([1]),
+                Some(Terminator::Return(r)) => {
+                    h.update([2]);
+                    h.update((r.0 as u64).to_le_bytes());
+                }
+                Some(Terminator::Jump(b, args)) => {
+                    h.update([3]);
+                    h.update((b.0 as u64).to_le_bytes());
+                    h.update((args.len() as u64).to_le_bytes());
+                    for a in args {
+                        h.update((a.0 as u64).to_le_bytes());
+                    }
+                }
+                Some(Terminator::Branch { condition, yes, no }) => {
+                    h.update([4]);
+                    h.update((condition.0 as u64).to_le_bytes());
+                    h.update((yes.0 as u64).to_le_bytes());
+                    h.update((no.0 as u64).to_le_bytes());
+                }
+                Some(Terminator::Invoke {
+                    target,
+                    arguments,
+                    normal,
+                    unwind,
+                    cleanup,
+                    keep_result,
+                }) => {
+                    h.update([5]);
+                    match target {
+                        Target::Function(fid) => {
+                            h.update([1]);
+                            hash_fn_ref(&mut h, program, *fid);
+                        }
+                        Target::FunctionWithEnv {
+                            function,
+                            environment,
+                        } => {
+                            h.update([2]);
+                            hash_fn_ref(&mut h, program, *function);
+                            h.update((environment.0 as u64).to_le_bytes());
+                        }
+                        Target::Runtime(sym) => {
+                            h.update([3]);
+                            h.update(sym.as_bytes());
+                            h.update([0]);
+                        }
+                        Target::Draft(op) => {
+                            h.update([4]);
+                            h.update(op.symbol().as_bytes());
+                        }
+                        Target::Indirect {
+                            address,
+                            environment,
+                        } => {
+                            h.update([5]);
+                            h.update((address.0 as u64).to_le_bytes());
+                            h.update((environment.0 as u64).to_le_bytes());
+                        }
+                    }
+                    h.update((arguments.len() as u64).to_le_bytes());
+                    for a in arguments {
+                        h.update((a.0 as u64).to_le_bytes());
+                    }
+                    h.update((normal.0 as u64).to_le_bytes());
+                    h.update((unwind.0 as u64).to_le_bytes());
+                    h.update([u8::from(*cleanup), u8::from(*keep_result)]);
+                }
+            }
+        }
+    }
+    h.finalize().into()
+}
+
+/// Compiles a single CGU into an object file.
+pub fn compile_cgu_object(
+    program: &lang_mir::Program,
+    owners: &[usize],
+    cgu: usize,
+    opt_level: OptLevel,
+) -> Result<Vec<u8>> {
+    let name = format!("cgu.{cgu}");
+    let mut object = ObjectBuilder::new(target(true, opt_level)?, name, default_libcall_names())
+        .map_err(diagnostic)?;
+    object.unwind_info(!cfg!(target_os = "macos"));
+    let mut module = ObjectModule::new(object);
+    MirToClifTranslator::compile_cgu(&mut module, program, owners, cgu)?;
+    module.finish().emit().map_err(diagnostic)
+}
+
+/// Compile a MIR program into `cgu_count` single-owner object files in parallel using
+/// deterministic canonical symbol partitioning (`Linkage::Export` in the owning CGU,
+/// `Linkage::Import` in all other CGUs). The executable `main` wrapper is emitted in CGU 0.
+pub fn objects_with_opt(
+    program: &lang_mir::Program,
+    cgu_count: usize,
+    opt_level: OptLevel,
+) -> Result<Vec<Vec<u8>>> {
+    let (count, owners) = cgu_owners(program, cgu_count);
+    if count <= 1 {
+        return Ok(vec![object_with_opt(program, opt_level)?]);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .clamp(1, count);
+    let next_cgu = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<Result<Vec<u8>>>>> =
+        (0..count).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let cgu = next_cgu.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if cgu >= count {
+                        break;
+                    }
+                    let res = compile_cgu_object(program, &owners, cgu, opt_level);
+                    if let Some(slot) = results.get(cgu)
+                        && let Ok(mut guard) = slot.lock()
+                    {
+                        *guard = Some(res);
+                    }
+                }
+            });
+        }
+    });
     let mut objects = Vec::with_capacity(count);
-    for cgu in 0..count {
-        let name = format!("cgu.{cgu}");
-        let mut object =
-            ObjectBuilder::new(target(true, opt_level)?, name, default_libcall_names())
-                .map_err(diagnostic)?;
-        object.unwind_info(!cfg!(target_os = "macos"));
-        let mut module = ObjectModule::new(object);
-        MirToClifTranslator::compile_cgu(&mut module, program, &owners, cgu)?;
-        objects.push(module.finish().emit().map_err(diagnostic)?);
+    for (cgu, slot) in results.into_iter().enumerate() {
+        let res =
+            slot.into_inner().ok().flatten().unwrap_or_else(|| {
+                Err(diagnostic(format!("missing object output for CGU {cgu}")))
+            })?;
+        objects.push(res);
     }
     Ok(objects)
 }
@@ -172,6 +394,20 @@ pub fn jit_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<
     // during execution.
     let execute = unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> i32>(address) };
     Ok(execute())
+}
+
+#[cfg(feature = "native-runtime")]
+pub fn jit_with_opt_and_args(
+    program: &lang_mir::Program,
+    opt_level: OptLevel,
+    argv: Option<Vec<String>>,
+) -> Result<i32> {
+    let Some(argv) = argv else {
+        return jit_with_opt(program, opt_level);
+    };
+    let session = JitTestSession::compile(program, opt_level)?;
+    let gc_stress = std::env::var_os("RIL_GC_STRESS").is_some();
+    session.run_with_args(program.entry, gc_stress, argv)
 }
 
 /// Reusable JIT-compiled test module executing individual 0-arg test functions in fresh
@@ -229,12 +465,56 @@ impl JitTestSession {
 
     #[allow(
         unsafe_code,
+        reason = "invoke a verified 0-arg MIR function with overridden argv while JITModule owns the code"
+    )]
+    pub fn run_with_args(
+        &self,
+        fn_id: FunctionId,
+        gc_stress: bool,
+        argv: Vec<String>,
+    ) -> Result<i32> {
+        let func_id = self
+            .functions
+            .get(fn_id.0)
+            .copied()
+            .ok_or_else(|| diagnostic(format!("function {:?} out of range", fn_id)))?;
+        let address = self.module.get_finalized_function(func_id);
+        let mut rt = lang_rt::Runtime::new_with_stress(gc_stress);
+        rt.set_argv(argv);
+        rt.gc.register_tag_names(&self.tag_names);
+        rt.gc.register_record_shapes(&self.record_shapes);
+        // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
+        // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
+        let execute = unsafe {
+            std::mem::transmute::<*const u8, extern "C" fn(*mut lang_rt::Runtime, i64) -> i64>(
+                address,
+            )
+        };
+        let raw = execute(&raw mut rt, TAG_UNIT);
+        Ok(rt.finish(lang_rt::Value(u64::from_ne_bytes(raw.to_ne_bytes()))))
+    }
+
+    #[allow(
+        unsafe_code,
         reason = "invoke a verified 0-arg MIR function with captured stdio while JITModule owns the code"
     )]
     pub fn run_captured(
         &self,
         fn_id: FunctionId,
         gc_stress: bool,
+    ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+        self.run_captured_with_args(fn_id, gc_stress, None)
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "invoke a verified 0-arg MIR function with captured stdio and optional argv while JITModule owns the code"
+    )]
+    pub fn run_captured_with_args(
+        &self,
+        fn_id: FunctionId,
+        gc_stress: bool,
+        argv: Option<Vec<String>>,
     ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
         let func_id = self
             .functions
@@ -243,6 +523,9 @@ impl JitTestSession {
             .ok_or_else(|| diagnostic(format!("function {:?} out of range", fn_id)))?;
         let address = self.module.get_finalized_function(func_id);
         let mut rt = lang_rt::Runtime::new_captured(gc_stress);
+        if let Some(args) = argv {
+            rt.set_argv(args);
+        }
         rt.gc.register_tag_names(&self.tag_names);
         rt.gc.register_record_shapes(&self.record_shapes);
         // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
@@ -263,8 +546,18 @@ pub fn jit_captured_with_opt(
     opt_level: OptLevel,
     gc_stress: bool,
 ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+    jit_captured_with_opt_and_args(program, opt_level, gc_stress, None)
+}
+
+#[cfg(feature = "native-runtime")]
+pub fn jit_captured_with_opt_and_args(
+    program: &lang_mir::Program,
+    opt_level: OptLevel,
+    gc_stress: bool,
+    argv: Option<Vec<String>>,
+) -> Result<(i32, Vec<u8>, Vec<u8>)> {
     let session = JitTestSession::compile(program, opt_level)?;
-    session.run_captured(program.entry, gc_stress)
+    session.run_captured_with_args(program.entry, gc_stress, argv)
 }
 
 struct MirToClifTranslator<'a, M> {

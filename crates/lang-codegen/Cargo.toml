@@ -20,3 +20,4 @@ cranelift-module.workspace = true
 cranelift-object.workspace = true
 cranelift-jit = { workspace = true, optional = true }
 cranelift-native.workspace = true
+sha2.workspace = true

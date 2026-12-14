@@ -340,56 +340,102 @@ fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-pub(crate) fn watch_fingerprint(path: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
+type FileStamp = Option<(SystemTime, u64)>;
+
+#[derive(Default)]
+pub(crate) struct WatchCache {
+    resources_by_file: std::collections::HashMap<PathBuf, (FileStamp, Vec<PathBuf>)>,
+}
+
+pub(crate) fn watch_fingerprint_cached(
+    roots: &[PathBuf],
+    cache: &mut WatchCache,
+) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
     let mut watched = Vec::new();
-    let root = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
-    };
-    let files = lang_driver::collect_ril_files_checked(std::slice::from_ref(&root), &[])
-        .unwrap_or_default();
-    let manifest_info = lang_driver::find_manifest_for(&root);
-    let res_roots = manifest_info
-        .as_ref()
-        .and_then(|(_, m)| m.resource_roots.clone())
-        .unwrap_or_else(|| vec!["assets".to_owned(), "resources".to_owned()]);
-    for file in files {
-        let stamp = file_stamp(&file);
-        if let Some((manifest_dir, _)) = &manifest_info
-            && let Ok(bytes) = std::fs::read(&file)
-            && let Ok(src) = lang_source::span::SourceFile::from_bytes(
-                lang_source::span::FileId::from_path(&file),
-                file.clone(),
-                &bytes,
-            )
-        {
-            let lexed = lang_syntax::lexer::lex_with_recovery(&src);
-            for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
-                if let Ok(norm) = lang_driver::validate_resource_path(&raw_path, &res_roots) {
-                    let res_path = manifest_dir.join(&norm);
+    for path in roots {
+        let root = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
+        };
+        let files = lang_driver::collect_ril_files_checked(std::slice::from_ref(&root), &[])
+            .unwrap_or_default();
+        let manifest_info = lang_driver::find_manifest_for(&root);
+        let res_roots = manifest_info
+            .as_ref()
+            .and_then(|(_, m)| m.resource_roots.clone())
+            .unwrap_or_else(|| vec!["assets".to_owned(), "resources".to_owned()]);
+        for file in files {
+            let stamp = file_stamp(&file);
+            if let Some((manifest_dir, _)) = &manifest_info {
+                let cached_res = match cache.resources_by_file.get(&file) {
+                    Some((prev_stamp, deps)) if *prev_stamp == stamp => deps.clone(),
+                    _ => {
+                        let mut deps = Vec::new();
+                        if let Ok(bytes) = std::fs::read(&file)
+                            && let Ok(src) = lang_source::span::SourceFile::from_bytes(
+                                lang_source::span::FileId::from_path(&file),
+                                file.clone(),
+                                &bytes,
+                            )
+                        {
+                            let lexed = lang_syntax::lexer::lex_with_recovery(&src);
+                            for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
+                                if let Ok(norm) =
+                                    lang_driver::validate_resource_path(&raw_path, &res_roots)
+                                {
+                                    deps.push(manifest_dir.join(&norm));
+                                }
+                            }
+                        }
+                        cache
+                            .resources_by_file
+                            .insert(file.clone(), (stamp, deps.clone()));
+                        deps
+                    }
+                };
+                for res_path in cached_res {
                     let res_stamp = file_stamp(&res_path);
                     watched.push((res_path, res_stamp));
                 }
             }
+            watched.push((file, stamp));
         }
-        watched.push((file, stamp));
-    }
-    for ancestor in root.ancestors() {
-        let manifest = ancestor.join("ril.toml");
-        if manifest.is_file() {
-            let stamp = file_stamp(&manifest);
-            watched.push((manifest, stamp));
+        for ancestor in root.ancestors() {
+            let manifest = ancestor.join("ril.toml");
+            if manifest.is_file() {
+                let stamp = file_stamp(&manifest);
+                watched.push((manifest, stamp));
+            }
+            if ancestor.join(".git").exists() {
+                break;
+            }
         }
-        if ancestor.join(".git").exists() {
-            break;
+        if watched.is_empty() {
+            watched.push((path.to_path_buf(), file_stamp(path)));
         }
-    }
-    if watched.is_empty() {
-        watched.push((path.to_path_buf(), file_stamp(path)));
     }
     watched
+}
+
+pub(crate) fn run_watch_loop(
+    roots: &[PathBuf],
+    label: &str,
+    mut run_once: impl FnMut() -> Result<ExitCode, String>,
+) -> Result<ExitCode, String> {
+    let mut cache = WatchCache::default();
+    let mut last_state = watch_fingerprint_cached(roots, &mut cache);
+    let _ = run_once()?;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let current = watch_fingerprint_cached(roots, &mut cache);
+        if current != last_state {
+            last_state = current;
+            eprintln!("--- change detected, re-running {label} ---");
+            let _ = run_once()?;
+        }
+    }
 }
 
 pub(crate) fn render_diagnostic(

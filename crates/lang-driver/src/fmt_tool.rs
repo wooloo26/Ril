@@ -26,7 +26,8 @@ use lang_test::{Unit, VirtualPackage};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    CompileOptions, Compiler, file_lock::FileLock, load_package, package::scan_use_imports,
+    CompileOptions, Compiler, OptLevel, file_lock::FileLock, load_package,
+    package::scan_use_imports,
 };
 
 const CACHE_SCHEMA_TAG: &[u8] = b"ril-fmt-v1\0";
@@ -116,6 +117,13 @@ fn collect_transitive_embedded_std(pkg: &VirtualPackage) -> BTreeMap<String, &'s
 fn compute_compiler_digest(root: &Path, pkg: &VirtualPackage) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hasher.update(CACHE_SCHEMA_TAG);
+    hasher.update(crate::incremental::compiler_fingerprint().as_bytes());
+    hasher.update([0]);
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update([0]);
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update([0]);
+    hasher.update(b"speed+promote\0");
     let manifest = root.join("compiler/ril.toml");
     let manifest_bytes = fs::read(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     hasher.update(manifest_bytes);
@@ -161,7 +169,10 @@ fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBu
     if cached.is_file() {
         return Ok(cached.to_path_buf());
     }
-    let compiler = Compiler::new(CompileOptions::default());
+    let compiler = Compiler::new(CompileOptions {
+        opt_stack_promote: true,
+        opt_level: OptLevel::Speed,
+    });
     let tmp_name = format!(
         "{}.tmp.{}",
         cached.file_name().map_or_else(
@@ -191,7 +202,74 @@ fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBu
             ));
         }
     }
+    prune_tools_cache(cache_dir, cached);
     Ok(cached.to_path_buf())
+}
+
+fn prune_tools_cache(cache_dir: &Path, keep_current: &Path) {
+    let Ok(read_dir) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let suffix = format!("-ril_fmt{}", exe_suffix());
+    let mut bins: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut locks: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if name.ends_with(&suffix) {
+            bins.push((modified, path));
+        } else if name.ends_with(".lock") {
+            locks.push((modified, path));
+        }
+    }
+    bins.sort_by_key(|b| std::cmp::Reverse(b.0));
+    let mut kept_stems = BTreeSet::new();
+    if let Some(stem) = keep_current.file_stem().and_then(|s| s.to_str()) {
+        kept_stems.insert(stem.to_owned());
+    }
+    let mut kept_count = 0usize;
+    for (modified, path) in bins {
+        let is_current = path == keep_current;
+        if is_current || kept_count < 3 {
+            kept_count += 1;
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                kept_stems.insert(stem.to_owned());
+            }
+            continue;
+        }
+        let too_fresh = now
+            .duration_since(modified)
+            .is_ok_and(|age| age.as_secs() < 60);
+        if !too_fresh {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    for (modified, path) in locks {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if kept_stems.contains(stem) {
+            continue;
+        }
+        let too_fresh = now
+            .duration_since(modified)
+            .is_ok_and(|age| age.as_secs() < 60);
+        if !too_fresh {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// Resolves the self-hosted `ril_fmt` executable, compiling and caching it on demand if needed.
@@ -344,6 +422,187 @@ pub fn format_source(source: &SourceFile, kind: FileKind) -> Result<String, Vec<
 /// Formats `source` canonically while inferring `FileKind` from its top-level token stream.
 pub fn format_source_auto(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
     run_self_hosted_fmt(source, "auto")
+}
+
+fn parse_batch_chunk_output(
+    chunk: &[&SourceFile],
+    stdout: &[u8],
+    stderr: &str,
+) -> Vec<Result<String, Vec<Diagnostic>>> {
+    let mut results = Vec::with_capacity(chunk.len());
+    let mut pos = 0usize;
+    for source in chunk {
+        let Some(rel_nl) = stdout
+            .get(pos..)
+            .and_then(|s| s.iter().position(|&b| b == b'\n'))
+        else {
+            results.push(Err(parse_stderr_diagnostics(source, stderr)));
+            continue;
+        };
+        let header = String::from_utf8_lossy(stdout.get(pos..pos + rel_nl).unwrap_or(&[]));
+        pos += rel_nl + 1;
+        if let Some(len_str) = header.strip_prefix("OK\t")
+            && let Ok(byte_len) = len_str.parse::<usize>()
+            && let Some(body) = stdout.get(pos..pos + byte_len)
+        {
+            pos += byte_len;
+            match String::from_utf8(body.to_vec()) {
+                Ok(text) => results.push(Ok(text)),
+                Err(err) => results.push(Err(vec![Diagnostic::unsupported(format!(
+                    "self-hosted formatter emitted invalid UTF-8: {err}"
+                ))])),
+            }
+        } else if let Some(count_str) = header.strip_prefix("ERR\t")
+            && let Ok(diag_count) = count_str.parse::<usize>()
+        {
+            let mut diag_text = String::new();
+            for _ in 0..diag_count {
+                let Some(d_nl) = stdout
+                    .get(pos..)
+                    .and_then(|s| s.iter().position(|&b| b == b'\n'))
+                else {
+                    break;
+                };
+                if let Some(line) = stdout.get(pos..pos + d_nl) {
+                    diag_text.push_str(&String::from_utf8_lossy(line));
+                    diag_text.push('\n');
+                }
+                pos += d_nl + 1;
+            }
+            results.push(Err(parse_stderr_diagnostics(source, &diag_text)));
+        } else {
+            results.push(Err(parse_stderr_diagnostics(source, stderr)));
+            break;
+        }
+    }
+    while results.len() < chunk.len() {
+        if let Some(source) = chunk.get(results.len()) {
+            results.push(Err(parse_stderr_diagnostics(source, stderr)));
+        } else {
+            break;
+        }
+    }
+    results
+}
+
+fn run_self_hosted_fmt_batch(
+    bin: &Path,
+    chunk: &[&SourceFile],
+) -> Vec<Result<String, Vec<Diagnostic>>> {
+    let mut payload = Vec::new();
+    for source in chunk {
+        let label = source
+            .path()
+            .display()
+            .to_string()
+            .replace(['\t', '\n', '\r'], " ");
+        let bytes = source.text().as_bytes();
+        let _ = writeln!(&mut payload, "auto\t{label}\t{}", bytes.len());
+        payload.extend_from_slice(bytes);
+    }
+    let mut child = match Command::new(bin)
+        .arg("fmt")
+        .arg("--stdin-batch")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = format!(
+                "failed to spawn self-hosted formatter {}: {err}",
+                bin.display()
+            );
+            return chunk
+                .iter()
+                .map(|_| Err(vec![Diagnostic::unsupported(msg.clone())]))
+                .collect();
+        }
+    };
+    let mut stdin_pipe = child.stdin.take();
+    let output = std::thread::scope(|s| {
+        let writer = s.spawn(move || {
+            if let Some(mut stdin) = stdin_pipe.take() {
+                let _ = stdin.write_all(&payload);
+            }
+        });
+        let result = child.wait_with_output();
+        let _ = writer.join();
+        result
+    });
+    let output = match output {
+        Ok(o) => o,
+        Err(err) => {
+            let msg = format!("failed waiting on self-hosted formatter: {err}");
+            return chunk
+                .iter()
+                .map(|_| Err(vec![Diagnostic::unsupported(msg.clone())]))
+                .collect();
+        }
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return chunk
+            .iter()
+            .map(|src| Err(parse_stderr_diagnostics(src, &stderr)))
+            .collect();
+    }
+    parse_batch_chunk_output(chunk, &output.stdout, &stderr)
+}
+
+/// Formats a batch of sources in parallel using `--stdin-batch` worker processes.
+pub fn format_batch_auto(sources: &[&SourceFile]) -> Vec<Result<String, Vec<Diagnostic>>> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    if sources.len() == 1 {
+        return vec![sources.first().map_or_else(
+            || Err(vec![Diagnostic::unsupported("empty batch")]),
+            |s| format_source_auto(s),
+        )];
+    }
+    let bin = match resolve_fmt_binary() {
+        Ok(b) => b,
+        Err(err) => {
+            return sources
+                .iter()
+                .map(|_| Err(vec![Diagnostic::unsupported(err.clone())]))
+                .collect();
+        }
+    };
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(sources.len().div_ceil(8))
+        .max(1);
+    let chunk_size = sources.len().div_ceil(workers);
+    let chunks: Vec<&[&SourceFile]> = sources.chunks(chunk_size).collect();
+    type BatchSlot = std::sync::Mutex<Option<Vec<Result<String, Vec<Diagnostic>>>>>;
+    let results: Vec<BatchSlot> = (0..chunks.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let bin_ref = &bin;
+            let slot = results.get(idx);
+            scope.spawn(move || {
+                let res = run_self_hosted_fmt_batch(bin_ref, chunk);
+                if let Some(slot) = slot
+                    && let Ok(mut guard) = slot.lock()
+                {
+                    *guard = Some(res);
+                }
+            });
+        }
+    });
+    let mut flat = Vec::with_capacity(sources.len());
+    for slot in results {
+        if let Ok(Some(part)) = slot.into_inner() {
+            flat.extend(part);
+        }
+    }
+    flat
 }
 
 #[cfg(test)]

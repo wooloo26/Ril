@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod fmt;
 mod inline;
 mod lower;
 mod opt;
@@ -11,6 +12,7 @@ mod verify;
 use lang_hir::DefinitionId;
 use lang_source::diag::Diagnostic;
 use lang_ty::TypedProgram;
+use serde::{Deserialize, Serialize};
 
 pub use opt::runtime_is_nounwind;
 
@@ -78,13 +80,13 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct FunctionId(pub usize);
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct BlockId(pub usize);
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Register(pub usize);
 
 /// Static type of a MIR SSA register, separating GC-managed values from raw/immediate words.
@@ -92,7 +94,7 @@ pub struct Register(pub usize);
     dead_code,
     reason = "typed MIR classification used by verifier and codegen"
 )]
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum MirTy {
     Unit,
     Bool,
@@ -132,7 +134,7 @@ impl MirTy {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum IntBinOp {
     Add,
     Sub,
@@ -213,7 +215,7 @@ impl IntBinOp {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum IntUnaryOp {
     Neg,
     BitNot,
@@ -228,7 +230,7 @@ impl IntUnaryOp {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum FloatBinOp {
     Add,
     Sub,
@@ -248,7 +250,7 @@ impl FloatBinOp {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum FloatCmpOp {
     Eq,
     Ne,
@@ -272,7 +274,7 @@ impl FloatCmpOp {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum FloatUnaryOp {
     Neg,
     Sqrt,
@@ -282,7 +284,7 @@ pub enum FloatUnaryOp {
 }
 
 /// Source-location table entry attached to lowered MIR functions for debugger/profiler mapping.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct SourceLocEntry {
     pub id: u32,
     pub file: String,
@@ -290,9 +292,51 @@ pub struct SourceLocEntry {
     pub column: u32,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+mod serde_arc_bytes {
+    use std::sync::Arc;
+
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        bytes: &Arc<[u8]>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<[u8]>, D::Error> {
+        let vec = Vec::<u8>::deserialize(deserializer)?;
+        Ok(Arc::from(vec))
+    }
+}
+
+mod serde_runtime_sym {
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, OnceLock},
+    };
+
+    pub(super) fn intern(name: String) -> &'static str {
+        static INTERNER: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+        let table = INTERNER.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&existing) = guard.get(name.as_str()) {
+            return existing;
+        }
+        let leaked: &'static str = Box::leak(name.into_boxed_str());
+        guard.insert(leaked);
+        leaked
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct ConstBlob {
     pub sha256: [u8; 32],
+    #[serde(with = "serde_arc_bytes")]
     pub bytes: std::sync::Arc<[u8]>,
 }
 
@@ -307,7 +351,7 @@ impl ConstBlob {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Program {
     pub functions: Vec<Function>,
     pub entry: FunctionId,
@@ -329,7 +373,7 @@ impl Program {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
     pub symbol: String,
@@ -369,14 +413,14 @@ impl Function {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Block {
     pub params: Vec<Register>,
     pub instructions: Vec<(Register, Instruction)>,
     pub terminator: Option<Terminator>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Instruction {
     Handle(u64),
     ConstSmallInt(i64),
@@ -497,7 +541,7 @@ impl Instruction {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum Target {
     Function(FunctionId),
     FunctionWithEnv {
@@ -512,7 +556,45 @@ pub enum Target {
     },
 }
 
-#[derive(Debug)]
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        enum TargetWire {
+            Function(FunctionId),
+            FunctionWithEnv {
+                function: FunctionId,
+                environment: Register,
+            },
+            Runtime(String),
+            Draft(DraftOp),
+            Indirect {
+                address: Register,
+                environment: Register,
+            },
+        }
+        Ok(match TargetWire::deserialize(deserializer)? {
+            TargetWire::Function(id) => Self::Function(id),
+            TargetWire::FunctionWithEnv {
+                function,
+                environment,
+            } => Self::FunctionWithEnv {
+                function,
+                environment,
+            },
+            TargetWire::Runtime(name) => Self::Runtime(serde_runtime_sym::intern(name)),
+            TargetWire::Draft(op) => Self::Draft(op),
+            TargetWire::Indirect {
+                address,
+                environment,
+            } => Self::Indirect {
+                address,
+                environment,
+            },
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Terminator {
     Unreachable,
     Jump(BlockId, Vec<Register>),
@@ -605,7 +687,7 @@ impl Terminator {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum DraftOp {
     Begin,
     Read,

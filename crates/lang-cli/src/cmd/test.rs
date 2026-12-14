@@ -8,7 +8,9 @@ use clap::Args;
 use lang_driver::{CompileOptions, Driver};
 use lang_test::Stage;
 
-use crate::common::{Backend, MessageFormat, TestFormatArg, parse_opt_level, render_diagnostic};
+use crate::common::{
+    Backend, MessageFormat, TestFormatArg, parse_opt_level, render_diagnostic, run_watch_loop,
+};
 
 #[derive(Args)]
 pub(crate) struct TestArgs {
@@ -56,6 +58,8 @@ pub(crate) struct TestArgs {
     pub(crate) release: bool,
     #[arg(short = 'O', value_name = "0|1|2|s")]
     pub(crate) opt: Option<String>,
+    #[arg(long)]
+    pub(crate) watch: bool,
 }
 
 fn path_has_suite_files(path: &Path) -> bool {
@@ -180,12 +184,6 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
     }
 
     let target_path = args.path.unwrap_or_else(|| PathBuf::from("."));
-    let targets = lang_driver::discover_test_targets(&target_path)?;
-    if targets.is_empty() {
-        println!("no native Ril tests found under {}", target_path.display());
-        return Ok(ExitCode::SUCCESS);
-    }
-
     let run_opts = lang_driver::test_runner::TestRunOptions {
         filters: args.filters,
         exact: args.exact,
@@ -213,29 +211,46 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
             TestFormatArg::Json => lang_driver::test_runner::TestOutputFormat::Json,
         },
     };
-
-    let mut stdout = std::io::stdout().lock();
-    match lang_driver::test_runner::run_native_tests(&compiler, &targets, &run_opts, &mut stdout) {
-        Ok(summary) => Ok(if summary.failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }),
-        Err(errors) => {
-            drop(stdout);
-            let use_color = std::io::stderr().is_terminal();
-            let msg_fmt = if matches!(args.format, TestFormatArg::Json) {
-                MessageFormat::Json
-            } else {
-                MessageFormat::Human
-            };
-            for err in errors {
-                eprintln!("test compilation failed for `{}`:", err.target_name);
-                for diag in &err.diagnostics {
-                    render_diagnostic(diag, &err.sources, msg_fmt, use_color)?;
-                }
-            }
-            Ok(ExitCode::from(2))
+    let run_native_once = || -> Result<ExitCode, String> {
+        let targets = lang_driver::discover_test_targets(&target_path)?;
+        if targets.is_empty() {
+            println!("no native Ril tests found under {}", target_path.display());
+            return Ok(ExitCode::SUCCESS);
         }
+        let mut stdout = std::io::stdout().lock();
+        match lang_driver::test_runner::run_native_tests(
+            &compiler,
+            &targets,
+            &run_opts,
+            &mut stdout,
+        ) {
+            Ok(summary) => Ok(if summary.failed == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }),
+            Err(errors) => {
+                drop(stdout);
+                let use_color = std::io::stderr().is_terminal();
+                let msg_fmt = if matches!(args.format, TestFormatArg::Json) {
+                    MessageFormat::Json
+                } else {
+                    MessageFormat::Human
+                };
+                for err in errors {
+                    eprintln!("test compilation failed for `{}`:", err.target_name);
+                    for diag in &err.diagnostics {
+                        render_diagnostic(diag, &err.sources, msg_fmt, use_color)?;
+                    }
+                }
+                Ok(ExitCode::from(2))
+            }
+        }
+    };
+    if args.watch {
+        let label = format!("test {}", target_path.display());
+        run_watch_loop(std::slice::from_ref(&target_path), &label, run_native_once)
+    } else {
+        run_native_once()
     }
 }

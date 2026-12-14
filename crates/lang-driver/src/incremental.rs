@@ -439,6 +439,66 @@ impl IncrementalCache {
         self.lock().mir.insert(key, value);
     }
 
+    pub(crate) fn get_mir_disk(
+        &self,
+        key: &MirKey,
+    ) -> Option<Result<Arc<mir::Program>, Vec<Diagnostic>>> {
+        {
+            let mut state = self.lock();
+            if let Some(hit) = state.mir.get(key).cloned() {
+                state.stats.mir_hits += 1;
+                return Some(hit);
+            }
+            state.stats.mir_misses += 1;
+        }
+        let path = self.disk_path("mir", "json", key)?;
+        let Ok(bytes) = fs::read(&path) else {
+            self.lock().stats.disk_misses += 1;
+            return None;
+        };
+        let Ok(program) = serde_json::from_slice::<mir::Program>(&bytes) else {
+            self.lock().stats.disk_misses += 1;
+            return None;
+        };
+        let program = Arc::new(program);
+        let mut state = self.lock();
+        state.stats.disk_hits += 1;
+        state.mir.insert(key.clone(), Ok(Arc::clone(&program)));
+        Some(Ok(program))
+    }
+
+    pub(crate) fn put_mir_disk(
+        &self,
+        key: MirKey,
+        value: Result<Arc<mir::Program>, Vec<Diagnostic>>,
+    ) {
+        if let Ok(program) = &value
+            && let Some(path) = self.disk_path("mir", "json", &key)
+            && let Ok(bytes) = serde_json::to_vec(&**program)
+        {
+            write_atomic(&path, &bytes);
+            self.maybe_prune_disk_cache();
+        }
+        self.lock().mir.insert(key, value);
+    }
+
+    pub(crate) fn get_cgu_object(&self, digest: &ContentDigest) -> Option<Vec<u8>> {
+        let path = self.disk_path("cgu", "o", digest)?;
+        let Ok(bytes) = fs::read(&path) else {
+            self.lock().stats.disk_misses += 1;
+            return None;
+        };
+        self.lock().stats.disk_hits += 1;
+        Some(bytes)
+    }
+
+    pub(crate) fn put_cgu_object(&self, digest: &ContentDigest, bytes: &[u8]) {
+        if let Some(path) = self.disk_path("cgu", "o", digest) {
+            write_atomic(&path, bytes);
+            self.maybe_prune_disk_cache();
+        }
+    }
+
     pub(crate) fn get_clif(&self, key: &MirKey) -> Option<Result<Arc<String>, Vec<Diagnostic>>> {
         let mut state = self.lock();
         if let Some(hit) = state.clif.get(key).cloned() {
@@ -479,6 +539,7 @@ impl IncrementalCache {
             && let Some(path) = self.disk_path("obj", "o", &key)
         {
             write_atomic(&path, bytes);
+            self.maybe_prune_disk_cache();
         }
         self.lock().objects.insert(key, value);
     }
@@ -525,6 +586,52 @@ impl IncrementalCache {
         self.lock().partial_analyses.insert(key, value);
     }
 
+    fn maybe_prune_disk_cache(&self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        const PRUNE_INTERVAL: u64 = 64;
+        const MAX_ENTRIES: usize = 512;
+        const KEEP_ENTRIES: usize = 384;
+
+        let count = WRITES.fetch_add(1, Ordering::Relaxed);
+        if !count.is_multiple_of(PRUNE_INTERVAL) {
+            return;
+        }
+        let Some(base) = self.disk_dir.as_ref() else {
+            return;
+        };
+        let dir = base.join(format!("v{DISK_SCHEMA_VERSION}"));
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            return;
+        };
+        let now = std::time::SystemTime::now();
+        let mut entries: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            entries.push((modified, path));
+        }
+        if entries.len() <= MAX_ENTRIES {
+            return;
+        }
+        entries.sort_by_key(|b| std::cmp::Reverse(b.0));
+        for (modified, path) in entries.into_iter().skip(KEEP_ENTRIES) {
+            let too_fresh = now
+                .duration_since(modified)
+                .is_ok_and(|age| age.as_secs() < 60);
+            if !too_fresh {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
     fn disk_path<K: Serialize>(&self, prefix: &str, ext: &str, key: &K) -> Option<PathBuf> {
         let dir = self.disk_dir.as_ref()?;
         let payload = serde_json::to_vec(&(
@@ -545,7 +652,7 @@ impl IncrementalCache {
     }
 }
 
-fn compiler_fingerprint() -> &'static str {
+pub(crate) fn compiler_fingerprint() -> &'static str {
     static FINGERPRINT: OnceLock<String> = OnceLock::new();
     FINGERPRINT.get_or_init(|| {
         if let Ok(exe) = std::env::current_exe() {

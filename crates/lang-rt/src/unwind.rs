@@ -34,6 +34,7 @@ pub struct Runtime {
     pub(crate) procs: crate::sys::ProcTable,
     pub(crate) stdout_capture: Option<Vec<u8>>,
     pub(crate) stderr_capture: Option<Vec<u8>>,
+    pub(crate) argv_override: Option<Vec<String>>,
 }
 
 const _: () = {
@@ -70,6 +71,10 @@ impl Runtime {
             stderr_capture: Some(Vec::new()),
             ..Self::default()
         }
+    }
+
+    pub fn set_argv(&mut self, args: Vec<String>) {
+        self.argv_override = Some(args);
     }
 
     pub(crate) fn now_ms(&mut self) -> i64 {

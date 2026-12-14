@@ -564,6 +564,7 @@ dependencies = [
  "lang-mir",
  "lang-rt",
  "lang-source",
+ "sha2",
 ]
 
 [[package]]
@@ -637,6 +638,7 @@ dependencies = [
  "lang-source",
  "lang-syntax",
  "lang-ty",
+ "serde",
  "sha2",
 ]
 

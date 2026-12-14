@@ -375,8 +375,108 @@ fn format_single_file(
     }
 }
 
+fn find_byte(raw: bytes, start: int, target: int) -> int {
+    let n = len(raw)
+    if !in(start, 0..n) {
+        return -1
+    }
+    recur start..n as i {
+        if raw[i] == target {
+            i
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        -1
+    }
+}
+
+fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Console -> () {
+    let id = Spans::file_id_from_path(label)
+    let src = match Spans::from_bytes(id, label, slice) {
+        Ok(s) -> s
+        Err(err) -> {
+            let msg = escape_diag_msg(err.message)
+            Io::println("ERR\t1")
+            Io::println("DIAG\tE0104\t{err.span.start}\t{err.span.end}\t{msg}")
+            return ()
+        }
+    }
+    let formatted = if kind_name == "auto" {
+        Fmt::format_source_auto(src)
+    } else {
+        match parse_fmt_kind(kind_name) {
+            Some(k) -> Fmt::format_source(src, k)
+            None -> {
+                Io::println("ERR\t1")
+                Io::println("DIAG\tE0120\t0\t0\tunknown --kind '{kind_name}'")
+                return ()
+            }
+        }
+    }
+    match formatted {
+        Ok(out) -> {
+            let n = len(String::encode_utf8(out))
+            Io::print("OK\t{n}\n{out}")
+        }
+        Err(diags) -> {
+            let count = len(diags)
+            Io::println("ERR\t{count}")
+            recur 0..count as i {
+                let d = diags[i]
+                let code = Diag::code_str(d.code)
+                let msg = escape_diag_msg(d.message)
+                Io::println("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
+                recur(i + 1)
+            }
+        }
+    }
+}
+
+fn cmd_fmt_stdin_batch() @Io::Console -> int {
+    let raw = match Io::read_stdin_bytes() {
+        Ok(b) -> b
+        Err(msg) -> {
+            Io::eprintln("error: failed to read stdin: {msg}")
+            return 2
+        }
+    }
+    let total = len(raw)
+    recur 0..total as pos {
+        let nl = find_byte(raw, pos, 10)
+        if !in(nl, pos..total) {
+            Io::eprintln("error: malformed batch header")
+            return 2
+        }
+        let header = Bytes::slice_utf8(raw, pos, nl)
+        let parts = String::split(header, "\t")
+        if len(parts) < 3 {
+            Io::eprintln("error: malformed batch header: {header}")
+            return 2
+        }
+        let kind_name = parts[0]
+        let label = parts[1]
+        let Some(byte_len) = Numeric::parse_int(parts[2]) else {
+            Io::eprintln("error: invalid batch length: {header}")
+            return 2
+        }
+        let body_start = nl + 1
+        let body_end = body_start + byte_len
+        if byte_len < 0 || body_end <= pos || body_end > total {
+            Io::eprintln("error: truncated batch payload for {label}")
+            return 2
+        }
+        let slice = raw[body_start..body_end]
+        format_batch_item(kind_name, label, slice)
+        recur(body_end)
+    } else {
+        0
+    }
+}
+
 fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     var use_stdin = false
+    var use_stdin_batch = false
     var check_only = false
     var show_diff = false
     var kind_name = "auto"
@@ -388,6 +488,10 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
         match {
             a == "--stdin" -> {
                 use_stdin = true
+                recur(i + 1)
+            }
+            a == "--stdin-batch" -> {
+                use_stdin_batch = true
                 recur(i + 1)
             }
             a == "--check" -> {
@@ -411,6 +515,9 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
                 recur(i + 1)
             }
         }
+    }
+    if use_stdin_batch {
+        return cmd_fmt_stdin_batch()
     }
     if use_stdin {
         return cmd_fmt_stdin(kind_name, label, check_only, show_diff)

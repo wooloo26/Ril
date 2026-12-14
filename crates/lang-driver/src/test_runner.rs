@@ -554,37 +554,35 @@ pub fn run_native_tests(
         );
     }
 
-    for target in targets {
-        if stop_now {
-            break;
-        }
-        let loaded = match load_test_target(target) {
-            Ok(l) => l,
-            Err(msg) => {
-                compile_errors.push(TargetCompileError {
-                    target_name: target.name.clone(),
-                    sources: SourceMap::default(),
-                    disk_paths: BTreeMap::new(),
-                    diagnostics: vec![Diagnostic::unsupported(msg)],
-                });
-                continue;
-            }
-        };
+    type PreparedOk = (
+        LoadedTestTarget,
+        Arc<lang_ty::TypedProgram>,
+        Vec<TestCaseDesc>,
+    );
+    type PreparedRes = Result<PreparedOk, Box<TargetCompileError>>;
+    type PreparedSlot = std::sync::Mutex<Option<PreparedRes>>;
 
+    let prepare_target = |target: &TestTarget| -> PreparedRes {
+        let loaded = load_test_target(target).map_err(|msg| {
+            Box::new(TargetCompileError {
+                target_name: target.name.clone(),
+                sources: SourceMap::default(),
+                disk_paths: BTreeMap::new(),
+                diagnostics: vec![Diagnostic::unsupported(msg)],
+            })
+        })?;
         let (typed, analysis) = match compiler.analyze_arc(&loaded.package) {
             Ok((typed, analysis, _, _)) => (typed, analysis),
             Err(diagnostics) => {
                 let prepared = crate::prepare_inputs(&loaded.package, compiler.cache());
-                compile_errors.push(TargetCompileError {
+                return Err(Box::new(TargetCompileError {
                     target_name: target.name.clone(),
                     sources: prepared.sources,
                     disk_paths: loaded.disk_paths,
                     diagnostics,
-                });
-                continue;
+                }));
             }
         };
-
         let only_files: HashSet<FileId> = loaded
             .test_logical_paths
             .iter()
@@ -594,14 +592,59 @@ pub fn run_native_tests(
             lang_access::tests::discover_tests(&typed, &analysis, Some(&only_files));
         if !test_diags.is_empty() {
             let prepared = crate::prepare_inputs(&loaded.package, compiler.cache());
-            compile_errors.push(TargetCompileError {
+            return Err(Box::new(TargetCompileError {
                 target_name: target.name.clone(),
                 sources: prepared.sources,
                 disk_paths: loaded.disk_paths,
                 diagnostics: test_diags,
-            });
-            continue;
+            }));
         }
+        Ok((loaded, typed, all_tests))
+    };
+
+    let prepared_targets: Vec<PreparedRes> = if targets.len() > 1 && options.jobs > 1 {
+        let workers = options.jobs.clamp(1, targets.len());
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<PreparedSlot> = (0..targets.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(target) = targets.get(idx) else {
+                            break;
+                        };
+                        let res = prepare_target(target);
+                        if let Some(slot) = slots.get(idx)
+                            && let Ok(mut guard) = slot.lock()
+                        {
+                            *guard = Some(res);
+                        }
+                    }
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .filter_map(|s| s.into_inner().ok().flatten())
+            .collect()
+    } else {
+        targets.iter().map(prepare_target).collect()
+    };
+
+    for (target, prepared_res) in targets.iter().zip(prepared_targets) {
+        if stop_now {
+            break;
+        }
+        let (loaded, typed, all_tests) = match prepared_res {
+            Ok(v) => v,
+            Err(err) => {
+                compile_errors.push(*err);
+                continue;
+            }
+        };
 
         let selected: Vec<&TestCaseDesc> = all_tests
             .iter()
