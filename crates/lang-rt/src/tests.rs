@@ -464,3 +464,40 @@ fn minor_gc_chaining_to_major_gc_preserves_additional_roots() {
     gc.collect(Vec::new());
     assert_eq!(gc.live_objects(), 0);
 }
+
+#[test]
+fn immix_closure_survives_minor_and_major_gc_and_traces_environment() {
+    let mut gc = GcRuntime::new(false);
+    let leaf = gc.alloc_f64(3.5_f64.to_bits());
+    let env = gc.alloc_tag1(crate::gc::TAG_SOME, leaf);
+    let closure = gc.alloc_closure(std::ptr::without_provenance(16), 2, env);
+    gc.pin(closure);
+
+    let churn = if cfg!(miri) { 400 } else { 80_000 };
+    for i in 0..churn {
+        let tmp = gc.alloc_f64((i as f64).to_bits());
+        let _ = gc.alloc_closure(std::ptr::without_provenance(32), 1, tmp);
+    }
+
+    let Some(ObjRef::Closure {
+        function,
+        arity: 2,
+        environment,
+    }) = gc.object(closure)
+    else {
+        panic!("pinned Immix closure lost during minor GC");
+    };
+    assert_eq!(function, std::ptr::without_provenance(16));
+    let Some(ObjRef::Tag1 {
+        tag: crate::gc::TAG_SOME,
+        payload,
+    }) = gc.object(environment)
+    else {
+        panic!("closure environment lost during minor GC");
+    };
+    assert!(matches!(gc.object(payload), Some(ObjRef::F64(bits)) if f64::from_bits(bits) == 3.5));
+
+    gc.unpin(closure);
+    gc.collect(Vec::new());
+    assert_eq!(gc.live_objects(), 0);
+}

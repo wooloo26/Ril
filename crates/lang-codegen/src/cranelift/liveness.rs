@@ -2,14 +2,32 @@ use std::collections::{BTreeSet, HashMap};
 
 use cranelift_codegen::ir::{self, InstBuilder as _, Value, types};
 use cranelift_frontend::FunctionBuilder;
-use lang_mir::{BlockId, Instruction, Register, Target, Terminator};
+use lang_mir::{BlockId, Instruction, MirTy, Register, Target, Terminator};
 
 use super::{Result, diagnostic};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum ColdSite {
+    Inst(BlockId, usize),
+    Term(BlockId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SafepointKind {
+    None,
+    Cold,
+    Hot,
+}
+
 /// Maps each GC-managed MIR register and stack slot to its compact offset inside the
 /// function's intrusive stack-allocated `RootFrame` (`[prev: 8B | count: 8B | slots: N*8B]`).
+///
+/// Registers live across any hot safepoint are spilled eagerly at their definition site
+/// (`reg_offset`); registers live *only* across inline cold-path safepoints skip def-site
+/// spills and are instead spilled lazily inside those cold `slow_block`s (`cold_spills`).
 pub(super) struct RootLayout {
-    reg_slot: Vec<Option<i32>>,
+    hot_reg_slot: Vec<Option<i32>>,
+    cold_spills: HashMap<ColdSite, Vec<(Register, i32)>>,
     stack_slot_base: usize,
     pub(super) total_slots: usize,
 }
@@ -19,19 +37,28 @@ impl RootLayout {
         function: &lang_mir::Function,
         order: &[BlockId],
         fn_nounwind: &[bool],
+        fn_may_alloc: &[bool],
     ) -> Self {
-        let (live_at_safepoint, live_in) = compute_safepoint_liveness(function, order, fn_nounwind);
-        let gc_regs: Vec<Register> = live_at_safepoint
-            .into_iter()
-            .filter(|r| {
-                function
-                    .reg_types
-                    .get(r.0)
-                    .is_some_and(|ty| ty.is_gc_managed())
-            })
-            .collect();
+        let liveness = compute_safepoint_liveness(function, order, fn_nounwind, fn_may_alloc);
+        let is_gc = |r: Register| {
+            function
+                .reg_types
+                .get(r.0)
+                .is_some_and(|ty| ty.is_gc_managed())
+        };
+        let mut all_gc: BTreeSet<Register> = BTreeSet::new();
+        for &r in liveness
+            .hot_at_safepoint
+            .iter()
+            .chain(liveness.cold_at_safepoint.iter())
+        {
+            if is_gc(r) {
+                all_gc.insert(r);
+            }
+        }
+        let gc_regs: Vec<Register> = all_gc.into_iter().collect();
 
-        let mut reg_slot = vec![None; function.registers];
+        let mut all_reg_slot = vec![None; function.registers];
         let mut num_colors = 0usize;
         if !gc_regs.is_empty() {
             let mut reg_to_idx: HashMap<Register, usize> = HashMap::with_capacity(gc_regs.len());
@@ -81,7 +108,7 @@ impl RootLayout {
                 };
                 let mut live = BTreeSet::new();
                 let mut add_succ = |succ: BlockId| {
-                    if let Some(succ_live) = live_in.get(&succ) {
+                    if let Some(succ_live) = liveness.live_in.get(&succ) {
                         live.extend(succ_live.iter().copied());
                     }
                     if let Some(succ_block) = function.blocks.get(succ.0) {
@@ -126,7 +153,9 @@ impl RootLayout {
                             }
                             Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
                         }
-                        if target_is_safepoint(target) {
+                        if target_safepoint_kind(target, arguments.len(), *cleanup, fn_may_alloc)
+                            != SafepointKind::None
+                        {
                             scratch.clear();
                             scratch.extend(live.iter().filter_map(|r| reg_to_idx.get(r).copied()));
                             add_clique(&mut adj, &scratch);
@@ -146,7 +175,7 @@ impl RootLayout {
                     inst.visit_reads(|r| {
                         live.insert(r);
                     });
-                    if inst_is_safepoint(inst) {
+                    if inst_safepoint_kind(function, inst) != SafepointKind::None {
                         scratch.clear();
                         scratch.extend(live.iter().filter_map(|r| reg_to_idx.get(r).copied()));
                         add_clique(&mut adj, &scratch);
@@ -197,29 +226,121 @@ impl RootLayout {
             }
             for (idx, &r) in gc_regs.iter().enumerate() {
                 if let Some(Some(color)) = colors.get(idx)
-                    && let Some(entry) = reg_slot.get_mut(r.0)
+                    && let Some(entry) = all_reg_slot.get_mut(r.0)
                     && let Ok(offset) = i32::try_from(16 + color * 8)
                 {
                     *entry = Some(offset);
                 }
             }
         }
+        let mut hot_reg_slot = vec![None; function.registers];
+        for &r in &liveness.hot_at_safepoint {
+            if let (Some(slot), Some(offset)) = (
+                hot_reg_slot.get_mut(r.0),
+                all_reg_slot.get(r.0).copied().flatten(),
+            ) {
+                *slot = Some(offset);
+            }
+        }
+        let mut cold_spills = HashMap::new();
+        for (site, live_regs) in liveness.cold_site_live {
+            let mut spills = Vec::new();
+            for r in live_regs {
+                if !liveness.hot_at_safepoint.contains(&r)
+                    && let Some(offset) = all_reg_slot.get(r.0).copied().flatten()
+                {
+                    spills.push((r, offset));
+                }
+            }
+            if !spills.is_empty() {
+                cold_spills.insert(site, spills);
+            }
+        }
         let stack_slot_base = num_colors;
         let total_slots = num_colors + function.stack_slots;
         Self {
-            reg_slot,
+            hot_reg_slot,
+            cold_spills,
             stack_slot_base,
             total_slots,
         }
     }
 
     pub(super) fn reg_offset(&self, reg: Register) -> Option<i32> {
-        self.reg_slot.get(reg.0).copied().flatten()
+        self.hot_reg_slot.get(reg.0).copied().flatten()
+    }
+
+    pub(super) fn cold_spills(&self, site: ColdSite) -> &[(Register, i32)] {
+        self.cold_spills.get(&site).map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn stack_offset(&self, slot: usize) -> Result<i32> {
         i32::try_from(16 + (self.stack_slot_base + slot) * 8).map_err(diagnostic)
     }
+}
+
+/// Computes an interprocedural fixpoint marking every MIR function that may directly or
+/// transitively allocate or trigger a GC safepoint.
+pub(super) fn compute_fn_may_alloc(program: &lang_mir::Program) -> Vec<bool> {
+    let mut may_alloc = vec![false; program.functions.len()];
+    let mut direct_edges: Vec<Vec<usize>> = vec![Vec::new(); program.functions.len()];
+
+    for (idx, func) in program.functions.iter().enumerate() {
+        let mut allocs = false;
+        for block in &func.blocks {
+            for (_, inst) in &block.instructions {
+                if inst_safepoint_kind(func, inst) != SafepointKind::None {
+                    allocs = true;
+                }
+            }
+            if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
+                match target {
+                    Target::Function(callee)
+                    | Target::FunctionWithEnv {
+                        function: callee, ..
+                    } => {
+                        if let Some(edges) = direct_edges.get_mut(idx) {
+                            edges.push(callee.0);
+                        }
+                    }
+                    Target::Runtime(name) => {
+                        if runtime_may_alloc(name) {
+                            allocs = true;
+                        }
+                    }
+                    Target::Indirect { .. } | Target::Draft(_) => {
+                        allocs = true;
+                    }
+                }
+            }
+        }
+        if let Some(slot) = may_alloc.get_mut(idx) {
+            *slot = allocs;
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for idx in 0..may_alloc.len() {
+            if may_alloc.get(idx).copied().unwrap_or(true) {
+                continue;
+            }
+            let callee_allocs = direct_edges.get(idx).is_some_and(|edges| {
+                edges
+                    .iter()
+                    .any(|&callee| may_alloc.get(callee).copied().unwrap_or(true))
+            });
+            if callee_allocs {
+                if let Some(slot) = may_alloc.get_mut(idx) {
+                    *slot = true;
+                }
+                changed = true;
+            }
+        }
+    }
+
+    may_alloc
 }
 
 pub(super) fn target_can_unwind(target: &Target, fn_nounwind: &[bool]) -> bool {
@@ -232,77 +353,133 @@ pub(super) fn target_can_unwind(target: &Target, fn_nounwind: &[bool]) -> bool {
     }
 }
 
-fn target_is_safepoint(target: &Target) -> bool {
-    match target {
-        Target::Runtime(name) => !matches!(
-            *name,
-            "lrt_is_tag"
-                | "lrt_is_tag_id"
-                | "lrt_register_tag"
-                | "lrt_register_shape"
-                | "lrt_f64_unbox"
-                | "lrt_to_f64_raw"
-                | "lrt_f64_rem_raw"
-                | "lrt_f64_array_get"
-                | "lrt_record_get_f64"
-                | "lrt_len"
-                | "lrt_closure_address"
-                | "lrt_closure_environment"
-                | "lrt_handler_pop"
-                | "lrt_handler_enter_fn"
-                | "lrt_handler_leave_fn"
-                | "lrt_cleanup_enter"
-                | "lrt_cleanup_leave"
-                | "lrt_write_barrier"
-                | "lrt_array_swap"
-                | "lrt_map_contains"
-                | "lrt_str_starts_with"
-                | "lrt_str_ends_with"
-                | "lrt_print"
-                | "lrt_eprint"
-        ),
-        Target::Function(_)
-        | Target::FunctionWithEnv { .. }
-        | Target::Indirect { .. }
-        | Target::Draft(_) => true,
-    }
-}
-
-fn inst_is_safepoint(inst: &Instruction) -> bool {
-    matches!(
-        inst,
-        Instruction::Float(_)
-            | Instruction::BoxF64(_)
-            | Instruction::Integer(_)
-            | Instruction::Text(_)
-            | Instruction::Bytes(_)
-            | Instruction::StaticText(_)
-            | Instruction::StaticBytes(_)
-            | Instruction::IntBinOp {
-                op: lang_mir::IntBinOp::Add
-                    | lang_mir::IntBinOp::Sub
-                    | lang_mir::IntBinOp::Mul
-                    | lang_mir::IntBinOp::Div
-                    | lang_mir::IntBinOp::Rem
-                    | lang_mir::IntBinOp::BitAnd
-                    | lang_mir::IntBinOp::BitOr
-                    | lang_mir::IntBinOp::BitXor
-                    | lang_mir::IntBinOp::Shl
-                    | lang_mir::IntBinOp::Shr,
-                ..
-            }
-            | Instruction::IntUnaryOp { .. }
+fn runtime_may_alloc(name: &str) -> bool {
+    !matches!(
+        name,
+        "lrt_is_tag"
+            | "lrt_is_tag_id"
+            | "lrt_register_tag"
+            | "lrt_register_shape"
+            | "lrt_f64_unbox"
+            | "lrt_to_f64_raw"
+            | "lrt_f64_rem_raw"
+            | "lrt_f64_array_get"
+            | "lrt_record_get_f64"
+            | "lrt_len"
+            | "lrt_closure_address"
+            | "lrt_closure_environment"
+            | "lrt_handler_pop"
+            | "lrt_handler_enter_fn"
+            | "lrt_handler_leave_fn"
+            | "lrt_cleanup_enter"
+            | "lrt_cleanup_leave"
+            | "lrt_write_barrier"
+            | "lrt_array_swap"
+            | "lrt_map_contains"
+            | "lrt_str_starts_with"
+            | "lrt_str_ends_with"
+            | "lrt_print"
+            | "lrt_eprint"
     )
 }
 
-/// Backward dataflow liveness analysis finding every register live at or across any safepoint.
+fn is_inline_cold_runtime(name: &str, arity: usize) -> bool {
+    matches!(
+        (name, arity),
+        ("lrt_record_get" | "lrt_array_get", 2)
+            | (
+                "lrt_record_set" | "lrt_record_set_f64" | "lrt_array_set" | "lrt_f64_array_set",
+                3
+            )
+    )
+}
+
+fn target_safepoint_kind(
+    target: &Target,
+    arity: usize,
+    cleanup: bool,
+    fn_may_alloc: &[bool],
+) -> SafepointKind {
+    match target {
+        Target::Runtime(name) => {
+            if !runtime_may_alloc(name) {
+                SafepointKind::None
+            } else if !cleanup && is_inline_cold_runtime(name, arity) {
+                SafepointKind::Cold
+            } else {
+                SafepointKind::Hot
+            }
+        }
+        Target::Function(id) | Target::FunctionWithEnv { function: id, .. } => {
+            if fn_may_alloc.get(id.0).copied().unwrap_or(true) {
+                SafepointKind::Hot
+            } else {
+                SafepointKind::None
+            }
+        }
+        Target::Indirect { .. } | Target::Draft(_) => SafepointKind::Hot,
+    }
+}
+
+fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> SafepointKind {
+    match inst {
+        Instruction::Float(_)
+        | Instruction::BoxF64(_)
+        | Instruction::Integer(_)
+        | Instruction::Text(_)
+        | Instruction::Bytes(_)
+        | Instruction::StaticText(_)
+        | Instruction::StaticBytes(_) => SafepointKind::Hot,
+        Instruction::IntBinOp { op, left, right } => {
+            let both_small = function.reg_types.get(left.0) == Some(&MirTy::SmallInt)
+                && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
+            match op {
+                lang_mir::IntBinOp::Eq
+                | lang_mir::IntBinOp::Ne
+                | lang_mir::IntBinOp::Lt
+                | lang_mir::IntBinOp::Le
+                | lang_mir::IntBinOp::Gt
+                | lang_mir::IntBinOp::Ge => SafepointKind::None,
+                lang_mir::IntBinOp::BitAnd
+                | lang_mir::IntBinOp::BitOr
+                | lang_mir::IntBinOp::BitXor
+                    if both_small =>
+                {
+                    SafepointKind::None
+                }
+                lang_mir::IntBinOp::Add
+                | lang_mir::IntBinOp::Sub
+                | lang_mir::IntBinOp::Mul
+                | lang_mir::IntBinOp::Div
+                | lang_mir::IntBinOp::Rem
+                | lang_mir::IntBinOp::BitAnd
+                | lang_mir::IntBinOp::BitOr
+                | lang_mir::IntBinOp::BitXor
+                | lang_mir::IntBinOp::Shl
+                | lang_mir::IntBinOp::Shr => SafepointKind::Cold,
+            }
+        }
+        Instruction::IntUnaryOp { .. } => SafepointKind::Cold,
+        _ => SafepointKind::None,
+    }
+}
+
+struct SafepointLiveness {
+    hot_at_safepoint: BTreeSet<Register>,
+    cold_at_safepoint: BTreeSet<Register>,
+    cold_site_live: HashMap<ColdSite, Vec<Register>>,
+    live_in: HashMap<BlockId, BTreeSet<Register>>,
+}
+
+/// Backward dataflow liveness analysis finding every register live at or across any safepoint,
+/// partitioned into hot safepoints (eager def-site spill) vs. cold-only safepoints (lazy spill).
 fn compute_safepoint_liveness(
     function: &lang_mir::Function,
     order: &[BlockId],
     fn_nounwind: &[bool],
-) -> (BTreeSet<Register>, HashMap<BlockId, BTreeSet<Register>>) {
+    fn_may_alloc: &[bool],
+) -> SafepointLiveness {
     let mut live_in: HashMap<BlockId, BTreeSet<Register>> = HashMap::new();
-    let mut at_safepoint = BTreeSet::new();
 
     for _ in 0..=order.len().saturating_add(4) {
         let mut changed = false;
@@ -357,9 +534,6 @@ fn compute_safepoint_liveness(
                         }
                         Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
                     }
-                    if target_is_safepoint(target) {
-                        at_safepoint.extend(live.iter().copied());
-                    }
                 }
                 Some(Terminator::Return(reg)) => {
                     live.insert(*reg);
@@ -372,9 +546,6 @@ fn compute_safepoint_liveness(
                 inst.visit_reads(|r| {
                     live.insert(r);
                 });
-                if inst_is_safepoint(inst) {
-                    at_safepoint.extend(live.iter().copied());
-                }
             }
 
             let prev = live_in.entry(bid).or_default();
@@ -388,7 +559,102 @@ fn compute_safepoint_liveness(
         }
     }
 
-    (at_safepoint, live_in)
+    // Single post-fixpoint pass to collect exact converged hot/cold safepoint liveness sets.
+    let mut hot_at_safepoint = BTreeSet::new();
+    let mut cold_at_safepoint = BTreeSet::new();
+    let mut cold_site_live = HashMap::new();
+
+    for &bid in order.iter().rev() {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        let mut live = BTreeSet::new();
+        let mut add_succ = |succ: BlockId| {
+            if let Some(succ_live) = live_in.get(&succ) {
+                live.extend(succ_live.iter().copied());
+            }
+            if let Some(succ_block) = function.blocks.get(succ.0) {
+                for p in &succ_block.params {
+                    live.remove(p);
+                }
+            }
+        };
+        match &block.terminator {
+            Some(Terminator::Jump(target, args)) => {
+                add_succ(*target);
+                live.extend(args.iter().copied());
+            }
+            Some(Terminator::Branch { condition, yes, no }) => {
+                add_succ(*yes);
+                add_succ(*no);
+                live.insert(*condition);
+            }
+            Some(Terminator::Invoke {
+                target,
+                arguments,
+                normal,
+                unwind,
+                cleanup,
+                ..
+            }) => {
+                add_succ(*normal);
+                if *cleanup || target_can_unwind(target, fn_nounwind) {
+                    add_succ(*unwind);
+                }
+                live.extend(arguments.iter().copied());
+                match target {
+                    Target::FunctionWithEnv { environment, .. } => {
+                        live.insert(*environment);
+                    }
+                    Target::Indirect {
+                        address,
+                        environment,
+                    } => {
+                        live.insert(*address);
+                        live.insert(*environment);
+                    }
+                    Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
+                }
+                match target_safepoint_kind(target, arguments.len(), *cleanup, fn_may_alloc) {
+                    SafepointKind::Hot => hot_at_safepoint.extend(live.iter().copied()),
+                    SafepointKind::Cold => {
+                        cold_at_safepoint.extend(live.iter().copied());
+                        cold_site_live.insert(ColdSite::Term(bid), live.iter().copied().collect());
+                    }
+                    SafepointKind::None => {}
+                }
+            }
+            Some(Terminator::Return(reg)) => {
+                live.insert(*reg);
+            }
+            Some(Terminator::Unreachable) | None => {}
+        }
+
+        for (inst_idx, (dst, inst)) in block.instructions.iter().enumerate().rev() {
+            live.remove(dst);
+            inst.visit_reads(|r| {
+                live.insert(r);
+            });
+            match inst_safepoint_kind(function, inst) {
+                SafepointKind::Hot => hot_at_safepoint.extend(live.iter().copied()),
+                SafepointKind::Cold => {
+                    cold_at_safepoint.extend(live.iter().copied());
+                    cold_site_live.insert(
+                        ColdSite::Inst(bid, inst_idx),
+                        live.iter().copied().collect(),
+                    );
+                }
+                SafepointKind::None => {}
+            }
+        }
+    }
+
+    SafepointLiveness {
+        hot_at_safepoint,
+        cold_at_safepoint,
+        cold_site_live,
+        live_in,
+    }
 }
 
 pub(super) fn store_root(
@@ -401,6 +667,26 @@ pub(super) fn store_root(
     if let (Some(frame), Some(offset)) = (root_frame, root_layout.reg_offset(register)) {
         builder.ins().stack_store(types::I64, value, frame, offset);
     }
+}
+
+pub(super) fn emit_cold_spills(
+    builder: &mut FunctionBuilder<'_>,
+    root_frame: Option<ir::StackSlot>,
+    spills: &[(Register, i32)],
+    registers: &std::collections::BTreeMap<Register, Value>,
+) -> Result<()> {
+    if spills.is_empty() {
+        return Ok(());
+    }
+    let frame = root_frame.ok_or_else(|| diagnostic("missing root frame for cold root spills"))?;
+    for &(reg, offset) in spills {
+        let val = registers
+            .get(&reg)
+            .copied()
+            .ok_or_else(|| diagnostic(format!("missing SSA value for cold root {reg:?}")))?;
+        builder.ins().stack_store(types::I64, val, frame, offset);
+    }
+    Ok(())
 }
 
 pub(super) fn reachable(function: &lang_mir::Function) -> Result<Vec<BlockId>> {

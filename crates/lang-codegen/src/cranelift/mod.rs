@@ -113,19 +113,27 @@ pub fn cgu_owners(program: &lang_mir::Program, cgu_count: usize) -> (usize, Vec<
     (count, owners)
 }
 
-fn hash_fn_ref(h: &mut Sha256, program: &lang_mir::Program, fid: FunctionId) {
+fn hash_fn_ref(
+    h: &mut Sha256,
+    program: &lang_mir::Program,
+    fn_may_alloc: &[bool],
+    fid: FunctionId,
+) {
     if let Some(f) = program.functions.get(fid.0) {
         h.update(f.symbol.as_bytes());
         h.update([0]);
         h.update((f.arity as u64).to_le_bytes());
-        h.update([u8::from(f.nounwind)]);
+        h.update([
+            u8::from(f.nounwind),
+            u8::from(fn_may_alloc.get(fid.0).copied().unwrap_or(true)),
+        ]);
     } else {
         h.update(b"<missing>");
     }
 }
 
 /// Computes a content-addressed SHA-256 fingerprint for a single CGU in `program`,
-/// normalizing `FunctionId` operands to `(symbol, arity, nounwind)` and rodata indices
+/// normalizing `FunctionId` operands to `(symbol, arity, nounwind, may_alloc)` and rodata indices
 /// to their SHA-256 digests so unrelated edits in other CGUs do not invalidate this CGU.
 pub fn cgu_fingerprint(
     program: &lang_mir::Program,
@@ -133,13 +141,14 @@ pub fn cgu_fingerprint(
     cgu: usize,
     opt_level: OptLevel,
 ) -> [u8; 32] {
+    let fn_may_alloc = liveness::compute_fn_may_alloc(program);
     let mut h = Sha256::new();
     h.update(b"ril-cgu-v1\0");
     h.update(opt_level.as_cranelift().as_bytes());
     h.update([0]);
     h.update((cgu as u64).to_le_bytes());
     if cgu == 0 {
-        hash_fn_ref(&mut h, program, program.entry);
+        hash_fn_ref(&mut h, program, &fn_may_alloc, program.entry);
         h.update((program.tag_names.len() as u64).to_le_bytes());
         for tag in &program.tag_names {
             h.update(tag.as_bytes());
@@ -193,7 +202,7 @@ pub fn cgu_fingerprint(
                 match inst {
                     Instruction::FunctionAddress(fid) => {
                         h.update([1]);
-                        hash_fn_ref(&mut h, program, *fid);
+                        hash_fn_ref(&mut h, program, &fn_may_alloc, *fid);
                     }
                     Instruction::StaticText(i) => {
                         h.update([2]);
@@ -248,14 +257,14 @@ pub fn cgu_fingerprint(
                     match target {
                         Target::Function(fid) => {
                             h.update([1]);
-                            hash_fn_ref(&mut h, program, *fid);
+                            hash_fn_ref(&mut h, program, &fn_may_alloc, *fid);
                         }
                         Target::FunctionWithEnv {
                             function,
                             environment,
                         } => {
                             h.update([2]);
-                            hash_fn_ref(&mut h, program, *function);
+                            hash_fn_ref(&mut h, program, &fn_may_alloc, *function);
                             h.update((environment.0 as u64).to_le_bytes());
                         }
                         Target::Runtime(sym) => {
@@ -564,6 +573,7 @@ struct MirToClifTranslator<'a, M> {
     module: &'a mut M,
     functions: Vec<FuncId>,
     fn_nounwind: Vec<bool>,
+    fn_may_alloc: Vec<bool>,
     data_pool: HashMap<Box<[u8]>, DataId>,
     rodata_ids: Vec<(DataId, usize)>,
     emit_text: bool,
@@ -609,6 +619,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             module,
             functions: Vec::new(),
             fn_nounwind: program.functions.iter().map(|f| f.nounwind).collect(),
+            fn_may_alloc: liveness::compute_fn_may_alloc(program),
             data_pool: HashMap::new(),
             rodata_ids: Vec::with_capacity(program.rodata.len()),
             emit_text,

@@ -26,6 +26,7 @@ pub const KIND_RECORD: u8 = 4;
 pub const KIND_ARRAY: u8 = 5;
 pub const KIND_FLOAT_ARRAY: u8 = 6;
 pub const KIND_BOXED: u8 = 7;
+pub const KIND_CLOSURE: u8 = 8;
 
 /// Header flag bits (shared with Cranelift inline write barriers).
 /// - Bit 0 (`0x01`): Major GC flip-bit mark parity (matches `GcRuntime.mark_bit` when live).
@@ -180,6 +181,14 @@ pub struct GcF64 {
     pub bits: u64,
 }
 
+#[repr(C, align(8))]
+pub struct GcClosure {
+    pub header: GcHeader,
+    pub function: *const u8,
+    pub arity: u64,
+    pub environment: Value,
+}
+
 /// Fixed prefix of a single-allocation inline-tail record: immediately followed in memory
 /// by `len` contiguous `Value` words at byte offset `24 + idx * 8`.
 #[repr(C, align(8))]
@@ -276,20 +285,10 @@ pub(crate) enum BoxedObj {
     Str(RtStr),
     Bytes(std::borrow::Cow<'static, [u8]>),
     Tuple(Vec<Value>),
-    TagN {
-        tag: u32,
-        values: Vec<Value>,
-    },
+    TagN { tag: u32, values: Vec<Value> },
     Map(RtMap),
-    Closure {
-        function: *const u8,
-        arity: u64,
-        environment: Value,
-    },
     Continuation(u64),
-    Draft {
-        copy: Option<Value>,
-    },
+    Draft { copy: Option<Value> },
 }
 
 #[repr(C, align(8))]
@@ -308,6 +307,10 @@ const _: () = {
     assert!(std::mem::offset_of!(GcTag2, a) == 16);
     assert!(std::mem::offset_of!(GcTag2, b) == 24);
     assert!(std::mem::offset_of!(GcF64, bits) == 16);
+    assert!(std::mem::size_of::<GcClosure>() == 40);
+    assert!(std::mem::offset_of!(GcClosure, function) == 16);
+    assert!(std::mem::offset_of!(GcClosure, arity) == 24);
+    assert!(std::mem::offset_of!(GcClosure, environment) == 32);
     assert!(std::mem::offset_of!(GcRecordHeader, len) == 16);
     assert!(std::mem::size_of::<GcRecordHeader>() == 24);
     assert!(std::mem::offset_of!(GcArray, ptr) == 16);
@@ -977,6 +980,32 @@ impl GcRuntime {
         self.record_young_alloc(hdr)
     }
 
+    #[inline]
+    pub fn alloc_closure(&mut self, function: *const u8, arity: u64, environment: Value) -> Value {
+        let raw = self.alloc_immix(std::mem::size_of::<GcClosure>(), &[environment]);
+        let hdr = raw.cast::<GcHeader>();
+        // SAFETY: `raw` is 8-byte aligned and sized for `GcClosure`.
+        unsafe {
+            std::ptr::write(
+                raw.cast::<GcClosure>(),
+                GcClosure {
+                    header: GcHeader {
+                        next: std::ptr::null_mut(),
+                        kind: KIND_CLOSURE,
+                        flags: self.young_flags(),
+                        age: 0,
+                        _pad: 0,
+                        aux: 0,
+                    },
+                    function,
+                    arity,
+                    environment,
+                },
+            );
+        }
+        self.record_young_alloc(hdr)
+    }
+
     pub fn alloc_record(&mut self, shape: u32, fields: &[Value]) -> Value {
         let layout = record_layout(fields.len());
         let bytes = layout.size();
@@ -1223,11 +1252,7 @@ impl GcRuntime {
                 function,
                 arity,
                 environment,
-            } => self.alloc_boxed(BoxedObj::Closure {
-                function,
-                arity,
-                environment,
-            }),
+            } => self.alloc_closure(function, arity, environment),
             Object::Continuation(id) => self.alloc_boxed(BoxedObj::Continuation(id)),
             Object::Draft { copy } => self.alloc_boxed(BoxedObj::Draft { copy: Some(copy) }),
         }
@@ -1241,10 +1266,7 @@ impl GcRuntime {
                 v.capacity() * std::mem::size_of::<Value>()
             }
             BoxedObj::Map(m) => m.len() * 24,
-            BoxedObj::Int(_)
-            | BoxedObj::Closure { .. }
-            | BoxedObj::Continuation(_)
-            | BoxedObj::Draft { .. } => 0,
+            BoxedObj::Int(_) | BoxedObj::Continuation(_) | BoxedObj::Draft { .. } => 0,
         }
     }
 
@@ -1261,7 +1283,6 @@ impl GcRuntime {
                     visit(v);
                 }
             }
-            BoxedObj::Closure { environment, .. } => visit(*environment),
             BoxedObj::Draft { copy: Some(copy) } => visit(*copy),
             BoxedObj::Draft { copy: None }
             | BoxedObj::Continuation(_)
@@ -1297,6 +1318,14 @@ impl GcRuntime {
                     let p = hdr.cast::<GcF64>();
                     Some(ObjRef::F64(std::ptr::read(&raw const (*p).bits)))
                 }
+                KIND_CLOSURE => {
+                    let p = hdr.cast::<GcClosure>();
+                    Some(ObjRef::Closure {
+                        function: std::ptr::read(&raw const (*p).function),
+                        arity: std::ptr::read(&raw const (*p).arity),
+                        environment: std::ptr::read(&raw const (*p).environment),
+                    })
+                }
                 KIND_RECORD => {
                     let p = hdr.cast::<GcRecordHeader>();
                     let shape = std::ptr::read(&raw const (*p).header.aux);
@@ -1329,15 +1358,6 @@ impl GcRuntime {
                             values: values.as_slice(),
                         }),
                         BoxedObj::Map(m) => Some(ObjRef::Map(m)),
-                        BoxedObj::Closure {
-                            function,
-                            arity,
-                            environment,
-                        } => Some(ObjRef::Closure {
-                            function: *function,
-                            arity: *arity,
-                            environment: *environment,
-                        }),
                         BoxedObj::Continuation(id) => Some(ObjRef::Continuation(*id)),
                         BoxedObj::Draft { copy } => copy.map(|copy| ObjRef::Draft { copy }),
                     }
@@ -1390,11 +1410,10 @@ impl GcRuntime {
                         BoxedObj::Int(_)
                         | BoxedObj::Str(_)
                         | BoxedObj::Bytes(_)
-                        | BoxedObj::Closure { .. }
                         | BoxedObj::Continuation(_) => Some(ObjMut::Immutable),
                     }
                 }
-                KIND_F64 => Some(ObjMut::Immutable),
+                KIND_F64 | KIND_CLOSURE => Some(ObjMut::Immutable),
                 _ => None,
             }
         }
@@ -1516,6 +1535,7 @@ impl GcRuntime {
             KIND_TAG1 => std::mem::size_of::<GcTag1>(),
             KIND_TAG2 => std::mem::size_of::<GcTag2>(),
             KIND_F64 => std::mem::size_of::<GcF64>(),
+            KIND_CLOSURE => std::mem::size_of::<GcClosure>(),
             KIND_RECORD => {
                 // SAFETY: `kind == KIND_RECORD` guarantees `hdr` points to `GcRecordHeader`.
                 let len = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcRecordHeader>()).len) };
@@ -1623,6 +1643,10 @@ impl GcRuntime {
                         push_val(val);
                     }
                 }
+                KIND_CLOSURE => {
+                    let env = std::ptr::read(&raw const (*hdr.cast::<GcClosure>()).environment);
+                    push_val(env);
+                }
                 KIND_BOXED => {
                     let boxed = &*hdr.cast::<GcBoxed>();
                     Self::visit_boxed_children(&boxed.payload, push_val);
@@ -1648,6 +1672,10 @@ impl GcRuntime {
             KIND_F64 => {
                 // SAFETY: allocated with `Box::into_raw(Box::new(GcF64 { .. }))`.
                 let _ = unsafe { Box::from_raw(hdr.cast::<GcF64>()) };
+            }
+            KIND_CLOSURE => {
+                // SAFETY: allocated with `Box::into_raw(Box::new(GcClosure { .. }))`.
+                let _ = unsafe { Box::from_raw(hdr.cast::<GcClosure>()) };
             }
             KIND_RECORD => {
                 // SAFETY: allocated with `std::alloc::alloc(record_layout(len))`.

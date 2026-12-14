@@ -12,14 +12,14 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, FuncId, Module};
 use lang_mir::{
     BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Instruction, IntBinOp, IntUnaryOp, MirTy,
-    Target, Terminator,
+    Register, Target, Terminator,
 };
 
 use super::{
     MirToClifTranslator, Result, TAG_FALSE, TAG_TRUE, TAG_UNIT,
     abi::{number, reg},
     diagnostic,
-    liveness::{RootLayout, reachable, store_root, target_can_unwind},
+    liveness::{ColdSite, RootLayout, emit_cold_spills, reachable, store_root, target_can_unwind},
 };
 
 // Fixed `#[repr(C)]` layout constants verified by `const _` assertions in `lang-rt`.
@@ -69,7 +69,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         };
         let entry = labels(BlockId(0))?;
         builder.append_block_params_for_function_params(entry);
-        let root_layout = RootLayout::build(function, &order, &self.fn_nounwind);
+        let root_layout =
+            RootLayout::build(function, &order, &self.fn_nounwind, &self.fn_may_alloc);
         let mut small_consts = BTreeMap::new();
         for &bid in &order {
             if let Some(block) = function.blocks.get(bid.0) {
@@ -148,7 +149,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 let val = reg(&registers, parameter)?;
                 store_root(&mut builder, root_frame, &root_layout, parameter, val);
             }
-            for (result, instruction) in &source.instructions {
+            for (inst_idx, (result, instruction)) in source.instructions.iter().enumerate() {
                 match instruction {
                     Instruction::StackLoad(slot) => {
                         let frame = root_frame
@@ -186,6 +187,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             == Some(&MirTy::SmallInt)
                             && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
                         let const_rhs = small_consts.get(right).copied();
+                        let cold_spills = root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
                         let value = self.emit_int_binop(
                             &mut builder,
                             rt,
@@ -194,13 +196,25 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             b,
                             both_known_small,
                             const_rhs,
+                            root_frame,
+                            cold_spills,
+                            &registers,
                         )?;
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
                     }
                     Instruction::IntUnaryOp { op, value } => {
                         let a = reg(&registers, *value)?;
-                        let out = self.emit_int_unaryop(&mut builder, rt, *op, a)?;
+                        let cold_spills = root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
+                        let out = self.emit_int_unaryop(
+                            &mut builder,
+                            rt,
+                            *op,
+                            a,
+                            root_frame,
+                            cold_spills,
+                            &registers,
+                        )?;
                         registers.insert(*result, out);
                         store_root(&mut builder, root_frame, &root_layout, *result, out);
                     }
@@ -344,6 +358,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             labels(*normal)?,
                             labels(*unwind)?,
                             *keep_result,
+                            root_frame,
+                            root_layout.cold_spills(ColdSite::Term(id)),
+                            &registers,
                         )?
                     {
                         continue;
@@ -522,6 +539,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         b: Value,
         both_known_small: bool,
         const_rhs: Option<i64>,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
     ) -> Result<Value> {
         let one = builder.ins().iconst(types::I64, 1);
 
@@ -756,6 +776,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         }
 
         builder.switch_to_block(slow_block);
+        emit_cold_spills(builder, root_frame, cold_spills, registers)?;
         let fallback = self.handle(builder, op.slow_symbol(), &[rt, a, b])?;
         builder
             .ins()
@@ -769,12 +790,16 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .ok_or_else(|| diagnostic("missing merge param for IntBinOp"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_int_unaryop(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
         rt: Value,
         op: IntUnaryOp,
         a: Value,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
     ) -> Result<Value> {
         let one = builder.ins().iconst(types::I64, 1);
         let is_small = builder.ins().band(a, one);
@@ -809,6 +834,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         }
 
         builder.switch_to_block(slow_block);
+        emit_cold_spills(builder, root_frame, cold_spills, registers)?;
         let fallback = self.handle(builder, op.slow_symbol(), &[rt, a])?;
         builder
             .ins()
@@ -939,6 +965,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         normal_block: ir::Block,
         unwind_block: ir::Block,
         keep_result: bool,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
     ) -> Result<bool> {
         let emit_normal = |builder: &mut FunctionBuilder<'_>, val: Value| {
             let jump_args = if keep_result {
@@ -1054,6 +1083,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, loaded);
 
                 builder.switch_to_block(slow_block);
+                emit_cold_spills(builder, root_frame, cold_spills, registers)?;
                 let out = if is_f64 {
                     self.native_typed(
                         builder,
@@ -1084,6 +1114,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, unit);
 
                 builder.switch_to_block(slow_block);
+                emit_cold_spills(builder, root_frame, cold_spills, registers)?;
                 let out = if is_f64 {
                     self.native_typed(
                         builder,
@@ -1112,6 +1143,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, loaded);
 
                 builder.switch_to_block(slow_block);
+                emit_cold_spills(builder, root_frame, cold_spills, registers)?;
                 let out = if is_f64 {
                     self.native_typed(
                         builder,
@@ -1143,6 +1175,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, unit);
 
                 builder.switch_to_block(slow_block);
+                emit_cold_spills(builder, root_frame, cold_spills, registers)?;
                 let out = if is_f64 {
                     self.native_typed(
                         builder,

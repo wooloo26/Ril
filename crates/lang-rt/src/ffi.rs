@@ -953,7 +953,7 @@ runtime_functions! {
         rt.checked(result)
     }
     fn lrt_closure(rt, address: *const u8, arity: u64, environment: Value) -> Value {
-        rt.gc.alloc(Object::Closure { function: address, arity, environment })
+        rt.gc.alloc_closure(address, arity, environment)
     }
     fn lrt_closure_address(rt, closure: Value, expected: u64) -> *const u8 {
         if let Some(ObjRef::Closure { function, arity, .. }) = rt.gc.object(closure) && arity == expected { function }
