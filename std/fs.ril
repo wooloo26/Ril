@@ -328,46 +328,61 @@ fn dir_prefix(norm: str) -> str {
     if norm == "/" { "/" } else { "{norm}/" }
 }
 
--- Executes `action` against a deterministic in-memory virtual filesystem without `@io`.
--- Returns `(result, final_files)` keyed by normalized path.
-pub fn with_memory<
-    T,
-    @E,
->(
-    initial: [str: bytes],
-    via action: fn() @FileSystem @E & -> T,
-) @E -> new (T, [str: bytes]) {
-    let mut base: [str: bytes] = [:]
+-- Stateful in-memory handler record for `Fs::FileSystem` with snapshot inspection.
+pub type MemoryFs = .{
+    ^mut read_bytes: fn(str) &up -> new !<bytes, str>,
+    ^mut read_dir: fn(str) &up -> new !<[]DirEntry, str>,
+    ^mut metadata: fn(str) &up -> new !<Metadata, str>,
+    canonicalize: fn(str) -> new !<str, str>,
+    ^mut write_bytes: fn(str, bytes) &up -> new !<(), str>,
+    create_dir_all: fn(str) -> new !<(), str>,
+    ^mut remove_file: fn(str) &up -> new !<(), str>,
+    ^mut remove_dir_all: fn(str) &up -> new !<(), str>,
+    ^mut rename: fn(str, str) &up -> new !<(), str>,
+    ^mut snapshot: fn() &up -> new [str: bytes],
+}
+
+-- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
+pub fn memory_fs(initial: [str: bytes]) &capture -> new MemoryFs {
+    let mut store: [str: bytes] = [:]
     let init_entries = Map::entries(initial)
     recur 0..Core::len(init_entries) as i {
         let (k, v) = init_entries[i]
-        Map::insert(mut base, Path::normalize(k), v)
+        Map::insert(mut store, Path::normalize(k), v)
         recur(i + 1)
     }
-    let ^mut store = base
-    let res = with {
-        FileSystem = .{
-            read_bytes: ^mut mem_read_bytes,
-            read_dir: ^mut mem_read_dir,
-            metadata: ^mut mem_metadata,
-            canonicalize: \p -> Ok(Path::normalize(p)),
-            write_bytes: ^mut mem_write_bytes,
-            create_dir_all: \_ -> Ok(),
-            remove_file: ^mut mem_remove_file,
-            remove_dir_all: ^mut mem_remove_dir_all,
-            rename: ^mut mem_rename,
-        }
-        action()
+    MemoryFs.{
+        read_bytes: ^mut mem_read_bytes,
+        read_dir: ^mut mem_read_dir,
+        metadata: ^mut mem_metadata,
+        canonicalize: mem_canonicalize,
+        write_bytes: ^mut mem_write_bytes,
+        create_dir_all: mem_create_dir_all,
+        remove_file: ^mut mem_remove_file,
+        remove_dir_all: ^mut mem_remove_dir_all,
+        rename: ^mut mem_rename,
+        snapshot: ^mut mem_snapshot,
     }
-    let mut final_files: [str: bytes] = [:]
-    let final_entries = Map::entries(ref store)
-    recur 0..Core::len(final_entries) as i {
-        let (k, v) = final_entries[i]
-        Map::insert(mut final_files, k, v)
-        recur(i + 1)
-    }
-    (res, final_files)
 where
+    fn mem_canonicalize(p: str) -> new !<str, str> {
+        Ok(Path::normalize(p))
+    }
+
+    fn mem_create_dir_all(_: str) -> new !<(), str> {
+        Ok()
+    }
+
+    fn mem_snapshot() &up(^mut store) -> new [str: bytes] {
+        let mut final_files: [str: bytes] = [:]
+        let final_entries = Map::entries(ref store)
+        recur 0..Core::len(final_entries) as i {
+            let (k, v) = final_entries[i]
+            Map::insert(mut final_files, k, v)
+            recur(i + 1)
+        }
+        final_files
+    }
+
     fn mem_read_bytes(p: str) &up(^mut store) -> new !<bytes, str> {
         match store?[Path::normalize(p)] {
             Some(data) -> Ok(data)
@@ -469,4 +484,22 @@ where
             None -> Err("not found: {src}")
         }
     }
+}
+
+-- Executes `action` against a deterministic in-memory virtual filesystem without `@io`.
+-- Returns `(result, final_files)` keyed by normalized path.
+pub fn with_memory<
+    T,
+    @E,
+>(
+    initial: [str: bytes],
+    via action: fn() @FileSystem @E & -> T,
+) @E -> new (T, [str: bytes]) {
+    let mut mem = memory_fs(initial)
+    let res = with {
+        FileSystem = mut mem
+        action()
+    }
+    -- lint: allow(may_diverge) -- MemoryFs::snapshot copies a finite in-memory map
+    (res, mem.snapshot())
 }

@@ -98,6 +98,34 @@ pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer
     action()
 }
 
+-- Stateful deterministic handler record for `Time::Clock`.
+pub type FakeClock = .{
+    ^mut now_ns: fn() &up -> |> Nat,
+    ^mut now_ms: fn() &up -> |> Nat,
+}
+
+-- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
+pub fn fake_clock(start_ns |> Nat, step_ns |> Nat) &capture -> new FakeClock {
+    let mut state = .{ var current: start_ns }
+    FakeClock.{
+        now_ns: ^mut next_ns,
+        now_ms: ^mut next_ms,
+    }
+where
+    fn next_ns() &up(^mut state) -> |> Nat {
+        let now = state.current
+        state.current += step_ns
+        if now >= 0 { now } else { 0 }
+    }
+
+    fn next_ms() &up(^mut state) -> |> Nat {
+        let now = state.current
+        state.current += step_ns
+        let ms = now / 1000000
+        if ms >= 0 { ms } else { 0 }
+    }
+}
+
 -- Executes `action` with a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
 pub fn with_fake_clock<
     T,
@@ -107,20 +135,7 @@ pub fn with_fake_clock<
     step_ns |> Nat,
     via action: fn() @Clock @E & -> infer T,
 ) @E -> infer T {
-    var current = start_ns
-    with Clock = .{
-        now_ns: ^mut \-> {
-            let now = current
-            current += step_ns
-            if now >= 0 { now } else { 0 }
-        },
-        now_ms: ^mut \-> {
-            let now = current
-            current += step_ns
-            let ms = now / 1000000
-            if ms >= 0 { ms } else { 0 }
-        },
-    }
+    with Clock = fake_clock(start_ns, step_ns)
     action()
 }
 
