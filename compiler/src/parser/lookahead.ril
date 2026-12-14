@@ -2,7 +2,7 @@
 
 use pkg/parser/cursor
 use pkg/parser/state
-use pkg/parser/state::(Parser)
+use pkg/parser/state::(Parse)
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw)
 
@@ -19,19 +19,19 @@ pkg let type ParenScan(.{
     has_type_only: bool,
 })
 
-fn kind_at(via p: Parser, idx: int) -> new ?Kind {
-    State::token_at(p, idx)?.kind
+fn kind_at(idx: int) @Parse -> new ?Kind {
+    State::token_at(idx)?.kind
 }
 
-fn text_at(via p: Parser, idx: int) -> str {
-    match State::token_at(p, idx) {
-        Some(t) -> Token::token_text(p.source, t)
+fn text_at(idx: int) @Parse -> str {
+    match State::token_at(idx) {
+        Some(t) -> Token::token_text(Parse::source(), t)
         None -> ""
     }
 }
 
-fn glue_at(via p: Parser, idx: int, a: Kind, b: Kind) -> bool {
-    Cursor::is_glue_at(p.tokens, idx, a, b)
+fn glue_at(idx: int, a: Kind, b: Kind) @Parse -> bool {
+    Cursor::is_glue_at(Parse::tokens(), idx, a, b)
 }
 
 fn is_range_pat_stopper(k: Kind) -> bool {
@@ -52,8 +52,8 @@ fn is_range_pat_stopper(k: Kind) -> bool {
     }
 }
 
-fn is_non_range_pat_start(via p: Parser, idx: int, k: Kind) -> bool {
-    if glue_at(p, idx, Kind::Caret, Kind::Keyword(Kw::Mut)) {
+fn is_non_range_pat_start(idx: int, k: Kind) @Parse -> bool {
+    if glue_at(idx, Kind::Caret, Kind::Keyword(Kw::Mut)) {
         return true
     }
     match k {
@@ -71,28 +71,29 @@ fn is_non_range_pat_start(via p: Parser, idx: int, k: Kind) -> bool {
 }
 
 -- Reports whether the upcoming tokens form a range pattern (`lo..hi`, `lo..=hi`, `..hi`, `..=hi`, `lo..`).
-pub fn is_range_pattern(via p: Parser) -> bool {
-    let idx0 = Cursor::skip_newlines_from(ref p.cur, Cursor::pos(ref p.cur))
-    let Some(first) = State::token_at(p, idx0) else {
+pub fn is_range_pattern() @Parse -> bool {
+    let idx0 = State::skip_newlines_from(Parse::pos())
+    let Some(first) = State::token_at(idx0) else {
         return false
     }
     if first.kind == Kind::DotDot || first.kind == Kind::DotDotEq {
-        let next_idx = Cursor::skip_newlines_from(ref p.cur, idx0 + 1)
-        let Some(t) = State::token_at(p, next_idx) else {
+        let next_idx = State::skip_newlines_from(idx0 + 1)
+        let Some(t) = State::token_at(next_idx) else {
             return false
         }
         if first.kind == Kind::DotDot && t.kind == Kind::Ident(IdentKind::Pascal) &&
-            kind_at(p, next_idx + 1) != Some(Kind::ColonColon) {
+            kind_at(next_idx + 1) != Some(Kind::ColonColon) {
             return false
         }
         return !is_range_pat_stopper(t.kind)
     }
-    if is_non_range_pat_start(p, idx0, first.kind) {
+    if is_non_range_pat_start(idx0, first.kind) {
         return false
     }
-    let total = len(p.tokens)
+    let toks = Parse::tokens()
+    let total = len(toks)
     recur idx0..total as idx, 0 as depth {
-        let k = p.tokens[idx].kind
+        let k = toks[idx].kind
         match k {
             Kind::Eof -> false
             Kind::Newline if depth == 0 -> false
@@ -123,20 +124,21 @@ pub fn is_range_pattern(via p: Parser) -> bool {
 }
 
 -- Reports whether `(` at `lparen_pos` closes immediately before `{` (identifying `meta(deps) { ... }`).
-pub fn meta_paren_followed_by_brace(via p: Parser, lparen_pos: int) -> bool {
-    if kind_at(p, lparen_pos) != Some(Kind::LeftParen) {
+pub fn meta_paren_followed_by_brace(lparen_pos: int) @Parse -> bool {
+    if kind_at(lparen_pos) != Some(Kind::LeftParen) {
         return false
     }
-    let total = len(p.tokens)
+    let toks = Parse::tokens()
+    let total = len(toks)
     let start = if lparen_pos < 0 { 0 } else { lparen_pos }
     recur start..total as idx, 0 as depth {
-        match p.tokens[idx].kind {
+        match toks[idx].kind {
             Kind::LeftParen -> recur(idx + 1, depth + 1)
             Kind::RightParen -> {
                 let next_depth = if depth > 0 { depth - 1 } else { 0 }
                 if next_depth == 0 {
-                    let after = Cursor::skip_newlines_from(ref p.cur, idx + 1)
-                    kind_at(p, after) == Some(Kind::LeftBrace)
+                    let after = State::skip_newlines_from(idx + 1)
+                    kind_at(after) == Some(Kind::LeftBrace)
                 } else {
                     recur(idx + 1, next_depth)
                 }
@@ -149,11 +151,12 @@ pub fn meta_paren_followed_by_brace(via p: Parser, lparen_pos: int) -> bool {
     }
 }
 
-fn skip_angle_group(via p: Parser, start: int) -> int {
-    let total = len(p.tokens)
+fn skip_angle_group(start: int) @Parse -> int {
+    let toks = Parse::tokens()
+    let total = len(toks)
     let lo = if start < 0 { 0 } else { start }
     recur lo..total as idx, 0 as depth {
-        match p.tokens[idx].kind {
+        match toks[idx].kind {
             Kind::Lt -> recur(idx + 1, depth + 1)
             Kind::Gt -> {
                 let next_d = depth - 1
@@ -172,33 +175,34 @@ fn skip_angle_group(via p: Parser, start: int) -> int {
 }
 
 -- Reports whether the upcoming tokens form a `with` handler arm (`[ctl] Eff::op = ...`).
-pub fn is_handler_arm(via p: Parser) -> bool {
-    if State::at_kind(p, Kind::Keyword(Kw::Ctl)) {
+pub fn is_handler_arm() @Parse -> bool {
+    if State::at_kind(Kind::Keyword(Kw::Ctl)) {
         return true
     }
-    let start = Cursor::pos(ref p.cur)
-    recur 0..len(p.tokens) as step, start as idx, false as seen_sep {
-        let Some(tok) = p.tokens?[idx] else {
+    let toks = Parse::tokens()
+    let start = Parse::pos()
+    recur 0..len(toks) as step, start as idx, false as seen_sep {
+        let Some(tok) = toks?[idx] else {
             return false
         }
         match tok.kind {
             Kind::Ident(IdentKind::Pascal) -> {
                 let after_name = idx + 1
-                let next_idx = if kind_at(p, after_name) == Some(Kind::Lt) {
-                    skip_angle_group(p, after_name)
+                let next_idx = if kind_at(after_name) == Some(Kind::Lt) {
+                    skip_angle_group(after_name)
                 } else {
                     after_name
                 }
                 if next_idx < 0 {
                     return false
                 }
-                match kind_at(p, next_idx) {
+                match kind_at(next_idx) {
                     Some(Kind::ColonColon) -> recur(step + 1, next_idx + 1, true)
                     Some(Kind::Eq) -> true
                     _ -> false
                 }
             }
-            Kind::Ident(IdentKind::Value) if seen_sep -> kind_at(p, idx + 1) == Some(Kind::Eq)
+            Kind::Ident(IdentKind::Value) if seen_sep -> kind_at(idx + 1) == Some(Kind::Eq)
             _ -> false
         }
     } else {
@@ -207,16 +211,17 @@ pub fn is_handler_arm(via p: Parser) -> bool {
 }
 
 -- Reports whether the current `(...)` closes immediately before `..` or `..=`.
-pub fn paren_followed_by_range(via p: Parser) -> bool {
-    let start = Cursor::pos(ref p.cur)
-    let total = len(p.tokens)
+pub fn paren_followed_by_range() @Parse -> bool {
+    let toks = Parse::tokens()
+    let start = Parse::pos()
+    let total = len(toks)
     recur start..total as idx, 0 as depth {
-        match p.tokens[idx].kind {
+        match toks[idx].kind {
             Kind::LeftParen -> recur(idx + 1, depth + 1)
             Kind::RightParen -> {
                 let next_d = if depth > 0 { depth - 1 } else { 0 }
                 if next_d == 0 {
-                    let nk = kind_at(p, idx + 1)
+                    let nk = kind_at(idx + 1)
                     nk == Some(Kind::DotDot) || nk == Some(Kind::DotDotEq)
                 } else {
                     recur(idx + 1, next_d)
@@ -243,13 +248,13 @@ fn is_negatable_range_atom(k: Kind) -> bool {
 }
 
 -- Reports whether the current token can start a range type or refinement upper bound.
-pub fn starts_range_bound(via p: Parser) -> bool {
-    let k = State::current(p).kind
+pub fn starts_range_bound() @Parse -> bool {
+    let k = State::current().kind
     if k == Kind::Char || is_negatable_range_atom(k) {
         return true
     }
     if k == Kind::Minus {
-        match State::peek_token(p, 1) {
+        match State::peek_token(1) {
             Some(t) -> is_negatable_range_atom(t.kind)
             None -> false
         }
@@ -259,30 +264,31 @@ pub fn starts_range_bound(via p: Parser) -> bool {
 }
 
 -- Reports whether the current token starts a float range bound (`1.0..`, `-1.0..=`).
-pub fn starts_float_range(via p: Parser) -> bool {
-    let pos = Cursor::pos(ref p.cur)
-    if State::at_kind(p, Kind::Float) {
-        let nt = text_at(p, pos + 1)
+pub fn starts_float_range() @Parse -> bool {
+    let pos = Parse::pos()
+    if State::at_kind(Kind::Float) {
+        let nt = text_at(pos + 1)
         return nt == ".." || nt == "..="
     }
-    if State::is_text(p, "-") && kind_at(p, pos + 1) == Some(Kind::Float) {
-        let nt = text_at(p, pos + 2)
+    if State::is_text("-") && kind_at(pos + 1) == Some(Kind::Float) {
+        let nt = text_at(pos + 2)
         return nt == ".." || nt == "..="
     }
     false
 }
 
 -- Reports whether the upcoming tokens before `close` form a mapped comprehension clause `[...]:`.
-pub fn looks_like_mapped_clause(via p: Parser, close: str) -> bool {
+pub fn looks_like_mapped_clause(close: str) @Parse -> bool {
     let close_kind = match close {
         "}}" -> Kind::RightBrace
         ")" -> Kind::RightParen
         _ -> return false
     }
-    let start = Cursor::pos(ref p.cur)
-    let total = len(p.tokens)
+    let toks = Parse::tokens()
+    let start = Parse::pos()
+    let total = len(toks)
     recur start..total as idx, 0 as depth, false as in_bracket {
-        let k = p.tokens[idx].kind
+        let k = toks[idx].kind
         if k == Kind::Eof || (depth == 0 && k == close_kind) {
             return false
         }
@@ -301,8 +307,8 @@ pub fn looks_like_mapped_clause(via p: Parser, close: str) -> bool {
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
                 let next_d = if depth > 0 { depth - 1 } else { 0 }
                 if next_d == 0 && k == Kind::RightBracket {
-                    let after = Cursor::skip_newlines_from(ref p.cur, idx + 1)
-                    kind_at(p, after) == Some(Kind::Colon)
+                    let after = State::skip_newlines_from(idx + 1)
+                    kind_at(after) == Some(Kind::Colon)
                 } else {
                     recur(idx + 1, next_d, true)
                 }
@@ -315,11 +321,12 @@ pub fn looks_like_mapped_clause(via p: Parser, close: str) -> bool {
 }
 
 -- Depth-0 prescan inside `[...]` type brackets looking for `:` (map) or `;` (dual-slot sized array).
-pkg fn prescan_bracket_type(via p: Parser) -> BracketScan {
-    let start = Cursor::pos(ref p.cur)
-    let total = len(p.tokens)
+pkg fn prescan_bracket_type() @Parse -> BracketScan {
+    let toks = Parse::tokens()
+    let start = Parse::pos()
+    let total = len(toks)
     recur start..total as idx, 0 as p_depth, 0 as a_depth {
-        let k = p.tokens[idx].kind
+        let k = toks[idx].kind
         if p_depth == 0 && a_depth == 0 && k == Kind::RightBracket {
             return BracketScan::(.{ has_colon: false })
         }
@@ -340,19 +347,20 @@ pkg fn prescan_bracket_type(via p: Parser) -> BracketScan {
     }
 }
 
-fn is_generic_call_after_lt(via p: Parser, lt_pos: int) -> bool {
-    let total = len(p.tokens)
+fn is_generic_call_after_lt(lt_pos: int) @Parse -> bool {
+    let toks = Parse::tokens()
+    let total = len(toks)
     let start = lt_pos + 1
     if !in(start, 0..total) {
         return false
     }
     recur start..total as idx, 1 as a_depth {
-        match p.tokens[idx].kind {
+        match toks[idx].kind {
             Kind::Lt -> recur(idx + 1, a_depth + 1)
             Kind::Gt -> {
                 let next_d = a_depth - 1
                 if next_d == 0 {
-                    let nk = kind_at(p, idx + 1)
+                    let nk = kind_at(idx + 1)
                     nk == Some(Kind::LeftParen) || nk == Some(Kind::ColonColon)
                 } else {
                     recur(idx + 1, next_d)
@@ -398,15 +406,16 @@ fn is_paren_expr_op_kind(k: Kind) -> bool {
 }
 
 -- Depth-0 prescan inside `(...)` type parentheses to distinguish tuples, static exprs, and grouped types.
-pkg fn prescan_paren_type(via p: Parser, pattern: bool) -> ParenScan {
-    let first_pos = Cursor::pos(ref p.cur)
-    let total = len(p.tokens)
+pkg fn prescan_paren_type(pattern: bool) @Parse -> ParenScan {
+    let toks = Parse::tokens()
+    let first_pos = Parse::pos()
+    let total = len(toks)
     var has_comma = false
     var has_expr_op = false
     var has_type_only = false
     var depth = 0
     recur first_pos..total as idx {
-        let Some(tok) = p.tokens?[idx] else {
+        let Some(tok) = toks?[idx] else {
             return ParenScan::(.{ has_comma, has_expr_op, has_type_only })
         }
         if (depth == 0 && tok.kind == Kind::RightParen) || tok.kind == Kind::Eof {
@@ -424,15 +433,14 @@ pkg fn prescan_paren_type(via p: Parser, pattern: bool) -> ParenScan {
                 is_paren_expr_op_kind(tok.kind) -> {
                     has_expr_op = true
                 }
-                tok.kind == Kind::Caret &&
-                    !glue_at(p, idx, Kind::Caret, Kind::Keyword(Kw::Mut)) -> {
+                tok.kind == Kind::Caret && !glue_at(idx, Kind::Caret, Kind::Keyword(Kw::Mut)) -> {
                     has_expr_op = true
                 }
-                tok.kind == Kind::Bang && !glue_at(p, idx, Kind::Bang, Kind::Lt) -> {
+                tok.kind == Kind::Bang && !glue_at(idx, Kind::Bang, Kind::Lt) -> {
                     has_expr_op = true
                 }
                 tok.kind == Kind::Minus -> {
-                    let nk = kind_at(p, idx + 1)
+                    let nk = kind_at(idx + 1)
                     let is_neg_lit = idx == first_pos &&
                         (nk == Some(Kind::Int) || (pattern && nk == Some(Kind::Float)))
                     if !is_neg_lit {
@@ -440,7 +448,7 @@ pkg fn prescan_paren_type(via p: Parser, pattern: bool) -> ParenScan {
                     }
                 }
                 tok.kind == Kind::Lt || tok.kind == Kind::Gt -> {
-                    let prev_k = if idx > first_pos { kind_at(p, idx - 1) } else { None }
+                    let prev_k = if idx > first_pos { kind_at(idx - 1) } else { None }
                     let prev_pascal_or_bang = prev_k == Some(Kind::Ident(IdentKind::Pascal)) ||
                         prev_k == Some(Kind::Bang)
                     if tok.kind == Kind::Lt && tok.tight_left && prev_pascal_or_bang {
@@ -449,7 +457,7 @@ pkg fn prescan_paren_type(via p: Parser, pattern: bool) -> ParenScan {
                     }
                     if tok.kind == Kind::Lt && tok.tight_left &&
                         prev_k == Some(Kind::Ident(IdentKind::Value)) &&
-                        is_generic_call_after_lt(p, idx) {
+                        is_generic_call_after_lt(idx) {
                         has_expr_op = true
                         depth += 1
                         recur(idx + 1)

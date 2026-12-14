@@ -833,7 +833,7 @@ impl<'a> SpecContext<'a> {
             specs_per_fn: HashMap::new(),
             used_symbols,
             added_blocks: 0,
-            max_added_blocks: orig_blocks.max(MIN_ADDED_BLOCKS_BUDGET),
+            max_added_blocks: (orig_blocks * 2).max(MIN_ADDED_BLOCKS_BUDGET),
             worklist: VecDeque::new(),
             ev_shapes: HashMap::new(),
             changed: false,

@@ -1,41 +1,61 @@
 -- Public entry points for the self-hosted Ril v0.1.0 parser.
 
-use pkg/ast/arena
 use pkg/ast/arena::(Ast)
 use pkg/diag::(Diagnostic)
 use pkg/parser/cursor
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/parse_stmt
 use pkg/parser/state
-use pkg/parser/state::(DeclContext)
+use pkg/parser/state::(DeclContext, Parse)
 use pkg/spans::(SourceFile)
 use pkg/token::(Token)
 
 -- Result of parsing with error recovery enabled.
-pub type ParseOutput = .{
-    ast: Ast,
-    diagnostics: []Diagnostic,
-}
+pub type ParseOutput = State::ParseOutput
 
 -- Infers `FileKind::Executable` vs `FileKind::Module` from top-level tokens.
 pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     Cursor::infer_file_kind(source, tokens)
 }
 
--- Parses a tokenized source file strictly, returning the first syntax error on failure.
-pub fn parse(source: SourceFile, tokens: []Token, kind: FileKind) -> new !<Ast, Diagnostic> {
+fn run_parse(
+    source: SourceFile,
+    tokens: []Token,
+    kind: FileKind,
+    recover: bool,
+) -> new ParseOutput {
     let context = if kind == FileKind::Snippet {
         DeclContext::Snippet
     } else {
         DeclContext::Module
     }
-    let done = {
-        let mut p = State::new_parser(source, tokens, kind, false)
-        let items = ParseStmt::parse_sequence(mut p, None, context)?
-        Arena::extend_items(mut p.ast, items)
-        p
+    let mut handle = State::new_parser(source, tokens, kind, recover)
+    let parsed_items = with {
+        Parse = mut handle
+        match ParseStmt::parse_sequence(None, context) {
+            Ok(items) -> Some(items)
+            Err(diag) -> {
+                Parse::push_diag(diag)
+                None
+            }
+        }
     }
-    Ok(done.ast)
+    if let Some(items) = parsed_items {
+        -- lint: allow(may_diverge) -- ParserHandle::extend_items appends finite top-level items
+        handle.extend_items(ref items)
+    }
+    -- lint: allow(may_diverge) -- ParserHandle::finish snapshots bounded AST arena
+    handle.finish()
+}
+
+-- Parses a tokenized source file strictly, returning the first syntax error on failure.
+pub fn parse(source: SourceFile, tokens: []Token, kind: FileKind) -> new !<Ast, Diagnostic> {
+    let out = run_parse(source, tokens, kind, false)
+    if len(out.diagnostics) > 0 {
+        Err(out.diagnostics[0])
+    } else {
+        Ok(out.ast)
+    }
 }
 
 -- Parses a tokenized source file with error recovery, collecting all diagnostics.
@@ -44,18 +64,5 @@ pub fn parse_with_recovery(
     tokens: []Token,
     kind: FileKind,
 ) -> new ParseOutput {
-    let context = if kind == FileKind::Snippet {
-        DeclContext::Snippet
-    } else {
-        DeclContext::Module
-    }
-    let done = {
-        let mut p = State::new_parser(source, tokens, kind, true)
-        match ParseStmt::parse_sequence(mut p, None, context) {
-            Ok(items) -> Arena::extend_items(mut p.ast, items)
-            Err(diag) -> Array::push(mut p.diagnostics, diag)
-        }
-        p
-    }
-    ParseOutput.{ ast: done.ast, diagnostics: done.diagnostics }
+    run_parse(source, tokens, kind, true)
 }

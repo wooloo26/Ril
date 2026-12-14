@@ -9,7 +9,7 @@ const SMALL_CALLEE_BLOCKS: usize = 20;
 const MAX_CALLER_BLOCKS: usize = 600;
 const ALWAYS_INLINE_MAX_BLOCKS: usize = 120;
 const CLOSURE_INLINE_MAX_BLOCKS: usize = 60;
-const CLOSURE_FACTORY_MAX_BLOCKS: usize = 96;
+const CLOSURE_FACTORY_MAX_BLOCKS: usize = 256;
 
 /// Runs closure devirtualization, dead closure op elimination, and unwind-safe MIR inlining.
 pub(crate) fn inline_program(program: &mut Program) {

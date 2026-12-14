@@ -3,7 +3,6 @@
 
 -- Expression, Pratt precedence, call, pipeline, literal, and record parsing for the self-hosted Ril parser.
 
-use pkg/ast/arena
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, Transfer)
 use pkg/ast/nodes
@@ -17,7 +16,7 @@ use pkg/parser/lookahead
 use pkg/parser/parse_path
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
+use pkg/parser/state::(Angle, ExprContext, Layout, Parse)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
@@ -86,63 +85,61 @@ fn is_static_forbidden_op(op: str) -> bool {
     }
 }
 
-pkg fn parse_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    parse_expression(mut p, 1, State::default_expr_ctx())
+pkg fn parse_expr() @Parse -> new !<ExprId, Diagnostic> {
+    parse_expression(1, State::default_expr_ctx())
 }
 
-pkg fn parse_type_static_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    parse_expression(mut p, 3, ExprContext::(.{ static_only: true }))
+pkg fn parse_type_static_expr() @Parse -> new !<ExprId, Diagnostic> {
+    parse_expression(3, ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_range_bound_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    parse_expression(mut p, 9, ExprContext::(.{ static_only: true }))
+pkg fn parse_range_bound_expr() @Parse -> new !<ExprId, Diagnostic> {
+    parse_expression(9, ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_static_unary(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    State::enter_nested(mut p)?
+pkg fn parse_static_unary() @Parse -> new !<ExprId, Diagnostic> {
+    State::enter_nested()?
     defer {
-        State::exit_nested(mut p)
+        State::exit_nested()
     }
-    parse_prefix(mut p, ExprContext::(.{ static_only: true }))
+    parse_prefix(ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_expression(mut p: Parser, min: int, context: ExprContext)
-    -> new !<ExprId, Diagnostic> {
-    State::enter_nested(mut p)?
+pkg fn parse_expression(min: int, context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+    State::enter_nested()?
     defer {
-        State::exit_nested(mut p)
+        State::exit_nested()
     }
-    parse_expr_inner(mut p, min, context)
+    parse_expr_inner(min, context)
 }
 
-fn parse_expr_inner(mut p: Parser, min: int, context: ExprContext) -> new !<ExprId, Diagnostic> {
-    State::layout(mut p)
-    let left = parse_prefix(mut p, context)?
-    parse_expr_tail(mut p, left, min, context)
+fn parse_expr_inner(min: int, context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+    State::layout()
+    let left = parse_prefix(context)?
+    parse_expr_tail(left, min, context)
 }
 
 pkg fn parse_expr_tail(
-    mut p: Parser,
     init_left: ExprId,
     min: int,
     context: ExprContext,
-) -> new !<ExprId, Diagnostic> {
+) @Parse -> new !<ExprId, Diagnostic> {
     var left = init_left
     var previous_nonassoc: ?int = None
     recur @diverge {
         if !context.static_only {
-            State::layout(mut p)
-            State::continue_lines(mut p, \ref pr, idx -> {
-                State::is_token_kind_at(ref pr, idx, Kind::PipeGt) ||
-                    State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::As)) ||
-                    Cursor::is_glue_at(pr.tokens, idx, Kind::Question, Kind::Question)
+            State::layout()
+            State::continue_lines(\idx -> {
+                State::is_token_kind_at(idx, Kind::PipeGt) ||
+                    State::is_token_kind_at(idx, Kind::Keyword(Kw::As)) ||
+                    Cursor::is_glue_at(Parse::tokens(), idx, Kind::Question, Kind::Question)
             })
         }
-        if (context.angle && State::at_kind(ref p, Kind::Gt)) ||
-            (context.stop_at_as && State::at_kind(ref p, Kind::Keyword(Kw::As))) {
+        if (context.angle && State::at_kind(Kind::Gt)) ||
+            (context.stop_at_as && State::at_kind(Kind::Keyword(Kw::As))) {
             return Ok(left)
         }
-        let Some(op_str, op_count) = State::peek_binary_op(ref p) else {
+        let Some(op_str, op_count) = State::peek_binary_op() else {
             return Ok(left)
         }
         if context.static_only && is_static_forbidden_op(op_str) {
@@ -156,25 +153,25 @@ pkg fn parse_expr_tail(
         }
         if previous_nonassoc == Some(power) {
             let code = if power == 1 { Code::E0701 } else { Code::E0120 }
-            let end_sp = match State::peek_token(ref p, op_count - 1) {
+            let end_sp = match State::peek_token(op_count - 1) {
                 Some(t) -> t.span
-                None -> State::cur_span(ref p)
+                None -> State::cur_span()
             }
             return Err(Diag::error(
                 code,
-                Spans::join(State::cur_span(ref p), end_sp),
+                Spans::join(State::cur_span(), end_sp),
                 "non-associative operators require parentheses",
             ))
         }
         previous_nonassoc = if assoc == Assoc::Non { Some(power) } else { None }
         let safe_count = if op_count < 1 { 1 } else { op_count }
-        let op_span = State::bump_tokens(mut p, safe_count)
+        let op_span = State::bump_tokens(safe_count)
         let op = Ids::spanned(op_str, op_span)
-        State::skip_lines(mut p)
-        let start = Arena::expr(ref p.ast, left).span
+        State::skip_lines()
+        let start = Parse::expr(left).span
         let node = match op_str {
-            "as" -> Expr::Cast(left, Ty::parse_type_prefix(mut p, false)?)
-            "|>" -> parse_pipe_rhs(mut p, left, op_span, context)?
+            "as" -> Expr::Cast(left, Ty::parse_type_prefix(false)?)
+            "|>" -> parse_pipe_rhs(left, op_span, context)?
             ".." | "..=" -> {
                 if !context.allow_range && !context.slice && !context.in_range {
                     return Err(Diag::error(
@@ -184,11 +181,10 @@ pkg fn parse_expr_tail(
                     ))
                 }
                 let inclusive = op_str == "..="
-                let at_open_end = (context.slice && State::is_text(ref p, "]")) ||
+                let at_open_end = (context.slice && State::is_text("]")) ||
                     (context.in_range &&
-                        (State::is_text(ref p, ")") || State::is_text(ref p, ",") ||
-                            (context.angle &&
-                                (State::at_end(ref p, ">") || State::is_text(ref p, "->")))))
+                        (State::is_text(")") || State::is_text(",") ||
+                            (context.angle && (State::at_end(">") || State::is_text("->")))))
                 let end = if at_open_end {
                     if inclusive && !context.slice {
                         return Err(Diag::error(
@@ -199,15 +195,15 @@ pkg fn parse_expr_tail(
                     }
                     None
                 } else {
-                    Some(parse_expression(mut p, power + 1, context)?)
+                    Some(parse_expression(power + 1, context)?)
                 }
                 Expr::RangeExpr(Some(left), end, inclusive)
             }
             _ -> {
                 let next_min = if assoc == Assoc::Right { power } else { power + 1 }
-                let right = parse_expression(mut p, next_min, context)?
+                let right = parse_expression(next_min, context)?
                 if op_str == "??" {
-                    let rnode = Arena::expr(ref p.ast, right)
+                    let rnode = Parse::expr(right)
                     match rnode.value {
                         Expr::TransferExpr(..) ->
                             return Err(Diag::error(
@@ -221,127 +217,118 @@ pkg fn parse_expr_tail(
                 Expr::Binary(op, left, right)
             }
         }
-        left = Arena::add_expr(mut p.ast, State::join_last(ref p, start), node)
+        left = Parse::add_expr(State::join_last(start), node)
         if power == PREC_PIPE {
-            left = parse_postfix(mut p, left, true, context)?
+            left = parse_postfix(left, true, context)?
         }
         recur()
     }
 }
 
-fn eat_tight_propagate(mut p: Parser) -> bool {
-    if State::tight_kind(ref p, Kind::Question) &&
-        !State::at_glue(ref p, Kind::Question, Kind::Question) &&
-        !State::at_glue(ref p, Kind::Question, Kind::Dot) &&
-        !State::at_glue(ref p, Kind::Question, Kind::LeftBracket) {
-        let _ = State::bump_span(mut p)
+fn eat_tight_propagate() @Parse -> bool {
+    if State::tight_kind(Kind::Question) && !State::at_glue(Kind::Question, Kind::Question) &&
+        !State::at_glue(Kind::Question, Kind::Dot) &&
+        !State::at_glue(Kind::Question, Kind::LeftBracket) {
+        let _ = State::bump_span()
         true
     } else {
         false
     }
 }
 
-fn parse_prefix(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> {
-    let next_is_if_or_match = match State::peek_token(ref p, 1) {
+fn parse_prefix(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+    let next_is_if_or_match = match State::peek_token(1) {
         Some(t) -> t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match)
         None -> false
     }
-    if !context.static_only && State::at_kind(ref p, Kind::Keyword(Kw::Meta)) &&
-        !next_is_if_or_match {
-        let tok_sp = State::bump_span(mut p)
-        if State::tight_text(ref p, "(") {
-            if Lookahead::meta_paren_followed_by_brace(ref p, Cursor::pos(ref p.cur)) {
-                let _ = State::open_delim(mut p, "(", ")", Layout::List)?
+    if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_if_or_match {
+        let tok_sp = State::bump_span()
+        if State::tight_text("(") {
+            if Lookahead::meta_paren_followed_by_brace(Parse::pos()) {
+                let _ = State::open_delim("(", ")", Layout::List)?
                 let deps = State::parse_list(
-                    mut p,
                     ")",
-                    \mut pr -> State::parse_name(mut pr, None, false),
+                    \-> State::parse_name(None, false),
                 )?
-                State::skip_lines(mut p)
-                let body = Control::parse_block(mut p)?
-                return Ok(Arena::add_expr(
-                    mut p.ast,
-                    State::join_last(ref p, tok_sp),
+                State::skip_lines()
+                let body = Control::parse_block()?
+                return Ok(Parse::add_expr(
+                    State::join_last(tok_sp),
                     Expr::MetaBlock(deps, body),
                 ))
             }
             return Err(Diag::error(
                 Code::E0120,
-                State::cur_span(ref p),
+                State::cur_span(),
                 "meta expression requires whitespace before '('; tight 'meta(...)' is reserved for declaration metadata",
             ))
         }
-        State::skip_lines(mut p)
-        let value = parse_expression(mut p, PREC_UNARY, context)?
-        return Ok(Arena::add_expr(
-            mut p.ast,
-            State::join_last(ref p, tok_sp),
+        State::skip_lines()
+        let value = parse_expression(PREC_UNARY, context)?
+        return Ok(Parse::add_expr(
+            State::join_last(tok_sp),
             Expr::MetaExpr(value),
         ))
     }
-    if !context.static_only &&
-        (State::at_kind(ref p, Kind::Keyword(Kw::Ref)) || State::at_shared_mut(ref p)) {
-        let (op_str, op_span) = match State::eat_shared_mut(mut p) {
+    if !context.static_only && (State::at_kind(Kind::Keyword(Kw::Ref)) || State::at_shared_mut()) {
+        let (op_str, op_span) = match State::eat_shared_mut() {
             Some(sp) -> ("^mut", sp)
-            None -> ("ref", State::bump_span(mut p))
+            None -> ("ref", State::bump_span())
         }
         let op = Ids::spanned(op_str, op_span)
-        State::skip_lines(mut p)
-        let a = parse_atom(mut p, context)?
-        let value = parse_postfix(mut p, a, true, context)?
-        return Ok(Arena::add_expr(
-            mut p.ast,
-            State::join_last(ref p, op_span),
+        State::skip_lines()
+        let a = parse_atom(context)?
+        let value = parse_postfix(a, true, context)?
+        return Ok(Parse::add_expr(
+            State::join_last(op_span),
             Expr::Unary(op, value),
         ))
     }
-    let cur_k = State::current(ref p).kind
+    let cur_k = State::current().kind
     if cur_k == Kind::Minus || cur_k == Kind::Bang || cur_k == Kind::Tilde {
-        let tok_sp = State::bump_span(mut p)
-        let op = State::owned_name_from_span(ref p, tok_sp)
+        let tok_sp = State::bump_span()
+        let op = State::owned_name_from_span(tok_sp)
         if !context.static_only {
-            State::skip_lines(mut p)
+            State::skip_lines()
         }
         let value = if context.static_only {
-            State::enter_nested(mut p)?
+            State::enter_nested()?
             defer {
-                State::exit_nested(mut p)
+                State::exit_nested()
             }
-            parse_prefix(mut p, context)?
+            parse_prefix(context)?
         } else {
-            parse_expression(mut p, PREC_UNARY, context)?
+            parse_expression(PREC_UNARY, context)?
         }
-        return Ok(Arena::add_expr(
-            mut p.ast,
-            State::join_last(ref p, tok_sp),
+        return Ok(Parse::add_expr(
+            State::join_last(tok_sp),
             Expr::Unary(op, value),
         ))
     }
-    let a = parse_atom(mut p, context)?
-    parse_postfix(mut p, a, true, context)
+    let a = parse_atom(context)?
+    parse_postfix(a, true, context)
 }
 
 fn parse_postfix(
-    mut p: Parser,
     init_value: ExprId,
     propagate: bool,
     context: ExprContext,
-) -> new !<ExprId, Diagnostic> {
+) @Parse -> new !<ExprId, Diagnostic> {
     var value = init_value
     recur @diverge {
         if !context.static_only {
-            State::layout(mut p)
-            State::continue_lines(mut p, \ref pr, idx -> {
-                State::is_token_kind_at(ref pr, idx, Kind::Dot) ||
-                    Cursor::is_glue_at(pr.tokens, idx, Kind::Question, Kind::Dot)
+            State::layout()
+            State::continue_lines(\idx -> {
+                State::is_token_kind_at(idx, Kind::Dot) ||
+                    Cursor::is_glue_at(Parse::tokens(), idx, Kind::Question, Kind::Dot)
             })
         }
-        let start = Arena::expr(ref p.ast, value).span
+        let start = Parse::expr(value).span
         let next_expr: ?Expr = match {
-            State::tight_text(ref p, "(") -> {
-                let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-                let mut args = State::parse_list(mut p, ")", \mut pr -> parse_argument(mut pr))?
-                if !context.static_only && State::is_text(ref p, "\\") {
+            State::tight_text("(") -> {
+                let _ = State::open_delim("(", ")", Layout::List)?
+                let mut args = State::parse_list(")", parse_argument)?
+                if !context.static_only && State::is_text("\\") {
                     Array::push(
                         mut args,
                         Argument.{
@@ -349,49 +336,47 @@ fn parse_postfix(
                             mode: Mode::Plain,
                             mode_span: None,
                             pipe_span: None,
-                            value: parse_closure(mut p, context)?,
+                            value: parse_closure(context)?,
                         },
                     )
                 }
                 Some(Expr::Call(value, args))
             }
-            State::tight_text(ref p, "[") ||
-                (!context.static_only && State::tight_kind(ref p, Kind::Question) &&
-                    State::at_glue(ref p, Kind::Question, Kind::LeftBracket)) -> {
-                let safe = State::eat_kind(mut p, Kind::Question)
-                let _ = State::open_delim(mut p, "[", "]", Layout::List)?
-                State::skip_lines(mut p)
-                let index = parse_index_inner_expr(mut p, context.static_only)?
-                State::skip_lines(mut p)
-                State::close_delim(mut p, "]")?
+            State::tight_text("[") ||
+                (!context.static_only && State::tight_kind(Kind::Question) &&
+                    State::at_glue(Kind::Question, Kind::LeftBracket)) -> {
+                let safe = State::eat_kind(Kind::Question)
+                let _ = State::open_delim("[", "]", Layout::List)?
+                State::skip_lines()
+                let index = parse_index_inner_expr(context.static_only)?
+                State::skip_lines()
+                State::close_delim("]")?
                 Some(Expr::Index(value, index, safe))
             }
-            State::tight_kind(ref p, Kind::ColonColon) &&
-                State::at_glue(ref p, Kind::ColonColon, Kind::Ident(IdentKind::Wildcard)) -> {
-                State::bump_tokens(mut p, 2)
+            State::tight_kind(Kind::ColonColon) &&
+                State::at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard)) -> {
+                State::bump_tokens(2)
                 Some(Expr::Raw(value))
             }
             (!context.static_only &&
-                (State::at_kind(ref p, Kind::Dot) ||
-                    State::at_glue(ref p, Kind::Question, Kind::Dot))) ||
-                (context.static_only && State::tight_kind(ref p, Kind::Dot)) -> {
-                let safe = match State::eat_glue(mut p, Kind::Question, Kind::Dot) {
+                (State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot))) ||
+                (context.static_only && State::tight_kind(Kind::Dot)) -> {
+                let safe = match State::eat_glue(Kind::Question, Kind::Dot) {
                     Some(_) -> true
                     None -> {
-                        let _ = State::bump_span(mut p)
+                        let _ = State::bump_span()
                         false
                     }
                 }
                 if !context.static_only {
-                    State::skip_lines(mut p)
+                    State::skip_lines()
                 }
-                let (first, second) = parse_members(mut p, false)?
+                let (first, second) = parse_members(false)?
                 match second {
                     Some(sec) -> {
-                        let first_end = member_span(first, p.last)
+                        let first_end = member_span(first, Parse::last())
                         value =
-                            Arena::add_expr(
-                                mut p.ast,
+                            Parse::add_expr(
                                 Spans::join(start, first_end),
                                 Expr::MemberExpr(value, first, safe),
                             )
@@ -400,18 +385,18 @@ fn parse_postfix(
                     None -> Some(Expr::MemberExpr(value, first, safe))
                 }
             }
-            !context.static_only && State::tight_text(ref p, ".{{") -> {
-                match Arena::expr(ref p.ast, value).value {
-                    Expr::PathExpr(name) -> Some(parse_record_or_mapped(mut p, Some(name))?)
+            !context.static_only && State::tight_text(".{{") -> {
+                match Parse::expr(value).value {
+                    Expr::PathExpr(name) -> Some(parse_record_or_mapped(Some(name))?)
                     _ -> None
                 }
             }
-            !context.static_only && propagate && eat_tight_propagate(mut p) -> {
-                let op = Ids::spanned("?", State::last_span(ref p))
+            !context.static_only && propagate && eat_tight_propagate() -> {
+                let op = Ids::spanned("?", State::last_span())
                 Some(Expr::Unary(op, value))
             }
-            !context.static_only && State::is_text(ref p, "\\") -> {
-                let cl = parse_closure(mut p, context)?
+            !context.static_only && State::is_text("\\") -> {
+                let cl = parse_closure(context)?
                 Some(Expr::Call(
                     value,
                     [
@@ -429,7 +414,7 @@ fn parse_postfix(
         }
         match next_expr {
             Some(ex) -> {
-                value = Arena::add_expr(mut p.ast, State::join_last(ref p, start), ex)
+                value = Parse::add_expr(State::join_last(start), ex)
                 recur()
             }
             None -> return Ok(value)
@@ -437,26 +422,26 @@ fn parse_postfix(
     }
 }
 
-pkg fn has_word_before_colon(via p: Parser) -> bool {
-    let has_word = Token::kind_word(State::current(p).kind) != None
-    let next_colon = match State::peek_token(p, 1) {
+pkg fn has_word_before_colon() @Parse -> bool {
+    let has_word = Token::kind_word(State::current().kind) != None
+    let next_colon = match State::peek_token(1) {
         Some(t) -> t.kind == Kind::Colon
         None -> false
     }
     has_word && next_colon
 }
 
-fn parse_argument(mut p: Parser) -> new !<Argument, Diagnostic> {
-    let name = if has_word_before_colon(ref p) {
-        let n = State::parse_name(mut p, Some(Word::Value), false)?
-        State::require_text(mut p, ":")?
-        State::skip_lines(mut p)
+fn parse_argument() @Parse -> new !<Argument, Diagnostic> {
+    let name = if has_word_before_colon() {
+        let n = State::parse_name(Some(Word::Value), false)?
+        State::require_text(":")?
+        State::skip_lines()
         Some(n)
     } else {
         None
     }
-    let (mode, mode_span) = State::parse_mode_spanned(mut p, State::arg_modes())
-    Ok(Argument.{ name, mode, mode_span, pipe_span: None, value: parse_expr(mut p)? })
+    let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
+    Ok(Argument.{ name, mode, mode_span, pipe_span: None, value: parse_expr()? })
 }
 
 fn all_ascii_digits(s: str) -> bool {
@@ -474,17 +459,17 @@ fn all_ascii_digits(s: str) -> bool {
     }
 }
 
-pkg fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member), Diagnostic> {
-    if State::at_kind(ref p, Kind::LeftParen) {
-        let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-        let expr = parse_expr(mut p)?
-        State::skip_lines(mut p)
-        State::close_delim(mut p, ")")?
+pkg fn parse_members(type_member: bool) @Parse -> new !<(Member, ?Member), Diagnostic> {
+    if State::at_kind(Kind::LeftParen) {
+        let _ = State::open_delim("(", ")", Layout::List)?
+        let expr = parse_expr()?
+        State::skip_lines()
+        State::close_delim(")")?
         return Ok(Member::Computed(expr), None)
     }
-    if State::at_kind(ref p, Kind::Int) {
-        let sp = State::cur_span(ref p)
-        let txt = State::text(ref p)
+    if State::at_kind(Kind::Int) {
+        let sp = State::cur_span()
+        let txt = State::text()
         if !all_ascii_digits(txt) {
             return Err(Diag::error(
                 Code::E0120,
@@ -492,12 +477,12 @@ pkg fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member
                 "tuple index must be a plain decimal integer without prefix or underscores",
             ))
         }
-        let bumped = State::bump_span(mut p)
-        return Ok(Member::Index(State::owned_name_from_span(ref p, bumped)), None)
+        let bumped = State::bump_span()
+        return Ok(Member::Index(State::owned_name_from_span(bumped)), None)
     }
-    if State::at_kind(ref p, Kind::Float) {
-        let sp = State::cur_span(ref p)
-        let txt = State::text(ref p)
+    if State::at_kind(Kind::Float) {
+        let sp = State::cur_span()
+        let txt = State::text()
         let Some(first, second) = String::split_once(txt, ".") else {
             return Err(Diag::error(Code::E0120, sp, "tuple index must be a plain decimal integer"))
         }
@@ -508,18 +493,18 @@ pkg fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member
                 "tuple index must be a plain decimal integer without underscores or exponent",
             ))
         }
-        let _ = State::bump_span(mut p)
+        let _ = State::bump_span()
         let first_len = len(String::encode_utf8(first))
         let first_span = Spans::make_span(sp.file, sp.start, sp.start + first_len)
         let second_span = Spans::make_span(sp.file, sp.start + first_len + 1, sp.end)
-        p.last = second_span
+        Parse::set_last(second_span)
         return Ok((
             Member::Index(Ids::spanned(first, first_span)),
             Some(Member::Index(Ids::spanned(second, second_span))),
         ))
     }
     let want_word = if type_member { None } else { Some(Word::Value) }
-    Ok(Member::Name(State::parse_name(mut p, want_word, false)?), None)
+    Ok(Member::Name(State::parse_name(want_word, false)?), None)
 }
 
 pkg fn is_literal_kind(k: Kind) -> bool {
@@ -535,186 +520,184 @@ pkg fn is_literal_kind(k: Kind) -> bool {
     }
 }
 
-fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> {
-    let start = State::cur_span(ref p)
+fn parse_atom(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+    let start = State::cur_span()
     if context.static_only {
-        let k = State::current(ref p).kind
+        let k = State::current().kind
         let expr = match k {
             Kind::LeftParen -> {
-                let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-                State::skip_lines(mut p)
-                if State::is_text(ref p, ")") {
-                    State::close_delim(mut p, ")")?
+                let _ = State::open_delim("(", ")", Layout::List)?
+                State::skip_lines()
+                if State::is_text(")") {
+                    State::close_delim(")")?
                     Expr::Unit
                 } else {
-                    let inner = parse_type_static_expr(mut p)?
-                    State::skip_lines(mut p)
-                    State::close_delim(mut p, ")")?
-                    return Ok(Arena::add_group(mut p.ast, State::join_last(ref p, start), inner))
+                    let inner = parse_type_static_expr()?
+                    State::skip_lines()
+                    State::close_delim(")")?
+                    return Ok(Parse::add_group(State::join_last(start), inner))
                 }
             }
             Kind::Lt -> {
-                let _ = State::open_delim(mut p, "<", ">", Layout::List)?
-                let ty = Ty::parse_type_expr(mut p, false)?
-                State::skip_lines(mut p)
-                State::close_delim(mut p, ">")?
+                let _ = State::open_delim("<", ">", Layout::List)?
+                let ty = Ty::parse_type_expr(false)?
+                State::skip_lines()
+                State::close_delim(">")?
                 Expr::Quote(ty)
             }
-            Kind::Keyword(Kw::In) -> parse_in_expr(mut p)?
-            Kind::StringStart -> return parse_string(mut p)
-            _ if is_literal_kind(k) -> Expr::LiteralExpr(parse_literal(mut p)?)
+            Kind::Keyword(Kw::In) -> parse_in_expr()?
+            Kind::StringStart -> return parse_string()
+            _ if is_literal_kind(k) -> Expr::LiteralExpr(parse_literal()?)
             | Kind::Ident(IdentKind::Pascal)
             | Kind::Ident(IdentKind::Constant)
             | Kind::Ident(IdentKind::Value) ->
-                Expr::PathExpr(ParsePath::parse_path(mut p, Angle::ExprAngle, false)?)
-            _ -> return Err(State::unexpected(ref p, "expected static expression"))
+                Expr::PathExpr(ParsePath::parse_path(Angle::ExprAngle, false)?)
+            _ -> return Err(State::unexpected("expected static expression"))
         }
-        return Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), expr))
+        return Ok(Parse::add_expr(State::join_last(start), expr))
     }
-    let tok_txt = State::text(ref p)
+    let tok_txt = State::text()
     let expr = match {
-        tok_txt == "{{" -> return Control::parse_block(mut p)
-        tok_txt == "\\" -> return parse_closure(mut p, context)
-        tok_txt == "meta" && State::next_text(ref p) == "if" -> {
-            let _ = State::bump_span(mut p)
-            Control::parse_if_expr(mut p, true)?
+        tok_txt == "{{" -> return Control::parse_block()
+        tok_txt == "\\" -> return parse_closure(context)
+        tok_txt == "meta" && State::next_text() == "if" -> {
+            let _ = State::bump_span()
+            Control::parse_if_expr(true)?
         }
-        tok_txt == "meta" && State::next_text(ref p) == "match" -> {
-            let _ = State::bump_span(mut p)
-            Control::parse_match_expr(mut p, true)?
+        tok_txt == "meta" && State::next_text() == "match" -> {
+            let _ = State::bump_span()
+            Control::parse_match_expr(true)?
         }
-        tok_txt == "if" -> Control::parse_if_expr(mut p, false)?
-        tok_txt == "in" -> parse_in_expr(mut p)?
-        tok_txt == "derive" -> parse_derive_expr(mut p)?
-        tok_txt == "recur" -> Control::parse_recur_expr(mut p)?
-        tok_txt == "match" -> Control::parse_match_expr(mut p, false)?
-        tok_txt == "with" -> Control::parse_with_expr(mut p)?
+        tok_txt == "if" -> Control::parse_if_expr(false)?
+        tok_txt == "in" -> parse_in_expr()?
+        tok_txt == "derive" -> parse_derive_expr()?
+        tok_txt == "recur" -> Control::parse_recur_expr()?
+        tok_txt == "match" -> Control::parse_match_expr(false)?
+        tok_txt == "with" -> Control::parse_with_expr()?
         tok_txt == "return" -> {
-            let _ = State::bump_span(mut p)
-            let ck = State::current(ref p).kind
-            let ct = State::text(ref p)
+            let _ = State::bump_span()
+            let ck = State::current().kind
+            let ct = State::text()
             let at_stop = ck == Kind::Newline || ck == Kind::Eof ||
                 match ct {
                     ";" | "," | ")" | "]" | "}}" -> true
                     _ -> false
                 }
-            let val = if !at_stop { Some(parse_expression(mut p, 1, context)?) } else { None }
+            let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
             Expr::TransferExpr(Transfer::Return, val)
         }
         tok_txt == "(" -> {
-            let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-            State::skip_lines(mut p)
-            if Lookahead::looks_like_mapped_clause(ref p, ")") && State::eat_text(mut p, "[") {
+            let _ = State::open_delim("(", ")", Layout::List)?
+            State::skip_lines()
+            if Lookahead::looks_like_mapped_clause(")") && State::eat_text("[") {
                 let iterable = parse_expression(
-                    mut p,
                     1,
                     ExprContext::(.{ stop_at_as: true, allow_range: true }),
                 )?
-                State::require_text(mut p, "as")?
-                let pat = Pat::parse_pattern(mut p, false)?
-                State::require_text(mut p, "]")?
-                State::require_text(mut p, ":")?
-                let val = parse_expr(mut p)?
-                State::skip_lines(mut p)
-                State::close_delim(mut p, ")")?
+                State::require_text("as")?
+                let pat = Pat::parse_pattern(false)?
+                State::require_text("]")?
+                State::require_text(":")?
+                let val = parse_expr()?
+                State::skip_lines()
+                State::close_delim(")")?
                 Expr::MappedTuple(pat, iterable, val)
             } else {
-                let elems = State::parse_list(mut p, ")", \mut pr -> parse_expr(mut pr))?
+                let elems = State::parse_list(")", parse_expr)?
                 let n_el = len(elems)
                 match {
                     n_el == 0 -> Expr::Unit
-                    n_el == 1 -> return Ok(Arena::add_group(
-                        mut p.ast,
-                        State::join_last(ref p, start),
+                    n_el == 1 -> return Ok(Parse::add_group(
+                        State::join_last(start),
                         elems[0],
                     ))
                     _ -> Expr::TupleExpr(elems)
                 }
             }
         }
-        tok_txt == "[" -> return parse_collection(mut p)
-        tok_txt == ".{{" -> parse_record_or_mapped(mut p, None)?
+        tok_txt == "[" -> return parse_collection()
+        tok_txt == ".{{" -> parse_record_or_mapped(None)?
         tok_txt == "<" -> {
-            let _ = State::open_delim(mut p, "<", ">", Layout::List)?
-            let ty = Ty::parse_type_expr(mut p, false)?
-            State::skip_lines(mut p)
-            State::close_delim(mut p, ">")?
+            let _ = State::open_delim("<", ">", Layout::List)?
+            let ty = Ty::parse_type_expr(false)?
+            State::skip_lines()
+            State::close_delim(">")?
             Expr::Quote(ty)
         }
         tok_txt == "..." -> {
-            let _ = State::bump_span(mut p)
+            let _ = State::bump_span()
             Expr::Hole
         }
-        State::at_kind(ref p, Kind::StringStart) -> return parse_string(mut p)
-        _ -> parse_atom_fallback(mut p)?
+        State::at_kind(Kind::StringStart) -> return parse_string()
+        _ -> parse_atom_fallback()?
     }
-    Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), expr))
+    Ok(Parse::add_expr(State::join_last(start), expr))
 }
 
-fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
-    let k = State::current(ref p).kind
+fn parse_atom_fallback() @Parse -> new !<Expr, Diagnostic> {
+    let k = State::current().kind
     match k {
-        _ if is_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal(mut p)?))
+        _ if is_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal()?))
         Kind::Ident(IdentKind::Wildcard) ->
             Err(Diag::error(
                 Code::E0120,
-                State::cur_span(ref p),
+                State::cur_span(),
                 "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
             ))
         Kind::Keyword(Kw::Let) ->
             Err(Diag::error(
                 Code::E0120,
-                State::cur_span(ref p),
+                State::cur_span(),
                 "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
             ))
         | Kind::Ident(IdentKind::Pascal)
         | Kind::Ident(IdentKind::Constant)
         | Kind::Ident(IdentKind::Value)
         | Kind::Primitive(_) -> {
-            let path = ParsePath::parse_path(mut p, Angle::ExprAngle, true)?
-            if State::is_text(ref p, "::") && State::next_text(ref p) == "(" {
-                if !State::tight_text(ref p, "::") {
+            let path = ParsePath::parse_path(Angle::ExprAngle, true)?
+            if State::is_text("::") && State::next_text() == "(" {
+                if !State::tight_text("::") {
                     return Err(Diag::error(
                         Code::E0120,
-                        State::cur_span(ref p),
+                        State::cur_span(),
                         "nominal wrap requires tightly attached '::('",
                     ))
                 }
-                let _ = State::bump_span(mut p)
-                if !State::tight_text(ref p, "(") {
+                let _ = State::bump_span()
+                if !State::tight_text("(") {
                     return Err(Diag::error(
                         Code::E0120,
-                        State::cur_span(ref p),
+                        State::cur_span(),
                         "nominal wrap requires tightly attached '::('",
                     ))
                 }
-                let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-                let args = State::parse_list(mut p, ")", \mut pr -> parse_argument(mut pr))?
+                let _ = State::open_delim("(", ")", Layout::List)?
+                let args = State::parse_list(")", parse_argument)?
                 return Ok(Expr::Wrap(path, args))
             }
-            if State::is_text(ref p, "::") && State::next_text(ref p) == "[" {
-                if !State::tight_text(ref p, "::") {
+            if State::is_text("::") && State::next_text() == "[" {
+                if !State::tight_text("::") {
                     return Err(Diag::error(
                         Code::E0120,
-                        State::cur_span(ref p),
+                        State::cur_span(),
                         "dynamic member lookup requires tightly attached '::['",
                     ))
                 }
-                let _ = State::bump_span(mut p)
-                if !State::tight_text(ref p, "[") {
+                let _ = State::bump_span()
+                if !State::tight_text("[") {
                     return Err(Diag::error(
                         Code::E0120,
-                        State::cur_span(ref p),
+                        State::cur_span(),
                         "dynamic member lookup requires tightly attached '::['",
                     ))
                 }
-                let _ = State::open_delim(mut p, "[", "]", Layout::List)?
-                let member = parse_expr(mut p)?
-                State::skip_lines(mut p)
-                State::close_delim(mut p, "]")?
-                let args = if State::tight_text(ref p, "(") {
-                    let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-                    Some(State::parse_list(mut p, ")", \mut pr -> parse_argument(mut pr))?)
+                let _ = State::open_delim("[", "]", Layout::List)?
+                let member = parse_expr()?
+                State::skip_lines()
+                State::close_delim("]")?
+                let args = if State::tight_text("(") {
+                    let _ = State::open_delim("(", ")", Layout::List)?
+                    Some(State::parse_list(")", parse_argument)?)
                 } else {
                     None
                 }
@@ -722,162 +705,157 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
             }
             Ok(Expr::PathExpr(path))
         }
-        _ -> Err(State::unexpected(ref p, "expected expression"))
+        _ -> Err(State::unexpected("expected expression"))
     }
 }
 
-fn parse_in_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
-    let _ = State::bump_span(mut p)
-    if !State::tight_text(ref p, "(") {
+fn parse_in_expr() @Parse -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span()
+    if !State::tight_text("(") {
         return Err(Diag::error(
             Code::E0120,
-            State::cur_span(ref p),
+            State::cur_span(),
             "'in' requires tightly attached '(' as 'in(value, target)'",
         ))
     }
-    let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-    State::skip_lines(mut p)
-    let value = parse_expr(mut p)?
-    State::skip_lines(mut p)
-    State::require_text(mut p, ",")?
-    State::skip_lines(mut p)
-    let target = parse_in_target(mut p)?
-    State::skip_lines(mut p)
-    let _ = State::eat_text(mut p, ",")
-    State::skip_lines(mut p)
-    State::close_delim(mut p, ")")?
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    let value = parse_expr()?
+    State::skip_lines()
+    State::require_text(",")?
+    State::skip_lines()
+    let target = parse_in_target()?
+    State::skip_lines()
+    let _ = State::eat_text(",")
+    State::skip_lines()
+    State::close_delim(")")?
     Ok(Expr::InExpr(value, target, None))
 }
 
-fn parse_in_expr_piped(mut p: Parser, value: ExprId, pipe_span: Span) -> new !<Expr, Diagnostic> {
-    let _ = State::bump_span(mut p)
-    if !State::tight_text(ref p, "(") {
+fn parse_in_expr_piped(value: ExprId, pipe_span: Span) @Parse -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span()
+    if !State::tight_text("(") {
         return Err(Diag::error(
             Code::E0120,
-            State::cur_span(ref p),
+            State::cur_span(),
             "piped 'in' requires tightly attached '(' as 'value |> in(target)'",
         ))
     }
-    let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-    State::skip_lines(mut p)
-    let target = parse_in_target(mut p)?
-    State::skip_lines(mut p)
-    let _ = State::eat_text(mut p, ",")
-    State::skip_lines(mut p)
-    State::close_delim(mut p, ")")?
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    let target = parse_in_target()?
+    State::skip_lines()
+    let _ = State::eat_text(",")
+    State::skip_lines()
+    State::close_delim(")")?
     Ok(Expr::InExpr(value, target, Some(pipe_span)))
 }
 
-fn parse_derive_draft_name(mut p: Parser, message: str) -> new !<Name, Diagnostic> {
-    let ck = State::current(ref p).kind
+fn parse_derive_draft_name(message: str) @Parse -> new !<Name, Diagnostic> {
+    let ck = State::current().kind
     if ck == Kind::Ident(IdentKind::Value) || ck == Kind::Ident(IdentKind::Wildcard) {
-        let (txt, sp) = State::bump_text_span(mut p)
+        let (txt, sp) = State::bump_text_span()
         Ok(Name::(.{ value: txt, span: sp }))
     } else {
-        Err(Diag::error(Code::E0120, State::cur_span(ref p), message))
+        Err(Diag::error(Code::E0120, State::cur_span(), message))
     }
 }
 
-fn parse_derive_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
-    let _ = State::bump_span(mut p)
-    if State::tight_text(ref p, "(") {
-        let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-        State::skip_lines(mut p)
-        let base = parse_expr(mut p)?
-        State::skip_lines(mut p)
-        if !State::eat_text(mut p, ",") {
+fn parse_derive_expr() @Parse -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span()
+    if State::tight_text("(") {
+        let _ = State::open_delim("(", ")", Layout::List)?
+        State::skip_lines()
+        let base = parse_expr()?
+        State::skip_lines()
+        if !State::eat_text(",") {
             return Err(Diag::error(
                 Code::E0120,
-                State::cur_span(ref p),
+                State::cur_span(),
                 "derive(...) requires a draft binding name as 'derive(expr, name) {{ ... }}'",
             ))
         }
-        State::skip_lines(mut p)
-        let draft = parse_derive_draft_name(
-            mut p,
-            "expected draft binding name in derive(expr, name)",
-        )?
-        State::skip_lines(mut p)
-        let _ = State::eat_text(mut p, ",")
-        State::skip_lines(mut p)
-        State::close_delim(mut p, ")")?
-        State::skip_lines(mut p)
-        let body = Control::parse_block(mut p)?
+        State::skip_lines()
+        let draft = parse_derive_draft_name("expected draft binding name in derive(expr, name)")?
+        State::skip_lines()
+        let _ = State::eat_text(",")
+        State::skip_lines()
+        State::close_delim(")")?
+        State::skip_lines()
+        let body = Control::parse_block()?
         return Ok(Expr::DeriveExpr(base, draft, body, false, None))
     }
-    if State::is_text(ref p, "(") {
+    if State::is_text("(") {
         return Err(Diag::error(
             Code::E0120,
-            State::cur_span(ref p),
+            State::cur_span(),
             "'derive(...)' requires tightly attached '(' as 'derive(expr, name) {{ ... }}'",
         ))
     }
-    if State::at_kind(ref p, Kind::Ident(IdentKind::Value)) {
-        let (txt, sp) = State::bump_text_span(mut p)
+    if State::at_kind(Kind::Ident(IdentKind::Value)) {
+        let (txt, sp) = State::bump_text_span()
         let draft = Name::(.{ value: txt, span: sp })
-        if State::is_text(ref p, ".") || State::is_text(ref p, "[") || State::is_text(ref p, "::") {
+        if State::is_text(".") || State::is_text("[") || State::is_text("::") {
             return Err(Diag::error(
                 Code::E0120,
-                State::cur_span(ref p),
+                State::cur_span(),
                 "shorthand 'derive name {{ ... }}' only accepts a local identifier; use 'derive(expr, draft) {{ ... }}' or 'expr |> derive(draft) {{ ... }}'",
             ))
         }
         let seg = Nodes::make_segment(draft, [])
         let path = Nodes::make_path([seg], sp)
-        let base = Arena::add_expr(mut p.ast, sp, Expr::PathExpr(path))
-        State::skip_lines(mut p)
-        let body = Control::parse_block(mut p)?
+        let base = Parse::add_expr(sp, Expr::PathExpr(path))
+        State::skip_lines()
+        let body = Control::parse_block()?
         return Ok(Expr::DeriveExpr(base, draft, body, true, None))
     }
     Err(Diag::error(
         Code::E0120,
-        State::cur_span(ref p),
+        State::cur_span(),
         "expected local identifier or '(expr, name)' after 'derive'",
     ))
 }
 
 fn parse_derive_expr_piped(
-    mut p: Parser,
     base: ExprId,
     pipe_span: Span,
-) -> new !<Expr, Diagnostic> {
-    let _ = State::bump_span(mut p)
-    if !State::tight_text(ref p, "(") {
+) @Parse -> new !<Expr, Diagnostic> {
+    let _ = State::bump_span()
+    if !State::tight_text("(") {
         return Err(Diag::error(
             Code::E0120,
-            State::cur_span(ref p),
+            State::cur_span(),
             "piped 'derive' requires tightly attached '(' as 'value |> derive(name) {{ ... }}'",
         ))
     }
-    let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-    State::skip_lines(mut p)
-    let draft = parse_derive_draft_name(mut p, "expected draft binding name in '|> derive(name)'")?
-    State::skip_lines(mut p)
-    let _ = State::eat_text(mut p, ",")
-    State::skip_lines(mut p)
-    State::close_delim(mut p, ")")?
-    State::skip_lines(mut p)
-    let body = Control::parse_block(mut p)?
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    let draft = parse_derive_draft_name("expected draft binding name in '|> derive(name)'")?
+    State::skip_lines()
+    let _ = State::eat_text(",")
+    State::skip_lines()
+    State::close_delim(")")?
+    State::skip_lines()
+    let body = Control::parse_block()?
     Ok(Expr::DeriveExpr(base, draft, body, false, Some(pipe_span)))
 }
 
-fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
-    if State::is_text(ref p, "..") || State::is_text(ref p, "..=") {
-        let (op_txt, op_sp) = State::bump_text_span(mut p)
+fn parse_in_target() @Parse -> new !<InTarget, Diagnostic> {
+    if State::is_text("..") || State::is_text("..=") {
+        let (op_txt, op_sp) = State::bump_text_span()
         let inclusive = op_txt == "..="
-        State::skip_lines(mut p)
-        if State::is_text(ref p, ")") || State::is_text(ref p, ",") {
+        State::skip_lines()
+        if State::is_text(")") || State::is_text(",") {
             return Err(Diag::error(Code::E0120, op_sp, "range target requires at least one bound"))
         }
-        let end = parse_expression(mut p, PREC_RANGE + 1, State::default_expr_ctx())?
-        return Ok(InTarget::RangeTarget(None, Some(end), inclusive, State::join_last(ref p, op_sp)))
+        let end = parse_expression(PREC_RANGE + 1, State::default_expr_ctx())?
+        return Ok(InTarget::RangeTarget(None, Some(end), inclusive, State::join_last(op_sp)))
     }
     let expr = parse_expression(
-        mut p,
         1,
         ExprContext::(.{ allow_range: true, in_range: true }),
     )?
-    let node = Arena::expr(ref p.ast, expr)
+    let node = Parse::expr(expr)
     match node.value {
         Expr::RangeExpr(
             start,
@@ -888,129 +866,126 @@ fn parse_in_target(mut p: Parser) -> new !<InTarget, Diagnostic> {
     }
 }
 
-fn parse_record_or_mapped(mut p: Parser, name: ?Path) -> new !<Expr, Diagnostic> {
-    let _ = State::open_delim(mut p, ".{{", "}}", Layout::List)?
-    State::skip_lines(mut p)
-    if Lookahead::looks_like_mapped_clause(ref p, "}}") {
-        let cp = State::checkpoint(mut p)
-        match ParsePath::parse_storage(mut p, false) {
+fn parse_record_or_mapped(name: ?Path) @Parse -> new !<Expr, Diagnostic> {
+    let _ = State::open_delim(".{{", "}}", Layout::List)?
+    State::skip_lines()
+    if Lookahead::looks_like_mapped_clause("}}") {
+        let cp = State::checkpoint()
+        match ParsePath::parse_storage(false) {
             Ok(storage) -> {
-                if State::eat_text(mut p, "[") {
-                    State::commit(mut p, cp)
+                if State::eat_text("[") {
+                    State::commit(cp)
                     let iterable = parse_expression(
-                        mut p,
                         1,
                         ExprContext::(.{ stop_at_as: true, allow_range: true }),
                     )?
-                    State::require_text(mut p, "as")?
-                    let pat = Pat::parse_pattern(mut p, false)?
-                    State::require_text(mut p, "]")?
-                    State::require_text(mut p, ":")?
-                    let val = parse_expr(mut p)?
-                    State::skip_lines(mut p)
-                    State::close_delim(mut p, "}}")?
+                    State::require_text("as")?
+                    let pat = Pat::parse_pattern(false)?
+                    State::require_text("]")?
+                    State::require_text(":")?
+                    let val = parse_expr()?
+                    State::skip_lines()
+                    State::close_delim("}}")?
                     return Ok(Expr::MappedRecord(name, storage, pat, iterable, val))
                 }
-                State::rollback(mut p, cp)
+                State::rollback(cp)
             }
-            Err(_) -> State::rollback(mut p, cp)
+            Err(_) -> State::rollback(cp)
         }
     }
     let mut fields: []ValueField = []
     var spread: ?ExprId = None
     recur @diverge {
-        if !State::is_text(ref p, "}}") {
-            if State::eat_text(mut p, "..") {
-                spread = Some(parse_expr(mut p)?)
-                State::skip_lines(mut p)
-                let _ = State::eat_text(mut p, ",")
-                State::skip_lines(mut p)
+        if !State::is_text("}}") {
+            if State::eat_text("..") {
+                spread = Some(parse_expr()?)
+                State::skip_lines()
+                let _ = State::eat_text(",")
+                State::skip_lines()
             } else {
-                let storage = ParsePath::parse_storage(mut p, false)?
-                let fname = State::parse_name(mut p, Some(Word::Value), false)?
-                let val = if State::eat_text(mut p, ":") {
-                    Some(parse_expr(mut p)?)
+                let storage = ParsePath::parse_storage(false)?
+                let fname = State::parse_name(Some(Word::Value), false)?
+                let val = if State::eat_text(":") {
+                    Some(parse_expr()?)
                 } else {
                     None
                 }
                 Array::push(mut fields, ValueField.{ name: fname, storage, value: val })
-                State::skip_lines(mut p)
-                if State::eat_text(mut p, ",") {
-                    State::skip_lines(mut p)
+                State::skip_lines()
+                if State::eat_text(",") {
+                    State::skip_lines()
                     recur()
                 }
             }
         }
     }
-    State::close_delim(mut p, "}}")?
+    State::close_delim("}}")?
     Ok(Expr::Record(name, fields, spread))
 }
 
-fn parse_collection(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    let start = State::open_delim(mut p, "[", "]", Layout::List)?
-    State::skip_lines(mut p)
+fn parse_collection() @Parse -> new !<ExprId, Diagnostic> {
+    let start = State::open_delim("[", "]", Layout::List)?
+    State::skip_lines()
     let expr = match {
-        State::eat_text(mut p, ":") -> {
-            State::skip_lines(mut p)
-            State::close_delim(mut p, "]")?
+        State::eat_text(":") -> {
+            State::skip_lines()
+            State::close_delim("]")?
             Expr::MapExpr([])
         }
-        State::is_text(ref p, "]") -> {
-            State::close_delim(mut p, "]")?
+        State::is_text("]") -> {
+            State::close_delim("]")?
             Expr::ArrayExpr([])
         }
         _ -> {
-            let first = parse_expr(mut p)?
-            if State::eat_text(mut p, ":") {
-                let val = parse_expr(mut p)?
+            let first = parse_expr()?
+            if State::eat_text(":") {
+                let val = parse_expr()?
                 let mut entries: [](ExprId, ExprId) = [(first, val)]
-                if State::eat_text(mut p, ",") {
-                    let more = State::parse_list(mut p, "]", \mut pr -> {
-                        let k = parse_expr(mut pr)?
-                        State::require_text(mut pr, ":")?
-                        Ok(k, parse_expr(mut pr)?)
+                if State::eat_text(",") {
+                    let more = State::parse_list("]", \-> {
+                        let k = parse_expr()?
+                        State::require_text(":")?
+                        Ok(k, parse_expr()?)
                     })?
                     Array::extend(mut entries, more)
                 } else {
-                    State::close_delim(mut p, "]")?
+                    State::close_delim("]")?
                 }
                 Expr::MapExpr(entries)
             } else {
                 let mut elems: []ExprId = [first]
-                if State::eat_text(mut p, ",") {
-                    let more = State::parse_list(mut p, "]", \mut pr -> parse_expr(mut pr))?
+                if State::eat_text(",") {
+                    let more = State::parse_list("]", parse_expr)?
                     Array::extend(mut elems, more)
                 } else {
-                    State::close_delim(mut p, "]")?
+                    State::close_delim("]")?
                 }
                 Expr::ArrayExpr(elems)
             }
         }
     }
-    Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), expr))
+    Ok(Parse::add_expr(State::join_last(start), expr))
 }
 
-fn parse_closure(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> {
-    State::enter_nested(mut p)?
+fn parse_closure(context: ExprContext) @Parse -> new !<ExprId, Diagnostic> {
+    State::enter_nested()?
     defer {
-        State::exit_nested(mut p)
+        State::exit_nested()
     }
-    let start = State::cur_span(ref p)
-    State::require_text(mut p, "\\")?
-    let expr = if State::at_kind(ref p, Kind::Dot) ||
-        State::at_glue(ref p, Kind::Question, Kind::Dot) {
+    let start = State::cur_span()
+    State::require_text("\\")?
+    let expr = if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {
         let mut path: [](bool, Member) = []
         recur @diverge {
-            if State::at_kind(ref p, Kind::Dot) ||
-                State::at_glue(ref p, Kind::Question, Kind::Dot) {
-                let safe = match State::eat_glue(mut p, Kind::Question, Kind::Dot) {
+            if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {
+                let safe = match State::eat_glue(Kind::Question, Kind::Dot) {
                     Some(_) -> true
                     None -> {
-                        let _ = State::bump_span(mut p)
+                        let _ = State::bump_span()
                         false
                     }
                 }
-                let (first, second) = parse_members(mut p, false)?
+                let (first, second) = parse_members(false)?
                 Array::push(mut path, (safe, first))
                 if let Some(sec) = second {
                     Array::push(mut path, (false, sec))
@@ -1021,29 +996,29 @@ fn parse_closure(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnosti
         Expr::Accessor(path)
     } else {
         let mut params: []Parameter = []
-        if !is_closure_param_end(State::text(ref p)) {
+        if !is_closure_param_end(State::text()) {
             recur @diverge {
-                Array::push(mut params, Decl::parse_parameter(mut p, false, false)?)
-                if State::eat_text(mut p, ",") && !is_closure_param_end(State::text(ref p)) {
+                Array::push(mut params, Decl::parse_parameter(false, false)?)
+                if State::eat_text(",") && !is_closure_param_end(State::text()) {
                     recur()
                 }
             }
         }
-        let obligations = Decl::parse_obligations(mut p)?
-        State::require_text(mut p, "->")?
-        State::skip_lines(mut p)
-        let body = if State::is_text(ref p, "{{") {
-            Control::parse_block(mut p)?
+        let obligations = Decl::parse_obligations()?
+        State::require_text("->")?
+        State::skip_lines()
+        let body = if State::is_text("{{") {
+            Control::parse_block()?
         } else {
-            parse_expression(mut p, 1, context)?
+            parse_expression(1, context)?
         }
         Expr::Closure(params, obligations, body)
     }
-    Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), expr))
+    Ok(Parse::add_expr(State::join_last(start), expr))
 }
 
-pkg fn parse_literal(mut p: Parser) -> new !<Literal, Diagnostic> {
-    let kind = match State::current(ref p).kind {
+pkg fn parse_literal() @Parse -> new !<Literal, Diagnostic> {
+    let kind = match State::current().kind {
         Kind::Int -> LiteralKind::Int
         Kind::Char -> LiteralKind::Char
         Kind::Float -> LiteralKind::F64
@@ -1051,44 +1026,44 @@ pkg fn parse_literal(mut p: Parser) -> new !<Literal, Diagnostic> {
         Kind::RawString -> LiteralKind::RawString
         Kind::Bytes -> LiteralKind::Bytes
         Kind::RawBytes -> LiteralKind::RawBytes
-        _ -> return Err(State::unexpected(ref p, "expected literal"))
+        _ -> return Err(State::unexpected("expected literal"))
     }
-    let (txt, _) = State::bump_text_span(mut p)
+    let (txt, _) = State::bump_text_span()
     Ok(Literal::(.{ kind, text: txt }))
 }
 
-pkg fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
-    let start = State::bump_span(mut p)
+pkg fn parse_string() @Parse -> new !<ExprId, Diagnostic> {
+    let start = State::bump_span()
     var interpolated = false
     let parts = {
         let mut parts: []StringPart = []
         recur @diverge {
-            match State::current(ref p).kind {
+            match State::current().kind {
                 Kind::StringChunk -> {
-                    let (txt, _) = State::bump_text_span(mut p)
+                    let (txt, _) = State::bump_text_span()
                     Array::push(mut parts, StringPart::Text(txt))
                     recur()
                 }
                 Kind::InterpolationStart -> {
-                    let _ = State::bump_span(mut p)
-                    let expr = parse_expr(mut p)?
-                    if !State::at_kind(ref p, Kind::InterpolationEnd) {
+                    let _ = State::bump_span()
+                    let expr = parse_expr()?
+                    if !State::at_kind(Kind::InterpolationEnd) {
                         return Err(Diag::error(
                             Code::E0112,
-                            State::cur_span(ref p),
+                            State::cur_span(),
                             "expected the end of interpolation",
                         ))
                     }
-                    let _ = State::bump_span(mut p)
+                    let _ = State::bump_span()
                     Array::push(mut parts, StringPart::Interpolation(expr))
                     interpolated = true
                     recur()
                 }
                 Kind::StringEnd -> {
-                    let _ = State::bump_span(mut p)
+                    let _ = State::bump_span()
                     ()
                 }
-                _ -> return Err(State::unexpected(ref p, "expected string continuation"))
+                _ -> return Err(State::unexpected("expected string continuation"))
             }
         }
         parts
@@ -1096,70 +1071,68 @@ pkg fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
     let node = if interpolated {
         Expr::Interpolated(parts)
     } else {
-        let body_span = Spans::make_span(start.file, start.end, p.last.start)
-        let txt = Spans::slice_span(p.source, body_span)
+        let body_span = Spans::make_span(start.file, start.end, Parse::last().start)
+        let txt = Spans::slice_span(Parse::source(), body_span)
         Expr::LiteralExpr(Literal::(.{ kind: LiteralKind::String, text: txt }))
     }
-    Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), node))
+    Ok(Parse::add_expr(State::join_last(start), node))
 }
 
 fn parse_pipe_rhs(
-    mut p: Parser,
     left: ExprId,
     op_span: Span,
     context: ExprContext,
-) -> new !<Expr, Diagnostic> {
+) @Parse -> new !<Expr, Diagnostic> {
     let op_sp = op_span
-    let (mode, mode_span) = State::parse_mode_spanned(mut p, State::arg_modes())
-    if State::is_text(ref p, "in") {
+    let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
+    if State::is_text("in") {
         if mode != Mode::Plain {
-            let err_sp = mode_span ?? State::cur_span(ref p)
+            let err_sp = mode_span ?? State::cur_span()
             return Err(Diag::error(
                 Code::E0120,
                 err_sp,
                 "piped 'in(...)' does not accept an access mode modifier",
             ))
         }
-        return parse_in_expr_piped(mut p, left, op_sp)
+        return parse_in_expr_piped(left, op_sp)
     }
-    if State::is_text(ref p, "derive") {
+    if State::is_text("derive") {
         if mode != Mode::Plain {
-            let err_sp = mode_span ?? State::cur_span(ref p)
+            let err_sp = mode_span ?? State::cur_span()
             return Err(Diag::error(
                 Code::E0120,
                 err_sp,
                 "piped 'derive(...)' does not accept an access mode modifier",
             ))
         }
-        return parse_derive_expr_piped(mut p, left, op_sp)
+        return parse_derive_expr_piped(left, op_sp)
     }
-    let t0 = parse_atom(mut p, context)?
-    let target = parse_postfix(mut p, t0, false, context)?
-    let propagate = eat_tight_propagate(mut p)
+    let t0 = parse_atom(context)?
+    let target = parse_postfix(t0, false, context)?
+    let propagate = eat_tight_propagate()
     Ok(Expr::Pipeline(left, op_sp, mode, mode_span, target, propagate))
 }
 
-fn parse_index_inner_expr(mut p: Parser, static_only: bool) -> new !<ExprId, Diagnostic> {
+fn parse_index_inner_expr(static_only: bool) @Parse -> new !<ExprId, Diagnostic> {
     if static_only {
-        return parse_type_static_expr(mut p)
+        return parse_type_static_expr()
     }
     let index_ctx = ExprContext::(.{ slice: true })
-    let ck = State::current(ref p).kind
+    let ck = State::current().kind
     if ck == Kind::DotDot || ck == Kind::DotDotEq {
-        let tok_sp = State::bump_span(mut p)
-        State::skip_lines(mut p)
-        let end = if State::is_text(ref p, "]") {
+        let tok_sp = State::bump_span()
+        State::skip_lines()
+        let end = if State::is_text("]") {
             None
         } else {
-            Some(parse_expression(mut p, PREC_RANGE + 1, index_ctx)?)
+            Some(parse_expression(PREC_RANGE + 1, index_ctx)?)
         }
-        return Ok(Arena::add_expr(
-            mut p.ast,
-            State::join_last(ref p, tok_sp),
+        return Ok(Parse::add_expr(
+            State::join_last(tok_sp),
             Expr::RangeExpr(None, end, ck == Kind::DotDotEq),
         ))
     }
-    parse_expression(mut p, 1, index_ctx)
+    parse_expression(1, index_ctx)
 }
 
 fn is_closure_param_end(t: str) -> bool {

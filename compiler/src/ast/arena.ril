@@ -39,6 +39,19 @@ pub fn empty() -> new Ast {
     })
 }
 
+-- Returns a detached shallow snapshot of `ast` (copies the 7 node-ID arrays, not node payloads).
+pub fn snapshot(ref ast: Ast) -> new Ast {
+    Ast::(.{
+        exprs: ast::_.exprs[0..len(ref ast::_.exprs)],
+        types: ast::_.types[0..len(ref ast::_.types)],
+        patterns: ast::_.patterns[0..len(ref ast::_.patterns)],
+        statements: ast::_.statements[0..len(ref ast::_.statements)],
+        grouped: ast::_.grouped[0..len(ref ast::_.grouped)],
+        synthetic: ast::_.synthetic[0..len(ref ast::_.synthetic)],
+        items: ast::_.items[0..len(ref ast::_.items)],
+    })
+}
+
 -- Returns a snapshot of the top-level statement IDs in `ast`.
 pub fn items(via ast: Ast) -> new []StmtId {
     ast::_.items[0..len(ref ast::_.items)]
