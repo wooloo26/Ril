@@ -73,9 +73,7 @@ impl<'a> Builder<'_, 'a> {
                     && let Some(id) = self.global.typed.hir.def_by_name_span(draft.span)
                 {
                     let bound = if self.global.boxed.contains(&id) {
-                        let cell = self.runtime("lrt_tuple", Vec::new());
-                        self.runtime("lrt_append", vec![cell, copy]);
-                        cell
+                        self.build_tuple(vec![copy])
                     } else {
                         copy
                     };
@@ -261,7 +259,7 @@ impl<'a> Builder<'_, 'a> {
                 if items.is_empty() {
                     return Ok(self.unit());
                 }
-                let tuple = self.runtime("lrt_tuple", Vec::new());
+                let mut elems = Vec::with_capacity(items.len());
                 for item in items {
                     let overlay = self.global.typed.specialize_mapped_iteration(
                         span,
@@ -275,10 +273,9 @@ impl<'a> Builder<'_, 'a> {
                     let lowered = self.expr(*value);
                     self.overlays.pop();
                     self.statics = old_statics;
-                    let lowered = lowered?;
-                    self.runtime("lrt_append", vec![tuple, lowered]);
+                    elems.push(lowered?);
                 }
-                Ok(tuple)
+                Ok(self.build_tuple(elems))
             }
             Expr::DynamicMember { args, .. } => {
                 if let Some(target_id) = self.lookup_dynamic_target(span) {
@@ -341,18 +338,20 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(list)
             }
-            Expr::Array(items) | Expr::Tuple(items) => {
-                let symbol = if matches!(node.value, Expr::Array(_)) {
-                    "lrt_array"
-                } else {
-                    "lrt_tuple"
-                };
-                let list = self.runtime(symbol, Vec::new());
+            Expr::Array(items) => {
+                let list = self.runtime("lrt_array", Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
                     self.runtime("lrt_append", vec![list, value]);
                 }
                 Ok(list)
+            }
+            Expr::Tuple(items) => {
+                let mut elems = Vec::with_capacity(items.len());
+                for &item in items {
+                    elems.push(self.expr(item)?);
+                }
+                Ok(self.build_tuple(elems))
             }
             Expr::Map(entries) => {
                 let map = self.runtime("lrt_map", Vec::new());
@@ -789,18 +788,20 @@ impl<'a> Builder<'_, 'a> {
                 }
                 array
             }
-            Value::Array(items) | Value::Tuple(items) => {
-                let symbol = if matches!(value, Value::Array(_)) {
-                    "lrt_array"
-                } else {
-                    "lrt_tuple"
-                };
-                let array = self.runtime(symbol, Vec::new());
+            Value::Array(items) => {
+                let array = self.runtime("lrt_array", Vec::new());
                 for item in items {
                     let item = self.constant(item, span)?;
                     self.runtime("lrt_append", vec![array, item]);
                 }
                 array
+            }
+            Value::Tuple(items) => {
+                let mut elems = Vec::with_capacity(items.len());
+                for item in items {
+                    elems.push(self.constant(item, span)?);
+                }
+                self.build_tuple(elems)
             }
             Value::Record(fields) => {
                 let mut provided = BTreeMap::new();
@@ -980,6 +981,24 @@ impl<'a> Builder<'_, 'a> {
         Ok(value)
     }
 
+    pub(super) fn build_tuple(&mut self, items: Vec<Register>) -> Register {
+        match items.as_slice() {
+            [v0] => self.runtime("lrt_tuple1", vec![*v0]),
+            [v0, v1] => self.runtime("lrt_tuple2", vec![*v0, *v1]),
+            [v0, v1, v2] => self.runtime("lrt_tuple3", vec![*v0, *v1, *v2]),
+            [v0, v1, v2, v3] => self.runtime("lrt_tuple4", vec![*v0, *v1, *v2, *v3]),
+            _ => {
+                let len = self.instruction(Instruction::RawU64(items.len() as u64));
+                let tuple = self.runtime("lrt_tuple_new", vec![len]);
+                for (idx, item) in items.into_iter().enumerate() {
+                    let key = self.integer(&idx.to_string());
+                    self.runtime("lrt_store", vec![tuple, key, item]);
+                }
+                tuple
+            }
+        }
+    }
+
     pub(super) fn tag(&mut self, name: &str, args: Vec<Register>) -> Register {
         let tag_id = self.global.intern_tag(name);
         match args.as_slice() {
@@ -992,11 +1011,21 @@ impl<'a> Builder<'_, 'a> {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
                 self.runtime("lrt_tag2", vec![id, *v0, *v1])
             }
+            [v0, v1, v2] => {
+                let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+                self.runtime("lrt_tag3", vec![id, *v0, *v1, *v2])
+            }
+            [v0, v1, v2, v3] => {
+                let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+                self.runtime("lrt_tag4", vec![id, *v0, *v1, *v2, *v3])
+            }
             _ => {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
-                let tag = self.runtime("lrt_tag_n", vec![id]);
-                for arg in args {
-                    self.runtime("lrt_append", vec![tag, arg]);
+                let len = self.instruction(Instruction::RawU64(args.len() as u64));
+                let tag = self.runtime("lrt_tag_n_new", vec![id, len]);
+                for (idx, arg) in args.into_iter().enumerate() {
+                    let key = self.integer(&idx.to_string());
+                    self.runtime("lrt_store", vec![tag, key, arg]);
                 }
                 tag
             }

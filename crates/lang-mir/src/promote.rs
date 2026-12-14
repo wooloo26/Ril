@@ -35,10 +35,20 @@ fn promote_function(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> 
 
 #[derive(Clone, Debug)]
 enum AllocKind {
-    Record { len: usize, init: Vec<Register> },
-    Tuple,
+    Record {
+        len: usize,
+        init: Vec<Register>,
+    },
+    Tuple {
+        len: usize,
+        init: Vec<Register>,
+    },
     Array,
-    Tag(u64, Vec<Register>),
+    Tag {
+        tag: u64,
+        len: usize,
+        init: Vec<Register>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -278,11 +288,17 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         | "lrt_record3"
                         | "lrt_record4"
                         | "lrt_record_new"
-                        | "lrt_tuple"
+                        | "lrt_tuple1"
+                        | "lrt_tuple2"
+                        | "lrt_tuple3"
+                        | "lrt_tuple4"
+                        | "lrt_tuple_new"
                         | "lrt_array"
                         | "lrt_tag1"
                         | "lrt_tag2"
-                        | "lrt_tag_n"
+                        | "lrt_tag3"
+                        | "lrt_tag4"
+                        | "lrt_tag_n_new"
                 ),
                 cleanup: false,
                 keep_result: true,
@@ -396,25 +412,88 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     init: Vec::new(),
                 }
             }
-            ("lrt_tuple", []) => AllocKind::Tuple,
+            ("lrt_tuple1", [v0]) => AllocKind::Tuple {
+                len: 1,
+                init: vec![*v0],
+            },
+            ("lrt_tuple2", [v0, v1]) => AllocKind::Tuple {
+                len: 2,
+                init: vec![*v0, *v1],
+            },
+            ("lrt_tuple3", [v0, v1, v2]) => AllocKind::Tuple {
+                len: 3,
+                init: vec![*v0, *v1, *v2],
+            },
+            ("lrt_tuple4", [v0, v1, v2, v3]) => AllocKind::Tuple {
+                len: 4,
+                init: vec![*v0, *v1, *v2, *v3],
+            },
+            ("lrt_tuple_new", [len_reg]) => {
+                let Some(&len) = const_u64.get(len_reg) else {
+                    continue;
+                };
+                let Ok(len) = usize::try_from(len) else {
+                    continue;
+                };
+                AllocKind::Tuple {
+                    len,
+                    init: Vec::new(),
+                }
+            }
             ("lrt_array", []) => AllocKind::Array,
             ("lrt_tag1", [id_reg, v0]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
-                AllocKind::Tag(tag, vec![*v0])
+                AllocKind::Tag {
+                    tag,
+                    len: 1,
+                    init: vec![*v0],
+                }
             }
             ("lrt_tag2", [id_reg, v0, v1]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
-                AllocKind::Tag(tag, vec![*v0, *v1])
+                AllocKind::Tag {
+                    tag,
+                    len: 2,
+                    init: vec![*v0, *v1],
+                }
             }
-            ("lrt_tag_n", [id_reg]) => {
+            ("lrt_tag3", [id_reg, v0, v1, v2]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
-                AllocKind::Tag(tag, Vec::new())
+                AllocKind::Tag {
+                    tag,
+                    len: 3,
+                    init: vec![*v0, *v1, *v2],
+                }
+            }
+            ("lrt_tag4", [id_reg, v0, v1, v2, v3]) => {
+                let Some(&tag) = const_u64.get(id_reg) else {
+                    continue;
+                };
+                AllocKind::Tag {
+                    tag,
+                    len: 4,
+                    init: vec![*v0, *v1, *v2, *v3],
+                }
+            }
+            ("lrt_tag_n_new", [id_reg, len_reg]) => {
+                let (Some(&tag), Some(&len)) = (const_u64.get(id_reg), const_u64.get(len_reg))
+                else {
+                    continue;
+                };
+                let Ok(len) = usize::try_from(len) else {
+                    continue;
+                };
+                AllocKind::Tag {
+                    tag,
+                    len,
+                    init: Vec::new(),
+                }
             }
             _ => continue,
         };
@@ -609,21 +688,44 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                     keep_result: *keep_result,
                                 })
                         }
+                        (AllocKind::Array, "lrt_append", [_, val_reg]) => {
+                            Some(CandidateUse::Append {
+                                block: block_id,
+                                value: *val_reg,
+                                normal: *normal,
+                                keep_result: *keep_result,
+                            })
+                        }
                         (
-                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
-                            "lrt_append",
-                            [_, val_reg],
-                        ) => Some(CandidateUse::Append {
-                            block: block_id,
-                            value: *val_reg,
-                            normal: *normal,
-                            keep_result: *keep_result,
-                        }),
-                        (
-                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
+                            AllocKind::Tuple { len, .. } | AllocKind::Tag { len, .. },
                             "lrt_load" | "lrt_array_get",
                             [_, idx_reg],
                         ) => const_int
+                            .get(idx_reg)
+                            .copied()
+                            .filter(|&idx| idx < *len)
+                            .map(|index| CandidateUse::IndexLoad {
+                                block: block_id,
+                                index,
+                                normal: *normal,
+                                keep_result: *keep_result,
+                            }),
+                        (
+                            AllocKind::Tuple { len, .. } | AllocKind::Tag { len, .. },
+                            "lrt_store" | "lrt_array_set",
+                            [_, idx_reg, val_reg],
+                        ) => const_int
+                            .get(idx_reg)
+                            .copied()
+                            .filter(|&idx| idx < *len)
+                            .map(|index| CandidateUse::IndexStore {
+                                block: block_id,
+                                index,
+                                value: *val_reg,
+                                normal: *normal,
+                                keep_result: *keep_result,
+                            }),
+                        (AllocKind::Array, "lrt_load" | "lrt_array_get", [_, idx_reg]) => const_int
                             .get(idx_reg)
                             .map(|&index| CandidateUse::IndexLoad {
                                 block: block_id,
@@ -632,7 +734,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 keep_result: *keep_result,
                             }),
                         (
-                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
+                            AllocKind::Array,
                             "lrt_store" | "lrt_array_set",
                             [_, idx_reg, val_reg],
                         ) => const_int
@@ -644,21 +746,23 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 normal: *normal,
                                 keep_result: *keep_result,
                             }),
-                        (AllocKind::Tuple | AllocKind::Array, "lrt_len", [_]) => {
+                        (AllocKind::Tuple { .. } | AllocKind::Array, "lrt_len", [_]) => {
                             Some(CandidateUse::Len {
                                 block: block_id,
                                 normal: *normal,
                                 keep_result: *keep_result,
                             })
                         }
-                        (AllocKind::Tag(tag, _), "lrt_is_tag_id", [_, expected_reg]) => const_u64
-                            .get(expected_reg)
-                            .map(|expected| CandidateUse::IsTag {
-                                block: block_id,
-                                matches: expected == tag,
-                                normal: *normal,
-                                keep_result: *keep_result,
-                            }),
+                        (AllocKind::Tag { tag, .. }, "lrt_is_tag_id", [_, expected_reg]) => {
+                            const_u64
+                                .get(expected_reg)
+                                .map(|expected| CandidateUse::IsTag {
+                                    block: block_id,
+                                    matches: expected == tag,
+                                    normal: *normal,
+                                    keep_result: *keep_result,
+                                })
+                        }
                         _ => None,
                     };
                     if let Some(item) = parsed {
@@ -678,7 +782,9 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
             continue;
         }
         match &cand.kind {
-            AllocKind::Record { len, init } => {
+            AllocKind::Record { len, init }
+            | AllocKind::Tuple { len, init }
+            | AllocKind::Tag { len, init, .. } => {
                 let len = *len;
                 let init = init.clone();
                 if init.len() != len && !validate_record(&cfg, &cand) {
@@ -719,6 +825,34 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         } => {
                             rewrite_load(function, block, base + index, normal, keep_result);
                         }
+                        CandidateUse::Len {
+                            block,
+                            normal,
+                            keep_result,
+                        } => {
+                            let len_inst = i64::try_from(len)
+                                .ok()
+                                .filter(|&n| (-(1i64 << 62)..(1i64 << 62)).contains(&n))
+                                .map_or_else(
+                                    || Instruction::Integer(len.to_string().into_bytes().into()),
+                                    Instruction::ConstSmallInt,
+                                );
+                            rewrite_const(function, block, len_inst, normal, keep_result);
+                        }
+                        CandidateUse::IsTag {
+                            block,
+                            matches,
+                            normal,
+                            keep_result,
+                        } => {
+                            rewrite_const(
+                                function,
+                                block,
+                                Instruction::Handle(if matches { 6 } else { 2 }),
+                                normal,
+                                keep_result,
+                            );
+                        }
                         CandidateUse::EqConstFalse { block, inst_idx } => {
                             if let Some(b) = function.blocks.get_mut(block.0)
                                 && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
@@ -726,22 +860,17 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 *inst = Instruction::Handle(2);
                             }
                         }
-                        _ => {}
+                        CandidateUse::Append { .. } => {}
                     }
                 }
                 let _ = cand.alloc_reg;
                 promoted_any = true;
             }
-            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _) => {
-                let init_values: Vec<Register> = match &cand.kind {
-                    AllocKind::Tag(_, init) => init.clone(),
-                    _ => Vec::new(),
-                };
-                let init_count = init_values.len();
-                let Some(appends) = validate_sequence(&cfg, &cand, init_count) else {
+            AllocKind::Array => {
+                let Some(appends) = validate_sequence(&cfg, &cand, 0) else {
                     continue;
                 };
-                let count = init_count + appends.len();
+                let count = appends.len();
                 let base = function.stack_slots;
                 function.stack_slots += count;
                 rewrite_allocation_with_inits(
@@ -749,17 +878,10 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     cand.alloc_block,
                     cand.def_block,
                     base,
-                    &init_values,
+                    &[],
                 );
                 for (index, &(block, value, normal, keep_result)) in appends.iter().enumerate() {
-                    rewrite_store(
-                        function,
-                        block,
-                        base + init_count + index,
-                        value,
-                        normal,
-                        keep_result,
-                    );
+                    rewrite_store(function, block, base + index, value, normal, keep_result);
                 }
                 for item in cand.uses {
                     match item {

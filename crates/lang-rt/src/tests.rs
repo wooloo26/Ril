@@ -501,3 +501,47 @@ fn immix_closure_survives_minor_and_major_gc_and_traces_environment() {
     gc.collect(Vec::new());
     assert_eq!(gc.live_objects(), 0);
 }
+
+#[test]
+fn immix_and_large_old_gen_tuples_and_tag_n_survive_gc() {
+    let mut gc = GcRuntime::new(false);
+    let a = gc.alloc_f64(1.5_f64.to_bits());
+    let b = gc.alloc_f64(2.5_f64.to_bits());
+    let c = gc.alloc_f64(3.5_f64.to_bits());
+    let tup = gc.alloc_tuple(&[a, b, c]);
+    let tag_n = gc.alloc_tag_n(42, &[tup, b, c]);
+    // Also exercise the Old-Gen >2048 B fallback with a 300-element tuple holding young children.
+    let mut big_elems = vec![Value::UNIT; 300];
+    big_elems[0] = a;
+    big_elems[299] = tag_n;
+    let big_tup = gc.alloc_tuple(&big_elems);
+    gc.pin(big_tup);
+
+    let churn = if cfg!(miri) { 300 } else { 60_000 };
+    for i in 0..churn {
+        let f = gc.alloc_f64((i as f64).to_bits());
+        let _ = gc.alloc_tuple(&[f, Value::TRUE]);
+        let _ = gc.alloc_tag_n(7, &[f, Value::FALSE, Value::UNIT]);
+    }
+
+    let Some(ObjRef::Tuple(big_items)) = gc.object(big_tup) else {
+        panic!("large Old-Gen tuple missing");
+    };
+    assert_eq!(big_items.len(), 300);
+    assert!(
+        matches!(gc.object(big_items[0]), Some(ObjRef::F64(bits)) if f64::from_bits(bits) == 1.5)
+    );
+    let Some(ObjRef::TagN { tag: 42, values }) = gc.object(big_items[299]) else {
+        panic!("Immix TagN lost during minor GC");
+    };
+    assert_eq!(values.len(), 3);
+    let Some(ObjRef::Tuple(inner)) = gc.object(values[0]) else {
+        panic!("Immix Tuple lost during minor GC");
+    };
+    assert_eq!(inner.len(), 3);
+    assert!(matches!(gc.object(inner[2]), Some(ObjRef::F64(bits)) if f64::from_bits(bits) == 3.5));
+
+    gc.unpin(big_tup);
+    gc.collect(Vec::new());
+    assert_eq!(gc.live_objects(), 0);
+}

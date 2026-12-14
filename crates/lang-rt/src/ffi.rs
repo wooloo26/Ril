@@ -584,7 +584,14 @@ runtime_functions! {
         }
         Value::UNIT
     }
-    fn lrt_tuple(rt) -> Value { rt.gc.alloc(Object::Tuple(Vec::new())) }
+    fn lrt_tuple1(rt, v0: Value) -> Value { rt.gc.alloc_tuple(&[v0]) }
+    fn lrt_tuple2(rt, v0: Value, v1: Value) -> Value { rt.gc.alloc_tuple(&[v0, v1]) }
+    fn lrt_tuple3(rt, v0: Value, v1: Value, v2: Value) -> Value { rt.gc.alloc_tuple(&[v0, v1, v2]) }
+    fn lrt_tuple4(rt, v0: Value, v1: Value, v2: Value, v3: Value) -> Value { rt.gc.alloc_tuple(&[v0, v1, v2, v3]) }
+    fn lrt_tuple_new(rt, len: u64) -> Value {
+        let len = usize::try_from(len).unwrap_or(0);
+        rt.gc.alloc_tuple_zeroed(len)
+    }
     fn lrt_record0(rt, shape: u64) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
         rt.gc.alloc_record(shape, &[])
@@ -773,7 +780,7 @@ runtime_functions! {
             Some(ObjMut::Map(_)) => None,
             _ => return rt.checked(Err("Map::pop_entry requires a map")),
         };
-        let item = removed.map(|(k, v)| rt.gc.alloc(Object::Tuple(vec![k, v])));
+        let item = removed.map(|(k, v)| rt.gc.alloc_tuple(&[k, v]));
         text::option(&mut rt.gc, item)
     }
     fn lrt_map_contains(rt, target: Value, key: Value) -> Value {
@@ -805,7 +812,7 @@ runtime_functions! {
         rt.gc.pin(out);
         rt.gc.pin(target);
         for (k, v) in pairs {
-            let pair = rt.gc.alloc(Object::Tuple(vec![k, v]));
+            let pair = rt.gc.alloc_tuple(&[k, v]);
             if let Some(ObjMut::Array(items)) = rt.gc.object_mut(out) {
                 items.push(pair);
             }
@@ -831,9 +838,18 @@ runtime_functions! {
         let tag = u32::try_from(tag_id).unwrap_or(0);
         rt.gc.alloc_tag2(tag, v0, v1)
     }
-    fn lrt_tag_n(rt, tag_id: u64) -> Value {
+    fn lrt_tag3(rt, tag_id: u64, v0: Value, v1: Value, v2: Value) -> Value {
         let tag = u32::try_from(tag_id).unwrap_or(0);
-        rt.gc.alloc(Object::TagN { tag, values: Vec::new() })
+        rt.gc.alloc_tag_n(tag, &[v0, v1, v2])
+    }
+    fn lrt_tag4(rt, tag_id: u64, v0: Value, v1: Value, v2: Value, v3: Value) -> Value {
+        let tag = u32::try_from(tag_id).unwrap_or(0);
+        rt.gc.alloc_tag_n(tag, &[v0, v1, v2, v3])
+    }
+    fn lrt_tag_n_new(rt, tag_id: u64, len: u64) -> Value {
+        let tag = u32::try_from(tag_id).unwrap_or(0);
+        let len = usize::try_from(len).unwrap_or(0);
+        rt.gc.alloc_tag_n_zeroed(tag, len)
     }
     fn lrt_is_tag_id(rt, object: Value, expected: u64) -> Value {
         let Ok(expected) = u32::try_from(expected) else {
@@ -884,10 +900,6 @@ runtime_functions! {
         }
         match rt.gc.object_mut(target) {
             Some(ObjMut::Array(values)) => {
-                values.push(value);
-                rt.gc.write_barrier(target, value);
-            }
-            Some(ObjMut::Tuple(values) | ObjMut::TagN { values }) => {
                 values.push(value);
                 rt.gc.write_barrier(target, value);
             }

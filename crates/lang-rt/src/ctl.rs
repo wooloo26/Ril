@@ -868,7 +868,7 @@ mod native {
             };
         }
         // SAFETY: fallback allocates tuple only on non-tail (coroutine/abort) arms.
-        let packed = unsafe { ctx(raw) }.gc.alloc(Object::Tuple(vec![a0]));
+        let packed = unsafe { ctx(raw) }.gc.alloc_tuple(&[a0]);
         // SAFETY: raw is live.
         unsafe { perform_ctl_raw(raw, op, packed) }
     }
@@ -883,7 +883,7 @@ mod native {
             };
         }
         // SAFETY: fallback allocates tuple only on non-tail (coroutine/abort) arms.
-        let packed = unsafe { ctx(raw) }.gc.alloc(Object::Tuple(vec![a0, a1]));
+        let packed = unsafe { ctx(raw) }.gc.alloc_tuple(&[a0, a1]);
         // SAFETY: raw is live.
         unsafe { perform_ctl_raw(raw, op, packed) }
     }

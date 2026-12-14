@@ -251,7 +251,7 @@ struct KnownValues {
     is_unit: HashSet<Register>,
     known_closures: HashMap<Register, (FunctionId, usize, Register)>,
     array_items: HashMap<Register, Vec<Register>>,
-    /// Immutable closure-environment tuples (`lrt_tuple` + `lrt_append` only).
+    /// Immutable closure-environment tuples (`lrt_tuple1..4` or `lrt_tuple_new` + `lrt_store` only).
     immutable_env_tuples: HashMap<Register, Vec<Register>>,
 }
 
@@ -259,6 +259,7 @@ impl KnownValues {
     fn analyze(func: &Function) -> Self {
         let order = func.rpo();
         let const_u64 = collect_const_u64(func);
+        let mut const_int: HashMap<Register, usize> = HashMap::new();
         let mut is_unit = HashSet::new();
         let mut fn_addrs: HashMap<Register, FunctionId> = HashMap::new();
 
@@ -281,6 +282,18 @@ impl KnownValues {
                     }
                     Instruction::Handle(v) if *v == 0 || (*v & 0b111) == 0b100 => {
                         is_unit.insert(dst);
+                    }
+                    Instruction::ConstSmallInt(n) => {
+                        if let Ok(value) = usize::try_from(*n) {
+                            const_int.insert(dst, value);
+                        }
+                    }
+                    Instruction::Integer(bytes) => {
+                        if let Ok(text) = std::str::from_utf8(bytes)
+                            && let Ok(value) = text.parse::<usize>()
+                        {
+                            const_int.insert(dst, value);
+                        }
                     }
                     _ => {}
                 }
@@ -312,11 +325,23 @@ impl KnownValues {
                             array_bad_use.insert(*rec);
                         }
                         ("lrt_append", [col, item]) => {
-                            // Appending to a tuple or array during construction is fine for `col`,
+                            // Appending to an array during construction is fine for `col`,
                             // while `item` escapes into `col`.
                             rec_bad_use.insert(*col);
                             rec_bad_use.insert(*item);
+                            tuple_bad_use.insert(*col);
                             tuple_bad_use.insert(*item);
+                            array_bad_use.insert(*item);
+                        }
+                        ("lrt_store", [col, idx_r, item]) => {
+                            // Initializing a tuple slot via `lrt_store` before closure capture is fine for `col`.
+                            rec_bad_use.insert(*col);
+                            rec_bad_use.insert(*idx_r);
+                            rec_bad_use.insert(*item);
+                            tuple_bad_use.insert(*idx_r);
+                            tuple_bad_use.insert(*item);
+                            array_bad_use.insert(*col);
+                            array_bad_use.insert(*idx_r);
                             array_bad_use.insert(*item);
                         }
                         ("lrt_closure", [addr_r, arity_r, env_r]) => {
@@ -355,7 +380,7 @@ impl KnownValues {
         let mut record_fields: HashMap<Register, Vec<Option<Register>>> = HashMap::new();
         let mut record_read_seen: HashSet<Register> = HashSet::new();
         let mut array_items: HashMap<Register, Vec<Register>> = HashMap::new();
-        let mut tuple_items: HashMap<Register, Vec<Register>> = HashMap::new();
+        let mut tuple_slots: HashMap<Register, Vec<Option<Register>>> = HashMap::new();
         let mut tuple_frozen: HashSet<Register> = HashSet::new();
 
         for &bid in &order {
@@ -385,8 +410,41 @@ impl KnownValues {
                         known_closures.insert(clos_r, (fid, arity_usize, *env_r));
                     }
                 }
-                ("lrt_tuple", [], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
-                    tuple_items.insert(tup_r, Vec::new());
+                ("lrt_tuple1", [v0], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                    tuple_slots.insert(tup_r, vec![Some(*v0)]);
+                }
+                ("lrt_tuple2", [v0, v1], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                    tuple_slots.insert(tup_r, vec![Some(*v0), Some(*v1)]);
+                }
+                ("lrt_tuple3", [v0, v1, v2], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                    tuple_slots.insert(tup_r, vec![Some(*v0), Some(*v1), Some(*v2)]);
+                }
+                ("lrt_tuple4", [v0, v1, v2, v3], Some(tup_r))
+                    if !tuple_bad_use.contains(&tup_r) =>
+                {
+                    tuple_slots.insert(tup_r, vec![Some(*v0), Some(*v1), Some(*v2), Some(*v3)]);
+                }
+                ("lrt_tuple_new", [len_r], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                    if let Some(&len) = const_u64.get(len_r)
+                        && let Ok(len_usize) = usize::try_from(len)
+                        && len_usize <= 64
+                    {
+                        tuple_slots.insert(tup_r, vec![None; len_usize]);
+                    }
+                }
+                ("lrt_store", [col_r, idx_r, item_r], _) => {
+                    if tuple_frozen.contains(col_r) {
+                        tuple_slots.remove(col_r);
+                    } else if let Some(slots) = tuple_slots.get_mut(col_r) {
+                        if let Some(&slot_idx) = const_int.get(idx_r)
+                            && let Some(slot) = slots.get_mut(slot_idx)
+                            && slot.is_none()
+                        {
+                            *slot = Some(*item_r);
+                        } else {
+                            tuple_slots.remove(col_r);
+                        }
+                    }
                 }
                 ("lrt_array", [], Some(arr_r)) if !array_bad_use.contains(&arr_r) => {
                     array_items.insert(arr_r, Vec::new());
@@ -394,13 +452,6 @@ impl KnownValues {
                 ("lrt_append", [col_r, item_r], _) => {
                     if let Some(items) = array_items.get_mut(col_r) {
                         items.push(*item_r);
-                    }
-                    if let Some(items) = tuple_items.get_mut(col_r) {
-                        if tuple_frozen.contains(col_r) {
-                            tuple_items.remove(col_r);
-                        } else {
-                            items.push(*item_r);
-                        }
                     }
                 }
                 ("lrt_record1", [_shape, v0], Some(rec_r))
@@ -515,12 +566,22 @@ impl KnownValues {
             }
         }
 
+        let immutable_env_tuples = tuple_slots
+            .into_iter()
+            .filter_map(|(reg, slots)| {
+                slots
+                    .into_iter()
+                    .collect::<Option<Vec<Register>>>()
+                    .map(|items| (reg, items))
+            })
+            .collect();
+
         Self {
             const_u64,
             is_unit,
             known_closures,
             array_items,
-            immutable_env_tuples: tuple_items,
+            immutable_env_tuples,
         }
     }
 

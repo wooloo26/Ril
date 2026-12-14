@@ -32,12 +32,11 @@ impl Builder<'_, '_> {
                 self.expr(arg.value)
             }
             many => {
-                let tuple = self.runtime("lrt_tuple", Vec::new());
+                let mut elems = Vec::with_capacity(many.len());
                 for arg in many {
-                    let value = self.expr(arg.value)?;
-                    self.runtime("lrt_append", vec![tuple, value]);
+                    elems.push(self.expr(arg.value)?);
                 }
-                Ok(tuple)
+                Ok(self.build_tuple(elems))
             }
         }
     }
@@ -120,11 +119,7 @@ impl Builder<'_, '_> {
                 args.push(self.unit());
             }
             if self.lookup_packed_tuple_payload(span) {
-                let tuple = self.runtime("lrt_tuple", Vec::new());
-                for item in args {
-                    self.runtime("lrt_append", vec![tuple, item]);
-                }
-                args = vec![tuple];
+                args = vec![self.build_tuple(args)];
             } else if let Some(arity) = self.lookup_tuple_payload(span)
                 && let [tuple] = args.as_slice()
             {
@@ -195,11 +190,7 @@ impl Builder<'_, '_> {
             let packed = if args.is_empty() {
                 self.unit()
             } else {
-                let tuple = self.runtime("lrt_tuple", Vec::new());
-                for arg in args {
-                    self.runtime("lrt_append", vec![tuple, arg]);
-                }
-                tuple
+                self.build_tuple(args)
             };
             return self.runtime("lrt_perform_ctl", vec![key, packed]);
         }

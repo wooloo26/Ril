@@ -214,13 +214,12 @@ impl Builder<'_, '_> {
                 let key = self.integer("0");
                 self.runtime("lrt_load", vec![subject, key])
             } else {
-                let tuple = self.runtime("lrt_tuple", Vec::new());
+                let mut elems = Vec::with_capacity(arity);
                 for index in 0..arity {
                     let key = self.integer(&index.to_string());
-                    let elem = self.runtime("lrt_load", vec![subject, key]);
-                    self.runtime("lrt_append", vec![tuple, elem]);
+                    elems.push(self.runtime("lrt_load", vec![subject, key]));
                 }
-                tuple
+                self.build_tuple(elems)
             };
 
             let arm_res = (|| -> Result<()> {

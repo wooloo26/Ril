@@ -90,13 +90,11 @@ impl Builder<'_, '_> {
         if captures.is_empty() {
             return self.unit();
         }
-        let environment = self.runtime("lrt_tuple", Vec::new());
-        for id in captures {
-            if let Some(&value) = self.locals.get(id) {
-                self.runtime("lrt_append", vec![environment, value]);
-            }
-        }
-        environment
+        let values: Vec<Register> = captures
+            .iter()
+            .filter_map(|id| self.locals.get(id).copied())
+            .collect();
+        self.build_tuple(values)
     }
 
     pub(super) fn box_closure(

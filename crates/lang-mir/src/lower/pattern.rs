@@ -319,9 +319,7 @@ impl Builder<'_, '_> {
     pub(super) fn bind_name(&mut self, name: &Name, value: Register) {
         if let Some(id) = self.global.resolve(name.span) {
             let value = if self.global.boxed.contains(&id) {
-                let cell = self.runtime("lrt_tuple", Vec::new());
-                self.runtime("lrt_append", vec![cell, value]);
-                cell
+                self.build_tuple(vec![value])
             } else {
                 value
             };

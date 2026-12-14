@@ -260,8 +260,7 @@ impl<'a> Builder<'_, 'a> {
                         needs_coro_stack = true;
                         self.integer("1")
                     };
-                    let env = self.runtime("lrt_tuple", Vec::new());
-                    self.runtime("lrt_append", vec![env, value]);
+                    let env = self.build_tuple(vec![value]);
                     let adapter_fn = self.global.queue(Work::CtlArmAdapter {
                         op_arity,
                         abort_k_first,

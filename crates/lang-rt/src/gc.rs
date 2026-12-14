@@ -27,6 +27,8 @@ pub const KIND_ARRAY: u8 = 5;
 pub const KIND_FLOAT_ARRAY: u8 = 6;
 pub const KIND_BOXED: u8 = 7;
 pub const KIND_CLOSURE: u8 = 8;
+pub const KIND_TUPLE: u8 = 9;
+pub const KIND_TAG_N: u8 = 10;
 
 /// Header flag bits (shared with Cranelift inline write barriers).
 /// - Bit 0 (`0x01`): Major GC flip-bit mark parity (matches `GcRuntime.mark_bit` when live).
@@ -197,6 +199,15 @@ pub struct GcRecordHeader {
     pub len: usize,
 }
 
+/// Fixed prefix of a single-allocation inline-tail sequence (`Tuple` or `TagN`):
+/// immediately followed in memory by `len` contiguous `Value` words at byte offset `24 + idx * 8`.
+/// For `KIND_TAG_N`, `header.aux` stores the tag id; for `KIND_TUPLE`, `header.aux` is `0`.
+#[repr(C, align(8))]
+pub struct GcSeqHeader {
+    pub header: GcHeader,
+    pub len: usize,
+}
+
 #[repr(C, align(8))]
 pub struct GcRawVec<T> {
     pub header: GcHeader,
@@ -284,8 +295,6 @@ pub(crate) enum BoxedObj {
     Int(BigInt),
     Str(RtStr),
     Bytes(std::borrow::Cow<'static, [u8]>),
-    Tuple(Vec<Value>),
-    TagN { tag: u32, values: Vec<Value> },
     Map(RtMap),
     Continuation(u64),
     Draft { copy: Option<Value> },
@@ -313,6 +322,8 @@ const _: () = {
     assert!(std::mem::offset_of!(GcClosure, environment) == 32);
     assert!(std::mem::offset_of!(GcRecordHeader, len) == 16);
     assert!(std::mem::size_of::<GcRecordHeader>() == 24);
+    assert!(std::mem::offset_of!(GcSeqHeader, len) == 16);
+    assert!(std::mem::size_of::<GcSeqHeader>() == 24);
     assert!(std::mem::offset_of!(GcArray, ptr) == 16);
     assert!(std::mem::offset_of!(GcArray, len) == 24);
     assert!(std::mem::offset_of!(GcArray, cap) == 32);
@@ -415,23 +426,30 @@ pub enum ObjRef<'a> {
 pub(crate) enum ObjMut<'a> {
     Array(&'a mut GcArray),
     FloatArray(&'a mut GcFloatArray),
-    Tuple(&'a mut Vec<Value>),
+    Tuple(&'a mut [Value]),
     Record { fields: &'a mut [Value] },
     Map(&'a mut RtMap),
     Tag1 { payload: &'a mut Value },
     Tag2 { a: &'a mut Value, b: &'a mut Value },
-    TagN { values: &'a mut Vec<Value> },
+    TagN { values: &'a mut [Value] },
     Draft { copy: &'a mut Option<Value> },
     Immutable,
 }
 
-fn record_layout(len: usize) -> Layout {
-    let header_size = std::mem::size_of::<GcRecordHeader>();
+fn inline_tail_layout(header_size: usize, len: usize) -> Layout {
     let total = len
         .checked_mul(std::mem::size_of::<Value>())
         .and_then(|bytes| header_size.checked_add(bytes))
         .unwrap_or_else(|| std::process::abort());
     Layout::from_size_align(total, 8).unwrap_or_else(|_| std::process::abort())
+}
+
+fn record_layout(len: usize) -> Layout {
+    inline_tail_layout(std::mem::size_of::<GcRecordHeader>(), len)
+}
+
+fn seq_layout(len: usize) -> Layout {
+    inline_tail_layout(std::mem::size_of::<GcSeqHeader>(), len)
 }
 
 #[derive(Default)]
@@ -1006,6 +1024,156 @@ impl GcRuntime {
         self.record_young_alloc(hdr)
     }
 
+    fn alloc_seq(&mut self, kind: u8, aux: u32, values: &[Value]) -> Value {
+        let layout = seq_layout(values.len());
+        let bytes = layout.size();
+        if bytes <= MAX_IMMIX_OBJ_SIZE {
+            let raw = self.alloc_immix(bytes, values);
+            let seq = raw.cast::<GcSeqHeader>();
+            // SAFETY: `raw` is 8-byte aligned and sized for `GcSeqHeader` + `values.len()` `Value`s.
+            unsafe {
+                std::ptr::write(
+                    seq,
+                    GcSeqHeader {
+                        header: GcHeader {
+                            next: std::ptr::null_mut(),
+                            kind,
+                            flags: self.young_flags(),
+                            age: 0,
+                            _pad: 0,
+                            aux,
+                        },
+                        len: values.len(),
+                    },
+                );
+                let data = seq.add(1).cast::<Value>();
+                for (idx, &val) in values.iter().enumerate() {
+                    std::ptr::write(data.add(idx), val);
+                }
+            }
+            return self.record_young_alloc(raw.cast::<GcHeader>());
+        }
+        if self.should_collect_old(bytes) {
+            self.collect_major(values);
+        }
+        // SAFETY: `seq_layout` guarantees non-zero size (`>= 24`) and 8-byte alignment.
+        let raw = unsafe { alloc(layout) };
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let mut has_young = false;
+        let seq = raw.cast::<GcSeqHeader>();
+        // SAFETY: `raw` is 8-byte aligned and sized for `GcSeqHeader` + `values.len()` `Value`s.
+        unsafe {
+            std::ptr::write(
+                seq,
+                GcSeqHeader {
+                    header: GcHeader {
+                        next: self.all_objects,
+                        kind,
+                        flags: self.mark_bit,
+                        age: 0,
+                        _pad: 0,
+                        aux,
+                    },
+                    len: values.len(),
+                },
+            );
+            let data = seq.add(1).cast::<Value>();
+            for (idx, &val) in values.iter().enumerate() {
+                if Self::is_young_value(val) {
+                    has_young = true;
+                }
+                std::ptr::write(data.add(idx), val);
+            }
+        }
+        let hdr = raw.cast::<GcHeader>();
+        self.remember_if_young_children(hdr, has_young);
+        self.record_old_alloc(hdr, bytes)
+    }
+
+    fn alloc_seq_zeroed(&mut self, kind: u8, aux: u32, len: usize) -> Value {
+        let layout = seq_layout(len);
+        let bytes = layout.size();
+        if bytes <= MAX_IMMIX_OBJ_SIZE {
+            let raw = self.alloc_immix(bytes, &[]);
+            let seq = raw.cast::<GcSeqHeader>();
+            // SAFETY: `raw` is 8-byte aligned and sized for `GcSeqHeader` + `len` `Value`s.
+            unsafe {
+                std::ptr::write(
+                    seq,
+                    GcSeqHeader {
+                        header: GcHeader {
+                            next: std::ptr::null_mut(),
+                            kind,
+                            flags: self.young_flags(),
+                            age: 0,
+                            _pad: 0,
+                            aux,
+                        },
+                        len,
+                    },
+                );
+                let data = seq.add(1).cast::<Value>();
+                for idx in 0..len {
+                    std::ptr::write(data.add(idx), Value::UNIT);
+                }
+            }
+            return self.record_young_alloc(raw.cast::<GcHeader>());
+        }
+        if self.should_collect_old(bytes) {
+            self.collect_major(&[]);
+        }
+        // SAFETY: `seq_layout` guarantees non-zero size (`>= 24`) and 8-byte alignment.
+        let raw = unsafe { alloc(layout) };
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let seq = raw.cast::<GcSeqHeader>();
+        // SAFETY: `raw` is 8-byte aligned and sized for `GcSeqHeader` + `len` `Value`s.
+        unsafe {
+            std::ptr::write(
+                seq,
+                GcSeqHeader {
+                    header: GcHeader {
+                        next: self.all_objects,
+                        kind,
+                        flags: self.mark_bit,
+                        age: 0,
+                        _pad: 0,
+                        aux,
+                    },
+                    len,
+                },
+            );
+            let data = seq.add(1).cast::<Value>();
+            for idx in 0..len {
+                std::ptr::write(data.add(idx), Value::UNIT);
+            }
+        }
+        self.record_old_alloc(raw.cast::<GcHeader>(), bytes)
+    }
+
+    #[inline]
+    pub fn alloc_tuple(&mut self, values: &[Value]) -> Value {
+        self.alloc_seq(KIND_TUPLE, 0, values)
+    }
+
+    #[inline]
+    pub fn alloc_tuple_zeroed(&mut self, len: usize) -> Value {
+        self.alloc_seq_zeroed(KIND_TUPLE, 0, len)
+    }
+
+    #[inline]
+    pub fn alloc_tag_n(&mut self, tag: u32, values: &[Value]) -> Value {
+        self.alloc_seq(KIND_TAG_N, tag, values)
+    }
+
+    #[inline]
+    pub fn alloc_tag_n_zeroed(&mut self, tag: u32, len: usize) -> Value {
+        self.alloc_seq_zeroed(KIND_TAG_N, tag, len)
+    }
+
     pub fn alloc_record(&mut self, shape: u32, fields: &[Value]) -> Value {
         let layout = record_layout(fields.len());
         let bytes = layout.size();
@@ -1242,12 +1410,12 @@ impl GcRuntime {
             Object::Bytes(b) => self.alloc_boxed(BoxedObj::Bytes(b)),
             Object::Array(values) => self.alloc_array(values),
             Object::FloatArray(values) => self.alloc_float_array(values),
-            Object::Tuple(values) => self.alloc_boxed(BoxedObj::Tuple(values)),
+            Object::Tuple(values) => self.alloc_tuple(&values),
             Object::Record { shape, fields } => self.alloc_record(shape, &fields),
             Object::Map(map) => self.alloc_boxed(BoxedObj::Map(map)),
             Object::Tag1 { tag, payload } => self.alloc_tag1(tag, payload),
             Object::Tag2 { tag, a, b } => self.alloc_tag2(tag, a, b),
-            Object::TagN { tag, values } => self.alloc_boxed(BoxedObj::TagN { tag, values }),
+            Object::TagN { tag, values } => self.alloc_tag_n(tag, &values),
             Object::Closure {
                 function,
                 arity,
@@ -1262,9 +1430,6 @@ impl GcRuntime {
         match payload {
             BoxedObj::Str(s) => s.len(),
             BoxedObj::Bytes(b) => b.len(),
-            BoxedObj::Tuple(v) | BoxedObj::TagN { values: v, .. } => {
-                v.capacity() * std::mem::size_of::<Value>()
-            }
             BoxedObj::Map(m) => m.len() * 24,
             BoxedObj::Int(_) | BoxedObj::Continuation(_) | BoxedObj::Draft { .. } => 0,
         }
@@ -1272,11 +1437,6 @@ impl GcRuntime {
 
     fn visit_boxed_children(payload: &BoxedObj, mut visit: impl FnMut(Value)) {
         match payload {
-            BoxedObj::Tuple(values) | BoxedObj::TagN { values, .. } => {
-                for &v in values {
-                    visit(v);
-                }
-            }
             BoxedObj::Map(map) => {
                 for &(_, k, v) in map.entries() {
                     visit(k);
@@ -1338,6 +1498,22 @@ impl GcRuntime {
                     };
                     Some(ObjRef::Record { shape, fields })
                 }
+                KIND_TUPLE | KIND_TAG_N => {
+                    let p = hdr.cast::<GcSeqHeader>();
+                    let len = std::ptr::read(&raw const (*p).len);
+                    let data = p.add(1).cast::<Value>();
+                    let items = if len == 0 {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(data, len)
+                    };
+                    if kind == KIND_TUPLE {
+                        Some(ObjRef::Tuple(items))
+                    } else {
+                        let tag = std::ptr::read(&raw const (*p).header.aux);
+                        Some(ObjRef::TagN { tag, values: items })
+                    }
+                }
                 KIND_ARRAY => {
                     let p = &*hdr.cast::<GcArray>();
                     Some(ObjRef::Array(p.as_slice()))
@@ -1352,11 +1528,6 @@ impl GcRuntime {
                         BoxedObj::Int(n) => Some(ObjRef::Int(n)),
                         BoxedObj::Str(s) => Some(ObjRef::Str(s)),
                         BoxedObj::Bytes(b) => Some(ObjRef::Bytes(b.as_ref())),
-                        BoxedObj::Tuple(v) => Some(ObjRef::Tuple(v.as_slice())),
-                        BoxedObj::TagN { tag, values } => Some(ObjRef::TagN {
-                            tag: *tag,
-                            values: values.as_slice(),
-                        }),
                         BoxedObj::Map(m) => Some(ObjRef::Map(m)),
                         BoxedObj::Continuation(id) => Some(ObjRef::Continuation(*id)),
                         BoxedObj::Draft { copy } => copy.map(|copy| ObjRef::Draft { copy }),
@@ -1398,13 +1569,26 @@ impl GcRuntime {
                     };
                     Some(ObjMut::Record { fields })
                 }
+                KIND_TUPLE | KIND_TAG_N => {
+                    let p = hdr.cast::<GcSeqHeader>();
+                    let len = std::ptr::read(&raw const (*p).len);
+                    let data = p.add(1).cast::<Value>();
+                    let items = if len == 0 {
+                        &mut []
+                    } else {
+                        std::slice::from_raw_parts_mut(data, len)
+                    };
+                    if kind == KIND_TUPLE {
+                        Some(ObjMut::Tuple(items))
+                    } else {
+                        Some(ObjMut::TagN { values: items })
+                    }
+                }
                 KIND_ARRAY => Some(ObjMut::Array(&mut *hdr.cast::<GcArray>())),
                 KIND_FLOAT_ARRAY => Some(ObjMut::FloatArray(&mut *hdr.cast::<GcFloatArray>())),
                 KIND_BOXED => {
                     let p = &mut *hdr.cast::<GcBoxed>();
                     match &mut p.payload {
-                        BoxedObj::Tuple(v) => Some(ObjMut::Tuple(v)),
-                        BoxedObj::TagN { values, .. } => Some(ObjMut::TagN { values }),
                         BoxedObj::Map(m) => Some(ObjMut::Map(m)),
                         BoxedObj::Draft { copy } => Some(ObjMut::Draft { copy }),
                         BoxedObj::Int(_)
@@ -1474,15 +1658,30 @@ impl GcRuntime {
                 let items = unsafe { (&*hdr.cast::<GcFloatArray>()).as_slice().to_vec() };
                 Some(self.alloc_float_array(items))
             }
+            KIND_TUPLE | KIND_TAG_N => {
+                // SAFETY: `kind` guarantees `hdr` points to `GcSeqHeader` + `len` `Value`s.
+                let (tag, items) = unsafe {
+                    let p = hdr.cast::<GcSeqHeader>();
+                    let tag = std::ptr::read(&raw const (*p).header.aux);
+                    let len = std::ptr::read(&raw const (*p).len);
+                    let data = p.add(1).cast::<Value>();
+                    let slice = if len == 0 {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(data, len)
+                    };
+                    (tag, slice.to_vec())
+                };
+                if kind == KIND_TUPLE {
+                    Some(self.alloc_tuple(&items))
+                } else {
+                    Some(self.alloc_tag_n(tag, &items))
+                }
+            }
             KIND_BOXED => {
                 // SAFETY: `kind == KIND_BOXED` guarantees `hdr` points to a valid `GcBoxed`.
                 let cloned = unsafe {
                     match &(&*hdr.cast::<GcBoxed>()).payload {
-                        BoxedObj::Tuple(v) => Some(BoxedObj::Tuple(v.clone())),
-                        BoxedObj::TagN { tag, values } => Some(BoxedObj::TagN {
-                            tag: *tag,
-                            values: values.clone(),
-                        }),
                         BoxedObj::Map(m) => Some(BoxedObj::Map(m.clone())),
                         _ => None,
                     }
@@ -1540,6 +1739,11 @@ impl GcRuntime {
                 // SAFETY: `kind == KIND_RECORD` guarantees `hdr` points to `GcRecordHeader`.
                 let len = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcRecordHeader>()).len) };
                 record_layout(len).size()
+            }
+            KIND_TUPLE | KIND_TAG_N => {
+                // SAFETY: `kind` guarantees `hdr` points to `GcSeqHeader`.
+                let len = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcSeqHeader>()).len) };
+                seq_layout(len).size()
             }
             KIND_ARRAY => {
                 // SAFETY: `kind == KIND_ARRAY` guarantees `hdr` points to `GcArray`.
@@ -1647,6 +1851,14 @@ impl GcRuntime {
                     let env = std::ptr::read(&raw const (*hdr.cast::<GcClosure>()).environment);
                     push_val(env);
                 }
+                KIND_TUPLE | KIND_TAG_N => {
+                    let p = hdr.cast::<GcSeqHeader>();
+                    let len = std::ptr::read(&raw const (*p).len);
+                    let data = p.add(1).cast::<Value>();
+                    for idx in 0..len {
+                        push_val(std::ptr::read(data.add(idx)));
+                    }
+                }
                 KIND_BOXED => {
                     let boxed = &*hdr.cast::<GcBoxed>();
                     Self::visit_boxed_children(&boxed.payload, push_val);
@@ -1681,6 +1893,13 @@ impl GcRuntime {
                 // SAFETY: allocated with `std::alloc::alloc(record_layout(len))`.
                 let len = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcRecordHeader>()).len) };
                 let layout = record_layout(len);
+                // SAFETY: `hdr` and `layout` match the original `alloc` call.
+                unsafe { dealloc(hdr.cast::<u8>(), layout) };
+            }
+            KIND_TUPLE | KIND_TAG_N => {
+                // SAFETY: allocated with `std::alloc::alloc(seq_layout(len))`.
+                let len = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcSeqHeader>()).len) };
+                let layout = seq_layout(len);
                 // SAFETY: `hdr` and `layout` match the original `alloc` call.
                 unsafe { dealloc(hdr.cast::<u8>(), layout) };
             }

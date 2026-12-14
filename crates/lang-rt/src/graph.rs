@@ -295,11 +295,11 @@ impl GcRuntime {
                         .into_iter()
                         .map(|v| self.queue_copy(v, copied, &mut pending))
                         .collect::<Result<_, _>>()?;
-                    for &v in &cloned {
-                        self.write_barrier(target, v);
-                    }
                     if let Some(ObjMut::Tuple(dst)) = self.object_mut(target) {
-                        *dst = cloned;
+                        dst.copy_from_slice(&cloned);
+                    }
+                    for v in cloned {
+                        self.write_barrier(target, v);
                     }
                 }
                 PendingKind::Tag1(payload) => {
@@ -324,11 +324,11 @@ impl GcRuntime {
                         .into_iter()
                         .map(|v| self.queue_copy(v, copied, &mut pending))
                         .collect::<Result<_, _>>()?;
-                    for &v in &cloned {
-                        self.write_barrier(target, v);
-                    }
                     if let Some(ObjMut::TagN { values: dst }) = self.object_mut(target) {
-                        *dst = cloned;
+                        dst.copy_from_slice(&cloned);
+                    }
+                    for v in cloned {
+                        self.write_barrier(target, v);
                     }
                 }
                 PendingKind::Record(shape, fields) => {
@@ -413,13 +413,10 @@ impl GcRuntime {
                 return Ok(copy);
             }
             Shell::Array(len) => self.alloc_array(vec![Value::UNIT; len]),
-            Shell::Tuple(len) => self.alloc_boxed(BoxedObj::Tuple(Vec::with_capacity(len))),
+            Shell::Tuple(len) => self.alloc_tuple_zeroed(len),
             Shell::Tag1(tag) => self.alloc_tag1(tag, Value::UNIT),
             Shell::Tag2(tag) => self.alloc_tag2(tag, Value::UNIT, Value::UNIT),
-            Shell::TagN(tag, len) => self.alloc_boxed(BoxedObj::TagN {
-                tag,
-                values: Vec::with_capacity(len),
-            }),
+            Shell::TagN(tag, len) => self.alloc_tag_n_zeroed(tag, len),
             Shell::Record(shape, len) => self.alloc_record_zeroed(shape, len),
             Shell::Map => self.alloc_boxed(BoxedObj::Map(crate::RtMap::new())),
         };
