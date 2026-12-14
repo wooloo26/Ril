@@ -957,6 +957,9 @@ impl Analyzer<'_> {
                     root.snapshot_provider = Some(decl);
                 }
                 value.live_callable_state = self.named_value_has_live_state(id, ctx, ledger);
+                if let Some(op) = self.operation(id, span) {
+                    value.latent_operations.insert((op.id, op.effect));
+                }
                 if !captures.is_empty() {
                     let mut bindings = BTreeMap::new();
                     for (index, (&binding, &declared)) in captures.iter().enumerate() {

@@ -64,7 +64,25 @@ impl Checker<'_> {
                 }
                 return Ty::Unknown;
             }
-            let ty = self.def_type(env, id, path.span, called);
+            let mut ty = self.def_type(env, id, path.span, called);
+            if !called && let Some(eff_id) = self.hir.operation_effect(id) {
+                let op_bindings = self.operation_instance(env, id, path);
+                let label = self
+                    .effects
+                    .operation_effects
+                    .get(&path.span)
+                    .cloned()
+                    .unwrap_or_else(|| self.hir.effect_label(eff_id));
+                ty = substitute(&ty, &op_bindings);
+                if let Ty::Callable(call) = ty {
+                    let mut call = (*call).clone();
+                    call.is_ctl = false;
+                    if !call.effects.iter().any(|e| e == &label) {
+                        call.effects.push(label);
+                    }
+                    ty = Ty::Callable(std::sync::Arc::new(call));
+                }
+            }
             let ty = substitute(&ty, &env.generics.values);
             if !called
                 && let Some(seg) = path.segments.last()

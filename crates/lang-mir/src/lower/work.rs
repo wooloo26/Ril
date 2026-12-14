@@ -183,6 +183,16 @@ impl<'a> Lowering<'a> {
                 self.queued.push(work);
                 function
             }
+            Work::EffectOp { id, label, .. } => {
+                let key = (*id, label.clone());
+                if let Some(&func) = self.effect_op_index.get(&key) {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.effect_op_index.insert(key, function);
+                self.queued.push(work);
+                function
+            }
             Work::Named(id, _, _, _) => {
                 let id = *id;
                 if let Some(bucket) = self.named_index.get(&id)
@@ -389,6 +399,20 @@ impl<'a> Lowering<'a> {
                     BTreeMap::new(),
                 )
             }
+            Work::EffectOp { id, label, arity } => {
+                let def = self.typed.hir.definition(id);
+                (
+                    "eff_op",
+                    def.name.span,
+                    def.name.span.file,
+                    label.clone(),
+                    NativeBody::EffectOp(id, label, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
             Work::Named(id, types, captures, statics) => {
                 let f = self
                     .declaration(id)
@@ -522,7 +546,9 @@ impl<'a> Lowering<'a> {
         let arity = match body {
             NativeBody::Accessor(_) => 1,
             NativeBody::CtlArmAdapter { .. } => 2,
-            NativeBody::Constructor(_, arity) | NativeBody::Primitive(_, arity) => arity,
+            NativeBody::Constructor(_, arity)
+            | NativeBody::Primitive(_, arity)
+            | NativeBody::EffectOp(_, _, arity) => arity,
             _ => params.len(),
         };
         let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
@@ -612,6 +638,9 @@ impl<'a> Lowering<'a> {
             }
             NativeBody::Constructor(tag, _) => builder.tag(tag, builder.params(entry)),
             NativeBody::Primitive(symbol, _) => builder.runtime(symbol, builder.params(entry)),
+            NativeBody::EffectOp(id, ref label, _) => {
+                builder.perform_effect_op(id, label, builder.params(entry))
+            }
         };
         if builder.current.is_some() {
             builder.return_value(result)?;

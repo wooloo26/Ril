@@ -3844,3 +3844,43 @@ fn main() -> () {
     assert(drain_fifo(mut q) == 10)
     assert(meta meta_diverge_allowed(true) == 1)
 }
+
+-- @case first_class_effect_op_rejected_as_pure_callable compile-fail E0534
+eff Log {
+    fn emit(x: int) -> ()
+}
+fn bad() -> fn(int) -> () {
+--                        ^ E0534
+    Log::emit
+}
+
+-- @case first_class_effect_op_call_requires_effect_in_caller compile-fail E0612
+eff Log {
+    fn emit(x: int) -> ()
+}
+fn bad(x: int) -> () {
+-- ^ E0612
+    let f = Log::emit
+    f(x)
+}
+
+-- @case first_class_ctl_effect_op_in_defer_rejected compile-fail E0616
+eff Ask {
+    ctl ask(x: int) -> int
+}
+fn bad() @Ask -> () {
+    defer {
+        let _ = Array::map([1], Ask::ask)
+        --      ^ E0616
+    }
+}
+
+-- @case first_class_ctl_effect_op_rejected_by_direct_callback compile-fail E0616
+eff Ask {
+    ctl ask(x: int) -> int
+}
+fn take_direct(f: fn(int) @fn -> int) -> () { let _ = f }
+fn bad() -> () {
+    take_direct(Ask::ask)
+    --          ^ E0616
+}

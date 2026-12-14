@@ -168,7 +168,7 @@ fn main() @io -> () {
                     match Fs::read_text(p) {
                         Ok(text) -> {
                             let doc = Markdown::parse_document(p, text)
-                            Array::each(doc.diagnostics, \d -> Diag::Report::emit(d))
+                            Array::each(doc.diagnostics, Diag::Report::emit)
                             Array::extend(mut all_blocks, doc.blocks)
                             dmap[p] = doc
                         }

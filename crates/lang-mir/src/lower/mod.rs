@@ -44,6 +44,7 @@ enum NativeBody<'a> {
     Accessor(&'a [(bool, Member)]),
     Constructor(&'a str, usize),
     Primitive(&'static str, usize),
+    EffectOp(DefinitionId, String, usize),
 }
 
 pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
@@ -73,6 +74,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         named_index: HashMap::new(),
         ctor_index: HashMap::new(),
         prim_index: HashMap::new(),
+        effect_op_index: HashMap::new(),
         closure_index: HashMap::new(),
         defer_index: HashMap::new(),
         stmt_thunk_index: HashMap::new(),
@@ -128,6 +130,7 @@ pub(super) fn lower_tests(
         named_index: HashMap::new(),
         ctor_index: HashMap::new(),
         prim_index: HashMap::new(),
+        effect_op_index: HashMap::new(),
         closure_index: HashMap::new(),
         defer_index: HashMap::new(),
         stmt_thunk_index: HashMap::new(),
@@ -210,6 +213,7 @@ struct Lowering<'a> {
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
     prim_index: HashMap<DefinitionId, FunctionId>,
+    effect_op_index: HashMap<(DefinitionId, String), FunctionId>,
     closure_index: HashMap<(FileId, ExprId), Vec<FunctionId>>,
     defer_index: HashMap<(FileId, ExprId), Vec<FunctionId>>,
     stmt_thunk_index: HashMap<(FileId, Span), Vec<FunctionId>>,
@@ -231,6 +235,11 @@ struct Lowering<'a> {
 enum Work {
     Constructor(DefinitionId, usize),
     Primitive(DefinitionId, &'static str, usize),
+    EffectOp {
+        id: DefinitionId,
+        label: String,
+        arity: usize,
+    },
     Named(
         DefinitionId,
         BTreeMap<DefinitionId, Ty>,

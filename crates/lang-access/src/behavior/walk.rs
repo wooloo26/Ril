@@ -383,6 +383,16 @@ impl<'a> Collector<'a> {
                 let def_id = self.resolve_def(path.span)?;
                 if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
                     Some(Owner::Closure(closure_span))
+                } else if let Some(eff_id) = self.program.hir.operation_effect(def_id) {
+                    let eff_name = &self.program.hir.definition(eff_id).name.value;
+                    let op_short = &self.program.hir.definition(def_id).name.value;
+                    let lookup_key = format!("{eff_name}::{op_short}");
+                    ctx.handlers
+                        .iter()
+                        .rev()
+                        .find(|(k, _, _)| k.op == lookup_key)
+                        .and_then(|(_, _, owner)| *owner)
+                        .or(Some(Owner::Fn(def_id)))
                 } else if self.program.hir.definition(def_id).kind == DefinitionKind::Function {
                     Some(Owner::Fn(def_id))
                 } else {

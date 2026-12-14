@@ -859,6 +859,29 @@ impl<'a> Builder<'_, 'a> {
             DefinitionKind::Type if self.global.typed.hir.unit_constructor(source) => {
                 Ok(self.unit())
             }
+            DefinitionKind::Function
+                if self
+                    .global
+                    .typed
+                    .operation_evidence(source, span, &self.types)
+                    .is_some() =>
+            {
+                let label = self
+                    .global
+                    .typed
+                    .operation_evidence(source, span, &self.types)
+                    .unwrap_or_else(|| lang_source::ice!("checked effect operation evidence"));
+                let arity = self.global.declaration(source).map_or(0, |f| {
+                    f.signature.params.iter().filter(|p| !p.is_meta).count()
+                });
+                let id = self.global.queue(Work::EffectOp {
+                    id: source,
+                    label,
+                    arity,
+                });
+                let environment = self.unit();
+                Ok(self.box_closure(id, arity, environment))
+            }
             DefinitionKind::Function if self.global.declaration(source).is_some() => {
                 let captures = self.named_captures(source);
                 let environment = self.environment(&captures);

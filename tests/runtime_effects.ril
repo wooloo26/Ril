@@ -925,3 +925,73 @@ fn main() -> () {
     let rec_out = inner_recur_update(user)
     assert(rec_out.age == 23 && user.age == 20)
 }
+
+-- @case first_class_effect_ops_direct_generic_and_ctl run-pass backend=both
+eff Log {
+    fn emit(x: int) -> ()
+}
+
+eff Ops {
+    fn zero() -> int
+    fn add2(a: int, b: int) -> int
+    fn add3(a: int, b: int, c: int) -> int
+}
+
+eff Store<T> {
+    fn put(v: T) -> ()
+}
+
+eff Ask {
+    ctl ask(x: int) -> int
+}
+
+fn call0(f: fn() @Ops -> int) @Ops -> int { f() }
+fn call2(f: fn(int, int) @Ops -> int, a: int, b: int) @Ops -> int { f(a, b) }
+fn call3(f: fn(int, int, int) @Ops -> int, a: int, b: int, c: int) @Ops -> int { f(a, b, c) }
+
+fn main() -> () {
+    -- Late-bound dynamic dispatch: bind op value outside `with`, invoke inside two handlers
+    let emitter = Log::emit
+    let mut a: []int = []
+    let mut b: []int = []
+    with {
+        Log::emit = \x -> Array::push(mut a, x)
+        Array::each([1, 2], emitter)
+        Array::each([3], Log::emit)
+    }
+    with {
+        Log::emit = \x -> Array::push(mut b, x * 10)
+        emitter(4)
+    }
+    assert(a == [1, 2, 3])
+    assert(b == [40])
+
+    -- 0, 2, and 3-arg direct fn effect ops as values
+    let sum = with {
+        Ops::zero = \-> 5
+        Ops::add2 = \x, y -> x + y
+        Ops::add3 = \x, y, z -> x + y + z
+        call0(Ops::zero) + call2(Ops::add2, 10, 20) + call3(Ops::add3, 1, 2, 4)
+    }
+    assert(sum == 42)
+
+    -- Generic effect operations at distinct type instantiations
+    let mut ints: []int = []
+    let mut strs: []str = []
+    with {
+        Store<int>::put = \v -> Array::push(mut ints, v)
+        Store<str>::put = \v -> Array::push(mut strs, v)
+        Array::each([7, 8], Store<int>::put)
+        Array::each(["hi", "ok"], Store<str>::put)
+    }
+    assert(ints == [7, 8])
+    assert(strs == ["hi", "ok"])
+
+    -- First-class ctl effect operation
+    let mapped = with {
+        ctl Ask::ask = \x, k -> k(x + 1)
+        let f = Ask::ask
+        Array::map([10, 20, 30], f)
+    }
+    assert(mapped == [11, 21, 31])
+}

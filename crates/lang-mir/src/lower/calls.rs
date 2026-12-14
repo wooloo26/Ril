@@ -95,42 +95,7 @@ impl Builder<'_, '_> {
                 &BTreeMap::new(),
                 span,
             )?;
-            let op_id = self.global.effect_op_id(&label);
-            let key = self.instruction(Instruction::RawU64(op_id));
-            if self.global.typed.hir.is_ctl_operation(id) {
-                if !self.global.typed.hir.is_abort_only_ctl_operation(id) {
-                    match args.as_slice() {
-                        [] => return Ok(self.runtime("lrt_perform_ctl0", vec![key])),
-                        [a0] => return Ok(self.runtime("lrt_perform_ctl1", vec![key, *a0])),
-                        [a0, a1] => {
-                            return Ok(self.runtime("lrt_perform_ctl2", vec![key, *a0, *a1]));
-                        }
-                        _ => {}
-                    }
-                }
-                let packed = if args.is_empty() {
-                    self.unit()
-                } else {
-                    let tuple = self.runtime("lrt_tuple", Vec::new());
-                    for arg in args {
-                        self.runtime("lrt_append", vec![tuple, arg]);
-                    }
-                    tuple
-                };
-                return Ok(self.runtime("lrt_perform_ctl", vec![key, packed]));
-            }
-            match args.as_slice() {
-                [] => return Ok(self.runtime("lrt_call_fn_handler0", vec![key])),
-                [a0] => return Ok(self.runtime("lrt_call_fn_handler1", vec![key, *a0])),
-                [a0, a1] => return Ok(self.runtime("lrt_call_fn_handler2", vec![key, *a0, *a1])),
-                _ => {}
-            }
-            let handler = self.runtime("lrt_handler_enter_fn", vec![key]);
-            self.scopes.push(super::ScopeAction::LeaveFnHandler);
-            let result = self.invoke_closure(handler, args);
-            self.scopes.pop();
-            self.runtime("lrt_handler_leave_fn", Vec::new());
-            return Ok(result);
+            return Ok(self.perform_effect_op(id, &label, args));
         }
         if def.kind == DefinitionKind::Local {
             let callee_span = self.ast().expr(callee).span;
@@ -208,6 +173,48 @@ impl Builder<'_, '_> {
                 ),
             ))
         }
+    }
+
+    pub(super) fn perform_effect_op(
+        &mut self,
+        id: DefinitionId,
+        label: &str,
+        args: Vec<Register>,
+    ) -> Register {
+        let op_id = self.global.effect_op_id(label);
+        let key = self.instruction(Instruction::RawU64(op_id));
+        if self.global.typed.hir.is_ctl_operation(id) {
+            if !self.global.typed.hir.is_abort_only_ctl_operation(id) {
+                match args.as_slice() {
+                    [] => return self.runtime("lrt_perform_ctl0", vec![key]),
+                    [a0] => return self.runtime("lrt_perform_ctl1", vec![key, *a0]),
+                    [a0, a1] => return self.runtime("lrt_perform_ctl2", vec![key, *a0, *a1]),
+                    _ => {}
+                }
+            }
+            let packed = if args.is_empty() {
+                self.unit()
+            } else {
+                let tuple = self.runtime("lrt_tuple", Vec::new());
+                for arg in args {
+                    self.runtime("lrt_append", vec![tuple, arg]);
+                }
+                tuple
+            };
+            return self.runtime("lrt_perform_ctl", vec![key, packed]);
+        }
+        match args.as_slice() {
+            [] => return self.runtime("lrt_call_fn_handler0", vec![key]),
+            [a0] => return self.runtime("lrt_call_fn_handler1", vec![key, *a0]),
+            [a0, a1] => return self.runtime("lrt_call_fn_handler2", vec![key, *a0, *a1]),
+            _ => {}
+        }
+        let handler = self.runtime("lrt_handler_enter_fn", vec![key]);
+        self.scopes.push(super::ScopeAction::LeaveFnHandler);
+        let result = self.invoke_closure(handler, args);
+        self.scopes.pop();
+        self.runtime("lrt_handler_leave_fn", Vec::new());
+        result
     }
 
     pub(super) fn project_callee_env(
