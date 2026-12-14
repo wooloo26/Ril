@@ -356,8 +356,8 @@ fn reconcile_state_clauses(
     added: &mut Vec<String>,
     removed: &mut Vec<String>,
 ) -> ReconciledState {
-    let decl_shared = callable.state.iter().any(|s| s == "^mut");
-    let decl_capture = callable.state.iter().any(|s| s == "capture");
+    let decl_shared = callable.state.contains(&lang_ty::StateClause::Share);
+    let decl_capture = callable.state.contains(&lang_ty::StateClause::Capture);
 
     let want_shared = inferred.needs_shared_mut || (!can_strip && decl_shared);
     let want_capture = inferred.needs_capture || (!can_strip && decl_capture);

@@ -30,7 +30,7 @@ pub(crate) use display::mode_name;
 pub use model::{
     Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FloatBound, GenericValue,
     ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom, SharedObjectKind,
-    Ty, TypeRefinement, ValueUnionMember, nested_type_argument,
+    StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember, nested_type_argument,
 };
 pub use pattern::text_slice_fragment;
 pub use program::{

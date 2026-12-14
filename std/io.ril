@@ -70,14 +70,10 @@ pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
     ConsoleCapture.{
         print: ^mut \text -> String::push(mut out_buf, text),
         eprint: ^mut \text -> String::push(mut err_buf, text),
-        read_stdin_bytes: do_read_stdin,
+        read_stdin_bytes: \-> Ok(stdin_data),
         finish: ref do_finish,
     }
 where
-    fn do_read_stdin() -> new !<bytes, str> {
-        Ok(stdin_data)
-    }
-
     fn do_finish() &up(ref out_buf, ref err_buf) -> new Captured {
         Captured.{
             stdout: String::finish(ref out_buf),

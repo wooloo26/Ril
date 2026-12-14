@@ -1177,8 +1177,8 @@ impl Checker<'_> {
             expected.is_ctl = false;
             expected.open_effects = true;
             expected.open_state = false;
-            if !expected.state.iter().any(|s| s == "up") {
-                expected.state.push("up".into());
+            if !expected.state.contains(&crate::StateClause::Up) {
+                expected.state.push(crate::StateClause::Up);
             }
             let op_file = self.hir.definition(operation).name.span.file;
             let is_inline_closure = matches!(
@@ -1270,9 +1270,6 @@ impl Checker<'_> {
                 Some(ans)
             } else {
                 expected.result = op_result;
-                if is_inline_closure && expected.result_mode == Mode::New {
-                    expected.result_mode = Mode::Infer;
-                }
                 self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
                 self.proof_scratch.pending_handler_proofs = None;
                 if !env.flags.shadow && !is_inline_closure {
@@ -1373,8 +1370,8 @@ impl Checker<'_> {
             expected.is_ctl = false;
             expected.open_effects = true;
             expected.open_state = false;
-            if !expected.state.iter().any(|s| s == "up") {
-                expected.state.push("up".into());
+            if !expected.state.contains(&crate::StateClause::Up) {
+                expected.state.push(crate::StateClause::Up);
             }
 
             recorded_ops.push(crate::program::EffectHandlerOp {
@@ -1397,10 +1394,6 @@ impl Checker<'_> {
         let expected_fields: std::collections::BTreeMap<String, crate::Member> = expected_ops
             .iter()
             .map(|(_, op_name, sig)| {
-                let mut exp = sig.clone();
-                if is_inline_record && exp.result_mode == Mode::New {
-                    exp.result_mode = Mode::Infer;
-                }
                 (
                     op_name.clone(),
                     crate::Member {
@@ -1408,7 +1401,7 @@ impl Checker<'_> {
                             variable: false,
                             mode: Mode::Via,
                         },
-                        ty: Ty::Callable(Arc::new(exp)),
+                        ty: Ty::Callable(Arc::new(sig.clone())),
                     },
                 )
             })

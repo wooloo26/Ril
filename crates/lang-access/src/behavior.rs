@@ -181,10 +181,7 @@ pub fn is_pure(callable: &Callable, summary: &Summary) -> bool {
     let has_writable_param = callable.parameters.iter().any(|p| {
         matches!(p.mode, Mode::Mut | Mode::Shared) || p.ty.contains_writable_member_schema()
     });
-    let has_live_up = callable
-        .state
-        .iter()
-        .any(|clause| clause == "up" || clause.starts_with("up("));
+    let has_live_up = callable.has_live_up();
     !has_writable_param
         && !callable.open_effects
         && !callable.direct_open_effects

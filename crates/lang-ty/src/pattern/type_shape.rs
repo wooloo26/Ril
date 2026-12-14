@@ -321,7 +321,11 @@ impl Checker<'_> {
                 if obligations.open_state {
                     eff_parts.push("&".into());
                 }
-                let mut state_parts = self.state_clauses_from_obligations(&mut ob_env, obligations);
+                let mut state_parts: Vec<String> = self
+                    .state_clauses_from_obligations(&mut ob_env, obligations)
+                    .into_iter()
+                    .map(|c| c.to_string())
+                    .collect();
                 state_parts.sort();
                 state_parts.dedup();
                 for s in state_parts {

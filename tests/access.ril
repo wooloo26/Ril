@@ -4762,3 +4762,95 @@ meta fn check_pat<T>() -> bool {
 -- @case standalone_callable_type_rejects_up_mut_and_shared compile-fail E0538
 type BadStandalone = fn(int) &up(^mut) -> ()
 --                               ^ E0538
+
+-- @case up_var_binding_cannot_satisfy_readonly_up_ref compile-fail E0534
+type Obs = .{ fn read() &up(ref) -> int }
+fn bad_obs() &capture -> new Obs {
+    var count = 0
+    Obs.{ read: ref bump }
+    --    ^ E0534
+where
+    fn bump() &up(var count) -> int {
+        count += 1
+        count
+    }
+}
+
+-- @case local_writable_up_var_callable_requires_writable_binding compile-fail E0520
+fn bad_call() -> int {
+    var count = 0
+    let f = bump
+    f()
+    -- ^ E0520
+where
+    fn bump() &up(var count) -> int {
+        count += 1
+        count
+    }
+}
+
+-- @case anonymous_closure_infers_new_return_mode_soundly compile-pass
+eff Maker {
+    fn make() -> new []int
+}
+type Factory = .{
+    fn make() -> new []int,
+    fn make_from_local() &up(^mut) -> new []int,
+}
+fn ok_new_closures() -> new []int {
+    let mut seed = Cell.{ count: 1 }
+    let mut f = Factory.{
+        make: \-> [1, 2],
+        make_from_local: ^mut \-> {
+            seed.count += 1
+            let mut out = [seed.count]
+            Array::push(mut out, 0)
+            out
+        },
+    }
+    let a = f.make()
+    let b = f.make_from_local()
+    let c = with {
+        Maker::make = \-> [3]
+        Maker::make()
+    }
+    [len(a), len(b), len(c)]
+}
+
+-- @case anonymous_new_closure_rejects_non_fresh_existing_return compile-fail E0546
+fn bad_new_closure(existing: []int) -> () {
+    let f: fn() -> new []int = \-> existing
+    --                         ^ E0546
+    let _ = f()
+}
+
+-- @case with_handler_new_closure_rejects_non_fresh_return compile-fail E0546
+eff Maker {
+    fn make() -> new []int
+}
+fn bad_with_new(existing: []int) -> () {
+    with Maker::make = \-> existing
+    --                 ^ E0546
+    let _ = Maker::make()
+}
+
+-- @case with_whole_effect_record_rejects_plain_fn_for_new_op compile-fail E0534
+eff Maker {
+    fn make() -> new []int
+}
+fn bad_with_record(existing: []int) -> () {
+    with Maker = .{ make: plain_make }
+    --              ^ E0534
+    let _ = Maker::make()
+where
+    fn plain_make() -> []int { existing }
+}
+
+-- @case anonymous_new_closure_rejects_leaked_live_ref_member compile-fail E0510
+type ViewBox = .{ ref xs: []int }
+fn bad_live_ref_in_new() -> () {
+    let f: fn(ref []int) -> new ViewBox = \ref xs -> ViewBox.{ xs: ref xs }
+    --                                    ^ E0510
+    let a = [1, 2]
+    let _ = f(ref a)
+}

@@ -773,9 +773,9 @@ fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
         emit_trivia: ^mut emit_trivia,
         top_mode: ref top_mode,
         push_mode: ^mut \mode -> Array::push(mut st.modes, mode),
-        pop_mode: ^mut pop_mode,
+        pop_mode: ^mut \-> Array::pop(mut st.modes),
         set_top_mode: ^mut set_top_mode,
-        finish: ref finish,
+        finish: ref \-> (st.tokens[0..len(ref st.tokens)], st.trivia[0..len(ref st.trivia)]),
     }
 where
     type LexerState = .{
@@ -827,19 +827,11 @@ where
         }
     }
 
-    fn pop_mode() &up(mut st) -> new ?LexMode {
-        Array::pop(mut st.modes)
-    }
-
     fn set_top_mode(mode: LexMode) &up(mut st) -> () {
         let n = len(ref st.modes)
         if n > 0 {
             st.modes[n - 1] = mode
         }
-    }
-
-    fn finish() &up(ref st) -> new ([]Token, []Trivia) {
-        (st.tokens[0..len(ref st.tokens)], st.trivia[0..len(ref st.trivia)])
     }
 }
 

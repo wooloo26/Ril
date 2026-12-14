@@ -715,7 +715,7 @@ impl Member {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct MemberMode {
     pub variable: bool,
     pub mode: Mode,
@@ -726,6 +726,98 @@ impl MemberMode {
         variable: false,
         mode: Mode::Plain,
     };
+
+    pub const fn is_readonly_up(self) -> bool {
+        !self.variable && matches!(self.mode, Mode::Plain | Mode::Ref)
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct StateBinding {
+    pub mode: MemberMode,
+    pub name: String,
+}
+
+impl std::fmt::Display for StateBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mode = crate::mode_name(self.mode);
+        if mode.is_empty() {
+            f.write_str(&self.name)
+        } else if self.name.is_empty() {
+            f.write_str(mode)
+        } else {
+            write!(f, "{mode} {}", self.name)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum StateClause {
+    Share,
+    Capture,
+    Up,
+    UpRef,
+    UpBindings(Vec<StateBinding>),
+    Return(Vec<StateBinding>),
+}
+
+impl StateClause {
+    pub const fn is_up(&self) -> bool {
+        matches!(self, Self::Up | Self::UpRef | Self::UpBindings(_))
+    }
+
+    pub fn has_writable_up(&self) -> bool {
+        matches!(self, Self::Up)
+            || matches!(self, Self::UpBindings(bs) if bs.iter().any(|b| !b.mode.is_readonly_up()))
+    }
+
+    pub fn fits(&self, expected: &[Self]) -> bool {
+        if expected.contains(self) {
+            return true;
+        }
+        match self {
+            Self::Up => expected.contains(&Self::Up),
+            Self::UpRef => expected.iter().any(|e| matches!(e, Self::Up | Self::UpRef)),
+            Self::UpBindings(bs) => {
+                expected.contains(&Self::Up)
+                    || (expected.contains(&Self::UpRef)
+                        && bs.iter().all(|b| b.mode.is_readonly_up()))
+            }
+            Self::Share | Self::Capture | Self::Return(_) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for StateClause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Share => f.write_str("^mut"),
+            Self::Capture => f.write_str("capture"),
+            Self::Up => f.write_str("up"),
+            Self::UpRef => f.write_str("up(ref)"),
+            Self::UpBindings(bs) => {
+                f.write_str("up(")?;
+                for (i, b) in bs.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{b}")?;
+                }
+                f.write_str(")")
+            }
+            Self::Return(bs) if bs.is_empty() => f.write_str("return"),
+            Self::Return(bs) => {
+                f.write_str("return(")?;
+                for (i, b) in bs.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{b}")?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -774,7 +866,7 @@ pub struct Callable {
     pub effect_infers: Vec<usize>,
     pub open_effects: bool,
     pub direct_open_effects: bool,
-    pub state: Vec<String>,
+    pub state: Vec<StateClause>,
     pub open_state: bool,
     pub preconditions: Vec<proofs::ExportProof>,
     pub postconditions: Vec<proofs::ExportProof>,
@@ -806,9 +898,11 @@ impl Callable {
     }
 
     pub fn has_live_up(&self) -> bool {
-        self.state
-            .iter()
-            .any(|clause| clause == "up" || clause.starts_with("up("))
+        self.state.iter().any(StateClause::is_up)
+    }
+
+    pub fn has_writable_up(&self) -> bool {
+        self.state.iter().any(StateClause::has_writable_up)
     }
 
     pub fn effect_heads(&self) -> impl Iterator<Item = &str> {

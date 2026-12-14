@@ -181,25 +181,8 @@ impl Analyzer<'_> {
                     self.use_open_effect(&effect_ctx, ledger, true, rhs_span);
                 }
             }
-            has_up = sig.open_state
-                || sig
-                    .state
-                    .iter()
-                    .any(|s| s == "up" || s == "up(ref)" || s.starts_with("up("));
-            requires_writer = sig.open_state
-                || sig.state.iter().any(|s| {
-                    s == "up"
-                        || s.strip_prefix("up(")
-                            .and_then(|inner| inner.strip_suffix(')'))
-                            .is_some_and(|inner| {
-                                inner.split(',').any(|binding| {
-                                    let b = binding.trim();
-                                    b.starts_with("mut ")
-                                        || b.starts_with("^mut ")
-                                        || b.starts_with("var ")
-                                })
-                            })
-                });
+            has_up = sig.open_state || sig.has_live_up();
+            requires_writer = sig.open_state || sig.has_writable_up();
         }
         self.charge_latent_effects(&effect_ctx, ledger, value, rhs_span);
         self.link_invocation(ctx, value);
@@ -742,9 +725,40 @@ impl Analyzer<'_> {
         for root in &mut closure.roots {
             root.snapshot_provider = Some(node.span);
         }
-        closure.result_fresh = (implicit || !inner.return_values.is_empty())
-            && (!implicit || output.requires_new)
+        let all_returns_fresh = (!implicit || output.requires_new)
             && inner.return_values.iter().all(|value| value.requires_new);
+        closure.result_fresh = (implicit || !inner.return_values.is_empty()) && all_returns_fresh;
+        if let Ty::Callable(sig) = self.ty(node.span).base_ty()
+            && sig.result_mode == Mode::New
+        {
+            if !all_returns_fresh {
+                self.error(
+                    Code::E0546,
+                    node.span,
+                    "return does not have new qualification",
+                );
+            }
+            if !sig
+                .state
+                .iter()
+                .any(|c| matches!(c, lang_ty::StateClause::Return(_)))
+            {
+                let leaks_live = |datum: &Datum| {
+                    datum
+                        .members
+                        .values()
+                        .flat_map(Datum::origins)
+                        .any(|origin| !origin.new && origin.mode != Access::Immutable)
+                };
+                if (implicit && leaks_live(&output)) || inner.return_values.iter().any(leaks_live) {
+                    self.error(
+                        Code::E0510,
+                        node.span,
+                        "anonymous '-> new' closure cannot return contained live 'ref' or '^mut' references without '&return(...)'",
+                    );
+                }
+            }
+        }
         for (index, slot) in used
             .iter()
             .filter_map(|span| ledger.slots.get(span))

@@ -877,10 +877,10 @@ impl Analyzer<'_> {
             })
         };
         for (state, actual) in [
-            ("^mut", exercised(&summary.retained)),
-            ("capture", summary.captures),
+            (ty::StateClause::Share, exercised(&summary.retained)),
+            (ty::StateClause::Capture, summary.captures),
         ] {
-            let declared = sig.state.iter().any(|clause| clause == state);
+            let declared = sig.state.contains(&state);
             if actual && !declared {
                 self.error(Code::E0510, name, format!("missing &{state} obligation"));
             } else if !actual && declared && fun.via.is_empty() {

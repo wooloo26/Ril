@@ -193,7 +193,7 @@ impl<'p> Analyzer<'p> {
                     consume_oneshot_target = true;
                 }
             }
-            let requires_writer = sig.is_some_and(|sig| sig.state.iter().any(|s| s == "up"));
+            let requires_writer = sig.is_some_and(|sig| sig.has_writable_up());
             if requires_writer && target.invocations.is_empty() {
                 self.mutate(ctx, ledger, target, callee.span);
             } else if requires_writer && !target.writers() {
@@ -1130,10 +1130,8 @@ impl<'p> Analyzer<'p> {
                 },
                 sig.is_some_and(|signature| {
                     signature.open_state
-                        || signature
-                            .state
-                            .iter()
-                            .any(|state| matches!(state.as_str(), "^mut" | "up"))
+                        || signature.state.contains(&lang_ty::StateClause::Share)
+                        || signature.has_writable_up()
                         || signature
                             .parameters
                             .iter()

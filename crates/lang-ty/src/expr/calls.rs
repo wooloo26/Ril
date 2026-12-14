@@ -273,10 +273,9 @@ impl Checker<'_> {
         body: ExprId,
         expected: Option<&Ty>,
     ) -> Ty {
-        let expected_call = if let Some(Ty::Callable(call)) = expected {
-            Some(call)
-        } else {
-            None
+        let expected_call = match expected.map(Ty::base_ty) {
+            Some(Ty::Callable(call)) => Some(call),
+            _ => None,
         };
         let expected_tf = if let Some(Ty::TypeFn { params, result }) = expected {
             Some((params.as_slice(), result.as_ref()))
@@ -580,9 +579,13 @@ impl Checker<'_> {
                     .into_iter()
                     .any(|(_, id)| is_outer_live(&id)));
         let state = if mutates_outer {
-            vec!["up".to_string()]
+            vec![crate::StateClause::Up]
         } else {
             Vec::new()
+        };
+        let result_mode = match expected_call {
+            Some(exp) if exp.result_mode == Mode::New => Mode::New,
+            _ => Mode::Plain,
         };
         if env.ctx.phase == Phase::TypeEval
             && expected_call.is_none()
@@ -600,6 +603,7 @@ impl Checker<'_> {
         Ty::Callable(Arc::new(Callable {
             parameters,
             result,
+            result_mode,
             effects,
             effect_vars,
             effect_infers: Vec::new(),
@@ -1699,10 +1703,7 @@ impl Checker<'_> {
             || !call.effect_infers.is_empty()
             || call.open_state
             || call.effects.iter().any(|eff| eff != "io")
-            || call
-                .state
-                .iter()
-                .any(|clause| clause == "up" || clause.starts_with("up("))
+            || call.has_live_up()
         {
             self.invalidate_live(
                 env,
@@ -1731,7 +1732,7 @@ impl Checker<'_> {
                     self.writes_place(env, argument.value, span);
                 }
             }
-        } else if call.state.iter().any(|clause| clause == "^mut")
+        } else if call.state.contains(&crate::StateClause::Share)
             || call
                 .parameters
                 .iter()

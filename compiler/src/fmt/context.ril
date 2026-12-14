@@ -69,10 +69,14 @@ pub fn new_printer(
         push_doc: ^mut \doc -> Docs::push_node(mut st.arena, doc),
         concat_docs: ^mut \ref parts -> Docs::concat(mut st.arena, ref parts),
         has_comment_in: ref \s, e -> Comments::has_comment_in(ref st.comments, s, e),
-        emit_leading: ^mut do_emit_leading,
-        emit_trailing_on_line: ^mut do_emit_trailing_on_line,
-        take_trailing_directive: ^mut do_take_trailing_directive,
-        emit_dangling: ^mut do_emit_dangling,
+        emit_leading: ^mut \before, allow_blank ->
+            Comments::emit_leading(mut st.comments, mut st.arena, before, allow_blank),
+        emit_trailing_on_line: ^mut \end_line, limit ->
+            Comments::emit_trailing_on_line(mut st.comments, mut st.arena, end_line, limit),
+        take_trailing_directive: ^mut \end_line, limit ->
+            Comments::take_trailing_directive_on_line(mut st.comments, end_line, limit),
+        emit_dangling: ^mut \before, has_prev ->
+            Comments::emit_dangling(mut st.comments, mut st.arena, before, has_prev),
         render: ref \root -> Docs::render(ref st.arena, root),
     }
 where
@@ -82,26 +86,6 @@ where
         tokens: TokenIndex,
         mut comments: CommentStore,
         mut arena: DocArena,
-    }
-
-    fn do_emit_leading(before_byte: int, allow_initial_blank: bool)
-        &up(mut st)
-        -> new (DocId, bool) {
-        Comments::emit_leading(mut st.comments, mut st.arena, before_byte, allow_initial_blank)
-    }
-
-    fn do_emit_trailing_on_line(node_end_line: int, limit_byte: int) &up(mut st) -> new ?DocId {
-        Comments::emit_trailing_on_line(mut st.comments, mut st.arena, node_end_line, limit_byte)
-    }
-
-    fn do_take_trailing_directive(node_end_line: int, limit_byte: int) &up(mut st) -> new ?Comment {
-        Comments::take_trailing_directive_on_line(mut st.comments, node_end_line, limit_byte)
-    }
-
-    fn do_emit_dangling(before_byte: int, has_preceding_items: bool)
-        &up(mut st)
-        -> new (DocId, bool) {
-        Comments::emit_dangling(mut st.comments, mut st.arena, before_byte, has_preceding_items)
     }
 }
 

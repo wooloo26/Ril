@@ -999,12 +999,12 @@ pub fn format_expanded_signature(
 
     for clause in &callable.state {
         out.push_str(" &");
-        if clause == "^mut" && !shared_names.is_empty() {
+        if matches!(clause, lang_ty::StateClause::Share) && !shared_names.is_empty() {
             out.push_str("^mut(");
             out.push_str(&shared_names.join(", "));
             out.push(')');
         } else {
-            out.push_str(clause);
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{clause}"));
         }
     }
 

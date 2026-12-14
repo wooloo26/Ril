@@ -803,26 +803,11 @@ impl Checker<'_> {
         self.fits_nested(env, &a.ty, &b.ty)
     }
 
-    pub(crate) fn state_clause_fits(expected: &[String], clause: &str) -> bool {
-        if expected.iter().any(|e| e == clause) {
-            return true;
-        }
-        if clause == "up" || clause == "up(ref)" || clause.starts_with("up(") {
-            if expected.iter().any(|e| e == "up") {
-                return true;
-            }
-            if clause != "up" && expected.iter().any(|e| e == "up(ref)") {
-                let inner = clause
-                    .strip_prefix("up(")
-                    .and_then(|s| s.strip_suffix(')'))
-                    .unwrap_or("");
-                return inner.split(',').all(|binding| {
-                    let b = binding.trim();
-                    !b.starts_with("mut ") && !b.starts_with("^mut ")
-                });
-            }
-        }
-        false
+    pub(crate) fn state_clause_fits(
+        expected: &[crate::StateClause],
+        clause: &crate::StateClause,
+    ) -> bool {
+        clause.fits(expected)
     }
 
     fn callable_fits(

@@ -355,23 +355,15 @@ pub fn memory_fs(initial: [str: bytes]) &capture -> new MemoryFs {
         read_bytes: ref mem_read_bytes,
         read_dir: ref mem_read_dir,
         metadata: ref mem_metadata,
-        canonicalize: mem_canonicalize,
+        canonicalize: \p -> Ok(Path::normalize(p)),
         write_bytes: ^mut mem_write_bytes,
-        create_dir_all: mem_create_dir_all,
+        create_dir_all: \_ -> Ok(),
         remove_file: ^mut mem_remove_file,
         remove_dir_all: ^mut mem_remove_dir_all,
         rename: ^mut mem_rename,
         snapshot: ref mem_snapshot,
     }
 where
-    fn mem_canonicalize(p: str) -> new !<str, str> {
-        Ok(Path::normalize(p))
-    }
-
-    fn mem_create_dir_all(_: str) -> new !<(), str> {
-        Ok()
-    }
-
     fn mem_snapshot() &up(ref store) -> new [str: bytes] {
         let mut final_files: [str: bytes] = [:]
         let final_entries = Map::entries(ref store)

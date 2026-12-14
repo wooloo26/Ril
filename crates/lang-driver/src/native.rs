@@ -312,12 +312,15 @@ fn package_safe_in_process(package: &VirtualPackage) -> bool {
         let Ok(text) = std::str::from_utf8(&file.bytes) else {
             return false;
         };
-        if text.contains("std/file")
+        if text.contains("std/fs")
+            || text.contains("std/os")
             || text.contains("std/process")
             || text.contains("std/env")
             || text.contains("std/platform")
             || text.contains("Io::read")
-            || text.contains("File::")
+            || text.contains("Console::read_stdin")
+            || text.contains("Fs::")
+            || text.contains("Os::")
             || text.contains("Process::")
             || text.contains("Env::")
             || text.contains("Panic::abort")
@@ -561,5 +564,30 @@ impl PackageWire {
             package.resource_errors.insert((m, p), e);
         }
         Ok(package)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkg_with(src: &str) -> VirtualPackage {
+        let mut pkg = VirtualPackage::new(lang_test::Unit::Bin);
+        pkg.insert(PathBuf::from("pkg/main.ril"), src.as_bytes().to_vec());
+        pkg
+    }
+
+    #[test]
+    fn package_safe_in_process_isolates_fs_os_and_stdin() {
+        assert!(package_safe_in_process(&pkg_with("fn main() -> () { () }")));
+        assert!(!package_safe_in_process(&pkg_with(
+            "use std/fs\nfn main() -> () { () }"
+        )));
+        assert!(!package_safe_in_process(&pkg_with(
+            "use std/os\nfn main() -> () { () }"
+        )));
+        assert!(!package_safe_in_process(&pkg_with(
+            "fn main() @Io::Console -> () { let _ = Console::read_stdin_bytes() }"
+        )));
     }
 }

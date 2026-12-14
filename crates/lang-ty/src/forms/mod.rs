@@ -361,36 +361,49 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         obligations: &syntax::Obligations,
-    ) -> Vec<String> {
+    ) -> Vec<crate::StateClause> {
         let mut state = Vec::new();
         for clause in &obligations.state {
-            let name = match clause.kind {
-                StateKind::Share => "^mut",
-                StateKind::Capture => "capture",
-                StateKind::Environment => "up",
-                StateKind::Return => "return",
-            };
-            if clause.bindings.is_empty() {
-                state.push(name.into());
-            } else {
-                let bindings = clause
-                    .bindings
-                    .iter()
-                    .map(|(storage, path)| {
-                        let mode = super::mode_name(self.member_mode(env, storage));
-                        let name = path_name(path);
-                        if mode.is_empty() {
-                            name
-                        } else if name.is_empty() {
-                            mode.into()
+            let parsed = match clause.kind {
+                StateKind::Share => crate::StateClause::Share,
+                StateKind::Capture => crate::StateClause::Capture,
+                StateKind::Environment => {
+                    if clause.bindings.is_empty() {
+                        crate::StateClause::Up
+                    } else if let [(storage, path)] = clause.bindings.as_slice()
+                        && path.segments.is_empty()
+                    {
+                        let m = self.member_mode(env, storage);
+                        if !m.variable && m.mode == Mode::Ref {
+                            crate::StateClause::UpRef
                         } else {
-                            format!("{mode} {name}")
+                            crate::StateClause::Up
                         }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                state.push(format!("{name}({bindings})"));
-            }
+                    } else {
+                        let bindings = clause
+                            .bindings
+                            .iter()
+                            .map(|(storage, path)| crate::StateBinding {
+                                mode: self.member_mode(env, storage),
+                                name: path_name(path),
+                            })
+                            .collect();
+                        crate::StateClause::UpBindings(bindings)
+                    }
+                }
+                StateKind::Return => {
+                    let bindings = clause
+                        .bindings
+                        .iter()
+                        .map(|(storage, path)| crate::StateBinding {
+                            mode: self.member_mode(env, storage),
+                            name: path_name(path),
+                        })
+                        .collect();
+                    crate::StateClause::Return(bindings)
+                }
+            };
+            state.push(parsed);
         }
         state
     }
