@@ -47,33 +47,26 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     ]
     let empty_env: [str: str] = [:]
 
-    let ((ok_code, _), ok_io) = Io::with_capture \-> {
-        Env::with_fake(["commit_msg", "/tmp/ok.msg"], empty_env, "/tmp") \-> {
-            Fs::with_memory(files) \-> {
-                Validator::run_cli()
-            }
-        }
-    }
+    let (ok_code, ok_io) = run_case(["commit_msg", "/tmp/ok.msg"])
     eq(ok_code, 0)
     eq(ok_io.stderr, "")
 
-    let ((bad_code, _), bad_io) = Io::with_capture \-> {
-        Env::with_fake(["commit_msg", "/tmp/bad.msg"], empty_env, "/tmp") \-> {
-            Fs::with_memory(files) \-> {
-                Validator::run_cli()
-            }
-        }
-    }
+    let (bad_code, bad_io) = run_case(["commit_msg", "/tmp/bad.msg"])
     eq(bad_code, 1)
     contains(bad_io.stderr, "colons")
 
-    let ((usage_code, _), usage_io) = Io::with_capture \-> {
-        Env::with_fake(["commit_msg"], empty_env, "/tmp") \-> {
-            Fs::with_memory(files) \-> {
-                Validator::run_cli()
-            }
-        }
-    }
+    let (usage_code, usage_io) = run_case(["commit_msg"])
     eq(usage_code, 2)
     contains(usage_io.stderr, "Usage")
+where
+    fn run_case(args: []str) -> new (int, Io::Captured) {
+        let mut cap = Io::capture(bytes"")
+        let code = with {
+            Io::Console = mut cap
+            Env::Environment = Env::fake_env(args, empty_env, "/tmp")
+            Fs::FileSystem = Fs::memory_fs(files)
+            Validator::run_cli()
+        }
+        (code, cap.finish())
+    }
 }

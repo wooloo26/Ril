@@ -42,9 +42,10 @@ fn test_load_baseline_both_schemas() -> () {
             #"[{"name": "sieve", "compile_ms": 5.0, "median_ms": 9.5}]"#,
         ),
     ]
-    let ((b1, b2), _) = Fs::with_memory(files, \-> {
+    let (b1, b2) = with {
+        Fs::FileSystem = Fs::memory_fs(files)
         (Common::load_baseline("/base_compare.json"), Common::load_baseline("/base_default.json"))
-    })
+    }
     Testing::eq(b1?["nbody"], Some((10.0, 18.0)))
     Testing::eq(b2?["sieve"], Some((5.0, 9.5)))
 }
@@ -61,56 +62,38 @@ fn test_compare_end_to_end_with_fakes() -> () {
             #"{"benchmarks": [{"name": "nbody", "ril_median_ms": 20.0}]}"#,
         ),
     ]
-    let ((code, cap), final_files) = Fs::with_memory(init_files, \-> {
-        Env::with_fake([], [:], "/repo", \-> {
-            Time::with_fake_clock(1000000, 5000000, \-> {
-                Process::with_fake(\cmd -> {
-                    if cmd.env?["RIL_GC_STATS"] == Some("1") {
-                        let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
-                        Ok(Process::Output.{
-                            status: 0,
-                            signal: None,
-                            timed_out: false,
-                            stdout: bytes"",
-                            stderr: String::encode_utf8("{stats_line}\n"),
-                        })
-                    } else {
-                        Ok(Process::Output.{
-                            status: 0,
-                            signal: None,
-                            timed_out: false,
-                            stdout: bytes"",
-                            stderr: bytes"",
-                        })
-                    }
-                }, \-> {
-                    Io::with_capture(\-> {
-                        Compare::run_compare_cli(
-                            [
-                                "--root",
-                                "/repo",
-                                "--warmup",
-                                "1",
-                                "--runs",
-                                "2",
-                                "--compare",
-                                "/repo/base.json",
-                                "--json",
-                                "/out/report.json",
-                                "--format",
-                                "markdown",
-                            ],
-                            "/tmp",
-                        )
-                    })
-                })
-            })
-        })
-    })
+    let mut mem = Fs::memory_fs(init_files)
+    let mut cap = Io::capture(bytes"")
+    let code = with {
+        Fs::FileSystem = mut mem
+        Env::Environment = Env::fake_env([], [:], "/repo")
+        Time::Clock = Time::fake_clock(1000000, 5000000)
+        Process::Runner::run = fake_run
+        Io::Console = mut cap
+        Compare::run_compare_cli(
+            [
+                "--root",
+                "/repo",
+                "--warmup",
+                "1",
+                "--runs",
+                "2",
+                "--compare",
+                "/repo/base.json",
+                "--json",
+                "/out/report.json",
+                "--format",
+                "markdown",
+            ],
+            "/tmp",
+        )
+    }
+    let captured = cap.finish()
+    let final_files = mem.snapshot()
     Testing::eq(code, 0)
-    Testing::eq(cap.stderr, "")
+    Testing::eq(captured.stderr, "")
     Testing::contains(
-        cap.stdout,
+        captured.stdout,
         "| `nbody` | 5.00 | 4.00x | 5.00 | 5.00 | 5.00 | 1.0x | 100 | 0.25(1) |",
     )
     let raw_bytes = Testing::some(final_files?["/out/report.json"])
@@ -121,6 +104,27 @@ fn test_compare_end_to_end_with_fakes() -> () {
         Json::as_array,
     ))
     Testing::eq(len(arr), 1)
+where
+    fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {
+        if cmd.env?["RIL_GC_STATS"] == Some("1") {
+            let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
+            Ok(Process::Output.{
+                status: 0,
+                signal: None,
+                timed_out: false,
+                stdout: bytes"",
+                stderr: String::encode_utf8("{stats_line}\n"),
+            })
+        } else {
+            Ok(Process::Output.{
+                status: 0,
+                signal: None,
+                timed_out: false,
+                stdout: bytes"",
+                stderr: bytes"",
+            })
+        }
+    }
 }
 
 meta(Testing::Test)
@@ -131,47 +135,48 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
         "/repo/benches/compare/c/sieve.c": String::encode_utf8(#"int main() { return 0; }"#),
     ]
     let mut invoked: []str = []
-    let ((code, cap), _) = Fs::with_memory(init_files, \-> {
-        Env::with_fake([], [:], "/repo", \-> {
-            Time::with_fake_clock(0, 2000000, \-> {
-                Process::with_fake(\cmd -> {
-                    Array::push(mut invoked, cmd.program)
-                    if cmd.program == "gcc" || cmd.program == "rustc" {
-                        Err("not found")
-                    } else {
-                        Ok(Process::Output.{
-                            status: 0,
-                            signal: None,
-                            timed_out: false,
-                            stdout: bytes"",
-                            stderr: bytes"",
-                        })
-                    }
-                }, \-> {
-                    Io::with_capture(\-> {
-                        Compare::run_compare_cli(
-                            [
-                                "--root",
-                                "/repo",
-                                "--warmup",
-                                "0",
-                                "--runs",
-                                "1",
-                                "--ril-only",
-                                "--no-gc-stats",
-                            ],
-                            "/tmp",
-                        )
-                    })
-                })
-            })
-        })
-    })
+    let mut cap = Io::capture(bytes"")
+    let code = with {
+        Fs::FileSystem = Fs::memory_fs(init_files)
+        Env::Environment = Env::fake_env([], [:], "/repo")
+        Time::Clock = Time::fake_clock(0, 2000000)
+        Process::Runner::run = fake_run
+        Io::Console = mut cap
+        Compare::run_compare_cli(
+            [
+                "--root",
+                "/repo",
+                "--warmup",
+                "0",
+                "--runs",
+                "1",
+                "--ril-only",
+                "--no-gc-stats",
+            ],
+            "/tmp",
+        )
+    }
+    let captured = cap.finish()
     Testing::eq(code, 0)
-    Testing::contains(cap.stdout, "sieve")
+    Testing::contains(captured.stdout, "sieve")
     assert(!Array::contains(ref invoked, "gcc"))
     assert(!Array::contains(ref invoked, "rustc"))
     assert(!Array::contains(ref invoked, "python3"))
+where
+    fn fake_run(cmd: Process::Command) &up(mut invoked) -> new !<Process::Output, str> {
+        Array::push(mut invoked, cmd.program)
+        if cmd.program == "gcc" || cmd.program == "rustc" {
+            Err("not found")
+        } else {
+            Ok(Process::Output.{
+                status: 0,
+                signal: None,
+                timed_out: false,
+                stdout: bytes"",
+                stderr: bytes"",
+            })
+        }
+    }
 }
 
 meta(Testing::Test)
@@ -183,58 +188,61 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
             #"[{"name": "fib", "compile_ms": 5.0, "median_ms": 10.0}]"#,
         ),
     ]
-    let ((code, cap), final_files) = Fs::with_memory(init_files, \-> {
-        Env::with_fake([], [:], "/repo", \-> {
-            Time::with_fake_clock(0, 5000000, \-> {
-                Process::with_fake(\cmd -> {
-                    if cmd.env?["RIL_GC_STATS"] == Some("1") {
-                        let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
-                        Ok(Process::Output.{
-                            status: 0,
-                            signal: None,
-                            timed_out: false,
-                            stdout: bytes"",
-                            stderr: String::encode_utf8("{stats_line}\n"),
-                        })
-                    } else {
-                        Ok(Process::Output.{
-                            status: 0,
-                            signal: None,
-                            timed_out: false,
-                            stdout: bytes"",
-                            stderr: bytes"",
-                        })
-                    }
-                }, \-> {
-                    Io::with_capture(\-> {
-                        Bench::run_bench_cli(
-                            [
-                                "--root",
-                                "/repo",
-                                "--warmup",
-                                "1",
-                                "--runs",
-                                "2",
-                                "--gc-stats",
-                                "--compare",
-                                "/repo/base.json",
-                                "--json",
-                                "/out/bench.json",
-                            ],
-                            "/tmp",
-                        )
-                    })
-                })
-            })
-        })
-    })
+    let mut mem = Fs::memory_fs(init_files)
+    let mut cap = Io::capture(bytes"")
+    let code = with {
+        Fs::FileSystem = mut mem
+        Env::Environment = Env::fake_env([], [:], "/repo")
+        Time::Clock = Time::fake_clock(0, 5000000)
+        Process::Runner::run = fake_run
+        Io::Console = mut cap
+        Bench::run_bench_cli(
+            [
+                "--root",
+                "/repo",
+                "--warmup",
+                "1",
+                "--runs",
+                "2",
+                "--gc-stats",
+                "--compare",
+                "/repo/base.json",
+                "--json",
+                "/out/bench.json",
+            ],
+            "/tmp",
+        )
+    }
+    let cap_out = cap.finish()
+    let final_files = mem.snapshot()
     Testing::eq(code, 0)
-    Testing::eq(cap.stderr, "")
-    Testing::contains(cap.stdout, "fib")
-    Testing::contains(cap.stdout, "allocs=50")
+    Testing::eq(cap_out.stderr, "")
+    Testing::contains(cap_out.stdout, "fib")
+    Testing::contains(cap_out.stdout, "allocs=50")
     let raw_bytes = Testing::some(final_files?["/out/bench.json"])
     let raw_json = Testing::some(String::decode_utf8(raw_bytes))
     let parsed = Testing::ok(Json::parse(raw_json))
     let arr = Testing::some(Json::as_array(parsed))
     Testing::eq(len(arr), 1)
+where
+    fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {
+        if cmd.env?["RIL_GC_STATS"] == Some("1") {
+            let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
+            Ok(Process::Output.{
+                status: 0,
+                signal: None,
+                timed_out: false,
+                stdout: bytes"",
+                stderr: String::encode_utf8("{stats_line}\n"),
+            })
+        } else {
+            Ok(Process::Output.{
+                status: 0,
+                signal: None,
+                timed_out: false,
+                stdout: bytes"",
+                stderr: bytes"",
+            })
+        }
+    }
 }

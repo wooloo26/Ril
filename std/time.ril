@@ -154,5 +154,7 @@ pub fn with_fake<
     step_ns |> Nat,
     via action: fn() @Timer @E & -> infer T,
 ) @E -> infer T {
-    with_fake_clock(start_ns, step_ns, \-> with_fake_sleep(action))
+    with Clock = fake_clock(start_ns, step_ns)
+    with Sleep::sleep_ms = \_ -> ()
+    action()
 }
