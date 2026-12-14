@@ -3,8 +3,8 @@
 
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
-use pkg/span::(SourceFile)
-use pkg/span as SpanMod
+use pkg/spans::(SourceFile)
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Token, Trivia, TriviaKind, Word)
 
@@ -216,7 +216,7 @@ fn emit_chunk(start: int) @Lexer -> () {
 }
 
 fn make_err(code: Code, start: int, message: str) @Lexer -> Diagnostic {
-    Diag::error(code, SpanMod::span(Lexer::source(), start, Lexer::pos()), message)
+    Diag::error(code, Spans::span(Lexer::source(), start, Lexer::pos()), message)
 }
 
 fn check_literal_newline() @Lexer -> new !<(), Diagnostic> {
@@ -538,7 +538,7 @@ fn scan_ident_or_bytes(start: int) @Lexer -> new !<(), Diagnostic> {
     }
     let _ = bump_scalar()
     skip_while(is_ident_continue)
-    let word = SpanMod::slice(src, start, Lexer::pos())
+    let word = Spans::slice(src, start, Lexer::pos())
     if word == "true" || word == "false" {
         Lexer::emit(Kind::Bool, start)
         return Ok()
@@ -774,7 +774,7 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
                         mut st.tokens,
                         Token::(.{
                             kind,
-                            span: SpanMod::span(st.source, start, end),
+                            span: Spans::span(st.source, start, end),
                             tight_left,
                         }),
                     )
@@ -784,7 +784,7 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
                         mut st.trivia,
                         Trivia::(.{
                             kind,
-                            span: SpanMod::span(st.source, start, st.pos),
+                            span: Spans::span(st.source, start, st.pos),
                         }),
                     )
                 },

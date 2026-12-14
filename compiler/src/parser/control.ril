@@ -26,16 +26,16 @@ use pkg/ast/nodes::(
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
-use pkg/parser/expr as ExprMod
 use pkg/parser/lookahead
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
+use pkg/parser/parse_stmt
 use pkg/parser/pat
-use pkg/parser/path as PathMod
 use pkg/parser/state
 use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
-use pkg/parser/stmt as StmtMod
 use pkg/parser/ty
-use pkg/span::(Span)
-use pkg/span as SpanMod
+use pkg/spans::(Span)
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
@@ -44,7 +44,7 @@ pkg fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     if State::tight_text(ref p, "(") {
         let _ = State::open_delim(mut p, "(", ")", Layout::List)?
         let args = State::parse_list(mut p, ")", \mut pr -> {
-            let name = if ExprMod::has_word_before_colon(ref pr) {
+            let name = if ParseExpr::has_word_before_colon(ref pr) {
                 let n = State::parse_name(mut pr, Some(Word::Value), false)?
                 State::require_text(mut pr, ":")?
                 State::skip_lines(mut pr)
@@ -53,7 +53,7 @@ pkg fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
                 None
             }
             let (mode, mode_span) = State::parse_mode_spanned(mut pr, State::arg_modes())
-            let val = ExprMod::parse_expression(
+            let val = ParseExpr::parse_expression(
                 mut pr,
                 1,
                 ExprContext::(.{ allow_range: true }),
@@ -94,7 +94,7 @@ pkg fn parse_recur_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
         recur @diverge {
             let started_with_paren = State::is_text(ref p, "(")
             let (mode, mode_span) = State::parse_mode_spanned(mut p, State::arg_modes())
-            let value = ExprMod::parse_expression(
+            let value = ParseExpr::parse_expression(
                 mut p,
                 1,
                 ExprContext::(.{ stop_at_as: true, allow_range: true }),
@@ -173,7 +173,7 @@ pkg fn parse_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic>
         return parse_guard_match_expr(mut p, is_meta)
     }
     let mode = State::parse_mode(mut p, State::storage_modes())
-    let value = ExprMod::parse_expr(mut p)?
+    let value = ParseExpr::parse_expr(mut p)?
     State::skip_lines(mut p)
     let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
     let _ = State::separators(mut p)
@@ -195,7 +195,7 @@ pkg fn parse_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnostic>
             )
             State::require_text(mut p, "->")?
             State::skip_lines(mut p)
-            let body = ExprMod::parse_expr(mut p)?
+            let body = ParseExpr::parse_expr(mut p)?
             Array::push(mut arms, MatchArm.{ pattern: pat, guard, body })
             if State::separators(mut p) {
                 recur()
@@ -219,7 +219,7 @@ fn parse_guard_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnosti
                 )
                 State::require_text(mut p, "->")?
                 State::skip_lines(mut p)
-                GuardArm::Wildcard(ExprMod::parse_expr(mut p)?)
+                GuardArm::Wildcard(ParseExpr::parse_expr(mut p)?)
             } else {
                 let cond = parse_condition(mut p)?
                 State::continue_lines(
@@ -228,7 +228,7 @@ fn parse_guard_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnosti
                 )
                 State::require_text(mut p, "->")?
                 State::skip_lines(mut p)
-                GuardArm::Cond(cond, ExprMod::parse_expr(mut p)?)
+                GuardArm::Cond(cond, ParseExpr::parse_expr(mut p)?)
             }
             Array::push(mut arms, arm)
             if State::separators(mut p) {
@@ -244,7 +244,7 @@ fn parse_guard_match_expr(mut p: Parser, is_meta: bool) -> new !<Expr, Diagnosti
                 "'where' clauses do not use '{{ ... }}'",
             ))
         }
-        StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::GuardWhere)?
+        ParseStmt::parse_sequence(mut p, Some("}}"), DeclContext::GuardWhere)?
     } else {
         []
     }
@@ -260,7 +260,7 @@ pkg fn parse_with_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     let mut handlers: []Handler = []
     recur @diverge {
         if Lookahead::is_handler_arm(ref p) {
-            Array::push(mut handlers, StmtMod::parse_handler(mut p)?)
+            Array::push(mut handlers, ParseStmt::parse_handler(mut p)?)
             if State::separators(mut p) {
                 recur()
             }
@@ -278,7 +278,7 @@ pkg fn parse_with_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
             "'with {{ ... }}' block requires a body after handler arms",
         ))
     }
-    let statements = StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::Block)?
+    let statements = ParseStmt::parse_sequence(mut p, Some("}}"), DeclContext::Block)?
     if len(statements) == 0 {
         return Err(State::unexpected(
             ref p,
@@ -287,7 +287,7 @@ pkg fn parse_with_expr(mut p: Parser) -> new !<Expr, Diagnostic> {
     }
     let helpers: []StmtId = if State::eat_text(mut p, "where") {
         State::skip_lines(mut p)
-        StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::BlockWhere)?
+        ParseStmt::parse_sequence(mut p, Some("}}"), DeclContext::BlockWhere)?
     } else {
         []
     }
@@ -339,7 +339,7 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
             }
             return Err(Diag::error(
                 Code::E0120,
-                SpanMod::join(State::cur_span(ref p), end_sp),
+                Spans::join(State::cur_span(ref p), end_sp),
                 "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
             ))
         }
@@ -356,7 +356,7 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
             ConditionItem::LetCond(.., e, _) -> e
         }
         let op = State::owned_name_from_span(ref p, op_spans[i])
-        let sp = SpanMod::join(
+        let sp = Spans::join(
             Arena::expr(ref p.ast, acc).span,
             Arena::expr(ref p.ast, right).span,
         )
@@ -365,7 +365,7 @@ fn parse_condition(mut p: Parser) -> new !<Condition, Diagnostic> {
     } else {
         acc
     }
-    let full = ExprMod::parse_expr_tail(mut p, folded, 1, State::default_expr_ctx())?
+    let full = ParseExpr::parse_expr_tail(mut p, folded, 1, State::default_expr_ctx())?
     let full_sp = Arena::expr(ref p.ast, full).span
     Ok(Condition.{ items: [ConditionItem::ExprCond(full)], span: full_sp })
 }
@@ -378,21 +378,21 @@ fn parse_condition_item(mut p: Parser) -> new !<(ConditionItem, bool), Diagnosti
         let pat = Pat::parse_pattern(mut p, false)?
         State::require_text(mut p, "=")?
         State::skip_lines(mut p)
-        let value = ExprMod::parse_expression(mut p, 5, State::default_expr_ctx())?
+        let value = ParseExpr::parse_expression(mut p, 5, State::default_expr_ctx())?
         return Ok(ConditionItem::LetCond(mode, pat, value, State::join_last(ref p, start)), true)
     }
     Ok(
-        ConditionItem::ExprCond(ExprMod::parse_expression(mut p, 5, State::default_expr_ctx())?),
+        ConditionItem::ExprCond(ParseExpr::parse_expression(mut p, 5, State::default_expr_ctx())?),
         false,
     )
 }
 
 pkg fn parse_block(mut p: Parser) -> new !<ExprId, Diagnostic> {
     let start = State::open_delim(mut p, "{{", "}}", Layout::Block)?
-    let statements = StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::Block)?
+    let statements = ParseStmt::parse_sequence(mut p, Some("}}"), DeclContext::Block)?
     let helpers: []StmtId = if State::eat_text(mut p, "where") {
         State::skip_lines(mut p)
-        StmtMod::parse_sequence(mut p, Some("}}"), DeclContext::BlockWhere)?
+        ParseStmt::parse_sequence(mut p, Some("}}"), DeclContext::BlockWhere)?
     } else {
         []
     }
@@ -414,13 +414,13 @@ fn desugar_with_exprs(mut p: Parser, statements: []StmtId, block_span: Span) -> 
         let stmt_sp = stmt_node.span
         match stmt_node.value.kind {
             StmtKind::WithExpr(expr, _) -> {
-                let desugared_span = SpanMod::make_span(stmt_sp.file, stmt_sp.start, block_span.end)
-                let closure_span = SpanMod::make_span(
+                let desugared_span = Spans::make_span(stmt_sp.file, stmt_sp.start, block_span.end)
+                let closure_span = Spans::make_span(
                     stmt_sp.file,
                     stmt_sp.start + 1,
                     block_span.end,
                 )
-                let rest_span = SpanMod::make_span(stmt_sp.file, stmt_sp.start + 2, block_span.end)
+                let rest_span = Spans::make_span(stmt_sp.file, stmt_sp.start + 2, block_span.end)
                 let rest = statements[(idx + 1)..n]
                 let rest_block = Arena::add_expr(mut p.ast, rest_span, Expr::Block(rest, []))
                 Arena::mark_synthetic(mut p.ast, rest_block)
@@ -463,8 +463,8 @@ fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
     recur @diverge {
         if State::at_kind(ref p, Kind::Ident(IdentKind::Pascal)) {
             let start = State::cur_span(ref p)
-            let path = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
-            let sp = SpanMod::join(start, path.span)
+            let path = ParsePath::parse_path(mut p, Angle::TypeAngle, false)?
+            let sp = Spans::join(start, path.span)
             Array::push(
                 mut invariants,
                 WhereProof.{ is_exit: false, pred: RefinementPred::Named(path), span: sp },
@@ -510,7 +510,7 @@ fn parse_loop_spec(mut p: Parser) -> new !<LoopSpec, Diagnostic> {
                         "loop where clauses use invariants without '->'",
                     ))
                     _ -> {
-                        let stmt = StmtMod::parse_statement_nested(mut p, DeclContext::LoopWhere)?
+                        let stmt = ParseStmt::parse_statement_nested(mut p, DeclContext::LoopWhere)?
                         Array::push(mut helpers, stmt)
                     }
                 }

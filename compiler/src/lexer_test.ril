@@ -6,13 +6,13 @@ use std/testing
 use pkg/cst
 use pkg/diag::(Code)
 use pkg/lexer
-use pkg/span::(FileId)
-use pkg/span as SpanMod
+use pkg/spans::(FileId)
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Prim, SigilModifier, TriviaKind, Word)
 
-fn make_src(id: int, path: str, text: str) -> SpanMod::SourceFile {
-    SpanMod::from_str(FileId::(id), path, text)
+fn make_src(id: int, path: str, text: str) -> Spans::SourceFile {
+    Spans::from_str(FileId::(id), path, text)
 }
 
 meta(Testing::Test)
@@ -87,7 +87,7 @@ fn bare_cr_is_rejected_with_e0105_and_bom_with_e0104() -> () {
     Testing::eq(err.code, Code::E0105)
 
     let bom_bytes = bytes"\xEF\xBB\xBFlet a = 1\n"
-    let bom_err = Testing::err(SpanMod::from_bytes(FileId::(9), "pkg/bom.ril", bom_bytes))
+    let bom_err = Testing::err(Spans::from_bytes(FileId::(9), "pkg/bom.ril", bom_bytes))
     Testing::eq(bom_err.span.start, 0)
     Testing::eq(bom_err.span.end, 3)
 }

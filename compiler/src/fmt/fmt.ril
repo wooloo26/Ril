@@ -5,13 +5,13 @@ use pkg/fmt/comments
 use pkg/fmt/context
 use pkg/fmt/decl
 use pkg/fmt/diff
-use pkg/fmt/doc as DocMod
+use pkg/fmt/docs
 use pkg/fmt/tokens
 use pkg/lexer
 use pkg/lexer::(LexOutput)
+use pkg/parser
 use pkg/parser/cursor::(FileKind)
-use pkg/parser/mod as Parser
-use pkg/span::(SourceFile)
+use pkg/spans::(SourceFile)
 
 -- Formats `source` canonically with an explicit `FileKind`, refusing files with lex/parse errors.
 pub fn format_source(source: SourceFile, kind: FileKind) -> new !<str, []Diagnostic> {
@@ -40,7 +40,7 @@ pub fn format_source_with_lex(
         Comments::build(source, lexed.tokens, lexed.trivia),
     )
     let root = Decl::print_file(mut pr)
-    Ok(DocMod::render(ref pr.arena, root))
+    Ok(Docs::render(ref pr.arena, root))
 }
 
 -- Formats `source` while inferring `FileKind` from its top-level token stream.

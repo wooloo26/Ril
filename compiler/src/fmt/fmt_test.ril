@@ -3,12 +3,12 @@
 use std/string
 use std/testing
 use pkg/fmt/comments
-use pkg/fmt/doc as DocMod
-use pkg/fmt/mod as Fmt
+use pkg/fmt/docs
+use pkg/fmt
 use pkg/lexer
 use pkg/parser/cursor::(FileKind)
-use pkg/span as SpanMod
-use pkg/span::(FileId)
+use pkg/spans
+use pkg/spans::(FileId)
 
 fn lines(parts: []str) -> str {
     let joined = String::join(parts, "\n")
@@ -16,7 +16,7 @@ fn lines(parts: []str) -> str {
 }
 
 fn fmt_idempotent(src_text: str) -> str {
-    let source = SpanMod::from_str(FileId::(1), "pkg/fmt_test.ril", src_text)
+    let source = Spans::from_str(FileId::(1), "pkg/fmt_test.ril", src_text)
     let out1 = match Fmt::format_source(source, FileKind::Module) {
         Ok(s) -> s
         Err(_) -> {
@@ -24,7 +24,7 @@ fn fmt_idempotent(src_text: str) -> str {
             ""
         }
     }
-    let source2 = SpanMod::from_str(FileId::(1), "pkg/fmt_test.ril", out1)
+    let source2 = Spans::from_str(FileId::(1), "pkg/fmt_test.ril", out1)
     let out2 = match Fmt::format_source(source2, FileKind::Module) {
         Ok(s) -> s
         Err(_) -> {
@@ -299,9 +299,9 @@ fn deterministic_prng_formatter_idempotency_property() -> () {
             s
         }
         let sample = String::finish(ref sb)
-        let source = SpanMod::from_str(FileId::(1), "pkg/prop.ril", sample)
+        let source = Spans::from_str(FileId::(1), "pkg/prop.ril", sample)
         if let Ok(out1) = Fmt::format_source_auto(source) {
-            let source2 = SpanMod::from_str(FileId::(1), "pkg/prop.ril", out1)
+            let source2 = Spans::from_str(FileId::(1), "pkg/prop.ril", out1)
             match Fmt::format_source_auto(source2) {
                 Ok(out2) -> Testing::eq(out1, out2)
                 Err(_) -> Testing::fail("idempotency reformat failed")
@@ -313,26 +313,26 @@ fn deterministic_prng_formatter_idempotency_property() -> () {
 
 meta(Testing::Test)
 fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
-    let mut arena = DocMod::new_arena()
-    let mut parts: []DocMod::DocId = []
+    let mut arena = Docs::new_arena()
+    let mut parts: []Docs::DocId = []
     recur 0..16 as i {
-        let label = DocMod::text(mut arena, "item_{i}")
-        let suf = DocMod::line_suffix(mut arena, DocMod::text(mut arena, " -- note {i}"))
-        let body = DocMod::group_concat(
+        let label = Docs::text(mut arena, "item_{i}")
+        let suf = Docs::line_suffix(mut arena, Docs::text(mut arena, " -- note {i}"))
+        let body = Docs::group_concat(
             mut arena,
             [
-                DocMod::text(mut arena, "let x_{i} ="),
-                DocMod::indent_concat(mut arena, [DocMod::line(mut arena), label, suf]),
+                Docs::text(mut arena, "let x_{i} ="),
+                Docs::indent_concat(mut arena, [Docs::line(mut arena), label, suf]),
             ],
         )
         Array::push(mut parts, body)
         if i + 1 < 16 {
-            Array::push(mut parts, DocMod::hard_line(mut arena))
+            Array::push(mut parts, Docs::hard_line(mut arena))
         }
         recur(i + 1)
     }
-    let root = DocMod::concat(mut arena, ref parts)
-    let rendered = DocMod::render(ref arena, root)
+    let root = Docs::concat(mut arena, ref parts)
+    let rendered = Docs::render(ref arena, root)
     assert(String::contains(rendered, "let x_0 =\n    item_0 -- note 0\n"))
     assert(String::contains(rendered, "let x_15 =\n    item_15 -- note 15\n"))
     assert(String::ends_with(rendered, "\n"))
@@ -347,7 +347,7 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
         "    msg",
         "}}",
     ])
-    let source = SpanMod::from_str(FileId::(1), "pkg/multiline_test.ril", multiline_src)
+    let source = Spans::from_str(FileId::(1), "pkg/multiline_test.ril", multiline_src)
     let lexed = Lexer::lex_with_recovery(source)
     let store = Comments::build(source, lexed.tokens, lexed.trivia)
     let first = Comments::peek(ref store)

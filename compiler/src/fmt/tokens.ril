@@ -3,8 +3,8 @@
 use pkg/ast/arena
 use pkg/ast/arena::(Ast)
 use pkg/ast/ids::(ExprId)
-use pkg/span::(SourceFile, Span)
-use pkg/span as SpanMod
+use pkg/spans::(SourceFile, Span)
+use pkg/spans
 use pkg/token::(Kind, Kw, Token)
 
 -- Deeply immutable indexed view of non-newline, non-EOF code tokens with precomputed bracket matching.
@@ -298,7 +298,7 @@ pub fn find_bracket_span(
 
 -- Returns true if the source text inside `sp` contains at least one `\n`.
 pub fn has_newline_in_span(source: SourceFile, sp: Span) -> bool {
-    String::contains(SpanMod::slice_span(source, sp), "\n")
+    String::contains(Spans::slice_span(source, sp), "\n")
 }
 
 -- Returns true if there is at least one blank line in `prev_end..next_start`.
@@ -473,7 +473,7 @@ pub fn tail_has_let(ti: TokenIndex, search_start: int, search_end: int) -> bool 
 
 -- Returns the exact source slice for `sp`.
 pub fn raw_slice(source: SourceFile, sp: Span) -> str {
-    SpanMod::slice_span(source, sp)
+    Spans::slice_span(source, sp)
 }
 
 -- Returns the start byte offset of the `where` keyword immediately preceding `first_item_start`.

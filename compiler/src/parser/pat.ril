@@ -9,13 +9,13 @@ use pkg/ast/nodes
 use pkg/ast/nodes::(Binding, Expr, Pattern, PatternField, RecordRest, TypeNode)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
-use pkg/parser/expr as ExprMod
 use pkg/parser/lookahead
-use pkg/parser/path as PathMod
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
 use pkg/parser/state
 use pkg/parser/state::(Angle, Layout, Parser)
 use pkg/parser/ty
-use pkg/span::(Span)
+use pkg/spans::(Span)
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
@@ -119,10 +119,10 @@ fn parse_range_pattern(
     let kind = if State::is_text(ref p, "..") || State::is_text(ref p, "..=") {
         let (op_txt, _) = State::bump_text_span(mut p)
         State::skip_lines(mut p)
-        let end = ExprMod::parse_range_bound_expr(mut p)?
+        let end = ParseExpr::parse_range_bound_expr(mut p)?
         Pattern::RangePat(None, Some(end), op_txt == "..=")
     } else {
-        let lo = ExprMod::parse_range_bound_expr(mut p)?
+        let lo = ParseExpr::parse_range_bound_expr(mut p)?
         let (op_txt, op_sp) = State::bump_text_span(mut p)
         let inclusive = op_txt == "..="
         let cur_t = State::text(ref p)
@@ -143,7 +143,7 @@ fn parse_range_pattern(
             None
         } else {
             State::skip_lines(mut p)
-            Some(ExprMod::parse_range_bound_expr(mut p)?)
+            Some(ParseExpr::parse_range_bound_expr(mut p)?)
         }
         Pattern::RangePat(Some(lo), end, inclusive)
     }
@@ -174,7 +174,7 @@ fn parse_positional_pattern_item(mut p: Parser) -> new !<PatternId, Diagnostic> 
 }
 
 fn parse_pascal_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
-    let path = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
+    let path = ParsePath::parse_path(mut p, Angle::TypeAngle, false)?
     match {
         State::is_text(ref p, "::") && State::next_text(ref p) == "(" -> {
             if !State::tight_text(ref p, "::") {
@@ -295,7 +295,7 @@ fn parse_pattern_atom_ctx(mut p: Parser, ctx: PatternCtx) -> new !<PatternId, Di
         }
         tok_txt == ".{{" -> parse_record_pattern(mut p)?
         ctx.modified && is_pattern_storage_start(ref p) -> {
-            let storage = PathMod::parse_storage(mut p, false)?
+            let storage = ParsePath::parse_storage(mut p, false)?
             let name = State::parse_name(mut p, Some(Word::Value), false)?
             Pattern::Binding(storage, name)
         }
@@ -330,7 +330,7 @@ fn parse_pattern_atom_fallback(
             }
         }
         Kind::StringStart -> {
-            let expr_id = ExprMod::parse_string(mut p)?
+            let expr_id = ParseExpr::parse_string(mut p)?
             match Arena::expr(ref p.ast, expr_id).value {
                 Expr::LiteralExpr(lit) -> Ok(Pattern::LiteralPat(lit))
                 _ ->
@@ -341,7 +341,7 @@ fn parse_pattern_atom_fallback(
                     ))
             }
         }
-        _ if State::is_text(ref p, "-") || ExprMod::is_literal_kind(k) ->
+        _ if State::is_text(ref p, "-") || ParseExpr::is_literal_kind(k) ->
             Ok(Pattern::LiteralPat(parse_pattern_literal(mut p)?))
         Kind::Keyword(_) | Kind::Primitive(_) -> {
             let _ = State::parse_name(mut p, Some(Word::Value), false)?
@@ -353,7 +353,7 @@ fn parse_pattern_atom_fallback(
 
 fn parse_pattern_literal(mut p: Parser) -> new !<Literal, Diagnostic> {
     let minus = State::eat_text(mut p, "-")
-    let val = ExprMod::parse_literal(mut p)?
+    let val = ParseExpr::parse_literal(mut p)?
     if minus {
         if val.kind != LiteralKind::Int && val.kind != LiteralKind::F64 {
             return Err(State::unexpected(ref p, "minus in pattern must precede a number"))
@@ -381,7 +381,7 @@ fn parse_record_pattern(mut p: Parser) -> new !<Pattern, Diagnostic> {
                 let _ = State::eat_text(mut p, ",")
                 State::skip_lines(mut p)
             } else {
-                let storage = PathMod::parse_storage(mut p, false)?
+                let storage = ParsePath::parse_storage(mut p, false)?
                 let name = State::parse_name(mut p, Some(Word::Value), false)?
                 State::skip_lines(mut p)
                 let pat = if State::eat_text(mut p, ":") {

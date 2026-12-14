@@ -9,8 +9,8 @@ use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
 use pkg/parser/cursor::(FileKind, TokenCursor)
-use pkg/span::(SourceFile, Span)
-use pkg/span as SpanMod
+use pkg/spans::(SourceFile, Span)
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Token, Word)
 
@@ -104,7 +104,7 @@ pub fn new_parser(
         cur: Cursor::make_cursor(tokens),
         ast: Arena::empty(),
         delimiters: [],
-        last: SpanMod::span(source, 0, 0),
+        last: Spans::span(source, 0, 0),
         kind,
         depth: 0,
         recover,
@@ -171,7 +171,7 @@ pub fn current(via p: Parser) -> Token {
         let end = len(p.source.data)
         Token::(.{
             kind: Kind::Eof,
-            span: SpanMod::span(p.source, end, end),
+            span: Spans::span(p.source, end, end),
             tight_left: false,
         })
     }
@@ -264,14 +264,14 @@ pub fn bump_span(mut p: Parser) -> Span {
         sp
     } else {
         let end = len(p.source.data)
-        SpanMod::span(p.source, end, end)
+        Spans::span(p.source, end, end)
     }
 }
 
 -- Consumes the current token (stopping at `Eof`) and returns its text and `Span`.
 pub fn bump_text_span(mut p: Parser) -> new (str, Span) {
     let sp = bump_span(mut p)
-    (SpanMod::slice_span(p.source, sp), sp)
+    (Spans::slice_span(p.source, sp), sp)
 }
 
 -- Consumes `count` tokens (`count >= 1`) and returns their joined span.
@@ -282,7 +282,7 @@ pub fn bump_tokens(mut p: Parser, count |> 1..) -> Span {
     } else {
         acc
     }
-    SpanMod::join(first, last_sp)
+    Spans::join(first, last_sp)
 }
 
 -- Consumes the current token if its kind is `k`.
@@ -531,7 +531,7 @@ pub fn exit_nested(mut p: Parser) -> () {
 
 -- Converts a span inside `p.source` to an owned `Name` (`Spanned<str>`).
 pub fn owned_name_from_span(via p: Parser, sp: Span) -> Name {
-    Ids::spanned(SpanMod::slice_span(p.source, sp), sp)
+    Ids::spanned(Spans::slice_span(p.source, sp), sp)
 }
 
 -- Parses an identifier optionally constrained to `role` and/or `_`.
@@ -691,7 +691,7 @@ pkg fn last_span(via p: Parser) -> Span {
 }
 
 pkg fn join_last(via p: Parser, start: Span) -> Span {
-    SpanMod::join(start, p.last)
+    Spans::join(start, p.last)
 }
 
 pkg fn arg_modes() -> new []Mode {

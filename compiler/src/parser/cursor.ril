@@ -1,6 +1,6 @@
 -- Token stream cursor with `sub`-sealed Pack/Unpack bounds invariant, `FileKind`, and lookahead helpers.
 
-use pkg/span::(SourceFile)
+use pkg/spans::(SourceFile)
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Token)
 

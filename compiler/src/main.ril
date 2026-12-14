@@ -8,11 +8,11 @@ use std/process
 use pkg/ast/arena
 use pkg/cst
 use pkg/diag
-use pkg/fmt/mod as Fmt
+use pkg/fmt
 use pkg/lexer
+use pkg/parser
 use pkg/parser/cursor::(FileKind)
-use pkg/parser/mod as Parser
-use pkg/span as SpanMod
+use pkg/spans
 use pkg/token
 
 fn default_targets(rest: []str) -> []str {
@@ -67,13 +67,13 @@ fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]
     Ok(files)
 }
 
-fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> new !<SpanMod::SourceFile, int> {
+fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> new !<Spans::SourceFile, int> {
     let Ok(raw) = Fs::read_bytes(file_path) else {
         Io::eprintln("error: failed to read {file_path}")
         return Err(2)
     }
-    let id = SpanMod::file_id_from_path(file_path)
-    match SpanMod::from_bytes(id, file_path, raw) {
+    let id = Spans::file_id_from_path(file_path)
+    match Spans::from_bytes(id, file_path, raw) {
         Ok(src) -> Ok(src)
         Err(_) -> {
             Io::eprintln("error: invalid UTF-8 or BOM in {file_path}")
@@ -119,8 +119,8 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Console -> int {
                 failed += 1
             }
             Ok(raw) -> {
-                let id = SpanMod::file_id_from_path(f)
-                match SpanMod::from_bytes(id, f, raw) {
+                let id = Spans::file_id_from_path(f)
+                match Spans::from_bytes(id, f, raw) {
                     Err(err) -> {
                         Io::eprintln("ENC_ERR {f}: {err.message}")
                         failed += 1
@@ -180,7 +180,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Console -> int {
             0
         }
         Err(d) -> {
-            let (line, col) = match SpanMod::location(src, d.span.start) {
+            let (line, col) = match Spans::location(src, d.span.start) {
                 Some(loc) -> (loc.line, loc.column)
                 None -> (0, 0)
             }
@@ -217,8 +217,8 @@ fn check_single_parse_file(f: str) @Fs::Read @Io::Console -> bool {
             return false
         }
     }
-    let id = SpanMod::file_id_from_path(f)
-    let src = match SpanMod::from_bytes(id, f, raw) {
+    let id = Spans::file_id_from_path(f)
+    let src = match Spans::from_bytes(id, f, raw) {
         Ok(s) -> s
         Err(err) -> {
             Io::eprintln("ENC_ERR {f}: {err.message}")
@@ -235,7 +235,7 @@ fn check_single_parse_file(f: str) @Fs::Read @Io::Console -> bool {
     match Parser::parse(src, lex_out.tokens, kind) {
         Ok(_) -> true
         Err(d) -> {
-            let (line, col) = match SpanMod::location(src, d.span.start) {
+            let (line, col) = match Spans::location(src, d.span.start) {
                 Some(loc) -> (loc.line, loc.column)
                 None -> (0, 0)
             }
@@ -266,7 +266,7 @@ fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Console -> () {
 }
 
 fn format_source_by_kind(
-    src: SpanMod::SourceFile,
+    src: Spans::SourceFile,
     kind_name: str,
     diag_exit: int,
 ) @Io::Console -> new !<str, int> {
@@ -303,8 +303,8 @@ fn cmd_fmt_stdin(
             return 2
         }
     }
-    let id = SpanMod::file_id_from_path(label)
-    let src = match SpanMod::from_bytes(id, label, raw) {
+    let id = Spans::file_id_from_path(label)
+    let src = match Spans::from_bytes(id, label, raw) {
         Ok(s) -> s
         Err(err) -> {
             let msg = escape_diag_msg(err.message)
@@ -342,8 +342,8 @@ fn format_single_file(
             return 2
         }
     }
-    let id = SpanMod::file_id_from_path(f)
-    let src = match SpanMod::from_bytes(id, f, raw) {
+    let id = Spans::file_id_from_path(f)
+    let src = match Spans::from_bytes(id, f, raw) {
         Ok(s) -> s
         Err(err) -> {
             Io::eprintln("error: {f}: {err.message}")

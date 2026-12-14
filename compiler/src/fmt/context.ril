@@ -6,12 +6,12 @@ use pkg/ast/ids::(Literal, LiteralKind, TypeId)
 use pkg/ast/nodes::(TypeNode)
 use pkg/fmt/comments
 use pkg/fmt/comments::(CommentStore)
-use pkg/fmt/doc as DocMod
-use pkg/fmt/doc::(DocArena, DocId)
+use pkg/fmt/docs
+use pkg/fmt/docs::(DocArena, DocId)
 use pkg/fmt/tokens
 use pkg/fmt/tokens::(TokenIndex)
-use pkg/span::(SourceFile, Span)
-use pkg/span as SpanMod
+use pkg/spans::(SourceFile, Span)
+use pkg/spans
 
 -- Stateful AST-to-`DocId` printer over a parsed Ril file.
 pub type Printer(.{
@@ -34,11 +34,11 @@ pub fn new_printer(
     tokens: TokenIndex,
     new comments: CommentStore,
 ) -> new Printer {
-    Printer::(.{ source, ast, tokens, comments, arena: DocMod::new_arena() })
+    Printer::(.{ source, ast, tokens, comments, arena: Docs::new_arena() })
 }
 
 pkg fn line_of(ref pr: Printer, byte_offset: int) -> int {
-    match SpanMod::location(pr.source, byte_offset) {
+    match Spans::location(pr.source, byte_offset) {
         Some(loc) -> loc.line
         None -> 1
     }
@@ -65,9 +65,9 @@ pkg fn wrap_parens(mut pr: Printer, doc: DocId, depth: int) -> DocId {
         return doc
     }
     recur 0..depth as i, doc as cur {
-        let l = DocMod::text(mut pr.arena, "(")
-        let r = DocMod::text(mut pr.arena, ")")
-        recur(i + 1, DocMod::concat(mut pr.arena, [l, cur, r]))
+        let l = Docs::text(mut pr.arena, "(")
+        let r = Docs::text(mut pr.arena, ")")
+        recur(i + 1, Docs::concat(mut pr.arena, [l, cur, r]))
     } else {
         cur
     }
@@ -75,8 +75,8 @@ pkg fn wrap_parens(mut pr: Printer, doc: DocId, depth: int) -> DocId {
 
 pkg fn print_literal(mut pr: Printer, lit: Literal) -> DocId {
     match lit.kind {
-        LiteralKind::String -> DocMod::text(mut pr.arena, "\"{lit.text}\"")
-        _ -> DocMod::text(mut pr.arena, lit.text)
+        LiteralKind::String -> Docs::text(mut pr.arena, "\"{lit.text}\"")
+        _ -> Docs::text(mut pr.arena, lit.text)
     }
 }
 
@@ -103,8 +103,8 @@ pkg fn delimited_list(
     let n = len(ref items)
     if n == 0 {
         if has_dangling_inside {
-            let o = DocMod::text(mut pr.arena, open)
-            let hl1 = DocMod::hard_line(mut pr.arena)
+            let o = Docs::text(mut pr.arena, open)
+            let hl1 = Docs::hard_line(mut pr.arena)
             let (
                 dangling,
                 _,
@@ -114,15 +114,15 @@ pkg fn delimited_list(
                 close_limit,
                 false,
             )
-            let inner = DocMod::concat(mut pr.arena, [hl1, dangling])
-            let indented = DocMod::indent(mut pr.arena, inner)
-            let hl2 = DocMod::hard_line(mut pr.arena)
-            let c = DocMod::text(mut pr.arena, close)
-            return DocMod::concat(mut pr.arena, [o, indented, hl2, c])
+            let inner = Docs::concat(mut pr.arena, [hl1, dangling])
+            let indented = Docs::indent(mut pr.arena, inner)
+            let hl2 = Docs::hard_line(mut pr.arena)
+            let c = Docs::text(mut pr.arena, close)
+            return Docs::concat(mut pr.arena, [o, indented, hl2, c])
         }
-        let o = DocMod::text(mut pr.arena, open)
-        let c = DocMod::text(mut pr.arena, close)
-        return DocMod::concat(mut pr.arena, [o, c])
+        let o = Docs::text(mut pr.arena, open)
+        let c = Docs::text(mut pr.arena, close)
+        return Docs::concat(mut pr.arena, [o, c])
     }
 
     let keep_trailing_break = (n > 1 || pad_flat) &&
@@ -131,9 +131,9 @@ pkg fn delimited_list(
 
     let mut inner: []DocId = []
     let first_pad = if pad_flat {
-        DocMod::line(mut pr.arena)
+        Docs::line(mut pr.arena)
     } else {
-        DocMod::soft_line(mut pr.arena)
+        Docs::soft_line(mut pr.arena)
     }
     Array::push(mut inner, first_pad)
 
@@ -152,12 +152,12 @@ pkg fn delimited_list(
             Array::push(mut inner, leading)
         }
         Array::push(mut inner, item.doc)
-        let comma = DocMod::text(mut pr.arena, ",")
+        let comma = Docs::text(mut pr.arena, ",")
         if idx + 1 < n {
             Array::push(mut inner, comma)
-            Array::push(mut inner, DocMod::line(mut pr.arena))
+            Array::push(mut inner, Docs::line(mut pr.arena))
         } else {
-            let trailing_comma = DocMod::if_break(mut pr.arena, comma, DocMod::EMPTY)
+            let trailing_comma = Docs::if_break(mut pr.arena, comma, Docs::EMPTY)
             Array::push(mut inner, trailing_comma)
         }
         recur(idx + 1)
@@ -176,17 +176,17 @@ pkg fn delimited_list(
         Array::push(mut inner, dangling)
     }
 
-    let inner_doc = DocMod::concat(mut pr.arena, ref inner)
-    let indented = DocMod::indent(mut pr.arena, inner_doc)
+    let inner_doc = Docs::concat(mut pr.arena, ref inner)
+    let indented = Docs::indent(mut pr.arena, inner_doc)
     let close_pad = if pad_flat {
-        DocMod::line(mut pr.arena)
+        Docs::line(mut pr.arena)
     } else {
-        DocMod::soft_line(mut pr.arena)
+        Docs::soft_line(mut pr.arena)
     }
-    let o = DocMod::text(mut pr.arena, open)
-    let c = DocMod::text(mut pr.arena, close)
-    let body = DocMod::concat(mut pr.arena, [o, indented, close_pad, c])
-    DocMod::group_forced(mut pr.arena, body, force_break || had_dangling)
+    let o = Docs::text(mut pr.arena, open)
+    let c = Docs::text(mut pr.arena, close)
+    let body = Docs::concat(mut pr.arena, [o, indented, close_pad, c])
+    Docs::group_forced(mut pr.arena, body, force_break || had_dangling)
 }
 
 pkg fn push_braced_entry_prefix(
@@ -207,13 +207,13 @@ pkg fn push_braced_entry_prefix(
     match prev_end {
         Some(pe) -> {
             let sep = if !had_leading && Tokens::has_blank_line_between(pr.source, pe, item_start) {
-                DocMod::blank_line(mut pr.arena)
+                Docs::blank_line(mut pr.arena)
             } else {
-                DocMod::hard_line(mut pr.arena)
+                Docs::hard_line(mut pr.arena)
             }
             Array::push(mut inner, sep)
         }
-        None -> Array::push(mut inner, DocMod::hard_line(mut pr.arena))
+        None -> Array::push(mut inner, Docs::hard_line(mut pr.arena))
     }
     if had_leading {
         Array::push(mut inner, leading)
@@ -232,14 +232,14 @@ pkg fn finish_braced_block(
     ) = Comments::emit_dangling(mut pr.comments, mut pr.arena, close_byte, has_items)
     if had_d {
         if !has_items {
-            Array::push(mut inner, DocMod::hard_line(mut pr.arena))
+            Array::push(mut inner, Docs::hard_line(mut pr.arena))
         }
         Array::push(mut inner, dangling)
     }
-    let open = DocMod::text(mut pr.arena, " {{")
-    let inner_doc = DocMod::concat(mut pr.arena, ref inner)
-    let indented = DocMod::indent(mut pr.arena, inner_doc)
-    let hl = DocMod::hard_line(mut pr.arena)
-    let close = DocMod::text(mut pr.arena, "}}")
-    DocMod::concat(mut pr.arena, [open, indented, hl, close])
+    let open = Docs::text(mut pr.arena, " {{")
+    let inner_doc = Docs::concat(mut pr.arena, ref inner)
+    let indented = Docs::indent(mut pr.arena, inner_doc)
+    let hl = Docs::hard_line(mut pr.arena)
+    let close = Docs::text(mut pr.arena, "}}")
+    Docs::concat(mut pr.arena, [open, indented, hl, close])
 }

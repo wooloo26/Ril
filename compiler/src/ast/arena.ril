@@ -3,7 +3,7 @@
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, PatternId, Spanned, StmtId, TypeId)
 use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)
-use pkg/span::(Span)
+use pkg/spans::(Span)
 
 -- Saved arena lengths for speculative parser rollback (`checkpoint` / `rollback`).
 pub let type AstLen(.{

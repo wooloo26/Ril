@@ -1,6 +1,6 @@
 -- Diagnostic codes and syntax diagnostics for the self-hosted compiler frontend.
 
-use pkg/span::(Span)
+use pkg/spans::(Span)
 
 -- Diagnostic error codes emitted by source loading, lexing, and parsing.
 pub type Code {

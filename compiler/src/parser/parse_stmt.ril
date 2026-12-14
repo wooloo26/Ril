@@ -25,15 +25,15 @@ use pkg/parser/control
 use pkg/parser/cursor
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/decl
-use pkg/parser/expr as ExprMod
 use pkg/parser/lookahead
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
 use pkg/parser/pat
-use pkg/parser/path as PathMod
 use pkg/parser/state
 use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
 use pkg/parser/ty
-use pkg/span::(Span)
-use pkg/span as SpanMod
+use pkg/spans::(Span)
+use pkg/spans
 use pkg/token
 use pkg/token::(ContextualTypeModifier, IdentKind, Kind, Kw, Word)
 
@@ -312,7 +312,7 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
             let body = if State::is_text(ref p, "{{") {
                 Control::parse_block(mut p)?
             } else {
-                ExprMod::parse_expr(mut p)?
+                ParseExpr::parse_expr(mut p)?
             }
             StmtKind::Defer(body)
         }
@@ -321,12 +321,12 @@ fn parse_statement(mut p: Parser, context: DeclContext) -> new !<StmtId, Diagnos
             if Lookahead::is_handler_arm(ref p) {
                 StmtKind::With(parse_handler(mut p)?)
             } else {
-                let expr = ExprMod::parse_expression(mut p, 2, State::default_expr_ctx())?
+                let expr = ParseExpr::parse_expression(mut p, 2, State::default_expr_ctx())?
                 StmtKind::WithExpr(expr, expr)
             }
         }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
-            ExprMod::parse_expr(mut p)?,
+            ParseExpr::parse_expr(mut p)?,
         )
         _ -> return Err(State::unexpected(ref p, "expected a declaration"))
     }
@@ -358,7 +358,7 @@ fn parse_tight_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
             !Lookahead::meta_paren_followed_by_brace(ref p, Cursor::pos(ref p.cur) + 1) {
             let _ = State::bump_span(mut p)
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-            let more = State::parse_list(mut p, ")", \mut pr -> ExprMod::parse_expr(mut pr))?
+            let more = State::parse_list(mut p, ")", \mut pr -> ParseExpr::parse_expr(mut pr))?
             Array::extend(mut attrs, more)
             State::skip_lines(mut p)
             recur()
@@ -379,7 +379,7 @@ pkg fn parse_attributes(mut p: Parser) -> new !<[]ExprId, Diagnostic> {
                 ))
             }
             let _ = State::open_delim(mut p, "(", ")", Layout::List)?
-            let more = State::parse_list(mut p, ")", \mut pr -> ExprMod::parse_expr(mut pr))?
+            let more = State::parse_list(mut p, ")", \mut pr -> ParseExpr::parse_expr(mut pr))?
             Array::extend(mut attrs, more)
             State::skip_lines(mut p)
             recur()
@@ -478,7 +478,7 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
     }
     State::require_text(mut p, "=")?
     State::skip_lines(mut p)
-    let value = Some(ExprMod::parse_expr(mut p)?)
+    let value = Some(ParseExpr::parse_expr(mut p)?)
     State::continue_lines(
         mut p,
         \ref pr, idx -> State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::Else)),
@@ -506,8 +506,8 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
             guards = []
             let (sp, base_opt) = match ty {
                 Some(base_ty) ->
-                    (SpanMod::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
-                None -> (SpanMod::join(first_sp, end_sp), None)
+                    (Spans::join(Arena::ty(ref p.ast, base_ty).span, end_sp), Some(base_ty))
+                None -> (Spans::join(first_sp, end_sp), None)
             }
             ty = Some(Arena::add_ty(mut p.ast, sp, TypeNode::Refined(base_opt, preds)))
         }
@@ -528,9 +528,9 @@ fn parse_binding(mut p: Parser, is_meta: bool, top: bool) -> new !<StmtKind, Dia
 
 pkg fn parse_handler(mut p: Parser) -> new !<Handler, Diagnostic> {
     let is_ctl = State::eat_text(mut p, "ctl")
-    let operation = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
+    let operation = ParsePath::parse_path(mut p, Angle::TypeAngle, false)?
     State::require_text(mut p, "=")?
     State::skip_lines(mut p)
     let (mode, mode_span) = State::parse_mode_spanned(mut p, State::arg_modes())
-    Ok(Handler.{ is_ctl, operation, mode, mode_span, value: ExprMod::parse_expr(mut p)? })
+    Ok(Handler.{ is_ctl, operation, mode, mode_span, value: ParseExpr::parse_expr(mut p)? })
 }

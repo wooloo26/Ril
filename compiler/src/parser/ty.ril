@@ -20,15 +20,15 @@ use pkg/ast/nodes::(
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/decl
-use pkg/parser/expr as ExprMod
 use pkg/parser/lookahead
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
+use pkg/parser/parse_stmt
 use pkg/parser/pat
-use pkg/parser/path as PathMod
 use pkg/parser/state
 use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
-use pkg/parser/stmt as StmtMod
-use pkg/span::(Span)
-use pkg/span as SpanMod
+use pkg/spans::(Span)
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
@@ -218,12 +218,12 @@ pkg fn parse_refinement_pred(mut p: Parser) -> new !<RefinementPred, Diagnostic>
                 ))
             }
             State::skip_lines(mut p)
-            let body = ExprMod::parse_type_static_expr(mut p)?
+            let body = ParseExpr::parse_type_static_expr(mut p)?
             State::skip_lines(mut p)
             State::close_delim(mut p, ")")?
             return Ok(RefinementPred::Lambda(param, body, State::join_last(ref p, start)))
         }
-        let expr = ExprMod::parse_type_static_expr(mut p)?
+        let expr = ParseExpr::parse_type_static_expr(mut p)?
         State::skip_lines(mut p)
         State::close_delim(mut p, ")")?
         return Ok(RefinementPred::ExprPred(expr))
@@ -243,7 +243,7 @@ pkg fn parse_refinement_pred(mut p: Parser) -> new !<RefinementPred, Diagnostic>
             _ -> return finish_range_refinement(mut p, start, lhs)
         }
     }
-    let path = PathMod::parse_path(mut p, Angle::TypeAngle, false)?
+    let path = ParsePath::parse_path(mut p, Angle::TypeAngle, false)?
     if State::is_text(ref p, "..") || State::is_text(ref p, "..=") {
         let lhs = Arena::add_ty(mut p.ast, path.span, TypeNode::Named(path))
         return finish_range_refinement(mut p, start, lhs)
@@ -351,14 +351,14 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
         State::skip_lines(mut p)
         State::require_text(mut p, ":")?
         State::skip_lines(mut p)
-        let storage = PathMod::parse_type_storage(mut p, pattern, false, false)?
+        let storage = ParsePath::parse_type_storage(mut p, pattern, false, false)?
         let value = parse_type_expr(mut p, pattern)?
         State::skip_lines(mut p)
         State::close_delim(mut p, "]")?
         return Ok(TypeNode::MapTy(key, storage, value))
     }
     if scan.has_semi {
-        let storage = PathMod::parse_type_storage(mut p, pattern, false, true)?
+        let storage = ParsePath::parse_type_storage(mut p, pattern, false, true)?
         State::skip_lines(mut p)
         State::require_text(mut p, ";")?
         State::skip_lines(mut p)
@@ -369,7 +369,7 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
         return Ok(TypeNode::SizedArray(storage, arr_len, elem))
     }
     if is_bracket_storage_start(ref p) {
-        let storage = PathMod::parse_type_storage(mut p, pattern, false, true)?
+        let storage = ParsePath::parse_type_storage(mut p, pattern, false, true)?
         State::skip_lines(mut p)
         State::close_delim(mut p, "]")?
         return Ok(TypeNode::ArrayTy(storage, parse_type_prefix(mut p, pattern)?))
@@ -393,7 +393,7 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
             let elem = parse_type_prefix(mut p, pattern)?
             return Ok(TypeNode::SizedArray(Nodes::plain_storage(), arr_len, elem))
         }
-        let storage = PathMod::parse_type_storage(mut p, pattern, false, true)?
+        let storage = ParsePath::parse_type_storage(mut p, pattern, false, true)?
         State::skip_lines(mut p)
         State::close_delim(mut p, "]")?
         return Ok(TypeNode::ArrayTy(storage, parse_type_prefix(mut p, pattern)?))
@@ -407,14 +407,14 @@ fn parse_bracket_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnosti
     }
     if State::at_kind(ref p, Kind::Ident(IdentKind::Pascal)) {
         let cp = State::checkpoint(mut p)
-        match PathMod::parse_path(mut p, Angle::TypeAngle, false) {
+        match ParsePath::parse_path(mut p, Angle::TypeAngle, false) {
             Ok(path) -> {
                 State::skip_lines(mut p)
                 if State::is_text(ref p, "]") {
                     State::commit(mut p, cp)
                     let segs = path.segments
                     let n = len(segs)
-                    let has_args = PathMod::path_has_generic_args(segs)
+                    let has_args = ParsePath::path_has_generic_args(segs)
                     let last_is_pascal = if n > 0 {
                         Token::word_kind(segs[n - 1].name.value) == Some(Word::Pascal)
                     } else {
@@ -471,20 +471,20 @@ fn parse_array_len(mut p: Parser, pattern: bool) -> new !<ArrayLen, Diagnostic> 
                 "bare '..' is not a valid array length range; write '[]T' instead",
             ))
         }
-        let end = ExprMod::parse_type_static_expr(mut p)?
+        let end = ParseExpr::parse_type_static_expr(mut p)?
         return Ok(ArrayLen::RangeLen(None, Some(end), inclusive))
     }
-    let lhs = ExprMod::parse_type_static_expr(mut p)?
+    let lhs = ParseExpr::parse_type_static_expr(mut p)?
     if State::is_text(ref p, "..") || State::is_text(ref p, "..=") {
         let (op_txt, _) = State::bump_text_span(mut p)
         let inclusive = op_txt == "..="
         let end = match {
             inclusive -> {
                 State::skip_lines(mut p)
-                Some(ExprMod::parse_type_static_expr(mut p)?)
+                Some(ParseExpr::parse_type_static_expr(mut p)?)
             }
             !State::at_kind(ref p, Kind::Newline) && Lookahead::starts_range_bound(ref p) -> Some(
-                ExprMod::parse_type_static_expr(mut p)?,
+                ParseExpr::parse_type_static_expr(mut p)?,
             )
             _ -> None
         }
@@ -496,7 +496,7 @@ fn parse_array_len(mut p: Parser, pattern: bool) -> new !<ArrayLen, Diagnostic> 
 fn parse_type_range_bound_lhs(mut p: Parser) -> new !<TypeId, Diagnostic> {
     let start = State::cur_span(ref p)
     if State::at_kind(ref p, Kind::Float) {
-        let lit = ExprMod::parse_literal(mut p)?
+        let lit = ParseExpr::parse_literal(mut p)?
         let sp = State::join_last(ref p, start)
         let expr = Arena::add_expr(mut p.ast, sp, Expr::LiteralExpr(lit))
         return Ok(Arena::add_ty(mut p.ast, sp, TypeNode::StaticExpr(expr)))
@@ -509,7 +509,7 @@ fn parse_type_range_bound_lhs(mut p: Parser) -> new !<TypeId, Diagnostic> {
         let minus_sp = State::bump_span(mut p)
         let op = State::owned_name_from_span(ref p, minus_sp)
         let lit_start = State::cur_span(ref p)
-        let lit = ExprMod::parse_literal(mut p)?
+        let lit = ParseExpr::parse_literal(mut p)?
         let val = Arena::add_expr(
             mut p.ast,
             State::join_last(ref p, lit_start),
@@ -615,12 +615,12 @@ fn parse_type_postfix(mut p: Parser, pattern: bool) -> new !<TypeId, Diagnostic>
         }
         if State::tight_kind(ref p, Kind::Dot) {
             let _ = State::bump_span(mut p)
-            let (first, second) = ExprMod::parse_members(mut p, true)?
-            let first_end = ExprMod::member_span(first, p.last)
+            let (first, second) = ParseExpr::parse_members(mut p, true)?
+            let first_end = ParseExpr::member_span(first, p.last)
             node =
                 Arena::add_ty(
                     mut p.ast,
-                    SpanMod::join(start, first_end),
+                    Spans::join(start, first_end),
                     TypeNode::Project(node, first),
                 )
             if let Some(sec) = second {
@@ -671,7 +671,7 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
         tok_txt == "type" -> parse_type_fn_type(mut p, pattern)
         tok_txt == "<" && !pattern -> {
             let _ = State::open_delim(mut p, "<", ">", Layout::List)?
-            let value = ExprMod::parse_expression(
+            let value = ParseExpr::parse_expression(
                 mut p,
                 1,
                 ExprContext::(.{ angle: true }),
@@ -718,12 +718,12 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             if !pattern && State::at_kind(ref p, Kind::Float) {
                 return Err(Diag::error(
                     Code::E0318,
-                    SpanMod::join(start, State::cur_span(ref p)),
+                    Spans::join(start, State::cur_span(ref p)),
                     "floating-point literal is not a valid singleton type",
                 ))
             }
             if State::at_kind(ref p, Kind::Int) || (pattern && State::at_kind(ref p, Kind::Float)) {
-                let lit = ExprMod::parse_literal(mut p)?
+                let lit = ParseExpr::parse_literal(mut p)?
                 let neg = Literal::(.{ kind: lit.kind, text: "-{lit.text}" })
                 return Ok(
                     if pattern { TypeNode::PatternLiteral(neg) } else { TypeNode::LiteralTy(neg) },
@@ -731,25 +731,25 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             }
             if !pattern {
                 let op = State::owned_name_from_span(ref p, minus_sp)
-                let value = ExprMod::parse_static_unary(mut p)?
+                let value = ParseExpr::parse_static_unary(mut p)?
                 let v_sp = Arena::expr(ref p.ast, value).span
                 let expr = Arena::add_expr(
                     mut p.ast,
-                    SpanMod::join(start, v_sp),
+                    Spans::join(start, v_sp),
                     Expr::Unary(op, value),
                 )
                 return Ok(TypeNode::StaticExpr(expr))
             }
-            let lit = ExprMod::parse_literal(mut p)?
+            let lit = ParseExpr::parse_literal(mut p)?
             let neg = Literal::(.{ kind: lit.kind, text: "-{lit.text}" })
             Ok(TypeNode::PatternLiteral(neg))
         }
         is_type_literal_kind(k, pattern) -> {
-            let lit = ExprMod::parse_literal(mut p)?
+            let lit = ParseExpr::parse_literal(mut p)?
             Ok(if pattern { TypeNode::PatternLiteral(lit) } else { TypeNode::LiteralTy(lit) })
         }
         k == Kind::StringStart -> {
-            let expr = ExprMod::parse_string(mut p)?
+            let expr = ParseExpr::parse_string(mut p)?
             let txt = match Arena::expr(ref p.ast, expr).value {
                 Expr::LiteralExpr(lit) -> lit.text
                 _ ->
@@ -762,8 +762,8 @@ fn parse_type_atom(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic> 
             let lit = Literal::(.{ text: txt, kind: LiteralKind::String })
             Ok(if pattern { TypeNode::PatternLiteral(lit) } else { TypeNode::LiteralTy(lit) })
         }
-        pattern -> Ok(TypeNode::Named(PathMod::parse_type_pattern_path(mut p)?))
-        _ -> Ok(TypeNode::Named(PathMod::parse_path(mut p, Angle::TypeAngle, true)?))
+        pattern -> Ok(TypeNode::Named(ParsePath::parse_type_pattern_path(mut p)?))
+        _ -> Ok(TypeNode::Named(ParsePath::parse_path(mut p, Angle::TypeAngle, true)?))
     }
 }
 
@@ -797,8 +797,8 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
     }
     if !pattern &&
         Lookahead::looks_like_mapped_clause(ref p, ")") &&
-        let Some(mapped_storage) = PathMod::try_parse_mapped_storage(mut p) {
-        let iterable = ExprMod::parse_expression(
+        let Some(mapped_storage) = ParsePath::try_parse_mapped_storage(mut p) {
+        let iterable = ParseExpr::parse_expression(
             mut p,
             1,
             ExprContext::(.{ stop_at_as: true, allow_range: true }),
@@ -814,14 +814,14 @@ fn parse_paren_type_or_static_expr(mut p: Parser, pattern: bool) -> new !<TypeNo
     }
     let scan = Lookahead::prescan_paren_type(ref p, pattern)
     if !pattern && !scan.has_comma && scan.has_expr_op && !scan.has_type_only {
-        let expr = ExprMod::parse_type_static_expr(mut p)?
+        let expr = ParseExpr::parse_type_static_expr(mut p)?
         State::skip_lines(mut p)
         State::close_delim(mut p, ")")?
         return Ok(TypeNode::StaticExpr(expr))
     }
     let elements = State::parse_list(mut p, ")", \mut pr -> {
         let storage_span = State::cur_span(ref pr)
-        let storage = PathMod::parse_storage(mut pr, false)?
+        let storage = ParsePath::parse_storage(mut pr, false)?
         let ty = parse_type_expr(mut pr, pattern)?
         let t = State::text(ref pr)
         if t == "@" || t == "&" {
@@ -971,7 +971,7 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
                 let _ = State::eat_text(mut p, ",")
                 State::skip_lines(mut p)
             } else {
-                let attrs = StmtMod::parse_attributes(mut p)?
+                let attrs = ParseStmt::parse_attributes(mut p)?
                 if !pattern &&
                     len(attrs) == 0 &&
                     len(ref fields) == 0 &&
@@ -999,7 +999,7 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
                         "field visibility 'sub'/'pkg' is only allowed on root fields of a transparent nominal record type",
                     ))
                 }
-                let storage = PathMod::parse_type_storage(mut p, pattern, true, false)?
+                let storage = ParsePath::parse_type_storage(mut p, pattern, true, false)?
                 if !pattern && (State::is_text(ref p, "sub") || State::is_text(ref p, "pkg")) {
                     return Err(Diag::error(
                         Code::E0120,
@@ -1024,7 +1024,7 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
                     ))
                 }
                 let default = if !pattern && State::eat_text(mut p, "=") {
-                    Some(ExprMod::parse_expr(mut p)?)
+                    Some(ParseExpr::parse_expr(mut p)?)
                 } else {
                     None
                 }
@@ -1042,10 +1042,10 @@ fn parse_record_type(mut p: Parser, pattern: bool) -> new !<TypeNode, Diagnostic
 }
 
 fn try_parse_mapped_record_body(mut p: Parser) -> new !<?TypeNode, Diagnostic> {
-    let Some(mapped_storage) = PathMod::try_parse_mapped_storage(mut p) else {
+    let Some(mapped_storage) = ParsePath::try_parse_mapped_storage(mut p) else {
         return Ok(None)
     }
-    let iterable = ExprMod::parse_expression(
+    let iterable = ParseExpr::parse_expression(
         mut p,
         6,
         ExprContext::(.{ stop_at_as: true, allow_range: true }),

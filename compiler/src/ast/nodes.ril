@@ -15,7 +15,7 @@ use pkg/ast/ids::(
     TypeKind,
     Visibility,
 )
-use pkg/span::(Span)
+use pkg/spans::(Span)
 
 -- Qualified path `A::B<T>::c` (nominal record to break `Path -> Segment -> GenericArg -> Storage -> Path` alias cycles).
 pub let type Path(.{

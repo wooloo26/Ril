@@ -10,11 +10,11 @@ use pkg/ast/nodes::(Expr, GenericArg, GenericParam, Path, Segment, Storage, Type
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
-use pkg/parser/expr as ExprMod
+use pkg/parser/parse_expr
 use pkg/parser/state
 use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
 use pkg/parser/ty
-use pkg/span as SpanMod
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
@@ -214,12 +214,12 @@ fn parse_mapped_mode_expr(mut p: Parser) -> new !<ExprId, Diagnostic> {
     recur @diverge {
         if State::at_kind(ref p, Kind::Dot) {
             let _ = State::bump_span(mut p)
-            let (first, second) = ExprMod::parse_members(mut p, false)?
-            let first_end = ExprMod::member_span(first, p.last)
+            let (first, second) = ParseExpr::parse_members(mut p, false)?
+            let first_end = ParseExpr::member_span(first, p.last)
             node =
                 Arena::add_expr(
                     mut p.ast,
-                    SpanMod::join(start, first_end),
+                    Spans::join(start, first_end),
                     Expr::MemberExpr(node, first, false),
                 )
             if let Some(sec) = second {
@@ -468,7 +468,7 @@ fn parse_generic_arg(mut p: Parser) -> new !<GenericArg, Diagnostic> {
         let op_sp = State::bump_span(mut p)
         let inclusive = cur_k2 == Kind::DotDotEq
         State::skip_lines(mut p)
-        let end = ExprMod::parse_expression(
+        let end = ParseExpr::parse_expression(
             mut p,
             8,
             ExprContext::(.{ angle: true }),
@@ -479,7 +479,7 @@ fn parse_generic_arg(mut p: Parser) -> new !<GenericArg, Diagnostic> {
             Expr::RangeExpr(None, Some(end), inclusive),
         )
     } else {
-        ExprMod::parse_expression(
+        ParseExpr::parse_expression(
             mut p,
             1,
             ExprContext::(.{ angle: true, allow_range: true, in_range: true }),

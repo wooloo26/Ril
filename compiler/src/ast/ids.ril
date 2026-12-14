@@ -1,6 +1,6 @@
 -- Typed arena node identifiers and shared AST scalar enumerations.
 
-use pkg/span::(Span)
+use pkg/spans::(Span)
 
 -- Typed index into `Ast.exprs`.
 pub type ExprId(int)

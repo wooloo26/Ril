@@ -4,10 +4,10 @@
 -- preserving comment text verbatim.
 
 use pkg/cst
-use pkg/fmt/doc as DocMod
-use pkg/fmt/doc::(DocArena, DocId)
-use pkg/span::(SourceFile, Span)
-use pkg/span as SpanMod
+use pkg/fmt/docs
+use pkg/fmt/docs::(DocArena, DocId)
+use pkg/spans::(SourceFile, Span)
+use pkg/spans
 use pkg/token::(Kind, Token, Trivia, TriviaKind)
 
 -- Deeply immutable `--` line comment with precomputed line and blank-line metadata.
@@ -110,7 +110,7 @@ pub fn build(
     recur 0..len(tokens) as i {
         let tok = tokens[i]
         if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
-            if let Some(loc) = SpanMod::location(source, tok.span.start) {
+            if let Some(loc) = Spans::location(source, tok.span.start) {
                 add_code_line(loc.line)
             }
             let last_byte = if tok.span.end > tok.span.start {
@@ -118,7 +118,7 @@ pub fn build(
             } else {
                 tok.span.start
             }
-            if let Some(end_loc) = SpanMod::location(source, last_byte) {
+            if let Some(end_loc) = Spans::location(source, last_byte) {
                 add_code_line(end_loc.line)
             }
         }
@@ -129,8 +129,8 @@ pub fn build(
     recur 0..len(trivia) as i {
         let triv = trivia[i]
         if triv.kind == TriviaKind::LineComment {
-            let raw = trim_end_horiz_ws(SpanMod::slice_span(source, triv.span))
-            let line = match SpanMod::location(source, triv.span.start) {
+            let raw = trim_end_horiz_ws(Spans::slice_span(source, triv.span))
+            let line = match Spans::location(source, triv.span.start) {
                 Some(loc) -> loc.line
                 None -> 1
             }
@@ -225,19 +225,19 @@ pub fn emit_leading(
         match {
             count > 0 -> {
                 let sep = if c.blank_before {
-                    DocMod::blank_line(mut arena)
+                    Docs::blank_line(mut arena)
                 } else {
-                    DocMod::hard_line(mut arena)
+                    Docs::hard_line(mut arena)
                 }
                 Array::push(mut parts, sep)
             }
             allow_initial_blank && c.blank_before -> Array::push(
                 mut parts,
-                DocMod::blank_line(mut arena),
+                Docs::blank_line(mut arena),
             )
             _ -> ()
         }
-        Array::push(mut parts, DocMod::text(mut arena, c.text))
+        Array::push(mut parts, Docs::text(mut arena, c.text))
         last_blank_after = c.blank_after
         count += 1
         recur(i + 1)
@@ -252,17 +252,17 @@ fn finish_leading(
     last_blank_after: bool,
 ) -> new (DocId, bool) {
     if count == 0 {
-        return (DocMod::EMPTY, false)
+        return (Docs::EMPTY, false)
     }
     let tail = if last_blank_after {
-        DocMod::blank_line(mut arena)
+        Docs::blank_line(mut arena)
     } else {
-        DocMod::hard_line(mut arena)
+        Docs::hard_line(mut arena)
     }
     let mut all: []DocId = []
     Array::extend(mut all, ref parts)
     Array::push(mut all, tail)
-    (DocMod::concat(mut arena, ref all), true)
+    (Docs::concat(mut arena, ref all), true)
 }
 
 -- If the next unconsumed comment is a trailing inline comment on `node_end_line`
@@ -280,10 +280,10 @@ pub fn emit_trailing_on_line(
         return None
     }
     store::_.cursor += 1
-    let sp = DocMod::text(mut arena, " ")
-    let body = DocMod::text(mut arena, c.text)
-    let merged = DocMod::concat(mut arena, [sp, body])
-    Some(DocMod::line_suffix(mut arena, merged))
+    let sp = Docs::text(mut arena, " ")
+    let body = Docs::text(mut arena, c.text)
+    let merged = Docs::concat(mut arena, [sp, body])
+    Some(Docs::line_suffix(mut arena, merged))
 }
 
 -- If the node's own line ends with a trailing `-- lint:` directive before `limit_byte`,
@@ -320,27 +320,27 @@ pub fn emit_dangling(
         let c = store::_.comments[i]
         if c.span.start >= before_byte {
             if count == 0 {
-                return (DocMod::EMPTY, false)
+                return (Docs::EMPTY, false)
             }
-            return (DocMod::concat(mut arena, ref parts), true)
+            return (Docs::concat(mut arena, ref parts), true)
         }
         store::_.cursor = i + 1
         if count > 0 || has_preceding_items {
             let sep = if c.blank_before {
-                DocMod::blank_line(mut arena)
+                Docs::blank_line(mut arena)
             } else {
-                DocMod::hard_line(mut arena)
+                Docs::hard_line(mut arena)
             }
             Array::push(mut parts, sep)
         }
-        Array::push(mut parts, DocMod::text(mut arena, c.text))
+        Array::push(mut parts, Docs::text(mut arena, c.text))
         count += 1
         recur(i + 1)
     }
     if count == 0 {
-        (DocMod::EMPTY, false)
+        (Docs::EMPTY, false)
     } else {
-        (DocMod::concat(mut arena, ref parts), true)
+        (Docs::concat(mut arena, ref parts), true)
     }
 }
 

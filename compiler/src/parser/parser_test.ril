@@ -7,12 +7,12 @@ use pkg/ast/nodes::(Expr, StmtKind, TypeDefinition, TypeNode)
 use pkg/diag::(Code)
 use pkg/lexer
 use pkg/parser/cursor::(FileKind)
-use pkg/parser/mod as Parser
-use pkg/span::(FileId)
-use pkg/span as SpanMod
+use pkg/parser
+use pkg/spans::(FileId)
+use pkg/spans
 
-fn make_src(id: int, path: str, text: str) -> SpanMod::SourceFile {
-    SpanMod::from_str(FileId::(id), path, text)
+fn make_src(id: int, path: str, text: str) -> Spans::SourceFile {
+    Spans::from_str(FileId::(id), path, text)
 }
 
 fn parse_ok(id: int, text: str, kind: FileKind) -> Arena::Ast {

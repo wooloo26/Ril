@@ -2,8 +2,8 @@
 
 use pkg/diag::(Diagnostic)
 use pkg/lexer
-use pkg/span::(SourceFile, Span)
-use pkg/span as SpanMod
+use pkg/spans::(SourceFile, Span)
+use pkg/spans
 use pkg/token::(Kind, Token, Trivia)
 
 -- A single concrete element in source order: either a semantic `Token` or `Trivia`.
@@ -28,7 +28,7 @@ pub fn element_span(elem: CstElement) -> Span {
 
 -- Extracts the source slice covered by `elem`.
 pub fn element_text(source: SourceFile, elem: CstElement) -> str {
-    SpanMod::slice_span(source, element_span(elem))
+    Spans::slice_span(source, element_span(elem))
 }
 
 -- Lexes `source` with full error recovery and merges semantic tokens with all trivia
@@ -88,10 +88,10 @@ pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
     let end_cursor = recur 0..len(cst.elements) as i, 0 as cursor {
         let sp = element_span(cst.elements[i])
         if sp.start > cursor {
-            String::push(mut sb, SpanMod::slice(source, cursor, sp.start))
+            String::push(mut sb, Spans::slice(source, cursor, sp.start))
         }
         let next_cur = if sp.end > sp.start {
-            String::push(mut sb, SpanMod::slice(source, sp.start, sp.end))
+            String::push(mut sb, Spans::slice(source, sp.start, sp.end))
             sp.end
         } else {
             cursor
@@ -101,7 +101,7 @@ pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
         cursor
     }
     if end_cursor < total {
-        String::push(mut sb, SpanMod::slice(source, end_cursor, total))
+        String::push(mut sb, Spans::slice(source, end_cursor, total))
     }
     String::finish(ref sb)
 }

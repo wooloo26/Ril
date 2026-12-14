@@ -45,15 +45,15 @@ use pkg/diag::(Code, Diagnostic)
 use pkg/parser/control
 use pkg/parser/cursor
 use pkg/parser/cursor::(FileKind)
-use pkg/parser/expr as ExprMod
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
+use pkg/parser/parse_stmt
 use pkg/parser/pat
-use pkg/parser/path as PathMod
 use pkg/parser/state
 use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
-use pkg/parser/stmt as StmtMod
 use pkg/parser/ty
-use pkg/span::(Span)
-use pkg/span as SpanMod
+use pkg/spans::(Span)
+use pkg/spans
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
 pkg fn parse_function(
@@ -68,7 +68,7 @@ pkg fn parse_function(
         State::require_text(mut p, "fn")?
     }
     let name = State::parse_name(mut p, Some(Word::Value), false)?
-    let generics = PathMod::parse_generics(mut p)?
+    let generics = ParsePath::parse_generics(mut p)?
     let base_sig = parse_signature(mut p, true, operation, is_ctl)?
     State::continue_lines(mut p, \ref pr, idx -> {
         State::is_token_kind_at(ref pr, idx, Kind::Keyword(Kw::Where)) ||
@@ -157,21 +157,21 @@ fn parse_signature_where(
         let before = Cursor::pos(ref p.cur)
         let start = State::cur_span(ref p)
         let delimiter_depth = len(ref p.delimiters)
-        match StmtMod::parse_statement_nested(mut p, DeclContext::SignatureWhere) {
+        match ParseStmt::parse_statement_nested(mut p, DeclContext::SignatureWhere) {
             Ok(stmt) -> {
                 Array::push(mut helpers, stmt)
                 if !State::separators(mut p) && !State::at_kind(ref p, Kind::Eof) &&
                     !State::is_text(ref p, "{{") {
                     let diag = State::unexpected(ref p, "expected a newline or semicolon")
-                    if !p.recover || StmtMod::is_fatal_recovery_diag(diag) {
+                    if !p.recover || ParseStmt::is_fatal_recovery_diag(diag) {
                         return Err(diag)
                     }
                     Array::push(mut p.diagnostics, diag)
-                    StmtMod::sync_statement(mut p, Some("{{"), DeclContext::SignatureWhere)
+                    ParseStmt::sync_statement(mut p, Some("{{"), DeclContext::SignatureWhere)
                 }
             }
             Err(diag) -> {
-                if !p.recover || StmtMod::is_fatal_recovery_diag(diag) {
+                if !p.recover || ParseStmt::is_fatal_recovery_diag(diag) {
                     return Err(diag)
                 }
                 State::truncate_delimiters(mut p, delimiter_depth)
@@ -185,7 +185,7 @@ fn parse_signature_where(
                 if Cursor::pos(ref p.cur) == before {
                     let _ = State::bump_span(mut p)
                 }
-                StmtMod::sync_statement(mut p, Some("{{"), DeclContext::SignatureWhere)
+                ParseStmt::sync_statement(mut p, Some("{{"), DeclContext::SignatureWhere)
             }
         }
         recur()
@@ -307,7 +307,7 @@ pkg fn parse_parameter(mut p: Parser, named: bool, types_only: bool)
         _ -> Ty::parse_guarded_type_slot(mut p, None)?
     }
     let default = if !types_only && State::eat_text(mut p, "=") {
-        Some(ExprMod::parse_expr(mut p)?)
+        Some(ParseExpr::parse_expr(mut p)?)
     } else {
         None
     }
@@ -347,8 +347,8 @@ pkg fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                 _ -> false
             }
             if is_eff && cur_tok.tight_left {
-                let path = PathMod::parse_path(mut p, Angle::TypeAngle, true)?
-                Array::push(mut effect_spans, SpanMod::join(at_span, path.span))
+                let path = ParsePath::parse_path(mut p, Angle::TypeAngle, true)?
+                Array::push(mut effect_spans, Spans::join(at_span, path.span))
                 Array::push(mut effects, path)
             } else {
                 open_effects = true
@@ -360,7 +360,7 @@ pkg fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
             if State::tight_kind(ref p, Kind::Keyword(Kw::Mut)) {
                 return Err(Diag::error(
                     Code::E0120,
-                    SpanMod::join(start, State::cur_span(ref p)),
+                    Spans::join(start, State::cur_span(ref p)),
                     "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
                 ))
             }
@@ -397,11 +397,11 @@ pkg fn parse_obligations(mut p: Parser) -> new !<Obligations, Diagnostic> {
                 State::tight_text(ref p, "(") {
                 let _ = State::open_delim(mut p, "(", ")", Layout::List)?
                 State::parse_list(mut p, ")", \mut pr -> {
-                    let st = PathMod::parse_storage(mut pr, false)?
+                    let st = ParsePath::parse_storage(mut pr, false)?
                     let path = if State::is_text(ref pr, ")") && st.mode == Mode::Ref {
                         Nodes::make_path([], State::last_span(ref pr))
                     } else {
-                        PathMod::parse_path(mut pr, Angle::NoAngle, false)?
+                        ParsePath::parse_path(mut pr, Angle::NoAngle, false)?
                     }
                     Ok(st, path)
                 })?
@@ -434,7 +434,7 @@ pkg fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool)
     -> new !<TypeDecl, Diagnostic> {
     State::require_text(mut p, "type")?
     let name = State::parse_name(mut p, Some(Word::Pascal), false)?
-    var generics = PathMod::parse_generics(mut p)?
+    var generics = ParsePath::parse_generics(mut p)?
     let cur_t = State::text(ref p)
     let nt = State::next_text(ref p)
     let (
@@ -499,7 +499,7 @@ pkg fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool)
                 }
                 let mut params: []GenericParam = []
                 recur @diverge {
-                    let param = PathMod::parse_generic_param(mut p)?
+                    let param = ParsePath::parse_generic_param(mut p)?
                     if starts_with_ascii_lower(param.name.value) && len(param.bound) == 0 &&
                         len(param.guards) == 0 {
                         return Err(Diag::error(
@@ -523,7 +523,7 @@ pkg fn parse_type_decl(mut p: Parser, is_linear: bool, is_let: bool)
                 }
                 State::require_text(mut p, "->")?
                 State::skip_lines(mut p)
-                TypeDefinition::TypeFunction(params, ExprMod::parse_expr(mut p)?)
+                TypeDefinition::TypeFunction(params, ParseExpr::parse_expr(mut p)?)
             } else {
                 if State::eat_text(mut p, "|") {
                     State::skip_lines(mut p)
@@ -645,7 +645,7 @@ fn parse_nominal_type_payload(
             ))
         }
         let storage_span = State::cur_span(ref pr)
-        let storage = PathMod::parse_storage(mut pr, false)?
+        let storage = ParsePath::parse_storage(mut pr, false)?
         let allow_field_vis = rv == RepVisibility::Transparent &&
             Nodes::storage_is_plain(storage) &&
             State::is_text(ref pr, ".{{")
@@ -749,7 +749,7 @@ fn parse_data_type_definition(mut p: Parser) -> new !<TypeDefinition, Diagnostic
 pkg fn parse_effect(mut p: Parser) -> new !<StmtKind, Diagnostic> {
     State::require_text(mut p, "eff")?
     let name = State::parse_name(mut p, Some(Word::Pascal), false)?
-    let generics = PathMod::parse_generics(mut p)?
+    let generics = ParsePath::parse_generics(mut p)?
     let _ = State::open_delim(mut p, "{{", "}}", Layout::Block)?
     let mut operations: []StmtId = []
     let mut spreads: []TypeId = []
@@ -760,7 +760,7 @@ pkg fn parse_effect(mut p: Parser) -> new !<StmtKind, Diagnostic> {
                 Array::push(mut spreads, Ty::parse_ty(mut p)?)
             } else {
                 let start = State::cur_span(ref p)
-                let attrs = StmtMod::parse_attributes(mut p)?
+                let attrs = ParseStmt::parse_attributes(mut p)?
                 let is_ctl = State::is_text(ref p, "ctl")
                 let func = parse_function(mut p, false, true, is_ctl)?
                 let stmt = Arena::add_stmt(
@@ -809,7 +809,7 @@ pkg fn parse_resource_decl(mut p: Parser) -> new !<ResourceDecl, Diagnostic> {
             "declarative resource path must be a plain double-quoted string literal",
         ))
     }
-    let expr_id = ExprMod::parse_string(mut p)?
+    let expr_id = ParseExpr::parse_string(mut p)?
     let expr_node = Arena::expr(ref p.ast, expr_id)
     let path_span = expr_node.span
     let path_raw = match expr_node.value {
@@ -944,7 +944,7 @@ fn parse_sum_variants(mut p: Parser) -> new !<[]Variant, Diagnostic> {
     let _ = State::separators(mut p)
     recur @diverge {
         if !State::is_text(ref p, "}}") {
-            let attrs = StmtMod::parse_attributes(mut p)?
+            let attrs = ParseStmt::parse_attributes(mut p)?
             let v = if State::eat_text(mut p, "..") {
                 Variant::Spread(Ty::parse_ty(mut p)?)
             } else {

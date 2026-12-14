@@ -22,13 +22,13 @@ use pkg/fmt/context
 use pkg/fmt/context::(Printer, SpannedDoc)
 use pkg/fmt/control
 use pkg/fmt/control::(MatchSpec)
-use pkg/fmt/doc as DocMod
-use pkg/fmt/doc::(DocId)
+use pkg/fmt/docs
+use pkg/fmt/docs::(DocId)
 use pkg/fmt/pat
 use pkg/fmt/tokens
 use pkg/fmt/ty
-use pkg/span::(Span)
-use pkg/span as SpanMod
+use pkg/spans::(Span)
+use pkg/spans
 
 type PipeStepKind {
     CallStep(Mode, ExprId, bool)
@@ -61,7 +61,7 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
 
     let doc = match expr {
         Expr::PathExpr(path) -> Ty::print_path(mut pr, path)
-        Expr::Unit -> DocMod::text(mut pr.arena, "()")
+        Expr::Unit -> Docs::text(mut pr.arena, "()")
         Expr::LiteralExpr(lit) -> print_expr_literal(mut pr, lit, sp)
         Expr::Interpolated(parts) -> print_interpolated(mut pr, parts)
         Expr::Block(..) -> Control::print_block(mut pr, id, false)
@@ -74,30 +74,30 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
         Expr::Binary(op, left, right) -> print_binary(mut pr, op, left, right)
         Expr::Cast(value, target) -> {
             let v = print_expr(mut pr, value)
-            let l = DocMod::line(mut pr.arena)
-            let kw = DocMod::text(mut pr.arena, "as ")
+            let l = Docs::line(mut pr.arena)
+            let kw = Docs::text(mut pr.arena, "as ")
             let t = Ty::print_type(mut pr, target)
-            let tail = DocMod::indent_concat(mut pr.arena, [l, kw, t])
-            DocMod::group_concat(mut pr.arena, [v, tail])
+            let tail = Docs::indent_concat(mut pr.arena, [l, kw, t])
+            Docs::group_concat(mut pr.arena, [v, tail])
         }
         Expr::Pipeline(..) -> print_pipeline_chain(mut pr, id)
         Expr::MemberExpr(base, member, safe) -> {
             let b = print_expr(mut pr, base)
-            let o = DocMod::text(mut pr.arena, if safe { "?." } else { "." })
+            let o = Docs::text(mut pr.arena, if safe { "?." } else { "." })
             let m = print_member(mut pr, member)
-            DocMod::concat(mut pr.arena, [b, o, m])
+            Docs::concat(mut pr.arena, [b, o, m])
         }
         Expr::Raw(base) -> {
             let b = print_expr(mut pr, base)
-            let suffix = DocMod::text(mut pr.arena, "::_")
-            DocMod::concat(mut pr.arena, [b, suffix])
+            let suffix = Docs::text(mut pr.arena, "::_")
+            Docs::concat(mut pr.arena, [b, suffix])
         }
         Expr::Index(base, index, safe) -> {
             let b = print_expr(mut pr, base)
-            let l = DocMod::text(mut pr.arena, if safe { "?[" } else { "[" })
+            let l = Docs::text(mut pr.arena, if safe { "?[" } else { "[" })
             let i = print_expr(mut pr, index)
-            let r = DocMod::text(mut pr.arena, "]")
-            DocMod::concat(mut pr.arena, [b, l, i, r])
+            let r = Docs::text(mut pr.arena, "]")
+            Docs::concat(mut pr.arena, [b, l, i, r])
         }
         Expr::RangeExpr(start, end, inclusive) -> print_range_parts(mut pr, start, end, inclusive)
         Expr::InExpr(
@@ -120,9 +120,9 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             match {
                 pipe_span != None -> print_pipeline_chain(mut pr, id)
                 shorthand -> {
-                    let head = DocMod::text(mut pr.arena, "derive {draft.value} ")
+                    let head = Docs::text(mut pr.arena, "derive {draft.value} ")
                     let body_doc = print_expr(mut pr, body)
-                    DocMod::concat(mut pr.arena, [head, body_doc])
+                    Docs::concat(mut pr.arena, [head, body_doc])
                 }
                 _ -> print_derive_expr(mut pr, base, draft, body, sp)
             }
@@ -130,18 +130,18 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
         Expr::Wrap(path, args) -> {
             let p_end = path.span.end
             let p = Ty::print_path(mut pr, path)
-            let col = DocMod::text(mut pr.arena, "::")
+            let col = Docs::text(mut pr.arena, "::")
             if len(args) == 1 && args[0].name == None && args[0].mode == Mode::Plain &&
                 is_huggable_single_arg(ref pr.ast, args[0].value) &&
                 !Comments::has_comment_in(ref pr.comments, p_end, sp.end) {
-                let l = DocMod::text(mut pr.arena, "(")
+                let l = Docs::text(mut pr.arena, "(")
                 let inner = print_expr(mut pr, args[0].value)
-                let r = DocMod::text(mut pr.arena, ")")
-                DocMod::concat(mut pr.arena, [p, col, l, inner, r])
+                let r = Docs::text(mut pr.arena, ")")
+                Docs::concat(mut pr.arena, [p, col, l, inner, r])
             } else {
                 let items = print_arg_items(mut pr, args)
                 let list = Context::delimited_list(mut pr, "(", ")", ref items, (p_end, sp.end))
-                DocMod::concat(mut pr.arena, [p, col, list])
+                Docs::concat(mut pr.arena, [p, col, list])
             }
         }
         Expr::DynamicMember(
@@ -170,39 +170,39 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             Context::delimited_list(mut pr, "(", ")", ref docs, (sp.start, sp.end))
         }
         Expr::MappedTuple(pattern, iterable, value) -> {
-            let o = DocMod::text(mut pr.arena, "([")
+            let o = Docs::text(mut pr.arena, "([")
             let it = print_expr(mut pr, iterable)
-            let a = DocMod::text(mut pr.arena, " as ")
+            let a = Docs::text(mut pr.arena, " as ")
             let pat = Pat::print_pattern(mut pr, pattern)
-            let rb = DocMod::text(mut pr.arena, "]: ")
+            let rb = Docs::text(mut pr.arena, "]: ")
             let v = print_expr(mut pr, value)
-            let c = DocMod::text(mut pr.arena, ")")
-            DocMod::concat(mut pr.arena, [o, it, a, pat, rb, v, c])
+            let c = Docs::text(mut pr.arena, ")")
+            Docs::concat(mut pr.arena, [o, it, a, pat, rb, v, c])
         }
         Expr::MapExpr(entries) -> print_map_expr(mut pr, entries, sp)
         Expr::Quote(ty_id) -> {
-            let l = DocMod::text(mut pr.arena, "<")
+            let l = Docs::text(mut pr.arena, "<")
             let t = Ty::print_type(mut pr, ty_id)
-            let r = DocMod::text(mut pr.arena, ">")
-            DocMod::concat(mut pr.arena, [l, t, r])
+            let r = Docs::text(mut pr.arena, ">")
+            Docs::concat(mut pr.arena, [l, t, r])
         }
         Expr::MetaExpr(inner) -> {
-            let kw = DocMod::text(mut pr.arena, "meta ")
+            let kw = Docs::text(mut pr.arena, "meta ")
             let e = print_expr(mut pr, inner)
-            DocMod::concat(mut pr.arena, [kw, e])
+            Docs::concat(mut pr.arena, [kw, e])
         }
         Expr::MetaBlock(deps, body) -> {
-            let mut segs: []DocId = [DocMod::text(mut pr.arena, "meta(")]
+            let mut segs: []DocId = [Docs::text(mut pr.arena, "meta(")]
             recur 0..len(deps) as i {
                 if i > 0 {
-                    Array::push(mut segs, DocMod::text(mut pr.arena, ", "))
+                    Array::push(mut segs, Docs::text(mut pr.arena, ", "))
                 }
-                Array::push(mut segs, DocMod::text(mut pr.arena, deps[i].value))
+                Array::push(mut segs, Docs::text(mut pr.arena, deps[i].value))
                 recur(i + 1)
             }
-            Array::push(mut segs, DocMod::text(mut pr.arena, ") "))
+            Array::push(mut segs, Docs::text(mut pr.arena, ") "))
             Array::push(mut segs, print_expr(mut pr, body))
-            DocMod::concat(mut pr.arena, ref segs)
+            Docs::concat(mut pr.arena, ref segs)
         }
         Expr::IfExpr(
             is_meta,
@@ -235,14 +235,14 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             body,
         ) -> Control::print_closure(mut pr, params, obligations, body)
         Expr::Accessor(steps) -> {
-            let mut parts: []DocId = [DocMod::text(mut pr.arena, "\\")]
+            let mut parts: []DocId = [Docs::text(mut pr.arena, "\\")]
             recur 0..len(steps) as i {
                 let (safe, mem) = steps[i]
-                Array::push(mut parts, DocMod::text(mut pr.arena, if safe { "?." } else { "." }))
+                Array::push(mut parts, Docs::text(mut pr.arena, if safe { "?." } else { "." }))
                 Array::push(mut parts, print_member(mut pr, mem))
                 recur(i + 1)
             }
-            DocMod::concat(mut pr.arena, ref parts)
+            Docs::concat(mut pr.arena, ref parts)
         }
         Expr::TransferExpr(kind, value) -> {
             let kw = match kind {
@@ -250,15 +250,15 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
             }
             match value {
                 Some(val) -> {
-                    let k = DocMod::text(mut pr.arena, kw)
-                    let s = DocMod::text(mut pr.arena, " ")
+                    let k = Docs::text(mut pr.arena, kw)
+                    let s = Docs::text(mut pr.arena, " ")
                     let v = print_expr(mut pr, val)
-                    DocMod::concat(mut pr.arena, [k, s, v])
+                    Docs::concat(mut pr.arena, [k, s, v])
                 }
-                None -> DocMod::text(mut pr.arena, kw)
+                None -> Docs::text(mut pr.arena, kw)
             }
         }
-        Expr::Hole -> DocMod::text(mut pr.arena, "...")
+        Expr::Hole -> Docs::text(mut pr.arena, "...")
     }
 
     Context::wrap_parens(mut pr, doc, pdepth)
@@ -266,12 +266,12 @@ pkg fn print_expr(mut pr: Printer, id: ExprId) -> DocId {
 
 pkg fn print_member(mut pr: Printer, member: Member) -> DocId {
     match member {
-        Member::Name(n) | Member::Index(n) -> DocMod::text(mut pr.arena, n.value)
+        Member::Name(n) | Member::Index(n) -> Docs::text(mut pr.arena, n.value)
         Member::Computed(e) -> {
-            let l = DocMod::text(mut pr.arena, "(")
+            let l = Docs::text(mut pr.arena, "(")
             let inner = print_expr(mut pr, e)
-            let r = DocMod::text(mut pr.arena, ")")
-            DocMod::concat(mut pr.arena, [l, inner, r])
+            let r = Docs::text(mut pr.arena, ")")
+            Docs::concat(mut pr.arena, [l, inner, r])
         }
     }
 }
@@ -281,11 +281,11 @@ pkg fn print_range_parts(mut pr: Printer, start: ?ExprId, end: ?ExprId, inclusiv
     if let Some(s) = start {
         Array::push(mut parts, print_expr(mut pr, s))
     }
-    Array::push(mut parts, DocMod::text(mut pr.arena, if inclusive { "..=" } else { ".." }))
+    Array::push(mut parts, Docs::text(mut pr.arena, if inclusive { "..=" } else { ".." }))
     if let Some(e) = end {
         Array::push(mut parts, print_expr(mut pr, e))
     }
-    DocMod::concat(mut pr.arena, ref parts)
+    Docs::concat(mut pr.arena, ref parts)
 }
 
 fn print_expr_literal(mut pr: Printer, lit: Literal, sp: Span) -> DocId {
@@ -293,7 +293,7 @@ fn print_expr_literal(mut pr: Printer, lit: Literal, sp: Span) -> DocId {
         LiteralKind::RawString | LiteralKind::RawBytes -> {
             let raw = Tokens::raw_slice(pr.source, sp)
             if raw != "" {
-                DocMod::raw_text(mut pr.arena, raw)
+                Docs::raw_text(mut pr.arena, raw)
             } else {
                 Context::print_literal(mut pr, lit)
             }
@@ -303,40 +303,40 @@ fn print_expr_literal(mut pr: Printer, lit: Literal, sp: Span) -> DocId {
 }
 
 fn print_interpolated(mut pr: Printer, via parts: []StringPart) -> DocId {
-    let mut out: []DocId = [DocMod::text(mut pr.arena, "\"")]
+    let mut out: []DocId = [Docs::text(mut pr.arena, "\"")]
     recur 0..len(parts) as i {
         match parts[i] {
-            StringPart::Text(s) -> Array::push(mut out, DocMod::text(mut pr.arena, s))
+            StringPart::Text(s) -> Array::push(mut out, Docs::text(mut pr.arena, s))
             StringPart::Interpolation(e) -> {
-                Array::push(mut out, DocMod::text(mut pr.arena, "{{"))
+                Array::push(mut out, Docs::text(mut pr.arena, "{{"))
                 let inner = print_expr(mut pr, e)
-                Array::push(mut out, DocMod::force_flat(mut pr.arena, inner))
-                Array::push(mut out, DocMod::text(mut pr.arena, "}}"))
+                Array::push(mut out, Docs::force_flat(mut pr.arena, inner))
+                Array::push(mut out, Docs::text(mut pr.arena, "}}"))
             }
         }
         recur(i + 1)
     }
-    Array::push(mut out, DocMod::text(mut pr.arena, "\""))
-    DocMod::concat(mut pr.arena, ref out)
+    Array::push(mut out, Docs::text(mut pr.arena, "\""))
+    Docs::concat(mut pr.arena, ref out)
 }
 
 fn print_unary(mut pr: Printer, op: Name, value: ExprId) -> DocId {
     match op.value {
         "?" -> {
             let v = print_expr(mut pr, value)
-            let q = DocMod::text(mut pr.arena, "?")
-            DocMod::concat(mut pr.arena, [v, q])
+            let q = Docs::text(mut pr.arena, "?")
+            Docs::concat(mut pr.arena, [v, q])
         }
         "ref" | "^mut" -> {
-            let o = DocMod::text(mut pr.arena, op.value)
-            let s = DocMod::text(mut pr.arena, " ")
+            let o = Docs::text(mut pr.arena, op.value)
+            let s = Docs::text(mut pr.arena, " ")
             let v = print_expr(mut pr, value)
-            DocMod::concat(mut pr.arena, [o, s, v])
+            Docs::concat(mut pr.arena, [o, s, v])
         }
         _ -> {
-            let o = DocMod::text(mut pr.arena, op.value)
+            let o = Docs::text(mut pr.arena, op.value)
             let v = print_expr(mut pr, value)
-            DocMod::concat(mut pr.arena, [o, v])
+            Docs::concat(mut pr.arena, [o, v])
         }
     }
 }
@@ -348,27 +348,27 @@ fn print_binary(mut pr: Printer, op: Name, left: ExprId, right: ExprId) -> DocId
     let r = print_expr(mut pr, right)
 
     if op.value == "??" {
-        let sp = DocMod::line(mut pr.arena)
-        let o = DocMod::text(mut pr.arena, "?? ")
+        let sp = Docs::line(mut pr.arena)
+        let o = Docs::text(mut pr.arena, "?? ")
         let tail = if had_lr {
-            let hl = DocMod::hard_line(mut pr.arena)
-            DocMod::indent_concat(mut pr.arena, [sp, o, hl, leading_r, r])
+            let hl = Docs::hard_line(mut pr.arena)
+            Docs::indent_concat(mut pr.arena, [sp, o, hl, leading_r, r])
         } else {
-            DocMod::indent_concat(mut pr.arena, [sp, o, r])
+            Docs::indent_concat(mut pr.arena, [sp, o, r])
         }
-        return DocMod::group_concat(mut pr.arena, [l, tail])
+        return Docs::group_concat(mut pr.arena, [l, tail])
     }
 
-    let sp_before = DocMod::text(mut pr.arena, " ")
-    let o = DocMod::text(mut pr.arena, op.value)
+    let sp_before = Docs::text(mut pr.arena, " ")
+    let o = Docs::text(mut pr.arena, op.value)
     let brk = if had_lr {
-        let hl = DocMod::hard_line(mut pr.arena)
-        DocMod::concat(mut pr.arena, [hl, leading_r])
+        let hl = Docs::hard_line(mut pr.arena)
+        Docs::concat(mut pr.arena, [hl, leading_r])
     } else {
-        DocMod::line(mut pr.arena)
+        Docs::line(mut pr.arena)
     }
-    let tail = DocMod::indent_concat(mut pr.arena, [brk, r])
-    DocMod::group_concat(mut pr.arena, [l, sp_before, o, tail])
+    let tail = Docs::indent_concat(mut pr.arena, [brk, r])
+    Docs::group_concat(mut pr.arena, [l, sp_before, o, tail])
 }
 
 fn print_in_target(mut pr: Printer, target: InTarget) -> DocId {
@@ -384,7 +384,7 @@ fn print_in_target(mut pr: Printer, target: InTarget) -> DocId {
 }
 
 fn print_in_expr(mut pr: Printer, value: ExprId, target: InTarget, sp: Span) -> DocId {
-    let prefix = DocMod::text(mut pr.arena, "in")
+    let prefix = Docs::text(mut pr.arena, "in")
     let target_span = match target {
         InTarget::RangeTarget(.., rsp) -> rsp
         InTarget::ExprTarget(e) -> Arena::expr(ref pr.ast, e).span
@@ -397,7 +397,7 @@ fn print_in_expr(mut pr: Printer, value: ExprId, target: InTarget, sp: Span) -> 
         SpannedDoc::(.{ span: target_span, doc: target_doc }),
     ]
     let list = Context::delimited_list(mut pr, "(", ")", ref items, (sp.start + 2, sp.end))
-    DocMod::concat(mut pr.arena, [prefix, list])
+    Docs::concat(mut pr.arena, [prefix, list])
 }
 
 fn print_derive_expr(
@@ -407,19 +407,19 @@ fn print_derive_expr(
     body: ExprId,
     sp: Span,
 ) -> DocId {
-    let prefix = DocMod::text(mut pr.arena, "derive")
+    let prefix = Docs::text(mut pr.arena, "derive")
     let base_sp = Arena::expr(ref pr.ast, base).span
     let base_doc = print_expr(mut pr, base)
-    let draft_doc = DocMod::text(mut pr.arena, draft.value)
+    let draft_doc = Docs::text(mut pr.arena, draft.value)
     let body_sp = Arena::expr(ref pr.ast, body).span
     let items: []SpannedDoc = [
         SpannedDoc::(.{ span: base_sp, doc: base_doc }),
         SpannedDoc::(.{ span: draft.span, doc: draft_doc }),
     ]
     let list = Context::delimited_list(mut pr, "(", ")", ref items, (sp.start + 6, body_sp.start))
-    let sp_doc = DocMod::text(mut pr.arena, " ")
+    let sp_doc = Docs::text(mut pr.arena, " ")
     let body_doc = print_expr(mut pr, body)
-    DocMod::concat(mut pr.arena, [prefix, list, sp_doc, body_doc])
+    Docs::concat(mut pr.arena, [prefix, list, sp_doc, body_doc])
 }
 
 fn print_dynamic_member(
@@ -430,17 +430,17 @@ fn print_dynamic_member(
     sp: Span,
 ) -> DocId {
     let p = Ty::print_path(mut pr, path)
-    let lb = DocMod::text(mut pr.arena, "::[")
+    let lb = Docs::text(mut pr.arena, "::[")
     let m = print_expr(mut pr, member)
-    let rb = DocMod::text(mut pr.arena, "]")
+    let rb = Docs::text(mut pr.arena, "]")
     match args {
         Some(arg_list) -> {
             let items = print_arg_items(mut pr, arg_list)
             let m_end = Arena::expr(ref pr.ast, member).span.end
             let list = Context::delimited_list(mut pr, "(", ")", ref items, (m_end, sp.end))
-            DocMod::concat(mut pr.arena, [p, lb, m, rb, list])
+            Docs::concat(mut pr.arena, [p, lb, m, rb, list])
         }
-        None -> DocMod::concat(mut pr.arena, [p, lb, m, rb])
+        None -> Docs::concat(mut pr.arena, [p, lb, m, rb])
     }
 }
 
@@ -457,7 +457,7 @@ fn print_record_expr(
     }
     let prefix = match name {
         Some(p) -> Ty::print_path(mut pr, p)
-        None -> DocMod::EMPTY
+        None -> Docs::EMPTY
     }
     let mut items: []SpannedDoc = []
     recur 0..len(fields) as i {
@@ -468,33 +468,33 @@ fn print_record_expr(
         recur(i + 1)
     }
     if let Some(spread_id) = spread {
-        let dots = DocMod::text(mut pr.arena, "..")
+        let dots = Docs::text(mut pr.arena, "..")
         let expr_doc = print_expr(mut pr, spread_id)
         let ssp = Arena::expr(ref pr.ast, spread_id).span
         Array::push(
             mut items,
-            SpannedDoc::(.{ span: ssp, doc: DocMod::concat(mut pr.arena, [dots, expr_doc]) }),
+            SpannedDoc::(.{ span: ssp, doc: Docs::concat(mut pr.arena, [dots, expr_doc]) }),
         )
     }
     let body = Context::delimited_list(mut pr, ".{{", "}}", ref items, (search_start, sp.end))
-    DocMod::concat(mut pr.arena, [prefix, body])
+    Docs::concat(mut pr.arena, [prefix, body])
 }
 
 fn print_mapped_record_expr(mut pr: Printer, spec: MappedRecSpec) -> DocId {
     let prefix = match spec.name {
         Some(p) -> Ty::print_path(mut pr, p)
-        None -> DocMod::EMPTY
+        None -> Docs::EMPTY
     }
-    let o = DocMod::text(mut pr.arena, ".{{ ")
+    let o = Docs::text(mut pr.arena, ".{{ ")
     let st = Ty::print_storage(mut pr, spec.storage, true)
-    let lb = DocMod::text(mut pr.arena, "[")
+    let lb = Docs::text(mut pr.arena, "[")
     let it = print_expr(mut pr, spec.iterable)
-    let a = DocMod::text(mut pr.arena, " as ")
+    let a = Docs::text(mut pr.arena, " as ")
     let pat = Pat::print_pattern(mut pr, spec.pattern)
-    let rb = DocMod::text(mut pr.arena, "]: ")
+    let rb = Docs::text(mut pr.arena, "]: ")
     let v = print_expr(mut pr, spec.value)
-    let c = DocMod::text(mut pr.arena, " }}")
-    DocMod::concat(mut pr.arena, [prefix, o, st, lb, it, a, pat, rb, v, c])
+    let c = Docs::text(mut pr.arena, " }}")
+    Docs::concat(mut pr.arena, [prefix, o, st, lb, it, a, pat, rb, v, c])
 }
 
 fn print_expr_items(mut pr: Printer, via items: []ExprId) -> new []SpannedDoc {
@@ -523,21 +523,21 @@ fn print_arg_items(mut pr: Printer, via args: []Argument) -> new []SpannedDoc {
 
 fn print_map_expr(mut pr: Printer, via entries: [](ExprId, ExprId), sp: Span) -> DocId {
     if len(entries) == 0 && !Comments::has_comment_in(ref pr.comments, sp.start, sp.end) {
-        return DocMod::text(mut pr.arena, "[:]")
+        return Docs::text(mut pr.arena, "[:]")
     }
     let mut docs: []SpannedDoc = []
     recur 0..len(entries) as i {
         let (k, v) = entries[i]
         let kd = print_expr(mut pr, k)
-        let col = DocMod::text(mut pr.arena, ": ")
+        let col = Docs::text(mut pr.arena, ": ")
         let vd = print_expr(mut pr, v)
         let ksp = Arena::expr(ref pr.ast, k).span
         let vsp = Arena::expr(ref pr.ast, v).span
         Array::push(
             mut docs,
             SpannedDoc::(.{
-                span: SpanMod::join(ksp, vsp),
-                doc: DocMod::concat(mut pr.arena, [kd, col, vd]),
+                span: Spans::join(ksp, vsp),
+                doc: Docs::concat(mut pr.arena, [kd, col, vd]),
             }),
         )
         recur(i + 1)
@@ -611,39 +611,39 @@ fn print_pipeline_chain(mut pr: Printer, top: ExprId) -> DocId {
             false,
         )
         if had_l {
-            Array::push(mut tail, DocMod::hard_line(mut pr.arena))
+            Array::push(mut tail, Docs::hard_line(mut pr.arena))
             Array::push(mut tail, leading)
         } else {
-            Array::push(mut tail, DocMod::line(mut pr.arena))
+            Array::push(mut tail, Docs::line(mut pr.arena))
         }
-        Array::push(mut tail, DocMod::text(mut pr.arena, "|> "))
+        Array::push(mut tail, Docs::text(mut pr.arena, "|> "))
         match step.kind {
             PipeStepKind::CallStep(mode, target, propagate) -> {
                 if let Some(m) = Ids::mode_as_str(mode) {
-                    Array::push(mut tail, DocMod::text(mut pr.arena, m))
-                    Array::push(mut tail, DocMod::text(mut pr.arena, " "))
+                    Array::push(mut tail, Docs::text(mut pr.arena, m))
+                    Array::push(mut tail, Docs::text(mut pr.arena, " "))
                 }
                 Array::push(mut tail, print_expr(mut pr, target))
                 if propagate {
-                    Array::push(mut tail, DocMod::text(mut pr.arena, "?"))
+                    Array::push(mut tail, Docs::text(mut pr.arena, "?"))
                 }
             }
             PipeStepKind::InStep(target) -> {
-                let l = DocMod::text(mut pr.arena, "in(")
+                let l = Docs::text(mut pr.arena, "in(")
                 let t = print_in_target(mut pr, target)
-                let r = DocMod::text(mut pr.arena, ")")
-                Array::push(mut tail, DocMod::concat(mut pr.arena, [l, t, r]))
+                let r = Docs::text(mut pr.arena, ")")
+                Array::push(mut tail, Docs::concat(mut pr.arena, [l, t, r]))
             }
             PipeStepKind::DeriveStep(draft, body) -> {
-                let head = DocMod::text(mut pr.arena, "derive({draft.value}) ")
+                let head = Docs::text(mut pr.arena, "derive({draft.value}) ")
                 let b = print_expr(mut pr, body)
-                Array::push(mut tail, DocMod::concat(mut pr.arena, [head, b]))
+                Array::push(mut tail, Docs::concat(mut pr.arena, [head, b]))
             }
         }
         recur(offset + 1)
     }
-    let tail_doc = DocMod::indent_concat(mut pr.arena, ref tail)
-    DocMod::group_concat_forced(mut pr.arena, [root_doc, tail_doc], force_break)
+    let tail_doc = Docs::indent_concat(mut pr.arena, ref tail)
+    Docs::group_concat_forced(mut pr.arena, [root_doc, tail_doc], force_break)
 }
 
 fn is_huggable_single_arg(ref ast: Ast, expr_id: ExprId) -> bool {
@@ -706,12 +706,12 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
                     pr.tokens,
                     callee_span.end,
                     last_start,
-                ) -> Array::push(mut parts, DocMod::text(mut pr.arena, "()"))
+                ) -> Array::push(mut parts, Docs::text(mut pr.arena, "()"))
                 _ -> ()
             }
-            Array::push(mut parts, DocMod::text(mut pr.arena, " "))
+            Array::push(mut parts, Docs::text(mut pr.arena, " "))
             Array::push(mut parts, print_expr(mut pr, last.value))
-            return DocMod::concat(mut pr.arena, ref parts)
+            return Docs::concat(mut pr.arena, ref parts)
         }
     }
 
@@ -721,16 +721,16 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
         let last_start = Arena::expr(ref pr.ast, last.value).span.start
         if is_huggable_arg(ref pr.ast, last.value) &&
             !Comments::has_comment_in(ref pr.comments, callee_span.end, last_start) {
-            let mut parts: []DocId = [callee_doc, DocMod::text(mut pr.arena, "(")]
+            let mut parts: []DocId = [callee_doc, Docs::text(mut pr.arena, "(")]
             recur 0..na as idx {
                 if idx > 0 {
-                    Array::push(mut parts, DocMod::text(mut pr.arena, ", "))
+                    Array::push(mut parts, Docs::text(mut pr.arena, ", "))
                 }
                 Array::push(mut parts, print_argument(mut pr, args[idx]))
                 recur(idx + 1)
             }
-            Array::push(mut parts, DocMod::text(mut pr.arena, ")"))
-            return DocMod::concat(mut pr.arena, ref parts)
+            Array::push(mut parts, Docs::text(mut pr.arena, ")"))
+            return Docs::concat(mut pr.arena, ref parts)
         }
     }
 
@@ -739,40 +739,40 @@ fn print_call(mut pr: Printer, callee: ExprId, via args: []Argument, sp: Span) -
         if only.name == None && only.mode == Mode::Plain &&
             is_huggable_single_arg(ref pr.ast, only.value) &&
             !Comments::has_comment_in(ref pr.comments, callee_span.end, sp.end) {
-            let l = DocMod::text(mut pr.arena, "(")
+            let l = Docs::text(mut pr.arena, "(")
             let inner = print_expr(mut pr, only.value)
-            let r = DocMod::text(mut pr.arena, ")")
-            return DocMod::concat(mut pr.arena, [callee_doc, l, inner, r])
+            let r = Docs::text(mut pr.arena, ")")
+            return Docs::concat(mut pr.arena, [callee_doc, l, inner, r])
         }
     }
 
     let items = print_arg_items(mut pr, args)
     let args_doc = Context::delimited_list(mut pr, "(", ")", ref items, (callee_span.end, sp.end))
-    DocMod::concat(mut pr.arena, [callee_doc, args_doc])
+    Docs::concat(mut pr.arena, [callee_doc, args_doc])
 }
 
 fn print_argument(mut pr: Printer, arg: Argument) -> DocId {
     let mut parts: []DocId = []
     if let Some(name) = arg.name {
-        Array::push(mut parts, DocMod::text(mut pr.arena, name.value))
-        Array::push(mut parts, DocMod::text(mut pr.arena, ": "))
+        Array::push(mut parts, Docs::text(mut pr.arena, name.value))
+        Array::push(mut parts, Docs::text(mut pr.arena, ": "))
     }
     if let Some(m) = Ids::mode_as_str(arg.mode) {
-        Array::push(mut parts, DocMod::text(mut pr.arena, m))
-        Array::push(mut parts, DocMod::text(mut pr.arena, " "))
+        Array::push(mut parts, Docs::text(mut pr.arena, m))
+        Array::push(mut parts, Docs::text(mut pr.arena, " "))
     }
     Array::push(mut parts, print_expr(mut pr, arg.value))
-    DocMod::concat(mut pr.arena, ref parts)
+    Docs::concat(mut pr.arena, ref parts)
 }
 
 fn print_value_field(mut pr: Printer, f: ValueField) -> DocId {
     let mut parts: []DocId = [
         Ty::print_storage(mut pr, f.storage, true),
-        DocMod::text(mut pr.arena, f.name.value),
+        Docs::text(mut pr.arena, f.name.value),
     ]
     if let Some(val) = f.value {
-        Array::push(mut parts, DocMod::text(mut pr.arena, ": "))
+        Array::push(mut parts, Docs::text(mut pr.arena, ": "))
         Array::push(mut parts, print_expr(mut pr, val))
     }
-    DocMod::concat(mut pr.arena, ref parts)
+    Docs::concat(mut pr.arena, ref parts)
 }

@@ -14,13 +14,13 @@ use pkg/parser/control
 use pkg/parser/cursor
 use pkg/parser/decl
 use pkg/parser/lookahead
+use pkg/parser/parse_path
 use pkg/parser/pat
-use pkg/parser/path as PathMod
 use pkg/parser/state
 use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
 use pkg/parser/ty
-use pkg/span::(Span)
-use pkg/span as SpanMod
+use pkg/spans::(Span)
+use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
@@ -162,7 +162,7 @@ pkg fn parse_expr_tail(
             }
             return Err(Diag::error(
                 code,
-                SpanMod::join(State::cur_span(ref p), end_sp),
+                Spans::join(State::cur_span(ref p), end_sp),
                 "non-associative operators require parentheses",
             ))
         }
@@ -392,7 +392,7 @@ fn parse_postfix(
                         value =
                             Arena::add_expr(
                                 mut p.ast,
-                                SpanMod::join(start, first_end),
+                                Spans::join(start, first_end),
                                 Expr::MemberExpr(value, first, safe),
                             )
                         Some(Expr::MemberExpr(value, sec, false))
@@ -510,8 +510,8 @@ pkg fn parse_members(mut p: Parser, type_member: bool) -> new !<(Member, ?Member
         }
         let _ = State::bump_span(mut p)
         let first_len = len(String::encode_utf8(first))
-        let first_span = SpanMod::make_span(sp.file, sp.start, sp.start + first_len)
-        let second_span = SpanMod::make_span(sp.file, sp.start + first_len + 1, sp.end)
+        let first_span = Spans::make_span(sp.file, sp.start, sp.start + first_len)
+        let second_span = Spans::make_span(sp.file, sp.start + first_len + 1, sp.end)
         p.last = second_span
         return Ok((
             Member::Index(Ids::spanned(first, first_span)),
@@ -566,7 +566,7 @@ fn parse_atom(mut p: Parser, context: ExprContext) -> new !<ExprId, Diagnostic> 
             | Kind::Ident(IdentKind::Pascal)
             | Kind::Ident(IdentKind::Constant)
             | Kind::Ident(IdentKind::Value) ->
-                Expr::PathExpr(PathMod::parse_path(mut p, Angle::ExprAngle, false)?)
+                Expr::PathExpr(ParsePath::parse_path(mut p, Angle::ExprAngle, false)?)
             _ -> return Err(State::unexpected(ref p, "expected static expression"))
         }
         return Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), expr))
@@ -671,7 +671,7 @@ fn parse_atom_fallback(mut p: Parser) -> new !<Expr, Diagnostic> {
         | Kind::Ident(IdentKind::Constant)
         | Kind::Ident(IdentKind::Value)
         | Kind::Primitive(_) -> {
-            let path = PathMod::parse_path(mut p, Angle::ExprAngle, true)?
+            let path = ParsePath::parse_path(mut p, Angle::ExprAngle, true)?
             if State::is_text(ref p, "::") && State::next_text(ref p) == "(" {
                 if !State::tight_text(ref p, "::") {
                     return Err(Diag::error(
@@ -893,7 +893,7 @@ fn parse_record_or_mapped(mut p: Parser, name: ?Path) -> new !<Expr, Diagnostic>
     State::skip_lines(mut p)
     if Lookahead::looks_like_mapped_clause(ref p, "}}") {
         let cp = State::checkpoint(mut p)
-        match PathMod::parse_storage(mut p, false) {
+        match ParsePath::parse_storage(mut p, false) {
             Ok(storage) -> {
                 if State::eat_text(mut p, "[") {
                     State::commit(mut p, cp)
@@ -926,7 +926,7 @@ fn parse_record_or_mapped(mut p: Parser, name: ?Path) -> new !<Expr, Diagnostic>
                 let _ = State::eat_text(mut p, ",")
                 State::skip_lines(mut p)
             } else {
-                let storage = PathMod::parse_storage(mut p, false)?
+                let storage = ParsePath::parse_storage(mut p, false)?
                 let fname = State::parse_name(mut p, Some(Word::Value), false)?
                 let val = if State::eat_text(mut p, ":") {
                     Some(parse_expr(mut p)?)
@@ -1096,8 +1096,8 @@ pkg fn parse_string(mut p: Parser) -> new !<ExprId, Diagnostic> {
     let node = if interpolated {
         Expr::Interpolated(parts)
     } else {
-        let body_span = SpanMod::make_span(start.file, start.end, p.last.start)
-        let txt = SpanMod::slice_span(p.source, body_span)
+        let body_span = Spans::make_span(start.file, start.end, p.last.start)
+        let txt = Spans::slice_span(p.source, body_span)
         Expr::LiteralExpr(Literal::(.{ kind: LiteralKind::String, text: txt }))
     }
     Ok(Arena::add_expr(mut p.ast, State::join_last(ref p, start), node))

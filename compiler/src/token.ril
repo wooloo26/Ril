@@ -1,7 +1,7 @@
 -- Lexical token kinds, keywords, primitives, trivia, and identifier classifiers.
 
-use pkg/span::(SourceFile, Span)
-use pkg/span as SpanMod
+use pkg/spans::(SourceFile, Span)
+use pkg/spans
 
 -- High-level lexical word category.
 pub type Word {
@@ -466,7 +466,7 @@ pub fn kind_word(kind: Kind) -> new ?Word {
 
 -- Extracts the source slice for `tok`.
 pub fn token_text(source: SourceFile, tok: Token) -> str {
-    SpanMod::slice_span(source, tok.span)
+    Spans::slice_span(source, tok.span)
 }
 
 -- Classifies a contextual `linear` or `let` modifier introducing a `type` declaration at `idx`.
