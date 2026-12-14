@@ -508,6 +508,65 @@ fn run_record(n: int |> Nat) -> int {
     sum_down(n)
 }
 
+eff Wide {
+    fn a() -> int
+    fn b() -> int
+    fn c() -> int
+    fn d() -> int
+    fn e() -> int
+    fn f() -> int
+    fn g() -> int
+    fn h() -> int
+    fn bump(x: int) -> ()
+}
+
+type WideHandle = .{
+    ref a: fn() &up(ref) -> int,
+    ref b: fn() &up(ref) -> int,
+    ref c: fn() &up(ref) -> int,
+    ref d: fn() &up(ref) -> int,
+    ref e: fn() &up(ref) -> int,
+    ref f: fn() &up(ref) -> int,
+    ref g: fn() &up(ref) -> int,
+    ref h: fn() &up(ref) -> int,
+    ^mut bump: fn(int) &up -> (),
+}
+
+fn new_wide() &capture -> new WideHandle {
+    let mut st = .{ var v: 1 }
+    WideHandle.{
+        a: ref fa,
+        b: ref fb,
+        c: ref fc,
+        d: ref fd,
+        e: ref fe,
+        f: ref ff,
+        g: ref fg,
+        h: ref fh,
+        bump: fbump,
+    }
+where
+    fn fa() &up(ref st) -> int { st.v }
+    fn fb() &up(ref st) -> int { st.v + 1 }
+    fn fc() &up(ref st) -> int { st.v + 2 }
+    fn fd() &up(ref st) -> int { st.v + 3 }
+    fn fe() &up(ref st) -> int { st.v + 4 }
+    fn ff() &up(ref st) -> int { st.v + 5 }
+    fn fg() &up(ref st) -> int { st.v + 6 }
+    fn fh() &up(ref st) -> int { st.v + 7 }
+    fn fbump(x: int) &up(^mut st) -> () { st.v += x }
+}
+
+fn use_wide() @Wide -> int {
+    Wide::bump(2)
+    Wide::a() + Wide::b() + Wide::c() + Wide::d() + Wide::e() + Wide::f() + Wide::g() + Wide::h()
+}
+
+fn run_wide_factory() -> int {
+    with Wide = new_wide()
+    use_wide()
+}
+
 fn scaled_sum(n: int |> Nat) @Counter @Scale -> int
 where Rank<n>
 {
@@ -563,7 +622,8 @@ fn main() @io -> () {
     let c = run_multi_env(4, 3)
     let d = run_shadowing()
     let e = run_escaping(true)
-    Io::println("{a}:{b}:{c}:{d}:{e}")
+    let f = run_wide_factory()
+    Io::println("{a}:{b}:{c}:{d}:{e}:{f}")
 }
 "#;
 
@@ -578,7 +638,13 @@ fn main() @io -> () {
             .lower(&pkg)
             .map_err(|diags| format!("{label} MIR lower failed: {diags:?}"))?;
 
-        for fn_name in ["run_direct", "run_record", "run_multi_env", "run_shadowing"] {
+        for fn_name in [
+            "run_direct",
+            "run_record",
+            "run_wide_factory",
+            "run_multi_env",
+            "run_shadowing",
+        ] {
             let func = find_mir_fn(&mir, fn_name)?;
             let rt = reachable_runtime_calls(func);
             for forbidden in [
@@ -634,5 +700,6 @@ fn main() @io -> () {
     // run_multi_env(4, 3): (4+3+2+1)*3 = 30
     // run_shadowing(): 10*100 + 3*10 + 10 = 1040
     // run_escaping(true): 40 + 1 = 41
-    run_aot(source, "33:21:30:1040:41\n")
+    // run_wide_factory(): st.v starts 1, bump(2) -> 3, sum(3..=10) = 52
+    run_aot(source, "33:21:30:1040:41:52\n")
 }

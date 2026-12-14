@@ -9,6 +9,7 @@ const SMALL_CALLEE_BLOCKS: usize = 20;
 const MAX_CALLER_BLOCKS: usize = 600;
 const ALWAYS_INLINE_MAX_BLOCKS: usize = 120;
 const CLOSURE_INLINE_MAX_BLOCKS: usize = 60;
+const CLOSURE_FACTORY_MAX_BLOCKS: usize = 96;
 
 /// Runs closure devirtualization, dead closure op elimination, and unwind-safe MIR inlining.
 pub(crate) fn inline_program(program: &mut Program) {
@@ -340,6 +341,29 @@ fn caller_closure_regs(caller: &Function) -> BTreeSet<Register> {
     closures
 }
 
+fn is_closure_record_factory(func: &Function) -> bool {
+    let mut has_closure = false;
+    let mut has_record = false;
+    for block in &func.blocks {
+        match &block.terminator {
+            Some(Terminator::Branch { .. }) => return false,
+            Some(Terminator::Invoke { target, .. }) => match target {
+                Target::Runtime("lrt_closure") => has_closure = true,
+                Target::Runtime(
+                    "lrt_record1" | "lrt_record2" | "lrt_record3" | "lrt_record4"
+                    | "lrt_record_new",
+                ) => has_record = true,
+                Target::Indirect { .. } | Target::Runtime("lrt_with_ctl" | "lrt_with_ctl_fast") => {
+                    return false;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    has_closure && has_record
+}
+
 fn should_inline_callee(
     caller: &Function,
     callee: &Function,
@@ -362,6 +386,9 @@ fn should_inline_callee(
     }
     if passes_closure && callee_has_indirect_call(callee) {
         return callee.blocks.len() <= CLOSURE_INLINE_MAX_BLOCKS;
+    }
+    if callee.blocks.len() <= CLOSURE_FACTORY_MAX_BLOCKS && is_closure_record_factory(callee) {
+        return true;
     }
     callee.blocks.len() <= SMALL_CALLEE_BLOCKS
 }
