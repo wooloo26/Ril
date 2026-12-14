@@ -7,9 +7,10 @@ This document briefly introduces the main programming paradigms supported by Ril
 | **1. Explicit Context Passing** | Record or `sub`-sealed nominal | Pass `mut`/`ref` state explicitly to module or `sub` functions |
 | **2. Encapsulated Closures (`where`)** | Private local `SharedObject` | Capture state in `where` functions via `&up(...)` and return a record of callables |
 | **3. Deeply Immutable + `derive`** | `let` / `let type` snapshots | Evolve immutable values with structural-sharing `derive` updates |
-| **4. Orthogonal Paradigms** | Effects, linear handles, refinements | `eff`/`with`, `linear type` + `defer`, and static refinements / `recur` |
+| **4. Effect-Scoped Ambient State** | Private local `SharedObject` behind `eff` | Declare state operations as an `eff`, compose functions with `@Eff`, handle locally with `with` |
+| **5. Orthogonal Paradigms** | External effects, linear handles, refinements | `eff`/`with` services & `ctl`, `linear type` + `defer`, and static refinements / `recur` |
 
-The first three sections implement the same small **ledger** to show how each state paradigm looks in practice.
+The first four sections implement the same small **ledger** to show how each state paradigm looks in practice.
 
 ---
 
@@ -129,7 +130,48 @@ fn run_with_checkpoint(a: int, b: int) -> new (int, int) {
 
 ---
 
-## 4. Orthogonal Paradigms
+## 4. Effect-Scoped Ambient State (`eff` + `with`)
+
+When a call tree shares a single mutable context across multiple functions or files, its operations can be declared as an `eff` instead of threading a `mut` parameter through every signature and call site. The mutable state lives only inside the entry point's `with` block, keeping the public boundary pure and letting higher-order combinators compose without `^mut` aliasing conflicts.
+
+```ril
+eff Ledger {
+    fn record(delta: int) -> ()
+    fn total() -> int
+    fn count() -> int
+}
+
+fn record_all<T>(items: []T, to_delta: fn(T) @Ledger -> int) @Ledger -> () {
+    recur 0..len(items) as i {
+        Ledger::record(to_delta(items[i]))
+        recur(i + 1)
+    }
+}
+
+fn record_scaled(deltas: []int, factor: int) @Ledger -> int {
+    record_all(deltas, \d -> d * factor)
+    Ledger::total() + Ledger::count()
+}
+
+fn run_batch(deltas: []int) -> int {
+    let mut state = State.{ total: 0, entries: [] }
+    with {
+        Ledger::record = ^mut \delta -> {
+            state.total += delta
+            Array::push(mut state.entries, delta)
+        }
+        Ledger::total = ^mut \-> state.total
+        Ledger::count = ^mut \-> len(ref state.entries)
+        record_scaled(deltas, 2)
+    }
+where
+    type State = .{ var total: int, mut entries: []int }
+}
+```
+
+---
+
+## 5. Orthogonal Paradigms
 
 ### Algebraic Effects (`eff` / `with`)
 
