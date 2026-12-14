@@ -5,6 +5,7 @@ mod lower;
 mod opt;
 mod promote;
 mod specialize_abort_ctl;
+mod specialize_fn_effects;
 mod verify;
 
 use lang_hir::DefinitionId;
@@ -53,6 +54,10 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
     inline::inline_program(lowered);
     opt::optimize(lowered);
     if specialize_abort_ctl::specialize_program(lowered) {
+        inline::inline_program(lowered);
+        opt::optimize(lowered);
+    }
+    if specialize_fn_effects::specialize_program(lowered) {
         inline::inline_program(lowered);
         opt::optimize(lowered);
     }

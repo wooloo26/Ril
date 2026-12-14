@@ -444,3 +444,195 @@ fn main() @io -> () {
         "122:170:inner,outer:420:inner,outer:-1:inner,outer:170:10\n",
     )
 }
+
+#[test]
+fn pure_fn_effects_devirtualize_specialize_and_elide_frames() -> Result<(), String> {
+    let source = r#"
+use std/io
+
+eff Counter {
+    fn get() -> int
+    fn add(delta: int) -> ()
+    fn add3(a: int, b: int, c: int) -> int
+}
+
+eff Scale {
+    fn factor() -> int
+}
+
+fn sum_down(n: int |> Nat) @Counter -> int
+where Rank<n>
+{
+    if n <= 0 {
+        Counter::get()
+    } else {
+        Counter::add(n)
+        sum_down(n - 1)
+    }
+}
+
+fn run_direct(n: int |> Nat) -> int {
+    let mut state = .{ var acc: 0 }
+    with {
+        Counter::get = ^mut \-> state.acc
+        Counter::add = ^mut \d -> { state.acc += d }
+        Counter::add3 = ^mut \a, b, c -> {
+            state.acc += a + b + c
+            state.acc
+        }
+        let s = sum_down(n)
+        Counter::add3(1, 2, s)
+    }
+}
+
+type CounterHandle = .{
+    ref get: fn() &up(ref) -> int,
+    ^mut add: fn(int) &up -> (),
+    ^mut add3: fn(int, int, int) &up -> int,
+}
+
+fn new_counter() &capture -> new CounterHandle {
+    let mut state = .{ var acc: 0 }
+    CounterHandle.{ get: ref get, add: add, add3: add3 }
+where
+    fn get() &up(ref state) -> int { state.acc }
+    fn add(d: int) &up(^mut state) -> () { state.acc += d }
+    fn add3(a: int, b: int, c: int) &up(^mut state) -> int {
+        state.acc += a + b + c
+        state.acc
+    }
+}
+
+fn run_record(n: int |> Nat) -> int {
+    with Counter = new_counter()
+    sum_down(n)
+}
+
+fn scaled_sum(n: int |> Nat) @Counter @Scale -> int
+where Rank<n>
+{
+    if n <= 0 {
+        Counter::get()
+    } else {
+        Counter::add(n * Scale::factor())
+        scaled_sum(n - 1)
+    }
+}
+
+fn run_multi_env(n: int |> Nat, k: int) -> int {
+    let mut st = .{ var acc: 0 }
+    let sc = .{ mult: k }
+    with {
+        Counter::get = ^mut \-> st.acc
+        Counter::add = ^mut \d -> { st.acc += d }
+        Counter::add3 = \a, b, c -> a + b + c
+        Scale::factor = \-> sc.mult
+        scaled_sum(n)
+    }
+}
+
+fn run_shadowing() -> int {
+    with Scale::factor = \-> 10
+    let a = Scale::factor()
+    let b = with {
+        Scale::factor = \-> 3
+        Scale::factor()
+    }
+    let c = Scale::factor()
+    a * 100 + b * 10 + c
+}
+
+fn apply_indirect(f: fn() @Scale -> int) @Scale -> int {
+    f()
+}
+
+fn run_escaping(flag: bool) -> int {
+    let f = if flag {
+        \-> Scale::factor() + 1
+    } else {
+        \-> Scale::factor() + 2
+    }
+    with Scale::factor = \-> 40
+    apply_indirect(f)
+}
+
+fn main() @io -> () {
+    with Io::with_host
+    let a = run_direct(5)
+    let b = run_record(6)
+    let c = run_multi_env(4, 3)
+    let d = run_shadowing()
+    let e = run_escaping(true)
+    Io::println("{a}:{b}:{c}:{d}:{e}")
+}
+"#;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    for (label, opt) in [("base", false), ("opt", true)] {
+        let mir = Driver
+            .with_options(CompileOptions {
+                opt_stack_promote: opt,
+                ..CompileOptions::default()
+            })
+            .lower(&pkg)
+            .map_err(|diags| format!("{label} MIR lower failed: {diags:?}"))?;
+
+        for fn_name in ["run_direct", "run_record", "run_multi_env", "run_shadowing"] {
+            let func = find_mir_fn(&mir, fn_name)?;
+            let rt = reachable_runtime_calls(func);
+            for forbidden in [
+                "lrt_call_fn_handler0",
+                "lrt_call_fn_handler1",
+                "lrt_call_fn_handler2",
+                "lrt_handler_enter_fn",
+                "lrt_handler_leave_fn",
+                "lrt_handler_push_fn",
+                "lrt_handler_push_fn_frame",
+                "lrt_handler_pop",
+            ] {
+                if rt.contains(&forbidden) {
+                    return Err(format!(
+                        "{label} expected {forbidden} eliminated in {fn_name}, got runtime calls: {rt:?}"
+                    ));
+                }
+            }
+        }
+
+        // Also check that every specialized `sum_down[effspec]` / `scaled_sum[effspec]` has
+        // zero dynamic effect lookups!
+        let mut saw_spec = false;
+        for f in &mir.functions {
+            if f.name.contains("[effspec]") {
+                saw_spec = true;
+                let rt = reachable_runtime_calls(f);
+                for forbidden in [
+                    "lrt_call_fn_handler0",
+                    "lrt_call_fn_handler1",
+                    "lrt_call_fn_handler2",
+                    "lrt_handler_enter_fn",
+                    "lrt_handler_leave_fn",
+                ] {
+                    if rt.contains(&forbidden) {
+                        return Err(format!(
+                            "{label} expected {forbidden} eliminated in specialized {}, got: {rt:?}",
+                            f.name
+                        ));
+                    }
+                }
+            }
+        }
+        if !saw_spec {
+            return Err(format!(
+                "{label} expected at least one [effspec] clone in MIR"
+            ));
+        }
+    }
+
+    // run_direct(5): sum_down(5)=15, add3(1,2,15) -> 15+1+2+15 = 33
+    // run_record(6): 21
+    // run_multi_env(4, 3): (4+3+2+1)*3 = 30
+    // run_shadowing(): 10*100 + 3*10 + 10 = 1040
+    // run_escaping(true): 40 + 1 = 41
+    run_aot(source, "33:21:30:1040:41\n")
+}
