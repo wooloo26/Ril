@@ -83,6 +83,7 @@ fn run_self_hosted_parity_batch(items: &[(String, Option<FileKind>, Vec<u8>)]) -
         payload.extend_from_slice(bytes);
     }
     let mut child = Command::new(&bin)
+        .env_remove("RIL_GC_STRESS")
         .arg("parity-check")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

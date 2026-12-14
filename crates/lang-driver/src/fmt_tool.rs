@@ -361,6 +361,7 @@ fn run_self_hosted_fmt(source: &SourceFile, kind_arg: &str) -> Result<String, Ve
     let bin = resolve_fmt_binary().map_err(|err| vec![Diagnostic::unsupported(err)])?;
     let label = source.path().display().to_string();
     let mut child = Command::new(&bin)
+        .env_remove("RIL_GC_STRESS")
         .arg("fmt")
         .arg("--stdin")
         .arg("--kind")
@@ -501,6 +502,7 @@ fn run_self_hosted_fmt_batch(
         payload.extend_from_slice(bytes);
     }
     let mut child = match Command::new(bin)
+        .env_remove("RIL_GC_STRESS")
         .arg("fmt")
         .arg("--stdin-batch")
         .stdin(Stdio::piped())
