@@ -404,12 +404,25 @@ impl Checker<'_> {
                             let atom = self.expr_to_atom(local.dbm_ctx(), &mut entry_dbm, m_expr);
                             if !entry_dbm.entails_le(&crate::dbm::Atom::Zero, &atom, 0) {
                                 self.proof_scratch.fn_rank_invalid.insert(id);
-                                self.error(
+                                let m_span = self.ast(local.ctx.file).expr(m_expr).span;
+                                let mut diag = lang_source::diag::Diagnostic::error(
                                     Code::E0323,
-                                    self.ast(local.ctx.file).expr(m_expr).span,
+                                    m_span,
                                     "function Rank termination measure must be non-negative on entry",
                                 );
-                                let _ = rspan;
+                                if !self.hir.is_stdlib_file(rspan.file) && *rspan != m_span {
+                                    diag = diag.with_label(*rspan, "required by this Rank clause");
+                                }
+                                let goal = crate::dbm::ProofPred::diff_le(
+                                    Some(crate::dbm::Atom::Zero),
+                                    Some(atom),
+                                    0,
+                                );
+                                self.attach_proof_failure_notes(&mut diag, &entry_dbm, &goal);
+                                diag = diag.with_help(
+                                    "prove measure >= 0 on entry (e.g. via `|> Nat` or `where (m >= 0)`)",
+                                );
+                                self.diagnostics.push(diag);
                             }
                         }
                     }

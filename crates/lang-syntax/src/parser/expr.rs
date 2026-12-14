@@ -831,7 +831,7 @@ impl Parser<'_> {
                 | Kind::RawBytes => Expr::Literal(self.literal()?),
                 Kind::Ident(IdentKind::Wildcard) => {
                     return Err(self.error(
-                        Code::E0120,
+                        Code::E0322,
                         self.current().span,
                         "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
                     ));

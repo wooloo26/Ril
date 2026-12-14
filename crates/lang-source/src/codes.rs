@@ -22,7 +22,6 @@ diagnostic_codes! {
     (E0203, DuplicateDeclarationError),
     (E0204, UnresolvedIdentifierError),
     (E0205, QuestionMarkOutsideFunctionError),
-    (E0206, AmbiguousConstructorError),
     (E0207, UseBeforeInitializationError),
     (E0208, ModuleNotFoundError),
     (E0209, UnresolvedModuleMemberError),

@@ -295,7 +295,28 @@ impl Analyzer<'_> {
             );
             if field_requires_writer {
                 if !field_datum.writers() {
-                    self.error(Code::E0520, rhs_span, "callable requires a writable path");
+                    let mut diag = Diagnostic::error(
+                        Code::E0520,
+                        rhs_span,
+                        "callable requires a writable path",
+                    );
+                    if let Some(root) = field_datum.roots.iter().find(|r| !r.mode.writes())
+                        && root.region.source != rhs_span
+                    {
+                        let mode_desc = match root.mode {
+                            Access::Ref => "read-only 'ref'",
+                            Access::Immutable => "deeply immutable",
+                            _ => "non-writable",
+                        };
+                        diag = diag.with_label(
+                            root.region.source,
+                            format!("handler record has {mode_desc} access here"),
+                        );
+                    }
+                    diag = diag.with_help(
+                        "pass the stateful handler record with 'mut' or '^mut' (e.g. `with Eff = mut handle`)",
+                    );
+                    self.diagnostics.push(diag);
                 } else if field_datum.invocations.is_empty() {
                     self.require_schema(ctx, &field_datum, SchemaRequirement::Writable);
                     self.record_write(ctx, &field_datum);

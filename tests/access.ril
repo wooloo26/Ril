@@ -4854,3 +4854,26 @@ fn bad_live_ref_in_new() -> () {
     let a = [1, 2]
     let _ = f(ref a)
 }
+
+-- @case mutable_argument_requires_place_target_e0410 compile-fail E0410
+fn push_one(mut xs: []int) -> () { Array::push(mut xs, 1) }
+fn bad() -> () {
+    push_one(mut [1])
+    --       ^ E0410
+}
+
+-- @case assignment_target_requires_place_e0503 compile-fail E0503
+fn get_val() -> int { 1 }
+fn bad() -> () {
+    get_val() = 2
+    -- ^ E0503
+}
+
+-- @case collection_mutation_while_holding_element_ref_e0537 compile-fail E0537
+type Box = .{ v: int }
+fn bad(mut xs: []Box |> (\a -> len(a) > 0)) -> int {
+    let ref e = ref xs[0]
+    xs[0] = Box.{ v: 2 }
+    -- ^ E0537
+    e.v
+}

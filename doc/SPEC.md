@@ -81,7 +81,7 @@ fn demo() -> str {
 | 9 | [Static Computation, Refinements, and Introspection](#static-computation-refinements-and-introspection) | `fn`/`meta`/`type` phases, refinements, 4-layer proof solver, termination SCT, `Type<T>`, `meta match`, `Meta`, and `meta(...)` |
 | 10 | [Modules, Packages, Visibility, and Prelude](#modules-packages-visibility-and-prelude) | Acyclic module DAG, imports/`pub`/`pkg`/`sub`, embedded resources, `main`, and language-coupled prelude primitives |
 | 11 | [Formal Static Semantics and Type Kernel](#formal-static-semantics-and-type-kernel) | Judgments, type equivalence, subtyping, bidirectional checking, Horn provenance rules, and `.rili` interfaces |
-| 12 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 173 `E0xxx` diagnostics |
+| 12 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 172 `E0xxx` diagnostics |
 ---
 
 ## Conformance, Abstract Machine, and Failure Model
@@ -293,7 +293,7 @@ meta let MAX_RETRY = 3                 -- OK: SCREAMING_SNAKE_CASE constant
 | `ScreamingSnakeCase` | Uppercase starting with `[A-Z]` and containing `_` or $\ge 2$ uppercase letters (`PI`, `UTF8`, `N_MAX`, `V1_0`). Reserved exclusively for `meta let` constants (`E0101` on `let`/other declarations; `E0103` in patterns) |
 | `Wildcard` (`_`) | Discard binding/pattern only (`E0322` if read as an expression) |
 
-- **Name resolution (`E0203`, `E0204`, `E0206`)**: Duplicate same-scope declarations fail `E0203`. Only inner-block local variable bindings (`let`/`var`, pattern binders, `recur` state binders, closure parameters) may shadow outer local variables (including function parameters); all other shadowing — module/`sub` top-level declarations or `use` imports shadowing Prelude bindings, `where` local declarations or block-local `use` shadowing outer/module/Prelude names, and local variables shadowing module declarations, imports, or Prelude bindings — fails `E0203`. `Type` and `Super` cannot be redeclared or shadowed (`E0203`). Unresolved names fail `E0204`. Sum variants live only in their defining sum's namespace (`Sum::Variant`) unless explicitly imported via `use` (at module or block scope); colliding imports fail `E0203` / `E0206`.
+- **Name resolution (`E0203`, `E0204`)**: Duplicate same-scope declarations fail `E0203`. Only inner-block local variable bindings (`let`/`var`, pattern binders, `recur` state binders, closure parameters) may shadow outer local variables (including function parameters); all other shadowing — module/`sub` top-level declarations or `use` imports shadowing Prelude bindings, `where` local declarations or block-local `use` shadowing outer/module/Prelude names, and local variables shadowing module declarations, imports, or Prelude bindings — fails `E0203`. `Type` and `Super` cannot be redeclared or shadowed (`E0203`). Unresolved names fail `E0204`. Sum variants live only in their defining sum's namespace (`Sum::Variant`) unless explicitly imported via `use` (at module or block scope); colliding imports fail `E0203`.
 
 ```ebnf
 Identifier         ::= PascalCase | ValueName | ScreamingSnakeCase
@@ -3660,7 +3660,6 @@ assert(len(out.first) == 0 && out.second.v == 2 && a.v == 9)
 | **`E0203`** | [`DuplicateDeclarationError`](#identifiers-and-casing-invariants) |
 | **`E0204`** | [`UnresolvedIdentifierError`](#identifiers-and-casing-invariants) |
 | **`E0205`** | [`QuestionMarkOutsideFunctionError`](#pipeline-and-fallible-operators) |
-| **`E0206`** | [`AmbiguousConstructorError`](#identifiers-and-casing-invariants) |
 | **`E0207`** | [`UseBeforeInitializationError`](#block-expressions-and-local-declarations) |
 | **`E0208`** | [`ModuleNotFoundError`](#module-imports-and-visibility) |
 | **`E0209`** | [`UnresolvedModuleMemberError`](#module-imports-and-visibility) |

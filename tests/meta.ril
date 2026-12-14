@@ -1149,3 +1149,11 @@ fn bad_lit<T: "GET" | "POST">(s: str) -> T {
         <"POST"> -> "POST"
     }
 }
+
+-- @case mapped_record_requires_string_key_e0341 compile-fail E0341
+fn bad() -> () {
+    let _ = .{ [[1, 2] as k]: k }
+}
+
+-- @case meta_fn_forbids_effects_e0813 compile-fail E0813
+meta fn bad() @io -> int { 1 }

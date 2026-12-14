@@ -404,16 +404,27 @@ impl Checker<'_> {
                 && !entry_env.flow.refinements.dbm.unsat
             {
                 let mut rank_dbm = entry_env.flow.refinements.dbm.clone();
-                for (measures, _rspan) in &rank_measures {
+                for (measures, rspan) in &rank_measures {
                     for &m_expr in measures {
                         let atom = self.expr_to_atom(entry_env.dbm_ctx(), &mut rank_dbm, m_expr);
                         if !rank_dbm.entails_le(&Atom::Zero, &atom, 0) {
                             entry_rank_invalid = true;
-                            self.error(
+                            let m_span = self.ast(env.ctx.file).expr(m_expr).span;
+                            let mut diag = lang_source::diag::Diagnostic::error(
                                 Code::E0323,
-                                self.ast(env.ctx.file).expr(m_expr).span,
+                                m_span,
                                 "recur Rank termination measure must be non-negative on entry",
                             );
+                            if !self.hir.is_stdlib_file(rspan.file) && *rspan != m_span {
+                                diag = diag.with_label(*rspan, "required by this Rank clause");
+                            }
+                            let goal =
+                                crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(atom), 0);
+                            self.attach_proof_failure_notes(&mut diag, &rank_dbm, &goal);
+                            diag = diag.with_help(
+                                "prove measure >= 0 on loop entry (e.g. via a loop invariant `where (m >= 0)`)",
+                            );
+                            self.diagnostics.push(diag);
                         }
                     }
                 }
@@ -1357,9 +1368,11 @@ impl Checker<'_> {
                     .map(|&m_expr| self.expr_to_atom(post_env.dbm_ctx(), &mut next_dbm, m_expr))
                     .collect();
                 let mut all_nonneg = true;
+                let mut failing_nonneg = None;
                 for next_a in &next_atoms {
                     if !next_dbm.entails_le(&Atom::Zero, next_a, 0) {
                         all_nonneg = false;
+                        failing_nonneg = Some(next_a.clone());
                         break;
                     }
                 }
@@ -1382,13 +1395,27 @@ impl Checker<'_> {
                 }
                 if !all_nonneg || !lex_dec {
                     jump_rank_ok = false;
-                    let mut diag = lang_source::diag::Diagnostic::error(
-                        Code::E0323,
-                        span,
-                        "recur(...) jump does not strictly decrease non-negative Rank termination measure",
-                    );
+                    let msg = if !all_nonneg {
+                        "recur(...) jump does not keep Rank termination measure non-negative"
+                    } else {
+                        "recur(...) jump does not strictly decrease Rank termination measure"
+                    };
+                    let mut diag = lang_source::diag::Diagnostic::error(Code::E0323, span, msg);
                     if !self.hir.is_stdlib_file(rspan.file) {
                         diag = diag.with_label(*rspan, "required by this Rank clause");
+                    }
+                    if let Some(bad_a) = failing_nonneg {
+                        let goal = crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(bad_a), 0);
+                        self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
+                        diag = diag
+                            .with_help("ensure the updated Rank measure stays >= 0 before jumping");
+                    } else if let (Some(na), Some(ca)) = (next_atoms.first(), cur_atoms.first()) {
+                        let goal =
+                            crate::dbm::ProofPred::diff_le(Some(na.clone()), Some(ca.clone()), -1);
+                        self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
+                        diag = diag.with_help(
+                            "ensure at least one Rank component strictly decreases while earlier components do not grow",
+                        );
                     }
                     self.diagnostics.push(diag);
                 }

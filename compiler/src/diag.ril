@@ -23,6 +23,7 @@ pub type Code {
     E0124
     E0208
     E0318
+    E0322
     E0330
     E0331
     E0332
@@ -81,6 +82,7 @@ pub fn code_str(code: Code) -> str {
         Code::E0124 -> "E0124"
         Code::E0208 -> "E0208"
         Code::E0318 -> "E0318"
+        Code::E0322 -> "E0322"
         Code::E0330 -> "E0330"
         Code::E0331 -> "E0331"
         Code::E0332 -> "E0332"

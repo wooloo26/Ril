@@ -640,7 +640,7 @@ fn parse_atom_fallback() @Parser -> new !<Expr, Diagnostic> {
         _ if is_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal()?))
         Kind::Ident(IdentKind::Wildcard) ->
             Err(Diag::error(
-                Code::E0120,
+                Code::E0322,
                 State::cur_span(),
                 "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
             ))

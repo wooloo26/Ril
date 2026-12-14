@@ -185,3 +185,41 @@ fn bad() -> () {
         recur()
     }
 }
+
+-- @case type_decl_forbids_effect_annotation_e0330 compile-fail E0330
+type BadEff(@io)
+
+-- @case type_decl_forbids_state_annotation_e0331 compile-fail E0331
+type BadState(&^mut)
+
+-- @case sum_variant_forbids_effect_annotation_e0332 compile-fail E0332
+type BadSum {
+    A(int) @io
+}
+
+-- @case generic_bound_forbids_effect_annotation_e0334 compile-fail E0334
+fn bad<T: @io>(x: T) -> T { x }
+
+-- @case type_fn_forbids_effect_annotation_e0335 compile-fail E0335
+type BadTf = \T @io -> T
+
+-- @case where_block_forbids_non_helper_stmt_e0702 compile-fail E0702
+fn bad() -> int {
+    1
+where
+    let x = 2
+}
+
+-- @case block_body_forbids_sequential_fn_decl_e0703 compile-fail E0703
+fn bad() -> int {
+    fn inner() -> int { 1 }
+    inner()
+}
+
+-- @case signature_where_forbids_non_type_decl_e0704 compile-fail E0704
+fn bad(x: int) -> int
+where
+    let y = 1
+{
+    x
+}

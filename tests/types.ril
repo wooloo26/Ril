@@ -731,3 +731,39 @@ fn bad() -> int { 1 << 65537 }
 fn ok_left(x: int, k |> 0..=65536) -> int { x << k }
 fn ok_lit() -> int { 1 << 65536 }
 fn ok_right(x: int, k |> Nat) -> int { x >> k }
+
+-- @case question_mark_outside_function_e0205 compile-fail E0205 unit=lib
+let bad = Ok(1)?
+
+-- @case unexpected_record_field_e0302 compile-fail E0302
+type Pt = .{ x: int }
+fn bad() -> Pt { Pt.{ x: 1, y: 2 } }
+
+-- @case wildcard_in_value_expression_e0322 compile-fail E0322
+fn bad() -> int { _ }
+
+-- @case non_bool_condition_and_logic_e0350 compile-fail E0350
+fn bad() -> int {
+    if 1 { 1 } else { 2 }
+}
+
+-- @case hole_expression_rejected_e0360 compile-fail E0360
+fn bad() -> int { ... }
+
+-- @case mutable_parameter_forbids_default_value_e0404 compile-fail E0404
+fn bad(mut xs: []int = [1]) -> () {
+    Array::push(mut xs, 2)
+}
+
+-- @case question_mark_on_non_fallible_e0712 compile-fail E0712
+fn bad() -> new !<int, str> {
+    let x = 1?
+    Ok(x)
+}
+
+-- @case coalesce_on_non_option_e0714 compile-fail E0714
+fn bad() -> int { 1 ?? 2 }
+
+-- @case safe_member_on_non_option_e0715 compile-fail E0715
+type Pt = .{ x: int }
+fn bad(p: Pt) -> ?int { p?.x }

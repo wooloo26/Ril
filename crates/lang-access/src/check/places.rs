@@ -295,7 +295,25 @@ impl<'a> Analyzer<'a> {
 
     pub(super) fn mutate(&mut self, ctx: &Context, ledger: &Ledger, value: &Datum, span: Span) {
         if !value.writers() {
-            self.error(Code::E0520, span, "write requires writable authority");
+            let mut diag =
+                Diagnostic::error(Code::E0520, span, "write requires writable authority");
+            if let Some(root) = value.roots.iter().find(|r| !r.mode.writes())
+                && root.region.source != span
+            {
+                let mode_desc = match root.mode {
+                    Access::Ref => "read-only 'ref'",
+                    Access::Immutable => "deeply immutable",
+                    _ => "non-writable",
+                };
+                diag = diag.with_label(
+                    root.region.source,
+                    format!("binding has {mode_desc} access here"),
+                );
+            }
+            diag = diag.with_help(
+                "declare with 'mut' or '^mut', or use 'derive' for an updated immutable copy",
+            );
+            self.diagnostics.push(diag);
         }
         if ledger.slots.values().any(|slot| {
             slot.mode == Mode::Ref

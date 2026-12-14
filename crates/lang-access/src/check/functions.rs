@@ -876,15 +876,56 @@ impl Analyzer<'_> {
                     .is_some_and(|span| !fun.via.contains(&span))
             })
         };
-        for (state, actual) in [
-            (ty::StateClause::Share, exercised(&summary.retained)),
-            (ty::StateClause::Capture, summary.captures),
+        let fn_syntax = self.function_syntax(fun.id);
+        for (state, actual, ast_kind) in [
+            (
+                ty::StateClause::Share,
+                exercised(&summary.retained),
+                StateKind::Share,
+            ),
+            (
+                ty::StateClause::Capture,
+                summary.captures,
+                StateKind::Capture,
+            ),
         ] {
             let declared = sig.state.contains(&state);
             if actual && !declared {
-                self.error(Code::E0510, name, format!("missing &{state} obligation"));
+                let mut diag =
+                    Diagnostic::error(Code::E0510, name, format!("missing &{state} obligation"));
+                if state == ty::StateClause::Share {
+                    for &slot_idx in &summary.retained {
+                        if let Some(Some(param_span)) = fun.formals.get(slot_idx)
+                            && !fun.via.contains(param_span)
+                            && *param_span != name
+                        {
+                            diag = diag.with_label(
+                                *param_span,
+                                "shared '^mut' parameter retained by this function",
+                            );
+                        }
+                    }
+                }
+                diag = diag.with_help(format!(
+                    "add '&{state}' to the signature (or run `ril fix --signatures`)"
+                ));
+                self.diagnostics.push(diag);
             } else if !actual && declared && fun.via.is_empty() {
-                self.error(Code::E0529, name, format!("unused &{state} obligation"));
+                let mut diag =
+                    Diagnostic::error(Code::E0529, name, format!("unused &{state} obligation"));
+                if let Some(syntax) = fn_syntax
+                    && let Some(clause) = syntax
+                        .signature
+                        .obligations
+                        .state
+                        .iter()
+                        .find(|c| c.kind == ast_kind)
+                    && clause.span != name
+                {
+                    diag = diag.with_label(clause.span, "unused state clause declared here");
+                }
+                diag = diag.with_help(format!("remove '&{state}' from the signature"));
+                self.diagnostics.push(diag);
             }
         }
         for effect in &summary.effects {
@@ -958,8 +999,8 @@ impl Analyzer<'_> {
             };
         if !missing_up.is_empty() {
             let mut entries: Vec<String> = missing_up
-                .into_iter()
-                .filter_map(|span| {
+                .iter()
+                .filter_map(|&span| {
                     let binding_name = self.binding_name_for_span(span)?;
                     let (variable, mode) =
                         Self::infer_up_mode(fun, span, &up_replaced, &up_written, &up_shared);
@@ -973,13 +1014,25 @@ impl Analyzer<'_> {
             } else {
                 format!("missing &up({})", entries.join(", "))
             };
-            self.error(Code::E0510, name, &message);
+            let mut diag = Diagnostic::error(Code::E0510, name, &message);
+            for &decl_span in &missing_up {
+                if decl_span != name {
+                    diag = diag.with_label(decl_span, "captured outer binding declared here");
+                }
+            }
+            if !entries.is_empty() {
+                diag = diag.with_help(format!(
+                    "add '&up({})' to the signature",
+                    entries.join(", ")
+                ));
+            }
+            self.diagnostics.push(diag);
         }
         let unused_up: Vec<Span> = fun.capture_names.difference(&up).copied().collect();
         if !unused_up.is_empty() {
             let mut entries: Vec<String> = unused_up
-                .into_iter()
-                .filter_map(|span| {
+                .iter()
+                .filter_map(|&span| {
                     let binding_name = self.binding_name_for_span(span)?;
                     let (variable, mode) = fun
                         .capture_decls
@@ -996,7 +1049,20 @@ impl Analyzer<'_> {
             } else {
                 format!("unused &up({})", entries.join(", "))
             };
-            self.error(Code::E0529, name, &message);
+            let mut diag = Diagnostic::error(Code::E0529, name, &message);
+            if let Some(syntax) = fn_syntax
+                && let Some(clause) = syntax
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .find(|c| c.kind == StateKind::Environment)
+                && clause.span != name
+            {
+                diag = diag.with_label(clause.span, "declared in '&up(...)' here");
+            }
+            diag = diag.with_help("remove unused captures from '&up(...)'");
+            self.diagnostics.push(diag);
         }
         for &span in up.intersection(&fun.capture_names) {
             if fun.invalid_captures.contains(&span) {
@@ -1053,11 +1119,23 @@ impl Analyzer<'_> {
             if (decl_var && !need_var) || mode_rank(decl_mode) > mode_rank(need_mode) {
                 let declared_text = Self::format_up_entry(&binding_name, decl_var, decl_mode);
                 let needed_text = Self::format_up_entry(&binding_name, need_var, need_mode);
-                self.error(
+                let mut diag = Diagnostic::error(
                     Code::E0529,
                     name,
                     format!("excessive &up({declared_text}); use &up({needed_text})"),
                 );
+                if let Some(syntax) = fn_syntax
+                    && let Some(clause) = syntax
+                        .signature
+                        .obligations
+                        .state
+                        .iter()
+                        .find(|c| c.kind == StateKind::Environment)
+                    && clause.span != name
+                {
+                    diag = diag.with_label(clause.span, "narrow this '&up(...)' capture mode");
+                }
+                self.diagnostics.push(diag);
             }
         }
         if let Some(syntax) = self.function_syntax(fun.id)

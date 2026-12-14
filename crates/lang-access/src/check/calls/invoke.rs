@@ -197,11 +197,26 @@ impl<'p> Analyzer<'p> {
             if requires_writer && target.invocations.is_empty() {
                 self.mutate(ctx, ledger, target, callee.span);
             } else if requires_writer && !target.writers() {
-                self.error(
+                let mut diag = Diagnostic::error(
                     Code::E0520,
                     callee.span,
                     "callable requires a writable path",
                 );
+                if let Some(root) = target.roots.iter().find(|r| !r.mode.writes())
+                    && root.region.source != callee.span
+                {
+                    let mode_desc = match root.mode {
+                        Access::Ref => "read-only 'ref'",
+                        Access::Immutable => "deeply immutable",
+                        _ => "non-writable",
+                    };
+                    diag = diag.with_label(
+                        root.region.source,
+                        format!("callable path has {mode_desc} access here"),
+                    );
+                }
+                diag = diag.with_help("bind or pass the stateful callable with 'mut' or '^mut'");
+                self.diagnostics.push(diag);
             }
             self.invoke_callable_obligations(ctx, ledger, target, span);
         }

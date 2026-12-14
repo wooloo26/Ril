@@ -4015,3 +4015,13 @@ fn bad() @Yield -> () {
     --         ^ E0616
     Log::emit()
 }
+
+-- @case with_handler_rejects_non_effect_target_e0621 compile-fail E0621
+sub S {
+    pub fn f() -> () { () }
+}
+fn bad() -> () {
+    with S::f = \-> ()
+    --   ^ E0621
+    ()
+}

@@ -992,48 +992,14 @@ impl Checker<'_> {
         }
         let actual = self.normalize(actual);
         let expected = self.normalize(expected);
-        if let (Ty::Callable(actual), Ty::Callable(expected)) = (&actual, &expected) {
-            let direct_ctl_mismatch = expected.direct_open_effects
-                && !expected.open_effects
-                && (actual.open_effects
-                    || actual
-                        .effects
-                        .iter()
-                        .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                        .any(|eff| {
-                            !expected
-                                .effects
-                                .iter()
-                                .any(|cover| self.effect_covers(cover, &eff))
-                                && self.effect_label_has_ctl(&eff)
-                        })
-                    || actual.effect_vars.iter().any(|v| {
-                        !expected.effect_vars.contains(v) && !self.hir.is_direct_effect_param(*v)
-                    }));
-            let code = if actual.parameters.len() != expected.parameters.len() {
-                Code::E0314
-            } else if actual
-                .parameters
-                .iter()
-                .zip(&expected.parameters)
-                .any(|(a, b)| {
-                    let am = self.parameter_callable_mode(env, a);
-                    let bm = self.parameter_callable_mode(env, b);
-                    !Self::callable_param_mode_fits(env, am, bm, true)
-                })
-            {
-                Code::E0407
-            } else if direct_ctl_mismatch {
-                Code::E0616
-            } else {
-                Code::E0534
-            };
-            let msg = if code == Code::E0616 {
-                "callable using ctl effect cannot be passed to a '@fn' target"
-            } else {
-                "callable is incompatible with the target signature"
-            };
-            self.error(code, span, msg);
+        if let (Ty::Callable(actual_call), Ty::Callable(expected_call)) = (&actual, &expected) {
+            let mut diag = self.diagnose_callable_mismatch(env, span, actual_call, expected_call);
+            diag = diag.with_note(format!(
+                "expected `{}`\n   found `{}`",
+                expected.display(self.hir),
+                actual.display(self.hir)
+            ));
+            self.diagnostics.push(diag);
             return false;
         }
         let code = if matches!((&actual, &expected), (Ty::Adt(a), Ty::Adt(b)) if a.definition != b.definition
@@ -1053,6 +1019,276 @@ impl Checker<'_> {
             ),
         );
         false
+    }
+
+    fn diagnose_callable_mismatch(
+        &mut self,
+        env: &Env,
+        span: Span,
+        actual: &Callable,
+        expected: &Callable,
+    ) -> lang_source::diag::Diagnostic {
+        use lang_source::diag::Diagnostic;
+
+        // Preserve diagnostic code precedence: E0314 > E0407 > E0616 > E0534.
+        if actual.parameters.len() != expected.parameters.len() {
+            return Diagnostic::error(
+                Code::E0314,
+                span,
+                format!(
+                    "callable parameter count mismatch: expected {}, found {}",
+                    expected.parameters.len(),
+                    actual.parameters.len()
+                ),
+            );
+        }
+        for (idx, (a, b)) in actual
+            .parameters
+            .iter()
+            .zip(&expected.parameters)
+            .enumerate()
+        {
+            let am = self.parameter_callable_mode(env, a);
+            let bm = self.parameter_callable_mode(env, b);
+            if !Self::callable_param_mode_fits(env, am, bm, true) {
+                let mode_str = |m: Mode| match m {
+                    Mode::Plain => "plain",
+                    Mode::Ref => "ref",
+                    Mode::Mut => "mut",
+                    Mode::Shared => "^mut",
+                    Mode::New => "new",
+                    Mode::Via => "via",
+                    Mode::Infer => "infer",
+                };
+                return Diagnostic::error(
+                    Code::E0407,
+                    span,
+                    format!(
+                        "callable parameter {} mode mismatch: expected '{}' mode, found '{}'",
+                        idx + 1,
+                        mode_str(bm),
+                        mode_str(am),
+                    ),
+                );
+            }
+        }
+        if expected.direct_open_effects && !expected.open_effects {
+            let ctl_effs: Vec<String> = actual
+                .effects
+                .iter()
+                .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                .filter(|eff| {
+                    !expected
+                        .effects
+                        .iter()
+                        .any(|cover| self.effect_covers(cover, eff))
+                        && self.effect_label_has_ctl(eff)
+                })
+                .collect();
+            let ctl_vars: Vec<String> = actual
+                .effect_vars
+                .iter()
+                .filter(|v| {
+                    !expected.effect_vars.contains(v) && !self.hir.is_direct_effect_param(**v)
+                })
+                .map(|v| format!("@{}", self.hir.definition(*v).name.value))
+                .collect();
+            if actual.open_effects || !ctl_effs.is_empty() || !ctl_vars.is_empty() {
+                let mut diag = Diagnostic::error(
+                    Code::E0616,
+                    span,
+                    "callable using ctl effect cannot be passed to a '@fn' target",
+                );
+                if !ctl_effs.is_empty() || !ctl_vars.is_empty() {
+                    let mut items: Vec<String> =
+                        ctl_effs.into_iter().map(|e| format!("@{e}")).collect();
+                    items.extend(ctl_vars);
+                    diag = diag.with_help(format!(
+                        "handle {} locally or widen the target from '@fn' to '@'",
+                        items.join(", ")
+                    ));
+                } else {
+                    diag = diag.with_help(
+                        "widen the target from '@fn' to '@' or restrict the callback to '@fn'",
+                    );
+                }
+                return diag;
+            }
+        }
+        if actual.is_ctl != expected.is_ctl {
+            let msg = if expected.is_ctl {
+                "expected a linear 'ctl(...)' continuation, found an ordinary 'fn(...)' callable"
+            } else {
+                "expected an ordinary 'fn(...)' callable, found a linear 'ctl(...)' continuation"
+            };
+            return Diagnostic::error(Code::E0534, span, msg);
+        }
+        if !expected.open_effects && !expected.direct_open_effects {
+            let mut missing: Vec<String> = actual
+                .effects
+                .iter()
+                .flat_map(|e| self.expand_pure_spread_effect(e))
+                .filter(|e| !expected.effects.iter().any(|c| self.effect_covers(c, e)))
+                .map(|e| format!("@{e}"))
+                .collect();
+            for v in &actual.effect_vars {
+                if !expected.effect_vars.contains(v) {
+                    missing.push(format!("@{}", self.hir.definition(*v).name.value));
+                }
+            }
+            if actual.open_effects {
+                missing.push("@".into());
+            } else if actual.direct_open_effects {
+                missing.push("@fn".into());
+            }
+            missing.sort();
+            missing.dedup();
+            if !missing.is_empty() {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    format!(
+                        "callable requires effect(s) {} not permitted by target signature",
+                        missing.join(", ")
+                    ),
+                )
+                .with_help(format!(
+                    "handle {} before passing or add them to the target callable signature",
+                    missing.join(", ")
+                ));
+            }
+        }
+        if !expected.open_state {
+            let bad_state: Vec<String> = actual
+                .state
+                .iter()
+                .filter(|clause| !Self::state_clause_fits(&expected.state, clause))
+                .map(|c| format!("&{c}"))
+                .collect();
+            if actual.open_state || !bad_state.is_empty() {
+                let what = if actual.open_state {
+                    "open '&'".to_owned()
+                } else {
+                    bad_state.join(", ")
+                };
+                let mut diag = Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    format!("callable state {what} is not permitted by target signature"),
+                );
+                if expected.state.contains(&crate::StateClause::UpRef)
+                    && actual.state.iter().any(crate::StateClause::has_writable_up)
+                {
+                    diag = diag.with_help(
+                        "target expects read-only '&up(ref)' state, but callable mutates or reassigns captured bindings",
+                    );
+                }
+                return diag;
+            }
+        }
+        if actual.result_mode != expected.result_mode
+            && expected.result_mode != Mode::Infer
+            && !(actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
+        {
+            let mut diag = Diagnostic::error(
+                Code::E0534,
+                span,
+                format!(
+                    "callable return mode mismatch: expected {:?}, found {:?}",
+                    expected.result_mode, actual.result_mode
+                ),
+            );
+            if expected.result_mode == Mode::New {
+                diag = diag.with_help(
+                    "target requires a freshly allocated '-> new' return; declare '-> new' on the function or pass an inline closure",
+                );
+            }
+            return diag;
+        }
+        for (idx, (a, b)) in actual
+            .parameters
+            .iter()
+            .zip(&expected.parameters)
+            .enumerate()
+        {
+            let am = self.parameter_callable_mode(env, a);
+            let bm = self.parameter_callable_mode(env, b);
+            let is_writable_mode = matches!(am, Mode::Mut | Mode::Shared)
+                || (am == Mode::Via && !matches!(bm, Mode::Plain | Mode::Ref));
+            if !self.fits_nested(env, &b.ty, &a.ty) {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    format!(
+                        "callable parameter {} type mismatch: target passes {}, but callable requires {}",
+                        idx + 1,
+                        b.ty.display(self.hir),
+                        a.ty.display(self.hir),
+                    ),
+                );
+            }
+            if is_writable_mode
+                && self.violates_mutable_refinement_invariance(
+                    env,
+                    &b.ty,
+                    &a.ty,
+                    lang_syntax::syntax::Mode::Shared,
+                )
+            {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    format!(
+                        "callable mutable parameter {} violates refinement invariance",
+                        idx + 1
+                    ),
+                );
+            }
+        }
+        if !self.fits_nested(env, &actual.result, &expected.result) {
+            return Diagnostic::error(
+                Code::E0534,
+                span,
+                format!(
+                    "callable return type mismatch: expected {}, found {}",
+                    expected.result.display(self.hir),
+                    actual.result.display(self.hir),
+                ),
+            );
+        }
+        if !actual.preconditions.is_empty()
+            && !crate::proofs::export_proofs_entail(&expected.preconditions, &actual.preconditions)
+        {
+            return Diagnostic::error(
+                Code::E0534,
+                span,
+                "callable requires stronger parameter proof preconditions than the target signature guarantees",
+            );
+        }
+        let param_modes: Vec<Mode> = expected
+            .parameters
+            .iter()
+            .map(|p| self.parameter_callable_mode(env, p))
+            .collect();
+        if !expected.postconditions.is_empty()
+            && !crate::proofs::export_proofs_entail_post(
+                &expected.preconditions,
+                &param_modes,
+                &actual.postconditions,
+                &expected.postconditions,
+            )
+        {
+            return Diagnostic::error(
+                Code::E0534,
+                span,
+                "callable return proof postconditions do not entail the target signature's postconditions",
+            );
+        }
+        Diagnostic::error(
+            Code::E0534,
+            span,
+            "callable is incompatible with the target signature",
+        )
     }
 
     pub(crate) fn join(&mut self, env: &Env, span: Span, one: Ty, two: Ty) -> Ty {
