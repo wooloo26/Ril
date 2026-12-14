@@ -225,6 +225,25 @@ impl<'a> Collector<'a> {
                     self.link_named_function_call(ctx, call_span, target_id, args);
                     return;
                 }
+                KnownFieldTarget::Closure(closure_span) => {
+                    let call_name = format!(
+                        "{}.{}",
+                        self.program.hir.definition(base_id).name.value,
+                        field_name.value
+                    );
+                    self.link_all_in_ctx(
+                        Owner::Closure(closure_span),
+                        ctx,
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: Some(call_name),
+                            cause: None,
+                            detail: None,
+                            follow_premise: Some(0),
+                        },
+                    );
+                    return;
+                }
                 KnownFieldTarget::Imported(fb) if !ctx.in_defer => {
                     let detail = Some(format!(
                         "{}.{}",

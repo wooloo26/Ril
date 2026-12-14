@@ -8,8 +8,8 @@ use lang_syntax::syntax::{
 use lang_ty::Ty;
 
 use super::{
-    BFact, BKind, ClosureMeta, Collector, DirectBehaviorSite, HandlerKey, KnownFieldTarget, Owner,
-    RuleOrigin, WalkCtx, WithSiteFact, WitnessCause,
+    BFact, BKind, ClosureMeta, Collector, DirectBehaviorSite, FactoryFieldTarget, HandlerKey,
+    KnownFieldTarget, Owner, RuleOrigin, WalkCtx, WithSiteFact, WitnessCause,
 };
 use crate::horn;
 
@@ -257,8 +257,7 @@ impl<'a> Collector<'a> {
                                 && pat_storage.slot_expr.is_none()
                                 && pat_storage.mode_path.is_none();
                             if immutable_slot
-                                && let Some(fields) =
-                                    self.resolve_record_expr_fields(ctx.file, *expr)
+                                && let Some(fields) = self.resolve_record_expr_fields(ctx, *expr)
                             {
                                 ctx.local_record_fields.insert(binding_id, fields);
                             }
@@ -1005,7 +1004,7 @@ impl<'a> Collector<'a> {
     pub(super) fn factory_record_fields(
         &mut self,
         fn_id: DefinitionId,
-    ) -> BTreeMap<String, DefinitionId> {
+    ) -> BTreeMap<String, FactoryFieldTarget> {
         if let Some(cached) = self.factory_record_fields.get(&fn_id) {
             return cached.clone();
         }
@@ -1021,18 +1020,41 @@ impl<'a> Collector<'a> {
                 && !expr_contains_transfer(ast, body)
                 && let Some(rec_expr) = peel_trailing_record_expr(ast, body)
             {
-                fields_out = self.extract_record_literal_fn_fields(file, rec_expr);
+                let allow_closures = !function.is_meta
+                    && self.program.callables.get(&fn_id).is_some_and(|sig| {
+                        sig.parameters
+                            .iter()
+                            .all(|p| !crate::check::carries_callable(self.program, &p.ty))
+                    });
+                fields_out = self.extract_record_literal_fields(file, rec_expr, allow_closures);
             }
         }
         self.factory_record_fields.insert(fn_id, fields_out.clone());
         fields_out
     }
 
-    fn extract_record_literal_fn_fields(
+    fn is_self_contained_inline_closure(&self, span: Span) -> bool {
+        let Some(Ty::Callable(c)) = self.program.types.get(&span) else {
+            return false;
+        };
+        let has_callable_param = c
+            .parameters
+            .iter()
+            .any(|p| crate::check::carries_callable(self.program, &p.ty));
+        let has_non_io_effects = c.effect_heads().any(|e| e != "io")
+            || c.open_effects
+            || c.direct_open_effects
+            || !c.effect_vars.is_empty()
+            || !c.effect_infers.is_empty();
+        !has_callable_param && !has_non_io_effects
+    }
+
+    fn extract_record_literal_fields(
         &self,
         file: FileId,
         expr_id: ExprId,
-    ) -> BTreeMap<String, DefinitionId> {
+        allow_closures: bool,
+    ) -> BTreeMap<String, FactoryFieldTarget> {
         let ast = self.ast(file);
         let Expr::Record {
             fields,
@@ -1044,24 +1066,37 @@ impl<'a> Collector<'a> {
         };
         let mut map = BTreeMap::new();
         for field in fields {
-            let target = if let Some(mut val) = field.value {
+            if let Some(mut val) = field.value {
                 while let Expr::Unary { op, value } = &ast.expr(val).value
                     && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
                 {
                     val = *value;
                 }
-                if let Expr::Path(path) = &ast.expr(val).value {
-                    self.resolve_def(path.span)
-                } else {
-                    None
+                let val_node = ast.expr(val);
+                match &val_node.value {
+                    Expr::Path(path) => {
+                        if let Some(target_id) = self.resolve_def(path.span)
+                            && self.program.hir.definition(target_id).kind
+                                == DefinitionKind::Function
+                        {
+                            map.insert(field.name.value.clone(), FactoryFieldTarget::Fn(target_id));
+                        }
+                    }
+                    Expr::Closure { .. } | Expr::Accessor(_)
+                        if allow_closures
+                            && self.is_self_contained_inline_closure(val_node.span) =>
+                    {
+                        map.insert(
+                            field.name.value.clone(),
+                            FactoryFieldTarget::Closure(val_node.span),
+                        );
+                    }
+                    _ => {}
                 }
-            } else {
-                self.resolve_def(field.name.span)
-            };
-            if let Some(target_id) = target
+            } else if let Some(target_id) = self.resolve_def(field.name.span)
                 && self.program.hir.definition(target_id).kind == DefinitionKind::Function
             {
-                map.insert(field.name.value.clone(), target_id);
+                map.insert(field.name.value.clone(), FactoryFieldTarget::Fn(target_id));
             }
         }
         map
@@ -1069,9 +1104,10 @@ impl<'a> Collector<'a> {
 
     fn resolve_record_expr_fields(
         &mut self,
-        file: FileId,
+        ctx: &WalkCtx,
         expr_id: ExprId,
     ) -> Option<BTreeMap<String, KnownFieldTarget>> {
+        let file = ctx.file;
         let ast = self.ast(file);
         let mut cur = expr_id;
         while let Expr::Unary { op, value } = &ast.expr(cur).value
@@ -1086,10 +1122,22 @@ impl<'a> Collector<'a> {
         }
         match &ast.expr(cur).value {
             Expr::Record { spread: None, .. } => {
-                let fns = self.extract_record_literal_fn_fields(file, cur);
+                let allow_closures = ctx.parametric_formals.iter().all(|id| {
+                    self.program
+                        .bindings
+                        .get(id)
+                        .is_some_and(|ty| !crate::check::carries_callable(self.program, ty))
+                });
+                let fns = self.extract_record_literal_fields(file, cur, allow_closures);
                 (!fns.is_empty()).then(|| {
                     fns.into_iter()
-                        .map(|(k, v)| (k, KnownFieldTarget::Fn(v)))
+                        .map(|(k, v)| {
+                            let target = match v {
+                                FactoryFieldTarget::Fn(id) => KnownFieldTarget::Fn(id),
+                                FactoryFieldTarget::Closure(sp) => KnownFieldTarget::Closure(sp),
+                            };
+                            (k, target)
+                        })
                         .collect()
                 })
             }
@@ -1116,7 +1164,13 @@ impl<'a> Collector<'a> {
                 let fns = self.factory_record_fields(fn_id);
                 (!fns.is_empty()).then(|| {
                     fns.into_iter()
-                        .map(|(k, v)| (k, KnownFieldTarget::Fn(v)))
+                        .map(|(k, v)| {
+                            let target = match v {
+                                FactoryFieldTarget::Fn(id) => KnownFieldTarget::Fn(id),
+                                FactoryFieldTarget::Closure(sp) => KnownFieldTarget::Closure(sp),
+                            };
+                            (k, target)
+                        })
                         .collect()
                 })
             }

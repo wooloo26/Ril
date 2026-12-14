@@ -278,9 +278,16 @@ impl HandlerKey {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum FactoryFieldTarget {
+    Fn(DefinitionId),
+    Closure(Span),
+}
+
 #[derive(Clone, Debug)]
 enum KnownFieldTarget {
     Fn(DefinitionId),
+    Closure(Span),
     Imported(FieldBehavior),
 }
 
@@ -333,7 +340,7 @@ struct Collector<'a> {
     closures_meta: Vec<ClosureMeta>,
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
-    factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, DefinitionId>>,
+    factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, FactoryFieldTarget>>,
 }
 
 pub fn analyze(

@@ -226,7 +226,7 @@ pub(super) fn can_supply_snapshot_callback(program: &TypedProgram, ty: &Ty) -> b
     )
 }
 
-pub(super) fn carries_callable(program: &TypedProgram, ty: &Ty) -> bool {
+pub(crate) fn carries_callable(program: &TypedProgram, ty: &Ty) -> bool {
     can_supply_callback(ty, &|_| true, Some(program), &mut BTreeSet::new())
 }
 

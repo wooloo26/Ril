@@ -24,6 +24,7 @@ use lang_ty::{self as ty, AdtKind, Callable, Ty, TypedProgram, Value};
 mod calls;
 mod domains;
 mod higher_order;
+pub(crate) use higher_order::carries_callable;
 mod results;
 mod snapshots;
 mod storage;
@@ -1115,6 +1116,111 @@ mod stdlib_verification_tests {
         assert_eq!(
             factory.returned_fields.get("spin").map(|f| f.may_diverge),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn inline_closure_factory_fields_track_termination_and_guard_hof_callbacks() {
+        let src = "type State = .{ var n: int }\n\
+             type Handle = .{\n\
+             \x20   fn read() &up(ref) -> int,\n\
+             \x20   fn bump(d: int) &up(^mut) -> (),\n\
+             \x20   fn spin() &up(^mut) -> int,\n\
+             \x20   fn apply(cb: fn() -> int) -> int,\n\
+             }\n\
+             fn make_handle() &capture -> new Handle {\n\
+             \x20   let mut st = State.{ n: 1 }\n\
+             \x20   Handle.{\n\
+             \x20       read: ref \\-> st.n,\n\
+             \x20       bump: ^mut \\d -> st.n += d,\n\
+             \x20       spin: ^mut \\-> {\n\
+             \x20           st.n += 1\n\
+             \x20           recur @diverge st.n as k {\n\
+             \x20               if k == 0 { 0 } else { recur(k + 1) }\n\
+             \x20           }\n\
+             \x20       },\n\
+             \x20       apply: \\cb -> cb(),\n\
+             \x20   }\n\
+             }\n\
+             pub fn caller_total() -> int {\n\
+             \x20   let mut h = make_handle()\n\
+             \x20   h.bump(1)\n\
+             \x20   h.read()\n\
+             }\n\
+             pub fn caller_diverges() -> int {\n\
+             \x20   let mut h = make_handle()\n\
+             \x20   h.spin()\n\
+             }\n\
+             pub fn caller_hof() -> int {\n\
+             \x20   let mut h = make_handle()\n\
+             \x20   h.bump(0)\n\
+             \x20   h.apply(\\-> 7)\n\
+             }\n";
+        let path = std::path::PathBuf::from("__inline_closure_factory_test__.ril");
+        let id = FileId::from_path(&path);
+        let source = lang_source::span::SourceFile::from_bytes(id, path, src.as_bytes())
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        let typed = lang_ty::check(hir, None).unwrap_or_else(|e| panic!("typecheck failed: {e:?}"));
+        let (analysis, diags) = analyze_with_mode_impl(
+            &typed,
+            &crate::ImportedAccess::default(),
+            crate::AnalysisMode::Check,
+            true,
+        );
+        assert!(
+            diags.is_empty(),
+            "expected clean access check, got {diags:?}"
+        );
+        let find_summary = |name: &str| {
+            let (def_id, _) = typed
+                .hir
+                .definitions()
+                .find(|(_, d)| d.name.value == name && d.name.span.file == id)
+                .unwrap_or_else(|| panic!("missing def {name}"));
+            analysis
+                .behavior
+                .summaries
+                .get(&def_id)
+                .unwrap_or_else(|| panic!("missing summary for {name}"))
+        };
+        let total = find_summary("caller_total");
+        assert!(
+            !total.may_diverge && !total.may_panic && !total.may_abort,
+            "total inline closure factory methods should be total & pure, got {total:?}"
+        );
+        let div = find_summary("caller_diverges");
+        assert!(
+            div.may_diverge,
+            "diverging inline closure factory method must propagate may_diverge, got {div:?}"
+        );
+        let hof = find_summary("caller_hof");
+        assert!(
+            hof.may_diverge,
+            "callback-taking inline closure field must remain conservative, got {hof:?}"
+        );
+        let factory = find_summary("make_handle");
+        assert_eq!(
+            factory.returned_fields.get("read").map(|f| f.may_diverge),
+            Some(false)
+        );
+        assert_eq!(
+            factory.returned_fields.get("bump").map(|f| f.may_diverge),
+            Some(false)
+        );
+        assert_eq!(
+            factory.returned_fields.get("spin").map(|f| f.may_diverge),
+            Some(true)
+        );
+        assert!(
+            !factory.returned_fields.contains_key("apply"),
+            "callback-taking inline closure must not be exported in returned_fields"
         );
     }
 }

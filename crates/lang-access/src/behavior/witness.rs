@@ -5,8 +5,8 @@ use lang_ty::TypedProgram;
 
 use super::{
     BFact, BKind, BehaviorAnalysis, BehaviorSummary, BehaviorWitnesses, ClosureMeta,
-    ClosureSiteFact, Collector, DeferPanicSite, DirectBehaviorSite, FieldBehavior, Owner,
-    RuleOrigin, WitnessCause, WitnessStep,
+    ClosureSiteFact, Collector, DeferPanicSite, DirectBehaviorSite, FactoryFieldTarget,
+    FieldBehavior, Owner, RuleOrigin, WitnessCause, WitnessStep,
 };
 use crate::horn;
 
@@ -57,30 +57,37 @@ impl<'a> Collector<'a> {
         for fn_id in all_fns {
             let owner = Owner::Fn(fn_id);
             let mut returned_fields = BTreeMap::new();
-            for (field_name, target_id) in self.factory_record_fields(fn_id) {
-                let has_callbacks = self
-                    .analysis
-                    .summaries
-                    .get(&target_id)
-                    .is_some_and(|s| !s.invoked.is_empty())
-                    || self
-                        .defer_invoked
-                        .get(&target_id)
-                        .is_some_and(|s| !s.is_empty())
-                    || self
-                        .defer_effects
-                        .get(&target_id)
-                        .is_some_and(|s| !s.is_empty());
-                let has_non_io_effects = self.program.callables.get(&target_id).is_some_and(|c| {
-                    c.effect_heads().any(|e| e != "io")
-                        || c.open_effects
-                        || c.direct_open_effects
-                        || !c.effect_vars.is_empty()
-                });
-                if has_callbacks || has_non_io_effects {
-                    continue;
-                }
-                let target_owner = Owner::Fn(target_id);
+            for (field_name, target) in self.factory_record_fields(fn_id) {
+                let target_owner = match target {
+                    FactoryFieldTarget::Fn(target_id) => {
+                        let has_callbacks = self
+                            .analysis
+                            .summaries
+                            .get(&target_id)
+                            .is_some_and(|s| !s.invoked.is_empty())
+                            || self
+                                .defer_invoked
+                                .get(&target_id)
+                                .is_some_and(|s| !s.is_empty())
+                            || self
+                                .defer_effects
+                                .get(&target_id)
+                                .is_some_and(|s| !s.is_empty());
+                        let has_non_io_effects =
+                            self.program.callables.get(&target_id).is_some_and(|c| {
+                                c.effect_heads().any(|e| e != "io")
+                                    || c.open_effects
+                                    || c.direct_open_effects
+                                    || !c.effect_vars.is_empty()
+                                    || !c.effect_infers.is_empty()
+                            });
+                        if has_callbacks || has_non_io_effects {
+                            continue;
+                        }
+                        Owner::Fn(target_id)
+                    }
+                    FactoryFieldTarget::Closure(closure_span) => Owner::Closure(closure_span),
+                };
                 returned_fields.insert(
                     field_name,
                     FieldBehavior {
