@@ -52,7 +52,7 @@ fn main() -> () {
 use std/io
 type Resource(sub .{ message: str })
 fn acquire(message: str) -> new Resource { Resource::(.{ message }) }
-fn close(resource: Resource) @Io::Ops -> () { Io::println(resource.message) }
+fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
     with Io::with_host
     let first = acquire("first")
@@ -65,7 +65,7 @@ fn main() @io -> () {
 -- @expect-stdout cleanup
 use std/io
 type Resource(sub .{ id: int })
-fn close(_resource: Resource) @Io::Ops -> () { Io::println("cleanup") }
+fn close(_resource: Resource) @Io::Console -> () { Io::println("cleanup") }
 fn main() @io -> () {
     with Io::with_host
     let resource = Resource::(.{ id: 1 })

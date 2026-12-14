@@ -44,7 +44,7 @@ fn run_audit(
     root: str,
     json_mode: bool,
     check_std_docs: bool,
-) @Fs::Read @Io::Ops -> new !<bool, str> {
+) @Fs::Read @Io::Console -> new !<bool, str> {
     let spec_path = Path::join(root, "doc/SPEC.md")
     let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
     let spec_text = match Fs::read_text(spec_path) {

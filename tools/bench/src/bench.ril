@@ -52,7 +52,7 @@ fn format_gc_suffix(gc: ?Common::GcReport) -> str {
 fn run_one(
     cfg: BenchCfg,
     bench_file: str,
-) @Time::Clock @Process::Ops -> new !<BenchResult, str> {
+) @Time::Clock @Process::Runner -> new !<BenchResult, str> {
     let name = Path::file_stem(bench_file) ?? bench_file
     let exe = Path::join(cfg.tmp_root, "{name}.bin")
     let compile_ms = Common::build_ril_bench(cfg.ril_bin, cfg.build_flags, bench_file, exe)?
@@ -95,7 +95,7 @@ fn results_to_json(results: []BenchResult) -> str {
 pkg fn run_bench_cli(
     argv: []str,
     tmp_root: str,
-) @Fs::Ops @Time::Clock @Process::Ops @Io::Ops @Env::Ops -> int {
+) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Console @Env::Environment -> int {
     let spec = Cli::Spec::(.{
         flags: ["help", "h", "gc-stats"],
         options: ["compiler", "flags", "warmup", "runs", "filter", "json", "compare", "root"],

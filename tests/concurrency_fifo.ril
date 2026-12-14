@@ -8,26 +8,26 @@
 -- @expect-stdout b2
 -- @expect-stdout done
 use std/io
-eff Sched {
+eff Scheduler {
     ctl yield_now() -> ()
-    ctl spawn(work: fn() @Sched @Io::Ops -> ()) -> ()
+    ctl spawn(work: fn() @Scheduler @Io::Console -> ()) -> ()
 }
 
 type Step {
     Done
-    Yielded(ctl() @Io::Ops -> new Step)
-    Spawned(.{ child: fn() @Sched @Io::Ops -> (), cont: ctl() @Io::Ops -> new Step })
+    Yielded(ctl() @Io::Console -> new Step)
+    Spawned(.{ child: fn() @Scheduler @Io::Console -> (), cont: ctl() @Io::Console -> new Step })
 }
 
 type TaskItem {
-    Fresh(fn() @Sched @Io::Ops -> ())
-    Cont(ctl() @Io::Ops -> new Step)
+    Fresh(fn() @Scheduler @Io::Console -> ())
+    Cont(ctl() @Io::Console -> new Step)
 }
 
-fn step_fresh(work: fn() @Sched @Io::Ops -> ()) @Io::Ops -> new Step {
+fn step_fresh(work: fn() @Scheduler @Io::Console -> ()) @Io::Console -> new Step {
     with {
-        ctl Sched::yield_now = \k -> Step::Yielded(k)
-        ctl Sched::spawn = \child, k -> Step::Spawned(.{
+        ctl Scheduler::yield_now = \k -> Step::Yielded(k)
+        ctl Scheduler::spawn = \child, k -> Step::Spawned(.{
             child,
             cont: k,
         })
@@ -37,7 +37,7 @@ fn step_fresh(work: fn() @Sched @Io::Ops -> ()) @Io::Ops -> new Step {
     }
 }
 
-fn run_fifo(entry: fn() @Sched @Io::Ops -> ()) @Io::Ops -> () {
+fn run_fifo(entry: fn() @Scheduler @Io::Console -> ()) @Io::Console -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
         recur {
@@ -72,13 +72,13 @@ fn run_fifo(entry: fn() @Sched @Io::Ops -> ()) @Io::Ops -> () {
 fn main() @io -> () {
     with Io::with_host
     run_fifo(\-> {
-        Sched::spawn(\-> {
+        Scheduler::spawn(\-> {
             Io::println("b1")
-            Sched::yield_now()
+            Scheduler::yield_now()
             Io::println("b2")
         })
         Io::println("a1")
-        Sched::yield_now()
+        Scheduler::yield_now()
         Io::println("a2")
     })
     Io::println("done")
@@ -115,7 +115,7 @@ eff Fail<E> {
     ctl raise(err: E) -> never
 }
 
-fn run_fail(flag: bool) @Io::Ops -> int {
+fn run_fail(flag: bool) @Io::Console -> int {
     with ctl Fail<str>::raise = \_err -> {
         Io::println("arm-body")
         80
@@ -277,17 +277,17 @@ eff Yield {
 
 type Step {
     Done
-    Paused(ctl() @Io::Ops -> new Step)
+    Paused(ctl() @Io::Console -> new Step)
 }
 
-fn unwind_step(step: Step) @Io::Ops -> () {
+fn unwind_step(step: Step) @Io::Console -> () {
     match step {
         Step::Done -> ()
         Step::Paused(k) -> Ctl::unwind(k)
     }
 }
 
-fn start(work: fn() @Yield @Io::Ops -> ()) @Io::Ops -> new Step {
+fn start(work: fn() @Yield @Io::Console -> ()) @Io::Console -> new Step {
     with {
         ctl Yield::pause = \k -> Step::Paused(k)
         work()

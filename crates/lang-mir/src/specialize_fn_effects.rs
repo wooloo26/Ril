@@ -1879,5 +1879,76 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
     for (bid, target, keep_result) in rewrites {
         rewrite_to_unit_jump(func, bid, target, keep_result);
     }
+    eliminate_dead_write_only_arrays(func);
     true
+}
+
+/// Removes `lrt_array()` + `lrt_append(arr, _)` chains whose array register is never read
+/// (e.g., dead `entries` arrays left behind after Level 2 elides `lrt_handler_push_fn_frame`).
+fn eliminate_dead_write_only_arrays(func: &mut Function) {
+    let order = func.rpo();
+    let mut array_defs: HashMap<Register, (BlockId, BlockId, bool)> = HashMap::new();
+    let mut array_appends: HashMap<Register, Vec<(BlockId, BlockId, bool)>> = HashMap::new();
+    let mut bad_uses: HashSet<Register> = HashSet::new();
+
+    for &bid in &order {
+        let Some(block) = func.blocks.get(bid.0) else {
+            continue;
+        };
+        for (_, inst) in &block.instructions {
+            inst.visit_reads(|r| {
+                bad_uses.insert(r);
+            });
+        }
+        let Some(term) = &block.terminator else {
+            continue;
+        };
+        match term {
+            Terminator::Invoke {
+                target: Target::Runtime("lrt_array"),
+                arguments,
+                normal,
+                keep_result,
+                ..
+            } if arguments.is_empty() => {
+                if *keep_result
+                    && let Some(&arr_r) = func.blocks.get(normal.0).and_then(|b| b.params.first())
+                {
+                    array_defs.insert(arr_r, (bid, *normal, true));
+                }
+            }
+            Terminator::Invoke {
+                target: Target::Runtime("lrt_append"),
+                arguments,
+                normal,
+                keep_result,
+                ..
+            } if arguments.len() == 2 => {
+                if let [arr_r, item_r] = arguments.as_slice() {
+                    bad_uses.insert(*item_r);
+                    array_appends
+                        .entry(*arr_r)
+                        .or_default()
+                        .push((bid, *normal, *keep_result));
+                }
+            }
+            _ => {
+                term.visit_reads(|r| {
+                    bad_uses.insert(r);
+                });
+            }
+        }
+    }
+
+    for (arr_r, (def_bid, def_normal, def_keep)) in array_defs {
+        if bad_uses.contains(&arr_r) {
+            continue;
+        }
+        if let Some(appends) = array_appends.get(&arr_r) {
+            for &(app_bid, app_normal, app_keep) in appends {
+                rewrite_to_unit_jump(func, app_bid, app_normal, app_keep);
+            }
+        }
+        rewrite_to_unit_jump(func, def_bid, def_normal, def_keep);
+    }
 }

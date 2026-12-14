@@ -11,7 +11,7 @@ use std/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
 use std/time
 
 -- Pure helper using stdlib capability effects directly (ZERO `@io`).
-fn render_banner() @Io::Ops @Env::Ops @Time::Clock -> str {
+fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
     let who = Env::get("TEST_USER") ?? "guest"
     let t0 = Time::now_ns()
     let t1 = Time::now_ns()

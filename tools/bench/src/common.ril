@@ -140,7 +140,7 @@ pkg fn run_timed_cmd(
     warmup: int,
     runs: int,
     label: str,
-) @Time::Clock @Process::Ops -> new !<SampleStats, str> {
+) @Time::Clock @Process::Runner -> new !<SampleStats, str> {
     let warmup_count = if warmup < 0 { 0 } else { warmup }
     recur 0..warmup_count as w {
         let warm_out = Process::run_args(program, args)?
@@ -168,7 +168,7 @@ pkg fn run_timed_cmd(
     Ok(stats)
 }
 
-pkg fn collect_gc_stats(exe: str, label: str) @Process::Ops -> new !<?GcReport, str> {
+pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> new !<?GcReport, str> {
     let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
     let stats_out = Process::run(stats_cmd)?
     if !Process::is_ok(ref stats_out) {
@@ -183,7 +183,7 @@ pkg fn build_ril_bench(
     build_flags: []str,
     bench_file: str,
     exe: str,
-) @Time::Clock @Process::Ops -> new !<f64, str> {
+) @Time::Clock @Process::Runner -> new !<f64, str> {
     let frozen_args: []str = {
         let mut args: []str = ["build"]
         Array::extend(mut args, build_flags |> Array::filter(\flag -> flag != ""))
@@ -202,7 +202,7 @@ pkg fn build_ril_bench(
     Ok(ns_to_ms(t1 - t0))
 }
 
-pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Ops @Fs::Read -> str {
+pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Environment @Fs::Read -> str {
     if let Some(p) = cli_opt {
         return p
     }

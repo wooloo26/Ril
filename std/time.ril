@@ -20,7 +20,7 @@ pub eff Sleep {
 }
 
 -- Composite clock and sleep capability effect.
-pub eff Ops {
+pub eff Timer {
     ..Clock
     ..Sleep
 }
@@ -88,11 +88,13 @@ pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {
     (out, elapsed_ns(start))
 }
 
--- Executes `action` with `Time::Ops` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Clock::now_ms = \-> now_ms_raw()
-    with Clock::now_ns = \-> now_ns_raw()
-    with Sleep::sleep_ms = sleep_ms_raw
+-- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
+    with Timer = .{
+        now_ms: \-> now_ms_raw(),
+        now_ns: \-> now_ns_raw(),
+        sleep_ms: sleep_ms_raw,
+    }
     action()
 }
 
@@ -106,16 +108,18 @@ pub fn with_fake_clock<
     via action: fn() @Clock @E & -> infer T,
 ) @E -> infer T {
     var current = start_ns
-    with Clock::now_ns = ^mut \-> {
-        let now = current
-        current += step_ns
-        if now >= 0 { now } else { 0 }
-    }
-    with Clock::now_ms = ^mut \-> {
-        let now = current
-        current += step_ns
-        let ms = now / 1000000
-        if ms >= 0 { ms } else { 0 }
+    with Clock = .{
+        now_ns: ^mut \-> {
+            let now = current
+            current += step_ns
+            if now >= 0 { now } else { 0 }
+        },
+        now_ms: ^mut \-> {
+            let now = current
+            current += step_ns
+            let ms = now / 1000000
+            if ms >= 0 { ms } else { 0 }
+        },
     }
     action()
 }
@@ -126,14 +130,14 @@ pub fn with_fake_sleep<T, @E>(via action: fn() @Sleep @E & -> infer T) @E -> inf
     action()
 }
 
--- Executes `action` with both deterministic fake clock and instant no-op sleep (`@Time::Ops`, no `@io`).
+-- Executes `action` with both deterministic fake clock and instant no-op sleep (`@Time::Timer`, no `@io`).
 pub fn with_fake<
     T,
     @E,
 >(
     start_ns |> Nat,
     step_ns |> Nat,
-    via action: fn() @Ops @E & -> infer T,
+    via action: fn() @Timer @E & -> infer T,
 ) @E -> infer T {
     with_fake_clock(start_ns, step_ns, \-> with_fake_sleep(action))
 }

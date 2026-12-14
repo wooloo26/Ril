@@ -1433,10 +1433,16 @@ impl Checker<'_> {
                 {
                     let op_file = self.hir.definition(op_id).name.span.file;
                     let is_inline_closure = field.value.is_some_and(|expr| {
-                        matches!(
-                            self.ast(env.ctx.file).expr(expr).value,
-                            syntax::Expr::Closure { .. }
-                        )
+                        let ast = self.ast(env.ctx.file);
+                        match &ast.expr(expr).value {
+                            syntax::Expr::Closure { .. } => true,
+                            syntax::Expr::Unary { op, value }
+                                if matches!(op.value.as_str(), "ref" | "^mut") =>
+                            {
+                                matches!(ast.expr(*value).value, syntax::Expr::Closure { .. })
+                            }
+                            _ => false,
+                        }
                     });
                     let mut exp = base_expected.clone();
                     if is_inline_closure && exp.result_mode == Mode::New {

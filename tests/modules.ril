@@ -166,11 +166,11 @@ pub sub Ctl {
 use std/io
 -- @file std/io.ril
 fn print_raw(text: str) @io -> ()
-pub eff Ops {
+pub eff Console {
     fn print(text: str) -> ()
 }
-pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Ops::print = print_raw
+pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> infer T {
+    with Console::print = print_raw
     action()
 }
 

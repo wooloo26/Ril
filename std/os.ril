@@ -8,16 +8,16 @@ use std/process
 use std/time
 
 -- Composite capability effect bundling all standard host-OS effects.
-pub eff Ops {
-    ..Io::Ops
-    ..Fs::Ops
-    ..Env::Ops
-    ..Time::Ops
-    ..Process::Ops
+pub eff System {
+    ..Io::Console
+    ..Fs::FileSystem
+    ..Env::Environment
+    ..Time::Timer
+    ..Process::Runner
 }
 
 -- Executes `action` with all standard host-OS capabilities bridged to the host (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
+pub fn with_host<T, @E>(via action: fn() @System @E & -> infer T) @io @E -> infer T {
     with Io::with_host
     with Fs::with_host
     with Env::with_host

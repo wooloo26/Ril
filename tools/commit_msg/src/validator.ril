@@ -47,7 +47,7 @@ pkg fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
 
 -- Effect-polymorphic CLI entry point testable purely with `Env::with_fake`,
 -- `Fs::with_memory`, and `Io::with_capture` (no `@io` required).
-pkg fn run_cli() @Env::Ops @Fs::Read @Io::Ops -> int {
+pkg fn run_cli() @Env::Environment @Fs::Read @Io::Console -> int {
     let [_, path, ..] = Env::args() else {
         Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
         return 2

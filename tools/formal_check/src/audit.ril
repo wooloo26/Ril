@@ -37,7 +37,7 @@ pkg fn find_formal_dir(start: str) @Fs::Read -> str {
     }
 }
 
-fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Ops -> new !<(int, str), str> {
+fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Runner -> new !<(int, str), str> {
     let cmd = Process::Command::(.{
         program: "lake",
         args,
@@ -48,7 +48,7 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Ops -> new !<(int,
     Ok(out.status, combined)
 }
 
-fn run_lake(formal_dir: str, args: []str) @Process::Ops -> new !<str, str> {
+fn run_lake(formal_dir: str, args: []str) @Process::Runner -> new !<str, str> {
     let (status, combined) = run_lake_unchecked(formal_dir, args)?
     if status != 0 {
         return Err("lake command failed (exit {status}):\n{combined}")
@@ -100,7 +100,7 @@ fn audit_entrypoint(
     formal_dir: str,
     scratch_root: str,
     module_name: str,
-) @Fs::Ops @Process::Ops @Io::Ops -> new !<str, str> {
+) @Fs::FileSystem @Process::Runner @Io::Console -> new !<str, str> {
     let probe = Path::join(scratch_root, "Entry_{module_name}.lean")
     Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n")?
     let output = run_lake(formal_dir, ["env", "lean", probe])?
@@ -118,7 +118,7 @@ fn audit_rejection(
     scratch_root: str,
     idx: int,
     probe: RejectionProbe,
-) @Fs::Ops @Process::Ops @Io::Ops -> new !<(), str> {
+) @Fs::FileSystem @Process::Runner @Io::Console -> new !<(), str> {
     let probe_path = Path::join(scratch_root, "Probe_{idx}.lean")
     let src = "import AccessModel\nimport AuditSupport\nnamespace {probe.namespace}\n{probe.body}\nend {probe.namespace}\naudit_access\n"
     Fs::write_text(probe_path, src)?
@@ -133,7 +133,7 @@ fn audit_rejection(
 fn trailing_declaration_rejection(
     formal_dir: str,
     scratch_root: str,
-) @Fs::Ops @Process::Ops @Io::Ops -> new !<(), str> {
+) @Fs::FileSystem @Process::Runner @Io::Console -> new !<(), str> {
     let library = Path::join(formal_dir, ".lake/build/lib/lean")
     let probe_dir = Path::join(library, "AccessModel/AuditTailProbe")
     Fs::create_dir_all(probe_dir)?
@@ -163,7 +163,7 @@ fn trailing_declaration_rejection(
     Ok()
 }
 
-fn orphan_rejection(output: str, scratch_root: str) @Fs::Ops @Io::Ops -> new !<(), str> {
+fn orphan_rejection(output: str, scratch_root: str) @Fs::FileSystem @Io::Console -> new !<(), str> {
     let root = Path::join(scratch_root, "orphan")
     let pkg_dir = Path::join(root, "AccessModel")
     Fs::create_dir_all(pkg_dir)?
@@ -224,7 +224,7 @@ fn rejection_probes() -> new []RejectionProbe {
 pkg fn run_all(
     formal_dir: str,
     scratch_root: str,
-) @Fs::Ops @Process::Ops @Io::Ops -> new !<(), str> {
+) @Fs::FileSystem @Process::Runner @Io::Console -> new !<(), str> {
     let build_out = run_lake(formal_dir, ["build"])?
     if build_out != "" {
         Io::print(build_out)

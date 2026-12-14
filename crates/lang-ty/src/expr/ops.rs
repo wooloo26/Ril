@@ -291,8 +291,18 @@ impl Checker<'_> {
         Ty::Bool
     }
 
-    pub(super) fn unary(&mut self, env: &mut Env, op: &syntax::Name, value: ExprId) -> Ty {
-        let ty = self.expr(env, value, None);
+    pub(super) fn unary(
+        &mut self,
+        env: &mut Env,
+        op: &syntax::Name,
+        value: ExprId,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let inner_expected = match op.value.as_str() {
+            "ref" | "^mut" | "new" => expected,
+            _ => None,
+        };
+        let ty = self.expr(env, value, inner_expected);
         match op.value.as_str() {
             "!" => {
                 if !self.fits(env, &ty, &Ty::Bool) {

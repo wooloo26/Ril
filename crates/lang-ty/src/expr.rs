@@ -95,7 +95,7 @@ impl Checker<'_> {
                 statements,
                 helpers,
             } => self.check_with(env, handlers, statements, helpers, &mut ctx),
-            Expr::Unary { op, value } => self.unary(env, op, *value),
+            Expr::Unary { op, value } => self.unary(env, op, *value, expected),
             Expr::Binary { op, left, right } => self.binary(env, op, *left, *right, expected, span),
             Expr::Cast { value, target } => {
                 let actual = self.expr(env, *value, None);

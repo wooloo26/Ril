@@ -43,14 +43,14 @@ pkg let type CompareRecord(.{
     gc: ?Common::GcReport,
 })
 
-fn probe_tool(tool: str) @Process::Ops -> bool {
+fn probe_tool(tool: str) @Process::Runner -> bool {
     match Process::run_args(tool, ["--version"]) {
         Ok(out) -> Process::is_ok(ref out)
         Err(_) -> false
     }
 }
 
-fn detect_tools(ril_only: bool) @Process::Ops -> ToolAvailability {
+fn detect_tools(ril_only: bool) @Process::Runner -> ToolAvailability {
     if ril_only {
         return ToolAvailability::(.{ has_gcc: false, has_rustc: false, has_python: false })
     }
@@ -74,7 +74,7 @@ fn run_compiled_ref(
     cfg: CompareCfg,
     spec: RefSpec,
     name: str,
-) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
     if !spec.available || !Fs::is_file(spec.src) {
         return Ok(None)
     }
@@ -91,7 +91,7 @@ fn run_c_ref(
     cfg: CompareCfg,
     name: str,
     compare_dir: str,
-) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
     let src = Path::join(Path::join(compare_dir, "c"), "{name}.c")
     let exe = Path::join(cfg.tmp_root, "{name}_c")
     run_compiled_ref(
@@ -112,7 +112,7 @@ fn run_rust_ref(
     cfg: CompareCfg,
     name: str,
     compare_dir: str,
-) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
     let src = Path::join(Path::join(compare_dir, "rust"), "{name}.rs")
     let exe = Path::join(cfg.tmp_root, "{name}_rs")
     run_compiled_ref(
@@ -133,7 +133,7 @@ fn run_python_ref(
     cfg: CompareCfg,
     name: str,
     compare_dir: str,
-) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
     let py_src = Path::join(Path::join(compare_dir, "python"), "{name}.py")
     if !cfg.tools.has_python || !Fs::is_file(py_src) {
         return Ok(None)
@@ -151,7 +151,7 @@ fn run_python_ref(
 fn run_compare_one(
     cfg: CompareCfg,
     bench_file: str,
-) @Fs::Read @Time::Clock @Process::Ops -> new !<CompareRecord, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> new !<CompareRecord, str> {
     let name = Path::file_stem(bench_file) ?? bench_file
     let ril_exe = Path::join(cfg.tmp_root, "{name}_ril")
     let compile_ms = Common::build_ril_bench(cfg.ril_bin, cfg.build_flags, bench_file, ril_exe)?
@@ -296,7 +296,7 @@ pkg fn compare_records_to_json(records: []CompareRecord) -> str {
 pkg fn run_compare_cli(
     argv: []str,
     tmp_root: str,
-) @Fs::Ops @Time::Clock @Process::Ops @Io::Ops @Env::Ops -> int {
+) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Console @Env::Environment -> int {
     let spec = Cli::Spec::(.{
         flags: ["help", "h", "ril-only", "no-gc-stats"],
         options: [

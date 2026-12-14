@@ -362,13 +362,17 @@ impl Analyzer<'_> {
                 matched_mut_fields.push(field_datum.clone());
             }
             if record_val.requires_new {
-                let held = match field_capture_mode {
-                    Some(Access::Shared) => Some(Mode::Shared),
-                    Some(Access::Mut) => Some(Mode::Mut),
-                    Some(Access::Ref) => Some(Mode::Ref),
-                    _ if member_mode == Mode::Ref => Some(Mode::Ref),
-                    _ => None,
-                };
+                let field_origin_mode = field_datum.origins().map(|o| o.mode).max();
+                let held =
+                    if member_mode == Mode::Shared || field_origin_mode == Some(Access::Shared) {
+                        Some(Mode::Shared)
+                    } else if member_mode == Mode::Mut || field_origin_mode == Some(Access::Mut) {
+                        Some(Mode::Mut)
+                    } else if member_mode == Mode::Ref || field_origin_mode == Some(Access::Ref) {
+                        Some(Mode::Ref)
+                    } else {
+                        None
+                    };
                 if let Some(m) = held {
                     fresh_matched_holds.push((m, field_datum.clone()));
                 }

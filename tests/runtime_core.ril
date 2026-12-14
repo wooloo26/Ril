@@ -1196,7 +1196,7 @@ use std/io
 use pkg/secret
 fn describe<T>(value: T) -> str { String::repr(value) }
 fn describe_items<T>(items: []?T) -> str { describe(items) }
-fn make() @Io::Ops -> Secret::Token { Io::println("evaluated"); Secret::token(42) }
+fn make() @Io::Console -> Secret::Token { Io::println("evaluated"); Secret::token(42) }
 fn main() @io -> () {
     with Io::with_host
     assert(Secret::inside() == "42")

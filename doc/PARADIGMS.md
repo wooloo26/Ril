@@ -132,13 +132,39 @@ fn run_with_checkpoint(a: int, b: int) -> new (int, int) {
 
 ## 4. Effect-Scoped Ambient State (`eff` + `with`)
 
-When a call tree shares a single mutable context across multiple functions or files, its operations can be declared as an `eff` instead of threading a `mut` parameter through every signature and call site. The mutable state lives only inside the entry point's `with` block, keeping the public boundary pure and letting higher-order combinators compose without `^mut` aliasing conflicts.
+When a call tree shares a single mutable context across multiple functions or files, its operations can be declared as an `eff` instead of threading a `mut` parameter through every signature and call site. Whole-effect record binding (`with Ledger = expr`) plugs any record of direct `fn` handlers—including a §2 `where` closure handle—straight into the effect scope, keeping the public boundary pure and letting higher-order combinators compose without `^mut` aliasing conflicts.
 
 ```ril
 eff Ledger {
     fn record(delta: int) -> ()
     fn total() -> int
     fn count() -> int
+}
+
+type LedgerHandle = .{
+    ^mut record: fn(int) &up -> (),
+    ref total: fn() &up(ref) -> int,
+    ref count: fn() &up(ref) -> int,
+}
+
+fn new_ledger() &capture -> new LedgerHandle {
+    let mut state = State.{ total: 0, entries: [] }
+    LedgerHandle.{ record: append_entry, total: ref total, count: ref count }
+where
+    type State = .{ var total: int, mut entries: []int }
+
+    fn append_entry(delta: int) &up(^mut state) -> () {
+        state.total += delta
+        Array::push(mut state.entries, delta)
+    }
+
+    fn total() &up(ref state) -> int {
+        state.total
+    }
+
+    fn count() &up(ref state) -> int {
+        len(ref state.entries)
+    }
 }
 
 fn record_all<T>(items: []T, to_delta: fn(T) @Ledger -> int) @Ledger -> () {
@@ -154,18 +180,8 @@ fn record_scaled(deltas: []int, factor: int) @Ledger -> int {
 }
 
 fn run_batch(deltas: []int) -> int {
-    let mut state = State.{ total: 0, entries: [] }
-    with {
-        Ledger::record = ^mut \delta -> {
-            state.total += delta
-            Array::push(mut state.entries, delta)
-        }
-        Ledger::total = ^mut \-> state.total
-        Ledger::count = ^mut \-> len(ref state.entries)
-        record_scaled(deltas, 2)
-    }
-where
-    type State = .{ var total: int, mut entries: []int }
+    with Ledger = new_ledger()
+    record_scaled(deltas, 2)
 }
 ```
 

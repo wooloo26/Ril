@@ -380,7 +380,7 @@ fn check_function_effects(
             ),
         )
         .with_help(
-            "prefer capability effects (`@Io::Ops`, `@Fs::Read`, `@Env::Ops`, etc.) so callers can mock and compose without host `@io`",
+            "prefer capability effects (`@Io::Console`, `@Fs::Read`, `@Env::Environment`, etc.) so callers can mock and compose without host `@io`",
         );
     }
 
@@ -422,7 +422,7 @@ fn check_function_effects(
             ),
         )
         .with_help(
-            "bundle related capabilities into a composite `eff` spread (e.g. `Os::Ops`) or split responsibilities",
+            "bundle related capabilities into a composite `eff` spread (e.g. `Os::System`) or split responsibilities",
         );
     }
 

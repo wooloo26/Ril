@@ -1,4 +1,4 @@
--- Standard Io module: capability-based console I/O (`Io::Ops`) plus host and capture handlers.
+-- Standard Io module: capability-based console I/O (`Io::Console`) plus host and capture handlers.
 
 use std/core::(Err, None, Ok, Some)
 use std/string
@@ -10,42 +10,42 @@ fn eprint_raw(text: str) @io -> ()
 fn read_stdin_bytes_raw() @io -> new !<bytes, str>
 
 -- Console I/O capability effect for stdout, stderr, and stdin.
-pub eff Ops {
+pub eff Console {
     fn print(text: str) -> ()
     fn eprint(text: str) -> ()
     fn read_stdin_bytes() -> new !<bytes, str>
 }
 
--- Writes `text` to standard output without a trailing newline (`@Io::Ops`).
+-- Writes `text` to standard output without a trailing newline (`@Io::Console`).
 -- Best-effort output: broken stdout pipes do not panic.
-pub fn print(text: str) @Ops -> () {
-    Ops::print(text)
+pub fn print(text: str) @Console -> () {
+    Console::print(text)
 }
 
--- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Ops`).
-pub fn println(text: str) @Ops -> () {
-    Ops::print("{text}\n")
+-- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Console`).
+pub fn println(text: str) @Console -> () {
+    Console::print("{text}\n")
 }
 
--- Writes `text` to standard error without a trailing newline (`@Io::Ops`).
+-- Writes `text` to standard error without a trailing newline (`@Io::Console`).
 -- Best-effort output: broken stderr pipes do not panic.
-pub fn eprint(text: str) @Ops -> () {
-    Ops::eprint(text)
+pub fn eprint(text: str) @Console -> () {
+    Console::eprint(text)
 }
 
--- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Ops`).
-pub fn eprintln(text: str) @Ops -> () {
-    Ops::eprint("{text}\n")
+-- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Console`).
+pub fn eprintln(text: str) @Console -> () {
+    Console::eprint("{text}\n")
 }
 
--- Reads all remaining bytes from standard input until EOF (`@Io::Ops`).
-pub fn read_stdin_bytes() @Ops -> new !<bytes, str> {
-    Ops::read_stdin_bytes()
+-- Reads all remaining bytes from standard input until EOF (`@Io::Console`).
+pub fn read_stdin_bytes() @Console -> new !<bytes, str> {
+    Console::read_stdin_bytes()
 }
 
--- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Ops`).
-pub fn read_stdin() @Ops -> new !<str, str> {
-    let raw = Ops::read_stdin_bytes()?
+-- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Console`).
+pub fn read_stdin() @Console -> new !<str, str> {
+    let raw = Console::read_stdin_bytes()?
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
         None -> Err("stdin is not valid UTF-8")
@@ -55,33 +55,33 @@ pub fn read_stdin() @Ops -> new !<str, str> {
 -- Captured output returned by `Io::with_capture` and `Io::with_capture_stdin`.
 pub type Captured = .{ stdout: str, stderr: str }
 
--- Executes `action` with `Io::Ops` bridged to host stdout, stderr, and stdin (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Ops::print = print_raw
-    with Ops::eprint = eprint_raw
-    with Ops::read_stdin_bytes = read_stdin_bytes_raw
+-- Executes `action` with `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> infer T {
+    with Console::print = print_raw
+    with Console::eprint = eprint_raw
+    with Console::read_stdin_bytes = read_stdin_bytes_raw
     action()
 }
 
--- Executes `action` with `Io::Ops` captured into in-memory strings and empty stdin (no `@io`).
-pub fn with_capture<T, @E>(via action: fn() @Ops @E & -> T) @E -> new (T, Captured) {
+-- Executes `action` with `Io::Console` captured into in-memory strings and empty stdin (no `@io`).
+pub fn with_capture<T, @E>(via action: fn() @Console @E & -> T) @E -> new (T, Captured) {
     with_capture_stdin(bytes"", action)
 }
 
--- Executes `action` with `Io::Ops` captured into in-memory strings and fixed `stdin_data` (no `@io`).
+-- Executes `action` with `Io::Console` captured into in-memory strings and fixed `stdin_data` (no `@io`).
 pub fn with_capture_stdin<
     T,
     @E,
 >(
     stdin_data: bytes,
-    via action: fn() @Ops @E & -> T,
+    via action: fn() @Console @E & -> T,
 ) @E -> new (T, Captured) {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
     let res = with {
-        Ops::print = \text -> String::push(mut out_buf, text)
-        Ops::eprint = \text -> String::push(mut err_buf, text)
-        Ops::read_stdin_bytes = \-> Ok(stdin_data)
+        Console::print = \text -> String::push(mut out_buf, text)
+        Console::eprint = \text -> String::push(mut err_buf, text)
+        Console::read_stdin_bytes = \-> Ok(stdin_data)
         action()
     }
     let captured = Captured.{

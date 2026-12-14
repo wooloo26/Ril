@@ -1,4 +1,4 @@
--- Standard Process module: capability-based subprocess execution (`Process::Ops`),
+-- Standard Process module: capability-based subprocess execution (`Process::Runner`),
 -- clean exit unwinding, and linear `Child` handles.
 
 use std/core::(None, Ok, Some)
@@ -76,18 +76,18 @@ fn run_host(cmd: Command) @io -> new !<Output, str> {
 }
 
 -- Subprocess execution capability effect.
-pub eff Ops {
+pub eff Runner {
     fn run(cmd: Command) -> new !<Output, str>
 }
 
--- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@Process::Ops`).
-pub fn run(cmd: Command) @Ops -> new !<Output, str> {
-    Ops::run(cmd)
+-- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@Process::Runner`).
+pub fn run(cmd: Command) @Runner -> new !<Output, str> {
+    Runner::run(cmd)
 }
 
--- Convenience helper running `program` with `args` and default environment (`@Process::Ops`).
-pub fn run_args(program: str, args: []str) @Ops -> new !<Output, str> {
-    Ops::run(Command::(.{ program, args }))
+-- Convenience helper running `program` with `args` and default environment (`@Process::Runner`).
+pub fn run_args(program: str, args: []str) @Runner -> new !<Output, str> {
+    Runner::run(Command::(.{ program, args }))
 }
 
 -- Reports whether `out` completed normally with exit code `0`.
@@ -150,21 +150,21 @@ pub fn cleanup(child: Child) @io -> () {
     Results::ignore(kill_raw(id))
 }
 
--- Executes `action` with `Process::Ops` bridged to host subprocess execution (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Ops::run = run_host
+-- Executes `action` with `Process::Runner` bridged to host subprocess execution (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Runner @E & -> infer T) @io @E -> infer T {
+    with Runner::run = run_host
     action()
 }
 
--- Executes `action` with `Process::Ops` handled by deterministic fake `handler` (no `@io`).
+-- Executes `action` with `Process::Runner` handled by deterministic fake `handler` (no `@io`).
 pub fn with_fake<
     T,
     @E,
 >(
     via handler: fn(Command) @fn & -> !<Output, str>,
-    via action: fn() @Ops @E & -> infer T,
+    via action: fn() @Runner @E & -> infer T,
 ) @E -> infer T {
-    with Ops::run = \cmd -> {
+    with Runner::run = \cmd -> {
         let out = handler(cmd)?
         Ok(out)
     }

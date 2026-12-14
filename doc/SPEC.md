@@ -522,8 +522,8 @@ assert(get_id(cfg::_ |> \_ -> .{ id: 1 }) == 1)
 -- type BadNested(.{ inner: .{ x: int = 1 } })           -- Error [E0359]: default only on root fields
 -- type BadMutDef(.{ mut items: []int = [] })            -- Error [E0404]: writable field forbids default
 -- type BadFwd(.{ a: int = b, b: int = 1 })              -- Error [E0408]: forward field reference
--- eff Rng { fn next() -> int }
--- type BadImpure(.{ seed: int = Rng::next() })          -- Error [E0409]: field default must be pure
+-- eff Random { fn next() -> int }
+-- type BadImpure(.{ seed: int = Random::next() })       -- Error [E0409]: field default must be pure
 ```
 
 - **Closed records**: Exact field set, order irrelevant (`E0210` duplicate, `E0307` missing, `E0302` unexpected, `E0336` unknown field read, `E0324` dynamic `rec[k]`).
@@ -1306,7 +1306,7 @@ assert(compute_tree() == 23)
 -- fn seq_fn() -> int { 1 }            -- Error [E0703]: move local 'fn' to trailing 'where' clause
 -- let early = sum(Tree::Leaf(1))      -- Error [E0207]: 'sum' captures 'base' before 'base' is initialized
 -- where let bad_where_let = 1         -- Error [E0702]: value bindings are prohibited in 'where'
--- where eff EscEff { fn ping() -> () } -- Unhandled EscEff::ping() in block fails E0618
+-- where eff EscapingEffect { fn ping() -> () } -- Unhandled EscapingEffect::ping() in block fails E0618
 ```
 
 - **Hoisted `BlockWhereClause` (`E0702`, `E0703`)**: Local `fn`, `meta fn`, `type`, and `eff` declarations belong in the block's trailing `where` clause (`E0703` if placed in `StatementSequence`); value bindings (`let`, `var`), `sub`, or statements inside `BlockWhereClause` fail `E0702`.
@@ -1753,7 +1753,7 @@ test_defaults()
 -- connect("db.local", prt: 90)           -- Error [E0339]: unknown parameter label 'prt'
 -- fn bad_mut_def(mut n: Node = Node.{ val: 0 }) -> () { n.val += 1 } -- Error [E0404]
 -- fn bad_fwd_def(a: int = b, b: int = 1) -> int { a + b }                 -- Error [E0408]
--- fn bad_io_def(s: str = { Io::println("x"); "a" }) @Io::Ops -> str { s } -- Error [E0409]
+-- fn bad_io_def(s: str = { Io::println("x"); "a" }) @Io::Console -> str { s } -- Error [E0409]
 ```
 
 - **Permitted default modes (`E0404`)**: Plain, `ref`, and `meta` parameters on `FunctionDecl`, `MetaFnDecl`, and `AnonFnExpr` may declare `= default_expr`; defaults on `mut`, `^mut`, `new`, or `via` parameters fail `E0404`.
@@ -1938,7 +1938,7 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 -- fn bad_open() @ -> () {}                    -- Error [E0547]: named definitions cannot declare bare '@', '@fn', or '&' on their outer arrow
 -- fn bad_ret(ref a: []int) -> []int { a }     -- Error [E0544]: missing 'ref(a)' return mode annotation
 -- fn bad_new_omit() -> []int { [1, 2] }       -- Error [E0544]: missing 'new' return mode annotation
--- let pure_cb: fn() -> () = \-> Io::println("hi") -- Error [E0534]: '@Io::Ops' incompatible with pure 'fn() -> ()'
+-- let pure_cb: fn() -> () = \-> Io::println("hi") -- Error [E0534]: '@Io::Console' incompatible with pure 'fn() -> ()'
 -- let mode_cb: fn([]int) -> () = \mut xs: []int -> Array::push(mut xs, 1) -- Error [E0407]: mode 'mut' vs plain
 -- let idle_cb = \mut _xs: []int -> ()         -- Error [E0527]: wildcard does not waive 'mut' use
 ```
@@ -2551,24 +2551,24 @@ test_effects()
 
 ```ril
 -- Pure deterministic custom scheduler using 'with { ... }', mode-free linear 'ctl(...)', and 'defer':
-eff Sched {
+eff Scheduler {
     ctl yield_now() -> ()
-    ctl spawn(work: fn() @Sched -> ()) -> ()
+    ctl spawn(work: fn() @Scheduler -> ()) -> ()
 }
 type Step {
     Done
     Yielded(ctl() -> new Step)
-    Spawned(.{ child: fn() @Sched -> (), cont: ctl() -> new Step })
+    Spawned(.{ child: fn() @Scheduler -> (), cont: ctl() -> new Step })
 }
 type TaskItem {
-    Fresh(fn() @Sched -> ())
+    Fresh(fn() @Scheduler -> ())
     Cont(ctl() -> new Step)
 }
 
-fn step_fresh(work: fn() @Sched -> ()) -> new Step {
+fn step_fresh(work: fn() @Scheduler -> ()) -> new Step {
     with {
-        ctl Sched::yield_now = \k -> Step::Yielded(k)
-        ctl Sched::spawn     = \child, k -> Step::Spawned(.{
+        ctl Scheduler::yield_now = \k -> Step::Yielded(k)
+        ctl Scheduler::spawn     = \child, k -> Step::Spawned(.{
             child,
             cont: k,
         })
@@ -2578,7 +2578,7 @@ fn step_fresh(work: fn() @Sched -> ()) -> new Step {
     }
 }
 
-fn run_fifo(entry: fn() @Sched -> ()) -> () {
+fn run_fifo(entry: fn() @Scheduler -> ()) -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
         recur {
@@ -2613,18 +2613,18 @@ fn run_fifo(entry: fn() @Sched -> ()) -> () {
 
 ```ril
 -- Parent-stack arm dispatch (no self-reentrancy), effect spreading '..SubEff', and generic separation:
-eff Base { fn get() -> int }
-eff Ext  { ..Base; fn label() -> str }
-eff Emit<T> { fn send(v: T) -> () }
+eff Base     { fn get() -> int }
+eff Extended { ..Base; fn label() -> str }
+eff Emit<T>  { fn send(v: T) -> () }
 
-fn read_ext() @Ext -> str { "{Ext::label()}={Base::get()}" }
+fn read_extended() @Extended -> str { "{Extended::label()}={Base::get()}" }
 
 let shadowed = with {
     Base::get = \-> 10
     with {
         Base::get = \-> Base::get() + 5        -- Runs against outer 'with' stack: calls 10, returns 15
-        Ext::label = \-> "sum"
-        read_ext()
+        Extended::label = \-> "sum"
+        read_extended()
     }
 }
 assert(shadowed == "sum=15")
@@ -2711,21 +2711,21 @@ use std/io
 
 pub type DbConn(sub .{ var open: bool, mut log: []str })
 
-pub fn flush(mut c: DbConn) @Io::Ops -> () {
+pub fn flush(mut c: DbConn) @Io::Console -> () {
     let count = len(ref c.log)
     Array::clear(mut c.log)
     Io::println("flushed {count} queries")
 }
-pub fn close(mut c: DbConn) @Io::Ops -> () {
+pub fn close(mut c: DbConn) @Io::Console -> () {
     c.open = false
     Io::println("closed")
 }
-pub fn acquire() @Io::Ops -> new !<DbConn, str> {
+pub fn acquire() @Io::Console -> new !<DbConn, str> {
     Io::println("connected")
     Ok(DbConn::(.{ open: true, log: [] }))
 }
 
-fn run_query() @Io::Ops -> new !<int, str> {
+fn run_query() @Io::Console -> new !<int, str> {
     let mut conn = acquire()?
     defer close(mut conn)              -- Runs last on exit
     defer flush(mut conn)              -- Valid LIFO: flush(mut conn) runs before close(mut conn)
@@ -2782,11 +2782,11 @@ Every `!<T, E>` (`Result<T, E>`)—including `!<T, E>` parameters—must be insp
 ```ril
 use std/io
 
-fn write_entry(line: str) @Io::Ops -> new !<(), str> {
+fn write_entry(line: str) @Io::Console -> new !<(), str> {
     Io::println(line)
     Ok()
 }
-fn handle_log() @Io::Ops -> new !<(), str> {
+fn handle_log() @Io::Console -> new !<(), str> {
     write_entry("propagated")?            -- OK: propagated via '?'
     match write_entry("matched") {        -- OK: handled via 'match'
         Ok()   -> ()

@@ -50,7 +50,7 @@ fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
     }
 }
 
-fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Ops -> new !<[]str, int> {
+fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]str, int> {
     let mut files: []str = []
     recur 0..len(paths) as i {
         let p = paths[i]
@@ -67,7 +67,7 @@ fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Ops -> new !<[]str,
     Ok(files)
 }
 
-fn read_source_simple(file_path: str) @Fs::Read @Io::Ops -> new !<SpanMod::SourceFile, int> {
+fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> new !<SpanMod::SourceFile, int> {
     let Ok(raw) = Fs::read_bytes(file_path) else {
         Io::eprintln("error: failed to read {file_path}")
         return Err(2)
@@ -82,7 +82,7 @@ fn read_source_simple(file_path: str) @Fs::Read @Io::Ops -> new !<SpanMod::Sourc
     }
 }
 
-fn cmd_lex(file_path: str) @Fs::Read @Io::Ops -> int {
+fn cmd_lex(file_path: str) @Fs::Read @Io::Console -> int {
     let src = match read_source_simple(file_path) {
         Ok(s) -> s
         Err(code) -> return code
@@ -104,7 +104,7 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Ops -> int {
     if len(out.diagnostics) > 0 { 1 } else { 0 }
 }
 
-fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
+fn cmd_cst_check(paths: []str) @Fs::Read @Io::Console -> int {
     let files = match collect_sorted_ril_files(paths) {
         Ok(fs) -> fs
         Err(code) -> return code
@@ -152,7 +152,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
     if failed > 0 { 1 } else { 0 }
 }
 
-fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
+fn cmd_parse(file_path: str) @Fs::Read @Io::Console -> int {
     let src = match read_source_simple(file_path) {
         Ok(s) -> s
         Err(code) -> return code
@@ -190,7 +190,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Ops -> int {
     }
 }
 
-fn cmd_parse_check(paths: []str) @Fs::Read @Io::Ops -> int {
+fn cmd_parse_check(paths: []str) @Fs::Read @Io::Console -> int {
     let files = match collect_sorted_ril_files(paths) {
         Ok(fs) -> fs
         Err(code) -> return code
@@ -209,7 +209,7 @@ fn cmd_parse_check(paths: []str) @Fs::Read @Io::Ops -> int {
     if failed > 0 { 1 } else { 0 }
 }
 
-fn check_single_parse_file(f: str) @Fs::Read @Io::Ops -> bool {
+fn check_single_parse_file(f: str) @Fs::Read @Io::Console -> bool {
     let raw = match Fs::read_bytes(f) {
         Ok(b) -> b
         Err(msg) -> {
@@ -255,7 +255,7 @@ fn parse_fmt_kind(name: str) -> new ?FileKind {
     }
 }
 
-fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Ops -> () {
+fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Console -> () {
     recur 0..len(diags) as i {
         let d = diags[i]
         let code = Diag::code_str(d.code)
@@ -269,7 +269,7 @@ fn format_source_by_kind(
     src: SpanMod::SourceFile,
     kind_name: str,
     diag_exit: int,
-) @Io::Ops -> new !<str, int> {
+) @Io::Console -> new !<str, int> {
     let formatted = if kind_name == "auto" {
         Fmt::format_source_auto(src)
     } else {
@@ -295,7 +295,7 @@ fn cmd_fmt_stdin(
     label: str,
     check_only: bool,
     show_diff: bool,
-) @Io::Ops -> int {
+) @Io::Console -> int {
     let raw = match Io::read_stdin_bytes() {
         Ok(b) -> b
         Err(msg) -> {
@@ -334,7 +334,7 @@ fn format_single_file(
     kind_name: str,
     check_only: bool,
     show_diff: bool,
-) @Fs::Read @Fs::Write @Io::Ops -> int {
+) @Fs::Read @Fs::Write @Io::Console -> int {
     let raw = match Fs::read_bytes(f) {
         Ok(b) -> b
         Err(msg) -> {
@@ -375,7 +375,7 @@ fn format_single_file(
     }
 }
 
-fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
+fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     var use_stdin = false
     var check_only = false
     var show_diff = false
@@ -437,7 +437,7 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
     }
 }
 
-fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
+fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     match args {
         [_, "lex", file, ..] -> cmd_lex(file)
         [_, "lex"] -> {
