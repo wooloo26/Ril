@@ -68,20 +68,12 @@ pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
     ConsoleCapture.{
-        print: ^mut do_print,
-        eprint: ^mut do_eprint,
+        print: ^mut \text -> String::push(mut out_buf, text),
+        eprint: ^mut \text -> String::push(mut err_buf, text),
         read_stdin_bytes: do_read_stdin,
         finish: ref do_finish,
     }
 where
-    fn do_print(text: str) &up(mut out_buf) -> () {
-        String::push(mut out_buf, text)
-    }
-
-    fn do_eprint(text: str) &up(mut err_buf) -> () {
-        String::push(mut err_buf, text)
-    }
-
     fn do_read_stdin() -> new !<bytes, str> {
         Ok(stdin_data)
     }

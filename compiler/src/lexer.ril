@@ -766,13 +766,13 @@ fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
         modes: [],
     }
     LexerHandle.{
-        source: ref get_source,
-        pos: ref get_pos,
-        set_pos: ^mut set_pos,
+        source: ref \-> st.source,
+        pos: ref \-> st.pos,
+        set_pos: ^mut \p -> st.pos = p,
         emit: ^mut emit,
         emit_trivia: ^mut emit_trivia,
         top_mode: ref top_mode,
-        push_mode: ^mut push_mode,
+        push_mode: ^mut \mode -> Array::push(mut st.modes, mode),
         pop_mode: ^mut pop_mode,
         set_top_mode: ^mut set_top_mode,
         finish: ref finish,
@@ -784,18 +784,6 @@ where
         mut tokens: []Token,
         mut trivia: []Trivia,
         mut modes: []LexMode,
-    }
-
-    fn get_source() &up(ref st) -> SourceFile {
-        st.source
-    }
-
-    fn get_pos() &up(ref st) -> int {
-        st.pos
-    }
-
-    fn set_pos(p: int) &up(mut st) -> () {
-        st.pos = p
     }
 
     fn emit(kind: Kind, start: int) &up(mut st) -> () {
@@ -837,10 +825,6 @@ where
         } else {
             None
         }
-    }
-
-    fn push_mode(mode: LexMode) &up(mut st) -> () {
-        Array::push(mut st.modes, mode)
     }
 
     fn pop_mode() &up(mut st) -> new ?LexMode {

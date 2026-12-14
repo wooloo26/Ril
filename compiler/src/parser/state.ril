@@ -180,37 +180,37 @@ pub fn new_parser(
         diagnostics: [],
     }
     ParserHandle.{
-        source: ref get_source,
-        tokens: ref get_tokens,
-        kind: ref get_kind,
-        pos: ref get_pos,
-        last: ref get_last,
-        recover: ref get_recover,
-        depth: ref get_depth,
-        delimiters_len: ref get_delimiters_len,
+        source: ref \-> st.source,
+        tokens: ref \-> st.tokens,
+        kind: ref \-> st.kind,
+        pos: ref \-> Cursor::pos(ref st.cur),
+        last: ref \-> st.last,
+        recover: ref \-> st.recover,
+        depth: ref \-> st.depth,
+        delimiters_len: ref \-> len(ref st.delimiters),
         top_delimiter: ref get_top_delimiter,
-        expr: ref get_expr,
-        ty: ref get_ty,
-        pattern: ref get_pattern,
-        stmt: ref get_stmt,
-        set_pos: ^mut do_set_pos,
-        set_last: ^mut do_set_last,
-        set_depth: ^mut do_set_depth,
-        push_delimiter: ^mut do_push_delimiter,
-        truncate_delimiters: ^mut do_truncate_delimiters,
+        expr: ref \id -> Arena::expr(ref st.ast, id),
+        ty: ref \id -> Arena::ty(ref st.ast, id),
+        pattern: ref \id -> Arena::pattern(ref st.ast, id),
+        stmt: ref \id -> Arena::stmt(ref st.ast, id),
+        set_pos: ^mut \target -> Cursor::set_pos(mut st.cur, target),
+        set_last: ^mut \sp -> st.last = sp,
+        set_depth: ^mut \d -> st.depth = d,
+        push_delimiter: ^mut \d -> Array::push(mut st.delimiters, d),
+        truncate_delimiters: ^mut \depth -> pop_to_len(mut st.delimiters, depth),
         swap_allow_record_field_vis: ^mut do_swap_allow_record_field_vis,
-        push_diag: ^mut do_push_diag,
+        push_diag: ^mut \diag -> Array::push(mut st.diagnostics, diag),
         checkpoint: ^mut do_checkpoint,
-        commit: ^mut do_commit,
+        commit: ^mut \cp -> st.recover = cp.recover,
         rollback: ^mut do_rollback,
-        add_expr: ^mut do_add_expr,
-        add_ty: ^mut do_add_ty,
-        add_pattern: ^mut do_add_pattern,
-        add_stmt: ^mut do_add_stmt,
-        set_stmt: ^mut do_set_stmt,
-        add_group: ^mut do_add_group,
-        mark_synthetic: ^mut do_mark_synthetic,
-        extend_items: ^mut do_extend_items,
+        add_expr: ^mut \span, value -> Arena::add_expr(mut st.ast, span, value),
+        add_ty: ^mut \span, value -> Arena::add_ty(mut st.ast, span, value),
+        add_pattern: ^mut \span, value -> Arena::add_pattern(mut st.ast, span, value),
+        add_stmt: ^mut \span, value -> Arena::add_stmt(mut st.ast, span, value),
+        set_stmt: ^mut \id, node -> Arena::set_stmt(mut st.ast, id, node),
+        add_group: ^mut \span, inner -> Arena::add_group(mut st.ast, span, inner),
+        mark_synthetic: ^mut \id -> Arena::mark_synthetic(mut st.ast, id),
+        extend_items: ^mut \ref ids -> Arena::extend_items(mut st.ast, ref ids),
         finish: ref do_finish,
     }
 where
@@ -228,87 +228,15 @@ where
         mut diagnostics: []Diagnostic,
     }
 
-    fn get_source() &up(ref st) -> SourceFile {
-        st.source
-    }
-
-    fn get_tokens() &up(ref st) -> []Token {
-        st.tokens
-    }
-
-    fn get_kind() &up(ref st) -> FileKind {
-        st.kind
-    }
-
-    fn get_pos() &up(ref st) -> |> Nat {
-        Cursor::pos(ref st.cur)
-    }
-
-    fn get_last() &up(ref st) -> Span {
-        st.last
-    }
-
-    fn get_recover() &up(ref st) -> bool {
-        st.recover
-    }
-
-    fn get_depth() &up(ref st) -> int {
-        st.depth
-    }
-
-    fn get_delimiters_len() &up(ref st) -> int {
-        len(ref st.delimiters)
-    }
-
     fn get_top_delimiter() &up(ref st) -> new ?Delimiter {
         let n = len(ref st.delimiters)
         if n > 0 { Some(st.delimiters[n - 1]) } else { None }
-    }
-
-    fn get_expr(id: ExprId) &up(ref st) -> Spanned<Expr> {
-        Arena::expr(ref st.ast, id)
-    }
-
-    fn get_ty(id: TypeId) &up(ref st) -> Spanned<TypeNode> {
-        Arena::ty(ref st.ast, id)
-    }
-
-    fn get_pattern(id: PatternId) &up(ref st) -> Spanned<Pattern> {
-        Arena::pattern(ref st.ast, id)
-    }
-
-    fn get_stmt(id: StmtId) &up(ref st) -> Spanned<Stmt> {
-        Arena::stmt(ref st.ast, id)
-    }
-
-    fn do_set_pos(target: int) &up(mut st) -> () {
-        Cursor::set_pos(mut st.cur, target)
-    }
-
-    fn do_set_last(sp: Span) &up(mut st) -> () {
-        st.last = sp
-    }
-
-    fn do_set_depth(d: int) &up(mut st) -> () {
-        st.depth = d
-    }
-
-    fn do_push_delimiter(d: Delimiter) &up(mut st) -> () {
-        Array::push(mut st.delimiters, d)
-    }
-
-    fn do_truncate_delimiters(depth: int) &up(mut st) -> () {
-        pop_to_len(mut st.delimiters, depth)
     }
 
     fn do_swap_allow_record_field_vis(v: bool) &up(mut st) -> bool {
         let prev = st.allow_record_field_vis
         st.allow_record_field_vis = v
         prev
-    }
-
-    fn do_push_diag(diag: Diagnostic) &up(mut st) -> () {
-        Array::push(mut st.diagnostics, diag)
     }
 
     fn do_checkpoint() &up(mut st) -> AstCheckpoint {
@@ -324,10 +252,6 @@ where
         })
     }
 
-    fn do_commit(cp: AstCheckpoint) &up(mut st) -> () {
-        st.recover = cp.recover
-    }
-
     fn do_rollback(cp: AstCheckpoint) &up(mut st) -> () {
         Cursor::set_pos(mut st.cur, cp.pos)
         st.last = cp.last
@@ -335,38 +259,6 @@ where
         Arena::truncate(mut st.ast, cp.ast)
         pop_to_len(mut st.diagnostics, cp.diagnostics)
         st.recover = cp.recover
-    }
-
-    fn do_add_expr(span: Span, value: Expr) &up(mut st) -> ExprId {
-        Arena::add_expr(mut st.ast, span, value)
-    }
-
-    fn do_add_ty(span: Span, value: TypeNode) &up(mut st) -> TypeId {
-        Arena::add_ty(mut st.ast, span, value)
-    }
-
-    fn do_add_pattern(span: Span, value: Pattern) &up(mut st) -> PatternId {
-        Arena::add_pattern(mut st.ast, span, value)
-    }
-
-    fn do_add_stmt(span: Span, value: Stmt) &up(mut st) -> StmtId {
-        Arena::add_stmt(mut st.ast, span, value)
-    }
-
-    fn do_set_stmt(id: StmtId, node: Spanned<Stmt>) &up(mut st) -> () {
-        Arena::set_stmt(mut st.ast, id, node)
-    }
-
-    fn do_add_group(span: Span, inner: ExprId) &up(mut st) -> ExprId {
-        Arena::add_group(mut st.ast, span, inner)
-    }
-
-    fn do_mark_synthetic(id: ExprId) &up(mut st) -> () {
-        Arena::mark_synthetic(mut st.ast, id)
-    }
-
-    fn do_extend_items(ref ids: []StmtId) &up(mut st) -> () {
-        Arena::extend_items(mut st.ast, ref ids)
     }
 
     fn do_finish() &up(ref st) -> new ParseOutput {

@@ -54,7 +54,7 @@ fn run_batch(deltas: []int) -> int {
 
 ## 2. Encapsulated Shared-Object Closures (`where` + Closure Record)
 
-A constructor allocates a private `SharedObject`, defines operations in a trailing `where` block capturing that state via `&up(...)`, and returns a record of callables. Callers interact only with the returned record.
+A constructor allocates a private `SharedObject`, captures it directly in short inline closures (`ref \-> ...` / `^mut \... -> ...`) or longer `where` functions via `&up(...)`, and returns a record of callables. Callers interact only with the returned record.
 
 ```ril
 type Ledger = .{
@@ -67,9 +67,9 @@ fn new_ledger() &capture -> new Ledger {
     let mut state = State.{ total: 0, entries: [] }
 
     Ledger.{
-        record: append_entry,
-        total: ref total,
-        count: ref count,
+        record: ^mut append_entry,
+        total: ref \-> state.total,
+        count: ref \-> len(ref state.entries),
     }
 where
     type State = .{ var total: int, mut entries: []int }
@@ -77,14 +77,6 @@ where
     fn append_entry(delta: int) &up(mut state) -> () {
         state.total += delta
         Array::push(mut state.entries, delta)
-    }
-
-    fn total() &up(ref state) -> int {
-        state.total
-    }
-
-    fn count() &up(ref state) -> int {
-        len(ref state.entries)
     }
 }
 
@@ -149,21 +141,17 @@ type LedgerHandle = .{
 
 fn new_ledger() &capture -> new LedgerHandle {
     let mut state = State.{ total: 0, entries: [] }
-    LedgerHandle.{ record: append_entry, total: ref total, count: ref count }
+    LedgerHandle.{
+        record: ^mut append_entry,
+        total: ref \-> state.total,
+        count: ref \-> len(ref state.entries),
+    }
 where
     type State = .{ var total: int, mut entries: []int }
 
     fn append_entry(delta: int) &up(mut state) -> () {
         state.total += delta
         Array::push(mut state.entries, delta)
-    }
-
-    fn total() &up(ref state) -> int {
-        state.total
-    }
-
-    fn count() &up(ref state) -> int {
-        len(ref state.entries)
     }
 }
 

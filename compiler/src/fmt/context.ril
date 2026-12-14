@@ -63,17 +63,17 @@ pub fn new_printer(
         arena: Docs::new_arena(),
     }
     PrinterHandle.{
-        source: ref get_source,
-        ast: ref get_ast,
-        tokens: ref get_tokens,
-        push_doc: ^mut do_push_doc,
-        concat_docs: ^mut do_concat_docs,
-        has_comment_in: ref do_has_comment_in,
+        source: ref \-> st.source,
+        ast: ref \-> st.ast,
+        tokens: ref \-> st.tokens,
+        push_doc: ^mut \doc -> Docs::push_node(mut st.arena, doc),
+        concat_docs: ^mut \ref parts -> Docs::concat(mut st.arena, ref parts),
+        has_comment_in: ref \s, e -> Comments::has_comment_in(ref st.comments, s, e),
         emit_leading: ^mut do_emit_leading,
         emit_trailing_on_line: ^mut do_emit_trailing_on_line,
         take_trailing_directive: ^mut do_take_trailing_directive,
         emit_dangling: ^mut do_emit_dangling,
-        render: ref do_render,
+        render: ref \root -> Docs::render(ref st.arena, root),
     }
 where
     type PrinterState = .{
@@ -82,30 +82,6 @@ where
         tokens: TokenIndex,
         mut comments: CommentStore,
         mut arena: DocArena,
-    }
-
-    fn get_source() &up(ref st) -> SourceFile {
-        st.source
-    }
-
-    fn get_ast() &up(ref st) -> Ast {
-        st.ast
-    }
-
-    fn get_tokens() &up(ref st) -> TokenIndex {
-        st.tokens
-    }
-
-    fn do_push_doc(doc: Doc) &up(mut st) -> DocId {
-        Docs::push_node(mut st.arena, doc)
-    }
-
-    fn do_concat_docs(ref parts: []DocId) &up(mut st) -> DocId {
-        Docs::concat(mut st.arena, ref parts)
-    }
-
-    fn do_has_comment_in(start_byte: int, end_byte: int) &up(ref st) -> bool {
-        Comments::has_comment_in(ref st.comments, start_byte, end_byte)
     }
 
     fn do_emit_leading(before_byte: int, allow_initial_blank: bool)
@@ -126,10 +102,6 @@ where
         &up(mut st)
         -> new (DocId, bool) {
         Comments::emit_dangling(mut st.comments, mut st.arena, before_byte, has_preceding_items)
-    }
-
-    fn do_render(root: DocId) &up(ref st) -> str {
-        Docs::render(ref st.arena, root)
     }
 }
 
