@@ -288,6 +288,7 @@ pub type TypeField = .{
     ty: TypeId,
     default: ?ExprId,
     attrs: []ExprId,
+    is_method: bool,
 }
 
 -- Open or named rest tail in a record type pattern (`..` or `..R`).

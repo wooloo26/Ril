@@ -537,6 +537,7 @@ pub struct TypeField {
     pub ty: TypeId,
     pub default: Option<ExprId>,
     pub attrs: Vec<ExprId>,
+    pub is_method: bool,
 }
 
 #[derive(Clone, Debug)]

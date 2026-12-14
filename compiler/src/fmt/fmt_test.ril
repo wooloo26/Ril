@@ -376,3 +376,18 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
     assert(String::contains(diff, "-l12\n+L12\n"))
     Testing::eq(Fmt::unified_diff("pkg/same.ril", old_text, old_text), "")
 }
+
+meta(Testing::Test)
+fn formats_record_fn_method_fields_and_preserves_classic_style() -> () {
+    let src = lines([
+        "pub type Handle = .{{",
+        "    fn tag() -> str,",
+        "    fn read(path: str) &up(ref) -> !<bytes, str>,",
+        "    fn write(path: str, data: bytes) &up(^mut) -> !<(), str>,",
+        "    var fn step(delta: int) &up(mut) -> (),",
+        "    ref classic_read: fn(str) &up(ref) -> int,",
+        "    ^mut classic_write: fn(int) &up -> (),",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(src), src)
+}

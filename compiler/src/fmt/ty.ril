@@ -293,7 +293,7 @@ pkg fn print_refinement_pred(pred: RefinementPred) @Fmt -> DocId {
     }
 }
 
-pkg fn print_obligations(ob: Obligations) @Fmt -> DocId {
+pkg fn print_obligations(ob: Obligations, method_up_mode: Mode = Mode::Plain) @Fmt -> DocId {
     if ob.open_effects && !ob.direct_open_effects && ob.open_state && len(ob.effects) == 0 &&
         len(ob.state) == 0 {
         return Context::text("@&")
@@ -315,7 +315,7 @@ pkg fn print_obligations(ob: Obligations) @Fmt -> DocId {
         push_spaced(mut parts, Context::text("&"))
     }
     recur 0..len(ob.state) as i {
-        let clause_doc = print_state_clause(ob.state[i])
+        let clause_doc = print_state_clause(ob.state[i], method_up_mode)
         push_spaced(mut parts, clause_doc)
         recur(i + 1)
     }
@@ -435,13 +435,17 @@ fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
     }
 }
 
-fn print_state_clause(clause: StateClause) @Fmt -> DocId {
+fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
     match clause.kind {
         StateKind::Share -> Context::text("&^mut")
         StateKind::Capture -> Context::text("&capture")
         StateKind::Environment -> {
             if len(clause.bindings) == 0 {
-                return Context::text("&up")
+                return match method_up_mode {
+                    Mode::Mut -> Context::text("&up(mut)")
+                    Mode::Shared -> Context::text("&up(^mut)")
+                    _ -> Context::text("&up")
+                }
             }
             let mut items: []SpannedDoc = []
             recur 0..len(clause.bindings) as i {
@@ -705,14 +709,28 @@ fn print_record_type(
             Array::push(mut fparts, Context::text(vis_str))
             Array::push(mut fparts, Context::text(" "))
         }
-        Array::push(mut fparts, print_storage(f.storage, true))
-        Array::push(mut fparts, Context::text(f.name.value))
-        let sep = if Context::is_bare_refinement(f.ty) { " " } else { ": " }
-        Array::push(mut fparts, Context::text(sep))
-        Array::push(mut fparts, print_type(f.ty))
-        if let Some(def) = f.default {
-            Array::push(mut fparts, Context::text(" = "))
-            Array::push(mut fparts, FmtExpr::print_expr(def))
+        if f.is_method {
+            if f.storage.variable {
+                Array::push(mut fparts, Context::text("var "))
+            }
+            Array::push(mut fparts, Context::text("fn "))
+            Array::push(mut fparts, Context::text(f.name.value))
+            if let TypeNode::Callable(sig) = Arena::ty(Fmt::ast(), f.ty).value {
+                Array::push(
+                    mut fparts,
+                    Decl::print_signature_parts(sig, f.name.span.end, f.storage.mode),
+                )
+            }
+        } else {
+            Array::push(mut fparts, print_storage(f.storage, true))
+            Array::push(mut fparts, Context::text(f.name.value))
+            let sep = if Context::is_bare_refinement(f.ty) { " " } else { ": " }
+            Array::push(mut fparts, Context::text(sep))
+            Array::push(mut fparts, print_type(f.ty))
+            if let Some(def) = f.default {
+                Array::push(mut fparts, Context::text(" = "))
+                Array::push(mut fparts, FmtExpr::print_expr(def))
+            }
         }
         Array::push(
             mut items,

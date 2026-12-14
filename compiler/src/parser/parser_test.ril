@@ -3,6 +3,7 @@
 use std/string
 use std/testing
 use pkg/ast/arena
+use pkg/ast/ids::(Mode)
 use pkg/ast/nodes::(Expr, StmtKind, TypeDefinition, TypeNode)
 use pkg/diag::(Code)
 use pkg/lexer
@@ -331,4 +332,67 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
     ])
     let ast = parse_ok(37, text, FileKind::Module)
     Testing::eq(len(Arena::items(ast)), 2)
+}
+
+meta(Testing::Test)
+fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
+    let valid_src = lines([
+        "type Handle = .{{",
+        "    fn tag() -> str,",
+        "    fn read(key: str) &up(ref) -> int,",
+        "    fn write(key: str, val: int) &up(^mut) -> (),",
+        "    var fn step(n: int) &up(mut) -> (),",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(38, valid_src, FileKind::Module)
+    let items = Arena::items(ast)
+    assert(len(items) == 1)
+    let StmtKind::TypeDeclStmt(decl) = Arena::stmt(ast, items[0]).value.kind else {
+        Testing::fail("expected TypeDeclStmt")
+        return ()
+    }
+    let TypeDefinition::Data(ty_id) = decl.definition else {
+        Testing::fail("expected Data type definition")
+        return ()
+    }
+    let TypeNode::Record(fields, _) = Arena::ty(ast, ty_id).value else {
+        Testing::fail("expected Record type")
+        return ()
+    }
+    assert(len(fields) == 4)
+    Testing::eq(fields[0].is_method, true)
+    Testing::eq(fields[0].storage.mode, Mode::Plain)
+    Testing::eq(fields[1].is_method, true)
+    Testing::eq(fields[1].storage.mode, Mode::Ref)
+    Testing::eq(fields[2].is_method, true)
+    Testing::eq(fields[2].storage.mode, Mode::Shared)
+    Testing::eq(fields[3].is_method, true)
+    Testing::eq(fields[3].storage.variable, true)
+    Testing::eq(fields[3].storage.mode, Mode::Mut)
+
+    Testing::eq(
+        parse_err_code(39, "type B = .{{ ^mut fn f() &up(^mut) -> () }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(40, "type B = .{{ fn f() &up -> () }}\n", FileKind::Module),
+        Code::E0538,
+    )
+    Testing::eq(
+        parse_err_code(41, "type B = .{{ fn f() &up(x) -> () }}\n", FileKind::Module),
+        Code::E0538,
+    )
+    Testing::eq(
+        parse_err_code(42, "type B = .{{ fn f() & -> () }}\n", FileKind::Module),
+        Code::E0547,
+    )
+    Testing::eq(
+        parse_err_code(43, "type B(.{{ fn f() -> int = g }})\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(44, "type B = fn() &up(^mut) -> ()\n", FileKind::Module),
+        Code::E0538,
+    )
 }

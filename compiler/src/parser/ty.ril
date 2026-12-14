@@ -3,14 +3,17 @@
 
 -- Type expression, refinement, and pattern-type parsing for the self-hosted Ril parser.
 
-use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, RepVisibility, TypeId)
+use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, RepVisibility, StateKind, TypeId)
 use pkg/ast/nodes
 use pkg/ast/nodes::(
     ArrayLen,
     Expr,
     FieldTail,
+    Obligations,
     Path,
     RefinementPred,
+    Signature,
+    StateClause,
     Storage,
     SumVariantPattern,
     TypeField,
@@ -973,28 +976,12 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                         "write 'sub' or 'pkg' before 'var' or access mode",
                     ))
                 }
-                let name = State::parse_name(Some(Word::Value), false)?
-                let ty = if !pattern && State::is_text("|>") {
-                    parse_guard_only_type()?
+                let field = if State::is_text("fn") {
+                    parse_record_method_field(pattern, attrs, visibility, storage)?
                 } else {
-                    State::require_text(":")?
-                    parse_type_expr(pattern)?
+                    parse_record_data_field(pattern, attrs, visibility, storage)?
                 }
-                State::skip_lines()
-                let cur_t = State::text()
-                if cur_t == "@" || cur_t == "&" {
-                    return Err(Diag::error(
-                        Code::E0333,
-                        State::cur_span(),
-                        "field effect/state belongs on a callable type",
-                    ))
-                }
-                let default = if !pattern && State::eat_text("=") {
-                    Some(ParseExpr::parse_expr()?)
-                } else {
-                    None
-                }
-                Array::push(mut fields, TypeField.{ name, visibility, storage, ty, default, attrs })
+                Array::push(mut fields, field)
                 State::skip_lines()
                 if State::eat_text(",") {
                     State::skip_lines()
@@ -1005,6 +992,170 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     }
     State::close_delim("}}")?
     Ok(TypeNode::Record(fields, tail))
+}
+
+fn parse_record_data_field(
+    pattern: bool,
+    attrs: []ExprId,
+    visibility: RepVisibility,
+    storage: Storage,
+) @Parser -> new !<TypeField, Diagnostic> {
+    let name = State::parse_name(Some(Word::Value), false)?
+    let ty = if !pattern && State::is_text("|>") {
+        parse_guard_only_type()?
+    } else {
+        State::require_text(":")?
+        parse_type_expr(pattern)?
+    }
+    State::skip_lines()
+    let cur_t = State::text()
+    if cur_t == "@" || cur_t == "&" {
+        return Err(Diag::error(
+            Code::E0333,
+            State::cur_span(),
+            "field effect/state belongs on a callable type",
+        ))
+    }
+    let default = if !pattern && State::eat_text("=") {
+        Some(ParseExpr::parse_expr()?)
+    } else {
+        None
+    }
+    Ok(TypeField.{ name, visibility, storage, ty, default, attrs, is_method: false })
+}
+
+fn parse_record_method_field(
+    pattern: bool,
+    attrs: []ExprId,
+    visibility: RepVisibility,
+    storage: Storage,
+) @Parser -> new !<TypeField, Diagnostic> {
+    let fn_span = State::cur_span()
+    if pattern {
+        return Err(Diag::error(
+            Code::E0120,
+            fn_span,
+            "method field syntax is not supported in record type patterns; use `name: fn(...) -> ...`",
+        ))
+    }
+    if storage.mode != Mode::Plain || storage.mode_path != None || storage.slot_path != None ||
+        (!storage.variable && storage.keyword_span != None) {
+        let bad_span = storage.mode_span ?? storage.keyword_span ?? fn_span
+        return Err(Diag::error(
+            Code::E0120,
+            bad_span,
+            "record `fn` method fields take their access mode from `&up(ref)`, `&up(mut)`, or `&up(^mut)` instead of a leading mode prefix",
+        ))
+    }
+    let _ = State::bump_span()
+    let name = State::parse_name(Some(Word::Value), false)?
+    let sig = Decl::parse_signature(false, true, false, true)?
+    let ty_end = State::last_span()
+    if sig.obligations.open_state {
+        return Err(Diag::error(
+            Code::E0547,
+            Spans::join(fn_span, ty_end),
+            "record `fn` method fields cannot use open `&` or `@&` state clauses; declare explicit `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+        ))
+    }
+    let (field_mode, field_mode_span, new_state) = normalize_method_up_clauses(
+        storage.mode,
+        storage.mode_span,
+        sig.obligations.state,
+    )?
+    State::skip_lines()
+    let cur_t = State::text()
+    if cur_t == "@" || cur_t == "&" {
+        return Err(Diag::error(
+            Code::E0333,
+            State::cur_span(),
+            "field effect/state belongs on a callable type",
+        ))
+    }
+    if State::is_text("=") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "record `fn` method fields cannot declare default values",
+        ))
+    }
+    let field_storage = Storage::(.{
+        mode: field_mode,
+        mode_span: field_mode_span,
+        ..storage::_,
+    })
+    let new_obs = Obligations::(.{ state: new_state, ..sig.obligations::_ })
+    let new_sig = Signature.{ obligations: new_obs, ..sig }
+    let ty = Parser::add_ty(Spans::join(fn_span, ty_end), TypeNode::Callable(new_sig))
+    Ok(TypeField.{
+        name,
+        visibility,
+        storage: field_storage,
+        ty,
+        default: None,
+        attrs,
+        is_method: true,
+    })
+}
+
+fn normalize_method_up_clauses(
+    init_mode: Mode,
+    init_mode_span: ?Span,
+    clauses: []StateClause,
+) -> new !<(Mode, ?Span, []StateClause), Diagnostic> {
+    var field_mode = init_mode
+    var field_mode_span = init_mode_span
+    var up_count = 0
+    let mut out: []StateClause = []
+    recur 0..len(clauses) as si {
+        let clause = clauses[si]
+        if clause.kind != StateKind::Environment {
+            Array::push(mut out, clause)
+            recur(si + 1)
+        }
+        up_count += 1
+        if up_count > 1 {
+            return Err(Diag::error(
+                Code::E0538,
+                clause.span,
+                "duplicate `&up(...)` clause on record `fn` method field",
+            ))
+        }
+        if len(clause.bindings) != 1 {
+            return Err(Diag::error(
+                Code::E0538,
+                clause.span,
+                "record `fn` method field `&up` requires an explicit mode: `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+            ))
+        }
+        let (up_storage, up_path) = clause.bindings[0]
+        let valid_mode = up_storage.mode == Mode::Ref || up_storage.mode == Mode::Mut ||
+            up_storage.mode == Mode::Shared
+        if len(up_path.segments) > 0 || up_storage.variable || !valid_mode {
+            return Err(Diag::error(
+                Code::E0538,
+                clause.span,
+                "record `fn` method field `&up(...)` only accepts `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+            ))
+        }
+        field_mode = up_storage.mode
+        field_mode_span = Some(up_storage.mode_span ?? clause.span)
+        let next_bindings: [](Storage, Path) = if up_storage.mode == Mode::Ref {
+            clause.bindings
+        } else {
+            []
+        }
+        Array::push(
+            mut out,
+            StateClause.{
+                kind: clause.kind,
+                bindings: next_bindings,
+                span: clause.span,
+            },
+        )
+        recur(si + 1)
+    }
+    Ok(field_mode, field_mode_span, out)
 }
 
 fn try_parse_mapped_record_body() @Parser -> new !<?TypeNode, Diagnostic> {

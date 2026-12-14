@@ -183,7 +183,11 @@ pkg fn print_meta_attrs(
     Context::concat(ref parts)
 }
 
-pkg fn print_signature_parts(sig: Signature, params_search_start: int) @Fmt -> DocId {
+pkg fn print_signature_parts(
+    sig: Signature,
+    params_search_start: int,
+    method_up_mode: Mode = Mode::Plain,
+) @Fmt -> DocId {
     let mut param_items: []SpannedDoc = []
     recur 0..len(sig.params) as i {
         let p = sig.params[i]
@@ -200,7 +204,7 @@ pkg fn print_signature_parts(sig: Signature, params_search_start: int) @Fmt -> D
     )
 
     let mut tail_parts: []DocId = []
-    let ob_doc = Ty::print_obligations(sig.obligations)
+    let ob_doc = Ty::print_obligations(sig.obligations, method_up_mode)
     if ob_doc != Docs::EMPTY {
         Array::push(mut tail_parts, Context::line())
         Array::push(mut tail_parts, ob_doc)

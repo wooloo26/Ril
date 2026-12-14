@@ -599,10 +599,20 @@ impl Parser<'_> {
         parameter_types: bool,
         is_ctl: bool,
     ) -> Result<Signature> {
+        self.signature_with_method_up(named, parameter_types, is_ctl, false)
+    }
+
+    pub(super) fn signature_with_method_up(
+        &mut self,
+        named: bool,
+        parameter_types: bool,
+        is_ctl: bool,
+        allow_method_up: bool,
+    ) -> Result<Signature> {
         self.open("(", ")", Layout::List)?;
         let params = self.list(")", |p| p.parameter(named, parameter_types))?;
         let params_close_span = self.last;
-        let obligations = self.obligations()?;
+        let obligations = self.obligations_inner(allow_method_up)?;
         self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         let arrow_span = self.require("->")?.span;
         self.skip_lines();
@@ -706,6 +716,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn obligations(&mut self) -> Result<Obligations> {
+        self.obligations_inner(false)
+    }
+
+    fn obligations_inner(&mut self, allow_method_up: bool) -> Result<Obligations> {
         let mut obligations = Obligations::default();
         loop {
             self.continue_lines(|rest| {
@@ -773,7 +787,20 @@ impl Parser<'_> {
                     self.open("(", ")", Layout::List)?;
                     self.list(")", |p| {
                         let storage = p.storage(false)?;
-                        let path = if p.is(")") && storage.mode == Mode::Ref {
+                        let mode_only = kind == StateKind::Environment
+                            && (p.is(")") || p.is(","))
+                            && !storage.variable
+                            && storage.keyword_span.is_none()
+                            && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Shared);
+                        let path = if mode_only {
+                            if !allow_method_up && matches!(storage.mode, Mode::Mut | Mode::Shared)
+                            {
+                                return Err(p.error(
+                                    Code::E0538,
+                                    storage.mode_span.unwrap_or(p.last),
+                                    "`&up(mut)` and `&up(^mut)` are only allowed on record `fn` method fields; use `&up` on callable types",
+                                ));
+                            }
                             crate::syntax::Path {
                                 span: p.last,
                                 segments: Vec::new(),

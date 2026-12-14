@@ -4645,3 +4645,120 @@ where
         st.count
     }
 }
+
+-- @case record_fn_method_fields_cover_plain_ref_mut_shared_and_effect_with compile-pass
+eff Counter {
+    fn bump(delta: int) -> ()
+    fn read() -> int
+}
+
+type CounterHandle = .{
+    fn tag() -> str,
+    fn bump(delta: int) &up(^mut) -> (),
+    fn read() &up(ref) -> int,
+    var fn hook(delta: int) -> (),
+}
+
+type MutStep = .{
+    fn step(delta: int) &up(mut) -> (),
+}
+
+type SealedMethods(.{
+    sub fn hidden(x: int) &up(ref) -> int,
+    fn bump(delta: int) &up(^mut) -> (),
+})
+
+fn make_counter() &capture -> new CounterHandle {
+    let mut state = Cell.{ count: 0 }
+    CounterHandle.{
+        tag,
+        bump: ^mut bump,
+        read: ref read,
+        hook: \_delta -> (),
+    }
+where
+    fn tag() -> str { "counter" }
+    fn bump(delta: int) &up(mut state) -> () { state.count += delta }
+    fn read() &up(ref state) -> int { state.count }
+}
+
+fn run_mut_step(mut m: MutStep) -> () {
+    m.step(1)
+}
+
+fn use_counter() -> int {
+    let mut h = make_counter()
+    assert(h.tag() == "counter")
+    h.hook = \_delta -> ()
+    h.hook(2)
+    with {
+        Counter = mut h
+        Counter::bump(5)
+        Counter::read()
+    }
+}
+
+-- @case record_fn_method_field_up_mut_forbids_ref_call compile-fail E0520
+type MutStep = .{
+    fn step(delta: int) &up(mut) -> (),
+}
+fn bad_ref_call(ref m: MutStep) -> () {
+    m.step(1)
+    -- ^ E0520
+}
+
+-- @case record_fn_method_field_up_mut_rejects_writer_capture compile-fail E0510
+type MutMethod = .{
+    fn bump(delta: int) &up(mut) -> (),
+}
+fn bad_mut_method() &capture -> new MutMethod {
+    let mut state = Cell.{ count: 0 }
+    MutMethod.{ bump }
+    --          ^ E0510
+where
+    fn bump(delta: int) &up(mut state) -> () { state.count += delta }
+}
+
+-- @case record_fn_method_field_rejects_leading_mode_prefix compile-fail E0120
+type BadLeading = .{
+    ^mut fn bump(delta: int) &up(^mut) -> (),
+    -- ^ E0120
+}
+
+-- @case record_fn_method_field_rejects_bare_up compile-fail E0538
+type BadBareUp = .{
+    fn bump(delta: int) &up -> (),
+    --                  ^ E0538
+}
+
+-- @case record_fn_method_field_rejects_named_up compile-fail E0538
+type BadNamedUp = .{
+    fn bump(delta: int) &up(state) -> (),
+    --                  ^ E0538
+}
+
+-- @case record_fn_method_field_rejects_open_state compile-fail E0547
+type BadOpenState = .{
+    fn bump(delta: int) & -> (),
+    -- ^ E0547
+}
+
+-- @case record_fn_method_field_rejects_default_value compile-fail E0120
+fn zero() -> int { 0 }
+type BadDefault(.{
+    fn get() -> int = zero,
+    --              ^ E0120
+})
+
+-- @case record_fn_method_field_rejected_in_type_pattern compile-fail E0120
+meta fn check_pat<T>() -> bool {
+    meta match <T> {
+        <.{ fn read() -> int }> -> true
+        --  ^ E0120
+        _ -> false
+    }
+}
+
+-- @case standalone_callable_type_rejects_up_mut_and_shared compile-fail E0538
+type BadStandalone = fn(int) &up(^mut) -> ()
+--                               ^ E0538

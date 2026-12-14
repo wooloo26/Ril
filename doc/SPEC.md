@@ -534,18 +534,31 @@ assert(get_id(cfg::_ |> \_ -> .{ id: 1 }) == 1)
   - At construction (`ServerCfg::(.{ host: "ril.dev" })`), explicit fields evaluate left-to-right first, then omitted defaults in declaration order.
 
 - **Field refinements (`|>`)**: Record fields may omit `: BaseType` when a leading `|> Pred` uniquely determines the concrete base type (`.{ port |> Between<1, 65535> = 8080, retries |> Nat = 3, slot |> 0..16 = 0 }`).
+- **Method-field sugar (`fn name(...) ... -> T`)**: Inside a record type (not in `<...>` type patterns, `E0120`), `[var] fn name(params) [annots] -> ReturnType` is parser-level sugar for a callable field whose field access mode is carried by its `&up(...)` clause:
+  - Omitted `&up(...)` desugars to a plain field `name: fn(params) [annots] -> ReturnType`.
+  - `&up(ref)` desugars to `ref name: fn(params) &up(ref) -> ReturnType`.
+  - `&up(mut)` desugars to `mut name: fn(params) &up -> ReturnType`.
+  - `&up(^mut)` desugars to `^mut name: fn(params) &up -> ReturnType`.
+  - Leading access modes (`ref`/`mut`/`^mut`/`via`/`let`, `E0120`), default values (`= expr`, `E0120`), open `&`/`@&` (`E0547`), and bare `&up`, named `&up(x)`, or duplicate `&up(...)` (`E0538`) are rejected. Both named (`delta: int`) and positional (`int`) parameter types are supported.
 
 ```ebnf
-RecordType      ::= ".{" [ RecordFieldList ] "}"
-RecordFieldList ::= RecordTail
-                  | RecordField { "," RecordField } [ "," RecordTail ] [ "," ]
-RecordField     ::= { MetaAttr } [ RepVisibility ] [ RecordFieldMode ] FieldLabel ( ":" TypeExpression | StaticProof { StaticProof } ) [ "=" Expression ]
-RepVisibility   ::= "sub" | "pkg"
-RecordFieldMode ::= MemberMode | "via" | [ StorageModeExpression ] StorageModeExpression | "var" StorageModeExpression | StorageModeExpression ( "mut" | "^mut" | "ref" )
-FieldLabel      ::= ValueName
-RecordTail      ::= ".." [ PascalCase ]
-MemberMode      ::= "var" [ "mut" | "^mut" | "ref" ]
-                  | "mut" | "^mut" | "ref"
+RecordType          ::= ".{" [ RecordFieldList ] "}"
+RecordFieldList     ::= RecordTail
+                      | RecordField { "," RecordField } [ "," RecordTail ] [ "," ]
+RecordField         ::= RecordMethodField
+                      | { MetaAttr } [ RepVisibility ] [ RecordFieldMode ] FieldLabel ( ":" TypeExpression | StaticProof { StaticProof } ) [ "=" Expression ]
+RecordMethodField   ::= { MetaAttr } [ RepVisibility ] [ "var" ] "fn" FieldLabel "(" [ ParameterTypeList ] ")" [ MethodCallableAnnot ] "->" ReturnType
+MethodCallableAnnot ::= EffectAnnot [ "@" | "@fn" ] [ MethodStateAnnot ]
+                      | ( "@" | "@fn" ) [ MethodStateAnnot ]
+                      | MethodStateAnnot
+MethodStateAnnot    ::= MethodStateClause { MethodStateClause }
+MethodStateClause   ::= "&up(" ( "ref" | "mut" | "^mut" ) ")" | "&^mut" | "&capture" | ReturnDependencyGroup
+RepVisibility       ::= "sub" | "pkg"
+RecordFieldMode     ::= MemberMode | "via" | [ StorageModeExpression ] StorageModeExpression | "var" StorageModeExpression | StorageModeExpression ( "mut" | "^mut" | "ref" )
+FieldLabel          ::= ValueName
+RecordTail          ::= ".." [ PascalCase ]
+MemberMode          ::= "var" [ "mut" | "^mut" | "ref" ]
+                      | "mut" | "^mut" | "ref"
 ```
 
 ### Array, Map, Set, and Tuple Types
@@ -1866,7 +1879,7 @@ test_contained_sources()
 
 The compiler infers complete effects and provenance for every callable body:
 - **Named `fn` definitions**: Spell exact unhandled `@Eff` (`E0612`, unused `@Eff` fails `E0626`), minimal state/provenance clauses (`&^mut`, `&capture`, `&up(...)`, `&return(...)` — `E0510` missing, `E0529` excessive), and exact return modes (`-> new T`, `-> ref(x) T`, `-> ^mut(x) T` — `E0544`/`E0528`/`E0546`) unless encapsulated by `via`/`infer`. Named `fn`s returning a `new` `SharedObject` declare `-> new T` (`E0544`).
-- **Form separation (`E0538`)**: `&up` and `&up(ref)` appear only on `CallableType`; concrete `&up(x)` appears only on local named `fn`s (`E0538`).
+- **Form separation (`E0538`)**: `&up` and `&up(ref)` appear on `CallableType`; `&up(mut)` and `&up(^mut)` appear only on record `fn` method fields (desugaring to `mut`/`^mut` field storage plus `&up`); concrete `&up(x)` appears only on local named `fn`s (`E0538`).
 - **Anonymous closures (`\... -> ...`)**: Infer their exact callable signature. Closures cannot capture linear `ctl(...)` continuations (`E0625`). Written `@Eff` / `&State` / `: Type` annotations constrain inference.
 
 #### Closed, Open, and Polymorphic Effect and State Sets

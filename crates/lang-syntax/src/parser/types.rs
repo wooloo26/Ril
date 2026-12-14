@@ -4,7 +4,7 @@ use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
     syntax::{
         ArrayLen, Expr, ExprId, FieldTail, GenericArg, GenericParam, LiteralKind, Mode,
-        RefinementPred, Storage, SumVariantPattern, Type, TypeField, TypeId,
+        RefinementPred, StateKind, Storage, SumVariantPattern, Type, TypeField, TypeId,
     },
 };
 
@@ -1335,6 +1335,108 @@ impl Parser<'_> {
                     "write 'sub' or 'pkg' before 'var' or access mode",
                 ));
             }
+            if self.is("fn") {
+                let fn_span = self.current().span;
+                if pattern {
+                    return Err(self.error(
+                        Code::E0120,
+                        fn_span,
+                        "method field syntax is not supported in record type patterns; use `name: fn(...) -> ...`",
+                    ));
+                }
+                if storage.mode != Mode::Plain
+                    || storage.mode_path.is_some()
+                    || storage.slot_path.is_some()
+                    || (!storage.variable && storage.keyword_span.is_some())
+                {
+                    return Err(self.error(
+                        Code::E0120,
+                        storage.mode_span.or(storage.keyword_span).unwrap_or(fn_span),
+                        "record `fn` method fields take their access mode from `&up(ref)`, `&up(mut)`, or `&up(^mut)` instead of a leading mode prefix",
+                    ));
+                }
+                self.bump();
+                let name = self.name(Some(Word::Value), false)?;
+                let mut sig = self.signature_with_method_up(false, true, false, true)?;
+                let ty_end = self.last;
+                if sig.obligations.open_state {
+                    return Err(self.error(
+                        Code::E0547,
+                        fn_span.join(ty_end),
+                        "record `fn` method fields cannot use open `&` or `@&` state clauses; declare explicit `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+                    ));
+                }
+                let mut field_storage = storage;
+                let mut up_count = 0usize;
+                for clause in &mut sig.obligations.state {
+                    if clause.kind != StateKind::Environment {
+                        continue;
+                    }
+                    up_count += 1;
+                    if up_count > 1 {
+                        return Err(self.error(
+                            Code::E0538,
+                            clause.span,
+                            "duplicate `&up(...)` clause on record `fn` method field",
+                        ));
+                    }
+                    let [(up_storage, up_path)] = clause.bindings.as_slice() else {
+                        return Err(self.error(
+                            Code::E0538,
+                            clause.span,
+                            "record `fn` method field `&up` requires an explicit mode: `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+                        ));
+                    };
+                    if !up_path.segments.is_empty()
+                        || up_storage.variable
+                        || !matches!(up_storage.mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                    {
+                        return Err(self.error(
+                            Code::E0538,
+                            clause.span,
+                            "record `fn` method field `&up(...)` only accepts `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+                        ));
+                    }
+                    field_storage.mode = up_storage.mode;
+                    field_storage.mode_span = up_storage.mode_span.or(Some(clause.span));
+                    if matches!(up_storage.mode, Mode::Mut | Mode::Shared) {
+                        clause.bindings.clear();
+                    }
+                }
+                self.skip_lines();
+                if matches!(self.text(), "@" | "&") {
+                    return Err(self.error(
+                        Code::E0333,
+                        self.current().span,
+                        "field effect/state belongs on a callable type",
+                    ));
+                }
+                if self.is("=") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "record `fn` method fields cannot declare default values",
+                    ));
+                }
+                let ty = self
+                    .ast
+                    .add_ty(fn_span.join(ty_end), Type::Callable(Box::new(sig)));
+                fields.push(TypeField {
+                    name,
+                    visibility,
+                    storage: field_storage,
+                    ty,
+                    default: None,
+                    attrs,
+                    is_method: true,
+                });
+                self.skip_lines();
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_lines();
+                continue;
+            }
             let name = self.name(Some(Word::Value), false)?;
             let ty = if !pattern && self.is("|>") {
                 self.guard_only_type()?
@@ -1362,6 +1464,7 @@ impl Parser<'_> {
                 ty,
                 default,
                 attrs,
+                is_method: false,
             });
             self.skip_lines();
             if !self.eat(",") {
