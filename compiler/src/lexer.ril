@@ -744,116 +744,161 @@ fn recover_after_error(before: int) @Lexer -> () {
     }
 }
 
+type LexerHandle = .{
+    ^mut source: fn() &up -> SourceFile,
+    ^mut pos: fn() &up -> int,
+    ^mut set_pos: fn(int) &up -> (),
+    ^mut emit: fn(Kind, int) &up -> (),
+    ^mut emit_trivia: fn(TriviaKind, int) &up -> (),
+    ^mut top_mode: fn() &up -> new ?LexMode,
+    ^mut push_mode: fn(LexMode) &up -> (),
+    ^mut pop_mode: fn() &up -> new ?LexMode,
+    ^mut set_top_mode: fn(LexMode) &up -> (),
+    ^mut finish: fn() &up -> new ([]Token, []Trivia),
+}
+
+fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
+    let mut st = LexerState.{
+        source,
+        pos: 0,
+        tokens: [],
+        trivia: [],
+        modes: [],
+    }
+    LexerHandle.{
+        source: ^mut get_source,
+        pos: ^mut get_pos,
+        set_pos: ^mut set_pos,
+        emit: ^mut emit,
+        emit_trivia: ^mut emit_trivia,
+        top_mode: ^mut top_mode,
+        push_mode: ^mut push_mode,
+        pop_mode: ^mut pop_mode,
+        set_top_mode: ^mut set_top_mode,
+        finish: ^mut finish,
+    }
+where
+    type LexerState = .{
+        source: SourceFile,
+        var pos: int,
+        mut tokens: []Token,
+        mut trivia: []Trivia,
+        mut modes: []LexMode,
+    }
+
+    fn get_source() &up(^mut st) -> SourceFile {
+        st.source
+    }
+
+    fn get_pos() &up(^mut st) -> int {
+        st.pos
+    }
+
+    fn set_pos(p: int) &up(^mut st) -> () {
+        st.pos = p
+    }
+
+    fn emit(kind: Kind, start: int) &up(^mut st) -> () {
+        let end = st.pos
+        let n = len(ref st.tokens)
+        let tight_left = if n > 0 {
+            let prev = st.tokens[n - 1]
+            prev.span.end == start && prev.kind != Kind::Newline
+        } else {
+            false
+        }
+        Array::push(
+            mut st.tokens,
+            Token::(.{
+                kind,
+                span: Spans::span(st.source, start, end),
+                tight_left,
+            }),
+        )
+    }
+
+    fn emit_trivia(kind: TriviaKind, start: int) &up(^mut st) -> () {
+        Array::push(
+            mut st.trivia,
+            Trivia::(.{
+                kind,
+                span: Spans::span(st.source, start, st.pos),
+            }),
+        )
+    }
+
+    fn top_mode() &up(^mut st) -> new ?LexMode {
+        let n = len(ref st.modes)
+        if n > 0 {
+            match st.modes[n - 1] {
+                LexMode::String(s) -> Some(LexMode::String(s))
+                LexMode::Interpolation(s, b, ne) -> Some(LexMode::Interpolation(s, b, ne))
+            }
+        } else {
+            None
+        }
+    }
+
+    fn push_mode(mode: LexMode) &up(^mut st) -> () {
+        Array::push(mut st.modes, mode)
+    }
+
+    fn pop_mode() &up(^mut st) -> new ?LexMode {
+        Array::pop(mut st.modes)
+    }
+
+    fn set_top_mode(mode: LexMode) &up(^mut st) -> () {
+        let n = len(ref st.modes)
+        if n > 0 {
+            st.modes[n - 1] = mode
+        }
+    }
+
+    fn finish() &up(^mut st) -> new ([]Token, []Trivia) {
+        (st.tokens[0..len(ref st.tokens)], st.trivia[0..len(ref st.trivia)])
+    }
+}
+
 -- Lexes `source` with full error recovery, returning tokens, trivia, and diagnostics.
 pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
     let mut diagnostics: []Diagnostic = []
     let max_steps = 2 * len(source.data) + 1
-    let final_st = {
-        let mut st = LexerState.{
-            source,
-            pos: 0,
-            tokens: [],
-            trivia: [],
-            modes: [],
-        }
-        with {
-            Lexer = .{
-                source: ^mut \-> st.source,
-                pos: ^mut \-> st.pos,
-                set_pos: ^mut \p -> { st.pos = p },
-                emit: ^mut \kind, start -> {
-                    let end = st.pos
-                    let n = len(ref st.tokens)
-                    let tight_left = if n > 0 {
-                        let prev = st.tokens[n - 1]
-                        prev.span.end == start && prev.kind != Kind::Newline
-                    } else {
-                        false
-                    }
-                    Array::push(
-                        mut st.tokens,
-                        Token::(.{
-                            kind,
-                            span: Spans::span(st.source, start, end),
-                            tight_left,
-                        }),
-                    )
-                },
-                emit_trivia: ^mut \kind, start -> {
-                    Array::push(
-                        mut st.trivia,
-                        Trivia::(.{
-                            kind,
-                            span: Spans::span(st.source, start, st.pos),
-                        }),
-                    )
-                },
-                top_mode: ^mut \-> {
-                    let n = len(ref st.modes)
-                    if n > 0 {
-                        match st.modes[n - 1] {
-                            LexMode::String(s) -> Some(LexMode::String(s))
-                            LexMode::Interpolation(s, b, ne) ->
-                                Some(LexMode::Interpolation(s, b, ne))
-                        }
-                    } else {
-                        None
-                    }
-                },
-                push_mode: ^mut \mode -> Array::push(mut st.modes, mode),
-                pop_mode: ^mut \-> Array::pop(mut st.modes),
-                set_top_mode: ^mut \mode -> {
-                    let n = len(ref st.modes)
-                    if n > 0 {
-                        st.modes[n - 1] = mode
-                    }
-                },
-            }
-            recur 0..max_steps as step {
-                if !is_eof() {
-                    let before = Lexer::pos()
-                    let res = match Lexer::top_mode() {
-                        Some(LexMode::String(_)) -> scan_string_mode()
-                        _ -> scan_code_mode()
-                    }
-                    if let Err(diag) = res {
-                        Array::push(mut diagnostics, diag)
-                        recover_after_error(before)
-                    }
-                    recur(step + 1)
+    let mut scanner = new_lexer(source)
+    with {
+        Lexer = mut scanner
+        recur 0..max_steps as step {
+            if !is_eof() {
+                let before = Lexer::pos()
+                let res = match Lexer::top_mode() {
+                    Some(LexMode::String(_)) -> scan_string_mode()
+                    _ -> scan_code_mode()
                 }
-            } else {
-                ()
-            }
-            recur 0..max_steps as i {
-                if let Some(mode) = Lexer::pop_mode() {
-                    let (code, start, msg) = match mode {
-                        LexMode::String(s) -> (Code::E0107, s, "unterminated string")
-                        LexMode::Interpolation(s, ..) -> (Code::E0112, s, "unclosed interpolation")
-                    }
-                    Array::push(mut diagnostics, make_err(code, start, msg))
-                    recur(i + 1)
+                if let Err(diag) = res {
+                    Array::push(mut diagnostics, diag)
+                    recover_after_error(before)
                 }
-            } else {
-                ()
+                recur(step + 1)
             }
-            Lexer::emit(Kind::Eof, Lexer::pos())
+        } else {
+            ()
         }
-        st
-    where
-        type LexerState = .{
-            source: SourceFile,
-            var pos: int,
-            mut tokens: []Token,
-            mut trivia: []Trivia,
-            mut modes: []LexMode,
+        recur 0..max_steps as i {
+            if let Some(mode) = Lexer::pop_mode() {
+                let (code, start, msg) = match mode {
+                    LexMode::String(s) -> (Code::E0107, s, "unterminated string")
+                    LexMode::Interpolation(s, ..) -> (Code::E0112, s, "unclosed interpolation")
+                }
+                Array::push(mut diagnostics, make_err(code, start, msg))
+                recur(i + 1)
+            }
+        } else {
+            ()
         }
+        Lexer::emit(Kind::Eof, Lexer::pos())
     }
-    LexOutput::(.{
-        tokens: final_st.tokens,
-        trivia: final_st.trivia,
-        diagnostics,
-    })
+    -- lint: allow(may_diverge) -- LexerHandle::finish snapshots finished token/trivia slices
+    let (tokens, trivia) = scanner.finish()
+    LexOutput::(.{ tokens, trivia, diagnostics })
 }
 
 -- Lexes `source`, returning the first diagnostic on lexical failure.
