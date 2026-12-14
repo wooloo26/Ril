@@ -96,11 +96,9 @@ where
 
 -- Executes `action` with `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> infer T {
-    with Console = .{
-        print: print_raw,
-        eprint: eprint_raw,
-        read_stdin_bytes: read_stdin_bytes_raw,
-    }
+    with Console::print = print_raw
+    with Console::eprint = eprint_raw
+    with Console::read_stdin_bytes = read_stdin_bytes_raw
     action()
 }
 
