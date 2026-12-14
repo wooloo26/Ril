@@ -1,0 +1,681 @@
+use crate::{
+    RootId,
+    pred::{Atom, ProofAtom, ProofPred},
+};
+
+use super::Dbm;
+
+impl<R: RootId> Dbm<R> {
+    pub fn entails(&self, pred: &ProofPred<Atom<R>>) -> bool {
+        if self.entails_direct(pred) {
+            return true;
+        }
+        if self.clauses.is_empty() {
+            return false;
+        }
+        let mut goal_atoms = Vec::new();
+        pred.any_atom(&mut |a| {
+            if !goal_atoms.contains(a) {
+                goal_atoms.push(a.clone());
+            }
+            false
+        });
+        let mut tried = 0usize;
+        for clause in &self.clauses {
+            if tried >= 8 {
+                break;
+            }
+            if !goal_atoms.is_empty()
+                && !clause
+                    .iter()
+                    .any(|d| d.any_atom(&mut |a| goal_atoms.contains(a)))
+            {
+                continue;
+            }
+            tried += 1;
+            let all_entail = clause.iter().all(|disjunct| {
+                let mut branch = self.clone();
+                branch.clauses.clear();
+                branch.assume(disjunct);
+                branch.entails_direct(pred)
+            });
+            if all_entail {
+                return true;
+            }
+        }
+        // Depth-1 sign split (`u <= -1` vs `u >= 1`) for `u != 0` in `non_equal`
+        // when `u` appears in active clauses (e.g., `NonZero` unlocking sign-guarded `%` / `AbsOf`).
+        if !self.non_equal.is_empty() {
+            let mut sign_tried = 0usize;
+            for &(a, b, k) in &self.non_equal {
+                if sign_tried >= 4 {
+                    break;
+                }
+                let nz_idx = if k == 0 && a == 0 {
+                    b
+                } else if k == 0 && b == 0 {
+                    a
+                } else {
+                    continue;
+                };
+                let Some(atom) = self.atoms.get(nz_idx) else {
+                    continue;
+                };
+                if !self.clauses_mention_any(atom, &Atom::Zero) {
+                    continue;
+                }
+                sign_tried += 1;
+                let neg_pred = ProofPred::diff_le(Some(atom.clone()), None, -1);
+                let pos_pred = ProofPred::diff_le(None, Some(atom.clone()), -1);
+                let mut b_neg = self.clone();
+                b_neg.assume(&neg_pred);
+                if !b_neg.entails_direct(pred) {
+                    continue;
+                }
+                let mut b_pos = self.clone();
+                b_pos.assume(&pos_pred);
+                if b_pos.entails_direct(pred) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn entails_direct(&self, pred: &ProofPred<Atom<R>>) -> bool {
+        if self.unsat {
+            return true;
+        }
+        match pred {
+            ProofPred::True => true,
+            ProofPred::False => false,
+            ProofPred::DiffLe { lhs, rhs, bound } => self.entails_le(
+                lhs.as_ref().unwrap_or(&Atom::Zero),
+                rhs.as_ref().unwrap_or(&Atom::Zero),
+                *bound,
+            ),
+            ProofPred::DiffNe { lhs, rhs, offset } => self.entails_ne(
+                lhs.as_ref().unwrap_or(&Atom::Zero),
+                rhs.as_ref().unwrap_or(&Atom::Zero),
+                *offset,
+            ),
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => {
+                if *negated {
+                    self.entails_not_diff_eq(target, hi, lo, *bonus)
+                } else {
+                    self.entails_diff_eq(target, hi, lo, *bonus)
+                }
+            }
+            ProofPred::Contains {
+                container,
+                key,
+                negated,
+            } => {
+                if *negated {
+                    self.entails_not_contains(container, key)
+                } else {
+                    self.entails_contains(container, key)
+                }
+            }
+            ProofPred::Bool { atom, negated } => self.entails_bool_atom(atom, !*negated),
+            ProofPred::IsTag {
+                target,
+                tag,
+                negated,
+            } => {
+                if *negated {
+                    self.entails_not_tag(target, tag)
+                } else {
+                    self.entails_is_tag(target, tag)
+                }
+            }
+            ProofPred::LinLe { .. } => self.entails_via_simplex(pred),
+            ProofPred::MulLe { a, b, rhs, negated } => {
+                if *negated {
+                    false
+                } else {
+                    self.entails_mul_le(a, b, rhs)
+                }
+            }
+            ProofPred::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                if *negated {
+                    false
+                } else {
+                    self.entails_mul_eq(factors, rhs)
+                }
+            }
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => self.entails_float_bound(atom, *constraint, rhs.as_ref(), *negated),
+            ProofPred::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => {
+                if self.entails_le(hi, lo, 0) {
+                    return true;
+                }
+                if let Atom::Val(place) = container {
+                    self.entails_forall(place, lo, hi, pred)
+                } else {
+                    false
+                }
+            }
+            ProofPred::And(ps) => ps.iter().all(|p| self.entails_direct(p)),
+            ProofPred::Or(ps) => {
+                if ps.iter().any(|p| self.entails_direct(p)) {
+                    return true;
+                }
+                // Bounded refutation for disjunctive goals (e.g., `0 <= x <= 1 |= x == 0 || x == 1`).
+                let mut budget = 8usize;
+                pred.try_negate()
+                    .is_some_and(|neg| self.is_refuted(&neg, &mut budget))
+            }
+        }
+    }
+
+    /// Checks whether `self ∧ assumption |= goal`, splitting disjunctive assumptions with a bounded budget.
+    pub fn entails_under(
+        &self,
+        assumption: &ProofPred<Atom<R>>,
+        goal: &ProofPred<Atom<R>>,
+    ) -> bool {
+        let mut dbm = self.clone();
+        let mut queue = vec![assumption.clone()];
+        preds_entail_rec(&mut dbm, &mut queue, goal, 8)
+    }
+
+    fn is_refuted(&self, neg_pred: &ProofPred<Atom<R>>, budget: &mut usize) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if *budget == 0 {
+            return false;
+        }
+        match neg_pred {
+            ProofPred::True => false,
+            ProofPred::False => true,
+            ProofPred::DiffLe { .. }
+            | ProofPred::DiffNe { .. }
+            | ProofPred::DiffEq3 { .. }
+            | ProofPred::Contains { .. }
+            | ProofPred::Bool { .. }
+            | ProofPred::IsTag { .. }
+            | ProofPred::LinLe { .. }
+            | ProofPred::MulLe { .. }
+            | ProofPred::MulEq { .. }
+            | ProofPred::FloatBound { .. }
+            | ProofPred::Forall { .. } => {
+                *budget -= 1;
+                let mut copy = self.clone();
+                copy.assume(neg_pred);
+                copy.unsat
+            }
+            ProofPred::And(ps) => {
+                // Split into non-Or parts first, then branch on first Or.
+                let mut copy = self.clone();
+                let mut ors = Vec::new();
+                for p in ps {
+                    if matches!(p, ProofPred::Or(_)) {
+                        ors.push(p);
+                    } else {
+                        copy.assume(p);
+                        if copy.unsat {
+                            return true;
+                        }
+                    }
+                }
+                if let Some((first_or, rest)) = ors.split_first() {
+                    let ProofPred::Or(alts) = first_or else {
+                        unreachable!()
+                    };
+                    let rest_vec: Vec<ProofPred<Atom<R>>> = rest.iter().copied().cloned().collect();
+                    alts.iter().all(|alt| {
+                        let mut sub = rest_vec.clone();
+                        sub.push(alt.clone());
+                        copy.is_refuted(&ProofPred::and(sub), budget)
+                    })
+                } else {
+                    copy.unsat
+                }
+            }
+            ProofPred::Or(ps) => ps.iter().all(|p| self.is_refuted(p, budget)),
+        }
+    }
+
+    pub fn entails_le(&self, lhs: &Atom<R>, rhs: &Atom<R>, bound: i128) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if lhs == rhs {
+            return 0 <= bound;
+        }
+        // Implicit axiom: `0 - Len(_) <= 0` even if atom is not yet registered.
+        if matches!(lhs, Atom::Zero)
+            && matches!(rhs, Atom::Len(_) | Atom::EntryLen(_))
+            && bound >= 0
+        {
+            return true;
+        }
+        let (Some(u), Some(v)) = (self.atom_idx(lhs), self.atom_idx(rhs)) else {
+            return false;
+        };
+        if self.get(u, v).is_some_and(|c| c <= bound) {
+            return true;
+        }
+        if !self.lin_le.is_empty() || !self.sum_le.is_empty() || !self.diff_eq.is_empty() {
+            return self.entails_via_simplex(&ProofPred::diff_le(
+                (u != 0).then(|| lhs.clone()),
+                (v != 0).then(|| rhs.clone()),
+                bound,
+            ));
+        }
+        false
+    }
+
+    fn is_loop_invariant_atom(
+        atom: &Atom<R>,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        match atom {
+            Atom::Zero | Atom::EntryVal(_) | Atom::EntryLen(_) | Atom::LoopBound(_) => true,
+            Atom::Val(p) | Atom::Len(p) => !varying_roots.contains(&p.root),
+            _ => false,
+        }
+    }
+
+    fn is_term_lower_bounded(
+        &self,
+        idx: usize,
+        coeff: i128,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        if self
+            .atoms
+            .get(idx)
+            .is_some_and(|atom| Self::is_loop_invariant_atom(atom, varying_roots))
+        {
+            return true;
+        }
+        if coeff > 0 {
+            self.get(0, idx).is_some()
+        } else {
+            self.get(idx, 0).is_some()
+        }
+    }
+
+    /// Returns `true` iff `lhs` has a finite loop-invariant upper bound (via direct DBM edge,
+    /// `sum_le`, or general `lin_le` where all remaining terms are loop-invariant or lower-bounded).
+    pub fn has_upper_bound_atom(
+        &self,
+        lhs: &Atom<R>,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let Some(u) = self.atom_idx(lhs) else {
+            return false;
+        };
+        for (v, atom) in self.atoms.iter().enumerate() {
+            if v != u
+                && Self::is_loop_invariant_atom(atom, varying_roots)
+                && self.get(u, v).is_some()
+            {
+                return true;
+            }
+        }
+        for &(a, b, c, _k) in &self.sum_le {
+            // a + b <= c + k
+            if a == u
+                && self.is_term_lower_bounded(b, 1, varying_roots)
+                && self.is_term_lower_bounded(c, -1, varying_roots)
+            {
+                return true;
+            }
+            if b == u
+                && self.is_term_lower_bounded(a, 1, varying_roots)
+                && self.is_term_lower_bounded(c, -1, varying_roots)
+            {
+                return true;
+            }
+        }
+        for (terms, _rhs) in &self.lin_le {
+            if terms.iter().any(|&(idx, coeff)| idx == u && coeff > 0)
+                && terms.iter().all(|&(idx, coeff)| {
+                    idx == u || self.is_term_lower_bounded(idx, coeff, varying_roots)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` iff `lhs` has a finite loop-invariant lower bound (e.g., `lhs >= const`,
+    /// `lhs >= lo`, or via `sum_le` / `lin_le` against loop-invariant or lower-bounded terms).
+    pub fn has_lower_bound_atom(
+        &self,
+        lhs: &Atom<R>,
+        varying_roots: &std::collections::HashSet<R>,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let Some(u) = self.atom_idx(lhs) else {
+            return false;
+        };
+        for (v, atom) in self.atoms.iter().enumerate() {
+            if v != u
+                && Self::is_loop_invariant_atom(atom, varying_roots)
+                && self.get(v, u).is_some()
+            {
+                return true;
+            }
+        }
+        for &(a, b, c, _k) in &self.sum_le {
+            // a + b <= c + k => c >= a + b - k
+            if c == u
+                && self.is_term_lower_bounded(a, 1, varying_roots)
+                && self.is_term_lower_bounded(b, 1, varying_roots)
+            {
+                return true;
+            }
+        }
+        for (terms, _rhs) in &self.lin_le {
+            if terms.iter().any(|&(idx, coeff)| idx == u && coeff < 0)
+                && terms.iter().all(|&(idx, coeff)| {
+                    idx == u || self.is_term_lower_bounded(idx, coeff, varying_roots)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns local root definitions whose `Atom::Len(Place::local(root))` is proved `<= 0`
+    /// (i.e. empty collection) in this DBM state.
+    pub fn zero_len_roots(&self) -> Vec<R> {
+        if self.unsat {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (idx, atom) in self.atoms.iter().enumerate() {
+            if let Atom::Len(place) = atom
+                && place.path.is_empty()
+                && self.get(idx, 0).is_some_and(|c| c <= 0)
+            {
+                out.push(place.root);
+            }
+        }
+        out
+    }
+
+    pub fn entails_ne(&self, lhs: &Atom<R>, rhs: &Atom<R>, offset: i128) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if lhs == rhs {
+            return 0 != offset;
+        }
+        if offset
+            .checked_sub(1)
+            .is_some_and(|km1| self.entails_le(lhs, rhs, km1))
+        {
+            return true;
+        }
+        if offset
+            .checked_neg()
+            .and_then(|nk| nk.checked_sub(1))
+            .is_some_and(|nkm1| self.entails_le(rhs, lhs, nkm1))
+        {
+            return true;
+        }
+        let (Some(u), Some(v)) = (self.atom_idx(lhs), self.atom_idx(rhs)) else {
+            return false;
+        };
+        Self::canonical_ne(u, v, offset).is_some_and(|entry| self.non_equal.contains(&entry))
+    }
+
+    // Convenience queries
+    pub fn lb(&self, atom: &Atom<R>) -> Option<i128> {
+        if *atom == Atom::Zero {
+            return Some(0);
+        }
+        if let Some(idx) = self.atom_idx(atom) {
+            return self.get(0, idx).and_then(|c| c.checked_neg());
+        }
+        if matches!(
+            atom,
+            Atom::Len(_) | Atom::EntryLen(_) | Atom::Proof(ProofAtom::Len(_))
+        ) {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    pub fn ub(&self, atom: &Atom<R>) -> Option<i128> {
+        if *atom == Atom::Zero {
+            return Some(0);
+        }
+        self.atom_idx(atom).and_then(|idx| self.get(idx, 0))
+    }
+
+    pub fn exact(&self, atom: &Atom<R>) -> Option<i128> {
+        let lo = self.lb(atom)?;
+        let hi = self.ub(atom)?;
+        (lo == hi).then_some(lo)
+    }
+
+    pub fn diff_ub(&self, lhs: &Atom<R>, rhs: &Atom<R>) -> Option<i128> {
+        if lhs == rhs {
+            return Some(0);
+        }
+        if matches!(lhs, Atom::Zero) && matches!(rhs, Atom::Len(_) | Atom::Proof(ProofAtom::Len(_)))
+        {
+            return Some(
+                self.atom_idx(rhs)
+                    .and_then(|v| self.get(0, v))
+                    .map_or(0, |c| c.min(0)),
+            );
+        }
+        let (Some(u), Some(v)) = (self.atom_idx(lhs), self.atom_idx(rhs)) else {
+            return None;
+        };
+        self.get(u, v)
+    }
+
+    pub fn is_nonzero(&self, atom: &Atom<R>) -> bool {
+        self.entails_ne(atom, &Atom::Zero, 0)
+    }
+
+    pub fn is_nonneg(&self, atom: &Atom<R>) -> bool {
+        self.entails_le(&Atom::Zero, atom, 0)
+    }
+
+    pub fn is_pos(&self, atom: &Atom<R>) -> bool {
+        self.entails_le(&Atom::Zero, atom, -1)
+    }
+}
+
+/// Checks whether a conjunction of `assumptions` semantically entails `target` over difference logic
+pub fn preds_entail(assumptions: &[ProofPred<ProofAtom>], target: &ProofPred<ProofAtom>) -> bool {
+    let mapped_assumptions: Vec<ProofPred<Atom<()>>> = assumptions
+        .iter()
+        .filter_map(|p| p.map_atoms(&mut |a| Some(Atom::Proof(a.clone()))))
+        .collect();
+    let Some(mapped_target) = target.map_atoms(&mut |a| Some(Atom::Proof(a.clone()))) else {
+        return false;
+    };
+    let mut dbm: Dbm<()> = Dbm::new();
+    let mut queue: Vec<ProofPred<Atom<()>>> = mapped_assumptions;
+    preds_entail_rec(&mut dbm, &mut queue, &mapped_target, 8)
+}
+
+fn preds_entail_rec<R: RootId>(
+    dbm: &mut Dbm<R>,
+    queue: &mut Vec<ProofPred<Atom<R>>>,
+    target: &ProofPred<Atom<R>>,
+    or_budget: usize,
+) -> bool {
+    if dbm.unsat {
+        return true;
+    }
+    while let Some(pred) = queue.pop() {
+        match pred {
+            ProofPred::True => {}
+            ProofPred::False => return true,
+            ProofPred::DiffLe { lhs, rhs, bound } => {
+                let u = lhs.unwrap_or(Atom::Zero);
+                let v = rhs.unwrap_or(Atom::Zero);
+                dbm.add_le(u, v, bound);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::DiffNe { lhs, rhs, offset } => {
+                let u = lhs.unwrap_or(Atom::Zero);
+                let v = rhs.unwrap_or(Atom::Zero);
+                dbm.add_ne(u, v, offset);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => {
+                if negated {
+                    if dbm.entails_diff_eq(&target, &hi, &lo, bonus) {
+                        dbm.unsat = true;
+                        return true;
+                    }
+                } else {
+                    dbm.add_diff_eq(target, hi, lo, bonus);
+                    if dbm.unsat {
+                        return true;
+                    }
+                }
+            }
+            ProofPred::Contains {
+                container,
+                key,
+                negated,
+            } => {
+                if negated {
+                    dbm.add_not_contains(container, key);
+                } else {
+                    dbm.add_contains(container, key);
+                }
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::Bool { atom, negated } => {
+                dbm.add_bool_atom(atom, !negated);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::IsTag {
+                target,
+                tag,
+                negated,
+            } => {
+                if negated {
+                    dbm.add_not_tag(target, tag);
+                } else {
+                    dbm.add_is_tag(target, tag);
+                }
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::LinLe { terms, bound } => {
+                dbm.add_lin_le(&terms, bound);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::MulLe { a, b, rhs, negated } => {
+                if !negated {
+                    dbm.add_mul_le(a, b, rhs);
+                } else if dbm.entails_mul_le(&a, &b, &rhs) {
+                    dbm.unsat = true;
+                    return true;
+                }
+            }
+            ProofPred::MulEq {
+                factors,
+                rhs,
+                negated,
+            } => {
+                if !negated {
+                    dbm.add_mul_eq(&factors, rhs);
+                } else if dbm.entails_mul_eq(&factors, &rhs) {
+                    dbm.unsat = true;
+                    return true;
+                }
+            }
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => {
+                dbm.add_float_bound(atom, constraint, rhs.as_ref(), negated);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::Forall {
+                container,
+                lo,
+                hi,
+                pred,
+            } => {
+                if let Atom::Val(place) = container {
+                    dbm.add_forall(place, lo, hi, *pred);
+                }
+            }
+            ProofPred::And(items) => {
+                queue.extend(items);
+            }
+            ProofPred::Or(items) => {
+                if or_budget == 0 || items.len() > 8 {
+                    continue;
+                }
+                if !queue.is_empty() && queue.iter().any(|p| !matches!(p, ProofPred::Or(_))) {
+                    queue.insert(0, ProofPred::Or(items));
+                    continue;
+                }
+                return items.into_iter().all(|branch| {
+                    let mut branch_dbm = dbm.clone();
+                    let mut branch_q = queue.clone();
+                    branch_q.push(branch);
+                    preds_entail_rec(&mut branch_dbm, &mut branch_q, target, or_budget - 1)
+                });
+            }
+        }
+    }
+    dbm.entails(target)
+}

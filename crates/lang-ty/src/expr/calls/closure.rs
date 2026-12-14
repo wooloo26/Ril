@@ -1,0 +1,488 @@
+use std::{collections::HashSet, sync::Arc};
+
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{self, ExprId, Mode};
+
+use crate::{
+    Callable, Parameter, Ty,
+    check::{Checker, Env, ImplicitExits, Phase, unknown_callable},
+};
+
+impl Checker<'_> {
+    fn infer_closure_result(
+        &mut self,
+        env: &Env,
+        body: Ty,
+        exits: ImplicitExits,
+        span: Span,
+    ) -> Ty {
+        let result = exits
+            .returns
+            .into_iter()
+            .fold(body, |result, (at, returned)| {
+                self.join(env, at, result, returned)
+            });
+        let result = self.normalize(&result);
+        if exits.errors.is_empty() && !exits.none {
+            return result;
+        }
+        if exits.none {
+            if exits.errors.is_empty() {
+                let fresh = self.fresh();
+                let target = self.make_option(fresh);
+                if self.fits(env, &result, &target) {
+                    return self.normalize(&target);
+                }
+            }
+        } else {
+            let mut errors = exits
+                .errors
+                .iter()
+                .map(|ty| self.normalize(ty))
+                .collect::<Vec<_>>();
+            let mut greatest = None;
+            // A candidate must dominate every error originating at a propagation site.
+            // Distinct nominal types with equal tag sets are still separate candidates.
+            while let Some(candidate) = errors.pop() {
+                if exits.errors.iter().all(|ty| {
+                    let ty = self.normalize(ty);
+                    ty == candidate || self.sum_subset(env, &ty, &candidate)
+                }) {
+                    if greatest
+                        .as_ref()
+                        .is_some_and(|previous| previous != &candidate)
+                    {
+                        greatest = None;
+                        break;
+                    }
+                    greatest = Some(candidate);
+                }
+            }
+            if let Some(error) = greatest {
+                let fresh = self.fresh();
+                let target = self.make_result(fresh, error);
+                if self.fits(env, &result, &target) {
+                    return self.normalize(&target);
+                }
+            }
+        }
+        self.error(
+            Code::E0344,
+            span,
+            "cannot infer a fallible closure result from these propagation sites",
+        );
+        Ty::Unknown
+    }
+
+    pub(in crate::expr) fn closure(
+        &mut self,
+        env: &Env,
+        (span, params): (Span, &[syntax::Parameter]),
+        obligations: &syntax::Obligations,
+        body: ExprId,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let expected_call = match expected.map(Ty::base_ty) {
+            Some(Ty::Callable(call)) => Some(call),
+            _ => None,
+        };
+        let expected_tf = if let Some(Ty::TypeFn { params, result }) = expected {
+            Some((params.as_slice(), result.as_ref()))
+        } else {
+            None
+        };
+        let mut local = env.clone();
+        // Closures may be invoked after outer live/var bindings are mutated; wipe all outer live facts.
+        local
+            .flow
+            .refinements
+            .options
+            .retain(|p, _| !self.locals.live.contains(&p.root));
+        local.flow.refinements.dbm.forget_matching(|a| match a {
+            crate::dbm::Atom::Val(p) | crate::dbm::Atom::Len(p) => {
+                self.locals.live.contains(&p.root)
+            }
+            _ => false,
+        });
+        local.flow.refinements.call_proofs.clear();
+        local.frame.recur_frame = None;
+        if params.iter().any(|param| param.mode == Mode::Via) {
+            local.flags.mode_scope = Some(true);
+        }
+        if env.ctx.phase == Phase::Runtime && params.iter().any(|param| param.is_meta) {
+            local.frame.staging_owner = Some(span);
+        }
+        local.fn_ctx_mut().expected_return = expected_call
+            .map(|sig| sig.result.clone())
+            .or_else(|| expected_tf.map(|(_, res)| res.clone()));
+        local.fn_ctx_mut().current_fn = None;
+        local.fn_ctx_mut().inferred_return = None;
+        local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
+        local.fn_ctx_mut().return_proofs.clear();
+        local.fn_ctx_mut().exit_where_proofs.clear();
+        local.fn_ctx_mut().active_handler_return_proofs = None;
+        let pending_cb_proofs =
+            std::mem::take(&mut self.proof_scratch.pending_closure_param_proofs);
+        let pending_handler = self.proof_scratch.pending_handler_proofs.take();
+        local.flags.checking_fn_tail = false;
+        local.frame.active_defers.clear();
+        let mut parameters = Vec::new();
+        let mut closure_param_ids: Vec<Option<lang_hir::DefinitionId>> = Vec::new();
+        let mut closure_explicit_guards: Vec<(usize, syntax::Path)> = Vec::new();
+        for (index, item) in params.iter().enumerate() {
+            if item.is_meta {
+                self.declare_meta_key(&mut local, item);
+            }
+            let expected_param = expected_call.and_then(|sig| sig.parameters.get(index));
+            let ty = if let Some(ty) = item.ty {
+                self.type_expr(&mut local, ty)
+            } else if let Some(first_guard) = item.guards.first() {
+                self.guard_return(&local, first_guard)
+            } else if let Some(param) = expected_param {
+                param.ty.clone()
+            } else if let Some(tf_param_ty) = expected_tf.and_then(|(ps, _)| ps.get(index)) {
+                tf_param_ty.clone()
+            } else {
+                self.fresh()
+            };
+            for guard in &item.guards {
+                closure_explicit_guards.push((index, guard.clone()));
+            }
+            if let Some(pattern) = item.pattern {
+                self.pattern(&mut local, pattern, &ty);
+                let mut ids = Vec::new();
+                self.collect_pattern_defs(&local, pattern, &mut ids);
+                closure_param_ids.push(if let [only] = ids.as_slice() {
+                    Some(*only)
+                } else {
+                    None
+                });
+                for id in &ids {
+                    if let Some(bound_ty) = self.bindings.get(id).cloned() {
+                        self.seed_type_invariants(
+                            &mut local,
+                            &crate::dbm::Place::local(*id),
+                            &bound_ty,
+                        );
+                    }
+                }
+                if let [param_id] = ids.as_slice() {
+                    for p in pending_cb_proofs.iter().filter(|p| p.cb_param_idx == index) {
+                        let mut scratch = local.flow.refinements.dbm.clone();
+                        let mut arg_vals = Vec::with_capacity(1 + p.extra.len());
+                        arg_vals.push(crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(
+                            *param_id,
+                        )));
+                        let mut ok = true;
+                        for opt in &p.extra {
+                            if let Some(a) = opt {
+                                if let Some(v) = self.eval_callee_guard_arg(
+                                    env,
+                                    p.def_file,
+                                    *a,
+                                    &p.formal_to_caller,
+                                ) {
+                                    arg_vals.push(v);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            } else {
+                                arg_vals.push(crate::proofs::ProofArgVal::Const(0));
+                            }
+                        }
+                        if ok
+                            && let Ok(Some(pred)) = self.lower_and_instantiate_proof(
+                                &local,
+                                &mut scratch,
+                                p.tf_id,
+                                &arg_vals,
+                            )
+                        {
+                            scratch.assume(&pred);
+                            scratch.forget_temps();
+                            local.flow.refinements.dbm = scratch;
+                        }
+                    }
+                }
+            } else if let Some(name) = &item.name {
+                self.define_name(name, ty.clone());
+                let resolved = self.resolve(name.span);
+                closure_param_ids.push(resolved);
+                if let Some(id) = resolved {
+                    self.seed_type_invariants(&mut local, &crate::dbm::Place::local(id), &ty);
+                }
+            } else {
+                closure_param_ids.push(None);
+            }
+            if let Some(default) = item.default {
+                if item.is_meta {
+                    let mut meta_env = local.clone();
+                    meta_env.ctx.phase = Phase::MetaValue;
+                    self.expect(&mut meta_env, default, &ty);
+                } else {
+                    self.expect(&mut local, default, &ty);
+                }
+            }
+            let is_wildcard = item.name.as_ref().is_some_and(|name| name.value == "_")
+                || item.pattern.is_some_and(|pat| {
+                    matches!(
+                        self.ast(env.ctx.file).pattern(pat).value,
+                        syntax::Pattern::Wildcard
+                    )
+                });
+            let mode = if item.mode == Mode::Plain
+                && is_wildcard
+                && expected_param.is_some_and(|param| {
+                    param.mode == Mode::New
+                        && matches!(self.normalize(&param.ty), Ty::Callable(c) if c.is_ctl)
+                }) {
+                Mode::New
+            } else {
+                item.mode
+            };
+            parameters.push(Parameter {
+                label: item.name.as_ref().map(|name| name.value.clone()),
+                mode,
+                ty,
+                optional: item.default.is_some(),
+                is_meta: item.is_meta,
+            });
+        }
+        if parameters.iter().any(|param| param.ty.has_via_members()) {
+            local.flags.mode_scope = Some(true);
+        }
+        // Check & seed explicit closure parameter proofs and collect them into `closure_preconditions`.
+        let mut closure_preconditions = Vec::new();
+        if !closure_explicit_guards.is_empty() {
+            let mut param_locals = std::collections::HashMap::new();
+            for (idx, opt_id) in closure_param_ids.iter().enumerate() {
+                if let Some(pid) = opt_id {
+                    param_locals.insert(
+                        *pid,
+                        crate::proofs::TfLocal::Place(crate::dbm::ProofPlace {
+                            param_idx: idx,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                    );
+                }
+            }
+            for (idx, guard) in &closure_explicit_guards {
+                if let Some(param) = parameters.get(*idx) {
+                    let norm_ty = self.normalize(&param.ty);
+                    self.check_guard(&mut local, guard, &norm_ty);
+                }
+                if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
+                    && let Some(Some(pid)) = closure_param_ids.get(*idx)
+                {
+                    let mut scratch = local.flow.refinements.dbm.clone();
+                    let mut arg_vals = Vec::with_capacity(1 + extra.len());
+                    arg_vals.push(crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(
+                        *pid,
+                    )));
+                    for opt in extra {
+                        arg_vals.push(crate::proofs::ast_arg_to_proof_val(opt));
+                    }
+                    if let Ok(Some(pred)) =
+                        self.lower_and_instantiate_proof(&local, &mut scratch, tf_id, &arg_vals)
+                    {
+                        scratch.assume(&pred);
+                        scratch.forget_temps();
+                        local.flow.refinements.dbm = scratch;
+                    }
+                }
+                let subject = crate::proofs::TfLocal::Place(crate::dbm::ProofPlace {
+                    param_idx: *idx,
+                    path: Vec::new(),
+                    is_entry: false,
+                });
+                closure_preconditions.push(self.export_single_guard(
+                    env.ctx.file,
+                    guard,
+                    subject,
+                    &param_locals,
+                    false,
+                ));
+            }
+        } else if let Some(exp_call) = expected_call {
+            self.seed_closure_expected_preconditions(&mut local, exp_call, &closure_param_ids);
+            closure_preconditions = exp_call.preconditions.clone();
+        }
+        if let Some(pending) = &pending_handler {
+            self.seed_handler_closure_proofs(&mut local, pending, &closure_param_ids);
+        }
+        let infer_result = local.fn_ctx.expected_return.is_none();
+        if infer_result {
+            local.fn_ctx_mut().inferred_return = Some(self.implicit_exits.len());
+            self.implicit_exits.push(ImplicitExits::default());
+        }
+        let target = local.fn_ctx.expected_return.clone();
+        let result = self.expr(&mut local, body, target.as_ref());
+        let closure_postconditions = if let Some(exp_call) = expected_call
+            && !exp_call.postconditions.is_empty()
+        {
+            self.verify_closure_expected_postconditions(&local, exp_call, &closure_param_ids, body);
+            exp_call.postconditions.clone()
+        } else {
+            self.summarize_closure_postconditions(&local, &closure_param_ids, body)
+        };
+        let result = if infer_result {
+            let exits = self.implicit_exits.pop().unwrap_or_else(|| {
+                lang_source::ice!("missing inference state for the current closure")
+            });
+            self.infer_closure_result(
+                &local,
+                result,
+                exits,
+                self.ast(env.ctx.file).expr(body).span,
+            )
+        } else {
+            result
+        };
+        let (effects, effect_vars) = if obligations.effects.is_empty() {
+            let mut used: Vec<_> = local
+                .flow
+                .effects
+                .effects_seen
+                .difference(&env.flow.effects.effects_seen)
+                .cloned()
+                .collect();
+            used.sort();
+            let mut vars: Vec<_> = local
+                .flow
+                .effects
+                .effect_vars_seen
+                .difference(&env.flow.effects.effect_vars_seen)
+                .copied()
+                .collect();
+            vars.sort();
+            (used, vars)
+        } else {
+            let row = self.effect_row_from_paths(&mut local, &obligations.effects);
+            (row.concrete, row.vars)
+        };
+        let open_effects = obligations.open_effects
+            || (!env.flow.effects.open_effects_seen && local.flow.effects.open_effects_seen);
+        let direct_open_effects = obligations.direct_open_effects
+            || (!open_effects
+                && !env.flow.effects.direct_open_effects_seen
+                && local.flow.effects.direct_open_effects_seen);
+        let mut mv = HashSet::new();
+        let mut rc = HashSet::new();
+        let mut ho = false;
+        self.collect_loop_mutations(&local, body, &mut mv, &mut rc, &mut ho);
+        let is_outer_live = |id: &lang_hir::DefinitionId| {
+            self.locals.live.contains(id) && {
+                let s = self.hir.definition(*id).name.span;
+                !(s.file == span.file && s.start >= span.start && s.end <= span.end)
+            }
+        };
+        let body_span = self.ast(env.ctx.file).expr(body).span;
+        let mutates_outer = mv.iter().any(is_outer_live)
+            || rc.iter().any(is_outer_live)
+            || (ho
+                && self
+                    .hir
+                    .references_within(body_span)
+                    .into_iter()
+                    .any(|(_, id)| is_outer_live(&id)));
+        let state = if mutates_outer {
+            vec![crate::StateClause::Up]
+        } else {
+            Vec::new()
+        };
+        let result_mode = match expected_call {
+            Some(exp) if exp.result_mode == Mode::New => Mode::New,
+            _ => Mode::Plain,
+        };
+        if env.ctx.phase == Phase::TypeEval
+            && expected_call.is_none()
+            && effects.is_empty()
+            && effect_vars.is_empty()
+            && !open_effects
+            && !direct_open_effects
+            && state.is_empty()
+        {
+            return Ty::TypeFn {
+                params: parameters.into_iter().map(|p| p.ty).collect(),
+                result: Box::new(result),
+            };
+        }
+        Ty::Callable(Arc::new(Callable {
+            parameters,
+            result,
+            result_mode,
+            effects,
+            effect_vars,
+            effect_infers: Vec::new(),
+            open_effects,
+            direct_open_effects,
+            state,
+            preconditions: closure_preconditions,
+            postconditions: closure_postconditions,
+            ..unknown_callable()
+        }))
+    }
+
+    pub(crate) fn collect_open_callback_effects_seen(
+        &mut self,
+        env: &mut Env,
+        formal_ty: &Ty,
+        actual_ty: &Ty,
+    ) {
+        let formal = self.normalize(formal_ty);
+        let actual = self.normalize(actual_ty);
+        match (&formal, &actual) {
+            (Ty::Callable(f), Ty::Callable(a)) if f.open_effects || f.direct_open_effects => {
+                for eff in a
+                    .effects
+                    .iter()
+                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                {
+                    if !f.effects.iter().any(|cov| self.effect_covers(cov, &eff)) {
+                        env.flow.effects.effects_seen.insert(eff);
+                    }
+                }
+                for &var in &a.effect_vars {
+                    if !f.effect_vars.contains(&var) {
+                        env.flow.effects.effect_vars_seen.insert(var);
+                    }
+                }
+                if a.open_effects {
+                    env.flow.effects.open_effects_seen = true;
+                } else if a.direct_open_effects {
+                    env.flow.effects.direct_open_effects_seen = true;
+                }
+            }
+            (Ty::Array(fm), Ty::Array(am)) => {
+                self.collect_open_callback_effects_seen(env, &fm.ty, &am.ty);
+            }
+            (Ty::Map(fk, fv), Ty::Map(ak, av)) => {
+                self.collect_open_callback_effects_seen(env, fk, ak);
+                self.collect_open_callback_effects_seen(env, &fv.ty, &av.ty);
+            }
+            (Ty::Tuple(fs), Ty::Tuple(as_)) => {
+                for (fm, am) in fs.iter().zip(as_) {
+                    self.collect_open_callback_effects_seen(env, &fm.ty, &am.ty);
+                }
+            }
+            (Ty::Record(ff, _), Ty::Record(af, _)) => {
+                for (k, fm) in ff {
+                    if let Some(am) = af.get(k) {
+                        self.collect_open_callback_effects_seen(env, &fm.ty, &am.ty);
+                    }
+                }
+            }
+            (Ty::Adt(fa), Ty::Adt(aa)) if fa.definition == aa.definition => {
+                for (fg, ag) in fa.arguments.iter().zip(&aa.arguments) {
+                    if let (crate::GenericValue::Type(ft), crate::GenericValue::Type(at)) = (fg, ag)
+                    {
+                        self.collect_open_callback_effects_seen(env, ft, at);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,784 @@
+mod analysis;
+mod jump;
+
+use std::collections::HashSet;
+
+use lang_hir::DefinitionId;
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{self, Expr, ExprId, Mode};
+
+use crate::{
+    Ty,
+    check::{Checker, Env},
+};
+
+impl Checker<'_> {
+    pub(in crate::expr) fn check_recur_loop(
+        &mut self,
+        env: &mut Env,
+        inits: &[syntax::RecurInit],
+        spec: &syntax::LoopSpec,
+        (allow_diverge, body, exit): (bool, ExprId, Option<ExprId>),
+        ctx: &mut super::ExprCheckCtx<'_>,
+    ) -> Ty {
+        let super::ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+        } = *ctx;
+        if allow_diverge && env.ctx.phase == crate::env::Phase::TypeEval {
+            self.error(
+                Code::E0810,
+                span,
+                "'recur @diverge' is not allowed inside erased type functions",
+            );
+        }
+        use crate::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
+        use crate::dbm::{Atom, Place};
+
+        let mut loop_env = Box::new(env.clone());
+        let mut slots = Vec::with_capacity(inits.len());
+        let mut init_constraints: Vec<(DefinitionId, ExprId)> = Vec::new();
+        let mut range_init_constraints: Vec<(
+            Option<DefinitionId>,
+            Option<DefinitionId>,
+            Atom,
+            Atom,
+        )> = Vec::new();
+        let mut loop_bound_ids: HashSet<u32> = HashSet::new();
+
+        for init in inits {
+            let pat_node = self.ast(env.ctx.file).pattern(init.pattern).clone();
+            let val_span = self.ast(env.ctx.file).expr(init.value).span;
+            let init_is_range = matches!(
+                self.ast(env.ctx.file).expr(init.value).value,
+                Expr::Range {
+                    start: Some(_),
+                    end: Some(_),
+                    ..
+                }
+            );
+            let single_cursor_binding = if init_is_range {
+                match &pat_node.value {
+                    syntax::Pattern::Binding(storage, name) => {
+                        Some((storage.clone(), name.clone(), None))
+                    }
+                    syntax::Pattern::Typed { pattern, ty } => {
+                        if let syntax::Pattern::Binding(storage, name) =
+                            &self.ast(env.ctx.file).pattern(*pattern).value
+                        {
+                            Some((storage.clone(), name.clone(), Some(*ty)))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            if let Some((storage, name, ann_ty_id)) = single_cursor_binding {
+                if storage.mode != Mode::Plain {
+                    self.error(
+                        Code::E0410,
+                        storage.mode_span.unwrap_or(pat_node.span),
+                        "access modes are not valid on integer recur range cursor",
+                    );
+                }
+                let Expr::Range {
+                    start: Some(s),
+                    end: Some(e),
+                    inclusive,
+                } = self.ast(env.ctx.file).expr(init.value).value
+                else {
+                    unreachable!();
+                };
+                self.expect(env, s, &Ty::Int);
+                self.expect(env, e, &Ty::Int);
+                let cursor_ty = if let Some(ty_id) = ann_ty_id {
+                    let ann = self.type_expr(env, ty_id);
+                    let norm = self.normalize(&ann);
+                    if norm.erased_base() != Ty::Int && norm != Ty::Unknown {
+                        self.error(
+                            Code::E0301,
+                            self.ast(env.ctx.file).ty(ty_id).span,
+                            "recur range cursor type annotation must be 'int' or an integer refinement",
+                        );
+                    }
+                    norm
+                } else {
+                    Ty::Int
+                };
+                let mut d = loop_env.flow.refinements.dbm.clone();
+                let a_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, s);
+                let b_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, e);
+                let (lo_id, lo_snap) = d.fresh_loop_bound();
+                loop_bound_ids.insert(lo_id);
+                d.add_le(lo_snap.clone(), a_0.clone(), 0);
+                d.add_le(a_0, lo_snap.clone(), 0);
+                let (hi_id, hi_snap) = d.fresh_loop_bound();
+                loop_bound_ids.insert(hi_id);
+                d.add_le(hi_snap.clone(), b_0.clone(), 0);
+                d.add_le(b_0, hi_snap.clone(), 0);
+                loop_env.flow.refinements.dbm = d;
+                self.define_name(&name, cursor_ty.clone());
+                let lo_def = self.resolve(name.span);
+                range_init_constraints.push((lo_def, None, lo_snap.clone(), hi_snap.clone()));
+                if let Some(ld) = lo_def {
+                    self.seed_ty_refinements(&mut loop_env, &Place::local(ld), &cursor_ty);
+                }
+                slots.push(RecurSlot {
+                    is_range: Some(RecurRangeSlot {
+                        inclusive,
+                        single_cursor: true,
+                        lo_def,
+                        lo_name: Some(name.value.clone()),
+                        hi_def: None,
+                        hi_name: None,
+                        init_lo: lo_snap,
+                        init_hi: hi_snap,
+                    }),
+                    ty: cursor_ty,
+                    simple_def: lo_def,
+                    simple_name: Some(name.value),
+                    acyclic_structural: false,
+                });
+                continue;
+            }
+
+            match &pat_node.value {
+                syntax::Pattern::RangeBind { lo, hi, inclusive } => {
+                    let val_expr = self.ast(env.ctx.file).expr(init.value).value.clone();
+                    let (init_lo, init_hi) = match val_expr {
+                        Expr::Range {
+                            start: Some(s),
+                            end: Some(e),
+                            inclusive: init_inc,
+                        } => {
+                            if init_inc != *inclusive {
+                                self.error(
+                                    Code::E0301,
+                                    pat_node.span,
+                                    "recur range pattern inclusiveness ('..' vs '..=') must match initializer",
+                                );
+                            }
+                            self.expect(env, s, &Ty::Int);
+                            self.expect(env, e, &Ty::Int);
+                            let mut d = loop_env.flow.refinements.dbm.clone();
+                            let a_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, s);
+                            let b_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, e);
+                            let (lo_id, lo_snap) = d.fresh_loop_bound();
+                            loop_bound_ids.insert(lo_id);
+                            d.add_le(lo_snap.clone(), a_0.clone(), 0);
+                            d.add_le(a_0, lo_snap.clone(), 0);
+                            let (hi_id, hi_snap) = d.fresh_loop_bound();
+                            loop_bound_ids.insert(hi_id);
+                            d.add_le(hi_snap.clone(), b_0.clone(), 0);
+                            d.add_le(b_0, hi_snap.clone(), 0);
+                            loop_env.flow.refinements.dbm = d;
+                            (lo_snap, hi_snap)
+                        }
+                        _ => {
+                            self.error(
+                                Code::E0301,
+                                val_span,
+                                "range pattern 'lo..hi' requires a bounded range initializer 'a..b' or 'a..=b'",
+                            );
+                            let mut d = loop_env.flow.refinements.dbm.clone();
+                            let (lo_id, a_0) = d.fresh_loop_bound();
+                            let (hi_id, b_0) = d.fresh_loop_bound();
+                            loop_bound_ids.insert(lo_id);
+                            loop_bound_ids.insert(hi_id);
+                            loop_env.flow.refinements.dbm = d;
+                            (a_0, b_0)
+                        }
+                    };
+                    self.define_name(lo, Ty::Int);
+                    let lo_def = self.resolve(lo.span);
+                    self.define_name(hi, Ty::Int);
+                    let hi_def = self.resolve(hi.span);
+                    range_init_constraints.push((lo_def, hi_def, init_lo.clone(), init_hi.clone()));
+                    slots.push(RecurSlot {
+                        is_range: Some(RecurRangeSlot {
+                            inclusive: *inclusive,
+                            single_cursor: false,
+                            lo_def,
+                            lo_name: Some(lo.value.clone()),
+                            hi_def,
+                            hi_name: Some(hi.value.clone()),
+                            init_lo,
+                            init_hi,
+                        }),
+                        ty: Ty::Int,
+                        simple_def: None,
+                        simple_name: None,
+                        acyclic_structural: false,
+                    });
+                }
+                syntax::Pattern::Typed {
+                    pattern: inner,
+                    ty: ty_id,
+                } => {
+                    let ann_ty = self.type_expr(env, *ty_id);
+                    let val_ty = self.expr(env, init.value, Some(&ann_ty));
+                    self.require(env, val_span, &val_ty, &ann_ty);
+                    let norm_ann = self.normalize(&ann_ty);
+                    if !env.flags.shadow && matches!(norm_ann, Ty::Refined(..) | Ty::Literal(_)) {
+                        self.verify_ty_refinements(
+                            env,
+                            init.value,
+                            &norm_ann,
+                            val_span,
+                            "recur initial value does not satisfy state refinement",
+                        );
+                    }
+                    if !matches!(norm_ann, Ty::Unknown | Ty::Never) {
+                        let shape = self.pattern_shape(env, *inner, &norm_ann);
+                        if self.useful(env, &[shape], crate::coverage::Shape::Any, &norm_ann) {
+                            self.error(
+                                Code::E0345,
+                                self.ast(env.ctx.file).pattern(*inner).span,
+                                "recur state pattern must be irrefutable",
+                            );
+                        }
+                    }
+                    self.pattern(&mut loop_env, *inner, &norm_ann);
+                    let (slot_mode, simple_def, simple_name) =
+                        if let syntax::Pattern::Binding(storage, name) =
+                            &self.ast(env.ctx.file).pattern(*inner).value
+                        {
+                            (
+                                storage.mode,
+                                self.resolve(name.span),
+                                Some(name.value.clone()),
+                            )
+                        } else {
+                            (Mode::Plain, None, None)
+                        };
+                    if let Some(d) = simple_def {
+                        if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
+                            self.locals.live.insert(d);
+                            if slot_mode == Mode::Shared {
+                                self.locals.shared_live.insert(d);
+                            }
+                            if self.is_value_ty(env, &norm_ann) {
+                                self.error(
+                                    Code::E0410,
+                                    self.ast(env.ctx.file).pattern(*inner).span,
+                                    "access modes require a shared object type",
+                                );
+                            } else if matches!(slot_mode, Mode::Mut | Mode::Shared | Mode::Via)
+                                && self.is_let_type_ty(env, &norm_ann)
+                            {
+                                self.error(
+                                    Code::E0410,
+                                    self.ast(env.ctx.file).pattern(*inner).span,
+                                    "let type cannot carry mut, ^mut, or via access mode",
+                                );
+                            }
+                        }
+                        init_constraints.push((d, init.value));
+                        self.seed_ty_refinements(&mut loop_env, &Place::local(d), &norm_ann);
+                    }
+                    let acyclic =
+                        slot_mode == Mode::Plain && self.is_inductively_acyclic(env, &norm_ann);
+                    slots.push(RecurSlot {
+                        is_range: None,
+                        ty: norm_ann,
+                        simple_def,
+                        simple_name,
+                        acyclic_structural: acyclic,
+                    });
+                }
+                _ => {
+                    let raw_ty = self.expr(env, init.value, None);
+                    let state_ty = match self.normalize(&raw_ty) {
+                        Ty::Literal(v) => Ty::literal_base(&v),
+                        other => other,
+                    };
+                    if !matches!(state_ty, Ty::Unknown | Ty::Never) {
+                        let shape = self.pattern_shape(env, init.pattern, &state_ty);
+                        if self.useful(env, &[shape], crate::coverage::Shape::Any, &state_ty) {
+                            self.error(
+                                Code::E0345,
+                                pat_node.span,
+                                "recur state pattern must be irrefutable",
+                            );
+                        }
+                    }
+                    self.pattern(&mut loop_env, init.pattern, &state_ty);
+                    let (slot_mode, simple_def, simple_name) =
+                        if let syntax::Pattern::Binding(storage, name) = &pat_node.value {
+                            (
+                                storage.mode,
+                                self.resolve(name.span),
+                                Some(name.value.clone()),
+                            )
+                        } else {
+                            (Mode::Plain, None, None)
+                        };
+                    if let Some(d) = simple_def {
+                        if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
+                            self.locals.live.insert(d);
+                            if slot_mode == Mode::Shared {
+                                self.locals.shared_live.insert(d);
+                            }
+                            if self.is_value_ty(env, &state_ty) {
+                                self.error(
+                                    Code::E0410,
+                                    pat_node.span,
+                                    "access modes require a shared object type",
+                                );
+                            } else if matches!(slot_mode, Mode::Mut | Mode::Shared | Mode::Via)
+                                && self.is_let_type_ty(env, &state_ty)
+                            {
+                                self.error(
+                                    Code::E0410,
+                                    pat_node.span,
+                                    "let type cannot carry mut, ^mut, or via access mode",
+                                );
+                            }
+                        }
+                        init_constraints.push((d, init.value));
+                        self.seed_ty_refinements(&mut loop_env, &Place::local(d), &state_ty);
+                    }
+                    let acyclic =
+                        slot_mode == Mode::Plain && self.is_inductively_acyclic(env, &state_ty);
+                    slots.push(RecurSlot {
+                        is_range: None,
+                        ty: state_ty,
+                        simple_def,
+                        simple_name,
+                        acyclic_structural: acyclic,
+                    });
+                }
+            }
+        }
+
+        // Check `where` helpers and invariants in `loop_env`.
+        for &helper in &spec.helpers {
+            self.statement(&mut loop_env, helper, false);
+        }
+        for inv in &spec.invariants {
+            self.check_where_pred(&mut loop_env, &inv.pred);
+        }
+
+        // Pack/Unpack: any unpacked mutable-invariant objects must be repacked before entering a recur loop.
+        self.repack_all_unpacked(
+            env,
+            span,
+            "mutable invariant must be restored before entering recur loop",
+        );
+
+        let rank_measures = self.where_proofs_rank_measures(&spec.invariants);
+        let mut entry_rank_invalid = false;
+
+        // Verify entry invariants before widening to loop-invariant DBM.
+        if !spec.invariants.is_empty() {
+            let mut entry_env = Box::new((*loop_env).clone());
+            let mut d = entry_env.flow.refinements.dbm.clone();
+            for &(def_id, init_expr) in &init_constraints {
+                let p_atom = Atom::Val(Place::local(def_id));
+                self.constrain_expr(env.dbm_ctx(), &mut d, &p_atom, init_expr);
+            }
+            for (lo_def, hi_def, init_lo, init_hi) in &range_init_constraints {
+                if let Some(ld) = lo_def {
+                    let a = Atom::Val(Place::local(*ld));
+                    d.add_le(a.clone(), init_lo.clone(), 0);
+                    d.add_le(init_lo.clone(), a, 0);
+                }
+                if let Some(hd) = hi_def {
+                    let a = Atom::Val(Place::local(*hd));
+                    d.add_le(a.clone(), init_hi.clone(), 0);
+                    d.add_le(init_hi.clone(), a, 0);
+                }
+            }
+            entry_env.flow.refinements.dbm = d;
+            self.verify_loop_invariants(
+                &mut entry_env,
+                &spec.invariants,
+                span,
+                "recur loop invariant not satisfied on entry",
+            );
+            if !rank_measures.is_empty()
+                && !entry_env.flags.shadow
+                && !entry_env.flow.refinements.dbm.unsat
+            {
+                let mut rank_dbm = entry_env.flow.refinements.dbm.clone();
+                for (measures, rspan) in &rank_measures {
+                    for &m_expr in measures {
+                        let atom = self.expr_to_atom(entry_env.dbm_ctx(), &mut rank_dbm, m_expr);
+                        if !rank_dbm.entails_le(&Atom::Zero, &atom, 0) {
+                            entry_rank_invalid = true;
+                            let m_span = self.ast(env.ctx.file).expr(m_expr).span;
+                            let mut diag = lang_source::diag::Diagnostic::error(
+                                Code::E0323,
+                                m_span,
+                                "recur Rank termination measure must be non-negative on entry",
+                            );
+                            if !self.hir.is_stdlib_file(rspan.file) && *rspan != m_span {
+                                diag = diag.with_label(*rspan, "required by this Rank clause");
+                            }
+                            let goal =
+                                crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(atom), 0);
+                            self.attach_proof_failure_notes(&mut diag, &rank_dbm, &goal);
+                            diag = diag.with_help(
+                                "prove measure >= 0 on loop entry (e.g. via a loop invariant `where (m >= 0)`)",
+                            );
+                            self.diagnostics.push(diag);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collect every definition bound by any `RecurInit` pattern (including destructured
+        // tuples/records) so exit projection, invariant substitution, and SCT varying roots
+        // never miss a loop-local state binding.
+        let mut all_state_defs = Vec::new();
+        {
+            fn collect_pat_defs(
+                checker: &Checker<'_>,
+                file: lang_source::span::FileId,
+                pat: syntax::PatternId,
+                out: &mut Vec<DefinitionId>,
+            ) {
+                match &checker.ast(file).pattern(pat).value {
+                    syntax::Pattern::Binding(_, name) => {
+                        if let Some(d) = checker.resolve(name.span) {
+                            out.push(d);
+                        }
+                    }
+                    syntax::Pattern::RangeBind { lo, hi, .. } => {
+                        if let Some(d) = checker.resolve(lo.span) {
+                            out.push(d);
+                        }
+                        if let Some(d) = checker.resolve(hi.span) {
+                            out.push(d);
+                        }
+                    }
+                    syntax::Pattern::Tuple(items)
+                    | syntax::Pattern::Wrap(_, items)
+                    | syntax::Pattern::Or(items) => {
+                        for &item in items {
+                            collect_pat_defs(checker, file, item, out);
+                        }
+                    }
+                    syntax::Pattern::Slice { elements, .. } => {
+                        for &item in elements {
+                            collect_pat_defs(checker, file, item, out);
+                        }
+                    }
+                    syntax::Pattern::Constructor(_, Some(items)) => {
+                        for &item in items {
+                            collect_pat_defs(checker, file, item, out);
+                        }
+                    }
+                    syntax::Pattern::Record { fields, rest } => {
+                        for field in fields {
+                            if let Some(p) = field.pattern {
+                                collect_pat_defs(checker, file, p, out);
+                            } else if let Some(d) = checker.resolve(field.name.span) {
+                                out.push(d);
+                            }
+                        }
+                        if let Some(rest_name) = rest.binding()
+                            && let Some(d) = checker.resolve(rest_name.span)
+                        {
+                            out.push(d);
+                        }
+                    }
+                    syntax::Pattern::Rest(Some(name)) => {
+                        if let Some(d) = checker.resolve(name.span) {
+                            out.push(d);
+                        }
+                    }
+                    syntax::Pattern::Subset { binding, .. }
+                    | syntax::Pattern::Typed {
+                        pattern: binding, ..
+                    } => collect_pat_defs(checker, file, *binding, out),
+                    _ => {}
+                }
+            }
+            for init in inits {
+                collect_pat_defs(self, env.ctx.file, init.pattern, &mut all_state_defs);
+            }
+        }
+
+        // Drop DBM facts on outer `var`/`mut`/`^mut` mutated inside `body`,
+        // then seed `K-RECUR-RANGE` monotonic containment invariants + explicit loop invariants.
+        let (mut loop_dbm, varying_outer) =
+            self.loop_fallback_dbm_with_varying(env, &loop_env.flow.refinements.dbm, body);
+        for &vid in &env.fn_ctx.via_param_defs {
+            if varying_outer.contains(&vid) {
+                loop_env.flow.refinements.protected_via_lens.insert(vid);
+            }
+        }
+        let varying_outer_spans: HashSet<Span> = varying_outer
+            .iter()
+            .map(|&id| self.hir.definition(id).name.span)
+            .collect();
+        self.proofs
+            .recur_varying_outer
+            .insert(span, varying_outer_spans);
+
+        for (slot_idx, slot) in slots.iter().enumerate() {
+            if let Some(rs) = &slot.is_range {
+                if let Some(ld) = rs.lo_def {
+                    loop_dbm.add_le(rs.init_lo.clone(), Atom::Val(Place::local(ld)), 0);
+                }
+                if let Some(hd) = rs.hi_def {
+                    loop_dbm.add_le(Atom::Val(Place::local(hd)), rs.init_hi.clone(), 0);
+                }
+            } else if slot.ty == Ty::Int
+                && let Some(def_id) = slot.simple_def
+                && let Some(&(_, init_expr)) = init_constraints.iter().find(|&&(d, _)| d == def_id)
+                && {
+                    let mut entry_d = env.flow.refinements.dbm.clone();
+                    let a = Atom::Val(Place::local(def_id));
+                    self.constrain_expr(env.dbm_ctx(), &mut entry_d, &a, init_expr);
+                    entry_d.is_nonneg(&a)
+                }
+                && self.recur_slot_only_nonneg_steps(
+                    env.ctx.file,
+                    body,
+                    slot_idx,
+                    slot.simple_name.as_deref(),
+                    def_id,
+                )
+            {
+                loop_dbm.add_le(Atom::Zero, Atom::Val(Place::local(def_id)), 0);
+            }
+        }
+        let single_cursors: Vec<RecurRangeSlot> = slots
+            .iter()
+            .filter_map(|s| s.is_range.as_ref().filter(|r| r.single_cursor).cloned())
+            .collect();
+
+        // Post-fixpoint-verified bounded 2-3 step loop widening (falls back safely on non-inductive or budget hit).
+        if let Some(widened) = self.infer_widened_loop_dbm(
+            env,
+            &crate::narrowing::WidenLoopInput {
+                entry_base_dbm: &loop_env.flow.refinements.dbm,
+                init_constraints: &init_constraints,
+                range_init_constraints: &range_init_constraints,
+                slots: &slots,
+                single_cursors: &single_cursors,
+                all_state_defs: &all_state_defs,
+                body,
+            },
+        ) {
+            loop_dbm.meet_verified_from(&widened);
+        }
+
+        let mut iter_len_ids: Vec<u32> = Vec::new();
+        let mut tracked_containers: Vec<(DefinitionId, Atom)> = Vec::new();
+        {
+            let popped = self.collect_popped_container_roots(env.ctx.file, body);
+            for c_def in popped {
+                if !all_state_defs.contains(&c_def)
+                    && self.locals.exclusive_mut_locals.contains(&c_def)
+                    && !self.locals.shared_live.contains(&c_def)
+                    && !self.locals.captured_locals.contains(&c_def)
+                    && self
+                        .bindings
+                        .get(&c_def)
+                        .cloned()
+                        .is_some_and(|t| self.is_finite_collection_ty(&t))
+                {
+                    let (id, iter_atom) = loop_dbm.fresh_iter_len();
+                    iter_len_ids.push(id);
+                    loop_dbm.add_eq(Atom::Len(Place::local(c_def)), iter_atom.clone(), 0);
+                    tracked_containers.push((c_def, iter_atom));
+                }
+            }
+        }
+        loop_env.flow.refinements.dbm = loop_dbm.into();
+        for slot in &slots {
+            if let Some(d) = slot.simple_def {
+                self.seed_ty_refinements(&mut loop_env, &Place::local(d), &slot.ty);
+            }
+        }
+        let inv_env = Box::new((*loop_env).clone());
+        self.seed_loop_invariants(
+            &inv_env,
+            &mut loop_env.flow.refinements.dbm,
+            &spec.invariants,
+        );
+
+        let has_single_cursor = !single_cursors.is_empty();
+        if let Some(exit_expr) = exit
+            && !has_single_cursor
+        {
+            self.error(
+                Code::E0120,
+                self.ast(env.ctx.file).expr(exit_expr).span,
+                "recur 'else' exit block requires a single-cursor range initializer ('lo..hi as i')",
+            );
+        }
+
+        // Snapshot loop-header environment (before single-cursor entry guard) for the exit path.
+        let header_env = Box::new((*loop_env).clone());
+        for rs in &single_cursors {
+            if let Some(ld) = rs.lo_def {
+                loop_env.flow.refinements.dbm.add_le(
+                    Atom::Val(Place::local(ld)),
+                    rs.init_hi.clone(),
+                    if rs.inclusive { 0 } else { -1 },
+                );
+            }
+        }
+
+        let entry_defer_depth = loop_env.frame.active_defers.len();
+        let has_rank = !rank_measures.is_empty();
+        loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
+            slots,
+            invariants: spec.invariants.clone(),
+            rank_measures,
+            loop_span: span,
+            varying_outer,
+            all_state_defs: all_state_defs.clone(),
+            tracked_containers,
+            entry_defer_depth,
+        }));
+        self.proof_scratch.recur_sct.insert(
+            span,
+            RecurTerminationTrack {
+                has_rank,
+                invalid_jump: entry_rank_invalid,
+                ..RecurTerminationTrack::default()
+            },
+        );
+
+        let body_expected = if has_single_cursor && exit.is_none() {
+            Some(&Ty::Never)
+        } else {
+            expected
+        };
+        if check_tail && !(has_single_cursor && exit.is_none()) {
+            loop_env.flags.checking_fn_tail = true;
+            *tail_checked_inside = true;
+        }
+        let body_ty = self.expr(&mut loop_env, body, body_expected);
+        env.merge_effects_from(&loop_env);
+
+        if let Some(track) = self.proof_scratch.recur_sct.remove(&span) {
+            if track.jump_count == 0 {
+                self.proofs.zero_jump_loops.insert(span);
+            }
+            if track.is_terminating() {
+                self.proofs.proved_terminating_loops.insert(span);
+            } else if !allow_diverge && !env.flags.shadow && !(track.has_rank && !track.rank_all_ok)
+            {
+                let mut diag = lang_source::diag::Diagnostic::error(
+                    Code::E0709,
+                    span,
+                    "recur loop is not proved to terminate; use a bounded cursor, add 'where Rank<...>', or mark explicitly as 'recur @diverge'",
+                );
+                if let Some(crate::sct::NonAdvancingHint::StalledCursor {
+                    arg_span,
+                    cursor_name,
+                }) = track
+                    .hints
+                    .iter()
+                    .find(|h| matches!(h, crate::sct::NonAdvancingHint::StalledCursor { .. }))
+                {
+                    diag = diag.with_label(
+                        *arg_span,
+                        format!(
+                            "cursor '{cursor_name}' does not strictly advance toward its upper bound; did you mean '{cursor_name} + 1'?"
+                        ),
+                    );
+                } else if let Some(crate::sct::NonAdvancingHint::IdentityJump { jump_span }) = track
+                    .hints
+                    .iter()
+                    .find(|h| matches!(h, crate::sct::NonAdvancingHint::IdentityJump { .. }))
+                {
+                    diag = diag.with_label(
+                        *jump_span,
+                        "recur(...) jump passes all loop state unchanged",
+                    );
+                }
+                self.diagnostics.push(diag);
+            }
+        }
+
+        let local_state_defs: HashSet<DefinitionId> = all_state_defs.into_iter().collect();
+
+        if has_single_cursor {
+            let mut exit_env = header_env;
+            exit_env.frame.recur_frame = env.frame.recur_frame.clone();
+            if let [only_cursor] = single_cursors.as_slice()
+                && let Some(ld) = only_cursor.lo_def
+            {
+                // Negated guard on loop exit: `init_hi <= i` (for `..`) or `init_hi < i` (for `..=`).
+                exit_env.flow.refinements.dbm.add_le(
+                    only_cursor.init_hi.clone(),
+                    Atom::Val(Place::local(ld)),
+                    if only_cursor.inclusive { -1 } else { 0 },
+                );
+            }
+            if let Some(exit_expr) = exit {
+                if check_tail {
+                    exit_env.flags.checking_fn_tail = true;
+                }
+                let exit_expected = expected.or_else(|| {
+                    (body_ty != Ty::Never && body_ty != Ty::Unknown).then_some(&body_ty)
+                });
+                let exit_ty = self.expr(&mut exit_env, exit_expr, exit_expected);
+                env.merge_effects_from(&exit_env);
+                let mut merged = self.merge_refinements(&loop_env, &exit_env, &body_ty, &exit_ty);
+                merged.dbm.project_out(|a| match a {
+                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
+                    Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::PopPreLen(_) => true,
+                    _ => false,
+                });
+                env.flow.refinements = merged;
+                self.join(env, span, body_ty, exit_ty)
+            } else {
+                if body_ty != Ty::Never && body_ty != Ty::Unknown {
+                    self.error(
+                        Code::E0707,
+                        self.ast(env.ctx.file).expr(body).span,
+                        "single-cursor recur loop without 'else' must end every body path with recur(...), return, ?, or panic; for early exit add 'else { () }' (returning '()' on exit branches) or 'else { ... }'",
+                    );
+                }
+                let mut exit_dbm = exit_env.flow.refinements.dbm;
+                exit_dbm.project_out(|a| match a {
+                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
+                    Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::PopPreLen(_) => true,
+                    _ => false,
+                });
+                env.flow.refinements.dbm = exit_dbm;
+                Ty::Unit
+            }
+        } else {
+            if let Some(exit_expr) = exit {
+                let mut exit_env = header_env;
+                exit_env.frame.recur_frame = env.frame.recur_frame.clone();
+                let _ = self.expr(&mut exit_env, exit_expr, expected);
+                env.merge_effects_from(&exit_env);
+            }
+            if body_ty == Ty::Never || loop_env.flow.refinements.dbm.unsat {
+                env.flow.refinements.dbm.unsat = true;
+            } else {
+                let mut exit_dbm = loop_env.flow.refinements.dbm.clone();
+                exit_dbm.project_out(|a| match a {
+                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
+                    Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::PopPreLen(_) => true,
+                    _ => false,
+                });
+                env.flow.refinements.dbm = exit_dbm;
+            }
+            body_ty
+        }
+    }
+}

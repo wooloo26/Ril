@@ -1,0 +1,717 @@
+mod args;
+mod closure;
+mod constructors;
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+use lang_hir::{DefinitionId, DefinitionKind, PrimitivePhase};
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{Argument, Expr, ExprId, Mode};
+
+use crate::{
+    Callable, Ty,
+    check::{Checker, Env, Phase, substitute},
+};
+
+pub(super) enum ResolvedCallee {
+    EarlyReturn(Ty),
+    Callable {
+        call: Arc<Callable>,
+        generics: HashMap<DefinitionId, crate::GenericValue>,
+        def_id: Option<DefinitionId>,
+    },
+}
+
+pub(super) struct BoundCallArgs {
+    used: Vec<bool>,
+    arg_by_formal: Vec<Option<ExprId>>,
+    metadata: BTreeMap<usize, crate::staging::StaticInput>,
+}
+
+pub(super) struct CallEffectSite<'a> {
+    call: &'a Callable,
+    generics: &'a HashMap<DefinitionId, crate::GenericValue>,
+    def_id: Option<DefinitionId>,
+    result: &'a Ty,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum CallMutationKind {
+    ArrayPush,
+    ArrayInsert,
+    ArraySwap,
+    ArrayPopOrRemove,
+    ArrayClear,
+    MapInsert,
+    MapRemove,
+    MapPopEntry,
+    MapClear,
+    LengthPreserving,
+    General,
+}
+
+impl Checker<'_> {
+    pub(in crate::expr) fn propagate(&mut self, env: &mut Env, actual: Ty, span: Span) -> Ty {
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            let mut exit_env = env.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            self.repack_all_unpacked(
+                &mut exit_env,
+                span,
+                "mutable invariant not restored before '?' early exit",
+            );
+        }
+        let actual = self.normalize(&actual);
+        self.propagation_inputs.insert(span, actual.clone());
+        if let Some((ok, error)) = actual.as_result(self.hir) {
+            let (ok, error) = (ok.clone(), error.clone());
+            if let Some(index) = env.fn_ctx.inferred_return {
+                if !env.flags.shadow {
+                    self.closure_exits(index).errors.push(error);
+                }
+            } else if !env
+                .fn_ctx
+                .expected_return
+                .as_ref()
+                .and_then(|ty| ty.as_result(self.hir))
+                .is_some_and(|(_, target)| {
+                    self.fits(env, &error, target) || self.sum_subset(env, &error, target)
+                })
+            {
+                self.error(
+                    Code::E0713,
+                    span,
+                    "enclosing function cannot propagate this error type",
+                );
+            }
+            return ok;
+        }
+        if let Some(ok) = actual.as_option(self.hir) {
+            let ok = ok.clone();
+            if let Some(index) = env.fn_ctx.inferred_return {
+                if !env.flags.shadow {
+                    self.closure_exits(index).none = true;
+                }
+            } else if !env
+                .fn_ctx
+                .expected_return
+                .as_ref()
+                .is_some_and(|ty| ty.is_option(self.hir))
+            {
+                self.error(
+                    Code::E0713,
+                    span,
+                    "enclosing function cannot propagate None",
+                );
+            }
+            return ok;
+        }
+        match actual {
+            Ty::Unknown | Ty::Never => actual,
+            _ => {
+                self.error(Code::E0712, span, "propagation requires Result or Option");
+                Ty::Unknown
+            }
+        }
+    }
+
+    pub(in crate::expr) fn check_return(
+        &mut self,
+        env: &mut Env,
+        value: Option<ExprId>,
+        span: Span,
+    ) {
+        let target = env.fn_ctx.expected_return.clone();
+        let actual = value.map_or(Ty::Unit, |value| self.expr(env, value, target.as_ref()));
+        if env.fn_ctx.return_scope.is_some_and(|scope| {
+            self.exposes_type(&actual, |id| {
+                let name = self.hir.definition(id).name.span;
+                name.file == scope.file && scope.start <= name.start && name.end <= scope.end
+            })
+        }) {
+            self.error(
+                Code::E0315,
+                span,
+                "return exposes a type declared inside the callable",
+            );
+        } else if let Some(target) = target {
+            self.require(env, span, &actual, &target);
+        } else if let Some(index) = env.fn_ctx.inferred_return
+            && !env.flags.shadow
+        {
+            self.closure_exits(index).returns.push((span, actual));
+        }
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            let mut exit_env = env.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            self.repack_all_unpacked(
+                &mut exit_env,
+                span,
+                "mutable invariant not restored before return",
+            );
+            env.flow.refinements.unpacked.clear();
+        }
+        self.verify_fn_return_proofs(env, value, span);
+    }
+
+    pub(crate) fn verify_draft_param_invariants(
+        &mut self,
+        env: &mut Env,
+        draft_params: &[(DefinitionId, Ty)],
+        span: Span,
+    ) {
+        for (draft_id, inner_ty) in draft_params {
+            let inner_norm = self.normalize(inner_ty);
+            if let Ty::Adt(adt) = &inner_norm
+                && self.has_type_invariants(adt.definition)
+            {
+                self.verify_type_invariants(
+                    env,
+                    adt,
+                    crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(*draft_id)),
+                    span,
+                );
+            } else if let Ty::Record(fields, _) = &inner_norm
+                && inner_norm.is_sigma_record()
+            {
+                let base_place = crate::dbm::Place::local(*draft_id);
+                let dbm = env.flow.refinements.dbm.clone();
+                for (fname, member) in fields {
+                    let inst_ty = member.ty.instantiate_self_fields(&base_place);
+                    if Self::ty_contains_refinement(&self.normalize(&inst_ty)) {
+                        let mut fplace = base_place.clone();
+                        fplace.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                        self.verify_ty_refinements_on_atom(
+                            env,
+                            &dbm,
+                            crate::dbm::Atom::Val(fplace),
+                            None,
+                            &inst_ty,
+                            crate::proofs::ProofReport {
+                                report_span: span,
+                                guard_span: span,
+                                msg_prefix: "derive exit violates dependent record field refinement",
+                                failure_code: Code::E0323,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(in crate::expr) fn call(
+        &mut self,
+        env: &mut Env,
+        call_expr: ExprId,
+        callee_id: ExprId,
+        args: &[Argument],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let (call, generics, def_id) =
+            match self.resolve_call_callee(env, callee_id, args, expected, span) {
+                ResolvedCallee::EarlyReturn(ty) => return ty,
+                ResolvedCallee::Callable {
+                    call,
+                    generics,
+                    def_id,
+                } => (call, generics, def_id),
+            };
+
+        let mut result = substitute(&call.result, &generics);
+        let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta);
+        if let Some(expect) = expected {
+            self.fits(env, &result, expect);
+        }
+        let is_variant = def_id
+            .is_some_and(|id| matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)));
+        let variant_shorthand_handled = is_variant
+            && (args.is_empty()
+                && matches!(call.parameters.as_slice(), [parameter] if {
+                    let norm = self.normalize(&parameter.ty);
+                    norm == Ty::Unit || (matches!(norm, Ty::Infer(_)) && self.fits(env, &Ty::Unit, &norm))
+                })
+                || self.check_tuple_payload(
+                    env,
+                    args,
+                    &call
+                        .parameters
+                        .iter()
+                        .map(|p| p.ty.clone())
+                        .collect::<Vec<_>>(),
+                    span,
+                )
+                || self.check_packed_tuple_payload(env, args, &call.parameters, span));
+
+        if variant_shorthand_handled {
+            if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+                for arg in args {
+                    if let Some(place) = self.resolve_place(env, arg.value)
+                        && place.path.is_empty()
+                        && env.flow.refinements.unpacked.contains(&place.root)
+                    {
+                        let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                        self.repack_local(
+                            env,
+                            place.root,
+                            arg_span,
+                            "mutable invariant must be restored before passing object to call",
+                        );
+                    }
+                }
+            }
+            return self.normalize(&result);
+        }
+
+        let bound = self.check_call_arguments(env, &call, &generics, def_id, args, span);
+        let mutation_kind = self.classify_call_mutation(def_id);
+
+        // Pack/Unpack: repack any unpacked mutable-invariant object passed as a whole argument,
+        // or any externally observable / param / ^mut / captured / defer-referenced unpacked
+        // object before a potentially re-entrant or unwinding call.
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            for arg in args {
+                if let Some(place) = self.resolve_place(env, arg.value)
+                    && place.path.is_empty()
+                    && env.flow.refinements.unpacked.contains(&place.root)
+                {
+                    let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                    self.repack_local(
+                        env,
+                        place.root,
+                        arg_span,
+                        "mutable invariant must be restored before passing object to call",
+                    );
+                }
+            }
+            let is_non_reentrant_leaf = mutation_kind != CallMutationKind::General
+                || def_id
+                    .and_then(|id| self.hir.intrinsic(id))
+                    .is_some_and(|intr| {
+                        matches!(
+                            intr,
+                            lang_hir::Intrinsic::Len
+                                | lang_hir::Intrinsic::ArrayPush
+                                | lang_hir::Intrinsic::ArrayPop
+                                | lang_hir::Intrinsic::MapRemove
+                                | lang_hir::Intrinsic::MapPopEntry
+                        )
+                    });
+            if !is_non_reentrant_leaf && !env.flow.refinements.unpacked.is_empty() {
+                let defer_refs: HashSet<DefinitionId> = env
+                    .frame
+                    .active_defers
+                    .iter()
+                    .flat_map(|&de| {
+                        let dspan = self.ast(env.ctx.file).expr(de).span;
+                        self.hir.references_within(dspan).map(|(_, id)| id)
+                    })
+                    .collect();
+                let mut to_repack: Vec<DefinitionId> = env
+                    .flow
+                    .refinements
+                    .unpacked
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        env.fn_ctx.param_defs.contains(id)
+                            || self.locals.shared_live.contains(id)
+                            || self.locals.captured_locals.contains(id)
+                            || defer_refs.contains(id)
+                    })
+                    .collect();
+                to_repack.sort();
+                for id in to_repack {
+                    self.repack_local(
+                        env,
+                        id,
+                        span,
+                        "mutable invariant must be restored before call that may re-enter or unwind",
+                    );
+                }
+            }
+        }
+
+        // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
+        self.check_call_preconditions(env, &call, &generics, def_id, &bound.arg_by_formal, span);
+
+        // 1b. Record call-site disjoint mut array index pairs (`mut xs[i]`, `mut xs[j]` with `i != j`).
+        if !env.flags.shadow {
+            self.record_disjoint_index_pairs(env, args);
+        }
+
+        let needs_entry_snaps = !env.flags.shadow
+            && call.postconditions.iter().any(|p| {
+                p.pred.as_ref().is_some_and(|pred| {
+                    pred.any_atom(&mut |a| match a {
+                        crate::dbm::ProofAtom::Val(pp) | crate::dbm::ProofAtom::Len(pp) => {
+                            pp.is_entry
+                        }
+                        crate::dbm::ProofAtom::Const(_)
+                        | crate::dbm::ProofAtom::QuantElem
+                        | crate::dbm::ProofAtom::QuantIdx => false,
+                    })
+                })
+            });
+        let entry_snaps = if needs_entry_snaps {
+            self.snapshot_call_entry_atoms(env, &call, &bound.arg_by_formal)
+        } else {
+            HashMap::new()
+        };
+
+        // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
+        let pop_proved_nonempty = self.apply_call_invalidation(
+            env,
+            &call,
+            mutation_kind,
+            args,
+            &bound.arg_by_formal,
+            span,
+        );
+        if pop_proved_nonempty
+            && !env.flags.shadow
+            && def_id.is_some_and(|id| {
+                self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPop)
+                    || self.is_array_stdlib_callee(id, "pop_front")
+            })
+        {
+            env.flow
+                .refinements
+                .call_proofs
+                .entry(call_expr)
+                .or_default()
+                .push(crate::proofs::CallReturnProof {
+                    pred: crate::dbm::ProofPred::IsTag {
+                        target: crate::proofs::ReturnAtom::SubjectVal(Vec::new()),
+                        tag: "Some".into(),
+                        negated: false,
+                    },
+                    is_payload: false,
+                });
+        }
+
+        // Pack/Unpack: mutating a sub-field or `::_` inner of a mutable-invariant ADT unpacks its root.
+        for arg in args {
+            if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                && let Some(place) = self.resolve_place(env, arg.value)
+                && !place.path.is_empty()
+            {
+                self.mark_unpacked_if_mutable_inv(env, place.root);
+            }
+        }
+
+        // 3. Seed return static proofs AFTER call invalidation!
+        if !env.flags.shadow {
+            if let Some(id) = def_id
+                && matches!(
+                    self.hir.definition(id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                )
+            {
+                if let Some(subst_ret) = self.seed_call_return_proofs(
+                    env,
+                    id,
+                    &generics,
+                    &bound.arg_by_formal,
+                    call_expr,
+                ) {
+                    result = subst_ret;
+                }
+                if needs_entry_snaps {
+                    self.apply_callable_postconditions(
+                        env,
+                        &call,
+                        &bound.arg_by_formal,
+                        &entry_snaps,
+                        call_expr,
+                    );
+                }
+            } else if !call.postconditions.is_empty() {
+                self.apply_callable_postconditions(
+                    env,
+                    &call,
+                    &bound.arg_by_formal,
+                    &entry_snaps,
+                    call_expr,
+                );
+            }
+            if !entry_snaps.is_empty() {
+                env.flow.refinements.dbm.forget_temps();
+            }
+        }
+
+        // 4. Effects, direct-only effect bounds, and built-in callee constraints.
+        self.record_call_effects_and_constraints(
+            env,
+            CallEffectSite {
+                call: &call,
+                generics: &generics,
+                def_id,
+                result: &result,
+            },
+            args,
+            &bound.arg_by_formal,
+            span,
+        );
+
+        // 5. Generic staging & meta specialization.
+        if !env.flags.shadow && !generics.is_empty() {
+            self.generic_arguments.insert(span, generics.clone());
+        }
+        let callee_node = self.ast(env.ctx.file).expr(callee_id);
+        let result = if (has_meta || (!generics.is_empty() && env.ctx.phase == Phase::Runtime))
+            && !env.flags.shadow
+        {
+            let application = crate::staging::Application {
+                span,
+                supplied: &bound.used,
+                inputs: &bound.metadata,
+            };
+            if let Some(id) = def_id {
+                self.specialize_meta_call(env, id, &generics, &application, &result)
+            } else if let Expr::Closure { params, .. } = &callee_node.value {
+                self.specialize_meta_parameters(
+                    env,
+                    env.clone(),
+                    callee_node.span,
+                    params,
+                    &application,
+                    &result,
+                )
+            } else {
+                result
+            }
+        } else {
+            result
+        };
+        if env.ctx.phase == Phase::TypeEval
+            && def_id.is_some_and(|id| self.is_meta_fn(id))
+            && !self.staging.static_values.contains_key(&span)
+        {
+            let mut eval_env = env.clone();
+            eval_env.flags.shadow = false;
+            eval_env.flags.require_concrete_types = true;
+            if let Ok(val) = self.evaluate_static(&eval_env, call_expr)
+                && matches!(
+                    val,
+                    crate::Value::Bool(_)
+                        | crate::Value::Int(_)
+                        | crate::Value::F64(_)
+                        | crate::Value::Str(_)
+                        | crate::Value::Bytes(_)
+                )
+            {
+                self.staging.static_values.insert(span, val);
+            }
+        }
+        self.finalize(&result)
+    }
+
+    pub(super) fn resolve_call_callee(
+        &mut self,
+        env: &mut Env,
+        callee_id: ExprId,
+        args: &[Argument],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> ResolvedCallee {
+        let ast = self.ast(env.ctx.file);
+        let callee = ast.expr(callee_id);
+        let path = match &callee.value {
+            Expr::Path(path) => Some(path),
+            _ => None,
+        };
+        let def_id = path.and_then(|p| self.resolve(p.span));
+        let effect_arguments = if let (Some(id), Some(path)) = (def_id, path) {
+            let args = self.operation_instance(env, id, path);
+            if !env.flags.shadow
+                && let Some(label) = self.effects.operation_effects.get(&path.span)
+            {
+                env.flow.effects.effects_seen.insert(label.clone());
+            }
+            args
+        } else {
+            Default::default()
+        };
+        let (ty, generics) = if let Some(id) = def_id {
+            let def = self.hir.definition(id);
+            match def.kind {
+                DefinitionKind::Primitive(phase) => {
+                    if !env.flags.shadow {
+                        if (phase == PrimitivePhase::Runtime && env.ctx.phase != Phase::Runtime)
+                            || (phase == PrimitivePhase::Both && env.ctx.phase == Phase::TypeEval)
+                        {
+                            self.error(
+                                Code::E0810,
+                                callee.span,
+                                if env.ctx.phase == Phase::TypeEval {
+                                    "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function (e.g. 'Len<...>', 'In<...>')"
+                                } else {
+                                    "runtime primitive called in static computation"
+                                },
+                            );
+                        } else if phase == PrimitivePhase::Static && env.ctx.phase == Phase::Runtime
+                        {
+                            self.emit_missing_meta_prefix_error(callee.span, span);
+                        }
+                    }
+                    if self
+                        .hir
+                        .intrinsic(id)
+                        .is_some_and(lang_hir::Intrinsic::uses_declared_signature)
+                    {
+                        let type_args = path
+                            .and_then(|p| p.segments.last())
+                            .map_or(&[][..], |p| p.arguments.as_slice());
+                        let generic = self.call_argument_types(env, id, type_args, span);
+                        (Ty::Callable(self.declare_function(id)), generic)
+                    } else {
+                        if let Some(
+                            intrinsic @ (lang_hir::Intrinsic::ReflectFnAttrs
+                            | lang_hir::Intrinsic::ReflectEffOps
+                            | lang_hir::Intrinsic::ReflectEffOpAttrs
+                            | lang_hir::Intrinsic::ReflectSubFnNames
+                            | lang_hir::Intrinsic::ReflectSubFnAttrs),
+                        ) = self.hir.intrinsic(id)
+                        {
+                            return ResolvedCallee::EarlyReturn(
+                                self.check_tier2_reflect_call(env, intrinsic, args, span),
+                            );
+                        }
+                        return ResolvedCallee::EarlyReturn(self.primitive_call(
+                            env,
+                            self.hir.intrinsic(id),
+                            &def.name.value,
+                            args,
+                            expected,
+                            span,
+                        ));
+                    }
+                }
+                DefinitionKind::Type => {
+                    for arg in args {
+                        self.expr(env, arg.value, None);
+                    }
+                    let insert_span = Span::new(callee.span.file, callee.span.end, callee.span.end);
+                    let fix = lang_source::fix::Fix {
+                        id: format!(
+                            "E0338:nominal_wrap:{}:{}",
+                            callee.span.file.0, callee.span.end
+                        ),
+                        title: "Insert `::` for nominal wrapper construction".to_owned(),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::SyntaxForm,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(insert_span, "::")],
+                        delta: None,
+                    };
+                    self.error_diag(
+                        lang_source::diag::Diagnostic::error(
+                            Code::E0338,
+                            callee.span,
+                            "nominal construction requires 'Name::(...)' syntax",
+                        )
+                        .with_fix(fix),
+                    );
+                    return ResolvedCallee::EarlyReturn(Ty::Unknown);
+                }
+                DefinitionKind::Function => {
+                    let is_stdlib = self.hir.is_stdlib_file(def.name.span.file);
+                    if !env.flags.shadow && self.is_meta_fn(id) && env.ctx.phase == Phase::Runtime {
+                        self.emit_missing_meta_prefix_error(callee.span, span);
+                    }
+                    if !env.flags.shadow
+                        && !self.is_meta_fn(id)
+                        && ((env.ctx.phase == Phase::TypeEval)
+                            || (!is_stdlib && env.ctx.phase != Phase::Runtime))
+                    {
+                        self.error(
+                            Code::E0810,
+                            callee.span,
+                            if env.ctx.phase == Phase::TypeEval {
+                                "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function"
+                            } else {
+                                "ordinary runtime fn called in static computation"
+                            },
+                        );
+                    }
+                    let args = path
+                        .and_then(|p| p.segments.last())
+                        .map_or(&[][..], |p| p.arguments.as_slice());
+                    let mut generic = self.call_argument_types(env, id, args, span);
+                    generic.extend(effect_arguments);
+                    (Ty::Callable(self.declare_function(id)), generic)
+                }
+                _ => (
+                    self.path_expr(
+                        env,
+                        path.unwrap_or_else(|| lang_source::ice!("resolved call without path")),
+                        expected,
+                        true,
+                    ),
+                    Default::default(),
+                ),
+            }
+        } else if let Expr::Closure {
+            params,
+            obligations,
+            body,
+        } = &callee.value
+        {
+            (
+                self.closure(env, (callee.span, params), obligations, *body, None),
+                Default::default(),
+            )
+        } else {
+            (self.expr(env, callee_id, None), Default::default())
+        };
+        self.types.insert(callee.span, ty.clone());
+        let Ty::Callable(call) = self.normalize(&ty) else {
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            if ty != Ty::Unknown && ty != Ty::Never {
+                self.error(Code::E0338, callee.span, "expression is not callable");
+            }
+            return ResolvedCallee::EarlyReturn(Ty::Unknown);
+        };
+        ResolvedCallee::Callable {
+            call,
+            generics,
+            def_id,
+        }
+    }
+
+    pub(super) fn emit_missing_meta_prefix_error(&mut self, callee_span: Span, call_span: Span) {
+        let insert_span = Span::new(call_span.file, call_span.start, call_span.start);
+        let fix = lang_source::fix::Fix {
+            id: format!("E0810:meta_prefix:{}:{}", call_span.file.0, call_span.start),
+            title: "Insert `meta ` prefix".to_owned(),
+            safety: lang_source::fix::FixSafety::Safe,
+            kind: lang_source::fix::FixKind::SyntaxForm,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
+            delta: None,
+        };
+        self.error_diag(
+            lang_source::diag::Diagnostic::error(
+                Code::E0810,
+                callee_span,
+                "calling a meta fn in runtime code requires 'meta'",
+            )
+            .with_fix(fix),
+        );
+    }
+}

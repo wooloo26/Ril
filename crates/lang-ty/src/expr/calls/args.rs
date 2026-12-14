@@ -1,0 +1,807 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use lang_hir::{DefinitionId, DefinitionKind};
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{Argument, Expr, ExprId, Mode};
+
+use crate::{
+    Callable, Ty,
+    check::{Checker, Env, Phase, substitute},
+};
+
+use super::{BoundCallArgs, CallEffectSite, CallMutationKind};
+
+impl Checker<'_> {
+    pub(super) fn check_call_arguments(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
+        def_id: Option<DefinitionId>,
+        args: &[Argument],
+        span: Span,
+    ) -> BoundCallArgs {
+        let ast = self.ast(env.ctx.file);
+        let mut used = vec![false; call.parameters.len()];
+        let mut arg_by_formal: Vec<Option<ExprId>> = vec![None; call.parameters.len()];
+        let mut metadata = BTreeMap::new();
+        for arg in args {
+            let location = if let Some(name) = &arg.name {
+                call.parameters
+                    .iter()
+                    .position(|p| p.label.as_deref() == Some(&name.value))
+            } else {
+                used.iter().position(|used| !used)
+            };
+            let arg_span = ast.expr(arg.value).span;
+            let Some(index) = location else {
+                self.error(
+                    if arg.name.is_some() {
+                        Code::E0339
+                    } else {
+                        Code::E0314
+                    },
+                    arg_span,
+                    "no parameter matches this argument",
+                );
+                self.expr(env, arg.value, None);
+                continue;
+            };
+            if used.get(index) == Some(&true) {
+                self.error(Code::E0325, arg_span, "parameter was already supplied");
+            }
+            if let Some(used) = used.get_mut(index) {
+                *used = true;
+            }
+            if let Some(slot) = arg_by_formal.get_mut(index) {
+                *slot = Some(arg.value);
+            }
+            let parameter = call
+                .parameters
+                .get(index)
+                .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
+            let param_ty = substitute(&parameter.ty, generics);
+            if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(arg.value).value
+            {
+                let base_ty = self.expr(env, *base, None);
+                let inner_base = self.normalize(&base_ty);
+                if let Ty::Adt(adt) = &inner_base
+                    && self.has_type_invariants(adt.definition)
+                    && (arg.mode == Mode::Shared
+                        || !self.adts.mutable_invariant_adts.contains(&adt.definition))
+                {
+                    self.error(
+                        Code::E0406,
+                        arg_span,
+                        "cannot take mutable access to payload of a type with a static invariant",
+                    );
+                }
+            }
+            let effective_mode = if parameter.mode == Mode::Via {
+                arg.mode
+            } else {
+                parameter.mode
+            };
+            if matches!(effective_mode, Mode::Mut | Mode::Ref)
+                && !matches!(arg.mode, Mode::Shared | Mode::New)
+                && let Some(inner) = self.active_draft_ty(env, arg.value)
+            {
+                let inner_norm = self.normalize(&inner);
+                if matches!(&inner_norm, Ty::Adt(adt) if self.has_type_invariants(adt.definition))
+                    || inner_norm.is_sigma_record()
+                {
+                    self.error(
+                        Code::E0536,
+                        arg_span,
+                        "cannot pass a draft of a type with a static invariant as ref or mut",
+                    );
+                }
+            }
+            if parameter.is_meta {
+                let mut arg_env = env.clone();
+                arg_env.ctx.phase = Phase::MetaValue;
+                if env.ctx.phase == Phase::Runtime {
+                    arg_env.flags.static_boundary = Some(arg_span);
+                }
+                self.expect(&mut arg_env, arg.value, &param_ty);
+            } else {
+                self.seed_pending_closure_param_proofs(
+                    env,
+                    def_id,
+                    index,
+                    arg.value,
+                    &arg_by_formal,
+                );
+                let prev_allow_cb = env.flags.allow_concrete_via_callback;
+                if matches!(self.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs()) {
+                    env.flags.allow_concrete_via_callback = true;
+                }
+                self.expect(env, arg.value, &param_ty);
+                env.flags.allow_concrete_via_callback = prev_allow_cb;
+                self.proof_scratch.pending_closure_param_proofs.clear();
+                if matches!(effective_mode, Mode::Mut | Mode::Shared)
+                    && !env.flags.shadow
+                    && let Some(actual_ty) = self.types.get(&arg_span).cloned()
+                    && self.violates_mutable_refinement_invariance(
+                        env,
+                        &actual_ty,
+                        &param_ty,
+                        effective_mode,
+                    )
+                {
+                    let norm_actual = self.normalize(&actual_ty);
+                    self.error(
+                        Code::E0306,
+                        arg_span,
+                        format!(
+                            "mutable argument type '{}' must match parameter type '{}' invariantly",
+                            norm_actual.display(self.hir),
+                            self.normalize(&param_ty).display(self.hir)
+                        ),
+                    );
+                }
+            }
+            self.check_call_arg_mode(env, arg, parameter, arg_span);
+            if matches!(arg.mode, Mode::Mut | Mode::Shared) && !env.flags.shadow {
+                self.check_sigma_frozen_field_mutation(env, arg.value, arg_span);
+            }
+            if parameter.is_meta
+                && !env.flags.shadow
+                && let Some(value) = self.stage_static_argument(env, arg.value, true)
+            {
+                metadata.insert(index, value);
+            }
+        }
+        if call
+            .parameters
+            .iter()
+            .zip(&used)
+            .any(|(param, supplied)| !supplied && !param.optional)
+        {
+            self.error(Code::E0314, span, "required argument is missing");
+        }
+        BoundCallArgs {
+            used,
+            arg_by_formal,
+            metadata,
+        }
+    }
+
+    pub(super) fn seed_pending_closure_param_proofs(
+        &mut self,
+        env: &Env,
+        def_id: Option<DefinitionId>,
+        index: usize,
+        arg_value: ExprId,
+        arg_by_formal: &[Option<ExprId>],
+    ) {
+        if !env.flags.shadow
+            && matches!(
+                self.ast(env.ctx.file).expr(arg_value).value,
+                Expr::Closure { .. }
+            )
+            && let Some(callee_id) = def_id
+            && let Some(stmt) = self.hir.definition(callee_id).stmt
+        {
+            let def_file = self.hir.definition(callee_id).name.span.file;
+            if let lang_syntax::syntax::StmtKind::Function(fun) =
+                &self.ast(def_file).stmt(stmt).value.kind
+                && let Some(fp) = fun.signature.params.get(index)
+                && let Some(ty_id) = fp.ty
+                && let lang_syntax::syntax::Type::Callable(cb_sig) =
+                    &self.ast(def_file).ty(ty_id).value
+            {
+                let cb_sig = (**cb_sig).clone();
+                let mut formal_to_caller = HashMap::new();
+                for (fidx, fparam) in fun.signature.params.iter().enumerate() {
+                    if let Some(fname) = &fparam.name
+                        && let Some(fid) = self.resolve(fname.span)
+                        && let Some(Some(caller_arg)) = arg_by_formal.get(fidx)
+                    {
+                        formal_to_caller.insert(fid, *caller_arg);
+                    }
+                }
+                for (cb_idx, cb_param) in cb_sig.params.iter().enumerate() {
+                    for (tf_id, extra, _) in self.param_static_proofs(def_file, cb_param) {
+                        self.proof_scratch.pending_closure_param_proofs.push(
+                            crate::check::PendingClosureParamProof {
+                                cb_param_idx: cb_idx,
+                                tf_id,
+                                extra,
+                                def_file,
+                                formal_to_caller: formal_to_caller.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_call_arg_mode(
+        &mut self,
+        env: &Env,
+        arg: &Argument,
+        parameter: &crate::Parameter,
+        arg_span: Span,
+    ) {
+        if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+            && let Some(arg_ty) = self.types.get(&arg_span).cloned()
+        {
+            let is_ctl = self.is_ctl_ty(env, &arg_ty);
+            let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
+            let is_user_linear = is_linear_root && !is_ctl;
+            if is_ctl {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "ctl continuation cannot carry live authority",
+                );
+            } else if is_user_linear && arg.mode == Mode::Shared {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "linear type cannot carry shared ^mut authority",
+                );
+            } else if !is_user_linear && self.is_value_ty(env, &arg_ty) {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "value-type argument cannot carry live authority",
+                );
+            } else if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                && self.is_let_type_ty(env, &arg_ty)
+            {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "let type argument cannot carry mutable or shared ^mut authority",
+                );
+            }
+        }
+        let expected_arg_mode = if parameter.mode == Mode::New {
+            Mode::Plain
+        } else {
+            parameter.mode
+        };
+        if !parameter.is_meta && parameter.mode != Mode::Via && expected_arg_mode != arg.mode {
+            let code = if arg.mode == Mode::Plain {
+                Code::E0405
+            } else {
+                Code::E0406
+            };
+            let mut diag = lang_source::diag::Diagnostic::error(
+                code,
+                arg_span,
+                "required explicit argument mode does not match",
+            );
+            let mode_fix = if arg.mode == Mode::Plain {
+                expected_arg_mode.as_str().map(|mode_str| {
+                    let (edit_span, replacement) = if let Some(pipe_span) = arg.pipe_span {
+                        (
+                            Span::new(pipe_span.file, pipe_span.end, pipe_span.end),
+                            format!(" {mode_str}"),
+                        )
+                    } else {
+                        (
+                            Span::new(arg_span.file, arg_span.start, arg_span.start),
+                            format!("{mode_str} "),
+                        )
+                    };
+                    lang_source::fix::Fix {
+                        id: format!(
+                            "{}:call_mode:{}:{}",
+                            code.as_str(),
+                            edit_span.file.0,
+                            edit_span.start
+                        ),
+                        title: format!("Insert `{mode_str}` mode marker"),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(edit_span, replacement)],
+                        delta: None,
+                    }
+                })
+            } else if let Some(mode_span) = arg.mode_span {
+                if let Some(expected_str) = expected_arg_mode.as_str() {
+                    Some(lang_source::fix::Fix {
+                        id: format!(
+                            "{}:call_mode:{}:{}",
+                            code.as_str(),
+                            mode_span.file.0,
+                            mode_span.start
+                        ),
+                        title: format!("Replace mode marker with `{expected_str}`"),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(mode_span, expected_str)],
+                        delta: None,
+                    })
+                } else {
+                    let file_text = self.hir.file(mode_span.file).source_text();
+                    let remove_end = file_text
+                        .get(mode_span.end..)
+                        .map_or(mode_span.end, |rest| {
+                            let ws: usize = rest
+                                .bytes()
+                                .take_while(|b| *b == b' ' || *b == b'\t')
+                                .count();
+                            mode_span.end + ws
+                        });
+                    let remove_span = Span::new(mode_span.file, mode_span.start, remove_end);
+                    Some(lang_source::fix::Fix {
+                        id: format!(
+                            "{}:call_mode:{}:{}",
+                            code.as_str(),
+                            remove_span.file.0,
+                            remove_span.start
+                        ),
+                        title: "Remove unnecessary mode marker".to_owned(),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(remove_span, "")],
+                        delta: None,
+                    })
+                }
+            } else {
+                None
+            };
+            if let Some(fix) = mode_fix {
+                diag = diag.with_fix(fix);
+            }
+            self.error_diag(diag);
+        }
+    }
+
+    pub(super) fn classify_call_mutation(&self, def_id: Option<DefinitionId>) -> CallMutationKind {
+        let Some(id) = def_id else {
+            return CallMutationKind::General;
+        };
+        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush) {
+            CallMutationKind::ArrayPush
+        } else if self.is_array_stdlib_callee(id, "insert") {
+            CallMutationKind::ArrayInsert
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArraySwap) {
+            CallMutationKind::ArraySwap
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPop)
+            || self.is_array_stdlib_callee(id, "pop_front")
+            || self.is_array_stdlib_callee(id, "remove")
+        {
+            CallMutationKind::ArrayPopOrRemove
+        } else if self.is_array_clear_callee(id) {
+            CallMutationKind::ArrayClear
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapReplace)
+            || self.is_map_stdlib_callee(id, "insert")
+            || self.is_set_stdlib_callee(id, "insert")
+        {
+            CallMutationKind::MapInsert
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapRemove)
+            || self.is_set_stdlib_callee(id, "remove")
+        {
+            CallMutationKind::MapRemove
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapPopEntry) {
+            CallMutationKind::MapPopEntry
+        } else if self.is_map_clear_callee(id) || self.is_set_stdlib_callee(id, "clear") {
+            CallMutationKind::MapClear
+        } else if self.is_length_preserving_callee(id) {
+            CallMutationKind::LengthPreserving
+        } else {
+            CallMutationKind::General
+        }
+    }
+
+    pub(super) fn check_call_preconditions(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
+        def_id: Option<DefinitionId>,
+        arg_by_formal: &[Option<ExprId>],
+        span: Span,
+    ) {
+        if env.flags.shadow {
+            return;
+        }
+        if let Some(id) = def_id {
+            if let Some(ctl_proof) = env.fn_ctx.ctl_resume_proofs.get(&id).cloned() {
+                if let Some(Some(resume_arg)) = arg_by_formal.first() {
+                    let arg_span = self.ast(env.ctx.file).expr(*resume_arg).span;
+                    self.verify_op_return_proof_expr(
+                        env,
+                        &ctl_proof,
+                        *resume_arg,
+                        arg_span,
+                        "ctl continuation resume value does not satisfy effect operation static proof",
+                    );
+                }
+            } else if let Some((cb_file, cb_sig)) = env.fn_ctx.callback_param_sigs.get(&id).cloned()
+            {
+                for (cb_idx, cb_param) in cb_sig.params.iter().enumerate() {
+                    let Some(Some(subject_expr)) = arg_by_formal.get(cb_idx) else {
+                        continue;
+                    };
+                    for (tf_id, extra, guard_span) in self.param_static_proofs(cb_file, cb_param) {
+                        let arg_span = self.ast(env.ctx.file).expr(*subject_expr).span;
+                        let mut scratch = env.flow.refinements.dbm.clone();
+                        let mut arg_vals = Vec::with_capacity(1 + extra.len());
+                        arg_vals.push(crate::proofs::ProofArgVal::Expr(*subject_expr));
+                        for opt in extra {
+                            arg_vals.push(crate::proofs::ast_arg_to_proof_val(opt));
+                        }
+                        self.verify_proof_obligation_with_scratch_code(
+                            env,
+                            &mut scratch,
+                            tf_id,
+                            &arg_vals,
+                            crate::proofs::ProofReport {
+                                report_span: arg_span,
+                                guard_span,
+                                msg_prefix: "callback argument does not satisfy static proof",
+                                failure_code: Code::E0323,
+                            },
+                        );
+                    }
+                }
+            } else {
+                self.check_call_param_proofs(env, id, generics, arg_by_formal, span);
+            }
+            if !matches!(
+                self.hir.definition(id).kind,
+                DefinitionKind::Function | DefinitionKind::Primitive(_)
+            ) && !env.fn_ctx.ctl_resume_proofs.contains_key(&id)
+                && !env.fn_ctx.callback_param_sigs.contains_key(&id)
+                && !call.preconditions.is_empty()
+            {
+                self.verify_callable_preconditions(env, call, arg_by_formal, span);
+            }
+        } else if !call.preconditions.is_empty() {
+            self.verify_callable_preconditions(env, call, arg_by_formal, span);
+        }
+    }
+
+    pub(super) fn record_disjoint_index_pairs(&mut self, env: &Env, args: &[Argument]) {
+        let ast = self.ast(env.ctx.file);
+        let mut indexed: Vec<(Span, crate::dbm::Place, ExprId)> = Vec::new();
+        for arg in args {
+            if arg.mode != Mode::Mut {
+                continue;
+            }
+            let arg_node = ast.expr(arg.value);
+            if let Expr::Index {
+                base,
+                index,
+                safe: false,
+            } = &arg_node.value
+                && let Some(place) = self.resolve_place(env, *base)
+            {
+                let base_span = ast.expr(*base).span;
+                let base_ty = self
+                    .types
+                    .get(&base_span)
+                    .map(|t| self.normalize(t).erased_base());
+                // Strictly require exclusive `Mode::Mut` elements (not `^mut` or unresolved `via`).
+                if matches!(base_ty, Some(Ty::Array(ref elem)) if elem.mode.mode == Mode::Mut) {
+                    indexed.push((arg_node.span, place, *index));
+                }
+            }
+        }
+        if indexed.len() < 2 {
+            return;
+        }
+        let dctx = env.dbm_ctx();
+        for (i, (span_a, place_a, idx_a)) in indexed.iter().enumerate() {
+            for (span_b, place_b, idx_b) in indexed.iter().skip(i + 1) {
+                if place_a != place_b {
+                    continue;
+                }
+                let mut scratch = env.flow.refinements.dbm.clone();
+                let a_atom = self.expr_to_atom(dctx, &mut scratch, *idx_a);
+                let b_atom = self.expr_to_atom(dctx, &mut scratch, *idx_b);
+                let neq_pred = crate::dbm::ProofPred::diff_ne(Some(a_atom), Some(b_atom), 0);
+                if scratch.entails(&neq_pred) {
+                    self.proofs.disjoint_index_pairs.insert((*span_a, *span_b));
+                    self.proofs.disjoint_index_pairs.insert((*span_b, *span_a));
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_call_invalidation(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        mutation_kind: CallMutationKind,
+        args: &[Argument],
+        arg_by_formal: &[Option<ExprId>],
+        span: Span,
+    ) -> bool {
+        let mut pop_proved_nonempty = false;
+        let ast = self.ast(env.ctx.file);
+        if call.is_ctl
+            || call.open_effects
+            || call.direct_open_effects
+            || call.has_open_effect_or_state_param()
+            || !call.effect_vars.is_empty()
+            || !call.effect_infers.is_empty()
+            || call.open_state
+            || call.effects.iter().any(|eff| eff != "io")
+            || call.has_live_up()
+        {
+            self.invalidate_live(
+                env,
+                Code::E0533,
+                span,
+                crate::NarrowDropCause::OpenStateCall,
+            );
+            for argument in args {
+                let param_preserves_len = argument.mode == Mode::Mut
+                    && arg_by_formal
+                        .iter()
+                        .enumerate()
+                        .find_map(|(idx, &expr)| {
+                            (expr == Some(argument.value))
+                                .then(|| call.parameters.get(idx))
+                                .flatten()
+                        })
+                        .is_some_and(|p| {
+                            Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                        });
+                if argument.mode == Mode::Mut
+                    && (mutation_kind == CallMutationKind::LengthPreserving || param_preserves_len)
+                {
+                    self.writes_place_preserving_len(env, argument.value, span);
+                } else if matches!(argument.mode, Mode::Mut | Mode::Shared) {
+                    self.writes_place(env, argument.value, span);
+                }
+            }
+        } else if call.state.contains(&crate::StateClause::Share)
+            || call
+                .parameters
+                .iter()
+                .any(|p| matches!(p.mode, Mode::Mut | Mode::Shared))
+        {
+            let first_arg = arg_by_formal.first().copied().flatten();
+            let second_arg = arg_by_formal.get(1).copied().flatten();
+            let third_arg = arg_by_formal.get(2).copied().flatten();
+            for argument in args {
+                let arg_ty = self
+                    .types
+                    .get(&ast.expr(argument.value).span)
+                    .cloned()
+                    .map(|t| self.normalize(&t));
+                let has_shared_schema = arg_ty
+                    .as_ref()
+                    .is_some_and(Ty::contains_shared_member_schema);
+                let has_writable_schema = arg_ty
+                    .as_ref()
+                    .is_some_and(Ty::contains_writable_member_schema);
+                if argument.mode == Mode::Shared
+                    || (argument.mode == Mode::Plain && has_shared_schema)
+                {
+                    self.invalidate_live(
+                        env,
+                        Code::E0310,
+                        span,
+                        crate::NarrowDropCause::AliasingMut,
+                    );
+                } else if argument.mode == Mode::Mut {
+                    let is_first = first_arg == Some(argument.value);
+                    let param_preserves_len = arg_by_formal
+                        .iter()
+                        .enumerate()
+                        .find_map(|(idx, &expr)| {
+                            (expr == Some(argument.value))
+                                .then(|| call.parameters.get(idx))
+                                .flatten()
+                        })
+                        .is_some_and(|p| {
+                            Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                        });
+                    match mutation_kind {
+                        CallMutationKind::ArrayPush => {
+                            self.note_array_push(
+                                env,
+                                argument.value,
+                                if is_first { second_arg } else { None },
+                                span,
+                            );
+                        }
+                        CallMutationKind::ArrayInsert => {
+                            self.note_array_push(env, argument.value, None, span);
+                        }
+                        CallMutationKind::ArraySwap if is_first => {
+                            self.note_array_swap(env, argument.value, second_arg, third_arg, span);
+                        }
+                        CallMutationKind::ArraySwap => {
+                            self.writes_place_preserving_len(env, argument.value, span);
+                        }
+                        CallMutationKind::ArrayPopOrRemove => {
+                            if self.note_array_pop(env, argument.value, span) && is_first {
+                                pop_proved_nonempty = true;
+                            }
+                        }
+                        CallMutationKind::ArrayClear => {
+                            self.note_array_clear(env, argument.value, span);
+                        }
+                        CallMutationKind::MapInsert if is_first => {
+                            self.note_map_insert(env, argument.value, second_arg, span);
+                        }
+                        CallMutationKind::MapRemove if is_first => {
+                            self.note_map_remove(env, argument.value, second_arg, span);
+                        }
+                        CallMutationKind::MapPopEntry if is_first => {
+                            self.note_map_pop_entry(env, argument.value, span);
+                        }
+                        CallMutationKind::MapClear if is_first => {
+                            self.note_map_clear(env, argument.value, span);
+                        }
+                        CallMutationKind::LengthPreserving => {
+                            self.writes_place_preserving_len(env, argument.value, span);
+                        }
+                        _ if param_preserves_len => {
+                            self.writes_place_preserving_len(env, argument.value, span);
+                        }
+                        _ => self.writes_place(env, argument.value, span),
+                    }
+                } else if argument.mode == Mode::Plain && has_writable_schema {
+                    self.writes_place(env, argument.value, span);
+                }
+            }
+        }
+        pop_proved_nonempty
+    }
+
+    pub(super) fn record_call_effects_and_constraints(
+        &mut self,
+        env: &mut Env,
+        site: CallEffectSite<'_>,
+        args: &[Argument],
+        arg_by_formal: &[Option<ExprId>],
+        span: Span,
+    ) {
+        let CallEffectSite {
+            call,
+            generics,
+            def_id,
+            result,
+        } = site;
+        let ast = self.ast(env.ctx.file);
+        let (effects, effect_vars) = if (!call.effects.is_empty() || !call.effect_vars.is_empty())
+            && let Some(id) = def_id
+            && let Some(row) = self.call_effect_row(id, generics)
+        {
+            if !row.concrete.is_empty() {
+                self.effects
+                    .effect_applications
+                    .insert(span, row.concrete.clone());
+            }
+            if !row.vars.is_empty() {
+                self.effects
+                    .effect_var_applications
+                    .insert(span, row.vars.clone());
+            }
+            (row.concrete, row.vars)
+        } else {
+            let row = self.normalize_effect_row(&crate::EffectRow {
+                concrete: call.effects.clone(),
+                vars: call.effect_vars.clone(),
+                infers: call.effect_infers.clone(),
+                open: call.open_effects,
+                direct_open: call.direct_open_effects,
+            });
+            (row.concrete, row.vars)
+        };
+        if !env.flags.shadow {
+            env.flow.effects.effects_seen.extend(effects);
+            env.flow.effects.effect_vars_seen.extend(effect_vars);
+            if call.open_effects {
+                env.flow.effects.open_effects_seen = true;
+            } else if call.direct_open_effects {
+                env.flow.effects.direct_open_effects_seen = true;
+            }
+            for (index, param) in call.parameters.iter().enumerate() {
+                if let Some(arg_expr) = arg_by_formal.get(index).copied().flatten() {
+                    let arg_ty = self
+                        .types
+                        .get(&ast.expr(arg_expr).span)
+                        .cloned()
+                        .unwrap_or(Ty::Unknown);
+                    self.collect_open_callback_effects_seen(env, &param.ty, &arg_ty);
+                }
+            }
+        }
+        if !env.flags.shadow
+            && let Some(known) = def_id
+            && let Some(stmt) = self.hir.definition(known).stmt
+            && let lang_syntax::syntax::StmtKind::Function(fun) = &self
+                .ast(self.hir.definition(known).name.span.file)
+                .stmt(stmt)
+                .value
+                .kind
+        {
+            let eff_checks: Vec<_> = fun
+                .generics
+                .iter()
+                .filter(|g| g.is_effect && g.direct_only)
+                .filter_map(|g| self.resolve(g.name.span))
+                .collect();
+            for pid in eff_checks {
+                if let Some(crate::GenericValue::Effects(row)) = generics.get(&pid) {
+                    let norm = self.normalize_effect_row(row);
+                    let has_ctl = norm.open
+                        || norm.concrete.iter().any(|e| self.effect_label_has_ctl(e))
+                        || norm
+                            .vars
+                            .iter()
+                            .any(|v| !self.hir.is_direct_effect_param(*v));
+                    if has_ctl {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "callable using ctl effect cannot instantiate ': fn' effect row parameter",
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(known) = def_id {
+            self.validate_generic_uses(env, known, generics, span);
+            if self.hir.intrinsic(known) == Some(lang_hir::Intrinsic::StringRepr) {
+                if let Some(arg) = args.first() {
+                    let arg_span = ast.expr(arg.value).span;
+                    let first = self.types.get(&arg_span).cloned().unwrap_or(Ty::Unknown);
+                    if arg.mode == Mode::Plain {
+                        if self.is_must_consume_ty(env, &first) {
+                            self.error(
+                                Code::E0405,
+                                arg_span,
+                                "String::repr cannot consume a must-consume value; pass ref for borrowable linear types",
+                            );
+                        }
+                    } else if self.is_ctl_ty(env, &first) {
+                        self.error(
+                            Code::E0401,
+                            arg_span,
+                            "ctl continuation cannot carry live authority",
+                        );
+                    } else if self.is_value_ty(env, &first) && !self.is_must_consume_ty(env, &first)
+                    {
+                        self.error(
+                            Code::E0401,
+                            arg_span,
+                            "value-type argument cannot carry live authority",
+                        );
+                    } else if arg.mode != Mode::Ref {
+                        self.error(
+                            Code::E0406,
+                            arg_span,
+                            "String::repr accepts plain or ref access",
+                        );
+                    }
+                }
+                self.inspection_scopes.insert(span, env.ctx.scope);
+            }
+            if self.hir.primitive_module(known) == Some("Set")
+                && matches!(
+                    self.hir.definition(known).name.value.as_str(),
+                    "empty" | "from_array"
+                )
+                && let Some(elem) = self.normalize(result).as_set(self.hir)
+                && !self.eligible_key(env, elem, &mut HashSet::new())
+            {
+                self.error(
+                    Code::E0328,
+                    span,
+                    "set element type does not support stable equality",
+                );
+            }
+        }
+    }
+}
