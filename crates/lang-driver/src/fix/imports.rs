@@ -86,10 +86,14 @@ pub fn import_insert_offset(sf: &SourceFile, hir: Option<&Program>) -> usize {
 }
 
 pub(super) fn module_import_path(path: &Path) -> Option<String> {
-    let norm = path.to_string_lossy().replace('\\', "/");
-    let stripped = norm.strip_suffix(".ril")?;
-    if stripped.starts_with("pkg/") || stripped.starts_with("std/") {
-        Some(stripped.to_owned())
+    let raw = path.to_string_lossy();
+    if !raw.ends_with(".ril") {
+        return None;
+    }
+    let key = lang_hir::module_key(path);
+    let norm = key.to_string_lossy().replace('\\', "/");
+    if norm.starts_with("pkg/") || norm.starts_with("std/") {
+        Some(norm)
     } else {
         None
     }

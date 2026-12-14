@@ -10,7 +10,7 @@ mod walk;
 
 pub use builtins::{PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec, PrimitiveTypeSpec};
 pub use builtins::{stdlib_module_specs, stdlib_source};
-pub use collect::{lower, lower_partial};
+pub use collect::{lower, lower_partial, module_key};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -30,7 +30,7 @@ use lang_syntax::{
 };
 
 #[allow(unused_imports)]
-use collect::{module_key, module_name};
+use collect::module_name;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ScopeId(usize);

@@ -10,7 +10,7 @@ use lang_source::{
 
 use lang_syntax::syntax::{Import, ImportTarget, Name, StmtId, StmtKind, Visibility};
 
-use super::{Entry, Program, ScopeId, Target, module_key, module_name};
+use super::{Entry, Program, ScopeId, Target, module_name};
 
 impl Program {
     pub(super) fn load_imports(
@@ -165,9 +165,15 @@ impl Program {
 
         // Directory-scoped module cycle check: files within the same directory may form
         // strongly connected components (cycles), while any cycle crossing directory
-        // boundaries is rejected with E0208.
+        // boundaries is rejected with E0208. Uses the file's actual (unfolded) directory
+        // so a directory-named entry like `pkg/parser/parser.ril` shares `pkg/parser`
+        // with its siblings.
         fn dir_key(path: &std::path::Path) -> PathBuf {
-            let normalized = module_key(path);
+            let normalized = if path.components().count() == 1 {
+                std::path::Path::new("pkg").join(path)
+            } else {
+                path.to_path_buf()
+            };
             normalized
                 .parent()
                 .map(std::path::Path::to_path_buf)

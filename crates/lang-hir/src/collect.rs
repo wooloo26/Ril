@@ -148,15 +148,27 @@ fn mount(path: &Path) -> &str {
         .unwrap_or("pkg")
 }
 
-pub(crate) fn module_key(path: &Path) -> PathBuf {
+pub fn module_key(path: &Path) -> PathBuf {
     let mut result = if path.components().count() == 1 {
         Path::new("pkg").join(path)
     } else {
         path.to_owned()
     };
     if let Some(name) = result.file_name().and_then(std::ffi::OsStr::to_str) {
-        let stem = name.strip_suffix(".ril").unwrap_or(name).to_owned();
+        let stem = name
+            .strip_suffix(".d.ril")
+            .or_else(|| name.strip_suffix(".rili"))
+            .or_else(|| name.strip_suffix(".ril"))
+            .unwrap_or(name)
+            .to_owned();
         result.set_file_name(stem);
+    }
+    if result.components().count() >= 3
+        && let Some(stem) = result.file_name()
+        && let Some(parent) = result.parent()
+        && parent.file_name() == Some(stem)
+    {
+        result.pop();
     }
     result
 }

@@ -144,11 +144,12 @@ fn try_import_path_completion(
     } else if let Some(sub) = rest.strip_prefix("pkg/")
         && let Some((ws, _)) = state.best_typed(uri)
     {
+        let mut seen = std::collections::BTreeSet::new();
         for logical in ws.pkg.files.keys() {
-            if let Ok(rel) = logical.strip_prefix("pkg") {
-                let s = rel.to_string_lossy().replace('\\', "/");
-                let stem = s.strip_suffix(".ril").unwrap_or(&s);
-                if stem.starts_with(sub) {
+            let key = lang_hir::module_key(logical);
+            if let Ok(rel) = key.strip_prefix("pkg") {
+                let stem = rel.to_string_lossy().replace('\\', "/");
+                if stem.starts_with(sub) && seen.insert(stem.clone()) {
                     items.push(json!({
                         "label": stem,
                         "kind": 9,

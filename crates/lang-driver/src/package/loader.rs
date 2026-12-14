@@ -706,26 +706,44 @@ pub(super) fn load_pending_files(
                         resource_roots: Vec::new(),
                     });
                 let tail: PathBuf = parts.iter().skip(1).collect();
+                let expected_key = Path::new(anchor).join(&tail);
+                let mut candidate_tails = Vec::with_capacity(2);
+                if lang_hir::module_key(&expected_key) == expected_key {
+                    candidate_tails.push(tail.clone());
+                }
+                if parts.len() >= 2
+                    && let Some(last) = parts.last()
+                {
+                    let dir_tail = tail.join(last);
+                    let dir_vpath = Path::new(anchor).join(&dir_tail);
+                    if lang_hir::module_key(&dir_vpath) == expected_key {
+                        candidate_tails.push(dir_tail);
+                    }
+                }
                 let mut source_available = false;
-                for extension in ["ril", "d.ril"] {
-                    let mut candidate = mount.source_root.join(&tail);
-                    candidate.set_extension(extension);
-                    if candidate.is_file() {
-                        source_available = true;
-                        let mut vpath = Path::new(anchor).join(&tail);
-                        vpath.set_extension(extension);
-                        pending.push((vpath, candidate));
+                for cand_tail in &candidate_tails {
+                    for extension in ["ril", "d.ril"] {
+                        let mut candidate = mount.source_root.join(cand_tail);
+                        candidate.set_extension(extension);
+                        if candidate.is_file() {
+                            source_available = true;
+                            let mut vpath = Path::new(anchor).join(cand_tail);
+                            vpath.set_extension(extension);
+                            pending.push((vpath, candidate));
+                        }
                     }
                 }
                 if !source_available {
-                    let mut candidate = mount.source_root.join(&tail);
-                    candidate.set_extension("rili");
-                    let mut vpath = Path::new(anchor).join(&tail);
-                    vpath.set_extension("rili");
-                    if candidate.is_file() {
-                        pending.push((vpath, candidate));
-                    } else if let Some(artifact) = bundled.get(&vpath) {
-                        pending.push((vpath, artifact.clone()));
+                    for cand_tail in &candidate_tails {
+                        let mut candidate = mount.source_root.join(cand_tail);
+                        candidate.set_extension("rili");
+                        let mut vpath = Path::new(anchor).join(cand_tail);
+                        vpath.set_extension("rili");
+                        if candidate.is_file() {
+                            pending.push((vpath, candidate));
+                        } else if let Some(artifact) = bundled.get(&vpath) {
+                            pending.push((vpath, artifact.clone()));
+                        }
                     }
                 }
             }

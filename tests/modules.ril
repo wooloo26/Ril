@@ -345,3 +345,68 @@ pub fn h() -> int { X2::k() }
 use pkg/d1/x
 -- ^ E0208
 pub fn k() -> int { X::base() }
+
+-- @case directory_named_entry_resolves_and_allows_same_dir_cycle compile-pass unit=lib
+-- @file pkg/main.ril
+use pkg/parser
+use pkg/a/b
+use pkg/pkg
+pub fn run() -> int { Parser::parse_val() + B::num() + Pkg::root_val() }
+-- @file pkg/parser/parser.ril
+use pkg/parser/helper
+pub fn parse_val() -> int { Helper::step(10) }
+pub fn base() -> int { 32 }
+-- @file pkg/parser/helper.ril
+use pkg/parser
+pub fn step(x: int) -> int { x + Parser::base() }
+-- @file pkg/a/b/b.ril
+pub fn num() -> int { 1 }
+-- @file pkg/pkg.ril
+pub fn root_val() -> int { 2 }
+
+-- @case directory_named_entry_folds_only_once compile-pass unit=lib
+-- @file pkg/main.ril
+use pkg/a
+use pkg/a/a as InnerA
+pub fn run() -> int { A::outer() + InnerA::inner() }
+-- @file pkg/a/a.ril
+pub fn outer() -> int { 10 }
+-- @file pkg/a/a/a.ril
+pub fn inner() -> int { 20 }
+
+-- @case directory_named_entry_unfolded_import_rejected compile-fail E0208 unit=lib
+-- @file pkg/main.ril
+use pkg/parser/parser
+-- ^ E0208
+pub fn run() -> int { Parser::val() }
+-- @file pkg/parser/parser.ril
+pub fn val() -> int { 1 }
+
+-- @case directory_named_entry_collides_with_sibling_file compile-fail E0203 unit=lib
+-- @file pkg/main.ril
+use pkg/parser
+pub fn run() -> int { Parser::val() }
+-- @file pkg/parser.ril
+pub fn val() -> int { 1 }
+-- @file pkg/parser/parser.ril
+pub fn val() -> int { 2 }
+-- ^ E0203
+
+-- @case directory_named_entry_self_import_rejected compile-fail E0208 unit=lib
+-- @file pkg/parser/parser.ril
+use pkg/parser
+-- ^ E0208
+pub fn val() -> int { 1 }
+
+-- @case directory_named_entry_cross_dir_cycle_rejected compile-fail E0208 unit=lib
+-- @file pkg/main.ril
+use pkg/outer
+pub fn run() -> int { Outer::f() }
+-- @file pkg/outer.ril
+use pkg/parser
+pub fn f() -> int { Parser::g() }
+pub fn base() -> int { 1 }
+-- @file pkg/parser/parser.ril
+use pkg/outer
+-- ^ E0208
+pub fn g() -> int { Outer::base() }

@@ -428,4 +428,76 @@ mod tests {
         .expect("discover");
         assert_eq!(discovered, vec![pkg_a.canonicalize().unwrap()]);
     }
+
+    #[test]
+    fn load_package_resolves_directory_named_entry_and_detects_collision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/parser")).unwrap();
+        fs::write(
+            root.join("ril.toml"),
+            "[package]\nname = \"app\"\nentry = \"src/main.ril\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.ril"),
+            "use pkg/parser\nfn main() -> () {\n    let _ = Parser::parse_val()\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/parser/parser.ril"),
+            "use pkg/parser/helper\npub fn parse_val() -> int { Helper::step(1) }\npub fn base() -> int { 41 }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/parser/helper.ril"),
+            "use pkg/parser\npub fn step(x: int) -> int { x + Parser::base() }\n",
+        )
+        .unwrap();
+
+        let pkg = super::load_package(&root.join("src/main.ril"), lang_test::Unit::Bin)
+            .expect("directory entry package should load");
+        assert!(
+            pkg.files
+                .contains_key(std::path::Path::new("pkg/parser/parser.ril"))
+        );
+        assert!(
+            pkg.files
+                .contains_key(std::path::Path::new("pkg/parser/helper.ril"))
+        );
+        let diags = crate::Driver
+            .check(&pkg, lang_test::Stage::Access)
+            .result
+            .diagnostics;
+        assert!(diags.is_empty(), "expected clean check, got: {diags:?}");
+
+        // Adding a colliding flat `src/parser.ril` loads both and fails E0203 in HIR.
+        fs::write(
+            root.join("src/parser.ril"),
+            "pub fn parse_val() -> int { 0 }\n",
+        )
+        .unwrap();
+        let colliding = super::load_package(&root.join("src/main.ril"), lang_test::Unit::Bin)
+            .expect("colliding package should still load both files for HIR");
+        assert!(
+            colliding
+                .files
+                .contains_key(std::path::Path::new("pkg/parser.ril"))
+        );
+        assert!(
+            colliding
+                .files
+                .contains_key(std::path::Path::new("pkg/parser/parser.ril"))
+        );
+        let diags = crate::Driver
+            .check(&colliding, lang_test::Stage::Access)
+            .result
+            .diagnostics;
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == Some(lang_source::diag::Code::E0203)),
+            "expected E0203 collision diagnostic, got: {diags:?}"
+        );
+    }
 }
