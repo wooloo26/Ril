@@ -1,12 +1,10 @@
 -- Public entry points for the self-hosted canonical Ril formatter (`ril fmt`).
 
 use pkg/diag::(Diagnostic)
-use pkg/fmt/comments
 use pkg/fmt/context
+use pkg/fmt/context::(Fmt)
 use pkg/fmt/decl
 use pkg/fmt/diff
-use pkg/fmt/docs
-use pkg/fmt/tokens
 use pkg/lexer
 use pkg/lexer::(LexOutput)
 use pkg/parser
@@ -32,15 +30,13 @@ pub fn format_source_with_lex(
     if len(parsed.diagnostics) > 0 {
         return Err(parsed.diagnostics)
     }
-    let token_index = Tokens::build(lexed.tokens)
-    let mut pr = Context::new_printer(
-        source,
-        parsed.ast,
-        token_index,
-        Comments::build(source, lexed.tokens, lexed.trivia),
-    )
-    let root = Decl::print_file(mut pr)
-    Ok(Docs::render(ref pr.arena, root))
+    let mut pr = Context::new_printer(source, parsed.ast, lexed.tokens, lexed.trivia)
+    let root = with {
+        Fmt = mut pr
+        Decl::print_file()
+    }
+    -- lint: allow(may_diverge) -- PrinterHandle::render traverses finite acyclic DocArena
+    Ok(pr.render(root))
 }
 
 -- Formats `source` while inferring `FileKind` from its top-level token stream.

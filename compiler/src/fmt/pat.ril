@@ -4,12 +4,10 @@
 -- Pattern formatting for `ril fmt`.
 
 use pkg/ast/arena
-use pkg/ast/arena::(Ast)
 use pkg/ast/ids::(PatternId)
 use pkg/ast/nodes::(Pattern, PatternField, RecordRest)
-use pkg/fmt/comments
 use pkg/fmt/context
-use pkg/fmt/context::(Printer, SpannedDoc)
+use pkg/fmt/context::(Fmt, SpannedDoc)
 use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
 use pkg/fmt/fmt_expr
@@ -18,158 +16,150 @@ use pkg/fmt/ty
 use pkg/spans::(Span)
 use pkg/spans
 
-pkg fn print_pattern(mut pr: Printer, id: PatternId) -> DocId {
-    let spanned = Arena::pattern(ref pr.ast, id)
+pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
+    let spanned = Arena::pattern(Fmt::ast(), id)
     let sp = spanned.span
     let pat = spanned.value
     let self_is_parens = match pat {
         Pattern::Unit | Pattern::TuplePat(_) -> true
         _ -> false
     }
-    let pdepth = Tokens::paren_depth(pr.tokens, sp, self_is_parens)
+    let pdepth = Tokens::paren_depth(Fmt::tokens(), sp, self_is_parens)
 
     let doc = match pat {
-        Pattern::Wildcard -> Docs::text(mut pr.arena, "_")
-        Pattern::Unit -> Docs::text(mut pr.arena, "()")
+        Pattern::Wildcard -> Context::text("_")
+        Pattern::Unit -> Context::text("()")
         Pattern::Binding(storage, name) -> {
-            let s = Ty::print_storage(mut pr, storage, true)
-            let n = Docs::text(mut pr.arena, name.value)
-            Docs::concat(mut pr.arena, [s, n])
+            let s = Ty::print_storage(storage, true)
+            let n = Context::text(name.value)
+            Context::concat([s, n])
         }
-        Pattern::LiteralPat(lit) -> Context::print_literal(mut pr, lit)
+        Pattern::LiteralPat(lit) -> Context::print_literal(lit)
         Pattern::Or(alts) -> {
             let mut parts: []DocId = []
             recur 0..len(alts) as i {
                 if i > 0 {
-                    Array::push(mut parts, Docs::line(mut pr.arena))
-                    Array::push(mut parts, Docs::text(mut pr.arena, "| "))
+                    Array::push(mut parts, Context::line())
+                    Array::push(mut parts, Context::text("| "))
                 }
-                Array::push(mut parts, print_pattern(mut pr, alts[i]))
+                Array::push(mut parts, print_pattern(alts[i]))
                 recur(i + 1)
             }
-            Docs::group_concat(mut pr.arena, ref parts)
+            Context::group_concat(ref parts)
         }
         Pattern::TuplePat(items) -> {
-            let docs = print_pattern_items(mut pr, items)
-            Context::delimited_list(mut pr, "(", ")", ref docs, (sp.start, sp.end))
+            let docs = print_pattern_items(items)
+            Context::delimited_list("(", ")", ref docs, (sp.start, sp.end))
         }
         Pattern::Slice(text, elements) -> {
             let open = if text { "str[" } else { "[" }
-            let docs = print_pattern_items(mut pr, elements)
-            Context::delimited_list(mut pr, open, "]", ref docs, (sp.start, sp.end))
+            let docs = print_pattern_items(elements)
+            Context::delimited_list(open, "]", ref docs, (sp.start, sp.end))
         }
         Pattern::Rest(name) -> match name {
             Some(n) -> {
-                let dots = Docs::text(mut pr.arena, "..")
-                let nd = Docs::text(mut pr.arena, n.value)
-                Docs::concat(mut pr.arena, [dots, nd])
+                let dots = Context::text("..")
+                let nd = Context::text(n.value)
+                Context::concat([dots, nd])
             }
-            None -> Docs::text(mut pr.arena, "..")
+            None -> Context::text("..")
         }
         Pattern::Constructor(path, payload) -> {
             let p_end = path.span.end
-            let p = Ty::print_path(mut pr, path)
+            let p = Ty::print_path(path)
             match payload {
                 Some(args) ->
-                    if len(args) == 1 && is_huggable_pattern(ref pr.ast, args[0]) &&
-                        !Comments::has_comment_in(ref pr.comments, p_end, sp.end) {
-                        let l = Docs::text(mut pr.arena, "(")
-                        let inner = print_pattern(mut pr, args[0])
-                        let r = Docs::text(mut pr.arena, ")")
-                        Docs::concat(mut pr.arena, [p, l, inner, r])
+                    if len(args) == 1 && is_huggable_pattern(args[0]) &&
+                        !Fmt::has_comment_in(p_end, sp.end) {
+                        let l = Context::text("(")
+                        let inner = print_pattern(args[0])
+                        let r = Context::text(")")
+                        Context::concat([p, l, inner, r])
                     } else {
-                        let docs = print_pattern_items(mut pr, args)
-                        let list = Context::delimited_list(
-                            mut pr,
-                            "(",
-                            ")",
-                            ref docs,
-                            (p_end, sp.end),
-                        )
-                        Docs::concat(mut pr.arena, [p, list])
+                        let docs = print_pattern_items(args)
+                        let list = Context::delimited_list("(", ")", ref docs, (p_end, sp.end))
+                        Context::concat([p, list])
                     }
                 None -> p
             }
         }
         Pattern::Wrap(path, args) -> {
             let p_end = path.span.end
-            let p = Ty::print_path(mut pr, path)
-            let col = Docs::text(mut pr.arena, "::")
-            if len(args) == 1 && is_huggable_pattern(ref pr.ast, args[0]) &&
-                !Comments::has_comment_in(ref pr.comments, p_end, sp.end) {
-                let l = Docs::text(mut pr.arena, "(")
-                let inner = print_pattern(mut pr, args[0])
-                let r = Docs::text(mut pr.arena, ")")
-                Docs::concat(mut pr.arena, [p, col, l, inner, r])
+            let p = Ty::print_path(path)
+            let col = Context::text("::")
+            if len(args) == 1 && is_huggable_pattern(args[0]) &&
+                !Fmt::has_comment_in(p_end, sp.end) {
+                let l = Context::text("(")
+                let inner = print_pattern(args[0])
+                let r = Context::text(")")
+                Context::concat([p, col, l, inner, r])
             } else {
-                let docs = print_pattern_items(mut pr, args)
-                let list = Context::delimited_list(mut pr, "(", ")", ref docs, (p_end, sp.end))
-                Docs::concat(mut pr.arena, [p, col, list])
+                let docs = print_pattern_items(args)
+                let list = Context::delimited_list("(", ")", ref docs, (p_end, sp.end))
+                Context::concat([p, col, list])
             }
         }
-        Pattern::RecordPat(fields, rest) -> print_record_pattern(mut pr, fields, rest, sp)
+        Pattern::RecordPat(fields, rest) -> print_record_pattern(fields, rest, sp)
         Pattern::RangePat(
             start,
             end,
             inclusive,
-        ) -> FmtExpr::print_range_parts(mut pr, start, end, inclusive)
+        ) -> FmtExpr::print_range_parts(start, end, inclusive)
         Pattern::RangeBind(lo, hi, inclusive) -> {
-            let l = Docs::text(mut pr.arena, lo.value)
-            let op = Docs::text(mut pr.arena, if inclusive { "..=" } else { ".." })
-            let h = Docs::text(mut pr.arena, hi.value)
-            Docs::concat(mut pr.arena, [l, op, h])
+            let l = Context::text(lo.value)
+            let op = Context::text(if inclusive { "..=" } else { ".." })
+            let h = Context::text(hi.value)
+            Context::concat([l, op, h])
         }
         Pattern::Subset(ty, binding) -> {
-            let t = Ty::print_type(mut pr, ty)
-            let a = Docs::text(mut pr.arena, " as ")
-            let bd = print_pattern(mut pr, binding)
-            Docs::concat(mut pr.arena, [t, a, bd])
+            let t = Ty::print_type(ty)
+            let a = Context::text(" as ")
+            let bd = print_pattern(binding)
+            Context::concat([t, a, bd])
         }
         Pattern::Typed(pattern, ty) -> {
-            let p = print_pattern(mut pr, pattern)
-            let sep = if Context::is_bare_refinement(ref pr.ast, ty) { " " } else { ": " }
-            let c = Docs::text(mut pr.arena, sep)
-            let t = Ty::print_type(mut pr, ty)
-            Docs::concat(mut pr.arena, [p, c, t])
+            let p = print_pattern(pattern)
+            let sep = if Context::is_bare_refinement(ty) { " " } else { ": " }
+            let c = Context::text(sep)
+            let t = Ty::print_type(ty)
+            Context::concat([p, c, t])
         }
         Pattern::TypePat(ty_id) -> {
-            let l = Docs::text(mut pr.arena, "<")
-            let t = Ty::print_type(mut pr, ty_id)
-            let r = Docs::text(mut pr.arena, ">")
-            Docs::concat(mut pr.arena, [l, t, r])
+            let l = Context::text("<")
+            let t = Ty::print_type(ty_id)
+            let r = Context::text(">")
+            Context::concat([l, t, r])
         }
         Pattern::TypeBinding(name) -> {
-            let l = Docs::text(mut pr.arena, "let ")
-            let n = Docs::text(mut pr.arena, name.value)
-            Docs::concat(mut pr.arena, [l, n])
+            let l = Context::text("let ")
+            let n = Context::text(name.value)
+            Context::concat([l, n])
         }
     }
 
-    Context::wrap_parens(mut pr, doc, pdepth)
+    Context::wrap_parens(doc, pdepth)
 }
 
-pkg fn print_match_arm_pattern(mut pr: Printer, id: PatternId) -> DocId {
-    let spanned = Arena::pattern(ref pr.ast, id)
-    let pdepth = Tokens::paren_depth(pr.tokens, spanned.span, false)
+pkg fn print_match_arm_pattern(id: PatternId) @Fmt -> DocId {
+    let spanned = Arena::pattern(Fmt::ast(), id)
+    let pdepth = Tokens::paren_depth(Fmt::tokens(), spanned.span, false)
     if pdepth == 0 && let Pattern::Or(alts) = spanned.value && len(alts) >= 2 {
-        let mut parts: []DocId = [
-            Docs::if_break(mut pr.arena, Docs::text(mut pr.arena, "| "), Docs::EMPTY),
-        ]
+        let mut parts: []DocId = [Context::if_break(Context::text("| "), Docs::EMPTY)]
         recur 0..len(alts) as i {
             if i > 0 {
-                Array::push(mut parts, Docs::line(mut pr.arena))
-                Array::push(mut parts, Docs::text(mut pr.arena, "| "))
+                Array::push(mut parts, Context::line())
+                Array::push(mut parts, Context::text("| "))
             }
-            Array::push(mut parts, print_pattern(mut pr, alts[i]))
+            Array::push(mut parts, print_pattern(alts[i]))
             recur(i + 1)
         }
-        return Docs::group_concat(mut pr.arena, ref parts)
+        return Context::group_concat(ref parts)
     }
-    print_pattern(mut pr, id)
+    print_pattern(id)
 }
 
-fn is_huggable_pattern(ref ast: Ast, id: PatternId) -> bool {
-    match Arena::pattern(ref ast, id).value {
+fn is_huggable_pattern(id: PatternId) @Fmt -> bool {
+    match Arena::pattern(Fmt::ast(), id).value {
         | Pattern::Constructor(_, Some(_))
         | Pattern::Wrap(..)
         | Pattern::TuplePat(..)
@@ -179,12 +169,12 @@ fn is_huggable_pattern(ref ast: Ast, id: PatternId) -> bool {
     }
 }
 
-fn print_pattern_items(mut pr: Printer, via pats: []PatternId) -> new []SpannedDoc {
+fn print_pattern_items(via pats: []PatternId) @Fmt -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
     recur 0..len(pats) as i {
         let p = pats[i]
-        let psp = Arena::pattern(ref pr.ast, p).span
-        let doc = print_pattern(mut pr, p)
+        let psp = Arena::pattern(Fmt::ast(), p).span
+        let doc = print_pattern(p)
         Array::push(mut docs, SpannedDoc::(.{ span: psp, doc }))
         recur(i + 1)
     }
@@ -192,16 +182,15 @@ fn print_pattern_items(mut pr: Printer, via pats: []PatternId) -> new []SpannedD
 }
 
 fn print_record_pattern(
-    mut pr: Printer,
     via fields: []PatternField,
     rest: RecordRest,
     sp: Span,
-) -> DocId {
+) @Fmt -> DocId {
     let mut items: []SpannedDoc = []
     recur 0..len(fields) as i {
         let f = fields[i]
         let fsp = f.name.span
-        let fdoc = print_pattern_field(mut pr, f)
+        let fdoc = print_pattern_field(f)
         Array::push(mut items, SpannedDoc::(.{ span: fsp, doc: fdoc }))
         recur(i + 1)
     }
@@ -212,32 +201,32 @@ fn print_record_pattern(
                 mut items,
                 SpannedDoc::(.{
                     span: Spans::make_span(sp.file, Context::sat_sub(sp.end, 3), sp.end),
-                    doc: Docs::text(mut pr.arena, ".."),
+                    doc: Context::text(".."),
                 }),
             )
         RecordRest::Bind(name) -> {
-            let dots = Docs::text(mut pr.arena, "..")
-            let nm = Docs::text(mut pr.arena, name.value)
+            let dots = Context::text("..")
+            let nm = Context::text(name.value)
             Array::push(
                 mut items,
                 SpannedDoc::(.{
                     span: name.span,
-                    doc: Docs::concat(mut pr.arena, [dots, nm]),
+                    doc: Context::concat([dots, nm]),
                 }),
             )
         }
     }
-    Context::delimited_list(mut pr, ".{{", "}}", ref items, (sp.start, sp.end))
+    Context::delimited_list(".{{", "}}", ref items, (sp.start, sp.end))
 }
 
-fn print_pattern_field(mut pr: Printer, f: PatternField) -> DocId {
+fn print_pattern_field(f: PatternField) @Fmt -> DocId {
     let mut parts: []DocId = [
-        Ty::print_storage(mut pr, f.storage, true),
-        Docs::text(mut pr.arena, f.name.value),
+        Ty::print_storage(f.storage, true),
+        Context::text(f.name.value),
     ]
     if let Some(pat) = f.pattern {
-        Array::push(mut parts, Docs::text(mut pr.arena, ": "))
-        Array::push(mut parts, print_pattern(mut pr, pat))
+        Array::push(mut parts, Context::text(": "))
+        Array::push(mut parts, print_pattern(pat))
     }
-    Docs::concat(mut pr.arena, ref parts)
+    Context::concat(ref parts)
 }

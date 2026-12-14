@@ -352,10 +352,10 @@ fn slice_expr_ids(via xs: []ExprId, start: int, end: int) -> new []ExprId {
     if lo < hi { xs[lo..hi] } else { [] }
 }
 
-fn scan_attr_end(ref ast: Ast, via attrs: []ExprId, start_cur: int, group_end: int) -> int {
+fn scan_attr_end(via ast: Ast, via attrs: []ExprId, start_cur: int, group_end: int) -> int {
     let ac_start = if start_cur >= 0 { start_cur } else { 0 }
     recur ac_start..len(attrs) as ac {
-        if in(ac, 0..len(attrs)) && Arena::expr(ref ast, attrs[ac]).span.end <= group_end {
+        if in(ac, 0..len(attrs)) && Arena::expr(ast, attrs[ac]).span.end <= group_end {
             recur(ac + 1)
         }
         ac
@@ -367,7 +367,7 @@ fn scan_attr_end(ref ast: Ast, via attrs: []ExprId, start_cur: int, group_end: i
 -- Recovers exact `meta(...)` attribute groupings from `[stmt_start .. limit_end]`.
 pub fn meta_attr_groups(
     ti: TokenIndex,
-    ref ast: Ast,
+    via ast: Ast,
     stmt_start: int,
     limit_end: int,
     attrs: []ExprId,
@@ -394,7 +394,7 @@ pub fn meta_attr_groups(
             in(close_idx, 0..nt) {
             let group_start = tok.span.start
             let group_end = ti::_.code_tokens[close_idx].span.end
-            let end_cursor = scan_attr_end(ref ast, attrs, attr_cursor, group_end)
+            let end_cursor = scan_attr_end(ast, attrs, attr_cursor, group_end)
             let slice = slice_expr_ids(attrs, attr_cursor, end_cursor)
             Array::push(mut groups, AttrGroup::(.{ group_start, group_end, attrs: slice }))
             let next_idx = if close_idx + 1 > idx { close_idx + 1 } else { idx + 1 }

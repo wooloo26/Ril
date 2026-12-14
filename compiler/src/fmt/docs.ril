@@ -44,7 +44,8 @@ pub fn new_arena() -> new DocArena {
     DocArena::(.{ nodes, items: [] })
 }
 
-fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
+-- Appends a raw `Doc` node to `arena` and returns its `DocId`.
+pub fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
     let id = len(ref arena::_.nodes)
     Array::push(mut arena::_.nodes, doc)
     DocId::(id)
