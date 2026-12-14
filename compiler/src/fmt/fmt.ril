@@ -35,7 +35,6 @@ pub fn format_source_with_lex(
         Fmt = mut pr
         Decl::print_file()
     }
-    -- lint: allow(may_diverge) -- PrinterHandle::render traverses finite acyclic DocArena
     Ok(pr.render(root))
 }
 

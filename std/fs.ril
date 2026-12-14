@@ -500,6 +500,5 @@ pub fn with_memory<
         FileSystem = mut mem
         action()
     }
-    -- lint: allow(may_diverge) -- MemoryFs::snapshot copies a finite in-memory map
     (res, mem.snapshot())
 }

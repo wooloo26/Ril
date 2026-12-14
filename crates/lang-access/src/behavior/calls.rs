@@ -1,10 +1,10 @@
 use lang_hir::{DefinitionId, DefinitionKind, Intrinsic};
 use lang_source::span::Span;
-use lang_syntax::syntax::{Expr, ExprId, LiteralKind};
+use lang_syntax::syntax::{Expr, ExprId, LiteralKind, Member};
 
 use super::{
-    BFact, BKind, Collector, DirectBehaviorSite, EffectCallSiteFact, Owner, RuleOrigin, WalkCtx,
-    WitnessCause, walk::display_def_name,
+    BFact, BKind, Collector, DirectBehaviorSite, EffectCallSiteFact, KnownFieldTarget, Owner,
+    RuleOrigin, WalkCtx, WitnessCause, walk::display_def_name,
 };
 use crate::horn;
 
@@ -176,85 +176,7 @@ impl<'a> Collector<'a> {
                 def.kind,
                 DefinitionKind::Function | DefinitionKind::Primitive(_)
             ) {
-                if let Some(caller_fn) = ctx.enclosing_fn
-                    && !self.imports.behaviors.contains_key(&def_id)
-                {
-                    self.call_edges
-                        .entry(caller_fn)
-                        .or_default()
-                        .insert((def_id, call_span));
-                }
-                let callee_name = display_def_name(&self.program.hir, def_id);
-                let is_assert = def.name.value == "assert"
-                    && self.program.hir.is_stdlib_file(def.name.span.file);
-                let origin = RuleOrigin {
-                    at: Some(call_span),
-                    call: Some(callee_name),
-                    cause: is_assert.then_some(WitnessCause::Assert),
-                    detail: None,
-                    follow_premise: Some(0),
-                };
-                self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin);
-                self.call_site_handlers.push((
-                    ctx.enclosing_fn,
-                    def_id,
-                    call_span,
-                    ctx.handlers.clone(),
-                ));
-                if ctx.in_defer
-                    && let Some(callable) = self.program.callables.get(&def_id)
-                {
-                    for eff_head in callable.effect_heads() {
-                        if eff_head == "io" {
-                            continue;
-                        }
-                        let mut matched_any = false;
-                        for (k, _, handler_owner) in ctx.handlers.iter().rev() {
-                            if k.effect_head() == eff_head {
-                                matched_any = true;
-                                if let Some(owner) = *handler_owner {
-                                    let label = k.label();
-                                    self.link_in_ctx(
-                                        owner,
-                                        ctx,
-                                        BKind::Panic,
-                                        RuleOrigin {
-                                            at: Some(call_span),
-                                            call: Some(label.clone()),
-                                            cause: None,
-                                            detail: Some(format!(
-                                                "handler for '{label}' invoked via defer call"
-                                            )),
-                                            follow_premise: Some(0),
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        if !matched_any && let Some(fn_id) = ctx.enclosing_fn {
-                            self.defer_effects
-                                .entry(fn_id)
-                                .or_default()
-                                .insert(eff_head.to_owned());
-                        }
-                    }
-                }
-
-                // Higher-order parametricity: link callback arguments invoked by callee.
-                if let Some(summary) = self.analysis.summaries.get(&def_id) {
-                    for &cb_idx in &summary.invoked {
-                        if let Some(&arg_expr) = args.get(cb_idx) {
-                            self.link_callback_arg(ctx, call_span, arg_expr, false);
-                        }
-                    }
-                }
-                if let Some(imported) = self.imports.behaviors.get(&def_id) {
-                    for &cb_idx in &imported.defer_invoked {
-                        if let Some(&arg_expr) = args.get(cb_idx) {
-                            self.link_callback_arg(ctx, call_span, arg_expr, true);
-                        }
-                    }
-                }
+                self.link_named_function_call(ctx, call_span, def_id, args);
                 return;
             }
 
@@ -281,6 +203,84 @@ impl<'a> Collector<'a> {
                 },
             );
             return;
+        }
+
+        // Case 2b: Known non-`var` record-field function on an immutable local binding (`h.finish()`).
+        if let Expr::Member {
+            base,
+            member: Member::Name(field_name),
+            safe: false,
+        } = &callee_node.value
+            && let Expr::Path(base_path) = &self.ast(ctx.file).expr(*base).value
+            && let Some(base_id) = self.resolve_def(base_path.span)
+            && self.is_non_var_record_field(base_id, &field_name.value)
+            && let Some(target) = ctx
+                .local_record_fields
+                .get(&base_id)
+                .and_then(|fields| fields.get(&field_name.value))
+                .cloned()
+        {
+            match target {
+                KnownFieldTarget::Fn(target_id) => {
+                    self.link_named_function_call(ctx, call_span, target_id, args);
+                    return;
+                }
+                KnownFieldTarget::Imported(fb) if !ctx.in_defer => {
+                    let detail = Some(format!(
+                        "{}.{}",
+                        self.program.hir.definition(base_id).name.value,
+                        field_name.value
+                    ));
+                    if fb.may_panic {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Panic,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    if fb.may_abort {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Abort,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    if fb.may_diverge {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Diverge,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                        self.direct_diverges.push(DirectBehaviorSite {
+                            span: call_span,
+                            enclosing_fn: ctx.enclosing_fn,
+                            cause: WitnessCause::External,
+                            detail,
+                            explicit: false,
+                        });
+                    }
+                    return;
+                }
+                KnownFieldTarget::Imported(_) => {}
+            }
         }
 
         // Case 3: Opaque dynamic callable (e.g. pulled from an array/record).
@@ -322,6 +322,91 @@ impl<'a> Collector<'a> {
             detail,
             explicit: false,
         });
+    }
+
+    fn link_named_function_call(
+        &mut self,
+        ctx: &WalkCtx,
+        call_span: Span,
+        def_id: DefinitionId,
+        args: &[ExprId],
+    ) {
+        let def = self.program.hir.definition(def_id);
+        if let Some(caller_fn) = ctx.enclosing_fn
+            && !self.imports.behaviors.contains_key(&def_id)
+        {
+            self.call_edges
+                .entry(caller_fn)
+                .or_default()
+                .insert((def_id, call_span));
+        }
+        let callee_name = display_def_name(&self.program.hir, def_id);
+        let is_assert =
+            def.name.value == "assert" && self.program.hir.is_stdlib_file(def.name.span.file);
+        let origin = RuleOrigin {
+            at: Some(call_span),
+            call: Some(callee_name),
+            cause: is_assert.then_some(WitnessCause::Assert),
+            detail: None,
+            follow_premise: Some(0),
+        };
+        self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin);
+        self.call_site_handlers
+            .push((ctx.enclosing_fn, def_id, call_span, ctx.handlers.clone()));
+        if ctx.in_defer
+            && let Some(callable) = self.program.callables.get(&def_id)
+        {
+            for eff_head in callable.effect_heads() {
+                if eff_head == "io" {
+                    continue;
+                }
+                let mut matched_any = false;
+                for (k, _, handler_owner) in ctx.handlers.iter().rev() {
+                    if k.effect_head() == eff_head {
+                        matched_any = true;
+                        if let Some(owner) = *handler_owner {
+                            let label = k.label();
+                            self.link_in_ctx(
+                                owner,
+                                ctx,
+                                BKind::Panic,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some(label.clone()),
+                                    cause: None,
+                                    detail: Some(format!(
+                                        "handler for '{label}' invoked via defer call"
+                                    )),
+                                    follow_premise: Some(0),
+                                },
+                            );
+                        }
+                    }
+                }
+                if !matched_any && let Some(fn_id) = ctx.enclosing_fn {
+                    self.defer_effects
+                        .entry(fn_id)
+                        .or_default()
+                        .insert(eff_head.to_owned());
+                }
+            }
+        }
+
+        // Higher-order parametricity: link callback arguments invoked by callee.
+        if let Some(summary) = self.analysis.summaries.get(&def_id) {
+            for &cb_idx in &summary.invoked {
+                if let Some(&arg_expr) = args.get(cb_idx) {
+                    self.link_callback_arg(ctx, call_span, arg_expr, false);
+                }
+            }
+        }
+        if let Some(imported) = self.imports.behaviors.get(&def_id) {
+            for &cb_idx in &imported.defer_invoked {
+                if let Some(&arg_expr) = args.get(cb_idx) {
+                    self.link_callback_arg(ctx, call_span, arg_expr, true);
+                }
+            }
+        }
     }
 
     fn link_callback_arg(

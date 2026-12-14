@@ -8,8 +8,8 @@ use lang_syntax::syntax::{
 use lang_ty::Ty;
 
 use super::{
-    BFact, BKind, ClosureMeta, Collector, DirectBehaviorSite, HandlerKey, Owner, RuleOrigin,
-    WalkCtx, WithSiteFact, WitnessCause,
+    BFact, BKind, ClosureMeta, Collector, DirectBehaviorSite, HandlerKey, KnownFieldTarget, Owner,
+    RuleOrigin, WalkCtx, WithSiteFact, WitnessCause,
 };
 use crate::horn;
 
@@ -191,6 +191,7 @@ impl<'a> Collector<'a> {
             formal_indices,
             parametric_formals,
             local_closures: BTreeMap::new(),
+            local_record_fields: BTreeMap::new(),
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),
             handlers: Vec::new(),
@@ -214,6 +215,7 @@ impl<'a> Collector<'a> {
         let saved_post_defers = ctx.active_post_defers.len();
         let saved_handlers = ctx.handlers.len();
         let saved_closures = ctx.local_closures.clone();
+        let saved_record_fields = ctx.local_record_fields.clone();
         let saved_non_zero = ctx.non_zero_locals.clone();
 
         for &stmt_id in statements {
@@ -235,16 +237,31 @@ impl<'a> Collector<'a> {
                     let fallback = &binding.fallback;
                     if let Some(expr) = value {
                         self.walk_expr(ctx, *expr, all_fns);
-                        if let Pattern::Binding(_, name) =
+                        if let Pattern::Binding(pat_storage, name) =
                             &self.ast(ctx.file).pattern(*pattern).value
                             && let Some(binding_id) = self.resolve_def(name.span)
-                            && matches!(
+                        {
+                            if matches!(
                                 &self.ast(ctx.file).expr(*expr).value,
                                 Expr::Closure { .. } | Expr::Accessor(_)
-                            )
-                        {
-                            ctx.local_closures
-                                .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
+                            ) {
+                                ctx.local_closures
+                                    .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
+                            }
+                            let immutable_slot = !binding.storage.variable
+                                && binding.storage.slot_path.is_none()
+                                && binding.storage.slot_expr.is_none()
+                                && binding.storage.mode_path.is_none()
+                                && !pat_storage.variable
+                                && pat_storage.slot_path.is_none()
+                                && pat_storage.slot_expr.is_none()
+                                && pat_storage.mode_path.is_none();
+                            if immutable_slot
+                                && let Some(fields) =
+                                    self.resolve_record_expr_fields(ctx.file, *expr)
+                            {
+                                ctx.local_record_fields.insert(binding_id, fields);
+                            }
                         }
                     }
                     if let Some(fb) = fallback {
@@ -264,6 +281,7 @@ impl<'a> Collector<'a> {
                         formal_indices: ctx.formal_indices.clone(),
                         parametric_formals: ctx.parametric_formals.clone(),
                         local_closures: ctx.local_closures.clone(),
+                        local_record_fields: ctx.local_record_fields.clone(),
                         non_zero_locals: ctx.non_zero_locals.clone(),
                         active_post_defers: Vec::new(),
                         handlers: ctx.handlers.clone(),
@@ -348,6 +366,7 @@ impl<'a> Collector<'a> {
         ctx.active_post_defers.truncate(saved_post_defers);
         ctx.handlers.truncate(saved_handlers);
         ctx.local_closures = saved_closures;
+        ctx.local_record_fields = saved_record_fields;
         ctx.non_zero_locals = saved_non_zero;
     }
 
@@ -822,6 +841,7 @@ impl<'a> Collector<'a> {
                     formal_indices,
                     parametric_formals,
                     local_closures: BTreeMap::new(),
+                    local_record_fields: ctx.local_record_fields.clone(),
                     non_zero_locals: BTreeSet::new(),
                     active_post_defers: Vec::new(),
                     handlers: Vec::new(), // Route 1: closures never capture outer `with` handlers!
@@ -982,6 +1002,141 @@ impl<'a> Collector<'a> {
         out
     }
 
+    pub(super) fn factory_record_fields(
+        &mut self,
+        fn_id: DefinitionId,
+    ) -> BTreeMap<String, DefinitionId> {
+        if let Some(cached) = self.factory_record_fields.get(&fn_id) {
+            return cached.clone();
+        }
+        let mut fields_out = BTreeMap::new();
+        let def = self.program.hir.definition(fn_id);
+        if def.kind == DefinitionKind::Function
+            && let Some(stmt_id) = def.stmt
+        {
+            let file = def.name.span.file;
+            let ast = self.ast(file);
+            if let StmtKind::Function(function) = &ast.stmt(stmt_id).value.kind
+                && let Some(body) = function.body
+                && !expr_contains_transfer(ast, body)
+                && let Some(rec_expr) = peel_trailing_record_expr(ast, body)
+            {
+                fields_out = self.extract_record_literal_fn_fields(file, rec_expr);
+            }
+        }
+        self.factory_record_fields.insert(fn_id, fields_out.clone());
+        fields_out
+    }
+
+    fn extract_record_literal_fn_fields(
+        &self,
+        file: FileId,
+        expr_id: ExprId,
+    ) -> BTreeMap<String, DefinitionId> {
+        let ast = self.ast(file);
+        let Expr::Record {
+            fields,
+            spread: None,
+            ..
+        } = &ast.expr(expr_id).value
+        else {
+            return BTreeMap::new();
+        };
+        let mut map = BTreeMap::new();
+        for field in fields {
+            let target = if let Some(mut val) = field.value {
+                while let Expr::Unary { op, value } = &ast.expr(val).value
+                    && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
+                {
+                    val = *value;
+                }
+                if let Expr::Path(path) = &ast.expr(val).value {
+                    self.resolve_def(path.span)
+                } else {
+                    None
+                }
+            } else {
+                self.resolve_def(field.name.span)
+            };
+            if let Some(target_id) = target
+                && self.program.hir.definition(target_id).kind == DefinitionKind::Function
+            {
+                map.insert(field.name.value.clone(), target_id);
+            }
+        }
+        map
+    }
+
+    fn resolve_record_expr_fields(
+        &mut self,
+        file: FileId,
+        expr_id: ExprId,
+    ) -> Option<BTreeMap<String, KnownFieldTarget>> {
+        let ast = self.ast(file);
+        let mut cur = expr_id;
+        while let Expr::Unary { op, value } = &ast.expr(cur).value
+            && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
+        {
+            cur = *value;
+        }
+        if let Expr::Wrap { args, .. } = &ast.expr(cur).value
+            && let [arg] = args.as_slice()
+        {
+            cur = arg.value;
+        }
+        match &ast.expr(cur).value {
+            Expr::Record { spread: None, .. } => {
+                let fns = self.extract_record_literal_fn_fields(file, cur);
+                (!fns.is_empty()).then(|| {
+                    fns.into_iter()
+                        .map(|(k, v)| (k, KnownFieldTarget::Fn(v)))
+                        .collect()
+                })
+            }
+            Expr::Call { callee, .. } => {
+                let Expr::Path(path) = &ast.expr(*callee).value else {
+                    return None;
+                };
+                let fn_id = self.resolve_def(path.span)?;
+                if self.program.hir.definition(fn_id).kind != DefinitionKind::Function {
+                    return None;
+                }
+                if let Some(imported) = self.imports.behaviors.get(&fn_id) {
+                    if imported.returned_fields.is_empty() {
+                        return None;
+                    }
+                    return Some(
+                        imported
+                            .returned_fields
+                            .iter()
+                            .map(|(k, v)| (k.clone(), KnownFieldTarget::Imported(v.clone())))
+                            .collect(),
+                    );
+                }
+                let fns = self.factory_record_fields(fn_id);
+                (!fns.is_empty()).then(|| {
+                    fns.into_iter()
+                        .map(|(k, v)| (k, KnownFieldTarget::Fn(v)))
+                        .collect()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_non_var_record_field(&self, binding_id: DefinitionId, field: &str) -> bool {
+        let Some(ty) = self.program.bindings.get(&binding_id) else {
+            return false;
+        };
+        let unwrapped = self.program.unwrap_wrapper(&ty.erased_base());
+        let Ty::Record(fields, _) = unwrapped.erased_base() else {
+            return false;
+        };
+        fields
+            .get(field)
+            .is_some_and(|member| !member.mode.variable)
+    }
+
     fn collect_closure_effect_ops(&self, closure_span: Span) -> Vec<String> {
         let mut ops = BTreeSet::new();
         if let Some(Ty::Callable(c)) = self.program.types.get(&closure_span) {
@@ -1003,6 +1158,185 @@ impl<'a> Collector<'a> {
             }
         }
         ops.into_iter().collect()
+    }
+}
+
+fn peel_trailing_record_expr(ast: &Ast, mut cur: ExprId) -> Option<ExprId> {
+    loop {
+        match &ast.expr(cur).value {
+            Expr::Block { statements, .. } => {
+                let last_stmt = *statements.last()?;
+                let StmtKind::Expr(expr) = &ast.stmt(last_stmt).value.kind else {
+                    return None;
+                };
+                cur = *expr;
+            }
+            Expr::Wrap { args, .. } => {
+                let [arg] = args.as_slice() else {
+                    return None;
+                };
+                cur = arg.value;
+            }
+            Expr::Record { spread: None, .. } => return Some(cur),
+            _ => return None,
+        }
+    }
+}
+
+fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
+    match &ast.stmt(stmt_id).value.kind {
+        StmtKind::Function(_)
+        | StmtKind::Sub { .. }
+        | StmtKind::Type(_)
+        | StmtKind::Effect { .. }
+        | StmtKind::Import(_)
+        | StmtKind::Resource(_)
+        | StmtKind::Error => false,
+        StmtKind::Binding(binding) => {
+            binding
+                .value
+                .is_some_and(|e| expr_contains_transfer(ast, e))
+                || binding
+                    .fallback
+                    .is_some_and(|e| expr_contains_transfer(ast, e))
+        }
+        StmtKind::Defer(body) | StmtKind::Expr(body) => expr_contains_transfer(ast, *body),
+        StmtKind::With(handler) => expr_contains_transfer(ast, handler.value),
+        StmtKind::WithExpr { desugared, .. } => expr_contains_transfer(ast, *desugared),
+    }
+}
+
+fn condition_contains_transfer(ast: &Ast, condition: &Condition) -> bool {
+    condition.items.iter().any(|item| match item {
+        lang_syntax::syntax::ConditionItem::Expr(e)
+        | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+            expr_contains_transfer(ast, *e)
+        }
+    })
+}
+
+fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Transfer { .. } => true,
+        Expr::Path(_)
+        | Expr::Unit
+        | Expr::Literal(_)
+        | Expr::Quote(_)
+        | Expr::Meta(_)
+        | Expr::MetaBlock { .. }
+        | Expr::Accessor(_)
+        | Expr::Closure { .. }
+        | Expr::Hole => false,
+        Expr::Interpolated(parts) => parts.iter().any(|p| match p {
+            StringPart::Text(_) => false,
+            StringPart::Interpolation(e) => expr_contains_transfer(ast, *e),
+        }),
+        Expr::Block { statements, .. } => {
+            statements.iter().any(|&s| stmt_contains_transfer(ast, s))
+        }
+        Expr::With {
+            handlers,
+            statements,
+            ..
+        } => {
+            handlers
+                .iter()
+                .any(|h| expr_contains_transfer(ast, h.value))
+                || statements.iter().any(|&s| stmt_contains_transfer(ast, s))
+        }
+        Expr::Derive { base, body, .. } => {
+            expr_contains_transfer(ast, *base) || expr_contains_transfer(ast, *body)
+        }
+        Expr::Unary { value, .. } | Expr::Cast { value, .. } | Expr::Raw(value) => {
+            expr_contains_transfer(ast, *value)
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_contains_transfer(ast, *left) || expr_contains_transfer(ast, *right)
+        }
+        Expr::Pipeline { value, target, .. } => {
+            expr_contains_transfer(ast, *value) || expr_contains_transfer(ast, *target)
+        }
+        Expr::Member { base, member, .. } => {
+            expr_contains_transfer(ast, *base)
+                || matches!(member, lang_syntax::syntax::Member::Computed(e) if expr_contains_transfer(ast, *e))
+        }
+        Expr::Index { base, index, .. } => {
+            expr_contains_transfer(ast, *base) || expr_contains_transfer(ast, *index)
+        }
+        Expr::Range { start, end, .. } => {
+            start.is_some_and(|e| expr_contains_transfer(ast, e))
+                || end.is_some_and(|e| expr_contains_transfer(ast, e))
+        }
+        Expr::Call { callee, args } => {
+            expr_contains_transfer(ast, *callee)
+                || args.iter().any(|a| expr_contains_transfer(ast, a.value))
+        }
+        Expr::Wrap { args, .. } => args.iter().any(|a| expr_contains_transfer(ast, a.value)),
+        Expr::DynamicMember { member, args, .. } => {
+            expr_contains_transfer(ast, *member)
+                || args
+                    .iter()
+                    .flatten()
+                    .any(|a| expr_contains_transfer(ast, a.value))
+        }
+        Expr::Record { fields, spread, .. } => {
+            fields
+                .iter()
+                .any(|f| f.value.is_some_and(|e| expr_contains_transfer(ast, e)))
+                || spread.is_some_and(|e| expr_contains_transfer(ast, e))
+        }
+        Expr::MappedRecord {
+            iterable, value, ..
+        }
+        | Expr::MappedTuple {
+            iterable, value, ..
+        } => expr_contains_transfer(ast, *iterable) || expr_contains_transfer(ast, *value),
+        Expr::Array(items) | Expr::Tuple(items) => {
+            items.iter().any(|&e| expr_contains_transfer(ast, e))
+        }
+        Expr::Map(entries) => entries
+            .iter()
+            .any(|&(k, v)| expr_contains_transfer(ast, k) || expr_contains_transfer(ast, v)),
+        Expr::If {
+            condition, yes, no, ..
+        } => {
+            condition_contains_transfer(ast, condition)
+                || expr_contains_transfer(ast, *yes)
+                || no.is_some_and(|e| expr_contains_transfer(ast, e))
+        }
+        Expr::RecurLoop {
+            inits, body, exit, ..
+        } => {
+            inits.iter().any(|i| expr_contains_transfer(ast, i.value))
+                || expr_contains_transfer(ast, *body)
+                || exit.is_some_and(|e| expr_contains_transfer(ast, e))
+        }
+        Expr::RecurJump { args } => args.iter().any(|a| expr_contains_transfer(ast, a.value)),
+        Expr::Match { value, arms, .. } => {
+            expr_contains_transfer(ast, *value)
+                || arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|g| condition_contains_transfer(ast, g))
+                        || expr_contains_transfer(ast, arm.body)
+                })
+        }
+        Expr::GuardMatch { arms, .. } => arms.iter().any(|arm| match arm {
+            lang_syntax::syntax::GuardArm::Wildcard(b) => expr_contains_transfer(ast, *b),
+            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                condition_contains_transfer(ast, condition) || expr_contains_transfer(ast, *body)
+            }
+        }),
+        Expr::In { value, target, .. } => {
+            expr_contains_transfer(ast, *value)
+                || match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        start.is_some_and(|e| expr_contains_transfer(ast, e))
+                            || end.is_some_and(|e| expr_contains_transfer(ast, e))
+                    }
+                    lang_syntax::syntax::InTarget::Expr(e) => expr_contains_transfer(ast, *e),
+                }
+        }
     }
 }
 

@@ -491,3 +491,96 @@ fn accessor_callbacks_are_pure_and_total() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conservative()
+-> Result<(), String> {
+    // 1. Immutable local binding of a known `where` factory with non-`var` record fields
+    //    is recognized as total and pure (no `may_diverge` or `unhandled_panic_in_main`).
+    let clean_src = concat!(
+        "type State = .{ var count: int }\n",
+        "type Handle = .{\n",
+        "    ^mut bump: fn(int) &up -> (),\n",
+        "    ref read: fn() &up(ref) -> int,\n",
+        "}\n",
+        "\n",
+        "fn make_handle() &capture -> new Handle {\n",
+        "    let mut st = State.{ count: 0 }\n",
+        "    Handle.{ bump: ^mut bump, read: ref read }\n",
+        "where\n",
+        "    fn bump(delta: int) &up(mut st) -> () {\n",
+        "        st.count += delta\n",
+        "    }\n",
+        "    fn read() &up(ref st) -> int {\n",
+        "        st.count\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn main() -> () {\n",
+        "    let mut h = make_handle()\n",
+        "    h.bump(2)\n",
+        "    let _ = h.read()\n",
+        "}\n",
+    );
+    let clean_report = run_exec(clean_src, &LintConfig::default())?;
+    let clean_hits: Vec<_> = clean_report
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.rule.as_str(),
+                "may_diverge" | "may_abort" | "unhandled_panic_in_main"
+            )
+        })
+        .collect();
+    assert!(
+        clean_hits.is_empty(),
+        "total known-factory record calls must not warn, got: {clean_hits:?}"
+    );
+
+    // 2. Reassignable `var` local binding OR reassignable `var` record field MUST stay
+    //    conservative and still trigger `may_diverge`.
+    let conservative_src = concat!(
+        "type Handle = .{ read: fn() -> int }\n",
+        "type MutableField = .{ var read: fn() -> int }\n",
+        "\n",
+        "fn read_one() -> int { 1 }\n",
+        "fn read_two() -> int { 2 }\n",
+        "\n",
+        "fn make_handle() -> new Handle {\n",
+        "    Handle.{ read: read_one }\n",
+        "}\n",
+        "\n",
+        "fn make_mut_field() -> new MutableField {\n",
+        "    MutableField.{ read: read_one }\n",
+        "}\n",
+        "\n",
+        "pub fn via_var_slot(flag: bool) -> int {\n",
+        "    var h = make_handle()\n",
+        "    if flag {\n",
+        "        h = Handle.{ read: read_two }\n",
+        "    }\n",
+        "    h.read()\n",
+        "}\n",
+        "\n",
+        "pub fn via_var_field(flag: bool) -> int {\n",
+        "    let mut h = make_mut_field()\n",
+        "    if flag {\n",
+        "        h.read = read_two\n",
+        "    }\n",
+        "    h.read()\n",
+        "}\n",
+    );
+    let conservative_report = run(conservative_src, &LintConfig::default())?;
+    let diverge_hits: Vec<_> = conservative_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "may_diverge")
+        .collect();
+    assert_eq!(
+        diverge_hits.len(),
+        2,
+        "expected both var-slot and var-field handle calls to stay conservative, got: {diverge_hits:?}"
+    );
+    Ok(())
+}

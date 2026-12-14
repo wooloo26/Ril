@@ -896,7 +896,6 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
         }
         Lexer::emit(Kind::Eof, Lexer::pos())
     }
-    -- lint: allow(may_diverge) -- LexerHandle::finish snapshots finished token/trivia slices
     let (tokens, trivia) = scanner.finish()
     LexOutput::(.{ tokens, trivia, diagnostics })
 }

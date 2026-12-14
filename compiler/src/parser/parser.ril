@@ -41,10 +41,8 @@ fn run_parse(
         }
     }
     if let Some(items) = parsed_items {
-        -- lint: allow(may_diverge) -- ParserHandle::extend_items appends finite top-level items
         handle.extend_items(ref items)
     }
-    -- lint: allow(may_diverge) -- ParserHandle::finish snapshots bounded AST arena
     handle.finish()
 }
 

@@ -5,8 +5,8 @@ use lang_ty::TypedProgram;
 
 use super::{
     BFact, BKind, BehaviorAnalysis, BehaviorSummary, BehaviorWitnesses, ClosureMeta,
-    ClosureSiteFact, Collector, DeferPanicSite, DirectBehaviorSite, Owner, RuleOrigin,
-    WitnessCause, WitnessStep,
+    ClosureSiteFact, Collector, DeferPanicSite, DirectBehaviorSite, FieldBehavior, Owner,
+    RuleOrigin, WitnessCause, WitnessStep,
 };
 use crate::horn;
 
@@ -37,7 +37,7 @@ impl<'a> Collector<'a> {
         }
     }
 
-    pub(super) fn solve_and_extract(self, all_fns: Vec<DefinitionId>) -> BehaviorAnalysis {
+    pub(super) fn solve_and_extract(mut self, all_fns: Vec<DefinitionId>) -> BehaviorAnalysis {
         let (facts, derived_by) = horn::solve_with_witnesses(&self.rules);
 
         let mut out = BehaviorAnalysis {
@@ -56,6 +56,49 @@ impl<'a> Collector<'a> {
         // Extract summaries & shortest witnesses for every local/stdlib function.
         for fn_id in all_fns {
             let owner = Owner::Fn(fn_id);
+            let mut returned_fields = BTreeMap::new();
+            for (field_name, target_id) in self.factory_record_fields(fn_id) {
+                let has_callbacks = self
+                    .analysis
+                    .summaries
+                    .get(&target_id)
+                    .is_some_and(|s| !s.invoked.is_empty())
+                    || self
+                        .defer_invoked
+                        .get(&target_id)
+                        .is_some_and(|s| !s.is_empty())
+                    || self
+                        .defer_effects
+                        .get(&target_id)
+                        .is_some_and(|s| !s.is_empty());
+                let has_non_io_effects = self.program.callables.get(&target_id).is_some_and(|c| {
+                    c.effect_heads().any(|e| e != "io")
+                        || c.open_effects
+                        || c.direct_open_effects
+                        || !c.effect_vars.is_empty()
+                });
+                if has_callbacks || has_non_io_effects {
+                    continue;
+                }
+                let target_owner = Owner::Fn(target_id);
+                returned_fields.insert(
+                    field_name,
+                    FieldBehavior {
+                        may_panic: facts.contains(&BFact {
+                            owner: target_owner,
+                            kind: BKind::Panic,
+                        }),
+                        may_abort: facts.contains(&BFact {
+                            owner: target_owner,
+                            kind: BKind::Abort,
+                        }),
+                        may_diverge: facts.contains(&BFact {
+                            owner: target_owner,
+                            kind: BKind::Diverge,
+                        }),
+                    },
+                );
+            }
             let summary = BehaviorSummary {
                 may_panic: facts.contains(&BFact {
                     owner,
@@ -79,6 +122,7 @@ impl<'a> Collector<'a> {
                     .get(&fn_id)
                     .map(|s| s.iter().cloned().collect())
                     .unwrap_or_default(),
+                returned_fields,
             };
             let witnesses = self.extract_owner_witnesses(owner, &summary, &derived_by);
             out.summaries.insert(fn_id, summary);
@@ -109,6 +153,7 @@ impl<'a> Collector<'a> {
                 }),
                 defer_invoked: Vec::new(),
                 defer_effects: Vec::new(),
+                returned_fields: BTreeMap::new(),
             };
             let witnesses = self.extract_owner_witnesses(owner, &behavior, &derived_by);
             out.closures.push(ClosureSiteFact {

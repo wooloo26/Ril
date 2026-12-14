@@ -1032,4 +1032,89 @@ mod stdlib_verification_tests {
             "expected actionable ^mut / record-with help text, got {overlap:?}"
         );
     }
+
+    #[test]
+    fn known_factory_record_fields_propagate_real_divergence_and_clear_total_methods() {
+        let src = "type State = .{ var n: int }\n\
+             type Handle = .{\n\
+             \x20   ref read: fn() &up(ref) -> int,\n\
+             \x20   ^mut bump: fn(int) &up -> (),\n\
+             \x20   ^mut spin: fn() &up -> int,\n\
+             }\n\
+             fn make_handle() &capture -> new Handle {\n\
+             \x20   let mut st = State.{ n: 1 }\n\
+             \x20   Handle.{ read: ref read, bump: ^mut bump, spin: ^mut spin }\n\
+             where\n\
+             \x20   fn read() &up(ref st) -> int { st.n }\n\
+             \x20   fn bump(d: int) &up(mut st) -> () { st.n += d }\n\
+             \x20   fn spin() &up(mut st) -> int {\n\
+             \x20       st.n += 1\n\
+             \x20       recur @diverge st.n as k {\n\
+             \x20           if k == 0 { 0 } else { recur(k + 1) }\n\
+             \x20       }\n\
+             \x20   }\n\
+             }\n\
+             pub fn caller_total() -> int {\n\
+             \x20   let mut h = make_handle()\n\
+             \x20   h.bump(1)\n\
+             \x20   h.read()\n\
+             }\n\
+             pub fn caller_diverges() -> int {\n\
+             \x20   let mut h = make_handle()\n\
+             \x20   h.spin()\n\
+             }\n";
+        let path = std::path::PathBuf::from("__factory_behavior_test__.ril");
+        let id = FileId::from_path(&path);
+        let source = lang_source::span::SourceFile::from_bytes(id, path, src.as_bytes())
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        let typed = lang_ty::check(hir, None).unwrap_or_else(|e| panic!("typecheck failed: {e:?}"));
+        let (analysis, diags) = analyze_with_mode_impl(
+            &typed,
+            &crate::ImportedAccess::default(),
+            crate::AnalysisMode::Check,
+            true,
+        );
+        assert!(
+            diags.is_empty(),
+            "expected clean access check, got {diags:?}"
+        );
+        let find_summary = |name: &str| {
+            let (def_id, _) = typed
+                .hir
+                .definitions()
+                .find(|(_, d)| d.name.value == name && d.name.span.file == id)
+                .unwrap_or_else(|| panic!("missing def {name}"));
+            analysis
+                .behavior
+                .summaries
+                .get(&def_id)
+                .unwrap_or_else(|| panic!("missing summary for {name}"))
+        };
+        let total = find_summary("caller_total");
+        assert!(
+            !total.may_diverge && !total.may_panic && !total.may_abort,
+            "total factory method call should be total & pure, got {total:?}"
+        );
+        let div = find_summary("caller_diverges");
+        assert!(
+            div.may_diverge,
+            "diverging factory method call must still propagate may_diverge, got {div:?}"
+        );
+        let factory = find_summary("make_handle");
+        assert_eq!(
+            factory.returned_fields.get("read").map(|f| f.may_diverge),
+            Some(false)
+        );
+        assert_eq!(
+            factory.returned_fields.get("spin").map(|f| f.may_diverge),
+            Some(true)
+        );
+    }
 }

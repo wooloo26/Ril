@@ -120,6 +120,5 @@ pub fn with_capture_stdin<
         Console = mut cap
         action()
     }
-    -- lint: allow(may_diverge) -- ConsoleCapture::finish drains finite string builders
     (res, cap.finish())
 }

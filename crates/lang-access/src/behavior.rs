@@ -18,6 +18,16 @@ use serde::{Deserialize, Serialize};
 use crate::{Analysis, Summary, horn};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FieldBehavior {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_panic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_abort: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_diverge: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BehaviorSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
@@ -29,6 +39,8 @@ pub struct BehaviorSummary {
     pub defer_invoked: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defer_effects: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub returned_fields: BTreeMap<String, FieldBehavior>,
 }
 
 impl BehaviorSummary {
@@ -38,6 +50,7 @@ impl BehaviorSummary {
             && !self.may_diverge
             && self.defer_invoked.is_empty()
             && self.defer_effects.is_empty()
+            && self.returned_fields.is_empty()
     }
 }
 
@@ -265,6 +278,12 @@ impl HandlerKey {
     }
 }
 
+#[derive(Clone, Debug)]
+enum KnownFieldTarget {
+    Fn(DefinitionId),
+    Imported(FieldBehavior),
+}
+
 struct WalkCtx {
     owner: Owner,
     enclosing_fn: Option<DefinitionId>,
@@ -274,6 +293,7 @@ struct WalkCtx {
     /// Formal callback parameters of this callable or any enclosing callable (parametric).
     parametric_formals: BTreeSet<DefinitionId>,
     local_closures: BTreeMap<DefinitionId, Span>,
+    local_record_fields: BTreeMap<DefinitionId, BTreeMap<String, KnownFieldTarget>>,
     non_zero_locals: BTreeSet<DefinitionId>,
     active_post_defers: Vec<Owner>,
     handlers: Vec<HandlerBinding>,
@@ -313,6 +333,7 @@ struct Collector<'a> {
     closures_meta: Vec<ClosureMeta>,
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
+    factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, DefinitionId>>,
 }
 
 pub fn analyze(
@@ -337,6 +358,7 @@ pub fn analyze(
         closures_meta: Vec::new(),
         with_sites: Vec::new(),
         effect_calls: Vec::new(),
+        factory_record_fields: BTreeMap::new(),
     };
 
     // 1. Seed imported functions from `.rili` `Interface.behavior`.
