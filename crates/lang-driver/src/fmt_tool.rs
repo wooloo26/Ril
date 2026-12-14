@@ -9,13 +9,12 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
+    fs,
     io::Write as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     str::FromStr as _,
     sync::OnceLock,
-    time::{Duration, Instant, SystemTime},
 };
 
 use lang_source::{
@@ -26,11 +25,11 @@ use lang_syntax::{lexer::lex, parser::FileKind};
 use lang_test::{Unit, VirtualPackage};
 use sha2::{Digest as _, Sha256};
 
-use crate::{CompileOptions, Compiler, load_package, package::scan_use_imports};
+use crate::{
+    CompileOptions, Compiler, file_lock::FileLock, load_package, package::scan_use_imports,
+};
 
 const CACHE_SCHEMA_TAG: &[u8] = b"ril-fmt-v1\0";
-const LOCK_STALE_SECS: u64 = 600;
-const LOCK_WAIT_TIMEOUT_SECS: u64 = 600;
 
 static CACHED_BIN: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
@@ -143,28 +142,6 @@ fn compute_compiler_digest(root: &Path, pkg: &VirtualPackage) -> Result<String, 
     Ok(hex)
 }
 
-struct LockGuard {
-    path: PathBuf,
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-fn is_stale_lock(lock_path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(lock_path) else {
-        return false;
-    };
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    SystemTime::now()
-        .duration_since(modified)
-        .is_ok_and(|age| age.as_secs() >= LOCK_STALE_SECS)
-}
-
 fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBuf, String> {
     if cached.is_file() {
         return Ok(cached.to_path_buf());
@@ -175,77 +152,46 @@ fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBu
     fs::create_dir_all(cache_dir).map_err(|e| format!("{}: {e}", cache_dir.display()))?;
 
     let lock_path = cached.with_extension("lock");
-    let deadline = Instant::now() + Duration::from_secs(LOCK_WAIT_TIMEOUT_SECS);
-    loop {
-        if cached.is_file() {
-            return Ok(cached.to_path_buf());
-        }
-        match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&lock_path)
-        {
-            Ok(mut f) => {
-                let _ = writeln!(f, "{}", std::process::id());
-                let _guard = LockGuard {
-                    path: lock_path.clone(),
-                };
-                if cached.is_file() {
-                    return Ok(cached.to_path_buf());
-                }
-                let compiler = Compiler::new(CompileOptions::default());
-                let tmp_name = format!(
-                    "{}.tmp.{}",
-                    cached.file_name().map_or_else(
-                        || "ril_fmt".to_owned(),
-                        |n| n.to_string_lossy().into_owned()
-                    ),
-                    std::process::id()
-                );
-                let tmp_path = cache_dir.join(tmp_name);
-                if let Err(diags) = compiler.compile_aot(pkg, &tmp_path) {
-                    let _ = fs::remove_file(&tmp_path);
-                    let rendered = diags
-                        .into_iter()
-                        .map(|d| d.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    return Err(format!(
-                        "failed to build self-hosted formatter:\n{rendered}"
-                    ));
-                }
-                if let Err(err) = fs::rename(&tmp_path, cached) {
-                    let _ = fs::remove_file(&tmp_path);
-                    if !cached.is_file() {
-                        return Err(format!(
-                            "failed to install cached formatter {}: {err}",
-                            cached.display()
-                        ));
-                    }
-                }
-                return Ok(cached.to_path_buf());
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if is_stale_lock(&lock_path) {
-                    let _ = fs::remove_file(&lock_path);
-                    continue;
-                }
-                if Instant::now() >= deadline {
-                    return Err(format!(
-                        "timed out waiting for self-hosted formatter build lock {}",
-                        lock_path.display()
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(err) => {
-                return Err(format!(
-                    "failed to acquire formatter cache lock {}: {err}",
-                    lock_path.display()
-                ));
-            }
+    let _guard = FileLock::acquire(&lock_path).map_err(|err| {
+        format!(
+            "failed to acquire formatter cache lock {}: {err}",
+            lock_path.display()
+        )
+    })?;
+    if cached.is_file() {
+        return Ok(cached.to_path_buf());
+    }
+    let compiler = Compiler::new(CompileOptions::default());
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        cached.file_name().map_or_else(
+            || "ril_fmt".to_owned(),
+            |n| n.to_string_lossy().into_owned()
+        ),
+        std::process::id()
+    );
+    let tmp_path = cache_dir.join(tmp_name);
+    if let Err(diags) = compiler.compile_aot(pkg, &tmp_path) {
+        let _ = fs::remove_file(&tmp_path);
+        let rendered = diags
+            .into_iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "failed to build self-hosted formatter:\n{rendered}"
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp_path, cached) {
+        let _ = fs::remove_file(&tmp_path);
+        if !cached.is_file() {
+            return Err(format!(
+                "failed to install cached formatter {}: {err}",
+                cached.display()
+            ));
         }
     }
+    Ok(cached.to_path_buf())
 }
 
 /// Resolves the self-hosted `ril_fmt` executable, compiling and caching it on demand if needed.

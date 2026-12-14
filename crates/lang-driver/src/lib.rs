@@ -23,6 +23,7 @@ use lang_syntax::{
 use lang_test::{CheckResult, ExecOutput, Stage, TestDriver, Unit, VirtualPackage};
 use lang_ty::{self as ty, TypedProgram};
 
+mod file_lock;
 pub mod fix;
 pub mod fmt_tool;
 mod incremental;

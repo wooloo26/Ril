@@ -380,7 +380,7 @@ fn resolve_default_runtime_archive() -> Result<PathBuf> {
     // Serialize first-time build across parallel processes with a lock file + atomic rename.
     fs::create_dir_all(&cache_dir).map_err(failure)?;
     let lock_path = cache_dir.join(format!("{digest}.lock"));
-    let _lock = acquire_lock(&lock_path)?;
+    let _lock = crate::file_lock::FileLock::acquire(&lock_path).map_err(failure)?;
     if cached.is_file() {
         return Ok(cached);
     }
@@ -432,33 +432,6 @@ fn find_cargo() -> std::ffi::OsString {
 }
 
 static ARCHIVE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-struct LockGuard(PathBuf);
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn acquire_lock(path: &Path) -> Result<LockGuard> {
-    for _ in 0..600 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(_) => return Ok(LockGuard(path.to_owned())),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(err) => return Err(failure(err)),
-        }
-    }
-    // Stale lock recovery after 30s wait.
-    let _ = fs::remove_file(path);
-    Ok(LockGuard(path.to_owned()))
-}
 
 fn runtime_source_digest(root: &Path) -> Result<String> {
     use sha2::{Digest as _, Sha256};
