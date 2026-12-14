@@ -19,3 +19,22 @@ pub let type Diag(.{
 pub fn make(path: str, line: int, col: int, code: str, message: str) -> Diag {
     Diag::(.{ path, line, col, code, message })
 }
+
+-- Ambient diagnostic reporting effect shared across Markdown and EBNF passes.
+pub eff Report {
+    fn emit(d: Diag) -> ()
+}
+
+pub fn emit(path: str, line: int, col: int, code: str, message: str) @Report -> () {
+    Report::emit(make(path, line, col, code, message))
+}
+
+-- Runs `action` under a local `Report` handler and returns its result alongside all diagnostics.
+pub fn collect<T, @E>(via action: fn() @Report @E & -> T) @E -> new (T, []Diag) {
+    let mut out: []Diag = []
+    let result = with {
+        Report::emit = \d -> Array::push(mut out, d)
+        action()
+    }
+    (result, out)
+}

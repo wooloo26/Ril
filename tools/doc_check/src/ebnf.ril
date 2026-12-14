@@ -132,11 +132,7 @@ fn match_production_header(line: str) -> new ?(str, str, int) {
     None
 }
 
-fn parse_block(
-    block: Diag::CodeBlock,
-    mut prods: []Production,
-    mut diags: []Diag::Diag,
-) -> () {
+fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
     let lines = String::lines(block.content)
     let n = len(lines)
     var mut cur_body = String::builder()
@@ -185,15 +181,12 @@ fn parse_block(
     }
 
     if !has_any || saw_prefix_content {
-        Array::push(
-            mut diags,
-            Diag::make(
-                block.path,
-                block.line,
-                1,
-                "EBNF001",
-                "expected a Name ::= expression production",
-            ),
+        Diag::emit(
+            block.path,
+            block.line,
+            1,
+            "EBNF001",
+            "expected a Name ::= expression production",
         )
     }
 
@@ -207,18 +200,18 @@ where
         line: int,
         col: int,
         name: str,
-    ) &up(mut prods, mut diags) -> () {
+    ) @Diag::Report &up(mut prods) -> () {
         let toks = match EbnfLexer::tokenize_body(body, line, col, block.path, name) {
             Ok(t) -> t
             Err(d) -> {
-                Array::push(mut diags, d)
+                Diag::Report::emit(d)
                 return ()
             }
         }
         match validate_tokens(toks, block.path, name) {
             Ok(refs) ->
                 Array::push(mut prods, Production::(.{ name, path: block.path, line, refs }))
-            Err(d) -> Array::push(mut diags, d)
+            Err(d) -> Diag::Report::emit(d)
         }
     }
 }
@@ -228,8 +221,7 @@ pub fn check_grammar(
     blocks: []Diag::CodeBlock,
     externals: Set<str>,
     notation_sections: Set<str>,
-) -> new []Diag::Diag {
-    let mut diags: []Diag::Diag = []
+) @Diag::Report -> () {
     let mut all_prods: []Production = []
     let mut defs: [str: (str, int)] = [:]
 
@@ -239,22 +231,19 @@ pub fn check_grammar(
             recur(bi + 1)
         }
         let mut parsed: []Production = []
-        parse_block(block, mut parsed, mut diags)
+        parse_block(block, mut parsed)
         if Array::any(block.sections, \s -> in(s, notation_sections)) {
             recur(bi + 1)
         }
         recur 0..len(ref parsed) as pi {
             let prod = parsed[pi]
             if let Some(prev_path, prev_line) = defs?[prod.name] {
-                Array::push(
-                    mut diags,
-                    Diag::make(
-                        block.path,
-                        prod.line,
-                        1,
-                        "EBNF002",
-                        "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
-                    ),
+                Diag::emit(
+                    block.path,
+                    prod.line,
+                    1,
+                    "EBNF002",
+                    "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
                 )
             }
             defs[prod.name] = (block.path, prod.line)
@@ -270,21 +259,16 @@ pub fn check_grammar(
         recur 0..len(refs) as ri {
             let r = refs[ri]
             if defs?[r.name] == None && !in(r.name, externals) {
-                Array::push(
-                    mut diags,
-                    Diag::make(
-                        prod.path,
-                        r.line,
-                        r.col,
-                        "EBNF003",
-                        "undefined nonterminal {r.name} in {prod.name}",
-                    ),
+                Diag::emit(
+                    prod.path,
+                    r.line,
+                    r.col,
+                    "EBNF003",
+                    "undefined nonterminal {r.name} in {prod.name}",
                 )
             }
             recur(ri + 1)
         }
         recur(pi + 1)
     }
-
-    diags
 }

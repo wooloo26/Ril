@@ -209,8 +209,7 @@ fn doc_has_anchor(
 }
 
 -- Resolves all local file and `#anchor` links across parsed documents (MD004).
-pub fn check_links(docs: [str: Document], root: str) @Fs::Read -> new []Diag::Diag {
-    let mut diags: []Diag::Diag = []
+pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> () {
     let mut extra_anchors: [str: Set<str>] = [:]
 
     let doc_entries = Map::entries(docs)
@@ -243,36 +242,23 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read -> new []Diag::Di
             let resolved = Results::ok(Fs::canonicalize(resolved_raw))
                 ?? Path::normalize(resolved_raw)
             if !Fs::exists(resolved) {
-                Array::push(
-                    mut diags,
-                    Diag::make(
-                        doc_path,
-                        link.line,
-                        1,
-                        "MD004",
-                        "missing local link target: {target}",
-                    ),
-                )
+                Diag::emit(doc_path, link.line, 1, "MD004", "missing local link target: {target}")
                 recur(li + 1)
             }
             if let Some(frag) = fragment &&
                 frag != "" &&
                 Path::extension(resolved) == Some("md") &&
                 !doc_has_anchor(resolved, frag, docs, mut extra_anchors) {
-                Array::push(
-                    mut diags,
-                    Diag::make(
-                        doc_path,
-                        link.line,
-                        1,
-                        "MD004",
-                        "missing heading or HTML anchor: {target}",
-                    ),
+                Diag::emit(
+                    doc_path,
+                    link.line,
+                    1,
+                    "MD004",
+                    "missing heading or HTML anchor: {target}",
                 )
             }
             recur(li + 1)
         }
         recur(di + 1)
     }
-    diags
 }

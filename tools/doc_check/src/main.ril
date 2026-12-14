@@ -158,37 +158,33 @@ fn main() @io -> () {
             Process::exit(2)
         }
     }
-    let mut all_diags: []Diag::Diag = []
-    let (docs, blocks_snap): ([str: Markdown::Document], []Diag::CodeBlock) = {
-        let mut dmap: [str: Markdown::Document] = [:]
-        let mut all_blocks: []Diag::CodeBlock = []
-        recur 0..len(selected) as si {
-            let p = selected[si]
-            match Fs::read_text(p) {
-                Ok(text) -> {
-                    let doc = Markdown::parse_document(p, text)
-                    Array::extend(mut all_diags, doc.diagnostics)
-                    Array::extend(mut all_blocks, doc.blocks)
-                    dmap[p] = doc
+    let (ebnf_count, all_diags) = Diag::collect(
+        \-> {
+            let (docs, blocks_snap): ([str: Markdown::Document], []Diag::CodeBlock) = {
+                let mut dmap: [str: Markdown::Document] = [:]
+                let mut all_blocks: []Diag::CodeBlock = []
+                recur 0..len(selected) as si {
+                    let p = selected[si]
+                    match Fs::read_text(p) {
+                        Ok(text) -> {
+                            let doc = Markdown::parse_document(p, text)
+                            Array::each(doc.diagnostics, \d -> Diag::Report::emit(d))
+                            Array::extend(mut all_blocks, doc.blocks)
+                            dmap[p] = doc
+                        }
+                        Err(err) ->
+                            Diag::emit(p, 1, 1, "IO001", "cannot read UTF-8 document: {err}")
+                    }
+                    recur(si + 1)
                 }
-                Err(err) ->
-                    Array::push(
-                        mut all_diags,
-                        Diag::make(p, 1, 1, "IO001", "cannot read UTF-8 document: {err}"),
-                    )
+                (dmap, all_blocks)
             }
-            recur(si + 1)
-        }
-        (dmap, all_blocks)
-    }
 
-    let link_diags = Markdown::check_links(docs, root)
-    Array::extend(mut all_diags, link_diags)
-
-    let grammar_diags = Ebnf::check_grammar(blocks_snap, externals, notation)
-    Array::extend(mut all_diags, grammar_diags)
-
-    let ebnf_count = blocks_snap |> Array::count(\b -> b.language == "ebnf")
+            Markdown::check_links(docs, root)
+            Ebnf::check_grammar(blocks_snap, externals, notation)
+            blocks_snap |> Array::count(\b -> b.language == "ebnf")
+        },
+    )
 
     Array::each(ref all_diags, \d -> Io::println(render_diag(d, root)))
 
