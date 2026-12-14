@@ -255,6 +255,7 @@ struct CaptureConflict {
 struct OuterSlotInfo {
     mode: Mode,
     live: bool,
+    draft_source: Option<Span>,
 }
 
 #[derive(Clone, Copy)]
@@ -280,6 +281,7 @@ struct DefinitionCheck {
     returned_new: bool,
     capture_names: BTreeSet<Span>,
     capture_decls: BTreeMap<Span, (bool, Mode)>,
+    invalid_captures: BTreeSet<Span>,
     outer_slots: BTreeMap<Span, OuterSlotInfo>,
     is_meta: bool,
     has_holes: bool,

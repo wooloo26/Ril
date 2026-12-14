@@ -240,6 +240,18 @@ impl Analyzer<'_> {
             return;
         }
         self.check_shared_reception(value, span);
+        for root in &value.roots {
+            if root.mode.writes() {
+                if ctx.caller_slots.contains(&root.region.source) {
+                    self.seed(ctx, Obligation::NeedsSharing(root.region.source));
+                }
+                for dep in root.dependency_spans() {
+                    if ctx.caller_slots.contains(&dep) {
+                        self.seed(ctx, Obligation::NeedsSharing(dep));
+                    }
+                }
+            }
+        }
         let existing_writer = value.roots.iter().any(|root| {
             root.mode.writes() && !(root.new && (value.requires_new || root.explicit_share))
         });
@@ -1174,6 +1186,9 @@ impl Analyzer<'_> {
                 for dep in origin.dependency_spans() {
                     if !ctx.formals.contains(&Some(dep)) {
                         self.seed(ctx, Obligation::Write(dep));
+                        if ctx.caller_slots.contains(&dep) {
+                            self.seed(ctx, Obligation::NeedsSharing(dep));
+                        }
                     }
                 }
             }
@@ -1252,6 +1267,9 @@ impl Analyzer<'_> {
                     for dep in origin.dependency_spans() {
                         if !ctx.formals.contains(&Some(dep)) {
                             self.seed(ctx, Obligation::Write(dep));
+                            if dep != slot.decl && ctx.caller_slots.contains(&dep) {
+                                self.seed(ctx, Obligation::NeedsSharing(dep));
+                            }
                         }
                     }
                     self.seed(ctx, Obligation::Retain(origin.region.source));

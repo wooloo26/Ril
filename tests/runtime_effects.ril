@@ -1034,7 +1034,7 @@ fn new_ledger(label: str) &capture -> new LedgerHandle {
         label,
     }
 where
-    fn append(delta: int) &up(^mut state) -> () {
+    fn append(delta: int) &up(mut state) -> () {
         state.total += delta
     }
     fn read_total() &up(ref state) -> int {

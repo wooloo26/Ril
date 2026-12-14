@@ -745,16 +745,16 @@ fn recover_after_error(before: int) @Lexer -> () {
 }
 
 type LexerHandle = .{
-    ^mut source: fn() &up -> SourceFile,
-    ^mut pos: fn() &up -> int,
+    ref source: fn() &up(ref) -> SourceFile,
+    ref pos: fn() &up(ref) -> int,
     ^mut set_pos: fn(int) &up -> (),
     ^mut emit: fn(Kind, int) &up -> (),
     ^mut emit_trivia: fn(TriviaKind, int) &up -> (),
-    ^mut top_mode: fn() &up -> new ?LexMode,
+    ref top_mode: fn() &up(ref) -> new ?LexMode,
     ^mut push_mode: fn(LexMode) &up -> (),
     ^mut pop_mode: fn() &up -> new ?LexMode,
     ^mut set_top_mode: fn(LexMode) &up -> (),
-    ^mut finish: fn() &up -> new ([]Token, []Trivia),
+    ref finish: fn() &up(ref) -> new ([]Token, []Trivia),
 }
 
 fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
@@ -766,16 +766,16 @@ fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
         modes: [],
     }
     LexerHandle.{
-        source: ^mut get_source,
-        pos: ^mut get_pos,
+        source: ref get_source,
+        pos: ref get_pos,
         set_pos: ^mut set_pos,
         emit: ^mut emit,
         emit_trivia: ^mut emit_trivia,
-        top_mode: ^mut top_mode,
+        top_mode: ref top_mode,
         push_mode: ^mut push_mode,
         pop_mode: ^mut pop_mode,
         set_top_mode: ^mut set_top_mode,
-        finish: ^mut finish,
+        finish: ref finish,
     }
 where
     type LexerState = .{
@@ -786,19 +786,19 @@ where
         mut modes: []LexMode,
     }
 
-    fn get_source() &up(^mut st) -> SourceFile {
+    fn get_source() &up(ref st) -> SourceFile {
         st.source
     }
 
-    fn get_pos() &up(^mut st) -> int {
+    fn get_pos() &up(ref st) -> int {
         st.pos
     }
 
-    fn set_pos(p: int) &up(^mut st) -> () {
+    fn set_pos(p: int) &up(mut st) -> () {
         st.pos = p
     }
 
-    fn emit(kind: Kind, start: int) &up(^mut st) -> () {
+    fn emit(kind: Kind, start: int) &up(mut st) -> () {
         let end = st.pos
         let n = len(ref st.tokens)
         let tight_left = if n > 0 {
@@ -817,7 +817,7 @@ where
         )
     }
 
-    fn emit_trivia(kind: TriviaKind, start: int) &up(^mut st) -> () {
+    fn emit_trivia(kind: TriviaKind, start: int) &up(mut st) -> () {
         Array::push(
             mut st.trivia,
             Trivia::(.{
@@ -827,7 +827,7 @@ where
         )
     }
 
-    fn top_mode() &up(^mut st) -> new ?LexMode {
+    fn top_mode() &up(ref st) -> new ?LexMode {
         let n = len(ref st.modes)
         if n > 0 {
             match st.modes[n - 1] {
@@ -839,22 +839,22 @@ where
         }
     }
 
-    fn push_mode(mode: LexMode) &up(^mut st) -> () {
+    fn push_mode(mode: LexMode) &up(mut st) -> () {
         Array::push(mut st.modes, mode)
     }
 
-    fn pop_mode() &up(^mut st) -> new ?LexMode {
+    fn pop_mode() &up(mut st) -> new ?LexMode {
         Array::pop(mut st.modes)
     }
 
-    fn set_top_mode(mode: LexMode) &up(^mut st) -> () {
+    fn set_top_mode(mode: LexMode) &up(mut st) -> () {
         let n = len(ref st.modes)
         if n > 0 {
             st.modes[n - 1] = mode
         }
     }
 
-    fn finish() &up(^mut st) -> new ([]Token, []Trivia) {
+    fn finish() &up(ref st) -> new ([]Token, []Trivia) {
         (st.tokens[0..len(ref st.tokens)], st.trivia[0..len(ref st.trivia)])
     }
 }

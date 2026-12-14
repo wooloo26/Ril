@@ -30,17 +30,17 @@ pub eff Fmt {
 
 -- Stateful handler record for `Context::Fmt` with final document rendering.
 pub type PrinterHandle = .{
-    ^mut source: fn() &up -> SourceFile,
-    ^mut ast: fn() &up -> Ast,
-    ^mut tokens: fn() &up -> TokenIndex,
+    ref source: fn() &up(ref) -> SourceFile,
+    ref ast: fn() &up(ref) -> Ast,
+    ref tokens: fn() &up(ref) -> TokenIndex,
     ^mut push_doc: fn(Doc) &up -> DocId,
     ^mut concat_docs: fn(ref []DocId) &up -> DocId,
-    ^mut has_comment_in: fn(int, int) &up -> bool,
+    ref has_comment_in: fn(int, int) &up(ref) -> bool,
     ^mut emit_leading: fn(int, bool) &up -> new (DocId, bool),
     ^mut emit_trailing_on_line: fn(int, int) &up -> new ?DocId,
     ^mut take_trailing_directive: fn(int, int) &up -> new ?Comment,
     ^mut emit_dangling: fn(int, bool) &up -> new (DocId, bool),
-    ^mut render: fn(DocId) &up -> str,
+    ref render: fn(DocId) &up(ref) -> str,
 }
 
 pkg let type SpannedDoc(.{
@@ -63,17 +63,17 @@ pub fn new_printer(
         arena: Docs::new_arena(),
     }
     PrinterHandle.{
-        source: ^mut get_source,
-        ast: ^mut get_ast,
-        tokens: ^mut get_tokens,
+        source: ref get_source,
+        ast: ref get_ast,
+        tokens: ref get_tokens,
         push_doc: ^mut do_push_doc,
         concat_docs: ^mut do_concat_docs,
-        has_comment_in: ^mut do_has_comment_in,
+        has_comment_in: ref do_has_comment_in,
         emit_leading: ^mut do_emit_leading,
         emit_trailing_on_line: ^mut do_emit_trailing_on_line,
         take_trailing_directive: ^mut do_take_trailing_directive,
         emit_dangling: ^mut do_emit_dangling,
-        render: ^mut do_render,
+        render: ref do_render,
     }
 where
     type PrinterState = .{
@@ -84,53 +84,51 @@ where
         mut arena: DocArena,
     }
 
-    fn get_source() &up(^mut st) -> SourceFile {
+    fn get_source() &up(ref st) -> SourceFile {
         st.source
     }
 
-    fn get_ast() &up(^mut st) -> Ast {
+    fn get_ast() &up(ref st) -> Ast {
         st.ast
     }
 
-    fn get_tokens() &up(^mut st) -> TokenIndex {
+    fn get_tokens() &up(ref st) -> TokenIndex {
         st.tokens
     }
 
-    fn do_push_doc(doc: Doc) &up(^mut st) -> DocId {
+    fn do_push_doc(doc: Doc) &up(mut st) -> DocId {
         Docs::push_node(mut st.arena, doc)
     }
 
-    fn do_concat_docs(ref parts: []DocId) &up(^mut st) -> DocId {
+    fn do_concat_docs(ref parts: []DocId) &up(mut st) -> DocId {
         Docs::concat(mut st.arena, ref parts)
     }
 
-    fn do_has_comment_in(start_byte: int, end_byte: int) &up(^mut st) -> bool {
+    fn do_has_comment_in(start_byte: int, end_byte: int) &up(ref st) -> bool {
         Comments::has_comment_in(ref st.comments, start_byte, end_byte)
     }
 
     fn do_emit_leading(before_byte: int, allow_initial_blank: bool)
-        &up(^mut st)
+        &up(mut st)
         -> new (DocId, bool) {
         Comments::emit_leading(mut st.comments, mut st.arena, before_byte, allow_initial_blank)
     }
 
-    fn do_emit_trailing_on_line(node_end_line: int, limit_byte: int) &up(^mut st) -> new ?DocId {
+    fn do_emit_trailing_on_line(node_end_line: int, limit_byte: int) &up(mut st) -> new ?DocId {
         Comments::emit_trailing_on_line(mut st.comments, mut st.arena, node_end_line, limit_byte)
     }
 
-    fn do_take_trailing_directive(node_end_line: int, limit_byte: int)
-        &up(^mut st)
-        -> new ?Comment {
+    fn do_take_trailing_directive(node_end_line: int, limit_byte: int) &up(mut st) -> new ?Comment {
         Comments::take_trailing_directive_on_line(mut st.comments, node_end_line, limit_byte)
     }
 
     fn do_emit_dangling(before_byte: int, has_preceding_items: bool)
-        &up(^mut st)
+        &up(mut st)
         -> new (DocId, bool) {
         Comments::emit_dangling(mut st.comments, mut st.arena, before_byte, has_preceding_items)
     }
 
-    fn do_render(root: DocId) &up(^mut st) -> str {
+    fn do_render(root: DocId) &up(ref st) -> str {
         Docs::render(ref st.arena, root)
     }
 }

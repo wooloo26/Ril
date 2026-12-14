@@ -330,16 +330,16 @@ fn dir_prefix(norm: str) -> str {
 
 -- Stateful in-memory handler record for `Fs::FileSystem` with snapshot inspection.
 pub type MemoryFs = .{
-    ^mut read_bytes: fn(str) &up -> new !<bytes, str>,
-    ^mut read_dir: fn(str) &up -> new !<[]DirEntry, str>,
-    ^mut metadata: fn(str) &up -> new !<Metadata, str>,
+    ref read_bytes: fn(str) &up(ref) -> new !<bytes, str>,
+    ref read_dir: fn(str) &up(ref) -> new !<[]DirEntry, str>,
+    ref metadata: fn(str) &up(ref) -> new !<Metadata, str>,
     canonicalize: fn(str) -> new !<str, str>,
     ^mut write_bytes: fn(str, bytes) &up -> new !<(), str>,
     create_dir_all: fn(str) -> new !<(), str>,
     ^mut remove_file: fn(str) &up -> new !<(), str>,
     ^mut remove_dir_all: fn(str) &up -> new !<(), str>,
     ^mut rename: fn(str, str) &up -> new !<(), str>,
-    ^mut snapshot: fn() &up -> new [str: bytes],
+    ref snapshot: fn() &up(ref) -> new [str: bytes],
 }
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
@@ -352,16 +352,16 @@ pub fn memory_fs(initial: [str: bytes]) &capture -> new MemoryFs {
         recur(i + 1)
     }
     MemoryFs.{
-        read_bytes: ^mut mem_read_bytes,
-        read_dir: ^mut mem_read_dir,
-        metadata: ^mut mem_metadata,
+        read_bytes: ref mem_read_bytes,
+        read_dir: ref mem_read_dir,
+        metadata: ref mem_metadata,
         canonicalize: mem_canonicalize,
         write_bytes: ^mut mem_write_bytes,
         create_dir_all: mem_create_dir_all,
         remove_file: ^mut mem_remove_file,
         remove_dir_all: ^mut mem_remove_dir_all,
         rename: ^mut mem_rename,
-        snapshot: ^mut mem_snapshot,
+        snapshot: ref mem_snapshot,
     }
 where
     fn mem_canonicalize(p: str) -> new !<str, str> {
@@ -372,7 +372,7 @@ where
         Ok()
     }
 
-    fn mem_snapshot() &up(^mut store) -> new [str: bytes] {
+    fn mem_snapshot() &up(ref store) -> new [str: bytes] {
         let mut final_files: [str: bytes] = [:]
         let final_entries = Map::entries(ref store)
         recur 0..Core::len(final_entries) as i {
@@ -383,14 +383,14 @@ where
         final_files
     }
 
-    fn mem_read_bytes(p: str) &up(^mut store) -> new !<bytes, str> {
+    fn mem_read_bytes(p: str) &up(ref store) -> new !<bytes, str> {
         match store?[Path::normalize(p)] {
             Some(data) -> Ok(data)
             None -> Err("not found: {p}")
         }
     }
 
-    fn mem_read_dir(p: str) &up(^mut store) -> new !<[]DirEntry, str> {
+    fn mem_read_dir(p: str) &up(ref store) -> new !<[]DirEntry, str> {
         let norm = Path::normalize(p)
         let prefix = match norm {
             "." | "" -> ""
@@ -421,7 +421,7 @@ where
         Ok(entries)
     }
 
-    fn mem_metadata(p: str) &up(^mut store) -> new !<Metadata, str> {
+    fn mem_metadata(p: str) &up(ref store) -> new !<Metadata, str> {
         let norm = Path::normalize(p)
         match store?[norm] {
             Some(data) ->
@@ -449,19 +449,19 @@ where
         }
     }
 
-    fn mem_write_bytes(p: str, data: bytes) &up(^mut store) -> new !<(), str> {
+    fn mem_write_bytes(p: str, data: bytes) &up(mut store) -> new !<(), str> {
         Map::insert(mut store, Path::normalize(p), data)
         Ok()
     }
 
-    fn mem_remove_file(p: str) &up(^mut store) -> new !<(), str> {
+    fn mem_remove_file(p: str) &up(mut store) -> new !<(), str> {
         match Map::remove(mut store, Path::normalize(p)) {
             Some(_) -> Ok()
             None -> Err("not found: {p}")
         }
     }
 
-    fn mem_remove_dir_all(p: str) &up(^mut store) -> new !<(), str> {
+    fn mem_remove_dir_all(p: str) &up(mut store) -> new !<(), str> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref store)
@@ -475,7 +475,7 @@ where
         Ok()
     }
 
-    fn mem_rename(src: str, dst: str) &up(^mut store) -> new !<(), str> {
+    fn mem_rename(src: str, dst: str) &up(mut store) -> new !<(), str> {
         match Map::remove(mut store, Path::normalize(src)) {
             Some(data) -> {
                 Map::insert(mut store, Path::normalize(dst), data)

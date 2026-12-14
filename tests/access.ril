@@ -320,7 +320,7 @@ fn update() -> int {
     cell.count += 1
     cell.count
     where
-        fn replace() &up(var ^mut cell, mut source) -> () {
+        fn replace() &up(var ^mut cell, ^mut source) -> () {
             cell = ^mut source
         }
 }
@@ -4272,7 +4272,7 @@ fn new_ledger() &capture -> new Ledger {
     }
 where
     type State = .{ var total: int, mut entries: []int }
-    fn append_entry(delta: int) &up(^mut state) -> () {
+    fn append_entry(delta: int) &up(mut state) -> () {
         state.total += delta
         Array::push(mut state.entries, delta)
     }
@@ -4307,7 +4307,7 @@ fn bad() &capture -> new Bad {
     --            ^ E0510
 where
     type State = .{ var total: int }
-    fn append_entry(delta: int) &up(^mut state) -> () { state.total += delta }
+    fn append_entry(delta: int) &up(mut state) -> () { state.total += delta }
 }
 
 -- @case where_function_writer_capture_rejects_clone compile-fail E0530
@@ -4320,7 +4320,7 @@ fn new_ledger() &capture -> new Ledger {
     Ledger.{ record: append_entry, total: ref total }
 where
     type State = .{ var total: int }
-    fn append_entry(delta: int) &up(^mut state) -> () { state.total += delta }
+    fn append_entry(delta: int) &up(mut state) -> () { state.total += delta }
     fn total() &up(ref state) -> int { state.total }
 }
 fn bad() -> int {
@@ -4528,5 +4528,120 @@ fn bad(b: Box) -> Box {
         --               ^ E0323
     where
         fn reset() &up(mut d) -> () { d.n = 0 }
+    }
+}
+
+-- @case where_up_ref_forbids_mutation compile-fail E0520
+fn bad() -> int {
+    let mut st = Cell.{ count: 0 }
+    st.count += 1
+    mutate()
+    st.count
+where
+    fn mutate() &up(ref st) -> () {
+        st.count += 1
+        -- ^ E0520
+    }
+}
+
+-- @case where_up_plain_var_forbids_reassignment compile-fail E0501
+fn bad() -> int {
+    var x = 0
+    x = 1
+    reassign()
+    x
+where
+    fn reassign() &up(x) -> () {
+        x = 2
+        -- ^ E0501
+    }
+}
+
+-- @case where_up_plain_live_binding_requires_explicit_mode compile-fail E0510
+fn bad() -> int {
+    let mut st = Cell.{ count: 0 }
+    st.count += 1
+    read()
+where
+    fn read() &up(st) -> int { st.count }
+    --            ^ E0510
+}
+
+-- @case where_up_overclaimed_shared_on_readonly_is_e0529 compile-fail E0529
+fn bad() -> int {
+    let mut st = Cell.{ count: 0 }
+    st.count += 1
+    read()
+where
+    fn read() &up(^mut st) -> int { st.count }
+    -- ^ E0529
+}
+
+-- @case where_up_overclaimed_mut_on_readonly_is_e0529 compile-fail E0529
+fn bad() -> int {
+    let mut st = Cell.{ count: 0 }
+    st.count += 1
+    read()
+where
+    fn read() &up(mut st) -> int { st.count }
+    -- ^ E0529
+}
+
+-- @case where_up_overclaimed_shared_on_write_only_local_is_e0529 compile-fail E0529
+fn bad() -> int {
+    let mut st = Cell.{ count: 0 }
+    bump()
+    st.count
+where
+    fn bump() &up(^mut st) -> () { st.count += 1 }
+    -- ^ E0529
+}
+
+-- @case where_up_overclaimed_var_on_readonly_is_e0529 compile-fail E0529
+fn bad() -> int {
+    var n = 0
+    n = 1
+    read()
+where
+    fn read() &up(var n) -> int { n }
+    -- ^ E0529
+}
+
+-- @case where_up_mut_on_shared_outer_binding_is_e0510 compile-fail E0510
+fn bad() -> int {
+    let mut base = Cell.{ count: 1 }
+    let ^mut alias = base
+    bump()
+    alias.count
+where
+    fn bump() &up(mut alias) -> () { alias.count += 1 }
+    --                ^ E0510
+}
+
+-- @case where_up_mut_forbids_sharing_inside_body compile-fail E0528
+fn keep(^mut c: Cell) -> ^mut(c) Cell { c }
+fn bad() -> int {
+    let mut st = Cell.{ count: 1 }
+    let ^mut r = leak()
+    r.count += 1
+    r.count
+where
+    fn leak() &up(mut st) -> ^mut(st) Cell {
+        keep(^mut st)
+        --   ^ E0528
+    }
+}
+
+-- @case where_up_ref_forbids_sibling_writer_bypass compile-fail E0520
+fn bad() -> int {
+    let mut st = Cell.{ count: 0 }
+    writer()
+    reader()
+where
+    fn writer() &up(mut st) -> () { st.count += 1 }
+    fn reader() &up(ref st) -> int {
+    -- ^ E0520
+        writer()
+        st.count
     }
 }

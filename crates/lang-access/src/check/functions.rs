@@ -72,6 +72,7 @@ impl Analyzer<'_> {
         ctx.return_guards = fun.signature.guards.clone();
         let mut capture_modes = BTreeMap::new();
         let mut capture_decls = BTreeMap::new();
+        let mut invalid_captures = BTreeSet::new();
         for (storage, path) in fun
             .signature
             .obligations
@@ -80,15 +81,19 @@ impl Analyzer<'_> {
             .filter(|clause| clause.kind == StateKind::Environment)
             .flat_map(|clause| &clause.bindings)
         {
+            let mut capture_invalid = false;
+            let mut is_value_binding = false;
             if let Some(def_id) = self.definition(path.span)
                 && let Some(ty) = self.program.bindings.get(&def_id)
             {
+                is_value_binding = self.program.is_value(ty);
                 if self.program.is_must_consume(ty) {
                     self.error(
                         Code::E0625,
                         path.span,
                         "named local function cannot capture a must-consume value",
                     );
+                    capture_invalid = true;
                 }
                 if ty.contains_any_open_effect_callable() {
                     self.error(
@@ -96,13 +101,13 @@ impl Analyzer<'_> {
                         path.span,
                         "named local function cannot capture an open-effect callable via '&up(...)'; pass it as a parameter, use a closure, or declare '<@E>'",
                     );
+                    capture_invalid = true;
                 }
             }
             if let Some(binding) = self.declaration(path.span) {
-                let is_draft = outer
-                    .slots
-                    .get(&binding)
-                    .is_some_and(|s| s.value.origins().any(|o| o.draft.is_some()));
+                let outer_slot = outer.slots.get(&binding);
+                let is_draft =
+                    outer_slot.is_some_and(|s| s.value.origins().any(|o| o.draft.is_some()));
                 if is_draft {
                     if storage.variable {
                         self.error(
@@ -110,19 +115,102 @@ impl Analyzer<'_> {
                             path.span,
                             "derive draft cannot be captured as 'var' via '&up(...)'",
                         );
+                        capture_invalid = true;
                     } else if storage.mode == Mode::Shared {
                         self.error(
                             Code::E0528,
                             path.span,
                             "derive draft cannot be captured as '^mut' via '&up(...)'",
                         );
+                        capture_invalid = true;
                     } else if !matches!(storage.mode, Mode::Mut | Mode::Ref) {
                         self.error(
                             Code::E0510,
                             path.span,
                             "derive draft must be captured as 'mut' or 'ref' via '&up(...)'",
                         );
+                        capture_invalid = true;
                     }
+                } else if !capture_invalid && let Some(outer_slot) = outer_slot {
+                    if storage.variable {
+                        if !outer_slot.variable {
+                            self.error(
+                                Code::E0510,
+                                path.span,
+                                "non-var outer binding cannot be captured as 'var' via '&up(...)'",
+                            );
+                            capture_invalid = true;
+                        } else if storage.mode != outer_slot.mode {
+                            self.error(
+                                Code::E0510,
+                                path.span,
+                                "var capture in '&up(...)' must match outer binding mode",
+                            );
+                            capture_invalid = true;
+                        }
+                    } else {
+                        match storage.mode {
+                            Mode::Shared => {
+                                if !outer_slot.value.writers() {
+                                    self.error(
+                                        Code::E0520,
+                                        path.span,
+                                        "read-only outer binding cannot be captured as '^mut' via '&up(...)'",
+                                    );
+                                    capture_invalid = true;
+                                } else if outer_slot
+                                    .value
+                                    .roots
+                                    .iter()
+                                    .any(|o| o.call_scoped_access && o.mode.writes())
+                                {
+                                    self.error(
+                                        Code::E0528,
+                                        path.span,
+                                        "call-scoped mutable binding cannot be captured as '^mut' via '&up(...)'",
+                                    );
+                                    capture_invalid = true;
+                                }
+                            }
+                            Mode::Mut => {
+                                if !outer_slot.value.writers() {
+                                    self.error(
+                                        Code::E0520,
+                                        path.span,
+                                        "read-only outer binding cannot be captured as 'mut' via '&up(...)'",
+                                    );
+                                    capture_invalid = true;
+                                } else if outer_slot.mode == Mode::Shared {
+                                    self.error(
+                                        Code::E0510,
+                                        path.span,
+                                        "shared outer binding must be captured as '^mut' or 'ref' via '&up(...)'",
+                                    );
+                                    capture_invalid = true;
+                                }
+                            }
+                            Mode::Ref if is_value_binding => {
+                                self.error(
+                                    Code::E0510,
+                                    path.span,
+                                    "value-type binding cannot be captured as 'ref' via '&up(...)'",
+                                );
+                                capture_invalid = true;
+                            }
+                            Mode::Plain if outer_slot.mode != Mode::Plain => {
+                                self.error(
+                                    Code::E0510,
+                                    path.span,
+                                    "live binding in '&up(...)' requires an explicit access mode ('ref', 'mut', or '^mut')",
+                                );
+                                capture_invalid = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if capture_invalid {
+                    invalid_captures.insert(binding);
                 }
                 capture_modes.insert(binding, storage.mode);
                 capture_decls.insert(binding, (storage.variable, storage.mode));
@@ -131,18 +219,45 @@ impl Analyzer<'_> {
         let captures: BTreeSet<_> = capture_modes.keys().copied().collect();
         ctx.capture_modes = Some(capture_modes);
         let mut ledger = Box::new(outer.clone());
-        for (&binding, &(_, mode)) in &capture_decls {
-            if mode == Mode::Ref
-                && let Some(slot) = ledger.slots.get_mut(&binding)
-                && slot.value.origins().any(|o| o.draft.is_some())
-            {
-                slot.mode = Mode::Ref;
-                slot.variable = false;
-                slot.value.transform(&mut |origin| {
-                    if origin.draft.is_some() {
-                        origin.mode = Access::Ref;
+        for (&binding, &(decl_var, decl_mode)) in &capture_decls {
+            if invalid_captures.contains(&binding) {
+                continue;
+            }
+            let Some(slot) = ledger.slots.get_mut(&binding) else {
+                continue;
+            };
+            slot.variable = decl_var;
+            match decl_mode {
+                Mode::Ref => {
+                    slot.mode = Mode::Ref;
+                    slot.value.requires_new = false;
+                    slot.value.transform(&mut |origin| {
+                        if origin.mode.writes() {
+                            origin.fix_mode(Access::Ref);
+                        }
+                        origin.new = false;
+                    });
+                }
+                Mode::Mut => {
+                    slot.mode = Mode::Mut;
+                    for root in &mut slot.value.roots {
+                        if root.mode.writes() {
+                            root.call_scoped_access = true;
+                        }
                     }
-                });
+                }
+                Mode::Shared => {
+                    slot.mode = Mode::Shared;
+                    for root in &mut slot.value.roots {
+                        if root.mode.writes() {
+                            root.fix_mode(Access::Shared);
+                        }
+                    }
+                }
+                Mode::Plain => {
+                    slot.mode = Mode::Plain;
+                }
+                _ => {}
             }
         }
         ledger.enter_capture_storage(ctx.owner, &ctx.formals, |binding| {
@@ -563,11 +678,13 @@ impl Analyzer<'_> {
                         .value
                         .origins()
                         .any(|o| o.mode != Access::Immutable || o.draft.is_some());
+                let draft_source = slot.value.origins().find_map(|o| o.draft);
                 (
                     decl,
                     OuterSlotInfo {
                         mode: slot.mode,
                         live,
+                        draft_source,
                     },
                 )
             })
@@ -587,6 +704,7 @@ impl Analyzer<'_> {
             normal_exit: !exits.is_empty(),
             capture_names: captures,
             capture_decls,
+            invalid_captures,
             outer_slots,
             is_meta: fun.is_meta,
             has_holes,
@@ -832,8 +950,13 @@ impl Analyzer<'_> {
             );
         }
         let missing_up: Vec<Span> = up.difference(&fun.capture_names).copied().collect();
+        let (up_replaced, up_written, up_shared) =
+            if !missing_up.is_empty() || !fun.capture_names.is_empty() {
+                self.collect_up_usage(fun, facts)
+            } else {
+                (BTreeSet::new(), BTreeSet::new(), BTreeSet::new())
+            };
         if !missing_up.is_empty() {
-            let (up_replaced, up_written, up_shared) = self.collect_up_usage(fun.owner, facts);
             let mut entries: Vec<String> = missing_up
                 .into_iter()
                 .filter_map(|span| {
@@ -875,6 +998,68 @@ impl Analyzer<'_> {
             };
             self.error(Code::E0529, name, &message);
         }
+        for &span in up.intersection(&fun.capture_names) {
+            if fun.invalid_captures.contains(&span) {
+                continue;
+            }
+            let Some(&(decl_var, decl_mode)) = fun.capture_decls.get(&span) else {
+                continue;
+            };
+            let Some(binding_name) = self.binding_name_for_span(span) else {
+                continue;
+            };
+            if !decl_var && up_replaced.contains(&span) {
+                let code = if decl_mode == Mode::Plain {
+                    Code::E0501
+                } else {
+                    Code::E0502
+                };
+                self.error(
+                    code,
+                    name,
+                    format!(
+                        "captured binding '{binding_name}' cannot be reassigned without 'var' in '&up(...)'"
+                    ),
+                );
+                continue;
+            }
+            if decl_mode == Mode::Ref && (up_written.contains(&span) || up_shared.contains(&span)) {
+                self.error(
+                    Code::E0520,
+                    name,
+                    format!("read-only '&up(ref {binding_name})' capture cannot be mutated"),
+                );
+                continue;
+            }
+            if decl_mode == Mode::Mut && up_shared.contains(&span) {
+                self.error(
+                    Code::E0528,
+                    name,
+                    format!(
+                        "mutable '&up(mut {binding_name})' capture cannot be shared without '^mut'"
+                    ),
+                );
+                continue;
+            }
+            let (need_var, need_mode) =
+                Self::infer_up_mode(fun, span, &up_replaced, &up_written, &up_shared);
+            let mode_rank = |m: Mode| match m {
+                Mode::Plain => 0,
+                Mode::Ref => 1,
+                Mode::Mut => 2,
+                Mode::Shared => 3,
+                _ => 0,
+            };
+            if (decl_var && !need_var) || mode_rank(decl_mode) > mode_rank(need_mode) {
+                let declared_text = Self::format_up_entry(&binding_name, decl_var, decl_mode);
+                let needed_text = Self::format_up_entry(&binding_name, need_var, need_mode);
+                self.error(
+                    Code::E0529,
+                    name,
+                    format!("excessive &up({declared_text}); use &up({needed_text})"),
+                );
+            }
+        }
         if let Some(syntax) = self.function_syntax(fun.id)
             && let Some(body) = syntax.body
             && !syntax.generics.is_empty()
@@ -897,13 +1082,13 @@ impl Analyzer<'_> {
 
     fn collect_up_usage(
         &self,
-        owner: Span,
+        fun: &DefinitionCheck,
         facts: &BTreeSet<Fact>,
     ) -> (BTreeSet<Span>, BTreeSet<Span>, BTreeSet<Span>) {
         let mut up_replaced = BTreeSet::new();
         let mut up_written = BTreeSet::new();
         let mut up_shared = BTreeSet::new();
-        for fact in facts.iter().filter(|f| f.owner == owner) {
+        for fact in facts.iter().filter(|f| f.owner == fun.owner) {
             match &fact.obligation {
                 Obligation::Replace(span) => {
                     up_replaced.insert(*span);
@@ -917,6 +1102,16 @@ impl Analyzer<'_> {
                     up_shared.insert(*span);
                 }
                 _ => {}
+            }
+        }
+        for (&decl, info) in &fun.outer_slots {
+            if let Some(draft_span) = info.draft_source {
+                if up_written.contains(&draft_span) {
+                    up_written.insert(decl);
+                }
+                if up_shared.contains(&draft_span) {
+                    up_shared.insert(decl);
+                }
             }
         }
         (up_replaced, up_written, up_shared)
@@ -936,6 +1131,7 @@ impl Analyzer<'_> {
             .unwrap_or(OuterSlotInfo {
                 mode: Mode::Plain,
                 live: true,
+                draft_source: None,
             });
         let variable = up_replaced.contains(&span);
         let mode = if up_shared.contains(&span) {
@@ -1233,7 +1429,7 @@ impl Analyzer<'_> {
         let needs_shared_mut = exercised(&summary.retained);
         let needs_capture = summary.captures;
 
-        let (up_replaced, up_written, up_shared) = self.collect_up_usage(fun.owner, base_facts);
+        let (up_replaced, up_written, up_shared) = self.collect_up_usage(fun, base_facts);
         let mut up_spans = BTreeSet::new();
         for fact in base_facts.iter().filter(|f| f.owner == fun.owner) {
             if let Obligation::ReadUp(span) = &fact.obligation {

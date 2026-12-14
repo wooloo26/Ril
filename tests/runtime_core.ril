@@ -2736,7 +2736,7 @@ fn run_derive(base: Counter) -> Counter {
         push_val(peek() + 5)
     where
         fn peek() &up(ref c) -> int { c.total }
-        fn push_val(n: int) &up(mut c, mut bonus) -> () {
+        fn push_val(n: int) &up(mut c, var bonus) -> () {
             c.total += n + bonus
             bonus += 1
             Array::push(mut c.log, n)

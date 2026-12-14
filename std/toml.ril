@@ -571,7 +571,7 @@ pub fn parse(text: str) -> new !<[str: Value], str> {
         }
         (node_count, scalars, children, arr_elems)
     where
-        fn walk_path(start: int, path: []str, count: int) &up(mut node_count, mut children) -> int {
+        fn walk_path(start: int, path: []str, count: int) &up(var node_count, mut children) -> int {
             let limit = if count < len(path) { count } else { len(path) }
             recur 0..limit as i, start as cur {
                 let key = path[i]

@@ -112,13 +112,13 @@ pub fn fake_clock(start_ns |> Nat, step_ns |> Nat) &capture -> new FakeClock {
         now_ms: ^mut next_ms,
     }
 where
-    fn next_ns() &up(^mut state) -> |> Nat {
+    fn next_ns() &up(mut state) -> |> Nat {
         let now = state.current
         state.current += step_ns
         if now >= 0 { now } else { 0 }
     }
 
-    fn next_ms() &up(^mut state) -> |> Nat {
+    fn next_ms() &up(mut state) -> |> Nat {
         let now = state.current
         state.current += step_ns
         let ms = now / 1000000

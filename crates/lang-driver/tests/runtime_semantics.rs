@@ -496,8 +496,8 @@ fn new_counter() &capture -> new CounterHandle {
     CounterHandle.{ get: ref get, add: add, add3: add3 }
 where
     fn get() &up(ref state) -> int { state.acc }
-    fn add(d: int) &up(^mut state) -> () { state.acc += d }
-    fn add3(a: int, b: int, c: int) &up(^mut state) -> int {
+    fn add(d: int) &up(mut state) -> () { state.acc += d }
+    fn add3(a: int, b: int, c: int) &up(mut state) -> int {
         state.acc += a + b + c
         state.acc
     }
@@ -554,7 +554,7 @@ where
     fn ff() &up(ref st) -> int { st.v + 5 }
     fn fg() &up(ref st) -> int { st.v + 6 }
     fn fh() &up(ref st) -> int { st.v + 7 }
-    fn fbump(x: int) &up(^mut st) -> () { st.v += x }
+    fn fbump(x: int) &up(mut st) -> () { st.v += x }
 }
 
 fn use_wide() @Wide -> int {

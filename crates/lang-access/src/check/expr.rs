@@ -942,9 +942,11 @@ impl Analyzer<'_> {
                 let has_writable_capture = captures.iter().any(|(&binding, declared)| {
                     declared.is_some_and(|(variable, mode)| {
                         variable || matches!(mode, Mode::Mut | Mode::Shared)
-                    }) || ledger.slots.get(&binding).is_some_and(|slot| {
-                        slot.variable || (declared.is_none() && slot.value.writers())
-                    })
+                    }) || (declared.is_none()
+                        && ledger
+                            .slots
+                            .get(&binding)
+                            .is_some_and(|slot| slot.variable || slot.value.writers()))
                 });
                 let new =
                     !captures.is_empty() && (ctx.expected == Mode::New || has_writable_capture);

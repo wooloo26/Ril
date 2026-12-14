@@ -60,7 +60,7 @@ pub type ConsoleCapture = .{
     ^mut print: fn(str) &up -> (),
     ^mut eprint: fn(str) &up -> (),
     read_stdin_bytes: fn() -> new !<bytes, str>,
-    ^mut finish: fn() &up -> new Captured,
+    ref finish: fn() &up(ref) -> new Captured,
 }
 
 -- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
@@ -71,14 +71,14 @@ pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
         print: ^mut do_print,
         eprint: ^mut do_eprint,
         read_stdin_bytes: do_read_stdin,
-        finish: ^mut do_finish,
+        finish: ref do_finish,
     }
 where
-    fn do_print(text: str) &up(^mut out_buf) -> () {
+    fn do_print(text: str) &up(mut out_buf) -> () {
         String::push(mut out_buf, text)
     }
 
-    fn do_eprint(text: str) &up(^mut err_buf) -> () {
+    fn do_eprint(text: str) &up(mut err_buf) -> () {
         String::push(mut err_buf, text)
     }
 
@@ -86,7 +86,7 @@ where
         Ok(stdin_data)
     }
 
-    fn do_finish() &up(^mut out_buf, ^mut err_buf) -> new Captured {
+    fn do_finish() &up(ref out_buf, ref err_buf) -> new Captured {
         Captured.{
             stdout: String::finish(ref out_buf),
             stderr: String::finish(ref err_buf),

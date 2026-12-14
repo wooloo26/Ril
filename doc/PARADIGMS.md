@@ -74,7 +74,7 @@ fn new_ledger() &capture -> new Ledger {
 where
     type State = .{ var total: int, mut entries: []int }
 
-    fn append_entry(delta: int) &up(^mut state) -> () {
+    fn append_entry(delta: int) &up(mut state) -> () {
         state.total += delta
         Array::push(mut state.entries, delta)
     }
@@ -153,7 +153,7 @@ fn new_ledger() &capture -> new LedgerHandle {
 where
     type State = .{ var total: int, mut entries: []int }
 
-    fn append_entry(delta: int) &up(^mut state) -> () {
+    fn append_entry(delta: int) &up(mut state) -> () {
         state.total += delta
         Array::push(mut state.entries, delta)
     }

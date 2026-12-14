@@ -930,6 +930,9 @@ impl<'program> Analyzer<'program> {
                 for (obligation, targets) in [
                     (Obligation::Write(source), writes),
                     (Obligation::Replace(source), &BTreeSet::from([source])),
+                    (Obligation::Share(source), &BTreeSet::from([source])),
+                    (Obligation::StoreShare(source), &BTreeSet::from([source])),
+                    (Obligation::NeedsSharing(source), &BTreeSet::from([source])),
                     (
                         Obligation::SharedReception(source),
                         &BTreeSet::from([source]),
@@ -942,12 +945,21 @@ impl<'program> Analyzer<'program> {
                     })
                     .chain(if_exercised.cloned())
                     .collect::<Vec<_>>();
-                    let receiver_writes =
-                        matches!(obligation, Obligation::Write(_) | Obligation::Replace(_));
+                    let receiver_writes = matches!(
+                        obligation,
+                        Obligation::Write(_)
+                            | Obligation::Replace(_)
+                            | Obligation::Share(_)
+                            | Obligation::StoreShare(_)
+                            | Obligation::NeedsSharing(_)
+                    );
                     let conclusions = targets
                         .iter()
                         .map(|&decl| match obligation {
                             Obligation::Replace(_) => Obligation::Replace(decl),
+                            Obligation::Share(_) => Obligation::Share(decl),
+                            Obligation::StoreShare(_) => Obligation::StoreShare(decl),
+                            Obligation::NeedsSharing(_) => Obligation::NeedsSharing(decl),
                             Obligation::SharedReception(_) => Obligation::SharedReception(decl),
                             Obligation::Write(_) => Obligation::Write(decl),
                             _ => Obligation::Invoke(decl),
