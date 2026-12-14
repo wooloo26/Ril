@@ -58,9 +58,9 @@ A constructor allocates a private `SharedObject`, defines operations in a traili
 
 ```ril
 type Ledger = .{
-    ^mut record: fn(int) &up -> (),
-    ref total: fn() &up(ref) -> int,
-    ref count: fn() &up(ref) -> int,
+    fn record(delta: int) &up(^mut) -> (),
+    fn total() &up(ref) -> int,
+    fn count() &up(ref) -> int,
 }
 
 fn new_ledger() &capture -> new Ledger {
@@ -142,9 +142,9 @@ eff Ledger {
 }
 
 type LedgerHandle = .{
-    ^mut record: fn(int) &up -> (),
-    ref total: fn() &up(ref) -> int,
-    ref count: fn() &up(ref) -> int,
+    fn record(delta: int) &up(^mut) -> (),
+    fn total() &up(ref) -> int,
+    fn count() &up(ref) -> int,
 }
 
 fn new_ledger() &capture -> new LedgerHandle {

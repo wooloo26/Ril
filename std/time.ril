@@ -100,8 +100,8 @@ pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer
 
 -- Stateful deterministic handler record for `Time::Clock`.
 pub type FakeClock = .{
-    ^mut now_ns: fn() &up -> |> Nat,
-    ^mut now_ms: fn() &up -> |> Nat,
+    fn now_ns() &up(^mut) -> |> Nat,
+    fn now_ms() &up(^mut) -> |> Nat,
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.

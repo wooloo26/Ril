@@ -330,16 +330,16 @@ fn dir_prefix(norm: str) -> str {
 
 -- Stateful in-memory handler record for `Fs::FileSystem` with snapshot inspection.
 pub type MemoryFs = .{
-    ref read_bytes: fn(str) &up(ref) -> new !<bytes, str>,
-    ref read_dir: fn(str) &up(ref) -> new !<[]DirEntry, str>,
-    ref metadata: fn(str) &up(ref) -> new !<Metadata, str>,
-    canonicalize: fn(str) -> new !<str, str>,
-    ^mut write_bytes: fn(str, bytes) &up -> new !<(), str>,
-    create_dir_all: fn(str) -> new !<(), str>,
-    ^mut remove_file: fn(str) &up -> new !<(), str>,
-    ^mut remove_dir_all: fn(str) &up -> new !<(), str>,
-    ^mut rename: fn(str, str) &up -> new !<(), str>,
-    ref snapshot: fn() &up(ref) -> new [str: bytes],
+    fn read_bytes(path: str) &up(ref) -> new !<bytes, str>,
+    fn read_dir(path: str) &up(ref) -> new !<[]DirEntry, str>,
+    fn metadata(path: str) &up(ref) -> new !<Metadata, str>,
+    fn canonicalize(path: str) -> new !<str, str>,
+    fn write_bytes(path: str, data: bytes) &up(^mut) -> new !<(), str>,
+    fn create_dir_all(path: str) -> new !<(), str>,
+    fn remove_file(path: str) &up(^mut) -> new !<(), str>,
+    fn remove_dir_all(path: str) &up(^mut) -> new !<(), str>,
+    fn rename(src: str, dst: str) &up(^mut) -> new !<(), str>,
+    fn snapshot() &up(ref) -> new [str: bytes],
 }
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.

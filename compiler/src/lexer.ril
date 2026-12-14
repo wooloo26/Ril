@@ -745,16 +745,16 @@ fn recover_after_error(before: int) @Lexer -> () {
 }
 
 type LexerHandle = .{
-    ref source: fn() &up(ref) -> SourceFile,
-    ref pos: fn() &up(ref) -> int,
-    ^mut set_pos: fn(int) &up -> (),
-    ^mut emit: fn(Kind, int) &up -> (),
-    ^mut emit_trivia: fn(TriviaKind, int) &up -> (),
-    ref top_mode: fn() &up(ref) -> new ?LexMode,
-    ^mut push_mode: fn(LexMode) &up -> (),
-    ^mut pop_mode: fn() &up -> new ?LexMode,
-    ^mut set_top_mode: fn(LexMode) &up -> (),
-    ref finish: fn() &up(ref) -> new ([]Token, []Trivia),
+    fn source() &up(ref) -> SourceFile,
+    fn pos() &up(ref) -> int,
+    fn set_pos(p: int) &up(^mut) -> (),
+    fn emit(kind: Kind, start: int) &up(^mut) -> (),
+    fn emit_trivia(kind: TriviaKind, start: int) &up(^mut) -> (),
+    fn top_mode() &up(ref) -> new ?LexMode,
+    fn push_mode(mode: LexMode) &up(^mut) -> (),
+    fn pop_mode() &up(^mut) -> new ?LexMode,
+    fn set_top_mode(mode: LexMode) &up(^mut) -> (),
+    fn finish() &up(ref) -> new ([]Token, []Trivia),
 }
 
 fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
