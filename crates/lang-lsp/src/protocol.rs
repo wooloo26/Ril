@@ -127,6 +127,52 @@ pub(crate) fn line_col_to_offset(
     (line == target_line).then_some(text.len())
 }
 
+/// Applies an LSP `textDocument/didChange` `contentChanges` array in order, supporting both
+/// incremental UTF-16 ranged edits (`textDocumentSync: 2`) and full-document replacement
+/// when `range` is omitted.
+pub(crate) fn apply_content_changes(doc: &mut String, changes: &[Value]) -> bool {
+    let mut applied = false;
+    for change in changes {
+        let Some(raw_text) = change.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let normalized = if raw_text.contains("\r\n") {
+            raw_text.replace("\r\n", "\n")
+        } else {
+            raw_text.to_owned()
+        };
+        if let Some(range) = change.get("range")
+            && let (Some(sl), Some(sc), Some(el), Some(ec)) = (
+                range.pointer("/start/line").and_then(Value::as_u64),
+                range.pointer("/start/character").and_then(Value::as_u64),
+                range.pointer("/end/line").and_then(Value::as_u64),
+                range.pointer("/end/character").and_then(Value::as_u64),
+            )
+            && let (Ok(sl), Ok(sc), Ok(el), Ok(ec)) = (
+                usize::try_from(sl),
+                usize::try_from(sc),
+                usize::try_from(el),
+                usize::try_from(ec),
+            )
+            && let (Some(start), Some(end)) = (
+                line_col_to_offset(doc, sl, sc),
+                line_col_to_offset(doc, el, ec),
+            )
+            && start <= end
+            && end <= doc.len()
+            && doc.is_char_boundary(start)
+            && doc.is_char_boundary(end)
+        {
+            doc.replace_range(start..end, &normalized);
+            applied = true;
+        } else {
+            *doc = normalized;
+            applied = true;
+        }
+    }
+    applied
+}
+
 /// Converts a byte offset in `text` to 0-based LSP `(line, utf16_col)`.
 pub(crate) fn offset_to_line_col(text: &str, offset: usize) -> (usize, usize) {
     let clamped = offset.min(text.len());

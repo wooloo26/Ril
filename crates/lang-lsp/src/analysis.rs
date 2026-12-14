@@ -12,7 +12,9 @@ use lang_source::{
 };
 use lang_ty::{Ty, TypedProgram};
 
-use crate::workspace::{LspConfig, WorkspacePackage, build_package_with_override};
+use crate::workspace::{
+    DepGraph, LspConfig, WorkspacePackage, build_package_with_override, canonicalize_uri,
+};
 
 #[derive(Default)]
 pub(crate) struct CachedDoc {
@@ -30,6 +32,7 @@ pub(crate) struct LspState {
     pub(crate) workspace_root: Option<PathBuf>,
     pub(crate) documents: BTreeMap<String, String>,
     pub(crate) cache: HashMap<String, CachedDoc>,
+    pub(crate) dep_graph: DepGraph,
     pub(crate) config: LspConfig,
     pub(crate) shutdown: bool,
 }
@@ -41,9 +44,32 @@ impl LspState {
             workspace_root: None,
             documents: BTreeMap::new(),
             cache: HashMap::new(),
+            dep_graph: DepGraph::default(),
             config: LspConfig::default(),
             shutdown: false,
         }
+    }
+
+    pub(crate) fn invalidate_uri_and_dependents(&mut self, uri: &str) -> Vec<String> {
+        self.cache.remove(uri);
+        let canon = canonicalize_uri(uri);
+        let mut open_dependents = Vec::new();
+        for dep_canon in self.dep_graph.transitive_dependents(&canon) {
+            let matching_open: Vec<String> = self
+                .documents
+                .keys()
+                .filter(|open_uri| canonicalize_uri(open_uri) == dep_canon)
+                .cloned()
+                .collect();
+            self.cache.remove(&dep_canon);
+            for open_uri in matching_open {
+                self.cache.remove(&open_uri);
+                if open_uri != uri && !open_dependents.contains(&open_uri) {
+                    open_dependents.push(open_uri);
+                }
+            }
+        }
+        open_dependents
     }
 
     pub(crate) fn build_package(&self, uri: &str) -> Option<WorkspacePackage> {
@@ -56,6 +82,7 @@ impl LspState {
         uri: &str,
     ) -> Option<(WorkspacePackage, PartialAnalysis)> {
         let ws = self.build_package(uri)?;
+        self.dep_graph.record_package(uri, &ws);
         let partial = self.compiler.analyze_partial(&ws.pkg);
         let entry = self.cache.entry(uri.to_owned()).or_default();
         entry.latest_diagnostics = partial.diagnostics.clone();
@@ -87,6 +114,7 @@ impl LspState {
         uri: &str,
     ) -> Option<(WorkspacePackage, Arc<TypedProgram>, Option<Arc<Analysis>>)> {
         let ws = self.build_package(uri)?;
+        self.dep_graph.record_package(uri, &ws);
         if let Some(cached) = self.cache.get(uri)
             && let Some(ref typed) = cached.latest_typed
         {
@@ -120,7 +148,7 @@ impl LspState {
         expr_end: usize,
     ) -> Option<(Arc<TypedProgram>, FileId, Ty)> {
         let ws = build_package_with_override(&self.documents, uri, Some(probe_text))?;
-        let partial = self.compiler.analyze_partial(&ws.pkg);
+        let partial = self.compiler.analyze_partial_ephemeral(&ws.pkg);
         let typed = partial.typed?;
         let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
         let file_id = file.id;

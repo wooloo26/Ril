@@ -198,20 +198,87 @@ type TypedResult = Result<TypedPair, Vec<Diagnostic>>;
 type AnalysisPair = (Arc<TypedProgram>, Arc<Analysis>);
 type AnalysisResult = Result<AnalysisPair, Vec<Diagnostic>>;
 
-#[derive(Default)]
+/// Zero-dependency bounded LRU cache backed by `HashMap<K, (u64, V)>` with monotonic access ticks.
+struct LruCache<K, V> {
+    map: HashMap<K, (u64, V)>,
+    cap: usize,
+    tick: u64,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V> LruCache<K, V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            cap: cap.max(1),
+            tick: 0,
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<&V> {
+        let tick = self.tick.wrapping_add(1);
+        self.tick = tick;
+        if let Some((slot_tick, val)) = self.map.get_mut(key) {
+            *slot_tick = tick;
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let tick = self.tick.wrapping_add(1);
+        self.tick = tick;
+        if let Some(slot) = self.map.get_mut(&key) {
+            *slot = (tick, value);
+            return;
+        }
+        while self.map.len() >= self.cap {
+            let Some(oldest_key) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.map.remove(&oldest_key);
+        }
+        self.map.insert(key, (tick, value));
+    }
+}
+
 struct CacheState {
     stats: QueryStats,
-    decoded_interfaces: HashMap<ContentDigest, Result<Arc<Interface>, String>>,
-    parsed_files: HashMap<ParseKey, Result<hir::File, Vec<Diagnostic>>>,
-    checks: HashMap<CheckKey, (SourceMap, CheckResult)>,
-    typed: HashMap<TypeKey, TypedResult>,
-    analysis: HashMap<TypeKey, AnalysisResult>,
-    interfaces: HashMap<TypeKey, Result<Arc<Interface>, Vec<Diagnostic>>>,
-    mir: HashMap<MirKey, Result<Arc<mir::Program>, Vec<Diagnostic>>>,
-    clif: HashMap<MirKey, Result<Arc<String>, Vec<Diagnostic>>>,
-    objects: HashMap<MirKey, Result<Arc<Vec<u8>>, Vec<Diagnostic>>>,
-    lints: HashMap<LintKey, Arc<lang_lint::LintReport>>,
-    partial_analyses: HashMap<(TypeKey, u8), crate::PartialAnalysis>,
+    decoded_interfaces: LruCache<ContentDigest, Result<Arc<Interface>, String>>,
+    parsed_files: LruCache<ParseKey, Result<hir::File, Vec<Diagnostic>>>,
+    checks: LruCache<CheckKey, (SourceMap, CheckResult)>,
+    typed: LruCache<TypeKey, TypedResult>,
+    analysis: LruCache<TypeKey, AnalysisResult>,
+    interfaces: LruCache<TypeKey, Result<Arc<Interface>, Vec<Diagnostic>>>,
+    mir: LruCache<MirKey, Result<Arc<mir::Program>, Vec<Diagnostic>>>,
+    clif: LruCache<MirKey, Result<Arc<String>, Vec<Diagnostic>>>,
+    objects: LruCache<MirKey, Result<Arc<Vec<u8>>, Vec<Diagnostic>>>,
+    lints: LruCache<LintKey, Arc<lang_lint::LintReport>>,
+    partial_analyses: LruCache<(TypeKey, u8), crate::PartialAnalysis>,
+}
+
+impl Default for CacheState {
+    fn default() -> Self {
+        Self {
+            stats: QueryStats::default(),
+            decoded_interfaces: LruCache::new(128),
+            parsed_files: LruCache::new(512),
+            checks: LruCache::new(64),
+            typed: LruCache::new(16),
+            analysis: LruCache::new(16),
+            interfaces: LruCache::new(32),
+            mir: LruCache::new(8),
+            clif: LruCache::new(8),
+            objects: LruCache::new(16),
+            lints: LruCache::new(32),
+            partial_analyses: LruCache::new(16),
+        }
+    }
 }
 
 pub struct IncrementalCache {
@@ -306,6 +373,32 @@ impl IncrementalCache {
         };
         self.lock().parsed_files.insert(key, parsed.clone());
         parsed
+    }
+
+    pub(crate) fn parse_file_partial(
+        &self,
+        source: &SourceFile,
+        kind: FileKind,
+        content_hash: ContentDigest,
+    ) -> (hir::File, Vec<Diagnostic>) {
+        let key = ParseKey::new(source.id(), source.path().to_path_buf(), kind, content_hash);
+        {
+            let mut state = self.lock();
+            if let Some(Ok(hit)) = state.parsed_files.get(&key).cloned() {
+                state.stats.parse_hits += 1;
+                return (hit, Vec::new());
+            }
+            state.stats.parse_misses += 1;
+        }
+        let lexed = lexer::lex_with_recovery(source);
+        let mut diags = lexed.diagnostics;
+        let out = parser::parse_with_recovery(source, &lexed.tokens, kind);
+        diags.extend(out.diagnostics);
+        let hir_file = hir::File::new(source.clone(), kind, out.ast, lexed.tokens);
+        if diags.is_empty() {
+            self.lock().parsed_files.insert(key, Ok(hir_file.clone()));
+        }
+        (hir_file, diags)
     }
 
     pub(crate) fn get_check(&self, key: &CheckKey) -> Option<(SourceMap, CheckResult)> {

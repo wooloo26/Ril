@@ -317,16 +317,42 @@ export class LspClient {
     return true;
   }
 
-  request<T = unknown>(method: string, params: unknown): Promise<T> {
+  request<T = unknown>(
+    method: string,
+    params: unknown,
+    token?: vscode.CancellationToken
+  ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
+      let cancelDisp: vscode.Disposable | undefined;
+      const cleanup = () => {
+        cancelDisp?.dispose();
+        cancelDisp = undefined;
+      };
       this.pending.set(id, {
-        resolve: resolve as (value: unknown) => void,
-        reject,
+        resolve: (value: unknown) => {
+          cleanup();
+          resolve(value as T);
+        },
+        reject: (err: Error) => {
+          cleanup();
+          reject(err);
+        },
       });
+      if (token) {
+        if (token.isCancellationRequested) {
+          this.pending.delete(id);
+          reject(new Error("Request cancelled"));
+          return;
+        }
+        cancelDisp = token.onCancellationRequested(() => {
+          this.notify("$/cancelRequest", { id });
+        });
+      }
       const sent = this.sendRaw({ jsonrpc: "2.0", id, method, params });
       if (!sent) {
         this.pending.delete(id);
+        cleanup();
         reject(new Error("ril lsp process is not running"));
       }
     });
@@ -435,13 +461,23 @@ export class LspClient {
     });
   }
 
-  didChange(doc: vscode.TextDocument): void {
+  didChange(
+    doc: vscode.TextDocument,
+    changes?: readonly vscode.TextDocumentContentChangeEvent[]
+  ): void {
+    const contentChanges =
+      changes && changes.length > 0
+        ? changes.map((c) => ({
+            range: toLspRange(c.range),
+            text: c.text,
+          }))
+        : [{ text: doc.getText() }];
     this.notify("textDocument/didChange", {
       textDocument: {
         uri: doc.uri.toString(),
         version: doc.version,
       },
-      contentChanges: [{ text: doc.getText() }],
+      contentChanges,
     });
   }
 

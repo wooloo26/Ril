@@ -24,8 +24,11 @@ mod symbols;
 mod workspace;
 
 use std::{
+    collections::{HashSet, VecDeque},
     io::{self, BufRead, Write},
     path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
 };
 
 use lang_source::{
@@ -39,284 +42,495 @@ use serde_json::{Value, json};
 use crate::{
     analysis::LspState,
     protocol::{
-        read_message, span_to_lsp_range, uri_to_fs_path, uri_to_logical_path, write_message,
-        zero_range,
+        apply_content_changes, read_message, span_to_lsp_range, uri_to_fs_path,
+        uri_to_logical_path, write_message, zero_range,
     },
 };
 
-/// Runs the LSP server over standard input / standard output.
+const DEFAULT_DEBOUNCE_MS: u64 = 80;
+
+/// Runs the LSP server over standard input / standard output with 2-thread reader,
+/// 80ms diagnostic debouncing, and `$/cancelRequest` support.
 pub fn serve_stdio() -> Result<(), String> {
-    let stdin = io::stdin();
     let stdout = io::stdout();
-    handle_session(stdin.lock(), stdout.lock())
+    handle_session_async(
+        io::BufReader::new(io::stdin()),
+        stdout.lock(),
+        Duration::from_millis(DEFAULT_DEBOUNCE_MS),
+    )
 }
 
-/// Processes a full LSP JSON-RPC 2.0 session over arbitrary `BufRead`/`Write` streams.
+/// Processes a full LSP JSON-RPC 2.0 session synchronously (debounce = 0) over arbitrary
+/// `BufRead`/`Write` streams, suitable for deterministic testing.
 pub fn handle_session<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result<(), String> {
     let mut state = LspState::new();
     while let Some(message) = read_message(&mut reader)? {
-        let method = message
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let id = message.get("id").cloned();
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-
-        match method {
-            "initialize" => {
-                if let Some(root_uri) = params.get("rootUri").and_then(Value::as_str) {
-                    state.workspace_root = uri_to_fs_path(root_uri);
-                } else if let Some(root_path) = params.get("rootPath").and_then(Value::as_str) {
-                    state.workspace_root = Some(PathBuf::from(root_path));
-                }
-                if let Some(opts) = params.get("initializationOptions") {
-                    apply_config(&mut state, opts);
-                }
-                if let Some(id) = id {
-                    write_message(
-                        &mut writer,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "capabilities": {
-                                    "textDocumentSync": 1,
-                                    "hoverProvider": true,
-                                    "definitionProvider": true,
-                                    "referencesProvider": true,
-                                    "renameProvider": { "prepareProvider": true },
-                                    "documentSymbolProvider": true,
-                                    "workspaceSymbolProvider": true,
-                                    "documentFormattingProvider": true,
-                                    "completionProvider": {
-                                        "triggerCharacters": [".", ":", ">", "/", "@"]
-                                    },
-                                    "signatureHelpProvider": {
-                                        "triggerCharacters": ["(", ","]
-                                    },
-                                    "semanticTokensProvider": {
-                                        "legend": semantic_tokens::legend_json(),
-                                        "full": true
-                                    },
-                                    "inlayHintProvider": true,
-                                    "codeActionProvider": {
-                                        "codeActionKinds": [
-                                            "quickfix",
-                                            "source.fixAll.ril",
-                                            "source.organizeImports"
-                                        ]
-                                    }
-                                },
-                                "serverInfo": {
-                                    "name": "ril-lsp",
-                                    "version": env!("CARGO_PKG_VERSION")
-                                }
-                            }
-                        }),
-                    )?;
-                }
-            }
-            "initialized" => {}
-            "workspace/didChangeConfiguration" => {
-                if let Some(settings) = params.get("settings") {
-                    let ril_cfg = settings.get("ril").unwrap_or(settings);
-                    apply_config(&mut state, ril_cfg);
-                }
-                let open_uris: Vec<String> = state.documents.keys().cloned().collect();
-                for uri in open_uris {
-                    let notif = publish_diagnostics(&mut state, &uri);
-                    write_message(&mut writer, &notif)?;
-                }
-            }
-            "workspace/didChangeWatchedFiles" => {
-                let open_uris: Vec<String> = state.documents.keys().cloned().collect();
-                for uri in open_uris {
-                    let notif = publish_diagnostics(&mut state, &uri);
-                    write_message(&mut writer, &notif)?;
-                }
-            }
-            "textDocument/didOpen" => {
-                if let Some(doc) = params.get("textDocument")
-                    && let (Some(uri), Some(text)) = (
-                        doc.get("uri").and_then(Value::as_str),
-                        doc.get("text").and_then(Value::as_str),
-                    )
-                {
-                    let normalized = if text.contains("\r\n") {
-                        text.replace("\r\n", "\n")
-                    } else {
-                        text.to_owned()
-                    };
-                    state.documents.insert(uri.to_owned(), normalized);
-                    let notif = publish_diagnostics(&mut state, uri);
-                    write_message(&mut writer, &notif)?;
-                }
-            }
-            "textDocument/didChange" => {
-                if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str)
-                    && let Some(text) = params
-                        .pointer("/contentChanges/0/text")
-                        .and_then(Value::as_str)
-                {
-                    let normalized = if text.contains("\r\n") {
-                        text.replace("\r\n", "\n")
-                    } else {
-                        text.to_owned()
-                    };
-                    state.documents.insert(uri.to_owned(), normalized);
-                    let notif = publish_diagnostics(&mut state, uri);
-                    write_message(&mut writer, &notif)?;
-                }
-            }
-            "textDocument/didClose" => {
-                if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
-                    state.documents.remove(uri);
-                    state.cache.remove(uri);
-                }
-            }
-            "textDocument/hover" => {
-                if let Some(id) = id {
-                    let result = hover::hover(&mut state, &params).unwrap_or(Value::Null);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/signatureHelp" => {
-                if let Some(id) = id {
-                    let result = hover::signature_help(&mut state, &params).unwrap_or(Value::Null);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/completion" => {
-                if let Some(id) = id {
-                    let result = completion::complete(&mut state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/semanticTokens/full" => {
-                if let Some(id) = id {
-                    let result = semantic_tokens::semantic_tokens_full(&mut state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/definition" => {
-                if let Some(id) = id {
-                    let result = navigation::definition(&mut state, &params).unwrap_or(Value::Null);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/references" => {
-                if let Some(id) = id {
-                    let result = navigation::references(&mut state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/prepareRename" => {
-                if let Some(id) = id {
-                    let result =
-                        navigation::prepare_rename(&mut state, &params).unwrap_or(Value::Null);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/rename" => {
-                if let Some(id) = id {
-                    let result = navigation::rename(&mut state, &params).unwrap_or(Value::Null);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/documentSymbol" => {
-                if let Some(id) = id {
-                    let result = symbols::document_symbols(&mut state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "workspace/symbol" => {
-                if let Some(id) = id {
-                    let result = symbols::workspace_symbols(&mut state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/inlayHint" => {
-                if let Some(id) = id {
-                    let result = inlay_hints::inlay_hints(&mut state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/codeAction" => {
-                if let Some(id) = id {
-                    let result = code_actions::code_actions(&state, &params);
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "textDocument/formatting" => {
-                if let Some(id) = id {
-                    let result = formatting(&state, &params).unwrap_or_else(|| json!([]));
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    )?;
-                }
-            }
-            "shutdown" => {
-                state.shutdown = true;
-                if let Some(id) = id {
-                    write_message(
-                        &mut writer,
-                        &json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null }),
-                    )?;
-                }
-            }
-            "exit" => break,
-            _ => {
-                if let Some(id) = id {
-                    write_message(
-                        &mut writer,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32601, "message": format!("unsupported method {method}") }
-                        }),
-                    )?;
-                }
-            }
+        if dispatch_message(&mut state, &message, &mut writer, None)? {
+            break;
         }
     }
     Ok(())
+}
+
+/// Processes an LSP session with a background reader thread, `$/cancelRequest` tracking,
+/// and coalesced debounced diagnostics publication.
+pub fn handle_session_async<R: BufRead + Send + 'static, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    debounce: Duration,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel::<Result<Option<Value>, String>>();
+    let cancelled: Arc<Mutex<HashSet<Value>>> = Arc::new(Mutex::new(HashSet::new()));
+    let cancelled_reader = Arc::clone(&cancelled);
+    let reader_handle = std::thread::spawn(move || {
+        loop {
+            match read_message(&mut reader) {
+                Ok(Some(msg)) => {
+                    if msg.get("method").and_then(Value::as_str) == Some("$/cancelRequest")
+                        && let Some(cancel_id) = msg.pointer("/params/id").cloned()
+                        && let Ok(mut guard) = cancelled_reader.lock()
+                    {
+                        guard.insert(cancel_id);
+                        continue;
+                    }
+                    if tx.send(Ok(Some(msg))).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = tx.send(Ok(None));
+                    break;
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(err));
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut state = LspState::new();
+    let mut dirty_uris: VecDeque<String> = VecDeque::new();
+    let mut deadline: Option<Instant> = None;
+    let mut run_result: Result<(), String> = Ok(());
+
+    loop {
+        let next_msg = match deadline {
+            Some(dl) => {
+                let wait = dl.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
+                    Ok(item) => Some(item),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Some(Ok(None)),
+                }
+            }
+            None => match rx.recv() {
+                Ok(item) => Some(item),
+                Err(_) => Some(Ok(None)),
+            },
+        };
+
+        if let Some(incoming) = next_msg {
+            let message = match incoming {
+                Ok(Some(m)) => m,
+                Ok(None) => break,
+                Err(err) => {
+                    run_result = Err(err);
+                    break;
+                }
+            };
+            if let Some(id) = message.get("id") {
+                let was_cancelled = cancelled
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut guard| guard.remove(id));
+                if was_cancelled {
+                    if let Err(err) = write_message(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32800, "message": "Request cancelled" }
+                        }),
+                    ) {
+                        run_result = Err(err);
+                        break;
+                    }
+                    continue;
+                }
+            }
+            match dispatch_message(&mut state, &message, &mut writer, Some(&mut dirty_uris)) {
+                Ok(true) => break,
+                Ok(false) => {
+                    if !dirty_uris.is_empty() {
+                        deadline = Some(Instant::now() + debounce);
+                    }
+                }
+                Err(err) => {
+                    run_result = Err(err);
+                    break;
+                }
+            }
+        } else {
+            // Debounce timer fired: flush dirty URIs, yielding immediately if a new message arrives.
+            deadline = None;
+            while let Some(uri) = dirty_uris.pop_front() {
+                if state.documents.contains_key(&uri) {
+                    let notif = publish_diagnostics(&mut state, &uri);
+                    if let Err(err) = write_message(&mut writer, &notif) {
+                        run_result = Err(err);
+                        break;
+                    }
+                }
+                if let Ok(incoming) = rx.try_recv() {
+                    // Re-process arriving message before publishing remaining dirty URIs.
+                    match incoming {
+                        Ok(Some(msg)) => {
+                            if let Some(id) = msg.get("id")
+                                && cancelled
+                                    .lock()
+                                    .ok()
+                                    .is_some_and(|mut guard| guard.remove(id))
+                            {
+                                let _ = write_message(
+                                    &mut writer,
+                                    &json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": { "code": -32800, "message": "Request cancelled" }
+                                    }),
+                                );
+                                continue;
+                            }
+                            match dispatch_message(
+                                &mut state,
+                                &msg,
+                                &mut writer,
+                                Some(&mut dirty_uris),
+                            ) {
+                                Ok(true) => {
+                                    dirty_uris.clear();
+                                    let _ = reader_handle.join();
+                                    return run_result;
+                                }
+                                Ok(false) => {
+                                    if !dirty_uris.is_empty() {
+                                        deadline = Some(Instant::now() + debounce);
+                                    }
+                                    break;
+                                }
+                                Err(err) => {
+                                    run_result = Err(err);
+                                    dirty_uris.clear();
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            dirty_uris.clear();
+                            let _ = reader_handle.join();
+                            return run_result;
+                        }
+                        Err(err) => {
+                            run_result = Err(err);
+                            dirty_uris.clear();
+                            break;
+                        }
+                    }
+                }
+            }
+            if run_result.is_err() {
+                break;
+            }
+        }
+    }
+
+    let _ = reader_handle.join();
+    run_result
+}
+
+fn enqueue_dirty(queue: &mut VecDeque<String>, uri: String) {
+    if !queue.contains(&uri) {
+        queue.push_back(uri);
+    }
+}
+
+fn dispatch_message<W: Write>(
+    state: &mut LspState,
+    message: &Value,
+    writer: &mut W,
+    dirty_queue: Option<&mut VecDeque<String>>,
+) -> Result<bool, String> {
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let id = message.get("id").cloned();
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+
+    match method {
+        "initialize" => {
+            if let Some(root_uri) = params.get("rootUri").and_then(Value::as_str) {
+                state.workspace_root = uri_to_fs_path(root_uri);
+            } else if let Some(root_path) = params.get("rootPath").and_then(Value::as_str) {
+                state.workspace_root = Some(PathBuf::from(root_path));
+            }
+            if let Some(opts) = params.get("initializationOptions") {
+                apply_config(state, opts);
+            }
+            if let Some(id) = id {
+                write_message(
+                    writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "capabilities": {
+                                "textDocumentSync": 2,
+                                "hoverProvider": true,
+                                "definitionProvider": true,
+                                "referencesProvider": true,
+                                "renameProvider": { "prepareProvider": true },
+                                "documentSymbolProvider": true,
+                                "workspaceSymbolProvider": true,
+                                "documentFormattingProvider": true,
+                                "completionProvider": {
+                                    "triggerCharacters": [".", ":", ">", "/", "@"]
+                                },
+                                "signatureHelpProvider": {
+                                    "triggerCharacters": ["(", ","]
+                                },
+                                "semanticTokensProvider": {
+                                    "legend": semantic_tokens::legend_json(),
+                                    "full": true
+                                },
+                                "inlayHintProvider": true,
+                                "codeActionProvider": {
+                                    "codeActionKinds": [
+                                        "quickfix",
+                                        "source.fixAll.ril",
+                                        "source.organizeImports"
+                                    ]
+                                }
+                            },
+                            "serverInfo": {
+                                "name": "ril-lsp",
+                                "version": env!("CARGO_PKG_VERSION")
+                            }
+                        }
+                    }),
+                )?;
+            }
+        }
+        "initialized" | "$/cancelRequest" => {}
+        "workspace/didChangeConfiguration" => {
+            if let Some(settings) = params.get("settings") {
+                let ril_cfg = settings.get("ril").unwrap_or(settings);
+                apply_config(state, ril_cfg);
+            }
+            let open_uris: Vec<String> = state.documents.keys().cloned().collect();
+            for uri in open_uris {
+                let notif = publish_diagnostics(state, &uri);
+                write_message(writer, &notif)?;
+            }
+        }
+        "workspace/didChangeWatchedFiles" => {
+            let open_uris: Vec<String> = state.documents.keys().cloned().collect();
+            for uri in &open_uris {
+                state.cache.remove(uri);
+            }
+            for uri in open_uris {
+                let notif = publish_diagnostics(state, &uri);
+                write_message(writer, &notif)?;
+            }
+        }
+        "textDocument/didOpen" => {
+            if let Some(doc) = params.get("textDocument")
+                && let (Some(uri), Some(text)) = (
+                    doc.get("uri").and_then(Value::as_str),
+                    doc.get("text").and_then(Value::as_str),
+                )
+            {
+                let normalized = if text.contains("\r\n") {
+                    text.replace("\r\n", "\n")
+                } else {
+                    text.to_owned()
+                };
+                state.documents.insert(uri.to_owned(), normalized);
+                let notif = publish_diagnostics(state, uri);
+                write_message(writer, &notif)?;
+            }
+        }
+        "textDocument/didChange" => {
+            if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str)
+                && let Some(changes) = params.get("contentChanges").and_then(Value::as_array)
+            {
+                let doc = state.documents.entry(uri.to_owned()).or_default();
+                if apply_content_changes(doc, changes) {
+                    let deps = state.invalidate_uri_and_dependents(uri);
+                    if let Some(queue) = dirty_queue {
+                        enqueue_dirty(queue, uri.to_owned());
+                        for dep_uri in deps {
+                            enqueue_dirty(queue, dep_uri);
+                        }
+                    } else {
+                        let notif = publish_diagnostics(state, uri);
+                        write_message(writer, &notif)?;
+                        for dep_uri in deps {
+                            let notif = publish_diagnostics(state, &dep_uri);
+                            write_message(writer, &notif)?;
+                        }
+                    }
+                }
+            }
+        }
+        "textDocument/didClose" => {
+            if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+                state.documents.remove(uri);
+                state.cache.remove(uri);
+            }
+        }
+        "textDocument/hover" => {
+            if let Some(id) = id {
+                let result = hover::hover(state, &params).unwrap_or(Value::Null);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/signatureHelp" => {
+            if let Some(id) = id {
+                let result = hover::signature_help(state, &params).unwrap_or(Value::Null);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/completion" => {
+            if let Some(id) = id {
+                let result = completion::complete(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/semanticTokens/full" => {
+            if let Some(id) = id {
+                let result = semantic_tokens::semantic_tokens_full(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/definition" => {
+            if let Some(id) = id {
+                let result = navigation::definition(state, &params).unwrap_or(Value::Null);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/references" => {
+            if let Some(id) = id {
+                let result = navigation::references(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/prepareRename" => {
+            if let Some(id) = id {
+                let result = navigation::prepare_rename(state, &params).unwrap_or(Value::Null);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/rename" => {
+            if let Some(id) = id {
+                let result = navigation::rename(state, &params).unwrap_or(Value::Null);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/documentSymbol" => {
+            if let Some(id) = id {
+                let result = symbols::document_symbols(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "workspace/symbol" => {
+            if let Some(id) = id {
+                let result = symbols::workspace_symbols(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/inlayHint" => {
+            if let Some(id) = id {
+                let result = inlay_hints::inlay_hints(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/codeAction" => {
+            if let Some(id) = id {
+                let result = code_actions::code_actions(state, &params);
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "textDocument/formatting" => {
+            if let Some(id) = id {
+                let result = formatting(state, &params).unwrap_or_else(|| json!([]));
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )?;
+            }
+        }
+        "shutdown" => {
+            state.shutdown = true;
+            if let Some(id) = id {
+                write_message(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null }),
+                )?;
+            }
+        }
+        "exit" => return Ok(true),
+        _ => {
+            if let Some(id) = id {
+                write_message(
+                    writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": format!("unsupported method {method}") }
+                    }),
+                )?;
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn apply_config(state: &mut LspState, opts: &Value) {

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -7,6 +7,116 @@ use lang_driver::{detect_stdlib_file, infer_unit, is_stdlib_dir, load_package_wi
 use lang_test::{Unit, VirtualPackage};
 
 use crate::protocol::{fs_path_to_uri, uri_to_fs_path, uri_to_logical_path};
+
+/// Canonicalizes a file URI by resolving its filesystem path when present on disk.
+pub(crate) fn canonicalize_uri(uri: &str) -> String {
+    if let Some(fs_path) = uri_to_fs_path(uri)
+        && let Ok(canon) = fs_path.canonicalize()
+    {
+        return fs_path_to_uri(&canon);
+    }
+    uri.to_owned()
+}
+
+/// Workspace dependency graph tracking forward (`importer -> imported`) and reverse
+/// (`imported -> importers`) edges between canonical document URIs.
+#[derive(Default)]
+pub(crate) struct DepGraph {
+    forward: HashMap<String, BTreeSet<String>>,
+    reverse: HashMap<String, BTreeSet<String>>,
+}
+
+impl DepGraph {
+    pub(crate) fn record_package(&mut self, entry_uri: &str, ws: &WorkspacePackage) {
+        let entry_canon = canonicalize_uri(entry_uri);
+        if let Some(old_deps) = self.forward.remove(&entry_canon) {
+            for dep in old_deps {
+                if let Some(rev) = self.reverse.get_mut(&dep) {
+                    rev.remove(&entry_canon);
+                }
+            }
+        }
+        let mut new_deps = BTreeSet::new();
+        for dep_uri in ws.logical_to_uri.values() {
+            let dep_canon = canonicalize_uri(dep_uri);
+            if dep_canon != entry_canon {
+                new_deps.insert(dep_canon.clone());
+                self.reverse
+                    .entry(dep_canon)
+                    .or_default()
+                    .insert(entry_canon.clone());
+            }
+        }
+        self.forward.insert(entry_canon, new_deps);
+    }
+
+    /// Returns all transitive downstream importer URIs for `uri` (excluding `uri` itself).
+    pub(crate) fn transitive_dependents(&self, uri: &str) -> Vec<String> {
+        let root = canonicalize_uri(uri);
+        let mut visited = BTreeSet::new();
+        visited.insert(root.clone());
+        let mut queue = VecDeque::new();
+        queue.push_back(root);
+        let mut out = Vec::new();
+        while let Some(cur) = queue.pop_front() {
+            if let Some(importers) = self.reverse.get(&cur) {
+                for imp in importers {
+                    if visited.insert(imp.clone()) {
+                        out.push(imp.clone());
+                        queue.push_back(imp.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Collects candidate downstream root URIs across open documents, recorded reverse
+    /// dependencies, and `.ril` files under `package_dir` / `workspace_root`.
+    pub(crate) fn downstream_candidates(
+        &self,
+        workspace_root: Option<&Path>,
+        package_dir: Option<&Path>,
+        open_docs: &BTreeMap<String, String>,
+        target_uri: &str,
+        already_loaded: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let target_canon = canonicalize_uri(target_uri);
+        let mut candidates = BTreeSet::new();
+        for dep in self.transitive_dependents(&target_canon) {
+            candidates.insert(dep);
+        }
+        for open_uri in open_docs.keys() {
+            candidates.insert(canonicalize_uri(open_uri));
+        }
+        let mut roots = Vec::new();
+        if let Some(dir) = package_dir {
+            roots.push(dir.to_path_buf());
+        }
+        if let Some(root) = workspace_root
+            && package_dir.is_none_or(|pd| !pd.starts_with(root))
+        {
+            roots.push(root.to_path_buf());
+        }
+        if !roots.is_empty()
+            && let Ok(files) = lang_driver::collect_ril_files_checked(&roots, &[])
+        {
+            for file in files {
+                if let Ok(text) = std::fs::read_to_string(&file)
+                    && lang_syntax::directive::is_suite_file(&text)
+                {
+                    continue;
+                }
+                let canon = file.canonicalize().unwrap_or(file);
+                candidates.insert(fs_path_to_uri(&canon));
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|u| *u != target_canon && !already_loaded.contains(u))
+            .collect()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct LspConfig {
@@ -39,7 +149,24 @@ pub(crate) fn build_package_with_override(
     uri: &str,
     override_text: Option<&str>,
 ) -> Option<WorkspacePackage> {
-    let text = override_text.or_else(|| documents.get(uri).map(String::as_str))?;
+    let owned_disk_text;
+    let text = if let Some(ov) = override_text {
+        ov
+    } else if let Some(open) = documents.get(uri) {
+        open.as_str()
+    } else if let Some(fs_path) = uri_to_fs_path(uri)
+        && fs_path.is_file()
+        && let Ok(raw) = std::fs::read_to_string(&fs_path)
+    {
+        owned_disk_text = if raw.contains("\r\n") {
+            raw.replace("\r\n", "\n")
+        } else {
+            raw
+        };
+        owned_disk_text.as_str()
+    } else {
+        return None;
+    };
 
     if let Some(fs_path) = uri_to_fs_path(uri)
         && fs_path.is_file()

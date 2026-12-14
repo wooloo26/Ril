@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{
     analysis::LspState,
     protocol::{extract_position, line_col_to_offset, span_to_file_range},
-    workspace::{WorkspacePackage, logical_path_to_uri},
+    workspace::{WorkspacePackage, canonicalize_uri, logical_path_to_uri},
 };
 
 pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> {
@@ -107,17 +107,67 @@ pub(crate) fn references(state: &mut LspState, params: &Value) -> Value {
         return json!([]);
     };
 
-    let spans = collect_symbol_spans(&typed, target_id, include_decl);
-    let locations: Vec<Value> = spans
-        .into_iter()
-        .filter_map(|span| {
-            let f = typed.hir.file(span.file);
-            let range = span_to_file_range(f.source(), span)?;
+    let mut seen_locs: BTreeSet<(String, usize, usize)> = BTreeSet::new();
+    let mut locations: Vec<Value> = Vec::new();
+    for span in collect_symbol_spans(&typed, target_id, include_decl) {
+        let f = typed.hir.file(span.file);
+        if let Some(range) = span_to_file_range(f.source(), span) {
             let target_uri =
                 logical_path_to_uri(state.workspace_root.as_deref(), &ws, &f.path, uri);
-            Some(json!({ "uri": target_uri, "range": range }))
-        })
-        .collect();
+            if seen_locs.insert((canonicalize_uri(&target_uri), span.start, span.end)) {
+                locations.push(json!({ "uri": target_uri, "range": range }));
+            }
+        }
+    }
+
+    // Search downstream workspace importers for cross-file references matching the target
+    // definition's canonical `(uri, start, end)` (immune to cross-mount FileId differences).
+    if let Some((def_uri, def_start, def_end)) =
+        canonical_def_key(state, &ws, &typed, target_id, uri)
+    {
+        let loaded_uris: BTreeSet<String> = ws
+            .logical_to_uri
+            .values()
+            .map(|u| canonicalize_uri(u))
+            .collect();
+        let candidates = state.dep_graph.downstream_candidates(
+            state.workspace_root.as_deref(),
+            ws.package_dir.as_deref(),
+            &state.documents,
+            uri,
+            &loaded_uris,
+        );
+        for cand_uri in candidates {
+            let Some((cand_ws, cand_typed)) = state.best_typed(&cand_uri) else {
+                continue;
+            };
+            let Some(cand_id) = find_def_by_canonical_key(
+                state,
+                &cand_ws,
+                &cand_typed,
+                &cand_uri,
+                &def_uri,
+                def_start,
+                def_end,
+            ) else {
+                continue;
+            };
+            for span in collect_symbol_spans(&cand_typed, cand_id, include_decl) {
+                let f = cand_typed.hir.file(span.file);
+                if let Some(range) = span_to_file_range(f.source(), span) {
+                    let target_uri = logical_path_to_uri(
+                        state.workspace_root.as_deref(),
+                        &cand_ws,
+                        &f.path,
+                        &cand_uri,
+                    );
+                    if seen_locs.insert((canonicalize_uri(&target_uri), span.start, span.end)) {
+                        locations.push(json!({ "uri": target_uri, "range": range }));
+                    }
+                }
+            }
+        }
+    }
     json!(locations)
 }
 
@@ -157,15 +207,111 @@ pub(crate) fn rename(state: &mut LspState, params: &Value) -> Option<Value> {
     }
 
     let spans = collect_rename_spans(&typed, target_id);
-    let changes = build_rename_changes(
+    let mut seen_edits: BTreeSet<(String, usize, usize)> = BTreeSet::new();
+    let mut changes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    append_rename_changes(
         state.workspace_root.as_deref(),
         &ws,
         &typed,
         uri,
         spans,
         new_name,
+        &mut seen_edits,
+        &mut changes,
     );
+
+    if let Some((def_uri, def_start, def_end)) =
+        canonical_def_key(state, &ws, &typed, target_id, uri)
+    {
+        let loaded_uris: BTreeSet<String> = ws
+            .logical_to_uri
+            .values()
+            .map(|u| canonicalize_uri(u))
+            .collect();
+        let candidates = state.dep_graph.downstream_candidates(
+            state.workspace_root.as_deref(),
+            ws.package_dir.as_deref(),
+            &state.documents,
+            uri,
+            &loaded_uris,
+        );
+        for cand_uri in candidates {
+            let Some((cand_ws, cand_typed)) = state.best_typed(&cand_uri) else {
+                continue;
+            };
+            let Some(cand_id) = find_def_by_canonical_key(
+                state,
+                &cand_ws,
+                &cand_typed,
+                &cand_uri,
+                &def_uri,
+                def_start,
+                def_end,
+            ) else {
+                continue;
+            };
+            let cand_spans = collect_rename_spans(&cand_typed, cand_id);
+            append_rename_changes(
+                state.workspace_root.as_deref(),
+                &cand_ws,
+                &cand_typed,
+                &cand_uri,
+                cand_spans,
+                new_name,
+                &mut seen_edits,
+                &mut changes,
+            );
+        }
+    }
     Some(json!({ "changes": changes }))
+}
+
+fn canonical_def_key(
+    state: &LspState,
+    ws: &WorkspacePackage,
+    typed: &TypedProgram,
+    target_id: DefinitionId,
+    active_uri: &str,
+) -> Option<(String, usize, usize)> {
+    let def = typed.hir.definition(target_id);
+    if def.kind == DefinitionKind::Local
+        || def.name.span.file == FileId::BUILTIN
+        || typed.hir.is_embedded_stdlib_file(def.name.span.file)
+    {
+        return None;
+    }
+    let f = typed.hir.file(def.name.span.file);
+    let uri = logical_path_to_uri(state.workspace_root.as_deref(), ws, &f.path, active_uri);
+    Some((
+        canonicalize_uri(&uri),
+        def.name.span.start,
+        def.name.span.end,
+    ))
+}
+
+fn find_def_by_canonical_key(
+    state: &LspState,
+    ws: &WorkspacePackage,
+    typed: &TypedProgram,
+    active_uri: &str,
+    target_uri: &str,
+    target_start: usize,
+    target_end: usize,
+) -> Option<DefinitionId> {
+    for (id, def) in typed.hir.definitions() {
+        if def.name.span.start != target_start
+            || def.name.span.end != target_end
+            || def.name.span.file == FileId::BUILTIN
+        {
+            continue;
+        }
+        let f = typed.hir.file(def.name.span.file);
+        let uri = logical_path_to_uri(state.workspace_root.as_deref(), ws, &f.path, active_uri);
+        if canonicalize_uri(&uri) == target_uri {
+            return Some(id);
+        }
+    }
+    None
 }
 
 fn collect_rename_spans(typed: &TypedProgram, target_id: DefinitionId) -> Vec<Span> {
@@ -286,24 +432,27 @@ fn trailing_ident_span(text: &str, span: Span) -> Span {
     span
 }
 
-fn build_rename_changes(
+#[allow(clippy::too_many_arguments)]
+fn append_rename_changes(
     workspace_root: Option<&std::path::Path>,
     ws: &WorkspacePackage,
     typed: &TypedProgram,
     active_uri: &str,
     spans: Vec<Span>,
     new_name: &str,
-) -> BTreeMap<String, Vec<Value>> {
-    let mut changes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    seen: &mut BTreeSet<(String, usize, usize)>,
+    changes: &mut BTreeMap<String, Vec<Value>>,
+) {
     for span in spans {
         let file = typed.hir.file(span.file);
         if let Some(range) = span_to_file_range(file.source(), span) {
             let target_uri = logical_path_to_uri(workspace_root, ws, &file.path, active_uri);
-            changes.entry(target_uri).or_default().push(json!({
-                "range": range,
-                "newText": new_name
-            }));
+            if seen.insert((canonicalize_uri(&target_uri), span.start, span.end)) {
+                changes.entry(target_uri).or_default().push(json!({
+                    "range": range,
+                    "newText": new_name
+                }));
+            }
         }
     }
-    changes
 }

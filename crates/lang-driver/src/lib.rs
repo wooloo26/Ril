@@ -348,13 +348,29 @@ impl Compiler {
     /// HIR, type, or access diagnostics occur) while collecting full `Stage::Access`
     /// diagnostics when earlier stages succeed.
     pub fn analyze_partial(&self, pkg: &VirtualPackage) -> PartialAnalysis {
-        self.analyze_partial_with_mode(pkg, access::AnalysisMode::Check)
+        self.analyze_partial_inner(pkg, access::AnalysisMode::Check, true)
+    }
+
+    /// Ephemeral partial analysis for speculative LSP completion probes: reuses cached
+    /// per-file parses for unchanged sibling files but never inserts the probed buffer
+    /// into `partial_analyses`.
+    pub fn analyze_partial_ephemeral(&self, pkg: &VirtualPackage) -> PartialAnalysis {
+        self.analyze_partial_inner(pkg, access::AnalysisMode::Check, false)
     }
 
     pub fn analyze_partial_with_mode(
         &self,
         pkg: &VirtualPackage,
         mode: access::AnalysisMode,
+    ) -> PartialAnalysis {
+        self.analyze_partial_inner(pkg, mode, true)
+    }
+
+    fn analyze_partial_inner(
+        &self,
+        pkg: &VirtualPackage,
+        mode: access::AnalysisMode,
+        store_partial_cache: bool,
     ) -> PartialAnalysis {
         let prepared = prepare_inputs(pkg, self.cache());
         let mode_code = match mode {
@@ -368,7 +384,8 @@ impl Compiler {
             },
             mode_code,
         );
-        if let Some(cache) = self.cache()
+        if store_partial_cache
+            && let Some(cache) = self.cache()
             && let Some(hit) = cache.get_partial(&partial_key)
         {
             return hit;
@@ -399,11 +416,18 @@ impl Compiler {
                     Unit::Snippet => FileKind::Snippet,
                 }
             };
-            let lexed = lexer::lex_with_recovery(file);
-            diagnostics.extend(lexed.diagnostics);
-            let out = parser::parse_with_recovery(file, &lexed.tokens, kind);
-            diagnostics.extend(out.diagnostics);
-            parsed.push(hir::File::new(file.clone(), kind, out.ast, lexed.tokens));
+            if let Some(cache) = self.cache() {
+                let (hir_file, file_diags) =
+                    cache.parse_file_partial(file, kind, item.content_hash);
+                diagnostics.extend(file_diags);
+                parsed.push(hir_file);
+            } else {
+                let lexed = lexer::lex_with_recovery(file);
+                diagnostics.extend(lexed.diagnostics);
+                let out = parser::parse_with_recovery(file, &lexed.tokens, kind);
+                diagnostics.extend(out.diagnostics);
+                parsed.push(hir::File::new(file.clone(), kind, out.ast, lexed.tokens));
+            }
         }
 
         let Some(entry) = entry else {
@@ -483,7 +507,7 @@ impl Compiler {
             stage,
             diagnostics,
         };
-        if let Some(cache) = self.cache() {
+        if store_partial_cache && let Some(cache) = self.cache() {
             cache.put_partial(partial_key, result.clone());
         }
         result

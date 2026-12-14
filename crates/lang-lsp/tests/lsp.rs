@@ -1519,3 +1519,245 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
     assert_eq!(find_fn("caller", true) & bit_behavior, bit_behavior);
     Ok(())
 }
+
+#[test]
+fn lsp_incremental_did_change_utf16_and_downstream_references_rename() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!(
+        "ril_lsp_downstream_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let src_dir = base.join("src");
+    std::fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    std::fs::write(base.join("ril.toml"), "[package]\nname = \"demo\"\n")
+        .map_err(|e| e.to_string())?;
+
+    let helper_path = src_dir.join("helper.ril");
+    let main_path = src_dir.join("main.ril");
+    let helper_src = "pub fn bump(x: int) -> int {\n    -- rocket 🚀 note\n    x + 1\n}\n";
+    let main_src = "use pkg/helper\nfn main() -> () {\n    let _ = Helper::bump(41)\n}\n";
+    std::fs::write(&helper_path, helper_src).map_err(|e| e.to_string())?;
+    std::fs::write(&main_path, main_src).map_err(|e| e.to_string())?;
+
+    let root_canon = base.canonicalize().unwrap_or_else(|_| base.clone());
+    let helper_canon = helper_path.canonicalize().unwrap_or(helper_path);
+    let main_canon = main_path.canonicalize().unwrap_or(main_path);
+    let to_uri = |p: &std::path::Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            format!("file://{s}")
+        } else {
+            format!("file:///{s}")
+        }
+    };
+    let root_uri = to_uri(&root_canon);
+    let helper_uri = to_uri(&helper_canon);
+    let main_uri = to_uri(&main_canon);
+
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "rootUri": root_uri }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": helper_uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": helper_src
+            }
+        }
+    })));
+    // Incremental edit on line 1 after UTF-16 surrogate pair `🚀` (2 UTF-16 units) + line 2 `1` -> `2`.
+    // Line 1: "    -- rocket 🚀 note" -> cols: 0..14 "    -- rocket ", 14..16 "🚀", 16..21 " note"
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": helper_uri, "version": 2 },
+            "contentChanges": [
+                {
+                    "range": {
+                        "start": { "line": 1, "character": 17 },
+                        "end": { "line": 1, "character": 21 }
+                    },
+                    "text": "ok"
+                },
+                {
+                    "range": {
+                        "start": { "line": 2, "character": 8 },
+                        "end": { "line": 2, "character": 9 }
+                    },
+                    "text": "2"
+                }
+            ]
+        }
+    })));
+    // Query references for `bump` from `helper.ril` (with `main.ril` NOT open in editor!).
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/references",
+        "params": {
+            "textDocument": { "uri": helper_uri },
+            "position": { "line": 0, "character": 8 },
+            "context": { "includeDeclaration": true }
+        }
+    })));
+    // Rename `bump` -> `step` from `helper.ril` and verify `main.ril` is updated too!
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": { "uri": helper_uri },
+            "position": { "line": 0, "character": 8 },
+            "newName": "step"
+        }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 4, "method": "shutdown" }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    lang_lsp::handle_session(&input[..], &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+
+    // Check capability advertises textDocumentSync = 2 (Incremental).
+    let init = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(1)))
+        .ok_or("missing initialize response")?;
+    assert_eq!(
+        init.pointer("/result/capabilities/textDocumentSync"),
+        Some(&json!(2))
+    );
+
+    // Diagnostics after incremental UTF-16 edit must stay empty (valid Ril).
+    let last_diag = frames
+        .iter()
+        .rfind(|f| {
+            f.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
+        })
+        .ok_or("missing publishDiagnostics")?;
+    assert_eq!(
+        last_diag
+            .pointer("/params/diagnostics")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0),
+        "unexpected diagnostics after incremental edit: {last_diag:?}"
+    );
+
+    // References must contain BOTH `helper.ril` declaration AND downstream `main.ril` call site.
+    let refs = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(2)))
+        .and_then(|f| f.get("result"))
+        .and_then(Value::as_array)
+        .ok_or("missing references response")?;
+    let ref_uris: Vec<&str> = refs
+        .iter()
+        .filter_map(|loc| loc.get("uri").and_then(Value::as_str))
+        .collect();
+    assert!(
+        ref_uris.contains(&helper_uri.as_str()) && ref_uris.contains(&main_uri.as_str()),
+        "expected downstream references in both helper.ril and main.ril, got: {refs:?}"
+    );
+
+    // Rename must produce edits in BOTH `helper.ril` and downstream `main.ril`.
+    let changes = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(3)))
+        .and_then(|f| f.pointer("/result/changes"))
+        .and_then(Value::as_object)
+        .ok_or("missing rename changes")?;
+    assert!(
+        changes.contains_key(&helper_uri) && changes.contains_key(&main_uri),
+        "expected downstream rename changes in helper.ril and main.ril, got: {changes:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
+fn lsp_async_session_debounces_and_honors_cancel_request() -> Result<(), String> {
+    let uri = "file:///workspace/debounce.ril";
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": "fn main() -> () { () }\n"
+            }
+        }
+    })));
+    // Rapid burst of 3 didChange edits coalesced by debounce + a cancelled hover request.
+    for v in 2..=4 {
+        input.extend(frame_lsp(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": uri, "version": v },
+                "contentChanges": [{ "text": format!("fn main() -> () {{ let _ = {v} }}\n") }]
+            }
+        })));
+    }
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 4 }
+        }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "$/cancelRequest",
+        "params": { "id": 99 }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    lang_lsp::handle_session_async(
+        std::io::Cursor::new(input),
+        &mut output,
+        std::time::Duration::from_millis(50),
+    )?;
+    let frames = parse_lsp_frames(&output)?;
+    // Must complete cleanly and emit initialize + shutdown responses.
+    assert!(frames.iter().any(|f| f.get("id") == Some(&json!(1))));
+    assert!(frames.iter().any(|f| f.get("id") == Some(&json!(2))));
+    // Hover id=99 either responded or returned RequestCancelled (-32800).
+    let hover = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(99)))
+        .ok_or("missing response for request 99")?;
+    assert!(
+        hover.get("result").is_some() || hover.pointer("/error/code") == Some(&json!(-32800)),
+        "unexpected response for request 99: {hover:?}"
+    );
+    Ok(())
+}

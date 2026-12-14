@@ -285,7 +285,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
         }
         if (activeClient?.initialized) {
-          activeClient.didChange(event.document);
+          activeClient.didChange(event.document, event.contentChanges);
         }
       }
     }),
