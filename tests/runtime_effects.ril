@@ -995,3 +995,116 @@ fn main() -> () {
     }
     assert(mapped == [11, 21, 31])
 }
+
+-- @case whole_effect_record_handlers_oop_spread_generic_and_extra_fields run-pass backend=both
+eff Ledger {
+    fn record(delta: int) -> ()
+    fn total() -> int
+}
+
+eff LedgerRead {
+    fn total() -> int
+}
+
+eff Alpha { fn get_a() -> int }
+eff Beta { fn get_b() -> int }
+eff Full { ..Alpha; ..Beta }
+
+eff Boxed<T> {
+    fn get() -> T
+    fn set(v: T) -> ()
+}
+
+eff Clock { fn now_ms() -> int |> Nat }
+eff Abort { ctl stop(v: int) -> never }
+
+type LedgerHandle = .{
+    ^mut record: fn(int) &up -> (),
+    ref total: fn() &up(ref) -> int,
+    label: str,
+}
+
+type ClockWrap(.{ now_ms: fn() -> int |> Nat })
+
+fn new_ledger(label: str) &capture -> new LedgerHandle {
+    let mut state = .{ var total: 0 }
+    LedgerHandle.{
+        record: append,
+        total: ref read_total,
+        label,
+    }
+where
+    fn append(delta: int) &up(^mut state) -> () {
+        state.total += delta
+    }
+    fn read_total() &up(ref state) -> int {
+        state.total
+    }
+}
+
+fn record_all(xs: []int) @Ledger -> int {
+    recur 0..len(xs) as i {
+        Ledger::record(xs[i])
+        recur(i + 1)
+    }
+    Ledger::total()
+}
+
+fn read_twice() @LedgerRead -> int {
+    LedgerRead::total() + LedgerRead::total()
+}
+
+fn main() -> () {
+    -- 1. Fresh where-OOP record with extra field `label`
+    let s1 = with {
+        Ledger = new_ledger("fresh")
+        record_all([10, 20, 12])
+    }
+    assert(s1 == 42)
+
+    -- 2. Reuse existing handle via `mut h`, then inspect after `with`, then bind read-only subset via `ref h`
+    let mut h = new_ledger("reused")
+    let s2 = with {
+        Ledger = mut h
+        record_all([5, 6])
+    }
+    assert(s2 == 11 && h.total() == 11 && h.label == "reused")
+    let doubled = with {
+        LedgerRead = ref h
+        read_twice()
+    }
+    assert(doubled == 22)
+
+    -- 3. Composite spread effect + record spread override
+    let base = .{ get_a: \-> 10, get_b: \-> 1 }
+    let full_sum = with {
+        Full = .{ get_b: \-> 32, ..base }
+        Alpha::get_a() + Beta::get_b()
+    }
+    assert(full_sum == 42)
+
+    -- 4. Generic effect record bindings at distinct instantiations
+    var iv = 1
+    var sv = "a"
+    let gen_out = with {
+        Boxed<int> = .{ get: ^mut \-> iv, set: ^mut \v -> { iv = v } }
+        Boxed<str> = .{ get: ^mut \-> sv, set: ^mut \v -> { sv = v } }
+        Boxed<int>::set(Boxed<int>::get() + 41)
+        Boxed<str>::set("{Boxed<str>::get()}b")
+        (Boxed<int>::get(), Boxed<str>::get())
+    }
+    assert(gen_out == (42, "ab"))
+
+    -- 5. Nominal wrapper explicitly unwrapped via `::_` + refined return proof + mixed with `ctl`
+    let wrapped = ClockWrap::(.{ now_ms: \-> 100 })
+    let mixed = with {
+        Clock = wrapped::_
+        ctl Abort::stop = \v -> v
+        let t = Clock::now_ms()
+        if t > 50 {
+            Abort::stop(t + 7)
+        }
+        0
+    }
+    assert(mixed == 107)
+}

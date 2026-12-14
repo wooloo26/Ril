@@ -9,9 +9,27 @@ impl Analyzer<'_> {
     ) {
         let mut operations = BTreeSet::new();
         let mut installed = std::collections::BTreeMap::new();
-        let mut new_holds = Vec::new();
-        for handler in handlers {
+        let mut new_holds: Vec<(usize, Mode, Datum, Span)> = Vec::new();
+        for (arm_idx, handler) in handlers.iter().enumerate() {
             let span = handler.operation.span;
+            if let Some(eff_def) = self.definition(span)
+                && matches!(
+                    self.program.hir.definition(eff_def).kind,
+                    DefinitionKind::Effect(_)
+                )
+            {
+                self.whole_effect_handler_arm(
+                    ctx,
+                    ledger,
+                    handler,
+                    arm_idx,
+                    eff_def,
+                    &mut operations,
+                    &mut installed,
+                    &mut new_holds,
+                );
+                continue;
+            }
             let operation = self
                 .definition(span)
                 .and_then(|id| self.operation(id, span));
@@ -23,7 +41,7 @@ impl Analyzer<'_> {
                 self.error(
                     Code::E0621,
                     span,
-                    "handler must target a user effect operation",
+                    "handler must target a user effect or effect operation",
                 );
             }
             let rhs = self.ast(ctx.file).expr(handler.value);
@@ -94,14 +112,14 @@ impl Analyzer<'_> {
                         "a live handler variable requires an explicit access mode",
                     );
                 }
-                new_holds.push((mode, value.clone(), rhs.span));
+                new_holds.push((arm_idx, mode, value.clone(), rhs.span));
             }
             if let Some(operation) = operation {
                 installed.insert(operation, value);
             }
         }
         const HANDLER_OVERLAP_HELP: &str = "prefix sibling handlers sharing mutable state with '^mut' (e.g. 'Eff::op = ^mut \\... -> ...'), or bundle the operations into a record and bind with 'with Eff = ...'";
-        for &(m2, ref v2, s2) in &new_holds {
+        for &(_, m2, ref v2, s2) in &new_holds {
             for (conflict, held_span) in ledger.hold_conflicts_with_span(v2, m2) {
                 self.check_conflict_with_guidance(
                     ctx,
@@ -114,9 +132,9 @@ impl Analyzer<'_> {
                 );
             }
         }
-        for (i, &(m1, ref v1, s1)) in new_holds.iter().enumerate() {
-            for &(m2, ref v2, s2) in new_holds.iter().skip(i + 1) {
-                if m1 == Mode::Shared && m2 == Mode::Shared {
+        for (i, &(arm1, m1, ref v1, s1)) in new_holds.iter().enumerate() {
+            for &(arm2, m2, ref v2, s2) in new_holds.iter().skip(i + 1) {
+                if arm1 == arm2 || (m1 == Mode::Shared && m2 == Mode::Shared) {
                     continue;
                 }
                 for conflict in conflicts(v2, m2, v1, m1) {
@@ -132,13 +150,284 @@ impl Analyzer<'_> {
                 }
             }
         }
-        for (mode, val, hold_span) in new_holds {
+        for (_, mode, val, hold_span) in new_holds {
             ledger.holds.push((mode, val, hold_span));
         }
         for op in installed.keys() {
             ctx.outer_ctl_handlers.remove(op);
         }
         ctx.handlers.extend(installed);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn whole_effect_handler_arm(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        handler: &Handler,
+        arm_idx: usize,
+        eff_def: DefinitionId,
+        operations: &mut BTreeSet<crate::check::Operation>,
+        installed: &mut std::collections::BTreeMap<crate::check::Operation, Datum>,
+        new_holds: &mut Vec<(usize, Mode, Datum, Span)>,
+    ) {
+        let span = handler.operation.span;
+        let rhs = self.ast(ctx.file).expr(handler.value);
+        let rhs_span = rhs.span;
+        let record_val = self.expr(ctx, ledger, handler.value);
+        let record_ty = self.ty(rhs_span).clone();
+
+        if matches!(handler.mode, Mode::Mut | Mode::Shared)
+            && !self.mutable_argument_place(ctx, handler.value)
+        {
+            self.error(
+                Code::E0410,
+                rhs_span,
+                "mutable handler mode requires an addressable place",
+            );
+        }
+        if handler.mode == Mode::Shared {
+            if record_val.origins().any(|origin| origin.draft.is_some()) {
+                self.error(Code::E0607, rhs_span, "draft authority cannot be retained");
+            }
+            if self.program.is_must_consume(&record_ty) {
+                self.error(
+                    Code::E0510,
+                    rhs_span,
+                    "must-consume linear record cannot be shared as a handler",
+                );
+            }
+        } else if matches!(handler.mode, Mode::Mut | Mode::Ref)
+            && self.program.is_must_consume(&record_ty)
+        {
+            self.error(
+                Code::E0510,
+                rhs_span,
+                "must-consume linear record cannot be held by a lexical handler",
+            );
+        }
+        if matches!(handler.mode, Mode::Mut | Mode::Shared) {
+            if !record_val.writers() {
+                self.error(
+                    Code::E0520,
+                    rhs_span,
+                    "mutable handler requires writable authority",
+                );
+            }
+            self.require_schema(
+                ctx,
+                &record_val,
+                if handler.mode == Mode::Mut {
+                    SchemaRequirement::Exclusive
+                } else {
+                    SchemaRequirement::Writable
+                },
+            );
+        }
+
+        let mut projected_base = record_val.clone();
+        match handler.mode {
+            Mode::Ref => {
+                for root in &mut projected_base.roots {
+                    root.fix_mode(Access::Ref);
+                    root.new = false;
+                }
+                projected_base.requires_new = false;
+            }
+            Mode::Shared => {
+                for root in &mut projected_base.roots {
+                    root.fix_mode(Access::Shared);
+                    root.new = false;
+                }
+                projected_base.requires_new = false;
+            }
+            _ => {}
+        }
+
+        let eff_label = self
+            .program
+            .effects
+            .operation_effects
+            .get(&span)
+            .cloned()
+            .unwrap_or_else(|| self.program.hir.effect_label(eff_def));
+        let ops = self.effect_operations(&eff_label);
+
+        let mut effect_ctx = ctx.clone();
+        effect_ctx.no_ctl = Some(rhs_span);
+
+        let mut any_matched_ref = false;
+        let mut any_matched_live = false;
+        let mut matched_mut_fields: Vec<Datum> = Vec::new();
+        let mut fresh_matched_holds: Vec<(Mode, Datum)> = Vec::new();
+
+        for op in ops {
+            if !operations.insert(op.clone()) {
+                self.error(Code::E0622, span, "duplicate operation in handler group");
+            }
+            let op_name = self.program.hir.definition(op.id).name.value.clone();
+            let coord = Coordinate::Field(op_name);
+            let member = self.schema_member(&record_ty, &coord);
+            let member_mode = member.as_ref().map_or(Mode::Plain, |m| m.mode.mode);
+            let mut field_datum = ledger.project_schema(&projected_base, coord, member_mode);
+
+            let mut field_requires_writer = false;
+            let mut field_sig_has_up = false;
+            if let Some(member) = member {
+                let mut field_ty = member.ty.clone();
+                while let Ty::Refined(inner, _) = field_ty {
+                    field_ty = *inner;
+                }
+                if let Ty::Callable(sig) = field_ty {
+                    if sig.is_ctl {
+                        self.error(
+                            Code::E0534,
+                            rhs_span,
+                            "deep handler arm cannot use a ctl continuation",
+                        );
+                    }
+                    for effect in &sig.effects {
+                        self.effect(&effect_ctx, ledger, effect, rhs_span);
+                    }
+                    for &var in &sig.effect_vars {
+                        self.use_effect_var(&effect_ctx, ledger, var, rhs_span);
+                    }
+                    if sig.open_effects {
+                        self.use_open_effect(&effect_ctx, ledger, false, rhs_span);
+                    } else if sig.direct_open_effects {
+                        self.use_open_effect(&effect_ctx, ledger, true, rhs_span);
+                    }
+                    field_sig_has_up = sig.open_state
+                        || sig
+                            .state
+                            .iter()
+                            .any(|s| s == "up" || s == "up(ref)" || s.starts_with("up("));
+                    field_requires_writer = sig.open_state
+                        || sig.state.iter().any(|s| {
+                            if s == "up" {
+                                true
+                            } else if let Some(inner) =
+                                s.strip_prefix("up(").and_then(|s| s.strip_suffix(')'))
+                            {
+                                inner.split(',').any(|binding| {
+                                    let b = binding.trim();
+                                    b.starts_with("mut ")
+                                        || b.starts_with("^mut ")
+                                        || b.starts_with("var ")
+                                })
+                            } else {
+                                false
+                            }
+                        });
+                }
+            }
+
+            self.charge_latent_effects(&effect_ctx, ledger, &field_datum, rhs_span);
+            self.link_invocation(ctx, &field_datum);
+            if field_requires_writer {
+                if !field_datum.writers() {
+                    self.error(Code::E0520, rhs_span, "callable requires a writable path");
+                } else if field_datum.invocations.is_empty() {
+                    self.require_schema(ctx, &field_datum, SchemaRequirement::Writable);
+                    self.record_write(ctx, &field_datum);
+                }
+            }
+            if field_sig_has_up {
+                field_datum.live_callable_state = true;
+            }
+
+            let field_capture_mode = field_datum
+                .members
+                .values()
+                .flat_map(Datum::origins)
+                .map(|o| o.mode)
+                .max();
+            let field_is_ref = member_mode == Mode::Ref
+                || field_datum.origins().any(|o| o.mode == Access::Ref)
+                || field_capture_mode == Some(Access::Ref);
+            if field_is_ref {
+                any_matched_ref = true;
+            }
+            if field_datum.live_callable_state
+                || field_datum.origins().any(|o| o.mode != Access::Immutable)
+            {
+                any_matched_live = true;
+            }
+            if field_datum
+                .members
+                .values()
+                .flat_map(Datum::origins)
+                .any(|o| o.mode == Access::Mut)
+            {
+                matched_mut_fields.push(field_datum.clone());
+            }
+            if record_val.requires_new {
+                let held = match field_capture_mode {
+                    Some(Access::Shared) => Some(Mode::Shared),
+                    Some(Access::Mut) => Some(Mode::Mut),
+                    Some(Access::Ref) => Some(Mode::Ref),
+                    _ if member_mode == Mode::Ref => Some(Mode::Ref),
+                    _ => None,
+                };
+                if let Some(m) = held {
+                    fresh_matched_holds.push((m, field_datum.clone()));
+                }
+            }
+
+            installed.insert(op, field_datum);
+        }
+
+        let root_live = record_val.roots.iter().any(|o| o.mode != Access::Immutable);
+        if handler.mode == Mode::Plain
+            && !record_val.requires_new
+            && (root_live || any_matched_live)
+        {
+            self.error(
+                Code::E0405,
+                rhs_span,
+                "a live handler variable requires an explicit access mode",
+            );
+        }
+
+        if record_val.requires_new {
+            for (m, val) in fresh_matched_holds {
+                new_holds.push((arm_idx, m, val, rhs_span));
+            }
+            if any_matched_ref && matches!(handler.mode, Mode::Mut | Mode::Shared) {
+                new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
+            }
+        } else {
+            match handler.mode {
+                Mode::Mut => {
+                    new_holds.push((arm_idx, Mode::Mut, record_val.clone(), rhs_span));
+                    if any_matched_ref {
+                        new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
+                    }
+                }
+                Mode::Shared => {
+                    new_holds.push((arm_idx, Mode::Shared, record_val.clone(), rhs_span));
+                    if any_matched_ref {
+                        new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
+                    }
+                    for field_datum in matched_mut_fields {
+                        new_holds.push((arm_idx, Mode::Mut, field_datum, rhs_span));
+                    }
+                }
+                Mode::Ref => {
+                    new_holds.push((arm_idx, Mode::Ref, record_val, rhs_span));
+                }
+                _ => {
+                    if root_live || any_matched_live {
+                        let fallback_mode = if record_val.writers() {
+                            Mode::Mut
+                        } else {
+                            Mode::Ref
+                        };
+                        new_holds.push((arm_idx, fallback_mode, record_val, rhs_span));
+                    }
+                }
+            }
+        }
     }
 
     pub(in crate::check) fn closure(

@@ -153,12 +153,22 @@ pub struct ProofTables {
     pub via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
 }
 
+/// Flattened operation binding recorded for a whole-effect handler (`with Eff = record`).
+#[derive(Clone)]
+pub struct EffectHandlerOp {
+    pub operation: DefinitionId,
+    pub field: String,
+    pub effect_label: String,
+    pub instance: effects::Instance,
+}
+
 /// Resolved effect instances, operations, and polymorphic effect applications.
 #[derive(Default)]
 pub struct EffectTables {
     pub effect_instances: BTreeMap<String, effects::Instance>,
     pub operation_effects: HashMap<Span, String>,
     pub operation_instances: HashMap<Span, effects::Instance>,
+    pub effect_handler_ops: HashMap<Span, Vec<EffectHandlerOp>>,
     pub effect_applications: HashMap<Span, Vec<String>>,
     pub effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
 }
@@ -1180,5 +1190,21 @@ impl TypedProgram {
         } else {
             self.hir.operation_label(operation)
         }
+    }
+
+    pub fn whole_effect_evidence(
+        &self,
+        occurrence: Span,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Option<Vec<(String, String)>> {
+        let ops = self.effects.effect_handler_ops.get(&occurrence)?;
+        Some(
+            ops.iter()
+                .map(|op| {
+                    let eff_label = op.instance.native_label(&self.hir, types);
+                    (op.field.clone(), format!("{eff_label}::{}", op.field))
+                })
+                .collect(),
+        )
     }
 }

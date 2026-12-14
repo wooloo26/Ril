@@ -1463,7 +1463,7 @@ impl Parser<'_> {
                         seen_sep = true;
                         look.advance();
                     } else {
-                        return false;
+                        return look.kind() == Some(Kind::Eq);
                     }
                 }
                 Some(Kind::Ident(IdentKind::Value)) if seen_sep => {

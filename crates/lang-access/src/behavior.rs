@@ -274,6 +274,7 @@ struct WalkCtx {
     /// Formal callback parameters of this callable or any enclosing callable (parametric).
     parametric_formals: BTreeSet<DefinitionId>,
     local_closures: BTreeMap<DefinitionId, Span>,
+    local_record_fields: BTreeMap<DefinitionId, BTreeMap<String, Option<Owner>>>,
     non_zero_locals: BTreeSet<DefinitionId>,
     active_post_defers: Vec<Owner>,
     handlers: Vec<HandlerBinding>,

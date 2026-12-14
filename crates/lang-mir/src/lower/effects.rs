@@ -1,9 +1,49 @@
 use super::*;
 
 impl<'a> Builder<'_, 'a> {
+    pub(super) fn append_whole_effect_entries(
+        &mut self,
+        handler: &Handler,
+        entries: Register,
+        tag_is_bool: bool,
+    ) -> Result<bool> {
+        let Some(ops) = self
+            .global
+            .typed
+            .whole_effect_evidence(handler.operation.span, &self.types)
+        else {
+            return Ok(false);
+        };
+        let rec_span = self.ast().expr(handler.value).span;
+        let rec_ty = self
+            .global
+            .typed
+            .types
+            .get(&rec_span)
+            .map(|ty| self.concrete(ty));
+        let rec_val = self.expr(handler.value)?;
+        for (op_name, op_label) in ops {
+            let op_id = self.global.effect_op_id(&op_label);
+            let op_key = self.integer(&op_id.to_string());
+            let tag = if tag_is_bool {
+                self.boolean(false)
+            } else {
+                self.integer("0")
+            };
+            let field_val = self.read_record_field(rec_val, rec_ty.as_ref(), &op_name);
+            self.runtime("lrt_append", vec![entries, op_key]);
+            self.runtime("lrt_append", vec![entries, tag]);
+            self.runtime("lrt_append", vec![entries, field_val]);
+        }
+        Ok(true)
+    }
+
     pub(super) fn encode_fn_frame(&mut self, handlers: &[Handler], span: Span) -> Result<Register> {
         let entries = self.runtime("lrt_array", Vec::new());
         for handler in handlers {
+            if self.append_whole_effect_entries(handler, entries, true)? {
+                continue;
+            }
             let operation = self
                 .global
                 .resolve(handler.operation.span)
@@ -164,6 +204,9 @@ impl<'a> Builder<'_, 'a> {
         let entries = self.runtime("lrt_array", Vec::new());
         let mut needs_coro_stack = false;
         for handler in handlers {
+            if !handler.is_ctl && self.append_whole_effect_entries(handler, entries, false)? {
+                continue;
+            }
             let operation = self
                 .global
                 .resolve(handler.operation.span)

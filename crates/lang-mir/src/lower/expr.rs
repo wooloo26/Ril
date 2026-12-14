@@ -502,6 +502,47 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.unit())
             }
             StmtKind::With(handler) => {
+                if let Some(ops) = self
+                    .global
+                    .typed
+                    .whole_effect_evidence(handler.operation.span, &self.types)
+                {
+                    let rec_span = self.ast().expr(handler.value).span;
+                    let rec_ty = self
+                        .global
+                        .typed
+                        .types
+                        .get(&rec_span)
+                        .map(|ty| self.concrete(ty));
+                    let rec_val = self.expr(handler.value)?;
+                    match ops.as_slice() {
+                        [] => {}
+                        [(op_name, op_label)] => {
+                            let op_id = self.global.effect_op_id(op_label);
+                            let key = self.instruction(Instruction::RawU64(op_id));
+                            let field_val =
+                                self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
+                            self.runtime("lrt_handler_push_fn", vec![key, field_val]);
+                            self.scopes.push(ScopeAction::PopHandler);
+                        }
+                        many => {
+                            let entries = self.runtime("lrt_array", Vec::new());
+                            for (op_name, op_label) in many {
+                                let op_id = self.global.effect_op_id(op_label);
+                                let op_key = self.integer(&op_id.to_string());
+                                let is_ctl = self.boolean(false);
+                                let field_val =
+                                    self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
+                                self.runtime("lrt_append", vec![entries, op_key]);
+                                self.runtime("lrt_append", vec![entries, is_ctl]);
+                                self.runtime("lrt_append", vec![entries, field_val]);
+                            }
+                            self.runtime("lrt_handler_push_fn_frame", vec![entries]);
+                            self.scopes.push(ScopeAction::PopHandler);
+                        }
+                    }
+                    return Ok(self.unit());
+                }
                 let operation = self
                     .global
                     .resolve(handler.operation.span)

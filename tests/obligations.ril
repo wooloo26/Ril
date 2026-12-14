@@ -3906,3 +3906,112 @@ fn bad(^mut f: fn() &up -> ()) @Outer -> () {
     -- ^ E0523
     Inner::bump()
 }
+
+-- @case whole_effect_record_rejects_ctl_effect compile-fail E0623
+eff Ask {
+    fn peek() -> int
+    ctl ask() -> int
+}
+fn bad() -> int {
+    with Ask = .{ peek: \-> 1, ask: \-> 2 }
+    --   ^ E0623
+    Ask::peek()
+}
+
+-- @case whole_effect_record_rejects_ctl_keyword compile-fail E0623
+eff Clock {
+    fn now() -> int
+}
+fn bad() -> int {
+    with ctl Clock = .{ now: \-> 1 }
+    --       ^ E0623
+    Clock::now()
+}
+
+-- @case whole_effect_record_rejects_missing_operation compile-fail E0307
+eff Clock {
+    fn now_ms() -> int
+    fn now_ns() -> int
+}
+fn bad() -> int {
+    with Clock = .{ now_ms: \-> 1 }
+    --           ^ E0307
+    Clock::now_ms()
+}
+
+-- @case whole_effect_record_rejects_unwrapped_nominal compile-fail E0301
+eff Clock {
+    fn now() -> int
+}
+type ClockWrap(.{ now: fn() -> int })
+fn bad(w: ClockWrap) -> int {
+    with Clock = w
+    --           ^ E0301
+    Clock::now()
+}
+
+-- @case whole_effect_record_rejects_duplicate_op_with_single_arm compile-fail E0622
+eff Alpha { fn a() -> int }
+eff Beta { fn b() -> int }
+eff Both { ..Alpha; ..Beta }
+fn bad() -> int {
+    with {
+        Both = .{ a: \-> 1, b: \-> 2 }
+        Alpha::a = \-> 3
+        -- ^ E0622
+        Alpha::a() + Beta::b()
+    }
+}
+
+-- @case whole_effect_record_ref_rejects_writable_up_op compile-fail E0520
+eff Ledger {
+    fn record(delta: int) -> ()
+    fn total() -> int
+}
+type LedgerRec = .{
+    ^mut record: fn(int) &up -> (),
+    ref total: fn() &up(ref) -> int,
+}
+fn bad(ref h: LedgerRec) -> int {
+    with Ledger = ref h
+    --                ^ E0520
+    Ledger::record(1)
+    Ledger::total()
+}
+
+-- @case whole_effect_record_live_variable_requires_mode compile-fail E0405
+eff Clock { fn now() -> int }
+type LiveClock = .{ var now: fn() -> int }
+fn bad(mut h: LiveClock) -> int {
+    with Clock = h
+    --           ^ E0405
+    Clock::now()
+}
+
+-- @case whole_effect_record_blocks_mutating_observed_ref_capture compile-fail E0524
+eff Ops {
+    fn write_a(v: int) -> ()
+    fn read_b() -> int
+}
+fn bad() -> int {
+    let mut a = .{ var n: 0 }
+    let mut b = .{ var n: 10 }
+    let mut h = .{
+        write_a: \v -> { a.n += v },
+        read_b: ref \-> b.n,
+    }
+    with Ops = mut h
+    b.n = 99
+    -- ^ E0524
+    Ops::write_a(1)
+    Ops::read_b()
+}
+
+-- @case whole_effect_record_rejects_ctl_in_matched_field compile-fail E0616
+eff Yield { ctl step() -> () }
+eff Log { fn emit() -> () }
+fn bad() @Yield -> () {
+    with Log = .{ emit: \-> Yield::step() }
+    --         ^ E0616
+    Log::emit()
+}

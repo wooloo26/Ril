@@ -153,9 +153,12 @@ fn parses_type_functions_refinements_and_sized_arrays() -> () {
 meta(Testing::Test)
 fn parses_with_expression_desugaring_and_block_handlers() -> () {
     let text = lines([
-        "fn f() -> int {{",
+        "fn f(mut h: .{{ op: fn(int) -> int }}, g: .{{ get: fn() -> int }}) -> int {{",
         "    with Eff::op = \\x -> x + 1",
+        "    with Ops = mut h",
+        "    with Boxed<int> = ref g",
         "    with {{",
+        "        Ops = .{{ op: \\x -> x }}",
         "        ctl Eff::ask = \\_, k -> k(42)",
         "        1",
         "    }}",

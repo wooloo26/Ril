@@ -2689,7 +2689,10 @@ EffectOperationRef ::= { "Super" "::" } { PathSegment "::" } PascalCase [ Generi
 WithStatement      ::= "with" ( HandlerArm | Expression )
 WithExpression     ::= "with" "{" HandlerArm { Separator HandlerArm } Separator StatementSequence [ BlockWhereClause ] "}"
 HandlerArm         ::= [ "ctl" ] EffectOperationRef "=" [ ArgumentMode ] Expression
+                     | EffectIdentifier "=" [ ArgumentMode ] Expression
 ```
+
+A record handler arm (`EffectIdentifier "=" [ ArgumentMode ] Expression`) binds all operations of a direct (`fn`-only) effect—including generic instantiations and transitively spread sub-effects—from a single record expression (anonymous record or transparent record alias; nominal wrappers unwrap explicitly via `::_`). Extra record fields are ignored; missing operation fields fail `E0307`, non-record targets fail `E0301`, and targeting an effect containing any `ctl` operation (or prefixing `ctl`) fails `E0623`. All bound operations are installed together in one lexical handler frame.
 
 ### Built-in System Effect
 

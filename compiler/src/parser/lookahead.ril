@@ -189,10 +189,14 @@ pub fn is_handler_arm(via p: Parser) -> bool {
                 } else {
                     after_name
                 }
-                if next_idx < 0 || kind_at(p, next_idx) != Some(Kind::ColonColon) {
+                if next_idx < 0 {
                     return false
                 }
-                recur(step + 1, next_idx + 1, true)
+                match kind_at(p, next_idx) {
+                    Some(Kind::ColonColon) -> recur(step + 1, next_idx + 1, true)
+                    Some(Kind::Eq) -> true
+                    _ -> false
+                }
             }
             Kind::Ident(IdentKind::Value) if seen_sep -> kind_at(p, idx + 1) == Some(Kind::Eq)
             _ -> false

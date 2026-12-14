@@ -14,8 +14,8 @@ use super::{
 pub struct Instance {
     pub definition: DefinitionId,
     pub includes: BTreeSet<String>,
-    arguments: Vec<GenericValue>,
-    bindings: HashMap<DefinitionId, GenericValue>,
+    pub(crate) arguments: Vec<GenericValue>,
+    pub(crate) bindings: HashMap<DefinitionId, GenericValue>,
 }
 
 impl Instance {

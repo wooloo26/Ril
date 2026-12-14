@@ -148,6 +148,7 @@ impl Checker<'_> {
     ) -> HashSet<String> {
         let mut handled_ops: HashSet<(lang_hir::DefinitionId, String)> = HashSet::new();
         let mut candidates: Vec<(lang_hir::DefinitionId, String)> = Vec::new();
+        let mut handled = HashSet::new();
         for handler in handlers {
             if let Some(op_id) = self.resolve(handler.operation.span)
                 && let Some(eff_def) = self.hir.operation_effect(op_id)
@@ -161,9 +162,32 @@ impl Checker<'_> {
                     .unwrap_or_else(|| self.hir.effect_label(eff_def));
                 handled_ops.insert((op_id, label.clone()));
                 candidates.push((eff_def, label));
+            } else if let Some(eff_def) = self.resolve(handler.operation.span)
+                && matches!(
+                    self.hir.definition(eff_def).kind,
+                    lang_hir::DefinitionKind::Effect(_)
+                )
+                && let Some(ops) = self
+                    .effects
+                    .effect_handler_ops
+                    .get(&handler.operation.span)
+                    .cloned()
+            {
+                let eff_label = self
+                    .effects
+                    .operation_effects
+                    .get(&handler.operation.span)
+                    .cloned()
+                    .unwrap_or_else(|| self.hir.effect_label(eff_def));
+                handled.insert(eff_label);
+                for op in ops {
+                    handled_ops.insert((op.operation, op.effect_label.clone()));
+                    if let Some(owner) = self.hir.operation_effect(op.operation) {
+                        candidates.push((owner, op.effect_label));
+                    }
+                }
             }
         }
-        let mut handled = HashSet::new();
         for (eff_def, label) in candidates {
             let ops: Vec<_> = self.hir.effect_operations(eff_def).collect();
             if !ops.is_empty()
