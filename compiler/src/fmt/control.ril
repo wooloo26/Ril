@@ -27,6 +27,7 @@ use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
 use pkg/fmt/fmt_expr
 use pkg/fmt/pat
+use pkg/fmt/stmt
 use pkg/fmt/tokens
 use pkg/fmt/ty
 use pkg/spans::(Span)
@@ -75,17 +76,14 @@ pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("{{")]
     if ns > 0 {
         let hl = Context::hard_line()
-        let stmts_doc = Decl::print_stmt_list(statements, helpers_start)
+        let stmts_doc = Stmt::print_stmt_list(statements, helpers_start)
         let inner = Context::concat([hl, stmts_doc])
         Array::push(mut parts, Context::indent(inner))
     }
 
-    Decl::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
+    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
 
-    let (
-        dangling,
-        had_d,
-    ) = Fmt::emit_dangling(
+    let (dangling, had_d) = Fmt::emit_dangling(
         sp.end,
         ns > 0 || nh > 0,
     )
@@ -131,7 +129,7 @@ pkg fn print_with_expr(
             stmts_start
         }
         Context::push_braced_entry_prefix(mut inner, hsp.start, prev_end)
-        Array::push(mut inner, Decl::print_handler(h))
+        Array::push(mut inner, Stmt::print_handler(h))
         let end_line = Context::end_line_of(hsp)
         if let Some(trailing) = Fmt::emit_trailing_on_line(
             end_line,
@@ -160,18 +158,15 @@ pkg fn print_with_expr(
             }
             None -> Array::push(mut inner, Context::hard_line())
         }
-        Array::push(mut inner, Decl::print_stmt_list(statements, helpers_start))
+        Array::push(mut inner, Stmt::print_stmt_list(statements, helpers_start))
     }
 
     let inner_doc = Context::concat(ref inner)
     Array::push(mut parts, Context::indent(inner_doc))
 
-    Decl::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
+    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
 
-    let (
-        dangling,
-        had_d,
-    ) = Fmt::emit_dangling(
+    let (dangling, had_d) = Fmt::emit_dangling(
         sp.end,
         nhand > 0 || ns > 0 || nh > 0,
     )
@@ -212,10 +207,7 @@ pkg fn print_if(
     Array::push(mut parts, print_block(yes, force_multiline))
     if let Some(no_id) = no {
         let no_start = Arena::expr(Fmt::ast(), no_id).span.start
-        let (
-            leading,
-            had_l,
-        ) = Fmt::emit_leading(no_start, false)
+        let (leading, had_l) = Fmt::emit_leading(no_start, false)
         if had_l {
             Array::push(mut parts, Context::hard_line())
             Array::push(mut parts, leading)
@@ -239,13 +231,12 @@ pkg fn print_recur_loop(
     if allow_diverge {
         Array::push(mut parts, Context::text(" @diverge"))
     }
-    if len(inits) > 0 {
-        Array::push(mut parts, Context::text(" "))
-        recur 0..len(inits) as idx {
-            if idx > 0 {
-                Array::push(mut parts, Context::text(", "))
-            }
-            let init = inits[idx]
+    let body_start = Arena::expr(Fmt::ast(), body).span.start
+    let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
+    match {
+        len(inits) == 1 -> {
+            Array::push(mut parts, Context::text(" "))
+            let init = inits[0]
             if let Some(m) = Ids::mode_as_str(init.mode) {
                 Array::push(mut parts, Context::text(m))
                 Array::push(mut parts, Context::text(" "))
@@ -253,26 +244,49 @@ pkg fn print_recur_loop(
             Array::push(mut parts, FmtExpr::print_expr(init.value))
             Array::push(mut parts, Context::text(" as "))
             Array::push(mut parts, Pat::print_pattern(init.pattern))
-            recur(idx + 1)
         }
+        len(inits) > 1 -> {
+            let mut init_parts: []DocId = [Context::line()]
+            recur 0..len(inits) as idx {
+                let init = inits[idx]
+                if let Some(m) = Ids::mode_as_str(init.mode) {
+                    Array::push(mut init_parts, Context::text(m))
+                    Array::push(mut init_parts, Context::text(" "))
+                }
+                Array::push(mut init_parts, FmtExpr::print_expr(init.value))
+                Array::push(mut init_parts, Context::text(" as "))
+                Array::push(mut init_parts, Pat::print_pattern(init.pattern))
+                if idx + 1 < len(inits) {
+                    Array::push(mut init_parts, Context::text(","))
+                    Array::push(mut init_parts, Context::line())
+                } else {
+                    Array::push(mut init_parts, Context::if_break(Context::text(","), Docs::EMPTY))
+                }
+                recur(idx + 1)
+            }
+            let last_end = Arena::pattern(Fmt::ast(), inits[len(inits) - 1].pattern).span.end
+            let has_body_comment = Fmt::has_comment_in(last_end, body_start)
+            let indented = Context::indent(Context::concat(ref init_parts))
+            let header_doc = if has_where || has_body_comment {
+                Context::group(indented)
+            } else {
+                Context::group_concat([indented, Context::line()])
+            }
+            Array::push(mut parts, header_doc)
+        }
+        _ -> ()
     }
-    let body_start = Arena::expr(Fmt::ast(), body).span.start
-    Decl::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start)
-    let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
-    let (
-        leading_body,
-        had_lb,
-    ) = Fmt::emit_leading(
-        body_start,
-        false,
-    )
-    if has_where || had_lb {
-        Array::push(mut parts, Context::hard_line())
-        if had_lb {
-            Array::push(mut parts, leading_body)
+    Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start)
+    let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
+    match {
+        has_where || had_lb -> {
+            Array::push(mut parts, Context::hard_line())
+            if had_lb {
+                Array::push(mut parts, leading_body)
+            }
         }
-    } else {
-        Array::push(mut parts, Context::text(" "))
+        len(inits) <= 1 -> Array::push(mut parts, Context::text(" "))
+        _ -> ()
     }
     Array::push(mut parts, print_block(body, true))
     if let Some(ex) = exit {
@@ -432,11 +446,8 @@ pkg fn print_guard_match(
         let inner_doc = Context::concat(ref inner)
         Array::push(mut parts, Context::indent(inner_doc))
     }
-    Decl::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
-    let (
-        dangling,
-        had_d,
-    ) = Fmt::emit_dangling(
+    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
+    let (dangling, had_d) = Fmt::emit_dangling(
         sp.end,
         na > 0 || nh > 0,
     )
@@ -528,10 +539,7 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
                 ConditionItem::ExprCond(e) -> Arena::expr(Fmt::ast(), e).span.start
                 ConditionItem::LetCond(.., lsp) -> lsp.start
             }
-            let (
-                leading,
-                had_l,
-            ) = Fmt::emit_leading(
+            let (leading, had_l) = Fmt::emit_leading(
                 item_start,
                 false,
             )

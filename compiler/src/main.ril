@@ -3,7 +3,6 @@
 use std/env
 use std/fs
 use std/io
-use std/path
 use std/process
 use pkg/ast/arena
 use pkg/cst
@@ -24,30 +23,18 @@ fn escape_diag_msg(msg: str) -> str {
 }
 
 fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
-    let mut stack: []str = [root]
-    recur @diverge {
-        let Some(dir) = Array::pop(mut stack) else {
-            return Ok()
+    let walked = Fs::walk(
+        root,
+        \name -> name == ".git" || name == "target" || name == "node_modules",
+    )?
+    recur 0..len(walked) as i {
+        let p = walked[i]
+        if String::ends_with(p, ".ril") {
+            Array::push(mut out, p)
         }
-        let entries = Fs::read_dir(dir)?
-        recur 0..len(entries) as i {
-            let e = entries[i]
-            let full = Path::join(dir, e.name)
-            match e.kind {
-                Fs::FileKind::Dir ->
-                    if e.name != ".git" && e.name != "target" && e.name != "node_modules" {
-                        Array::push(mut stack, full)
-                    }
-                Fs::FileKind::File ->
-                    if String::ends_with(e.name, ".ril") {
-                        Array::push(mut out, full)
-                    }
-                _ -> ()
-            }
-            recur(i + 1)
-        }
-        recur()
+        recur(i + 1)
     }
+    Ok()
 }
 
 fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]str, int> {
@@ -544,6 +531,90 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     }
 }
 
+fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Console -> () {
+    let id = Spans::file_id_from_path(label)
+    let src = match Spans::from_bytes(id, label, slice) {
+        Ok(s) -> s
+        Err(err) -> {
+            Io::println("ENC_ERR\tE0104\t{err.span.start}\t{err.span.end}")
+            return ()
+        }
+    }
+    let lex_out = Lexer::lex_with_recovery(src)
+    if len(lex_out.diagnostics) > 0 {
+        let d = lex_out.diagnostics[0]
+        let code = Diag::code_str(d.code)
+        Io::println("LEX_ERR\t{code}\t{d.span.start}\t{d.span.end}")
+        return ()
+    }
+    let kind = if kind_name == "auto" {
+        Parser::infer_file_kind(src, lex_out.tokens)
+    } else {
+        match parse_fmt_kind(kind_name) {
+            Some(k) -> k
+            None -> {
+                Io::println("PARSE_ERR\tE0120\t0\t0")
+                return ()
+            }
+        }
+    }
+    match Parser::parse(src, lex_out.tokens, kind) {
+        Ok(ast) -> {
+            let tok_count = len(lex_out.tokens)
+            let ni = len(Arena::items(ast))
+            let counts = Arena::snapshot_len(ast)
+            Io::println(
+                "OK\t{tok_count}\t{ni}\t{counts.exprs}\t{counts.types}\t{counts.patterns}\t{counts.statements}",
+            )
+        }
+        Err(d) -> {
+            let code = Diag::code_str(d.code)
+            Io::println("PARSE_ERR\t{code}\t{d.span.start}\t{d.span.end}")
+        }
+    }
+}
+
+fn cmd_parity_check() @Io::Console -> int {
+    let raw = match Io::read_stdin_bytes() {
+        Ok(b) -> b
+        Err(msg) -> {
+            Io::eprintln("error: failed to read stdin: {msg}")
+            return 2
+        }
+    }
+    let total = len(raw)
+    recur 0..total as pos {
+        let nl = find_byte(raw, pos, 10)
+        if !in(nl, pos..total) {
+            Io::eprintln("error: malformed parity header")
+            return 2
+        }
+        let header = Bytes::slice_utf8(raw, pos, nl)
+        let parts = String::split(header, "\t")
+        if len(parts) < 3 {
+            Io::eprintln("error: malformed parity header: {header}")
+            return 2
+        }
+        let kind_name = parts[0]
+        let label = parts[1]
+        let Some(byte_len) = Numeric::parse_int(parts[2]) else {
+            Io::eprintln("error: invalid parity length: {header}")
+            return 2
+        }
+        let body_start = nl + 1
+        let body_end = body_start + byte_len
+        if byte_len < 0 || body_end <= pos || body_end > total {
+            Io::eprintln("error: truncated parity payload for {label}")
+            return 2
+        }
+        let slice = raw[body_start..body_end]
+        parity_check_item(kind_name, label, slice)
+        recur(body_end)
+    } else {
+        0
+    }
+}
+
 fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     match args {
         [_, "lex", file, ..] -> cmd_lex(file)
@@ -558,6 +629,7 @@ fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Console -> int {
             2
         }
         [_, "parse-check", ..rest] -> cmd_parse_check(default_targets(rest))
+        [_, "parity-check", ..] -> cmd_parity_check()
         [_, "fmt", ..rest] -> cmd_fmt(rest)
         [_, other, ..] -> {
             Io::eprintln("unknown subcommand: {other}")

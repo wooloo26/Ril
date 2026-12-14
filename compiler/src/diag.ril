@@ -33,7 +33,6 @@ pub type Code {
     E0349
     E0356
     E0403
-    E0520
     E0538
     E0544
     E0547
@@ -92,7 +91,6 @@ pub fn code_str(code: Code) -> str {
         Code::E0349 -> "E0349"
         Code::E0356 -> "E0356"
         Code::E0403 -> "E0403"
-        Code::E0520 -> "E0520"
         Code::E0538 -> "E0538"
         Code::E0544 -> "E0544"
         Code::E0547 -> "E0547"

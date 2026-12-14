@@ -592,10 +592,7 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
     let mut tail: []DocId = []
     recur 0..ns as offset {
         let step = rev_steps[ns - 1 - offset]
-        let (
-            leading,
-            had_l,
-        ) = Fmt::emit_leading(
+        let (leading, had_l) = Fmt::emit_leading(
             step.pipe_span.start,
             false,
         )

@@ -1,28 +1,22 @@
 --! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
 --! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
 
--- Top-level declarations, statements, signatures, and `where` clauses for `ril fmt`.
+-- Top-level declarations, signatures, types, effects, and submodules for `ril fmt`.
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Mode, Name, ResourceKind, StmtId, TypeId, TypeKind, Visibility)
+use pkg/ast/ids::(ExprId, Mode, Name, StmtId, TypeId, TypeKind)
 use pkg/ast/nodes::(
-    Binding,
     Expr,
     Function,
     GenericParam,
-    Handler,
-    Import,
-    ImportTarget,
     Parameter,
-    ResourceDecl,
     Signature,
     StmtKind,
     TypeDecl,
     TypeDefinition,
     TypeNode,
     Variant,
-    WhereProof,
 )
 use pkg/fmt/context
 use pkg/fmt/context::(Fmt, SpannedDoc)
@@ -31,22 +25,18 @@ use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
 use pkg/fmt/fmt_expr
 use pkg/fmt/pat
+use pkg/fmt/stmt
 use pkg/fmt/tokens
 use pkg/fmt/ty
-use pkg/spans::(Span)
 use pkg/spans
-
-type WhereEntry {
-    StmtEntry(StmtId, Span)
-    ProofEntry(WhereProof)
-}
+use pkg/spans::(Span)
 
 type EffMember {
     OpMember(StmtId, Span)
     SpreadMember(TypeId, Span)
 }
 
-let type EffectSpec(.{
+pkg let type EffectSpec(.{
     name: Name,
     generics: []GenericParam,
     operations: []StmtId,
@@ -58,87 +48,13 @@ let type EffectSpec(.{
 pub fn print_file() @Fmt -> DocId {
     let items = Arena::items(Fmt::ast())
     let src_len = len(Fmt::source().data)
-    let body = print_stmt_list(items, src_len)
-    let (
-        dangling,
-        had_dangling,
-    ) = Fmt::emit_dangling(
-        src_len,
-        len(items) > 0,
-    )
+    let body = Stmt::print_stmt_list(items, src_len)
+    let (dangling, had_dangling) = Fmt::emit_dangling(src_len, len(items) > 0)
     if had_dangling {
         Context::concat([body, dangling])
     } else {
         body
     }
-}
-
-pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
-    let mut parts: []DocId = []
-    var prev_end: ?int = None
-    let n = len(stmts)
-
-    recur 0..n as idx {
-        let stmt_id = stmts[idx]
-        let sp = Arena::stmt(Fmt::ast(), stmt_id).span
-        let next_limit = if idx + 1 < n {
-            Arena::stmt(Fmt::ast(), stmts[idx + 1]).span.start
-        } else {
-            container_end
-        }
-
-        let has_prev = prev_end != None
-        let (
-            leading,
-            had_leading,
-        ) = Fmt::emit_leading(
-            sp.start,
-            has_prev,
-        )
-
-        if let Some(pe) = prev_end {
-            let sep = if !had_leading &&
-                Tokens::has_blank_line_between(Fmt::source(), pe, sp.start) {
-                Context::blank_line()
-            } else {
-                Context::hard_line()
-            }
-            Array::push(mut parts, sep)
-        }
-        if had_leading {
-            Array::push(mut parts, leading)
-        }
-
-        let stmt_doc = print_stmt(stmt_id)
-        let end_line = Context::end_line_of(sp)
-        let wraps = Tokens::has_newline_in_span(Fmt::source(), sp) ||
-            Context::sat_sub(sp.end, sp.start) > 90
-        let hoisted = if wraps {
-            Fmt::take_trailing_directive(end_line, next_limit)
-        } else {
-            None
-        }
-        match hoisted {
-            Some(dir) -> {
-                Array::push(mut parts, Context::text(dir.text))
-                Array::push(mut parts, Context::hard_line())
-                Array::push(mut parts, stmt_doc)
-            }
-            None -> {
-                Array::push(mut parts, stmt_doc)
-                if let Some(trailing) = Fmt::emit_trailing_on_line(
-                    end_line,
-                    next_limit,
-                ) {
-                    Array::push(mut parts, trailing)
-                }
-            }
-        }
-        prev_end = Some(sp.end)
-        recur(idx + 1)
-    }
-
-    Context::concat(ref parts)
 }
 
 pkg fn print_meta_attrs(
@@ -153,10 +69,7 @@ pkg fn print_meta_attrs(
         if idx > 0 {
             Array::push(mut parts, Context::hard_line())
         }
-        let (
-            leading,
-            had_leading,
-        ) = Fmt::emit_leading(
+        let (leading, had_leading) = Fmt::emit_leading(
             g.group_start,
             false,
         )
@@ -276,192 +189,6 @@ pkg fn print_parameter(p: Parameter) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-pkg fn print_handler(handler: Handler) @Fmt -> DocId {
-    let mut parts: []DocId = []
-    if handler.is_ctl {
-        Array::push(mut parts, Context::text("ctl "))
-    }
-    Array::push(mut parts, Ty::print_path(handler.operation))
-    Array::push(mut parts, Context::text(" = "))
-    if let Some(m) = Ids::mode_as_str(handler.mode) {
-        Array::push(mut parts, Context::text(m))
-        Array::push(mut parts, Context::text(" "))
-    }
-    Array::push(mut parts, FmtExpr::print_expr(handler.value))
-    Context::concat(ref parts)
-}
-
-pkg fn append_where_clause(
-    mut parts: []DocId,
-    via helpers: []StmtId,
-    via proofs: []WhereProof,
-    end_limit: int,
-) @Fmt -> () {
-    if len(helpers) == 0 && len(proofs) == 0 {
-        return ()
-    }
-    let mut entries: []WhereEntry = []
-    recur 0..len(helpers) as i {
-        let h = helpers[i]
-        let sp = Arena::stmt(Fmt::ast(), h).span
-        Array::push(mut entries, WhereEntry::StmtEntry(h, sp))
-        recur(i + 1)
-    }
-    recur 0..len(proofs) as i {
-        Array::push(mut entries, WhereEntry::ProofEntry(proofs[i]))
-        recur(i + 1)
-    }
-    sort_where_entries(mut entries)
-
-    let first_start = if len(ref entries) > 0 {
-        let s = where_entry_span(entries[0]).start
-        if s < end_limit { s } else { end_limit }
-    } else {
-        end_limit
-    }
-    let where_kw_limit = Tokens::prev_where_keyword_start(Fmt::tokens(), first_start) ?? first_start
-    let (
-        leading_where,
-        had_lw,
-    ) = Fmt::emit_leading(
-        where_kw_limit,
-        false,
-    )
-    Array::push(mut parts, Context::hard_line())
-    if had_lw {
-        Array::push(mut parts, leading_where)
-    }
-    Array::push(mut parts, Context::text("where"))
-
-    let mut body_parts: []DocId = []
-    var prev_end: ?int = None
-    let ne = len(ref entries)
-    recur 0..ne as idx {
-        let entry = entries[idx]
-        let sp = where_entry_span(entry)
-        let next_lim = if idx + 1 < ne {
-            where_entry_span(entries[idx + 1]).start
-        } else {
-            end_limit
-        }
-        let (
-            leading,
-            had_l,
-        ) = Fmt::emit_leading(
-            sp.start,
-            prev_end != None,
-        )
-        if let Some(pe) = prev_end {
-            let sep = if !had_l && Tokens::has_blank_line_between(Fmt::source(), pe, sp.start) {
-                Context::blank_line()
-            } else {
-                Context::hard_line()
-            }
-            Array::push(mut body_parts, sep)
-        }
-        if had_l {
-            Array::push(mut body_parts, leading)
-        }
-        let item_doc = match entry {
-            WhereEntry::StmtEntry(h, _) -> print_stmt(h)
-            WhereEntry::ProofEntry(wp) -> {
-                let pred_doc = Ty::print_refinement_pred(wp.pred)
-                if wp.is_exit {
-                    let arrow = Context::text("-> ")
-                    Context::concat([arrow, pred_doc])
-                } else {
-                    pred_doc
-                }
-            }
-        }
-        Array::push(mut body_parts, item_doc)
-        let end_line = Context::end_line_of(sp)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(
-            end_line,
-            next_lim,
-        ) {
-            Array::push(mut body_parts, trailing)
-        }
-        prev_end = Some(sp.end)
-        recur(idx + 1)
-    }
-
-    let (dangling, had_d) = Fmt::emit_dangling(end_limit, false)
-    if had_d {
-        Array::push(mut body_parts, Context::hard_line())
-        Array::push(mut body_parts, dangling)
-    }
-    let hl = Context::hard_line()
-    let items_doc = Context::concat(ref body_parts)
-    let block_where = Context::concat([hl, items_doc])
-    Array::push(mut parts, Context::indent(block_where))
-}
-
-pkg fn append_where_helpers(
-    mut parts: []DocId,
-    via helpers: []StmtId,
-    helpers_start: int,
-    container_end: int,
-) @Fmt -> () {
-    if len(helpers) == 0 {
-        return ()
-    }
-    let where_kw_limit = Tokens::prev_where_keyword_start(Fmt::tokens(), helpers_start)
-        ?? helpers_start
-    let (
-        leading_w,
-        had_lw,
-    ) = Fmt::emit_leading(
-        where_kw_limit,
-        false,
-    )
-    Array::push(mut parts, Context::hard_line())
-    if had_lw {
-        Array::push(mut parts, leading_w)
-    }
-    Array::push(mut parts, Context::text("where"))
-    let hl = Context::hard_line()
-    let h_doc = print_stmt_list(helpers, container_end)
-    Array::push(mut parts, Context::indent_concat([hl, h_doc]))
-}
-
-fn where_entry_span(entry: WhereEntry) -> Span {
-    match entry {
-        WhereEntry::StmtEntry(_, sp) -> sp
-        WhereEntry::ProofEntry(wp) -> wp.span
-    }
-}
-
-fn sort_where_entries(mut entries: []WhereEntry) -> () {
-    let n = len(ref entries)
-    recur 1..n as i {
-        let key = entries[i]
-        let key_start = where_entry_span(key).start
-        let pos = recur 0..i as step {
-            let j = i - 1 - step
-            if in(j, 0..len(ref entries)) && where_entry_span(entries[j]).start > key_start {
-                entries[j + 1] = entries[j]
-                recur(step + 1)
-            }
-            j + 1
-        } else {
-            0
-        }
-        if in(pos, 0..len(ref entries)) {
-            entries[pos] = key
-        }
-        recur(i + 1)
-    }
-}
-
-fn print_visibility(vis: Visibility) @Fmt -> DocId {
-    match vis {
-        Visibility::Private -> Docs::EMPTY
-        Visibility::Package -> Context::text("pkg ")
-        Visibility::Public -> Context::text("pub ")
-    }
-}
-
 fn print_return_mode(mode: Mode, via sources: []Name) @Fmt -> DocId {
     match mode {
         Mode::New -> Context::text("new")
@@ -499,82 +226,7 @@ fn param_span(p: Parameter, fallback: Span) @Fmt -> Span {
     Spans::make_span(fallback.file, 0, 0)
 }
 
-fn print_stmt(id: StmtId) @Fmt -> DocId {
-    let spanned = Arena::stmt(Fmt::ast(), id)
-    let stmt_span = spanned.span
-    let stmt = spanned.value
-    let mut parts: []DocId = []
-
-    if len(stmt.attrs) > 0 {
-        let attrs_doc = print_meta_attrs(stmt_span.start, stmt_span.end, stmt.attrs)
-        Array::push(mut parts, attrs_doc)
-        Array::push(mut parts, Context::hard_line())
-    }
-
-    let vis = print_visibility(stmt.visibility)
-    let body = match stmt.kind {
-        StmtKind::Function(fun) -> print_function(vis, fun, stmt_span)
-        StmtKind::TypeDeclStmt(decl) -> print_type_decl(vis, decl, stmt_span)
-        StmtKind::Effect(
-            name,
-            generics,
-            operations,
-            spreads,
-        ) ->
-            print_effect(
-                vis,
-                EffectSpec::(.{ name, generics, operations, spreads, stmt_span }),
-            )
-        StmtKind::Sub(name, items) -> print_sub(vis, name, items, stmt_span)
-        StmtKind::Import(imp) -> print_import(vis, imp, stmt_span)
-        StmtKind::Resource(res) -> print_resource(vis, res)
-        StmtKind::Binding(binding) -> print_binding(vis, binding)
-        StmtKind::Defer(expr_id) -> {
-            let kw = Context::text("defer ")
-            let e = FmtExpr::print_expr(expr_id)
-            Context::concat([kw, e])
-        }
-        StmtKind::With(handler) -> {
-            let kw = Context::text("with ")
-            let h = print_handler(handler)
-            Context::concat([kw, h])
-        }
-        StmtKind::WithExpr(expr, _) -> {
-            let kw = Context::text("with ")
-            let e = FmtExpr::print_expr(expr)
-            Context::concat([kw, e])
-        }
-        StmtKind::ExprStmt(expr_id) -> FmtExpr::print_expr(expr_id)
-        StmtKind::Error -> Context::raw_text(Tokens::raw_slice(Fmt::source(), stmt_span))
-    }
-    Array::push(mut parts, body)
-    Context::concat(ref parts)
-}
-
-fn print_resource(vis: DocId, res: ResourceDecl) @Fmt -> DocId {
-    let raw = Spans::slice_span(Fmt::source(), res.path_span)
-    let path_text = if String::starts_with(raw, "\"") && String::ends_with(raw, "\"") {
-        raw
-    } else {
-        "\"{res.path_raw}\""
-    }
-    let kind_str = match res.kind {
-        ResourceKind::Str -> "str"
-        ResourceKind::Bytes -> "bytes"
-    }
-    let segs: []DocId = [
-        vis,
-        Context::text("use "),
-        Context::text(path_text),
-        Context::text(" as "),
-        Context::text(res.name.value),
-        Context::text(": "),
-        Context::text(kind_str),
-    ]
-    Context::concat(ref segs)
-}
-
-fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId {
+pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId {
     let mut header: []DocId = [vis]
     if fun.is_meta {
         Array::push(mut header, Context::text("meta "))
@@ -611,15 +263,12 @@ fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId {
             Some(b) -> Arena::expr(Fmt::ast(), b).span.start
             None -> stmt_span.end
         }
-        append_where_clause(mut parts, fun.helpers, fun.signature.where_proofs, body_start)
+        Stmt::append_where_clause(mut parts, fun.helpers, fun.signature.where_proofs, body_start)
     }
 
     if let Some(body_id) = fun.body {
         let body_start = Arena::expr(Fmt::ast(), body_id).span.start
-        let (
-            leading_body,
-            had_lb,
-        ) = Fmt::emit_leading(
+        let (leading_body, had_lb) = Fmt::emit_leading(
             body_start,
             false,
         )
@@ -637,7 +286,7 @@ fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocId {
+pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocId {
     var mut parts: []DocId = [vis]
     if decl.is_linear {
         Array::push(mut parts, Context::text("linear "))
@@ -976,7 +625,7 @@ fn sort_eff_members(mut members: []EffMember) -> () {
     }
 }
 
-fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
+pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
     let mut parts: []DocId = [
         vis,
         Context::text("eff "),
@@ -1069,7 +718,7 @@ fn print_eff_op_stmt(stmt_id: StmtId) @Fmt -> DocId {
     Context::concat(ref op_parts)
 }
 
-fn print_sub(
+pkg fn print_sub(
     vis: DocId,
     name: Name,
     via items: []StmtId,
@@ -1096,11 +745,8 @@ fn print_sub(
     }
     Array::push(mut parts, Context::text(" {{"))
     let hl = Context::hard_line()
-    let body = print_stmt_list(items, close_byte)
-    let (
-        dangling,
-        had_d,
-    ) = Fmt::emit_dangling(close_byte, ni > 0)
+    let body = Stmt::print_stmt_list(items, close_byte)
+    let (dangling, had_d) = Fmt::emit_dangling(close_byte, ni > 0)
     let inner = if had_d {
         Context::concat([hl, body, dangling])
     } else {
@@ -1109,110 +755,5 @@ fn print_sub(
     Array::push(mut parts, Context::indent(inner))
     Array::push(mut parts, Context::hard_line())
     Array::push(mut parts, Context::text("}}"))
-    Context::concat(ref parts)
-}
-
-fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
-    let mut parts: []DocId = [vis, Context::text("use ")]
-    var has_prefix = false
-    if let Some(file) = imp.file {
-        recur 0..len(file) as i {
-            if i > 0 {
-                Array::push(mut parts, Context::text("/"))
-            }
-            Array::push(mut parts, Context::text(file[i].value))
-            recur(i + 1)
-        }
-        has_prefix = true
-    }
-    recur 0..len(imp.modules) as i {
-        if has_prefix {
-            Array::push(mut parts, Context::text("::"))
-        }
-        Array::push(mut parts, Context::text(imp.modules[i].value))
-        has_prefix = true
-        recur(i + 1)
-    }
-    match imp.target {
-        ImportTarget::Module(alias) ->
-            if let Some(a) = alias {
-                Array::push(mut parts, Context::text(" as "))
-                Array::push(mut parts, Context::text(a.value))
-            }
-        ImportTarget::Glob -> Array::push(mut parts, Context::text("::*"))
-        ImportTarget::Items(items) -> {
-            Array::push(mut parts, Context::text("::"))
-            if len(items) == 1 && !Tokens::import_list_is_parenthesized(Fmt::tokens(), stmt_span) {
-                let (nm, alias) = items[0]
-                Array::push(mut parts, Context::text(nm.value))
-                if let Some(a) = alias {
-                    Array::push(mut parts, Context::text(" as "))
-                    Array::push(mut parts, Context::text(a.value))
-                }
-            } else {
-                let mut docs: []SpannedDoc = []
-                recur 0..len(items) as i {
-                    let (nm, alias) = items[i]
-                    let mut p: []DocId = [Context::text(nm.value)]
-                    if let Some(a) = alias {
-                        Array::push(mut p, Context::text(" as "))
-                        Array::push(mut p, Context::text(a.value))
-                    }
-                    Array::push(
-                        mut docs,
-                        SpannedDoc::(.{
-                            span: nm.span,
-                            doc: Context::concat(ref p),
-                        }),
-                    )
-                    recur(i + 1)
-                }
-                Array::push(
-                    mut parts,
-                    Context::delimited_list(
-                        "(",
-                        ")",
-                        ref docs,
-                        (stmt_span.start, stmt_span.end),
-                    ),
-                )
-            }
-        }
-    }
-    Context::concat(ref parts)
-}
-
-fn print_binding(vis: DocId, binding: Binding) @Fmt -> DocId {
-    let mut parts: []DocId = [vis]
-    if binding.is_meta {
-        Array::push(mut parts, Context::text("meta "))
-    }
-    Array::push(
-        mut parts,
-        Context::text(if binding.storage.variable { "var " } else { "let " }),
-    )
-    if let Some(m) = Ids::mode_as_str(binding.storage.mode) {
-        Array::push(mut parts, Context::text(m))
-        Array::push(mut parts, Context::text(" "))
-    }
-    Array::push(mut parts, Pat::print_pattern(binding.pattern))
-    if let Some(ty_id) = binding.ty {
-        let sep = if Context::is_bare_refinement(ty_id) { " " } else { ": " }
-        Array::push(mut parts, Context::text(sep))
-        Array::push(mut parts, Ty::print_type(ty_id))
-    }
-    recur 0..len(binding.guards) as i {
-        Array::push(mut parts, Context::text(" |> "))
-        Array::push(mut parts, Ty::print_path(binding.guards[i]))
-        recur(i + 1)
-    }
-    if let Some(val_id) = binding.value {
-        Array::push(mut parts, Context::text(" = "))
-        Array::push(mut parts, FmtExpr::print_expr(val_id))
-    }
-    if let Some(fb_id) = binding.fallback {
-        Array::push(mut parts, Context::text(" else "))
-        Array::push(mut parts, Control::print_block(fb_id, false))
-    }
     Context::concat(ref parts)
 }

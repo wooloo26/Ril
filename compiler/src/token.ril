@@ -340,11 +340,12 @@ pub fn word_kind(word: str) -> new ?Word {
     if !is_ascii_upper(first) {
         return None
     }
-    let (
-        has_lower,
-        has_underscore,
-        upper_count,
-    ) = recur 0..n as i, false as lo, false as us, 0 as uc {
+    let (has_lower, has_underscore, upper_count) = recur
+        0..n as i,
+        false as lo,
+        false as us,
+        0 as uc,
+    {
         let b = raw[i]
         recur(
             i + 1,

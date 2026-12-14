@@ -137,14 +137,15 @@ fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report ->
     let n = len(lines)
     var mut cur_body = String::builder()
 
-    let (
-        has_any,
-        saw_prefix_content,
-        cur_name,
-        cur_line,
-        cur_col,
-        active,
-    ) = recur 0..n as i, false as has_any, false as saw_prefix_content, "" as cur_name, 0 as cur_line, 1 as cur_col, false as active {
+    let (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active) = recur
+        0..n as i,
+        false as has_any,
+        false as saw_prefix_content,
+        "" as cur_name,
+        0 as cur_line,
+        1 as cur_col,
+        false as active,
+    {
         let line = lines[i]
         let line_no = block.line + i
         match match_production_header(line) {

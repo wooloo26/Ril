@@ -391,3 +391,55 @@ fn formats_record_fn_method_fields_and_preserves_classic_style() -> () {
     ])
     Testing::eq(fmt_idempotent(src), src)
 }
+
+meta(Testing::Test)
+fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly() -> () {
+    let sticky_tuple = lines([
+        "fn check() -> int {{",
+        "    let (",
+        "        dangling,",
+        "        had_dangling,",
+        "    ) = emit_dangling(1, true)",
+        "    if had_dangling {{ dangling }} else {{ 0 }}",
+        "}}",
+    ])
+    let expected_tuple = lines([
+        "fn check() -> int {{",
+        "    let (dangling, had_dangling) = emit_dangling(1, true)",
+        "    if had_dangling {{ dangling }} else {{ 0 }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(sticky_tuple), expected_tuple)
+
+    let short_recur = lines([
+        "fn sum(n: int) -> int {{",
+        "    recur 0..n as i, 0 as acc {{",
+        "        recur(i + 1, acc + i)",
+        "    }} else {{",
+        "        acc",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(short_recur), short_recur)
+
+    let long_recur = lines([
+        "fn long_loop(xs: []int) -> int {{",
+        "    recur 0..len(xs) as current_element_index, 0 as accumulated_total_sum, 1 as multiplier_factor, false as found_marker {{",
+        "        recur(current_element_index + 1, accumulated_total_sum, multiplier_factor, found_marker)",
+        "    }}",
+        "}}",
+    ])
+    let expected_long_recur = lines([
+        "fn long_loop(xs: []int) -> int {{",
+        "    recur",
+        "        0..len(xs) as current_element_index,",
+        "        0 as accumulated_total_sum,",
+        "        1 as multiplier_factor,",
+        "        false as found_marker,",
+        "    {{",
+        "        recur(current_element_index + 1, accumulated_total_sum, multiplier_factor, found_marker)",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(long_recur), expected_long_recur)
+}

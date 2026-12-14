@@ -406,10 +406,65 @@ pub fn escape_str(text: str) -> str {
     String::finish(ref b)
 }
 
+type WriteFrame {
+    ArrayFrame([]Value, int)
+    ObjectFrame([](str, Value), int)
+}
+
 fn stringify_with_indent(val: Value, pretty: bool) -> str {
     let mut b = String::builder()
-    write_value(val, 0)
-    String::finish(ref b)
+    let mut frames: []WriteFrame = []
+    push_value(val)
+    recur @diverge {
+        let Some(frame) = Array::pop(mut frames) else {
+            return String::finish(ref b)
+        }
+        let depth = len(ref frames)
+        match frame {
+            WriteFrame::ArrayFrame(items, idx) -> {
+                if in(idx, 0..len(items)) {
+                    if idx > 0 {
+                        String::push(mut b, ",")
+                    }
+                    if pretty {
+                        String::push(mut b, "\n")
+                        write_indent(depth + 1)
+                    }
+                    Array::push(mut frames, WriteFrame::ArrayFrame(items, idx + 1))
+                    push_value(items[idx])
+                } else {
+                    if pretty {
+                        String::push(mut b, "\n")
+                        write_indent(depth)
+                    }
+                    String::push(mut b, "]")
+                }
+            }
+            WriteFrame::ObjectFrame(es, idx) -> {
+                if in(idx, 0..len(es)) {
+                    if idx > 0 {
+                        String::push(mut b, ",")
+                    }
+                    if pretty {
+                        String::push(mut b, "\n")
+                        write_indent(depth + 1)
+                    }
+                    let (k, item) = es[idx]
+                    String::push(mut b, escape_str(k))
+                    String::push(mut b, if pretty { ": " } else { ":" })
+                    Array::push(mut frames, WriteFrame::ObjectFrame(es, idx + 1))
+                    push_value(item)
+                } else {
+                    if pretty {
+                        String::push(mut b, "\n")
+                        write_indent(depth)
+                    }
+                    String::push(mut b, "}}")
+                }
+            }
+        }
+        recur()
+    }
 where
     fn write_indent(depth: int) &up(mut b) -> () {
         if depth > 0 {
@@ -418,64 +473,28 @@ where
         }
     }
 
-    -- lint: allow(may_abort, may_diverge) -- structural descent over finite acyclic JSON Value tree
-    fn write_value(v: Value, depth: int) &up(mut b) -> () {
+    fn push_value(v: Value) &up(mut b, mut frames) -> () {
         match v {
             Value::Null -> String::push(mut b, "null")
             Value::Bool(flag) -> String::push(mut b, if flag { "true" } else { "false" })
             Value::Int(n) -> String::push(mut b, "{n}")
             Value::Float(f) -> String::push(mut b, "{f}")
             Value::Str(s) -> String::push(mut b, escape_str(s))
-            Value::Array(items) -> {
+            Value::Array(items) ->
                 if len(items) == 0 {
                     String::push(mut b, "[]")
-                    return ()
+                } else {
+                    String::push(mut b, "[")
+                    Array::push(mut frames, WriteFrame::ArrayFrame(items, 0))
                 }
-                String::push(mut b, "[")
-                recur 0..len(items) as i {
-                    if i > 0 {
-                        String::push(mut b, ",")
-                    }
-                    if pretty {
-                        String::push(mut b, "\n")
-                        write_indent(depth + 1)
-                    }
-                    write_value(items[i], depth + 1)
-                    recur(i + 1)
-                }
-                if pretty {
-                    String::push(mut b, "\n")
-                    write_indent(depth)
-                }
-                String::push(mut b, "]")
-            }
-            Value::Object(obj) -> {
+            Value::Object(obj) ->
                 if len(obj) == 0 {
                     String::push(mut b, "{{}}")
-                    return ()
+                } else {
+                    String::push(mut b, "{{")
+                    let es = Map::entries(obj)
+                    Array::push(mut frames, WriteFrame::ObjectFrame(es, 0))
                 }
-                String::push(mut b, "{{")
-                let es = Map::entries(obj)
-                recur 0..len(es) as i {
-                    if i > 0 {
-                        String::push(mut b, ",")
-                    }
-                    if pretty {
-                        String::push(mut b, "\n")
-                        write_indent(depth + 1)
-                    }
-                    let (k, item) = es[i]
-                    String::push(mut b, escape_str(k))
-                    String::push(mut b, if pretty { ": " } else { ":" })
-                    write_value(item, depth + 1)
-                    recur(i + 1)
-                }
-                if pretty {
-                    String::push(mut b, "\n")
-                    write_indent(depth)
-                }
-                String::push(mut b, "}}")
-            }
         }
     }
 }

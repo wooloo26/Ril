@@ -187,6 +187,10 @@ _cargo-test *args:
 test-suites:
     just _cargo-test -p lang-test --test suites --locked
 
+# Run differential Rust lang-syntax <-> self-hosted compiler/ frontend parity check
+parity-check:
+    just _cargo-test -p lang-driver --test self_hosted_parity --locked
+
 # Run fast unit & integration tests across compiler/runtime/tooling crates (no GC stress, excludes heavy lang-test suites)
 test-unit:
     just _cargo-test --workspace --exclude lang-test --locked

@@ -49,7 +49,7 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
         }
         Pattern::TuplePat(items) -> {
             let docs = print_pattern_items(items)
-            Context::delimited_list("(", ")", ref docs, (sp.start, sp.end))
+            Context::delimited_list("(", ")", ref docs, (sp.start, sp.end), false)
         }
         Pattern::Slice(text, elements) -> {
             let open = if text { "str[" } else { "[" }

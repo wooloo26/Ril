@@ -201,6 +201,7 @@ pkg fn delimited_list(
     close: str,
     ref items: []SpannedDoc,
     bounds: (int, int),
+    preserve_trailing_break: bool = true,
 ) @Fmt -> DocId {
     let (open_search_start, close_limit) = bounds
     let pad_flat = open == ".{{"
@@ -228,7 +229,7 @@ pkg fn delimited_list(
         return concat([o, c])
     }
 
-    let keep_trailing_break = (n > 1 || pad_flat) &&
+    let keep_trailing_break = preserve_trailing_break && (n > 1 || pad_flat) &&
         Tokens::has_trailing_comma_in(Fmt::tokens(), open_search_start, close_limit, open_tok)
     let force_break = keep_trailing_break || has_dangling_inside
 

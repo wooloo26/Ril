@@ -197,10 +197,12 @@ pkg fn parse_signature(
     let arrow_span = State::cur_span()
     State::require_text("->")?
     State::skip_lines()
-    let (
-        result_mode,
-        result_mode_start,
-    ) = State::parse_mode_spanned([Mode::New, Mode::Ref, Mode::Shared, Mode::Infer])
+    let (result_mode, result_mode_start) = State::parse_mode_spanned([
+        Mode::New,
+        Mode::Ref,
+        Mode::Shared,
+        Mode::Infer,
+    ])
     let mut result_sources: []Name = []
     if result_mode == Mode::Ref || result_mode == Mode::Shared {
         let _ = State::open_delim("(", ")", Layout::List)?
@@ -437,12 +439,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
     var generics = ParsePath::parse_generics()?
     let cur_t = State::text()
     let nt = State::next_text()
-    let (
-        kind,
-        rep_vis,
-        definition,
-        guards,
-    ): (
+    let (kind, rep_vis, definition, guards): (
         TypeKind,
         RepVisibility,
         TypeDefinition,

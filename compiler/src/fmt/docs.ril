@@ -228,9 +228,12 @@ fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd,
 fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> bool {
     let mut stack: []Cmd = [extra]
     let max_steps = len(ref arena::_.nodes) + len(ref arena::_.items) + len(ref initial) + 1
-    recur 0..max_steps as step, start_rem as remaining, len(
-        ref initial,
-    ) as next_outer, false as in_outer {
+    recur
+        0..max_steps as step,
+        start_rem as remaining,
+        len(ref initial) as next_outer,
+        false as in_outer,
+    {
         if remaining < 0 {
             return false
         }
