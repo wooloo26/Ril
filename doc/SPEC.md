@@ -2442,9 +2442,9 @@ type Profile = .{ email: str, tags: []str }
 type Account = .{ id: int, profile: Profile }
 
 let base = Account.{ id: 1, profile: Profile.{ email: "a@ril.dev", tags: ["core"] } }
-let next = base |> derive(d) {
-    d.profile.email = "b@ril.dev"
-    d.profile.tags |> mut Array::push("admin")
+let next = base |> derive(draft) {
+    draft.profile.email = "b@ril.dev"
+    draft.profile.tags |> mut Array::push("admin")
 }
 assert(base.profile.email == "a@ril.dev" && len(base.profile.tags) == 1)
 assert(next.profile.email == "b@ril.dev" && next.profile.tags == ["core", "admin"])
@@ -2456,38 +2456,38 @@ fn set_email(user: Account, email: str) -> Account {
     }
 }
 let same_name = set_email(base, "c@ril.dev")
-let explicit = derive(base.profile, p) {
-    p.email = "d@ril.dev"
+let explicit = derive(base.profile, draft) {
+    draft.email = "d@ril.dev"
 }
 assert(same_name.profile.email == "c@ril.dev" && explicit.email == "d@ril.dev")
 
 -- Draft paths track replaced subtrees and updated callable contracts without mutating sources:
 type Handler = .{ f: fn(int) -> int, tag: str }
 let h0 = Handler.{ f: \x -> x + 1, tag: "v1" }
-let h1 = h0 |> derive(d) {
-    d.f = \x -> x * 10
-    d.tag = "v2"
+let h1 = h0 |> derive(draft) {
+    draft.f = \x -> x * 10
+    draft.tag = "v2"
 }
 assert((h0.f)(3) == 4 && (h1.f)(3) == 30 && h1.tag == "v2")
 
 -- Rejected:
 -- let _ = 42 |> derive(_) {}                     -- Error [E0536]: value type 'int' is not a Meta::SharedObject
 -- var leak: ?(fn() &up -> str) = None
--- let _ = base |> derive(d) { leak = Some(\-> d.profile.email) } -- Error [E0607]: draft escapes derive
+-- let _ = base |> derive(draft) { leak = Some(\-> draft.profile.email) } -- Error [E0607]: draft escapes derive
 ```
 
 | `derive` rule | Requirement |
 | :--- | :--- |
 | Root eligibility (`E0536`) | `base` must be an immutable, non-linear `SharedObject` (including accessible nominal types, accessible nominal invariant types and Sigma dependent records re-verified at normal block exit (`E0323`; mid-block draft coercion fails `E0536`), and `sub`/`pkg`-sealed shared-object containers; value types, callables, linear types, sealed invariant types, and live `mut`/`^mut`/`ref` roots fail `E0536`). Works identically in runtime and compile-time (`meta`) evaluation |
-| Draft path operations | Inside the `derive` block, the draft binding has plain type `T` with confined `mut` draft authority, permitting `d.field = v` (regardless of `var`), tuple-slot updates `d.0 = v`, `d::_` projection on accessible nominal types (`E0308` on `sub`/`pkg`-sealed representations), `match d { Tag(mut p) -> ... }` in-place variant updates, and passing `mut d` / `ref d` to any eligible call-scoped function (including stdlib collections and sealed container methods) |
+| Draft path operations | Inside the `derive` block, the draft binding has plain type `T` with confined `mut` draft authority, permitting `draft.field = v` (regardless of `var`), tuple-slot updates `draft.0 = v`, `draft::_` projection on accessible nominal types (`E0308` on `sub`/`pkg`-sealed representations), `match draft { Tag(mut p) -> ... }` in-place variant updates, and passing `mut draft` / `ref draft` to any eligible call-scoped function (including stdlib collections and sealed container methods) |
 | Draft confinement & control flow (`E0607`, `E0616`, `E0707`) | Draft bindings, derived `ref`/`mut` paths, and capturing closures cannot escape the `derive` block via outer slots, `return`, `?`, or block results (`E0607`). Outer `ctl` operations (handled or unhandled) are prohibited (`E0616`; locally handled `ctl` inside the block is permitted). Early `return` or `?` exits the enclosing function, runs inner `defer`s LIFO, and aborts the draft without committing; jumping out via `recur(...)` fails `E0707` |
-| Inserted values (`E0535`) | Values assigned to `d` or passed alongside `mut d` to a mutating callee must be deeply immutable or newly allocated inside the `derive` block and free of surviving outside writers (`E0535`) |
+| Inserted values (`E0535`) | Values assigned to `draft` or passed alongside `mut draft` to a mutating callee must be deeply immutable or newly allocated inside the `derive` block and free of surviving outside writers (`E0535`) |
 | Fixed shape (`E0336`, `E0312`) | The `derive` block must evaluate to `()` (or `never`), preserves record fields, tuple arity, and active sum tags of `T`, and forwards the block's direct effects and outer state obligations |
 
 ```ril
 type Bag([]int)
-let t2 = (1, "a") |> derive(d) { d.0 = 2 }
-let b2 = Bag::([1, 2]) |> derive(d) { d::_ |> mut Array::push(3) }
+let t2 = (1, "a") |> derive(draft) { draft.0 = 2 }
+let b2 = Bag::([1, 2]) |> derive(draft) { draft::_ |> mut Array::push(3) }
 assert(t2 == (2, "a") && b2::_ == [1, 2, 3])
 ```
 

@@ -113,9 +113,9 @@ fn main() @io -> () {
 
     -- Functional snapshot update via `derive` leaves `base` untouched.
     let canary = base
-        |> derive(d) {
-            d.port = 9090
-            Array::push(mut d.tags, "canary")
+        |> derive(draft) {
+            draft.port = 9090
+            Array::push(mut draft.tags, "canary")
         }
     assert(base.port == 8080 && len(base.tags) == 2)
     assert(canary.port == 9090 && len(canary.tags) == 3)
