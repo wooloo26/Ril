@@ -2,6 +2,7 @@ use lang_syntax::syntax::{Pattern, PatternId};
 use lang_ty::text_slice_fragment;
 
 use super::{BlockId, Builder, Register, Result, Terminator};
+use crate::RuntimeOp;
 
 impl Builder<'_, '_> {
     pub(super) fn test_slice(
@@ -17,7 +18,7 @@ impl Builder<'_, '_> {
             let prefix = self.text_fragment(before)?;
             if rest.is_none() {
                 let expected = self.string(&prefix);
-                let condition = self.runtime("lrt_equal", vec![value, expected]);
+                let condition = self.runtime(RuntimeOp::Equal, vec![value, expected]);
                 self.terminate(Terminator::Branch { condition, yes, no });
                 return Ok(());
             }
@@ -30,14 +31,14 @@ impl Builder<'_, '_> {
             );
             if !prefix.is_empty() {
                 let prefix = self.string(&prefix);
-                let starts = self.runtime("lrt_str_starts_with", vec![value, prefix]);
+                let starts = self.runtime(RuntimeOp::StrStartsWith, vec![value, prefix]);
                 self.continue_slice_test(starts, no);
             }
             if suffix.is_empty() {
                 self.terminate(Terminator::Jump(yes, Vec::new()));
             } else {
                 let suffix = self.string(&suffix);
-                let condition = self.runtime("lrt_str_ends_with", vec![value, suffix]);
+                let condition = self.runtime(RuntimeOp::StrEndsWith, vec![value, suffix]);
                 self.terminate(Terminator::Branch { condition, yes, no });
             }
             return Ok(());
@@ -61,7 +62,7 @@ impl Builder<'_, '_> {
         value: Register,
     ) -> Result<()> {
         let (before, rest, after) = self.ast().slice_parts(items);
-        let length = self.runtime("lrt_len", vec![value]);
+        let length = self.runtime(RuntimeOp::Len, vec![value]);
         if !text {
             for (item, index, from_end) in slice_indices(before, after) {
                 let part = self.slice_element(value, length, index, from_end);
@@ -82,7 +83,7 @@ impl Builder<'_, '_> {
             let start = self.integer(&start.to_string());
             let end = self.subtract_offset(length, trailing);
             let exclusive = self.boolean(false);
-            let slice = self.runtime("lrt_slice", vec![value, start, end, exclusive]);
+            let slice = self.runtime(RuntimeOp::Slice, vec![value, start, end, exclusive]);
             self.bind(rest, slice)?;
         }
         Ok(())
@@ -105,10 +106,14 @@ impl Builder<'_, '_> {
         rest: bool,
         no: BlockId,
     ) -> Register {
-        let length = self.runtime("lrt_len", vec![value]);
+        let length = self.runtime(RuntimeOp::Len, vec![value]);
         let fixed = self.integer(&fixed.to_string());
         let condition = self.runtime(
-            if rest { "lrt_ge" } else { "lrt_equal" },
+            if rest {
+                RuntimeOp::Ge
+            } else {
+                RuntimeOp::Equal
+            },
             vec![length, fixed],
         );
         self.continue_slice_test(condition, no);
@@ -137,7 +142,7 @@ impl Builder<'_, '_> {
         } else {
             self.integer(&index.to_string())
         };
-        self.runtime("lrt_load", vec![value, key])
+        self.runtime(RuntimeOp::Load, vec![value, key])
     }
 
     fn subtract_offset(&mut self, length: Register, offset: usize) -> Register {
@@ -145,7 +150,7 @@ impl Builder<'_, '_> {
             return length;
         }
         let offset = self.integer(&offset.to_string());
-        self.runtime("lrt_int_sub", vec![length, offset])
+        self.runtime(RuntimeOp::IntSub, vec![length, offset])
     }
 }
 

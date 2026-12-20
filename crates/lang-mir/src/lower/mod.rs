@@ -12,6 +12,7 @@ mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use lang_abi::ops::AbiTy;
 use lang_hir::{DefinitionId, DefinitionKind, Resolution};
 use lang_source::{
     diag::Diagnostic,
@@ -27,7 +28,7 @@ use self::work::build_test_dispatch;
 use super::{
     Block, BlockId, DraftOp, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, FunctionId,
     Instruction, IntBinOp, IntLowering, IntUnaryOp, ManagedInt, MirTy, Program, Register,
-    SourceLocEntry, Target, Terminator,
+    RuntimeOp, SourceLocEntry, Target, Terminator,
 };
 
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -43,7 +44,7 @@ enum NativeBody<'a> {
     },
     Accessor(&'a [(bool, Member)]),
     Constructor(&'a str, usize),
-    Primitive(&'static str, usize),
+    Primitive(RuntimeOp, usize),
     EffectOp(DefinitionId, String, usize),
 }
 
@@ -234,7 +235,7 @@ struct Lowering<'a> {
 #[derive(Clone, PartialEq)]
 enum Work {
     Constructor(DefinitionId, usize),
-    Primitive(DefinitionId, &'static str, usize),
+    Primitive(DefinitionId, RuntimeOp, usize),
     EffectOp {
         id: DefinitionId,
         label: String,
@@ -571,20 +572,18 @@ impl<'a> Builder<'_, 'a> {
             .unwrap_or_else(|| lang_source::ice!("invoke normal block has no result param"))
     }
 
-    fn runtime(&mut self, symbol: &'static str, arguments: Vec<Register>) -> Register {
-        let result = self.invoke(Target::Runtime(symbol), arguments, false);
-        if symbol == "lrt_closure_address"
+    fn runtime(&mut self, op: RuntimeOp, arguments: Vec<Register>) -> Register {
+        let result = self.invoke(Target::Runtime(op), arguments, false);
+        if op == RuntimeOp::ClosureAddress
             && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::RawFnPtr;
-        } else if symbol == "lrt_len"
+        } else if op == RuntimeOp::Len
             && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::SmallInt;
-        } else if matches!(
-            symbol,
-            "lrt_f64_rem_raw" | "lrt_f64_array_get" | "lrt_record_get_f64"
-        ) && let Some(ty) = self.function.reg_types.get_mut(result.0)
+        } else if op.meta().ret == AbiTy::F64
+            && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::RawF64;
         }
@@ -651,10 +650,14 @@ impl<'a> Builder<'_, 'a> {
         for action in &scopes {
             let block = self.block(0);
             let (target, arguments, cleanup) = match *action {
-                ScopeAction::PopHandler => (Target::Runtime("lrt_handler_pop"), Vec::new(), false),
-                ScopeAction::LeaveFnHandler => {
-                    (Target::Runtime("lrt_handler_leave_fn"), Vec::new(), false)
+                ScopeAction::PopHandler => {
+                    (Target::Runtime(RuntimeOp::HandlerPop), Vec::new(), false)
                 }
+                ScopeAction::LeaveFnHandler => (
+                    Target::Runtime(RuntimeOp::HandlerLeaveFn),
+                    Vec::new(),
+                    false,
+                ),
                 ScopeAction::AbortDraft(draft) => {
                     (Target::Draft(DraftOp::Abort), vec![draft], true)
                 }
@@ -692,10 +695,10 @@ impl<'a> Builder<'_, 'a> {
             if let Some(action) = self.scopes.pop() {
                 match action {
                     ScopeAction::PopHandler => {
-                        self.runtime("lrt_handler_pop", Vec::new());
+                        self.runtime(RuntimeOp::HandlerPop, Vec::new());
                     }
                     ScopeAction::LeaveFnHandler => {
-                        self.runtime("lrt_handler_leave_fn", Vec::new());
+                        self.runtime(RuntimeOp::HandlerLeaveFn, Vec::new());
                     }
                     ScopeAction::AbortDraft(draft) => {
                         self.draft(DraftOp::Abort, vec![draft]);

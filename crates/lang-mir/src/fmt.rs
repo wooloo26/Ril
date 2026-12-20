@@ -202,7 +202,11 @@ fn fmt_function(out: &mut String, program: &Program, idx: usize, func: &Function
     let _ = writeln!(
         out,
         "fn f{} @{} (arity={}, regs={}, slots={}){attr_str} {{",
-        idx, func.symbol, func.arity, func.registers, func.stack_slots
+        idx,
+        func.symbol,
+        func.arity,
+        func.registers,
+        func.stack_slots.len()
     );
     for (bid, block) in func.blocks.iter().enumerate() {
         let params: Vec<String> = block
@@ -266,7 +270,7 @@ fn fmt_function(out: &mut String, program: &Program, idx: usize, func: &Function
                             .map_or("?", |f| f.symbol.as_str());
                         format!("f{} @{sym}[env=r{}]", function.0, environment.0)
                     }
-                    Target::Runtime(sym) => format!("rt::{sym}"),
+                    Target::Runtime(op) => format!("rt::{}", op.symbol()),
                     Target::Draft(op) => format!("draft::{}", op.symbol()),
                     Target::Indirect {
                         address,

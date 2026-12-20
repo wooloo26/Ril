@@ -14,7 +14,7 @@ use lang_source::diag::Diagnostic;
 use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 
-pub use opt::runtime_is_nounwind;
+pub use lang_abi::ops::RuntimeOp;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct LowerOptions {
@@ -155,24 +155,24 @@ pub enum IntBinOp {
 }
 
 impl IntBinOp {
-    pub const fn slow_symbol(self) -> &'static str {
+    pub const fn slow_op(self) -> RuntimeOp {
         match self {
-            Self::Add => "lrt_int_add",
-            Self::Sub => "lrt_int_sub",
-            Self::Mul => "lrt_int_mul",
-            Self::Div => "lrt_int_div",
-            Self::Rem => "lrt_int_rem",
-            Self::BitAnd => "lrt_int_and",
-            Self::BitOr => "lrt_int_or",
-            Self::BitXor => "lrt_int_xor",
-            Self::Shl => "lrt_int_shl",
-            Self::Shr => "lrt_int_shr",
-            Self::Eq => "lrt_equal",
-            Self::Ne => "lrt_not_equal",
-            Self::Lt => "lrt_lt",
-            Self::Le => "lrt_le",
-            Self::Gt => "lrt_gt",
-            Self::Ge => "lrt_ge",
+            Self::Add => RuntimeOp::IntAdd,
+            Self::Sub => RuntimeOp::IntSub,
+            Self::Mul => RuntimeOp::IntMul,
+            Self::Div => RuntimeOp::IntDiv,
+            Self::Rem => RuntimeOp::IntRem,
+            Self::BitAnd => RuntimeOp::IntAnd,
+            Self::BitOr => RuntimeOp::IntOr,
+            Self::BitXor => RuntimeOp::IntXor,
+            Self::Shl => RuntimeOp::IntShl,
+            Self::Shr => RuntimeOp::IntShr,
+            Self::Eq => RuntimeOp::Equal,
+            Self::Ne => RuntimeOp::NotEqual,
+            Self::Lt => RuntimeOp::Lt,
+            Self::Le => RuntimeOp::Le,
+            Self::Gt => RuntimeOp::Gt,
+            Self::Ge => RuntimeOp::Ge,
         }
     }
 
@@ -222,10 +222,10 @@ pub enum IntUnaryOp {
 }
 
 impl IntUnaryOp {
-    pub const fn slow_symbol(self) -> &'static str {
+    pub const fn slow_op(self) -> RuntimeOp {
         match self {
-            Self::Neg => "lrt_neg",
-            Self::BitNot => "lrt_bit_not",
+            Self::Neg => RuntimeOp::Neg,
+            Self::BitNot => RuntimeOp::BitNot,
         }
     }
 }
@@ -312,27 +312,6 @@ mod serde_arc_bytes {
     }
 }
 
-mod serde_runtime_sym {
-    use std::{
-        collections::HashSet,
-        sync::{Mutex, OnceLock},
-    };
-
-    pub(super) fn intern(name: String) -> &'static str {
-        static INTERNER: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-        let table = INTERNER.get_or_init(|| Mutex::new(HashSet::new()));
-        let mut guard = table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(&existing) = guard.get(name.as_str()) {
-            return existing;
-        }
-        let leaked: &'static str = Box::leak(name.into_boxed_str());
-        guard.insert(leaked);
-        leaked
-    }
-}
-
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct ConstBlob {
     pub sha256: [u8; 32],
@@ -381,7 +360,7 @@ pub struct Function {
     pub arity: usize,
     pub registers: usize,
     pub reg_types: Vec<MirTy>,
-    pub stack_slots: usize,
+    pub stack_slots: Vec<MirTy>,
     pub inline_always: bool,
     pub nounwind: bool,
     pub blocks: Vec<Block>,
@@ -541,57 +520,19 @@ impl Instruction {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Target {
     Function(FunctionId),
     FunctionWithEnv {
         function: FunctionId,
         environment: Register,
     },
-    Runtime(&'static str),
+    Runtime(RuntimeOp),
     Draft(DraftOp),
     Indirect {
         address: Register,
         environment: Register,
     },
-}
-
-impl<'de> Deserialize<'de> for Target {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        enum TargetWire {
-            Function(FunctionId),
-            FunctionWithEnv {
-                function: FunctionId,
-                environment: Register,
-            },
-            Runtime(String),
-            Draft(DraftOp),
-            Indirect {
-                address: Register,
-                environment: Register,
-            },
-        }
-        Ok(match TargetWire::deserialize(deserializer)? {
-            TargetWire::Function(id) => Self::Function(id),
-            TargetWire::FunctionWithEnv {
-                function,
-                environment,
-            } => Self::FunctionWithEnv {
-                function,
-                environment,
-            },
-            TargetWire::Runtime(name) => Self::Runtime(serde_runtime_sym::intern(name)),
-            TargetWire::Draft(op) => Self::Draft(op),
-            TargetWire::Indirect {
-                address,
-                environment,
-            } => Self::Indirect {
-                address,
-                environment,
-            },
-        })
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -707,39 +648,39 @@ impl DraftOp {
 }
 
 pub trait IntLowering {
-    fn binary(&self, operator: &str) -> Option<&'static str>;
-    fn unary(&self, operator: &str) -> Option<&'static str>;
+    fn binary(&self, operator: &str) -> Option<RuntimeOp>;
+    fn unary(&self, operator: &str) -> Option<RuntimeOp>;
 }
 
 pub struct ManagedInt;
 
 impl IntLowering for ManagedInt {
-    fn binary(&self, operator: &str) -> Option<&'static str> {
+    fn binary(&self, operator: &str) -> Option<RuntimeOp> {
         Some(match operator {
-            "+" => "lrt_int_add",
-            "-" => "lrt_int_sub",
-            "*" => "lrt_int_mul",
-            "/" => "lrt_int_div",
-            "%" => "lrt_int_rem",
-            "&" => "lrt_int_and",
-            "|" => "lrt_int_or",
-            "^" => "lrt_int_xor",
-            "<<" => "lrt_int_shl",
-            ">>" => "lrt_int_shr",
-            "==" => "lrt_equal",
-            "!=" => "lrt_not_equal",
-            "<" => "lrt_lt",
-            "<=" => "lrt_le",
-            ">" => "lrt_gt",
-            ">=" => "lrt_ge",
+            "+" => RuntimeOp::IntAdd,
+            "-" => RuntimeOp::IntSub,
+            "*" => RuntimeOp::IntMul,
+            "/" => RuntimeOp::IntDiv,
+            "%" => RuntimeOp::IntRem,
+            "&" => RuntimeOp::IntAnd,
+            "|" => RuntimeOp::IntOr,
+            "^" => RuntimeOp::IntXor,
+            "<<" => RuntimeOp::IntShl,
+            ">>" => RuntimeOp::IntShr,
+            "==" => RuntimeOp::Equal,
+            "!=" => RuntimeOp::NotEqual,
+            "<" => RuntimeOp::Lt,
+            "<=" => RuntimeOp::Le,
+            ">" => RuntimeOp::Gt,
+            ">=" => RuntimeOp::Ge,
             _ => return None,
         })
     }
-    fn unary(&self, operator: &str) -> Option<&'static str> {
+    fn unary(&self, operator: &str) -> Option<RuntimeOp> {
         Some(match operator {
-            "-" => "lrt_neg",
-            "!" => "lrt_not",
-            "~" => "lrt_bit_not",
+            "-" => RuntimeOp::Neg,
+            "!" => RuntimeOp::Not,
+            "~" => RuntimeOp::BitNot,
             _ => return None,
         })
     }

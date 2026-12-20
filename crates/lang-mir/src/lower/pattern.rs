@@ -48,7 +48,7 @@ impl Builder<'_, '_> {
                 let expected = ty::literal(syntax)
                     .map_err(|_| self.unsupported(node.span, "invalid pattern literal"))?;
                 let expected = self.constant(&expected, node.span)?;
-                let equal = self.runtime("lrt_equal", vec![value, expected]);
+                let equal = self.runtime(RuntimeOp::Equal, vec![value, expected]);
                 self.terminate(Terminator::Branch {
                     condition: equal,
                     yes,
@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
                 self.current = Some(entry);
                 let target = if self.lookup_packed_tuple_pattern(node.span) {
                     let key = self.integer("0");
-                    self.runtime("lrt_load", vec![value, key])
+                    self.runtime(RuntimeOp::Load, vec![value, key])
                 } else {
                     value
                 };
@@ -125,14 +125,14 @@ impl Builder<'_, '_> {
                         {
                             let idx = self.instruction(Instruction::RawU64(slot as u64));
                             if is_f64 {
-                                let raw = self.runtime("lrt_record_get_f64", vec![value, idx]);
+                                let raw = self.runtime(RuntimeOp::RecordGetF64, vec![value, idx]);
                                 self.instruction(Instruction::BoxF64(raw))
                             } else {
-                                self.runtime("lrt_record_get", vec![value, idx])
+                                self.runtime(RuntimeOp::RecordGet, vec![value, idx])
                             }
                         } else {
                             let key = self.string(&item.name.value);
-                            self.runtime("lrt_load", vec![value, key])
+                            self.runtime(RuntimeOp::Load, vec![value, key])
                         };
                         let next = self.block(0);
                         self.test_pattern(pattern, field, next, no)?;
@@ -242,7 +242,7 @@ impl Builder<'_, '_> {
             .unwrap_or(0);
         for (index, &item) in before.iter().enumerate() {
             let key = self.integer(&index.to_string());
-            let slot = self.runtime("lrt_load", vec![value, key]);
+            let slot = self.runtime(RuntimeOp::Load, vec![value, key]);
             let next = self.block(0);
             self.test_pattern(item, slot, next, no)?;
             self.current = Some(next);
@@ -250,7 +250,7 @@ impl Builder<'_, '_> {
         let tail_start = before.len() + skipped;
         for (j, &item) in after.iter().enumerate() {
             let key = self.integer(&(tail_start + j).to_string());
-            let slot = self.runtime("lrt_load", vec![value, key]);
+            let slot = self.runtime(RuntimeOp::Load, vec![value, key]);
             let next = self.block(0);
             self.test_pattern(item, slot, next, no)?;
             self.current = Some(next);
@@ -266,13 +266,13 @@ impl Builder<'_, '_> {
             .unwrap_or(0);
         for (index, &item) in before.iter().enumerate() {
             let key = self.integer(&index.to_string());
-            let next = self.runtime("lrt_load", vec![value, key]);
+            let next = self.runtime(RuntimeOp::Load, vec![value, key]);
             self.bind(item, next)?;
         }
         let tail_start = before.len() + skipped;
         for (j, &item) in after.iter().enumerate() {
             let key = self.integer(&(tail_start + j).to_string());
-            let next = self.runtime("lrt_load", vec![value, key]);
+            let next = self.runtime(RuntimeOp::Load, vec![value, key]);
             self.bind(item, next)?;
         }
         Ok(())
@@ -354,7 +354,7 @@ impl Builder<'_, '_> {
             Pattern::Constructor(_, Some(items)) => {
                 let target = if self.lookup_packed_tuple_pattern(node.span) {
                     let key = self.integer("0");
-                    self.runtime("lrt_load", vec![value, key])
+                    self.runtime(RuntimeOp::Load, vec![value, key])
                 } else {
                     value
                 };

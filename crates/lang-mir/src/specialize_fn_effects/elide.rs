@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use crate::{BlockId, Function, FunctionId, Program, Register, Target, Terminator};
+use crate::{BlockId, Function, FunctionId, Program, Register, RuntimeOp, Target, Terminator};
 
 use super::{
     EffectSummary,
@@ -36,7 +36,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
             continue;
         };
         let Some(Terminator::Invoke {
-            target: Target::Runtime(sym @ ("lrt_handler_push_fn" | "lrt_handler_push_fn_frame")),
+            target: Target::Runtime(op @ (RuntimeOp::HandlerPushFn | RuntimeOp::HandlerPushFnFrame)),
             arguments,
             normal,
             keep_result,
@@ -53,7 +53,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
             continue;
         }
         if let FrameKind::Known { ops, .. } =
-            decode_pushed_frame(bid, sym, arguments, &known, summary)
+            decode_pushed_frame(bid, *op, arguments, &known, summary)
             && !ops.is_empty()
         {
             push_candidates.push((bid, ops.keys().copied().collect(), *normal, *keep_result));
@@ -92,10 +92,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                 unwind,
                 ..
             } => {
-                let may_unwind = !matches!(
-                    target,
-                    Target::Runtime(sym) if crate::opt::runtime_is_nounwind(sym)
-                );
+                let may_unwind = !matches!(target, Target::Runtime(op) if op.is_nounwind());
                 if may_unwind {
                     incoming_states
                         .entry(*unwind)
@@ -104,16 +101,16 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                 }
                 let normal_state = match target {
                     Target::Runtime(
-                        sym @ ("lrt_handler_push_fn" | "lrt_handler_push_fn_frame"),
+                        op @ (RuntimeOp::HandlerPushFn | RuntimeOp::HandlerPushFnFrame),
                     ) => match state {
                         StackState::Known(stack) => {
                             let mut next = stack.clone();
-                            next.push(decode_pushed_frame(bid, sym, arguments, &known, summary));
+                            next.push(decode_pushed_frame(bid, *op, arguments, &known, summary));
                             StackState::Known(next)
                         }
                         other => other.clone(),
                     },
-                    Target::Runtime("lrt_handler_pop") => match state {
+                    Target::Runtime(RuntimeOp::HandlerPop) => match state {
                         StackState::Known(stack) => {
                             let mut next = stack.clone();
                             if next.pop().is_some() {
@@ -183,7 +180,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                     ..
                 } => {
                     match target {
-                        Target::Runtime("lrt_handler_pop") => {
+                        Target::Runtime(RuntimeOp::HandlerPop) => {
                             if stack.last().is_some_and(|f| f.push_block() == push_block) {
                                 if func
                                     .blocks
@@ -221,17 +218,16 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                             continue;
                         }
                         Target::Runtime(
-                            "lrt_call_fn_handler0"
-                            | "lrt_call_fn_handler1"
-                            | "lrt_call_fn_handler2"
-                            | "lrt_handler_enter_fn"
-                            | "lrt_with_ctl"
-                            | "lrt_with_ctl_fast"
-                            | "lrt_perform_ctl"
-                            | "lrt_perform_ctl0"
-                            | "lrt_perform_ctl1"
-                            | "lrt_perform_ctl2"
-                            | "lrt_recover",
+                            RuntimeOp::CallFnHandler0
+                            | RuntimeOp::CallFnHandler1
+                            | RuntimeOp::CallFnHandler2
+                            | RuntimeOp::HandlerEnterFn
+                            | RuntimeOp::WithCtl
+                            | RuntimeOp::WithCtlFast
+                            | RuntimeOp::PerformCtl
+                            | RuntimeOp::PerformCtl0
+                            | RuntimeOp::PerformCtl1
+                            | RuntimeOp::PerformCtl2,
                         )
                         | Target::Indirect { .. } => {
                             safe = false;
@@ -257,9 +253,9 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                             queue.push_back(*normal);
                             queue.push_back(*unwind);
                         }
-                        Target::Runtime(sym) => {
+                        Target::Runtime(op) => {
                             queue.push_back(*normal);
-                            if !crate::opt::runtime_is_nounwind(sym) {
+                            if !op.is_nounwind() {
                                 queue.push_back(*unwind);
                             }
                         }
@@ -314,7 +310,7 @@ fn eliminate_dead_write_only_arrays(func: &mut Function) {
         };
         match term {
             Terminator::Invoke {
-                target: Target::Runtime("lrt_array"),
+                target: Target::Runtime(RuntimeOp::ArrayNew),
                 arguments,
                 normal,
                 keep_result,
@@ -327,7 +323,7 @@ fn eliminate_dead_write_only_arrays(func: &mut Function) {
                 }
             }
             Terminator::Invoke {
-                target: Target::Runtime("lrt_append"),
+                target: Target::Runtime(RuntimeOp::Append),
                 arguments,
                 normal,
                 keep_result,

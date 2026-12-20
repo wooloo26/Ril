@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use cranelift_codegen::ir::{self, InstBuilder as _, Value, types};
 use cranelift_frontend::FunctionBuilder;
+use lang_abi::ops::InlineKind;
 use lang_mir::{BlockId, Instruction, MirTy, Register, Target, Terminator};
 
 use super::{Result, diagnostic};
@@ -25,11 +26,18 @@ enum SafepointKind {
 /// Registers live across any hot safepoint are spilled eagerly at their definition site
 /// (`reg_offset`); registers live *only* across inline cold-path safepoints skip def-site
 /// spills and are instead spilled lazily inside those cold `slow_block`s (`cold_spills`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SlotLoc {
+    Gc(i32),
+    Raw(i32, ir::Type),
+}
+
 pub(super) struct RootLayout {
     hot_reg_slot: Vec<Option<i32>>,
     cold_spills: HashMap<ColdSite, Vec<(Register, i32)>>,
-    stack_slot_base: usize,
+    stack_slot_locs: Vec<SlotLoc>,
     pub(super) total_slots: usize,
+    pub(super) raw_slots: usize,
 }
 
 impl RootLayout {
@@ -256,13 +264,31 @@ impl RootLayout {
                 cold_spills.insert(site, spills);
             }
         }
-        let stack_slot_base = num_colors;
-        let total_slots = num_colors + function.stack_slots;
+        let mut gc_slot_idx = num_colors;
+        let mut raw_slot_idx = 0usize;
+        let mut stack_slot_locs = Vec::with_capacity(function.stack_slots.len());
+        for &ty in &function.stack_slots {
+            if ty.is_gc_managed() {
+                let offset = i32::try_from(16 + gc_slot_idx * 8).unwrap_or(0);
+                gc_slot_idx += 1;
+                stack_slot_locs.push(SlotLoc::Gc(offset));
+            } else {
+                let offset = i32::try_from(raw_slot_idx * 8).unwrap_or(0);
+                let clif_ty = if ty == MirTy::RawF64 {
+                    types::F64
+                } else {
+                    types::I64
+                };
+                raw_slot_idx += 1;
+                stack_slot_locs.push(SlotLoc::Raw(offset, clif_ty));
+            }
+        }
         Self {
             hot_reg_slot,
             cold_spills,
-            stack_slot_base,
-            total_slots,
+            stack_slot_locs,
+            total_slots: gc_slot_idx,
+            raw_slots: raw_slot_idx,
         }
     }
 
@@ -274,8 +300,11 @@ impl RootLayout {
         self.cold_spills.get(&site).map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn stack_offset(&self, slot: usize) -> Result<i32> {
-        i32::try_from(16 + (self.stack_slot_base + slot) * 8).map_err(diagnostic)
+    pub(super) fn stack_loc(&self, slot: usize) -> Result<SlotLoc> {
+        self.stack_slot_locs
+            .get(slot)
+            .copied()
+            .ok_or_else(|| diagnostic(format!("invalid MIR stack slot {slot}")))
     }
 }
 
@@ -303,8 +332,8 @@ pub(super) fn compute_fn_may_alloc(program: &lang_mir::Program) -> Vec<bool> {
                             edges.push(callee.0);
                         }
                     }
-                    Target::Runtime(name) => {
-                        if runtime_may_alloc(name) {
+                    Target::Runtime(op) => {
+                        if op.may_alloc() {
                             allocs = true;
                         }
                     }
@@ -348,63 +377,22 @@ pub(super) fn target_can_unwind(target: &Target, fn_nounwind: &[bool]) -> bool {
         Target::Function(id) | Target::FunctionWithEnv { function: id, .. } => {
             !fn_nounwind.get(id.0).copied().unwrap_or(false)
         }
-        Target::Runtime(name) => !lang_mir::runtime_is_nounwind(name),
+        Target::Runtime(op) => !op.is_nounwind(),
         Target::Indirect { .. } | Target::Draft(_) => true,
     }
 }
 
-fn runtime_may_alloc(name: &str) -> bool {
-    !matches!(
-        name,
-        "lrt_is_tag"
-            | "lrt_is_tag_id"
-            | "lrt_register_tag"
-            | "lrt_register_shape"
-            | "lrt_f64_unbox"
-            | "lrt_to_f64_raw"
-            | "lrt_f64_rem_raw"
-            | "lrt_f64_array_get"
-            | "lrt_record_get_f64"
-            | "lrt_len"
-            | "lrt_closure_address"
-            | "lrt_closure_environment"
-            | "lrt_handler_pop"
-            | "lrt_handler_enter_fn"
-            | "lrt_handler_leave_fn"
-            | "lrt_cleanup_enter"
-            | "lrt_cleanup_leave"
-            | "lrt_write_barrier"
-            | "lrt_array_swap"
-            | "lrt_map_contains"
-            | "lrt_str_starts_with"
-            | "lrt_str_ends_with"
-            | "lrt_print"
-            | "lrt_eprint"
-    )
-}
-
-fn is_inline_cold_runtime(name: &str, arity: usize) -> bool {
-    matches!(
-        (name, arity),
-        ("lrt_record_get" | "lrt_array_get", 2)
-            | (
-                "lrt_record_set" | "lrt_record_set_f64" | "lrt_array_set" | "lrt_f64_array_set",
-                3
-            )
-    )
-}
-
 fn target_safepoint_kind(
     target: &Target,
-    arity: usize,
+    _arity: usize,
     cleanup: bool,
     fn_may_alloc: &[bool],
 ) -> SafepointKind {
     match target {
-        Target::Runtime(name) => {
-            if !runtime_may_alloc(name) {
+        Target::Runtime(op) => {
+            if !op.may_alloc() {
                 SafepointKind::None
-            } else if !cleanup && is_inline_cold_runtime(name, arity) {
+            } else if !cleanup && op.inline_kind() == InlineKind::ColdSafepoint {
                 SafepointKind::Cold
             } else {
                 SafepointKind::Hot

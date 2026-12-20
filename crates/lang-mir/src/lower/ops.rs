@@ -72,21 +72,23 @@ impl Builder<'_, '_> {
                     Destination::Local(slot) => self.read(slot, node.span)?,
                     Destination::RecordField(base, slot, true) => {
                         let idx = self.instruction(Instruction::RawU64(slot as u64));
-                        let raw = self.runtime("lrt_record_get_f64", vec![base, idx]);
+                        let raw = self.runtime(RuntimeOp::RecordGetF64, vec![base, idx]);
                         self.instruction(Instruction::BoxF64(raw))
                     }
                     Destination::RecordField(base, slot, false) => {
                         let idx = self.instruction(Instruction::RawU64(slot as u64));
-                        self.runtime("lrt_record_get", vec![base, idx])
+                        self.runtime(RuntimeOp::RecordGet, vec![base, idx])
                     }
                     Destination::FloatArrayElement(base, idx) => {
-                        let raw = self.runtime("lrt_f64_array_get", vec![base, idx]);
+                        let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![base, idx]);
                         self.instruction(Instruction::BoxF64(raw))
                     }
                     Destination::ArrayElement(base, idx) => {
-                        self.runtime("lrt_array_get", vec![base, idx])
+                        self.runtime(RuntimeOp::ArrayGet, vec![base, idx])
                     }
-                    Destination::Object(base, key) => self.runtime("lrt_load", vec![base, key]),
+                    Destination::Object(base, key) => {
+                        self.runtime(RuntimeOp::Load, vec![base, key])
+                    }
                 })
             };
             let lhs_is_f64 = self.is_f64_expr(left);
@@ -105,7 +107,7 @@ impl Builder<'_, '_> {
                 } else if lhs_is_f64 && token == "%" {
                     let a = self.instruction(Instruction::UnboxF64(current));
                     let b = self.instruction(Instruction::UnboxF64(right));
-                    let res = self.runtime("lrt_f64_rem_raw", vec![a, b]);
+                    let res = self.runtime(RuntimeOp::F64RemRaw, vec![a, b]);
                     self.instruction(Instruction::BoxF64(res))
                 } else if let Some(op) = IntBinOp::from_token(token)
                     && (op != IntBinOp::Shl
@@ -129,7 +131,7 @@ impl Builder<'_, '_> {
                         && let Some(&cell) = self.locals.get(&slot)
                     {
                         let key = self.integer("0");
-                        self.runtime("lrt_store", vec![cell, key, right]);
+                        self.runtime(RuntimeOp::Store, vec![cell, key, right]);
                     } else {
                         self.locals.insert(slot, right);
                     }
@@ -137,21 +139,21 @@ impl Builder<'_, '_> {
                 Destination::RecordField(base, slot, true) => {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     let raw = self.instruction(Instruction::UnboxF64(right));
-                    self.runtime("lrt_record_set_f64", vec![base, idx, raw]);
+                    self.runtime(RuntimeOp::RecordSetF64, vec![base, idx, raw]);
                 }
                 Destination::RecordField(base, slot, false) => {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
-                    self.runtime("lrt_record_set", vec![base, idx, right]);
+                    self.runtime(RuntimeOp::RecordSet, vec![base, idx, right]);
                 }
                 Destination::FloatArrayElement(base, idx) => {
                     let raw = self.instruction(Instruction::UnboxF64(right));
-                    self.runtime("lrt_f64_array_set", vec![base, idx, raw]);
+                    self.runtime(RuntimeOp::F64ArraySet, vec![base, idx, raw]);
                 }
                 Destination::ArrayElement(base, idx) => {
-                    self.runtime("lrt_array_set", vec![base, idx, right]);
+                    self.runtime(RuntimeOp::ArraySet, vec![base, idx, right]);
                 }
                 Destination::Object(base, key) => {
-                    self.runtime("lrt_store", vec![base, key, right]);
+                    self.runtime(RuntimeOp::Store, vec![base, key, right]);
                 }
             }
             return Ok(self.unit());
@@ -173,7 +175,7 @@ impl Builder<'_, '_> {
             if token == "%" {
                 let a = self.instruction(Instruction::UnboxF64(left));
                 let b = self.instruction(Instruction::UnboxF64(right));
-                let res = self.runtime("lrt_f64_rem_raw", vec![a, b]);
+                let res = self.runtime(RuntimeOp::F64RemRaw, vec![a, b]);
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
             if let Some(op) = FloatCmpOp::from_token(token) {
@@ -280,7 +282,7 @@ impl Builder<'_, '_> {
                 }
                 let key = self.expr(value)?;
                 let container = self.expr(*target_expr)?;
-                Ok(self.runtime("lrt_map_contains", vec![container, key]))
+                Ok(self.runtime(RuntimeOp::MapContains, vec![container, key]))
             }
         }
     }
@@ -309,7 +311,7 @@ impl Builder<'_, '_> {
         self.current = Some(early);
         let early_value = if op == "??" {
             let zero = self.integer("0");
-            self.runtime("lrt_load", vec![value, zero])
+            self.runtime(RuntimeOp::Load, vec![value, zero])
         } else {
             value
         };
@@ -346,20 +348,28 @@ impl Builder<'_, '_> {
             };
             let inclusive = self.boolean(inclusive);
             Ok(self.runtime(
-                if safe { "lrt_safe_slice" } else { "lrt_slice" },
+                if safe {
+                    RuntimeOp::SafeSlice
+                } else {
+                    RuntimeOp::Slice
+                },
                 vec![base, start, end, inclusive],
             ))
         } else {
             let key = self.expr(index)?;
             if !safe && is_f64_arr {
-                let raw = self.runtime("lrt_f64_array_get", vec![base, key]);
+                let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![base, key]);
                 return Ok(self.instruction(Instruction::BoxF64(raw)));
             }
             if !safe && is_arr {
-                return Ok(self.runtime("lrt_array_get", vec![base, key]));
+                return Ok(self.runtime(RuntimeOp::ArrayGet, vec![base, key]));
             }
             Ok(self.runtime(
-                if safe { "lrt_safe_load" } else { "lrt_load" },
+                if safe {
+                    RuntimeOp::SafeLoad
+                } else {
+                    RuntimeOp::Load
+                },
                 vec![base, key],
             ))
         }
@@ -390,14 +400,14 @@ impl Builder<'_, '_> {
                     {
                         let idx = self.instruction(Instruction::RawU64(slot as u64));
                         value = if is_f64 {
-                            let raw = self.runtime("lrt_record_get_f64", vec![value, idx]);
+                            let raw = self.runtime(RuntimeOp::RecordGetF64, vec![value, idx]);
                             self.instruction(Instruction::BoxF64(raw))
                         } else {
-                            self.runtime("lrt_record_get", vec![value, idx])
+                            self.runtime(RuntimeOp::RecordGet, vec![value, idx])
                         };
                     } else {
                         let key = self.member_key(member)?;
-                        value = self.runtime("lrt_load", vec![value, key]);
+                        value = self.runtime(RuntimeOp::Load, vec![value, key]);
                     }
                 }
                 Expr::Index { index, safe, .. } => {
@@ -453,7 +463,7 @@ impl Builder<'_, '_> {
         self.join_with(join, names, option);
         self.current = Some(present);
         let zero = self.integer("0");
-        self.runtime("lrt_load", vec![option, zero])
+        self.runtime(RuntimeOp::Load, vec![option, zero])
     }
 
     pub(super) fn static_expr(&self, expr: ExprId) -> Option<Value> {

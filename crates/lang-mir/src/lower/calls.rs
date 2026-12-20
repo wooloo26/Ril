@@ -6,7 +6,7 @@ use lang_syntax::syntax::{Argument, Expr, ExprId, Parameter};
 use lang_ty::{Ty, Value};
 
 use super::{Builder, Result, Work};
-use crate::{Instruction, Register, Target};
+use crate::{Instruction, Register, RuntimeOp, Target};
 
 impl Builder<'_, '_> {
     pub(super) fn wrap(
@@ -65,7 +65,7 @@ impl Builder<'_, '_> {
             let args = self.indirect_arguments(callee_span, args, span)?;
             if self.is_ctl_callable(callee_span) {
                 let arg = args.first().copied().unwrap_or_else(|| self.unit());
-                return Ok(self.runtime("lrt_resume_ctl", vec![value, arg]));
+                return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![value, arg]));
             }
             return Ok(self.invoke_closure(value, args));
         };
@@ -105,7 +105,7 @@ impl Builder<'_, '_> {
             let closure = self.read(id, span)?;
             if self.is_ctl_callable(callee_span) {
                 let arg = args.first().copied().unwrap_or_else(|| self.unit());
-                return Ok(self.runtime("lrt_resume_ctl", vec![closure, arg]));
+                return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![closure, arg]));
             }
             return Ok(self.invoke_closure(closure, args));
         }
@@ -127,7 +127,7 @@ impl Builder<'_, '_> {
                 args = (0..arity)
                     .map(|index| {
                         let index = self.integer(&index.to_string());
-                        self.runtime("lrt_load", vec![tuple, index])
+                        self.runtime(RuntimeOp::Load, vec![tuple, index])
                     })
                     .collect();
             }
@@ -181,9 +181,9 @@ impl Builder<'_, '_> {
         if self.global.typed.hir.is_ctl_operation(id) {
             if !self.global.typed.hir.is_abort_only_ctl_operation(id) {
                 match args.as_slice() {
-                    [] => return self.runtime("lrt_perform_ctl0", vec![key]),
-                    [a0] => return self.runtime("lrt_perform_ctl1", vec![key, *a0]),
-                    [a0, a1] => return self.runtime("lrt_perform_ctl2", vec![key, *a0, *a1]),
+                    [] => return self.runtime(RuntimeOp::PerformCtl0, vec![key]),
+                    [a0] => return self.runtime(RuntimeOp::PerformCtl1, vec![key, *a0]),
+                    [a0, a1] => return self.runtime(RuntimeOp::PerformCtl2, vec![key, *a0, *a1]),
                     _ => {}
                 }
             }
@@ -192,19 +192,19 @@ impl Builder<'_, '_> {
             } else {
                 self.build_tuple(args)
             };
-            return self.runtime("lrt_perform_ctl", vec![key, packed]);
+            return self.runtime(RuntimeOp::PerformCtl, vec![key, packed]);
         }
         match args.as_slice() {
-            [] => return self.runtime("lrt_call_fn_handler0", vec![key]),
-            [a0] => return self.runtime("lrt_call_fn_handler1", vec![key, *a0]),
-            [a0, a1] => return self.runtime("lrt_call_fn_handler2", vec![key, *a0, *a1]),
+            [] => return self.runtime(RuntimeOp::CallFnHandler0, vec![key]),
+            [a0] => return self.runtime(RuntimeOp::CallFnHandler1, vec![key, *a0]),
+            [a0, a1] => return self.runtime(RuntimeOp::CallFnHandler2, vec![key, *a0, *a1]),
             _ => {}
         }
-        let handler = self.runtime("lrt_handler_enter_fn", vec![key]);
+        let handler = self.runtime(RuntimeOp::HandlerEnterFn, vec![key]);
         self.scopes.push(super::ScopeAction::LeaveFnHandler);
         let result = self.invoke_closure(handler, args);
         self.scopes.pop();
-        self.runtime("lrt_handler_leave_fn", Vec::new());
+        self.runtime(RuntimeOp::HandlerLeaveFn, Vec::new());
         result
     }
 

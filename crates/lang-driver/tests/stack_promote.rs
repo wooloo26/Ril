@@ -76,26 +76,22 @@ fn main() @io -> () {
 
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
-    let base_mir = format!(
-        "{:#?}",
-        Driver
-            .with_options(CompileOptions {
-                opt_stack_promote: false,
-                ..CompileOptions::default()
-            })
-            .lower(&pkg)
-            .unwrap()
-    );
-    let opt_mir = format!(
-        "{:#?}",
-        Driver
-            .with_options(CompileOptions {
-                opt_stack_promote: true,
-                ..CompileOptions::default()
-            })
-            .lower(&pkg)
-            .unwrap()
-    );
+    let base_mir = Driver
+        .with_options(CompileOptions {
+            opt_stack_promote: false,
+            ..CompileOptions::default()
+        })
+        .lower(&pkg)
+        .unwrap()
+        .format_pretty();
+    let opt_mir = Driver
+        .with_options(CompileOptions {
+            opt_stack_promote: true,
+            ..CompileOptions::default()
+        })
+        .lower(&pkg)
+        .unwrap()
+        .format_pretty();
     assert!(base_mir.contains("lrt_record"));
     assert!(base_mir.contains("lrt_tuple"));
     assert!(base_mir.contains("lrt_array"));
@@ -154,6 +150,49 @@ fn main() @io -> () {
 }
 "#;
     check_aot_equivalence(source, "70:step_4:iter_2:9:15:15\n").unwrap();
+}
+
+#[test]
+fn f64_field_record_promotes_to_untraced_raw_stack_slots_under_gc_stress() {
+    let source = r#"
+use std/io
+type Vec2 = .{ var x: f64, var y: f64, label: str }
+fn main() @io -> () {
+    with Io::with_host
+    let mut v = Vec2.{ x: 1.5, y: 2.25, label: "ok" }
+    recur 0..20 as i..end {
+        if i < end {
+            let tmp = "step_{i}"
+            v.x = v.x + 0.5
+            v.y = v.y * 1.0 + 0.25
+            let _ = tmp
+            recur((i + 1)..end)
+        }
+    }
+    Io::println("{v.label}:{v.x}:{v.y}")
+}
+"#;
+    check_aot_equivalence(source, "ok:11.5:7.25\n").unwrap();
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let base_mir = Driver
+        .with_options(CompileOptions {
+            opt_stack_promote: false,
+            ..CompileOptions::default()
+        })
+        .lower(&pkg)
+        .unwrap()
+        .format_pretty();
+    let opt_mir = Driver
+        .with_options(CompileOptions {
+            opt_stack_promote: true,
+            ..CompileOptions::default()
+        })
+        .lower(&pkg)
+        .unwrap()
+        .format_pretty();
+    assert!(base_mir.contains("lrt_record"), "{base_mir}");
+    assert!(!opt_mir.contains("lrt_record"), "{opt_mir}");
 }
 
 #[test]

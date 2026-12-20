@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use crate::{BlockId, Function, FunctionId, Instruction, Register, Target, Terminator};
+use crate::{BlockId, Function, FunctionId, Instruction, Register, RuntimeOp, Target, Terminator};
 
 use super::{EffectSummary, collect_const_u64};
 
@@ -83,15 +83,15 @@ impl KnownValues {
             if let Some(term) = &block.terminator {
                 match term {
                     Terminator::Invoke {
-                        target: Target::Runtime(sym),
+                        target: Target::Runtime(op),
                         arguments,
                         ..
-                    } => match (*sym, arguments.as_slice()) {
-                        ("lrt_record_get", [rec, _idx]) => {
+                    } => match (*op, arguments.as_slice()) {
+                        (RuntimeOp::RecordGet, [rec, _idx]) => {
                             // Reading a record field is fine for `rec`.
                             let _ = rec;
                         }
-                        ("lrt_record_set", [rec, idx_r, val_r]) => {
+                        (RuntimeOp::RecordSet, [rec, idx_r, val_r]) => {
                             let slot = const_u64.get(idx_r).and_then(|&v| usize::try_from(v).ok());
                             rec_set_blocks
                                 .entry(*rec)
@@ -101,7 +101,7 @@ impl KnownValues {
                             tuple_bad_use.insert(*rec);
                             array_bad_use.insert(*rec);
                         }
-                        ("lrt_append", [col, item]) => {
+                        (RuntimeOp::Append, [col, item]) => {
                             // Appending to an array during construction is fine for `col`,
                             // while `item` escapes into `col`.
                             rec_bad_use.insert(*col);
@@ -110,7 +110,7 @@ impl KnownValues {
                             tuple_bad_use.insert(*item);
                             array_bad_use.insert(*item);
                         }
-                        ("lrt_store", [col, idx_r, item]) => {
+                        (RuntimeOp::Store, [col, idx_r, item]) => {
                             // Initializing a tuple slot via `lrt_store` before closure capture is fine for `col`.
                             rec_bad_use.insert(*col);
                             rec_bad_use.insert(*idx_r);
@@ -121,14 +121,14 @@ impl KnownValues {
                             array_bad_use.insert(*idx_r);
                             array_bad_use.insert(*item);
                         }
-                        ("lrt_closure", [addr_r, arity_r, env_r]) => {
+                        (RuntimeOp::Closure, [addr_r, arity_r, env_r]) => {
                             rec_bad_use.insert(*addr_r);
                             rec_bad_use.insert(*arity_r);
                             rec_bad_use.insert(*env_r);
                             // Passing `env_r` to `lrt_closure` does NOT mutate `env_r`!
                             array_bad_use.insert(*env_r);
                         }
-                        ("lrt_handler_push_fn_frame", [entries_r]) => {
+                        (RuntimeOp::HandlerPushFnFrame, [entries_r]) => {
                             rec_bad_use.insert(*entries_r);
                             tuple_bad_use.insert(*entries_r);
                             // `lrt_handler_push_fn_frame` only reads `entries_r`.
@@ -165,7 +165,7 @@ impl KnownValues {
                 continue;
             };
             let Some(Terminator::Invoke {
-                target: Target::Runtime(sym),
+                target: Target::Runtime(op),
                 arguments,
                 normal,
                 ..
@@ -177,8 +177,8 @@ impl KnownValues {
                 .blocks
                 .get(normal.0)
                 .and_then(|b| b.params.first().copied());
-            match (*sym, arguments.as_slice(), res) {
-                ("lrt_closure", [addr_r, arity_r, env_r], Some(clos_r)) => {
+            match (*op, arguments.as_slice(), res) {
+                (RuntimeOp::Closure, [addr_r, arity_r, env_r], Some(clos_r)) => {
                     tuple_frozen.insert(*env_r);
                     if let (Some(&fid), Some(&arity)) =
                         (fn_addrs.get(addr_r), const_u64.get(arity_r))
@@ -187,21 +187,23 @@ impl KnownValues {
                         known_closures.insert(clos_r, (fid, arity_usize, *env_r));
                     }
                 }
-                ("lrt_tuple1", [v0], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                (RuntimeOp::Tuple1, [v0], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
                     tuple_slots.insert(tup_r, vec![Some(*v0)]);
                 }
-                ("lrt_tuple2", [v0, v1], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                (RuntimeOp::Tuple2, [v0, v1], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
                     tuple_slots.insert(tup_r, vec![Some(*v0), Some(*v1)]);
                 }
-                ("lrt_tuple3", [v0, v1, v2], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                (RuntimeOp::Tuple3, [v0, v1, v2], Some(tup_r))
+                    if !tuple_bad_use.contains(&tup_r) =>
+                {
                     tuple_slots.insert(tup_r, vec![Some(*v0), Some(*v1), Some(*v2)]);
                 }
-                ("lrt_tuple4", [v0, v1, v2, v3], Some(tup_r))
+                (RuntimeOp::Tuple4, [v0, v1, v2, v3], Some(tup_r))
                     if !tuple_bad_use.contains(&tup_r) =>
                 {
                     tuple_slots.insert(tup_r, vec![Some(*v0), Some(*v1), Some(*v2), Some(*v3)]);
                 }
-                ("lrt_tuple_new", [len_r], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
+                (RuntimeOp::TupleNew, [len_r], Some(tup_r)) if !tuple_bad_use.contains(&tup_r) => {
                     if let Some(&len) = const_u64.get(len_r)
                         && let Ok(len_usize) = usize::try_from(len)
                         && len_usize <= 64
@@ -209,7 +211,7 @@ impl KnownValues {
                         tuple_slots.insert(tup_r, vec![None; len_usize]);
                     }
                 }
-                ("lrt_store", [col_r, idx_r, item_r], _) => {
+                (RuntimeOp::Store, [col_r, idx_r, item_r], _) => {
                     if tuple_frozen.contains(col_r) {
                         tuple_slots.remove(col_r);
                     } else if let Some(slots) = tuple_slots.get_mut(col_r) {
@@ -223,35 +225,35 @@ impl KnownValues {
                         }
                     }
                 }
-                ("lrt_array", [], Some(arr_r)) if !array_bad_use.contains(&arr_r) => {
+                (RuntimeOp::ArrayNew, [], Some(arr_r)) if !array_bad_use.contains(&arr_r) => {
                     array_items.insert(arr_r, Vec::new());
                 }
-                ("lrt_append", [col_r, item_r], _) => {
+                (RuntimeOp::Append, [col_r, item_r], _) => {
                     if let Some(items) = array_items.get_mut(col_r) {
                         items.push(*item_r);
                     }
                 }
-                ("lrt_record1", [_shape, v0], Some(rec_r))
+                (RuntimeOp::Record1, [_shape, v0], Some(rec_r))
                     if !rec_bad_use.contains(&rec_r) && !rec_set_blocks.contains_key(&rec_r) =>
                 {
                     record_fields.insert(rec_r, vec![Some(*v0)]);
                 }
-                ("lrt_record2", [_shape, v0, v1], Some(rec_r))
+                (RuntimeOp::Record2, [_shape, v0, v1], Some(rec_r))
                     if !rec_bad_use.contains(&rec_r) && !rec_set_blocks.contains_key(&rec_r) =>
                 {
                     record_fields.insert(rec_r, vec![Some(*v0), Some(*v1)]);
                 }
-                ("lrt_record3", [_shape, v0, v1, v2], Some(rec_r))
+                (RuntimeOp::Record3, [_shape, v0, v1, v2], Some(rec_r))
                     if !rec_bad_use.contains(&rec_r) && !rec_set_blocks.contains_key(&rec_r) =>
                 {
                     record_fields.insert(rec_r, vec![Some(*v0), Some(*v1), Some(*v2)]);
                 }
-                ("lrt_record4", [_shape, v0, v1, v2, v3], Some(rec_r))
+                (RuntimeOp::Record4, [_shape, v0, v1, v2, v3], Some(rec_r))
                     if !rec_bad_use.contains(&rec_r) && !rec_set_blocks.contains_key(&rec_r) =>
                 {
                     record_fields.insert(rec_r, vec![Some(*v0), Some(*v1), Some(*v2), Some(*v3)]);
                 }
-                ("lrt_record_new", [_shape, len_r], Some(rec_r))
+                (RuntimeOp::RecordNew, [_shape, len_r], Some(rec_r))
                     if !rec_bad_use.contains(&rec_r) =>
                 {
                     if let Some(&len) = const_u64.get(len_r)
@@ -261,7 +263,7 @@ impl KnownValues {
                         record_fields.insert(rec_r, vec![None; len_usize]);
                     }
                 }
-                ("lrt_record_set", [rec_r, idx_r, val_r], _) => {
+                (RuntimeOp::RecordSet, [rec_r, idx_r, val_r], _) => {
                     if record_read_seen.contains(rec_r) {
                         // Mutation after a read: invalidate this record.
                         record_fields.remove(rec_r);
@@ -278,7 +280,7 @@ impl KnownValues {
                         }
                     }
                 }
-                ("lrt_record_get", [rec_r, idx_r], Some(dst_r)) => {
+                (RuntimeOp::RecordGet, [rec_r, idx_r], Some(dst_r)) => {
                     record_read_seen.insert(*rec_r);
                     if let Some(slots) = record_fields.get(rec_r)
                         && let Some(&idx) = const_u64.get(idx_r)
@@ -430,13 +432,13 @@ impl StackState {
 
 pub(super) fn decode_pushed_frame(
     bid: BlockId,
-    sym: &str,
+    op: RuntimeOp,
     arguments: &[Register],
     known: &KnownValues,
     summary: &EffectSummary,
 ) -> FrameKind {
-    match (sym, arguments) {
-        ("lrt_handler_push_fn", [key_r, clos_r]) => {
+    match (op, arguments) {
+        (RuntimeOp::HandlerPushFn, [key_r, clos_r]) => {
             if let Some(&op_id) = known.const_u64.get(key_r) {
                 let entry = known
                     .known_closures
@@ -457,7 +459,7 @@ pub(super) fn decode_pushed_frame(
                 FrameKind::Opaque { push_block: bid }
             }
         }
-        ("lrt_handler_push_fn_frame", [entries_r]) => {
+        (RuntimeOp::HandlerPushFnFrame, [entries_r]) => {
             let Some(items) = known.array_items.get(entries_r) else {
                 return FrameKind::Opaque { push_block: bid };
             };
@@ -543,25 +545,22 @@ pub(super) fn analyze_stack_states(
                 // On unwind, a push has not taken effect; all other ops preserve stack state.
                 // Skip dead unwind edges of `nounwind` runtime calls (e.g. `lrt_handler_pop`
                 // on unwind pads where `normal == unwind == next`).
-                let may_unwind = !matches!(
-                    target,
-                    Target::Runtime(sym) if crate::opt::runtime_is_nounwind(sym)
-                );
+                let may_unwind = !matches!(target, Target::Runtime(op) if op.is_nounwind());
                 if may_unwind {
                     push_edge(*unwind, &state);
                 }
                 let normal_state = match target {
                     Target::Runtime(
-                        sym @ ("lrt_handler_push_fn" | "lrt_handler_push_fn_frame"),
+                        op @ (RuntimeOp::HandlerPushFn | RuntimeOp::HandlerPushFnFrame),
                     ) => match &state {
                         StackState::Known(stack) => {
                             let mut next = stack.clone();
-                            next.push(decode_pushed_frame(bid, sym, arguments, known, summary));
+                            next.push(decode_pushed_frame(bid, *op, arguments, known, summary));
                             StackState::Known(next)
                         }
                         other => other.clone(),
                     },
-                    Target::Runtime("lrt_handler_pop") => match &state {
+                    Target::Runtime(RuntimeOp::HandlerPop) => match &state {
                         StackState::Known(stack) => {
                             let mut next = stack.clone();
                             if next.pop().is_some() {

@@ -162,12 +162,12 @@ fn incremental_invalidates_only_affected_stages_on_option_and_budget_changes() {
             .to_vec(),
     );
 
-    let base_mir = format!("{:#?}", base.lower_arc(&pkg).unwrap());
+    let base_mir = base.lower_arc(&pkg).unwrap().format_pretty();
     assert!(base_mir.contains("lrt_record"));
 
     // Toggling opt_stack_promote reuses Type & Access, invalidates MIR & Object!
     base.reset_stats();
-    let opt_mir = format!("{:#?}", opt.lower_arc(&pkg).unwrap());
+    let opt_mir = opt.lower_arc(&pkg).unwrap().format_pretty();
     assert!(!opt_mir.contains("lrt_record"));
     let stats = base.stats().unwrap();
     assert_eq!(stats.type_hits, 1);

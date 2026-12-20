@@ -153,12 +153,10 @@ fn leaf_rootframe_elision_const_folding_effect_op_ids_and_concat_many() -> Resul
         !folded_section.contains("ss0") && folded_section.contains("iconst.i64 31"),
         "folded() must constant-fold to tagged 15 (31) with zero RootFrame\n{folded_section}"
     );
-    let mir_text = format!(
-        "{:#?}",
-        Driver
-            .lower(&pkg)
-            .map_err(|diags| format!("mir lower failed: {diags:?}"))?
-    );
+    let mir_text = Driver
+        .lower(&pkg)
+        .map_err(|diags| format!("mir lower failed: {diags:?}"))?
+        .format_pretty();
     assert!(
         mir_text.contains("lrt_concat_many"),
         "multi-part string interpolation must fuse into lrt_concat_many\n{mir_text}"

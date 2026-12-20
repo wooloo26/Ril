@@ -295,7 +295,7 @@ impl Builder<'_, '_> {
             self.current = Some(failure);
         }
         let message = self.string("non-exhaustive match reached");
-        self.runtime("lrt_panic", vec![message]);
+        self.runtime(RuntimeOp::Panic, vec![message]);
         self.terminate(Terminator::Unreachable);
         self.scopes = scopes;
         if active {
@@ -379,7 +379,7 @@ impl Builder<'_, '_> {
         }
         if self.current.is_some() {
             let message = self.string("non-exhaustive match reached");
-            self.runtime("lrt_panic", vec![message]);
+            self.runtime(RuntimeOp::Panic, vec![message]);
             self.terminate(Terminator::Unreachable);
         }
         self.scopes = scopes;
@@ -418,7 +418,7 @@ impl Builder<'_, '_> {
         self.scopes = prior;
         self.current = Some(continue_);
         let key = self.integer("0");
-        Ok(self.runtime("lrt_load", vec![value, key]))
+        Ok(self.runtime(RuntimeOp::Load, vec![value, key]))
     }
 
     pub(super) fn return_value(&mut self, value: Register) -> Result<()> {

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{
-    Block, BlockId, Function, FunctionId, Instruction, MirTy, Program, Register, Target,
+    Block, BlockId, Function, FunctionId, Instruction, MirTy, Program, Register, RuntimeOp, Target,
     Terminator,
     inline::{
         clone_function, clone_instruction, clone_terminator, inline_callsite, is_root_fail_block,
@@ -57,8 +57,10 @@ fn compute_transitive_ctl_performs(program: &Program) -> Vec<Option<BTreeSet<u64
             };
             match target {
                 Target::Runtime(
-                    "lrt_perform_ctl" | "lrt_perform_ctl0" | "lrt_perform_ctl1"
-                    | "lrt_perform_ctl2",
+                    RuntimeOp::PerformCtl
+                    | RuntimeOp::PerformCtl0
+                    | RuntimeOp::PerformCtl1
+                    | RuntimeOp::PerformCtl2,
                 ) => {
                     if let Some(op_reg) = arguments.first()
                         && let Some(&op_id) = int_consts.get(op_reg)
@@ -70,7 +72,7 @@ fn compute_transitive_ctl_performs(program: &Program) -> Vec<Option<BTreeSet<u64
                         *slot = None;
                     }
                 }
-                Target::Runtime("lrt_with_ctl" | "lrt_with_ctl_fast" | "lrt_recover")
+                Target::Runtime(RuntimeOp::WithCtl | RuntimeOp::WithCtlFast)
                 | Target::Indirect { .. } => {
                     if let Some(slot) = direct.get_mut(idx) {
                         *slot = None;
@@ -193,7 +195,7 @@ fn find_abort_ctl_site(
             }
         }
         if let Some(Terminator::Invoke {
-            target: Target::Runtime(sym),
+            target: Target::Runtime(op),
             arguments,
             normal,
             ..
@@ -203,17 +205,17 @@ fn find_abort_ctl_site(
                 .blocks
                 .get(normal.0)
                 .and_then(|b| b.params.first().copied());
-            match (*sym, arguments.as_slice(), res) {
-                ("lrt_array", [], Some(arr_r)) => {
+            match (*op, arguments.as_slice(), res) {
+                (RuntimeOp::ArrayNew, [], Some(arr_r)) => {
                     valid_arrays.insert(arr_r);
                     array_appends.insert(arr_r, Vec::new());
                 }
-                ("lrt_append", [arr_r, item_r], _) => {
+                (RuntimeOp::Append, [arr_r, item_r], _) => {
                     if let Some(items) = array_appends.get_mut(arr_r) {
                         items.push(*item_r);
                     }
                 }
-                ("lrt_closure", [addr_r, arity_r, env_r], Some(clos_r)) => {
+                (RuntimeOp::Closure, [addr_r, arity_r, env_r], Some(clos_r)) => {
                     if let (Some(&fid), Some(&arity)) =
                         (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
                         && let Ok(arity_usize) = usize::try_from(arity)
@@ -231,7 +233,7 @@ fn find_abort_ctl_site(
             continue;
         };
         let Some(Terminator::Invoke {
-            target: Target::Runtime("lrt_with_ctl_fast"),
+            target: Target::Runtime(RuntimeOp::WithCtlFast),
             arguments,
             normal,
             unwind,
@@ -324,7 +326,9 @@ fn body_is_specializable(
             continue;
         };
         match target {
-            Target::Runtime("lrt_perform_ctl0" | "lrt_perform_ctl1" | "lrt_perform_ctl2") => {
+            Target::Runtime(
+                RuntimeOp::PerformCtl0 | RuntimeOp::PerformCtl1 | RuntimeOp::PerformCtl2,
+            ) => {
                 let Some(op_r) = arguments.first() else {
                     return false;
                 };
@@ -335,7 +339,7 @@ fn body_is_specializable(
                     return false;
                 }
             }
-            Target::Runtime("lrt_perform_ctl") => {
+            Target::Runtime(RuntimeOp::PerformCtl) => {
                 let Some(op_r) = arguments.first() else {
                     return false;
                 };
@@ -343,7 +347,7 @@ fn body_is_specializable(
                     return false;
                 }
             }
-            Target::Runtime("lrt_with_ctl" | "lrt_with_ctl_fast" | "lrt_recover")
+            Target::Runtime(RuntimeOp::WithCtl | RuntimeOp::WithCtlFast)
             | Target::Indirect { .. } => {
                 return false;
             }
@@ -467,7 +471,7 @@ fn apply_abort_ctl_specialization(
             };
             match &block.terminator {
                 Some(Terminator::Invoke {
-                    target: Target::Runtime("lrt_perform_ctl"),
+                    target: Target::Runtime(RuntimeOp::PerformCtl),
                     arguments,
                     unwind,
                     ..
@@ -496,8 +500,8 @@ fn apply_abort_ctl_specialization(
         } else {
             // Cleanup path: stash `packed_r` in a dedicated stack slot, run a cloned copy of
             // the local LIFO unwind chain (`defer` + `DraftAbort`), then load and jump to `abort_bid`.
-            let pack_slot = caller.stack_slots;
-            caller.stack_slots += 1;
+            let pack_slot = caller.stack_slots.len();
+            caller.stack_slots.push(MirTy::Any);
             let cloned_entry = clone_cleanup_chain_to_abort(
                 caller,
                 local_unwind,

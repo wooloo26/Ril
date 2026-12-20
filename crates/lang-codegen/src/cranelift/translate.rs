@@ -10,6 +10,7 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, FuncId, Module};
+use lang_abi::ops::{AbiTy, RuntimeOp};
 use lang_mir::{
     BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Instruction, IntBinOp, IntUnaryOp, MirTy,
     Register, Target, Terminator,
@@ -19,7 +20,9 @@ use super::{
     MirToClifTranslator, Result, TAG_FALSE, TAG_TRUE, TAG_UNIT,
     abi::{number, reg},
     diagnostic,
-    liveness::{ColdSite, RootLayout, emit_cold_spills, reachable, store_root, target_can_unwind},
+    liveness::{
+        ColdSite, RootLayout, SlotLoc, emit_cold_spills, reachable, store_root, target_can_unwind,
+    },
 };
 
 // Fixed `#[repr(C)]` layout constants sourced from `lang-abi` (verified in `lang-rt`).
@@ -91,6 +94,16 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         } else {
             None
         };
+        let raw_frame = if root_layout.raw_slots > 0 {
+            let bytes = u32::try_from(root_layout.raw_slots * 8).map_err(diagnostic)?;
+            Some(builder.create_sized_stack_slot(ir::StackSlotData::new(
+                ir::StackSlotKind::ExplicitSlot,
+                bytes,
+                3,
+            )))
+        } else {
+            None
+        };
         let abi = builder.block_params(entry).to_vec();
         let [rt, environment, rest @ ..] = abi.as_slice() else {
             return Err(diagnostic("missing Ril closure ABI parameters"));
@@ -152,21 +165,41 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             for (inst_idx, (result, instruction)) in source.instructions.iter().enumerate() {
                 match instruction {
                     Instruction::StackLoad(slot) => {
-                        let frame = root_frame
-                            .ok_or_else(|| diagnostic("missing root frame for MIR stack slot"))?;
-                        let offset = root_layout.stack_offset(*slot)?;
-                        let value = builder
-                            .ins()
-                            .stack_load(types::I64, types::I64, frame, offset);
+                        let value = match root_layout.stack_loc(*slot)? {
+                            SlotLoc::Gc(offset) => {
+                                let frame = root_frame.ok_or_else(|| {
+                                    diagnostic("missing root frame for MIR stack slot")
+                                })?;
+                                builder
+                                    .ins()
+                                    .stack_load(types::I64, types::I64, frame, offset)
+                            }
+                            SlotLoc::Raw(offset, ty) => {
+                                let frame = raw_frame.ok_or_else(|| {
+                                    diagnostic("missing raw frame for MIR stack slot")
+                                })?;
+                                builder.ins().stack_load(types::I64, ty, frame, offset)
+                            }
+                        };
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
                     }
                     Instruction::StackStore { slot, value } => {
-                        let frame = root_frame
-                            .ok_or_else(|| diagnostic("missing root frame for MIR stack slot"))?;
-                        let offset = root_layout.stack_offset(*slot)?;
                         let value = reg(&registers, *value)?;
-                        builder.ins().stack_store(types::I64, value, frame, offset);
+                        match root_layout.stack_loc(*slot)? {
+                            SlotLoc::Gc(offset) => {
+                                let frame = root_frame.ok_or_else(|| {
+                                    diagnostic("missing root frame for MIR stack slot")
+                                })?;
+                                builder.ins().stack_store(types::I64, value, frame, offset);
+                            }
+                            SlotLoc::Raw(offset, _ty) => {
+                                let frame = raw_frame.ok_or_else(|| {
+                                    diagnostic("missing raw frame for MIR stack slot")
+                                })?;
+                                builder.ins().stack_store(types::I64, value, frame, offset);
+                            }
+                        }
                         let unit = builder.ins().iconst(types::I64, TAG_UNIT);
                         registers.insert(*result, unit);
                     }
@@ -349,11 +382,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         .map(|arg| reg(&registers, *arg))
                         .collect::<Result<Vec<_>>>()?;
                     if !*cleanup
-                        && let Target::Runtime(name) = target
+                        && let Target::Runtime(op) = target
                         && self.try_emit_inline_runtime(
                             &mut builder,
                             rt,
-                            name,
+                            *op,
                             &args,
                             labels(*normal)?,
                             labels(*unwind)?,
@@ -366,7 +399,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         continue;
                     }
                     if *cleanup {
-                        self.native(&mut builder, "lrt_cleanup_enter", &[rt], None)?;
+                        self.native(&mut builder, RuntimeOp::CleanupEnter.symbol(), &[rt], None)?;
                     }
                     let output = match target {
                         Target::Function(id) | Target::FunctionWithEnv { function: id, .. } => {
@@ -383,73 +416,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             self.call(&mut builder, self.function_id(*id)?, &args)
                                 .ok_or_else(|| diagnostic("Ril callee has no return handle"))?
                         }
-                        Target::Runtime(name) => {
-                            let args = std::iter::once(rt).chain(args).collect::<Vec<_>>();
-                            match *name {
-                                "lrt_f64_rem_raw" => self
-                                    .native_typed(
-                                        &mut builder,
-                                        name,
-                                        &[types::I64, types::F64, types::F64],
-                                        &args,
-                                        Some(types::F64),
-                                    )?
-                                    .ok_or_else(|| diagnostic("lrt_f64_rem_raw missing return"))?,
-                                "lrt_f64_array_push" => self
-                                    .native_typed(
-                                        &mut builder,
-                                        name,
-                                        &[types::I64, types::I64, types::F64],
-                                        &args,
-                                        Some(types::I64),
-                                    )?
-                                    .ok_or_else(|| {
-                                        diagnostic("lrt_f64_array_push missing return")
-                                    })?,
-                                "lrt_f64_array_get" => {
-                                    self.native_typed(
-                                        &mut builder,
-                                        name,
-                                        &[types::I64, types::I64, types::I64],
-                                        &args,
-                                        Some(types::F64),
-                                    )?
-                                    .ok_or_else(|| diagnostic("lrt_f64_array_get missing return"))?
-                                }
-                                "lrt_f64_array_set" => {
-                                    self.native_typed(
-                                        &mut builder,
-                                        name,
-                                        &[types::I64, types::I64, types::I64, types::F64],
-                                        &args,
-                                        Some(types::I64),
-                                    )?
-                                    .ok_or_else(|| diagnostic("lrt_f64_array_set missing return"))?
-                                }
-                                "lrt_record_get_f64" => self
-                                    .native_typed(
-                                        &mut builder,
-                                        name,
-                                        &[types::I64, types::I64, types::I64],
-                                        &args,
-                                        Some(types::F64),
-                                    )?
-                                    .ok_or_else(|| {
-                                        diagnostic("lrt_record_get_f64 missing return")
-                                    })?,
-                                "lrt_record_set_f64" => self
-                                    .native_typed(
-                                        &mut builder,
-                                        name,
-                                        &[types::I64, types::I64, types::I64, types::F64],
-                                        &args,
-                                        Some(types::I64),
-                                    )?
-                                    .ok_or_else(|| {
-                                        diagnostic("lrt_record_set_f64 missing return")
-                                    })?,
-                                _ => self.handle(&mut builder, name, &args)?,
-                            }
+                        Target::Runtime(op) => {
+                            self.call_runtime_op(&mut builder, rt, *op, &args)?
                         }
                         Target::Draft(operation) => {
                             let args = std::iter::once(rt).chain(args).collect::<Vec<_>>();
@@ -777,7 +745,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
         builder.switch_to_block(slow_block);
         emit_cold_spills(builder, root_frame, cold_spills, registers)?;
-        let fallback = self.handle(builder, op.slow_symbol(), &[rt, a, b])?;
+        let fallback = self.handle(builder, op.slow_op().symbol(), &[rt, a, b])?;
         builder
             .ins()
             .jump(merge_block, &[BlockArg::Value(fallback)]);
@@ -835,7 +803,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
         builder.switch_to_block(slow_block);
         emit_cold_spills(builder, root_frame, cold_spills, registers)?;
-        let fallback = self.handle(builder, op.slow_symbol(), &[rt, a])?;
+        let fallback = self.handle(builder, op.slow_op().symbol(), &[rt, a])?;
         builder
             .ins()
             .jump(merge_block, &[BlockArg::Value(fallback)]);
@@ -955,12 +923,41 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .ok_or_else(|| diagnostic("missing merge param for UnboxF64"))
     }
 
+    fn call_runtime_op(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        op: RuntimeOp,
+        args: &[Value],
+    ) -> Result<Value> {
+        let meta = op.meta();
+        let to_clif = |ty: AbiTy| match ty {
+            AbiTy::I64 => Some(types::I64),
+            AbiTy::F64 => Some(types::F64),
+            AbiTy::I32 => Some(types::I32),
+            AbiTy::Void => None,
+        };
+        let mut param_tys = Vec::with_capacity(usize::from(meta.takes_rt) + meta.params.len());
+        let mut full_args = Vec::with_capacity(usize::from(meta.takes_rt) + args.len());
+        if meta.takes_rt {
+            param_tys.push(types::I64);
+            full_args.push(rt);
+        }
+        for &p in meta.params {
+            param_tys.push(to_clif(p).unwrap_or(types::I64));
+        }
+        full_args.extend_from_slice(args);
+        let ret_ty = to_clif(meta.ret);
+        let res = self.native_typed(builder, meta.symbol, &param_tys, &full_args, ret_ty)?;
+        Ok(res.unwrap_or_else(|| builder.ins().iconst(types::I64, TAG_UNIT)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_emit_inline_runtime(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
         rt: Value,
-        name: &str,
+        op: RuntimeOp,
         args: &[Value],
         normal_block: ir::Block,
         unwind_block: ir::Block,
@@ -1069,9 +1066,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             builder.ins().iadd(ptr, byte_off)
         };
 
-        match (name, args) {
-            ("lrt_record_get_f64" | "lrt_record_get", &[target, idx]) => {
-                let is_f64 = name == "lrt_record_get_f64";
+        match (op, args) {
+            (RuntimeOp::RecordGetF64 | RuntimeOp::RecordGet, &[target, idx]) => {
+                let is_f64 = op == RuntimeOp::RecordGetF64;
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 let addr = emit_record_slot_addr(builder, target, idx, slow_block);
@@ -1084,23 +1081,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
                 builder.switch_to_block(slow_block);
                 emit_cold_spills(builder, root_frame, cold_spills, registers)?;
-                let out = if is_f64 {
-                    self.native_typed(
-                        builder,
-                        name,
-                        &[types::I64, types::I64, types::I64],
-                        &[rt, target, idx],
-                        Some(types::F64),
-                    )?
-                    .ok_or_else(|| diagnostic("lrt_record_get_f64 missing return"))?
-                } else {
-                    self.handle(builder, name, &[rt, target, idx])?
-                };
+                let out = self.call_runtime_op(builder, rt, op, &[target, idx])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            ("lrt_record_set_f64" | "lrt_record_set", &[target, idx, val]) => {
-                let is_f64 = name == "lrt_record_set_f64";
+            (RuntimeOp::RecordSetF64 | RuntimeOp::RecordSet, &[target, idx, val]) => {
+                let is_f64 = op == RuntimeOp::RecordSetF64;
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 let addr = emit_record_slot_addr(builder, target, idx, slow_block);
@@ -1115,23 +1101,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
                 builder.switch_to_block(slow_block);
                 emit_cold_spills(builder, root_frame, cold_spills, registers)?;
-                let out = if is_f64 {
-                    self.native_typed(
-                        builder,
-                        name,
-                        &[types::I64, types::I64, types::I64, types::F64],
-                        &[rt, target, idx, val],
-                        Some(types::I64),
-                    )?
-                    .ok_or_else(|| diagnostic("lrt_record_set_f64 missing return"))?
-                } else {
-                    self.handle(builder, name, &[rt, target, idx, val])?
-                };
+                let out = self.call_runtime_op(builder, rt, op, &[target, idx, val])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            ("lrt_f64_array_get" | "lrt_array_get", &[arr, key]) => {
-                let is_f64 = name == "lrt_f64_array_get";
+            (RuntimeOp::F64ArrayGet | RuntimeOp::ArrayGet, &[arr, key]) => {
+                let is_f64 = op == RuntimeOp::F64ArrayGet;
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 let kind = if is_f64 { KIND_FLOAT_ARRAY } else { KIND_ARRAY };
@@ -1144,23 +1119,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
                 builder.switch_to_block(slow_block);
                 emit_cold_spills(builder, root_frame, cold_spills, registers)?;
-                let out = if is_f64 {
-                    self.native_typed(
-                        builder,
-                        name,
-                        &[types::I64, types::I64, types::I64],
-                        &[rt, arr, key],
-                        Some(types::F64),
-                    )?
-                    .ok_or_else(|| diagnostic("lrt_f64_array_get missing return"))?
-                } else {
-                    self.handle(builder, name, &[rt, arr, key])?
-                };
+                let out = self.call_runtime_op(builder, rt, op, &[arr, key])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            ("lrt_f64_array_set" | "lrt_array_set", &[arr, key, val]) => {
-                let is_f64 = name == "lrt_f64_array_set";
+            (RuntimeOp::F64ArraySet | RuntimeOp::ArraySet, &[arr, key, val]) => {
+                let is_f64 = op == RuntimeOp::F64ArraySet;
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 let kind = if is_f64 { KIND_FLOAT_ARRAY } else { KIND_ARRAY };
@@ -1176,22 +1140,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
                 builder.switch_to_block(slow_block);
                 emit_cold_spills(builder, root_frame, cold_spills, registers)?;
-                let out = if is_f64 {
-                    self.native_typed(
-                        builder,
-                        name,
-                        &[types::I64, types::I64, types::I64, types::F64],
-                        &[rt, arr, key, val],
-                        Some(types::I64),
-                    )?
-                    .ok_or_else(|| diagnostic("lrt_f64_array_set missing return"))?
-                } else {
-                    self.handle(builder, name, &[rt, arr, key, val])?
-                };
+                let out = self.call_runtime_op(builder, rt, op, &[arr, key, val])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            ("lrt_is_tag_id", &[obj, expected]) => {
+            (RuntimeOp::IsTagId, &[obj, expected]) => {
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 guard_no_drafts(builder, slow_block);
@@ -1221,11 +1174,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, res);
 
                 builder.switch_to_block(slow_block);
-                let out = self.handle(builder, name, &[rt, obj, expected])?;
+                let out = self.call_runtime_op(builder, rt, op, &[obj, expected])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            ("lrt_len", &[obj]) => {
+            (RuntimeOp::Len, &[obj]) => {
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 guard_no_drafts(builder, slow_block);
@@ -1253,11 +1206,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, tagged);
 
                 builder.switch_to_block(slow_block);
-                let out = self.handle(builder, name, &[rt, obj])?;
+                let out = self.call_runtime_op(builder, rt, op, &[obj])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            ("lrt_load", &[obj, key]) => {
+            (RuntimeOp::Load, &[obj, key]) => {
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
                 guard_no_drafts(builder, slow_block);
@@ -1311,7 +1264,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_normal(builder, val);
 
                 builder.switch_to_block(slow_block);
-                let out = self.handle(builder, name, &[rt, obj, key])?;
+                let out = self.call_runtime_op(builder, rt, op, &[obj, key])?;
                 emit_slow_finish(builder, out);
                 Ok(true)
             }

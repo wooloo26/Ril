@@ -6,7 +6,7 @@ use lang_syntax::syntax::{Argument, Expr, ExprId};
 use lang_ty::Value;
 
 use super::{Builder, Result};
-use crate::{FloatUnaryOp, Instruction, Register, Terminator};
+use crate::{FloatUnaryOp, Instruction, Register, RuntimeOp, Terminator};
 
 impl Builder<'_, '_> {
     pub(super) fn primitive(
@@ -38,15 +38,15 @@ impl Builder<'_, '_> {
                 .inspection_plan(span, argument_span, &self.types)
             {
                 let plan = self.constant(&plan, span)?;
-                return Ok(self.runtime("lrt_inspect_typed", vec![value, plan]));
+                return Ok(self.runtime(RuntimeOp::InspectTyped, vec![value, plan]));
             }
-            return Ok(self.runtime("lrt_inspect", vec![value]));
+            return Ok(self.runtime(RuntimeOp::Inspect, vec![value]));
         }
         if intrinsic == Some(Intrinsic::Len)
             && let [argument] = args
         {
             let value = self.collection(argument.value)?;
-            return Ok(self.runtime("lrt_len", vec![value]));
+            return Ok(self.runtime(RuntimeOp::Len, vec![value]));
         }
         let values = if let Some(decl) = self.global.declaration(id) {
             self.arguments(
@@ -64,8 +64,11 @@ impl Builder<'_, '_> {
         let Some(symbol) = self.global.typed.hir.runtime_symbol(id) else {
             return Err(self.unsupported(span, &format!("primitive {name}")));
         };
-        match (symbol, values.as_slice()) {
-            ("lrt_math_sqrt", [x]) => {
+        let Some(op) = RuntimeOp::from_symbol(symbol) else {
+            return Err(self.unsupported(span, &format!("unknown runtime symbol {symbol}")));
+        };
+        match (op, values.as_slice()) {
+            (RuntimeOp::MathSqrt, [x]) => {
                 let raw = self.instruction(Instruction::UnboxF64(*x));
                 let res = self.instruction(Instruction::FloatUnaryOp {
                     op: FloatUnaryOp::Sqrt,
@@ -73,7 +76,7 @@ impl Builder<'_, '_> {
                 });
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
-            ("lrt_math_floor", [x]) => {
+            (RuntimeOp::MathFloor, [x]) => {
                 let raw = self.instruction(Instruction::UnboxF64(*x));
                 let res = self.instruction(Instruction::FloatUnaryOp {
                     op: FloatUnaryOp::Floor,
@@ -81,7 +84,7 @@ impl Builder<'_, '_> {
                 });
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
-            ("lrt_math_ceil", [x]) => {
+            (RuntimeOp::MathCeil, [x]) => {
                 let raw = self.instruction(Instruction::UnboxF64(*x));
                 let res = self.instruction(Instruction::FloatUnaryOp {
                     op: FloatUnaryOp::Ceil,
@@ -89,7 +92,7 @@ impl Builder<'_, '_> {
                 });
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
-            ("lrt_math_trunc", [x]) => {
+            (RuntimeOp::MathTrunc, [x]) => {
                 let raw = self.instruction(Instruction::UnboxF64(*x));
                 let res = self.instruction(Instruction::FloatUnaryOp {
                     op: FloatUnaryOp::Trunc,
@@ -97,21 +100,21 @@ impl Builder<'_, '_> {
                 });
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
-            ("lrt_to_f64", [x]) => {
+            (RuntimeOp::ToF64, [x]) => {
                 let res = self.instruction(Instruction::IntToF64(*x));
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
-            ("lrt_append", [arr, item])
+            (RuntimeOp::Append, [arr, item])
                 if args
                     .first()
                     .is_some_and(|a| self.is_f64_array_expr(a.value)) =>
             {
                 let raw = self.instruction(Instruction::UnboxF64(*item));
-                return Ok(self.runtime("lrt_f64_array_push", vec![*arr, raw]));
+                return Ok(self.runtime(RuntimeOp::F64ArrayPush, vec![*arr, raw]));
             }
             _ => {}
         }
-        Ok(self.runtime(symbol, values))
+        Ok(self.runtime(op, values))
     }
 
     fn absorb(&mut self, action: ExprId, span: Span) -> Result<Register> {
@@ -124,7 +127,7 @@ impl Builder<'_, '_> {
         let ok = self.tag("Ok", vec![result]);
         self.terminate(Terminator::Jump(join, vec![ok]));
         self.current = Some(caught);
-        let message = self.runtime("lrt_panic_take", Vec::new());
+        let message = self.runtime(RuntimeOp::PanicTake, Vec::new());
         let info = self.tag("Panicked", vec![message]);
         let error = self.tag("Err", vec![info]);
         self.terminate(Terminator::Jump(join, vec![error]));
@@ -155,7 +158,7 @@ impl Builder<'_, '_> {
             .eval_sum_dispatch_cases(span, &self.statics, &self.types)?;
         if cases.is_empty() {
             let msg = self.string("empty sum dispatch");
-            let _ = self.runtime("lrt_panic", vec![msg]);
+            let _ = self.runtime(RuntimeOp::Panic, vec![msg]);
             self.terminate(Terminator::Unreachable);
             return Ok(self.unit());
         }
@@ -212,12 +215,12 @@ impl Builder<'_, '_> {
                 self.unit()
             } else if arity == 1 {
                 let key = self.integer("0");
-                self.runtime("lrt_load", vec![subject, key])
+                self.runtime(RuntimeOp::Load, vec![subject, key])
             } else {
                 let mut elems = Vec::with_capacity(arity);
                 for index in 0..arity {
                     let key = self.integer(&index.to_string());
-                    elems.push(self.runtime("lrt_load", vec![subject, key]));
+                    elems.push(self.runtime(RuntimeOp::Load, vec![subject, key]));
                 }
                 self.build_tuple(elems)
             };

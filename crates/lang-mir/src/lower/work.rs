@@ -44,7 +44,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         let first_check = new_block(&mut blocks, vec![idx_reg]);
         if let Some(b) = blocks.get_mut(entry_block.0) {
             b.terminator = Some(Terminator::Invoke {
-                target: Target::Runtime("lrt_test_index"),
+                target: Target::Runtime(RuntimeOp::TestIndex),
                 arguments: Vec::new(),
                 normal: first_check,
                 unwind: unwind_block,
@@ -109,7 +109,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         arity: 0,
         registers: reg_types.len(),
         reg_types,
-        stack_slots: 0,
+        stack_slots: Vec::new(),
         inline_always: false,
         nounwind: false,
         blocks,
@@ -564,7 +564,7 @@ impl<'a> Lowering<'a> {
                 arity,
                 registers: 0,
                 reg_types: Vec::new(),
-                stack_slots: 0,
+                stack_slots: Vec::new(),
                 inline_always,
                 nounwind: false,
                 blocks: Vec::new(),
@@ -591,7 +591,7 @@ impl<'a> Lowering<'a> {
             let environment = builder.instruction(Instruction::Environment);
             for (index, id) in captures.into_iter().enumerate() {
                 let index = builder.integer(&index.to_string());
-                let value = builder.runtime("lrt_load", vec![environment, index]);
+                let value = builder.runtime(RuntimeOp::Load, vec![environment, index]);
                 builder.locals.insert(id, value);
             }
         }
@@ -621,11 +621,11 @@ impl<'a> Lowering<'a> {
                     .unwrap_or_else(|| builder.unit());
                 let env = builder.instruction(Instruction::Environment);
                 let zero = builder.integer("0");
-                let handler = builder.runtime("lrt_load", vec![env, zero]);
+                let handler = builder.runtime(RuntimeOp::Load, vec![env, zero]);
                 let mut call_args = Vec::with_capacity(op_arity + usize::from(!omit_k));
                 for index in 0..op_arity {
                     let idx = builder.integer(&index.to_string());
-                    call_args.push(builder.runtime("lrt_load", vec![args_tuple, idx]));
+                    call_args.push(builder.runtime(RuntimeOp::Load, vec![args_tuple, idx]));
                 }
                 if !omit_k {
                     call_args.push(if abort_k_first { builder.unit() } else { k });

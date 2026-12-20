@@ -31,15 +31,15 @@ impl<'a> Builder<'_, 'a> {
                 self.integer("0")
             };
             let field_val = self.read_record_field(rec_val, rec_ty.as_ref(), &op_name);
-            self.runtime("lrt_append", vec![entries, op_key]);
-            self.runtime("lrt_append", vec![entries, tag]);
-            self.runtime("lrt_append", vec![entries, field_val]);
+            self.runtime(RuntimeOp::Append, vec![entries, op_key]);
+            self.runtime(RuntimeOp::Append, vec![entries, tag]);
+            self.runtime(RuntimeOp::Append, vec![entries, field_val]);
         }
         Ok(true)
     }
 
     pub(super) fn encode_fn_frame(&mut self, handlers: &[Handler], span: Span) -> Result<Register> {
-        let entries = self.runtime("lrt_array", Vec::new());
+        let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
         for handler in handlers {
             if self.append_whole_effect_entries(handler, entries, true)? {
                 continue;
@@ -57,9 +57,9 @@ impl<'a> Builder<'_, 'a> {
             let op_key = self.integer(&op_id.to_string());
             let is_ctl = self.boolean(false);
             let value = self.expr(handler.value)?;
-            self.runtime("lrt_append", vec![entries, op_key]);
-            self.runtime("lrt_append", vec![entries, is_ctl]);
-            self.runtime("lrt_append", vec![entries, value]);
+            self.runtime(RuntimeOp::Append, vec![entries, op_key]);
+            self.runtime(RuntimeOp::Append, vec![entries, is_ctl]);
+            self.runtime(RuntimeOp::Append, vec![entries, value]);
         }
         Ok(entries)
     }
@@ -201,7 +201,7 @@ impl<'a> Builder<'_, 'a> {
         statements: &[StmtId],
         span: Span,
     ) -> Result<Register> {
-        let entries = self.runtime("lrt_array", Vec::new());
+        let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
         let mut needs_coro_stack = false;
         for handler in handlers {
             if !handler.is_ctl && self.append_whole_effect_entries(handler, entries, false)? {
@@ -272,9 +272,9 @@ impl<'a> Builder<'_, 'a> {
                 let value = self.expr(handler.value)?;
                 (self.integer("0"), value)
             };
-            self.runtime("lrt_append", vec![entries, op_key]);
-            self.runtime("lrt_append", vec![entries, arm_kind_tag]);
-            self.runtime("lrt_append", vec![entries, stored]);
+            self.runtime(RuntimeOp::Append, vec![entries, op_key]);
+            self.runtime(RuntimeOp::Append, vec![entries, arm_kind_tag]);
+            self.runtime(RuntimeOp::Append, vec![entries, stored]);
         }
         let body_spans: Vec<Span> = statements
             .iter()
@@ -292,9 +292,9 @@ impl<'a> Builder<'_, 'a> {
         });
         let body_thunk = self.box_closure(body_fn, 0, body_env);
         let runtime_fn = if needs_coro_stack {
-            "lrt_with_ctl"
+            RuntimeOp::WithCtl
         } else {
-            "lrt_with_ctl_fast"
+            RuntimeOp::WithCtlFast
         };
         Ok(self.runtime(runtime_fn, vec![entries, body_thunk]))
     }

@@ -24,7 +24,7 @@ impl<'a> Builder<'_, 'a> {
         }
         for _ in 0..depth {
             let zero = self.integer("0");
-            value = self.runtime("lrt_load", vec![value, zero]);
+            value = self.runtime(RuntimeOp::Load, vec![value, zero]);
         }
         Ok(value)
     }
@@ -101,7 +101,7 @@ impl<'a> Builder<'_, 'a> {
                     let entries = self.encode_fn_frame(handlers, span)?;
                     let scope_depth = self.scopes.len();
                     let names: Vec<_> = self.locals.keys().copied().collect();
-                    self.runtime("lrt_handler_push_fn_frame", vec![entries]);
+                    self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
                     self.scopes.push(ScopeAction::PopHandler);
                     let result = self.lower_statements(statements)?;
                     self.unwind_scopes_to(scope_depth);
@@ -314,7 +314,7 @@ impl<'a> Builder<'_, 'a> {
                             let unpacked: Vec<_> = (0..arity)
                                 .map(|i| {
                                     let idx = self.integer(&i.to_string());
-                                    self.runtime("lrt_load", vec![val, idx])
+                                    self.runtime(RuntimeOp::Load, vec![val, idx])
                                 })
                                 .collect();
                             Ok(self.tag(&tag_name, unpacked))
@@ -330,19 +330,19 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
             Expr::Array(items) if self.is_f64_array_ty(self.global.typed.types.get(&span)) => {
-                let list = self.runtime("lrt_f64_array", Vec::new());
+                let list = self.runtime(RuntimeOp::F64ArrayNew, Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
                     let raw = self.instruction(Instruction::UnboxF64(value));
-                    self.runtime("lrt_f64_array_push", vec![list, raw]);
+                    self.runtime(RuntimeOp::F64ArrayPush, vec![list, raw]);
                 }
                 Ok(list)
             }
             Expr::Array(items) => {
-                let list = self.runtime("lrt_array", Vec::new());
+                let list = self.runtime(RuntimeOp::ArrayNew, Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
-                    self.runtime("lrt_append", vec![list, value]);
+                    self.runtime(RuntimeOp::Append, vec![list, value]);
                 }
                 Ok(list)
             }
@@ -354,11 +354,11 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.build_tuple(elems))
             }
             Expr::Map(entries) => {
-                let map = self.runtime("lrt_map", Vec::new());
+                let map = self.runtime(RuntimeOp::MapNew, Vec::new());
                 for &(key, value) in entries {
                     let key = self.expr(key)?;
                     let value = self.expr(value)?;
-                    self.runtime("lrt_store", vec![map, key, value]);
+                    self.runtime(RuntimeOp::Store, vec![map, key, value]);
                 }
                 Ok(map)
             }
@@ -371,13 +371,13 @@ impl<'a> Builder<'_, 'a> {
                 {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     if is_f64 {
-                        let raw = self.runtime("lrt_record_get_f64", vec![base, idx]);
+                        let raw = self.runtime(RuntimeOp::RecordGetF64, vec![base, idx]);
                         return Ok(self.instruction(Instruction::BoxF64(raw)));
                     }
-                    return Ok(self.runtime("lrt_record_get", vec![base, idx]));
+                    return Ok(self.runtime(RuntimeOp::RecordGet, vec![base, idx]));
                 }
                 let key = self.member_key(member)?;
-                Ok(self.runtime("lrt_load", vec![base, key]))
+                Ok(self.runtime(RuntimeOp::Load, vec![base, key]))
             }
             Expr::Index { base, index, .. } => {
                 let is_f64_arr = self.is_f64_array_expr(*base);
@@ -402,20 +402,20 @@ impl<'a> Builder<'_, 'a> {
                         )?,
                         StringPart::Interpolation(expr) => {
                             let value = self.expr(*expr)?;
-                            self.runtime("lrt_text", vec![value])
+                            self.runtime(RuntimeOp::Text, vec![value])
                         }
                     };
                     rendered.push(value);
                 }
                 match rendered.as_slice() {
                     [only] => Ok(*only),
-                    [a, b] => Ok(self.runtime("lrt_concat", vec![*a, *b])),
+                    [a, b] => Ok(self.runtime(RuntimeOp::Concat, vec![*a, *b])),
                     _ => {
-                        let array = self.runtime("lrt_array", Vec::new());
+                        let array = self.runtime(RuntimeOp::ArrayNew, Vec::new());
                         for part in rendered {
-                            self.runtime("lrt_append", vec![array, part]);
+                            self.runtime(RuntimeOp::Append, vec![array, part]);
                         }
-                        Ok(self.runtime("lrt_concat_many", vec![array]))
+                        Ok(self.runtime(RuntimeOp::ConcatMany, vec![array]))
                     }
                 }
             }
@@ -523,13 +523,13 @@ impl<'a> Builder<'_, 'a> {
                             let key = self.instruction(Instruction::RawU64(op_id));
                             let field_val =
                                 self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
-                            self.runtime("lrt_handler_push_fn", vec![key, field_val]);
+                            self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
                             self.scopes.push(ScopeAction::PopHandler);
                         }
                         _ => {
-                            let entries = self.runtime("lrt_array", Vec::new());
+                            let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
                             self.append_whole_effect_entries(handler, entries, true)?;
-                            self.runtime("lrt_handler_push_fn_frame", vec![entries]);
+                            self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
                             self.scopes.push(ScopeAction::PopHandler);
                         }
                     }
@@ -547,7 +547,7 @@ impl<'a> Builder<'_, 'a> {
                 let op_id = self.global.effect_op_id(&label);
                 let key = self.instruction(Instruction::RawU64(op_id));
                 let value = self.expr(handler.value)?;
-                self.runtime("lrt_handler_push_fn", vec![key, value]);
+                self.runtime(RuntimeOp::HandlerPushFn, vec![key, value]);
                 self.scopes.push(ScopeAction::PopHandler);
                 Ok(self.unit())
             }
@@ -648,14 +648,14 @@ impl<'a> Builder<'_, 'a> {
         if let Some((slot, is_f64)) = self.record_field_info(record_ty, field) {
             let idx = self.instruction(Instruction::RawU64(slot as u64));
             if is_f64 {
-                let raw = self.runtime("lrt_record_get_f64", vec![record, idx]);
+                let raw = self.runtime(RuntimeOp::RecordGetF64, vec![record, idx]);
                 self.instruction(Instruction::BoxF64(raw))
             } else {
-                self.runtime("lrt_record_get", vec![record, idx])
+                self.runtime(RuntimeOp::RecordGet, vec![record, idx])
             }
         } else {
             let key = self.string(field);
-            self.runtime("lrt_load", vec![record, key])
+            self.runtime(RuntimeOp::Load, vec![record, key])
         }
     }
 
@@ -729,24 +729,24 @@ impl<'a> Builder<'_, 'a> {
                     args.push(v);
                 }
             }
-            let sym = match args.len() - 1 {
-                0 => "lrt_record0",
-                1 => "lrt_record1",
-                2 => "lrt_record2",
-                3 => "lrt_record3",
-                _ => "lrt_record4",
+            let op = match args.len() - 1 {
+                0 => RuntimeOp::Record0,
+                1 => RuntimeOp::Record1,
+                2 => RuntimeOp::Record2,
+                3 => RuntimeOp::Record3,
+                _ => RuntimeOp::Record4,
             };
-            return self.runtime(sym, args);
+            return self.runtime(op, args);
         }
         let len = self.instruction(Instruction::RawU64(values.len() as u64));
-        let record = self.runtime("lrt_record_new", vec![shape, len]);
+        let record = self.runtime(RuntimeOp::RecordNew, vec![shape, len]);
         for (i, (val, is_f64)) in values.into_iter().enumerate() {
             let idx = self.instruction(Instruction::RawU64(i as u64));
             if is_f64 {
                 let raw = self.instruction(Instruction::UnboxF64(val));
-                self.runtime("lrt_record_set_f64", vec![record, idx, raw]);
+                self.runtime(RuntimeOp::RecordSetF64, vec![record, idx, raw]);
             } else {
-                self.runtime("lrt_record_set", vec![record, idx, val]);
+                self.runtime(RuntimeOp::RecordSet, vec![record, idx, val]);
             }
         }
         record
@@ -780,19 +780,19 @@ impl<'a> Builder<'_, 'a> {
                 if self.is_f64_array_ty(self.global.typed.types.get(&span))
                     || (!items.is_empty() && items.iter().all(|v| matches!(v, Value::F64(_)))) =>
             {
-                let array = self.runtime("lrt_f64_array", Vec::new());
+                let array = self.runtime(RuntimeOp::F64ArrayNew, Vec::new());
                 for item in items {
                     let item = self.constant(item, span)?;
                     let raw = self.instruction(Instruction::UnboxF64(item));
-                    self.runtime("lrt_f64_array_push", vec![array, raw]);
+                    self.runtime(RuntimeOp::F64ArrayPush, vec![array, raw]);
                 }
                 array
             }
             Value::Array(items) => {
-                let array = self.runtime("lrt_array", Vec::new());
+                let array = self.runtime(RuntimeOp::ArrayNew, Vec::new());
                 for item in items {
                     let item = self.constant(item, span)?;
-                    self.runtime("lrt_append", vec![array, item]);
+                    self.runtime(RuntimeOp::Append, vec![array, item]);
                 }
                 array
             }
@@ -816,11 +816,11 @@ impl<'a> Builder<'_, 'a> {
                 self.build_record(provided, &f64_fields)
             }
             Value::Map(fields) => {
-                let map = self.runtime("lrt_map", Vec::new());
+                let map = self.runtime(RuntimeOp::MapNew, Vec::new());
                 for (key, item) in fields {
                     let key = self.constant(key, span)?;
                     let item = self.constant(item, span)?;
-                    self.runtime("lrt_store", vec![map, key, item]);
+                    self.runtime(RuntimeOp::Store, vec![map, key, item]);
                 }
                 map
             }
@@ -844,7 +844,7 @@ impl<'a> Builder<'_, 'a> {
         if let Some(&value) = self.locals.get(&source) {
             if self.global.boxed.contains(&source) {
                 let key = self.integer("0");
-                return Ok(self.runtime("lrt_load", vec![value, key]));
+                return Ok(self.runtime(RuntimeOp::Load, vec![value, key]));
             }
             return Ok(value);
         }
@@ -935,16 +935,17 @@ impl<'a> Builder<'_, 'a> {
                     || self.global.typed.hir.intrinsic(source)
                         == Some(lang_hir::Intrinsic::StringRepr) =>
             {
-                let symbol = self
+                let op = self
                     .global
                     .typed
                     .hir
                     .runtime_symbol(source)
-                    .unwrap_or("lrt_inspect");
+                    .and_then(RuntimeOp::from_symbol)
+                    .unwrap_or(RuntimeOp::Inspect);
                 let arity = self.global.declaration(source).map_or(0, |f| {
                     f.signature.params.iter().filter(|p| !p.is_meta).count()
                 });
-                let id = self.global.queue(Work::Primitive(source, symbol, arity));
+                let id = self.global.queue(Work::Primitive(source, op, arity));
                 let environment = self.unit();
                 Ok(self.box_closure(id, arity, environment))
             }
@@ -971,9 +972,9 @@ impl<'a> Builder<'_, 'a> {
             let key = self.member_key(member)?;
             value = self.runtime(
                 if optional {
-                    "lrt_safe_member"
+                    RuntimeOp::SafeMember
                 } else {
-                    "lrt_load"
+                    RuntimeOp::Load
                 },
                 vec![value, key],
             );
@@ -983,16 +984,16 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn build_tuple(&mut self, items: Vec<Register>) -> Register {
         match items.as_slice() {
-            [v0] => self.runtime("lrt_tuple1", vec![*v0]),
-            [v0, v1] => self.runtime("lrt_tuple2", vec![*v0, *v1]),
-            [v0, v1, v2] => self.runtime("lrt_tuple3", vec![*v0, *v1, *v2]),
-            [v0, v1, v2, v3] => self.runtime("lrt_tuple4", vec![*v0, *v1, *v2, *v3]),
+            [v0] => self.runtime(RuntimeOp::Tuple1, vec![*v0]),
+            [v0, v1] => self.runtime(RuntimeOp::Tuple2, vec![*v0, *v1]),
+            [v0, v1, v2] => self.runtime(RuntimeOp::Tuple3, vec![*v0, *v1, *v2]),
+            [v0, v1, v2, v3] => self.runtime(RuntimeOp::Tuple4, vec![*v0, *v1, *v2, *v3]),
             _ => {
                 let len = self.instruction(Instruction::RawU64(items.len() as u64));
-                let tuple = self.runtime("lrt_tuple_new", vec![len]);
+                let tuple = self.runtime(RuntimeOp::TupleNew, vec![len]);
                 for (idx, item) in items.into_iter().enumerate() {
                     let key = self.integer(&idx.to_string());
-                    self.runtime("lrt_store", vec![tuple, key, item]);
+                    self.runtime(RuntimeOp::Store, vec![tuple, key, item]);
                 }
                 tuple
             }
@@ -1005,27 +1006,27 @@ impl<'a> Builder<'_, 'a> {
             [] => self.instruction(Instruction::Handle((u64::from(tag_id) << 3) | 4)),
             [v0] => {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
-                self.runtime("lrt_tag1", vec![id, *v0])
+                self.runtime(RuntimeOp::Tag1, vec![id, *v0])
             }
             [v0, v1] => {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
-                self.runtime("lrt_tag2", vec![id, *v0, *v1])
+                self.runtime(RuntimeOp::Tag2, vec![id, *v0, *v1])
             }
             [v0, v1, v2] => {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
-                self.runtime("lrt_tag3", vec![id, *v0, *v1, *v2])
+                self.runtime(RuntimeOp::Tag3, vec![id, *v0, *v1, *v2])
             }
             [v0, v1, v2, v3] => {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
-                self.runtime("lrt_tag4", vec![id, *v0, *v1, *v2, *v3])
+                self.runtime(RuntimeOp::Tag4, vec![id, *v0, *v1, *v2, *v3])
             }
             _ => {
                 let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
                 let len = self.instruction(Instruction::RawU64(args.len() as u64));
-                let tag = self.runtime("lrt_tag_n_new", vec![id, len]);
+                let tag = self.runtime(RuntimeOp::TagNNew, vec![id, len]);
                 for (idx, arg) in args.into_iter().enumerate() {
                     let key = self.integer(&idx.to_string());
-                    self.runtime("lrt_store", vec![tag, key, arg]);
+                    self.runtime(RuntimeOp::Store, vec![tag, key, arg]);
                 }
                 tag
             }
@@ -1041,6 +1042,6 @@ impl<'a> Builder<'_, 'a> {
             });
         }
         let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
-        self.runtime("lrt_is_tag_id", vec![value, id])
+        self.runtime(RuntimeOp::IsTagId, vec![value, id])
     }
 }

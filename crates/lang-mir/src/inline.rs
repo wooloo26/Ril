@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{
-    Block, BlockId, Function, FunctionId, Instruction, Program, Register, Target, Terminator,
+    Block, BlockId, Function, FunctionId, Instruction, Program, Register, RuntimeOp, Target,
+    Terminator,
 };
 
 const MAX_INLINE_ROUNDS: usize = 4;
@@ -62,7 +63,7 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
             }
         }
         if let Some(Terminator::Invoke {
-            target: Target::Runtime(sym),
+            target: Target::Runtime(op),
             arguments,
             normal,
             ..
@@ -72,8 +73,8 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
                 .blocks
                 .get(normal.0)
                 .and_then(|b| b.params.first().copied());
-            match (*sym, arguments.as_slice(), res) {
-                ("lrt_closure", [addr_r, arity_r, env_r], Some(clos_r)) => {
+            match (*op, arguments.as_slice(), res) {
+                (RuntimeOp::Closure, [addr_r, arity_r, env_r], Some(clos_r)) => {
                     if let (Some(&fid), Some(&arity)) =
                         (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
                         && let Ok(arity_usize) = usize::try_from(arity)
@@ -81,11 +82,11 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
                         known_closures.insert(clos_r, (fid, arity_usize, *env_r));
                     }
                 }
-                ("lrt_closure_address", [clos_r, arity_r], Some(out_r)) => {
+                (RuntimeOp::ClosureAddress, [clos_r, arity_r], Some(out_r)) => {
                     let arity = raw_u64s.get(arity_r).and_then(|&v| usize::try_from(v).ok());
                     addr_of.insert(out_r, (*clos_r, arity));
                 }
-                ("lrt_closure_environment", [clos_r], Some(out_r)) => {
+                (RuntimeOp::ClosureEnvironment, [clos_r], Some(out_r)) => {
                     env_of.insert(out_r, *clos_r);
                 }
                 _ => {}
@@ -214,7 +215,9 @@ pub(crate) fn eliminate_dead_closure_ops(function: &mut Function) -> bool {
                     Some(Terminator::Invoke {
                         target:
                             Target::Runtime(
-                                "lrt_closure" | "lrt_closure_address" | "lrt_closure_environment",
+                                RuntimeOp::Closure
+                                | RuntimeOp::ClosureAddress
+                                | RuntimeOp::ClosureEnvironment,
                             ),
                         normal,
                         ..
@@ -327,7 +330,7 @@ fn caller_closure_regs(caller: &Function) -> BTreeSet<Register> {
     let mut closures = BTreeSet::new();
     for block in &caller.blocks {
         if let Some(Terminator::Invoke {
-            target: Target::Runtime("lrt_closure"),
+            target: Target::Runtime(RuntimeOp::Closure),
             normal,
             ..
         }) = &block.terminator
@@ -349,12 +352,16 @@ fn is_closure_record_factory(func: &Function) -> bool {
         match &block.terminator {
             Some(Terminator::Branch { .. }) => return false,
             Some(Terminator::Invoke { target, .. }) => match target {
-                Target::Runtime("lrt_closure") => has_closure = true,
+                Target::Runtime(RuntimeOp::Closure) => has_closure = true,
                 Target::Runtime(
-                    "lrt_record1" | "lrt_record2" | "lrt_record3" | "lrt_record4"
-                    | "lrt_record_new",
+                    RuntimeOp::Record1
+                    | RuntimeOp::Record2
+                    | RuntimeOp::Record3
+                    | RuntimeOp::Record4
+                    | RuntimeOp::RecordNew,
                 ) => has_record = true,
-                Target::Indirect { .. } | Target::Runtime("lrt_with_ctl" | "lrt_with_ctl_fast") => {
+                Target::Indirect { .. }
+                | Target::Runtime(RuntimeOp::WithCtl | RuntimeOp::WithCtlFast) => {
                     return false;
                 }
                 _ => {}
@@ -521,7 +528,7 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         arity: func.arity,
         registers: func.registers,
         reg_types: func.reg_types.clone(),
-        stack_slots: func.stack_slots,
+        stack_slots: func.stack_slots.clone(),
         inline_always: func.inline_always,
         nounwind: func.nounwind,
         blocks: func
@@ -635,8 +642,8 @@ pub(crate) fn inline_callsite(
     unwind: BlockId,
     caller_cleanup: bool,
 ) -> HashMap<BlockId, BlockId> {
-    let slot_offset = caller.stack_slots;
-    caller.stack_slots += callee.stack_slots;
+    let slot_offset = caller.stack_slots.len();
+    caller.stack_slots.extend_from_slice(&callee.stack_slots);
 
     // 1. Allocate fresh registers for every callee register (except Environment instructions,
     //    which are mapped directly to `env_reg`).

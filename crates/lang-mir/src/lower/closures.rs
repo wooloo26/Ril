@@ -5,7 +5,7 @@ use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 use lang_ty::Value;
 
 use super::{Builder, Result, Work};
-use crate::{FunctionId, Instruction, Register, Target};
+use crate::{FunctionId, Instruction, Register, RuntimeOp, Target};
 
 impl Builder<'_, '_> {
     pub(super) fn named_captures(&self, id: DefinitionId) -> Vec<DefinitionId> {
@@ -107,15 +107,15 @@ impl Builder<'_, '_> {
         let arity = self.instruction(Instruction::RawU64(
             u64::try_from(arity).unwrap_or(u64::MAX),
         ));
-        self.runtime("lrt_closure", vec![address, arity, environment])
+        self.runtime(RuntimeOp::Closure, vec![address, arity, environment])
     }
 
     pub(super) fn invoke_closure(&mut self, closure: Register, args: Vec<Register>) -> Register {
         let arity = self.instruction(Instruction::RawU64(
             u64::try_from(args.len()).unwrap_or(u64::MAX),
         ));
-        let address = self.runtime("lrt_closure_address", vec![closure, arity]);
-        let environment = self.runtime("lrt_closure_environment", vec![closure]);
+        let address = self.runtime(RuntimeOp::ClosureAddress, vec![closure, arity]);
+        let environment = self.runtime(RuntimeOp::ClosureEnvironment, vec![closure]);
         self.invoke(
             Target::Indirect {
                 address,

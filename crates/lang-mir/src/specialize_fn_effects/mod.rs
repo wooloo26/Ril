@@ -7,7 +7,7 @@ use rewrite::SpecContext;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::{Function, FunctionId, Instruction, Program, Register, Target, Terminator};
+use crate::{Function, FunctionId, Instruction, Program, Register, RuntimeOp, Target, Terminator};
 
 pub(super) const MAX_SPECS_PER_FN: usize = 4;
 pub(super) const MAX_HANDLED_OPS: usize = 32;
@@ -90,10 +90,10 @@ impl EffectSummary {
                 };
                 match target {
                     Target::Runtime(
-                        "lrt_call_fn_handler0"
-                        | "lrt_call_fn_handler1"
-                        | "lrt_call_fn_handler2"
-                        | "lrt_handler_enter_fn",
+                        RuntimeOp::CallFnHandler0
+                        | RuntimeOp::CallFnHandler1
+                        | RuntimeOp::CallFnHandler2
+                        | RuntimeOp::HandlerEnterFn,
                     ) => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {
                             *slot = true;
@@ -109,19 +109,22 @@ impl EffectSummary {
                         }
                     }
                     Target::Runtime(
-                        "lrt_handler_push_fn"
-                        | "lrt_handler_push_fn_frame"
-                        | "lrt_handler_pop"
-                        | "lrt_handler_leave_fn",
+                        RuntimeOp::HandlerPushFn
+                        | RuntimeOp::HandlerPushFnFrame
+                        | RuntimeOp::HandlerPop
+                        | RuntimeOp::HandlerLeaveFn,
                     ) => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {
                             *slot = true;
                         }
                     }
                     Target::Runtime(
-                        "lrt_with_ctl" | "lrt_with_ctl_fast" | "lrt_perform_ctl"
-                        | "lrt_perform_ctl0" | "lrt_perform_ctl1" | "lrt_perform_ctl2"
-                        | "lrt_recover",
+                        RuntimeOp::WithCtl
+                        | RuntimeOp::WithCtlFast
+                        | RuntimeOp::PerformCtl
+                        | RuntimeOp::PerformCtl0
+                        | RuntimeOp::PerformCtl1
+                        | RuntimeOp::PerformCtl2,
                     )
                     | Target::Indirect { .. } => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {

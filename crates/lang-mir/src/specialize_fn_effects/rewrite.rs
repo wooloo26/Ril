@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::{
-    Block, BlockId, Function, FunctionId, Instruction, MirTy, Program, Register, Target,
+    Block, BlockId, Function, FunctionId, Instruction, MirTy, Program, Register, RuntimeOp, Target,
     Terminator, inline::clone_function,
 };
 
@@ -132,7 +132,9 @@ impl<'a> SpecContext<'a> {
 
             match target {
                 Target::Runtime(
-                    "lrt_call_fn_handler0" | "lrt_call_fn_handler1" | "lrt_call_fn_handler2",
+                    RuntimeOp::CallFnHandler0
+                    | RuntimeOp::CallFnHandler1
+                    | RuntimeOp::CallFnHandler2,
                 ) => {
                     if let Some((key_r, call_args)) = arguments.split_first()
                         && let Some(&op_id) = known.const_u64.get(key_r)
@@ -142,7 +144,7 @@ impl<'a> SpecContext<'a> {
                         arity02_rewrites.push((bid, h, call_args.to_vec()));
                     }
                 }
-                Target::Runtime("lrt_handler_enter_fn") => {
+                Target::Runtime(RuntimeOp::HandlerEnterFn) => {
                     if let Some(rw) = match_arity3_plus_chain(
                         func,
                         bid,
@@ -429,7 +431,7 @@ fn match_arity3_plus_chain(
         return None;
     };
     let Some(Terminator::Invoke {
-        target: Target::Runtime("lrt_closure_address"),
+        target: Target::Runtime(RuntimeOp::ClosureAddress),
         arguments: b1_args,
         normal: b2_id,
         keep_result: true,
@@ -454,7 +456,7 @@ fn match_arity3_plus_chain(
         return None;
     };
     let Some(Terminator::Invoke {
-        target: Target::Runtime("lrt_closure_environment"),
+        target: Target::Runtime(RuntimeOp::ClosureEnvironment),
         arguments: b2_args,
         normal: b3_id,
         keep_result: true,
@@ -514,7 +516,7 @@ fn match_arity3_plus_chain(
         return None;
     }
     let Some(Terminator::Invoke {
-        target: Target::Runtime("lrt_handler_leave_fn"),
+        target: Target::Runtime(RuntimeOp::HandlerLeaveFn),
         arguments: b4_args,
         normal: b5_id,
         keep_result: leave_keep_result,
@@ -670,7 +672,7 @@ fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64,
                 b.instructions
                     .push((idx_reg, Instruction::RawU64(slot_idx as u64)));
                 b.terminator = Some(Terminator::Invoke {
-                    target: Target::Runtime("lrt_record_get"),
+                    target: Target::Runtime(RuntimeOp::RecordGet),
                     arguments: vec![ev_param, idx_reg],
                     normal: next_block,
                     unwind: unw_block,
@@ -740,10 +742,10 @@ fn emit_packed_ev_call(
     let rec_reg = alloc_reg(func, MirTy::Obj);
 
     let (ev_rec, invoke_block) = if slot_regs.len() <= 4 {
-        let sym = match slot_regs.len() {
-            2 => "lrt_record2",
-            3 => "lrt_record3",
-            _ => "lrt_record4",
+        let op = match slot_regs.len() {
+            2 => RuntimeOp::Record2,
+            3 => RuntimeOp::Record3,
+            _ => RuntimeOp::Record4,
         };
         let next_block = push_block(
             func,
@@ -760,7 +762,7 @@ fn emit_packed_ev_call(
             b.instructions
                 .push((shape_reg, Instruction::RawU64(u64::from(shape_id))));
             b.terminator = Some(Terminator::Invoke {
-                target: Target::Runtime(sym),
+                target: Target::Runtime(op),
                 arguments: rec_args,
                 normal: next_block,
                 unwind,
@@ -785,7 +787,7 @@ fn emit_packed_ev_call(
             b.instructions
                 .push((len_reg, Instruction::RawU64(slot_regs.len() as u64)));
             b.terminator = Some(Terminator::Invoke {
-                target: Target::Runtime("lrt_record_new"),
+                target: Target::Runtime(RuntimeOp::RecordNew),
                 arguments: vec![shape_reg, len_reg],
                 normal: after_new,
                 unwind,
@@ -808,7 +810,7 @@ fn emit_packed_ev_call(
                 b.instructions
                     .push((idx_reg, Instruction::RawU64(i as u64)));
                 b.terminator = Some(Terminator::Invoke {
-                    target: Target::Runtime("lrt_record_set"),
+                    target: Target::Runtime(RuntimeOp::RecordSet),
                     arguments: vec![rec_reg, idx_reg, val_r],
                     normal: next,
                     unwind,

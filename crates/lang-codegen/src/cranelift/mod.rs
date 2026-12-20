@@ -178,7 +178,10 @@ pub fn cgu_fingerprint(
         h.update([0]);
         h.update((func.arity as u64).to_le_bytes());
         h.update((func.registers as u64).to_le_bytes());
-        h.update((func.stack_slots as u64).to_le_bytes());
+        h.update((func.stack_slots.len() as u64).to_le_bytes());
+        for ty in &func.stack_slots {
+            h.update([*ty as u8]);
+        }
         h.update([u8::from(func.nounwind)]);
         if let Some(loc_id) = func.source_loc
             && let Some(loc) = program.source_locs.get(loc_id as usize)
@@ -218,9 +221,98 @@ pub fn cgu_fingerprint(
                             h.update((blob.bytes.len() as u64).to_le_bytes());
                         }
                     }
-                    other => {
-                        h.update([0]);
-                        h.update(format!("{other:?}").as_bytes());
+                    Instruction::Handle(v) => {
+                        h.update([4]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::ConstSmallInt(v) => {
+                        h.update([5]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::RawU64(v) => {
+                        h.update([6]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::Environment => h.update([7]),
+                    Instruction::Integer(b) => {
+                        h.update([8]);
+                        h.update((b.len() as u64).to_le_bytes());
+                        h.update(b);
+                    }
+                    Instruction::Float(bits) => {
+                        h.update([9]);
+                        h.update(bits.to_le_bytes());
+                    }
+                    Instruction::FloatConst(bits) => {
+                        h.update([10]);
+                        h.update(bits.to_le_bytes());
+                    }
+                    Instruction::BoxF64(r) => {
+                        h.update([11]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::UnboxF64(r) => {
+                        h.update([12]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::BitcastF64ToU64(r) => {
+                        h.update([13]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::FloatBinOp { op, left, right } => {
+                        h.update([14, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::FloatCmp { op, left, right } => {
+                        h.update([15, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::FloatUnaryOp { op, value } => {
+                        h.update([16, *op as u8]);
+                        h.update((value.0 as u64).to_le_bytes());
+                    }
+                    Instruction::IntToF64(r) => {
+                        h.update([17]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::Text(b) => {
+                        h.update([18]);
+                        h.update((b.len() as u64).to_le_bytes());
+                        h.update(b);
+                    }
+                    Instruction::Bytes(b) => {
+                        h.update([19]);
+                        h.update((b.len() as u64).to_le_bytes());
+                        h.update(b);
+                    }
+                    Instruction::IntBinOp { op, left, right } => {
+                        h.update([20, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::IntUnaryOp { op, value } => {
+                        h.update([21, *op as u8]);
+                        h.update((value.0 as u64).to_le_bytes());
+                    }
+                    Instruction::BoolNot(r) => {
+                        h.update([22]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::EqConst { value, constant } => {
+                        h.update([23]);
+                        h.update((value.0 as u64).to_le_bytes());
+                        h.update(constant.to_le_bytes());
+                    }
+                    Instruction::StackLoad(slot) => {
+                        h.update([24]);
+                        h.update((*slot as u64).to_le_bytes());
+                    }
+                    Instruction::StackStore { slot, value } => {
+                        h.update([25]);
+                        h.update((*slot as u64).to_le_bytes());
+                        h.update((value.0 as u64).to_le_bytes());
                     }
                 }
             }
@@ -267,9 +359,9 @@ pub fn cgu_fingerprint(
                             hash_fn_ref(&mut h, program, &fn_may_alloc, *function);
                             h.update((environment.0 as u64).to_le_bytes());
                         }
-                        Target::Runtime(sym) => {
+                        Target::Runtime(op) => {
                             h.update([3]);
-                            h.update(sym.as_bytes());
+                            h.update(op.symbol().as_bytes());
                             h.update([0]);
                         }
                         Target::Draft(op) => {

@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{BlockId, Function, FunctionId, Instruction, Program, Register, Target, Terminator};
+use super::{
+    BlockId, Function, FunctionId, Instruction, MirTy, Program, Register, RuntimeOp, Target,
+    Terminator,
+};
 
 const MAX_PASSES: usize = 8;
 
@@ -37,6 +40,7 @@ fn promote_function(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> 
 enum AllocKind {
     Record {
         len: usize,
+        slot_types: Vec<MirTy>,
         init: Vec<Register>,
     },
     Tuple {
@@ -282,23 +286,23 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
             block.terminator,
             Some(Terminator::Invoke {
                 target: Target::Runtime(
-                    "lrt_record0"
-                        | "lrt_record1"
-                        | "lrt_record2"
-                        | "lrt_record3"
-                        | "lrt_record4"
-                        | "lrt_record_new"
-                        | "lrt_tuple1"
-                        | "lrt_tuple2"
-                        | "lrt_tuple3"
-                        | "lrt_tuple4"
-                        | "lrt_tuple_new"
-                        | "lrt_array"
-                        | "lrt_tag1"
-                        | "lrt_tag2"
-                        | "lrt_tag3"
-                        | "lrt_tag4"
-                        | "lrt_tag_n_new"
+                    RuntimeOp::Record0
+                        | RuntimeOp::Record1
+                        | RuntimeOp::Record2
+                        | RuntimeOp::Record3
+                        | RuntimeOp::Record4
+                        | RuntimeOp::RecordNew
+                        | RuntimeOp::Tuple1
+                        | RuntimeOp::Tuple2
+                        | RuntimeOp::Tuple3
+                        | RuntimeOp::Tuple4
+                        | RuntimeOp::TupleNew
+                        | RuntimeOp::ArrayNew
+                        | RuntimeOp::Tag1
+                        | RuntimeOp::Tag2
+                        | RuntimeOp::Tag3
+                        | RuntimeOp::Tag4
+                        | RuntimeOp::TagNNew
                 ),
                 cleanup: false,
                 keep_result: true,
@@ -312,6 +316,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
     let cfg = Cfg::build(function);
     let mut const_int = HashMap::new();
     let mut const_u64 = HashMap::new();
+    let mut bitcast_f64_src = HashMap::new();
     for &block_id in &cfg.order {
         let Some(block) = function.blocks.get(block_id.0) else {
             continue;
@@ -333,6 +338,9 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                 Instruction::RawU64(n) => {
                     const_u64.insert(*reg, *n);
                 }
+                Instruction::BitcastF64ToU64(src) => {
+                    bitcast_f64_src.insert(*reg, *src);
+                }
                 _ => {}
             }
         }
@@ -345,7 +353,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
             continue;
         };
         let Some(Terminator::Invoke {
-            target: Target::Runtime(symbol),
+            target: Target::Runtime(op),
             arguments,
             normal,
             cleanup: false,
@@ -364,71 +372,91 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
         let [alloc_reg] = normal_block.params.as_slice() else {
             continue;
         };
-        let shape_has_raw_f64 = |shape_reg: &Register| {
-            const_u64
-                .get(shape_reg)
-                .and_then(|&id| usize::try_from(id).ok())
-                .and_then(|id| shapes.get(id))
-                .is_none_or(|fields| fields.iter().any(|(_, is_f64)| *is_f64))
+        let resolve_record = |shape_reg: &Register, raw_inits: &[Register]| -> Option<AllocKind> {
+            let id = usize::try_from(*const_u64.get(shape_reg)?).ok()?;
+            let fields = shapes.get(id)?;
+            let slot_types: Vec<MirTy> = fields
+                .iter()
+                .map(|(_, is_f64)| if *is_f64 { MirTy::RawF64 } else { MirTy::Any })
+                .collect();
+            let mut init = Vec::with_capacity(raw_inits.len());
+            for (&val, &ty) in raw_inits.iter().zip(&slot_types) {
+                if ty == MirTy::RawF64 {
+                    init.push(*bitcast_f64_src.get(&val)?);
+                } else {
+                    init.push(val);
+                }
+            }
+            Some(AllocKind::Record {
+                len: fields.len(),
+                slot_types,
+                init,
+            })
         };
-        let kind = match (*symbol, arguments.as_slice()) {
-            ("lrt_record0", [shape_reg]) if !shape_has_raw_f64(shape_reg) => AllocKind::Record {
-                len: 0,
-                init: Vec::new(),
-            },
-            ("lrt_record1", [shape_reg, v0]) if !shape_has_raw_f64(shape_reg) => {
-                AllocKind::Record {
-                    len: 1,
-                    init: vec![*v0],
-                }
+        let kind = match (*op, arguments.as_slice()) {
+            (RuntimeOp::Record0, [shape_reg]) => {
+                let Some(k) = resolve_record(shape_reg, &[]) else {
+                    continue;
+                };
+                k
             }
-            ("lrt_record2", [shape_reg, v0, v1]) if !shape_has_raw_f64(shape_reg) => {
-                AllocKind::Record {
-                    len: 2,
-                    init: vec![*v0, *v1],
-                }
+            (RuntimeOp::Record1, [shape_reg, v0]) => {
+                let Some(k) = resolve_record(shape_reg, &[*v0]) else {
+                    continue;
+                };
+                k
             }
-            ("lrt_record3", [shape_reg, v0, v1, v2]) if !shape_has_raw_f64(shape_reg) => {
-                AllocKind::Record {
-                    len: 3,
-                    init: vec![*v0, *v1, *v2],
-                }
+            (RuntimeOp::Record2, [shape_reg, v0, v1]) => {
+                let Some(k) = resolve_record(shape_reg, &[*v0, *v1]) else {
+                    continue;
+                };
+                k
             }
-            ("lrt_record4", [shape_reg, v0, v1, v2, v3]) if !shape_has_raw_f64(shape_reg) => {
-                AllocKind::Record {
-                    len: 4,
-                    init: vec![*v0, *v1, *v2, *v3],
-                }
+            (RuntimeOp::Record3, [shape_reg, v0, v1, v2]) => {
+                let Some(k) = resolve_record(shape_reg, &[*v0, *v1, *v2]) else {
+                    continue;
+                };
+                k
             }
-            ("lrt_record_new", [shape_reg, len_reg]) if !shape_has_raw_f64(shape_reg) => {
+            (RuntimeOp::Record4, [shape_reg, v0, v1, v2, v3]) => {
+                let Some(k) = resolve_record(shape_reg, &[*v0, *v1, *v2, *v3]) else {
+                    continue;
+                };
+                k
+            }
+            (RuntimeOp::RecordNew, [shape_reg, len_reg]) => {
                 let Some(&len) = const_u64.get(len_reg) else {
                     continue;
                 };
                 let Ok(len) = usize::try_from(len) else {
                     continue;
                 };
-                AllocKind::Record {
-                    len,
-                    init: Vec::new(),
+                let Some(k) = resolve_record(shape_reg, &[]) else {
+                    continue;
+                };
+                if matches!(&k, AllocKind::Record { len: slen, .. } if *slen == len) {
+                    k
+                } else {
+                    continue;
                 }
             }
-            ("lrt_tuple1", [v0]) => AllocKind::Tuple {
+            (RuntimeOp::Tuple1, [v0]) => AllocKind::Tuple {
                 len: 1,
                 init: vec![*v0],
             },
-            ("lrt_tuple2", [v0, v1]) => AllocKind::Tuple {
+            (RuntimeOp::Tuple2, [v0, v1]) => AllocKind::Tuple {
                 len: 2,
                 init: vec![*v0, *v1],
             },
-            ("lrt_tuple3", [v0, v1, v2]) => AllocKind::Tuple {
+            (RuntimeOp::Tuple3, [v0, v1, v2]) => AllocKind::Tuple {
                 len: 3,
                 init: vec![*v0, *v1, *v2],
             },
-            ("lrt_tuple4", [v0, v1, v2, v3]) => AllocKind::Tuple {
+            (RuntimeOp::Tuple4, [v0, v1, v2, v3]) => AllocKind::Tuple {
                 len: 4,
                 init: vec![*v0, *v1, *v2, *v3],
             },
-            ("lrt_tuple_new", [len_reg]) => {
+            (RuntimeOp::TupleNew, [len_reg]) => {
                 let Some(&len) = const_u64.get(len_reg) else {
                     continue;
                 };
@@ -440,8 +468,8 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     init: Vec::new(),
                 }
             }
-            ("lrt_array", []) => AllocKind::Array,
-            ("lrt_tag1", [id_reg, v0]) => {
+            (RuntimeOp::ArrayNew, []) => AllocKind::Array,
+            (RuntimeOp::Tag1, [id_reg, v0]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
@@ -451,7 +479,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     init: vec![*v0],
                 }
             }
-            ("lrt_tag2", [id_reg, v0, v1]) => {
+            (RuntimeOp::Tag2, [id_reg, v0, v1]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
@@ -461,7 +489,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     init: vec![*v0, *v1],
                 }
             }
-            ("lrt_tag3", [id_reg, v0, v1, v2]) => {
+            (RuntimeOp::Tag3, [id_reg, v0, v1, v2]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
@@ -471,7 +499,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     init: vec![*v0, *v1, *v2],
                 }
             }
-            ("lrt_tag4", [id_reg, v0, v1, v2, v3]) => {
+            (RuntimeOp::Tag4, [id_reg, v0, v1, v2, v3]) => {
                 let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
@@ -481,7 +509,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     init: vec![*v0, *v1, *v2, *v3],
                 }
             }
-            ("lrt_tag_n_new", [id_reg, len_reg]) => {
+            (RuntimeOp::TagNNew, [id_reg, len_reg]) => {
                 let (Some(&tag), Some(&len)) = (const_u64.get(id_reg), const_u64.get(len_reg))
                 else {
                     continue;
@@ -656,19 +684,25 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         cand.valid = false;
                         continue;
                     }
-                    let Target::Runtime(symbol) = target else {
+                    let Target::Runtime(op) = target else {
                         cand.valid = false;
                         continue;
                     };
-                    let parsed = match (&cand.kind, *symbol, arguments.as_slice()) {
+                    let parsed = match (&cand.kind, *op, arguments.as_slice()) {
                         (
-                            AllocKind::Record { len, .. },
-                            "lrt_record_set",
+                            AllocKind::Record {
+                                len, slot_types, ..
+                            },
+                            RuntimeOp::RecordSet | RuntimeOp::RecordSetF64,
                             [_, idx_reg, val_reg],
                         ) => const_u64
                             .get(idx_reg)
                             .and_then(|&n| usize::try_from(n).ok())
-                            .filter(|&idx| idx < *len)
+                            .filter(|&idx| {
+                                idx < *len
+                                    && (slot_types.get(idx) == Some(&MirTy::RawF64))
+                                        == (*op == RuntimeOp::RecordSetF64)
+                            })
                             .map(|index| CandidateUse::IndexStore {
                                 block: block_id,
                                 index,
@@ -676,19 +710,27 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 normal: *normal,
                                 keep_result: *keep_result,
                             }),
-                        (AllocKind::Record { len, .. }, "lrt_record_get", [_, idx_reg]) => {
-                            const_u64
-                                .get(idx_reg)
-                                .and_then(|&n| usize::try_from(n).ok())
-                                .filter(|&idx| idx < *len)
-                                .map(|index| CandidateUse::IndexLoad {
-                                    block: block_id,
-                                    index,
-                                    normal: *normal,
-                                    keep_result: *keep_result,
-                                })
-                        }
-                        (AllocKind::Array, "lrt_append", [_, val_reg]) => {
+                        (
+                            AllocKind::Record {
+                                len, slot_types, ..
+                            },
+                            RuntimeOp::RecordGet | RuntimeOp::RecordGetF64,
+                            [_, idx_reg],
+                        ) => const_u64
+                            .get(idx_reg)
+                            .and_then(|&n| usize::try_from(n).ok())
+                            .filter(|&idx| {
+                                idx < *len
+                                    && (slot_types.get(idx) == Some(&MirTy::RawF64))
+                                        == (*op == RuntimeOp::RecordGetF64)
+                            })
+                            .map(|index| CandidateUse::IndexLoad {
+                                block: block_id,
+                                index,
+                                normal: *normal,
+                                keep_result: *keep_result,
+                            }),
+                        (AllocKind::Array, RuntimeOp::Append, [_, val_reg]) => {
                             Some(CandidateUse::Append {
                                 block: block_id,
                                 value: *val_reg,
@@ -698,7 +740,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         }
                         (
                             AllocKind::Tuple { len, .. } | AllocKind::Tag { len, .. },
-                            "lrt_load" | "lrt_array_get",
+                            RuntimeOp::Load | RuntimeOp::ArrayGet,
                             [_, idx_reg],
                         ) => const_int
                             .get(idx_reg)
@@ -712,7 +754,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             }),
                         (
                             AllocKind::Tuple { len, .. } | AllocKind::Tag { len, .. },
-                            "lrt_store" | "lrt_array_set",
+                            RuntimeOp::Store | RuntimeOp::ArraySet,
                             [_, idx_reg, val_reg],
                         ) => const_int
                             .get(idx_reg)
@@ -725,17 +767,19 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 normal: *normal,
                                 keep_result: *keep_result,
                             }),
-                        (AllocKind::Array, "lrt_load" | "lrt_array_get", [_, idx_reg]) => const_int
-                            .get(idx_reg)
-                            .map(|&index| CandidateUse::IndexLoad {
-                                block: block_id,
-                                index,
-                                normal: *normal,
-                                keep_result: *keep_result,
-                            }),
+                        (AllocKind::Array, RuntimeOp::Load | RuntimeOp::ArrayGet, [_, idx_reg]) => {
+                            const_int
+                                .get(idx_reg)
+                                .map(|&index| CandidateUse::IndexLoad {
+                                    block: block_id,
+                                    index,
+                                    normal: *normal,
+                                    keep_result: *keep_result,
+                                })
+                        }
                         (
                             AllocKind::Array,
-                            "lrt_store" | "lrt_array_set",
+                            RuntimeOp::Store | RuntimeOp::ArraySet,
                             [_, idx_reg, val_reg],
                         ) => const_int
                             .get(idx_reg)
@@ -746,14 +790,14 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 normal: *normal,
                                 keep_result: *keep_result,
                             }),
-                        (AllocKind::Tuple { .. } | AllocKind::Array, "lrt_len", [_]) => {
+                        (AllocKind::Tuple { .. } | AllocKind::Array, RuntimeOp::Len, [_]) => {
                             Some(CandidateUse::Len {
                                 block: block_id,
                                 normal: *normal,
                                 keep_result: *keep_result,
                             })
                         }
-                        (AllocKind::Tag { tag, .. }, "lrt_is_tag_id", [_, expected_reg]) => {
+                        (AllocKind::Tag { tag, .. }, RuntimeOp::IsTagId, [_, expected_reg]) => {
                             const_u64
                                 .get(expected_reg)
                                 .map(|expected| CandidateUse::IsTag {
@@ -782,16 +826,19 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
             continue;
         }
         match &cand.kind {
-            AllocKind::Record { len, init }
-            | AllocKind::Tuple { len, init }
-            | AllocKind::Tag { len, init, .. } => {
+            AllocKind::Record {
+                len,
+                slot_types,
+                init,
+            } => {
                 let len = *len;
+                let slot_types = slot_types.clone();
                 let init = init.clone();
                 if init.len() != len && !validate_record(&cfg, &cand) {
                     continue;
                 }
-                let base = function.stack_slots;
-                function.stack_slots += len;
+                let base = function.stack_slots.len();
+                function.stack_slots.extend_from_slice(&slot_types);
                 rewrite_allocation_with_inits(
                     function,
                     cand.alloc_block,
@@ -823,7 +870,73 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             normal,
                             keep_result,
                         } => {
-                            rewrite_load(function, block, base + index, normal, keep_result);
+                            let ty = slot_types.get(index).copied().unwrap_or(MirTy::Any);
+                            rewrite_load(function, block, base + index, ty, normal, keep_result);
+                        }
+                        CandidateUse::EqConstFalse { block, inst_idx } => {
+                            if let Some(b) = function.blocks.get_mut(block.0)
+                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
+                            {
+                                *inst = Instruction::Handle(2);
+                            }
+                        }
+                        CandidateUse::Append { .. }
+                        | CandidateUse::Len { .. }
+                        | CandidateUse::IsTag { .. } => {}
+                    }
+                }
+                let _ = cand.alloc_reg;
+                promoted_any = true;
+            }
+            AllocKind::Tuple { len, init } | AllocKind::Tag { len, init, .. } => {
+                let len = *len;
+                let init = init.clone();
+                if init.len() != len && !validate_record(&cfg, &cand) {
+                    continue;
+                }
+                let base = function.stack_slots.len();
+                function
+                    .stack_slots
+                    .extend(std::iter::repeat_n(MirTy::Any, len));
+                rewrite_allocation_with_inits(
+                    function,
+                    cand.alloc_block,
+                    cand.def_block,
+                    base,
+                    &init,
+                );
+                for item in cand.uses {
+                    match item {
+                        CandidateUse::IndexStore {
+                            block,
+                            index,
+                            value,
+                            normal,
+                            keep_result,
+                        } => {
+                            rewrite_store(
+                                function,
+                                block,
+                                base + index,
+                                value,
+                                normal,
+                                keep_result,
+                            );
+                        }
+                        CandidateUse::IndexLoad {
+                            block,
+                            index,
+                            normal,
+                            keep_result,
+                        } => {
+                            rewrite_load(
+                                function,
+                                block,
+                                base + index,
+                                MirTy::Any,
+                                normal,
+                                keep_result,
+                            );
                         }
                         CandidateUse::Len {
                             block,
@@ -871,8 +984,10 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                     continue;
                 };
                 let count = appends.len();
-                let base = function.stack_slots;
-                function.stack_slots += count;
+                let base = function.stack_slots.len();
+                function
+                    .stack_slots
+                    .extend(std::iter::repeat_n(MirTy::Any, count));
                 rewrite_allocation_with_inits(
                     function,
                     cand.alloc_block,
@@ -892,7 +1007,14 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             normal,
                             keep_result,
                         } => {
-                            rewrite_load(function, block, base + index, normal, keep_result);
+                            rewrite_load(
+                                function,
+                                block,
+                                base + index,
+                                MirTy::Any,
+                                normal,
+                                keep_result,
+                            );
                         }
                         CandidateUse::IndexStore {
                             block,
@@ -1088,14 +1210,22 @@ fn rewrite_store(
     }
 }
 
+fn alloc_reg_ty(function: &mut Function, ty: MirTy) -> Register {
+    let reg = Register(function.registers);
+    function.registers += 1;
+    function.reg_types.push(ty);
+    reg
+}
+
 fn rewrite_load(
     function: &mut Function,
     block_id: BlockId,
     slot: usize,
+    slot_ty: MirTy,
     normal: BlockId,
     keep_result: bool,
 ) {
-    let result = alloc_reg(function);
+    let result = alloc_reg_ty(function, slot_ty);
     if let Some(block) = function.blocks.get_mut(block_id.0) {
         block
             .instructions
@@ -1129,12 +1259,13 @@ fn rewrite_const(
 }
 
 fn simplify_stack_slots(function: &mut Function) -> bool {
-    if function.stack_slots == 0 {
+    let slot_count = function.stack_slots.len();
+    if slot_count == 0 {
         return false;
     }
     let cfg = Cfg::build(function);
-    let mut stores: Vec<Vec<(BlockId, usize, Register)>> = vec![Vec::new(); function.stack_slots];
-    let mut loads: Vec<Vec<(BlockId, usize, Register)>> = vec![Vec::new(); function.stack_slots];
+    let mut stores: Vec<Vec<(BlockId, usize, Register)>> = vec![Vec::new(); slot_count];
+    let mut loads: Vec<Vec<(BlockId, usize, Register)>> = vec![Vec::new(); slot_count];
     for &block_id in &cfg.order {
         let Some(block) = function.blocks.get(block_id.0) else {
             continue;
@@ -1158,7 +1289,7 @@ fn simplify_stack_slots(function: &mut Function) -> bool {
 
     let mut replacements = HashMap::new();
     let mut dead_slots = BTreeSet::new();
-    for slot in 0..function.stack_slots {
+    for slot in 0..slot_count {
         let slot_loads = loads.get(slot).map_or(&[][..], Vec::as_slice);
         let slot_stores = stores.get(slot).map_or(&[][..], Vec::as_slice);
         if slot_loads.is_empty() {
@@ -1309,11 +1440,12 @@ fn coalesce_blocks(function: &mut Function) -> bool {
 }
 
 fn compact_stack_slots(function: &mut Function) {
-    if function.stack_slots == 0 {
+    if function.stack_slots.is_empty() {
         return;
     }
     let order = function.rpo();
     let mut remap = BTreeMap::new();
+    let mut new_slots = Vec::new();
     for &block_id in &order {
         let Some(block) = function.blocks.get_mut(block_id.0) else {
             continue;
@@ -1321,14 +1453,20 @@ fn compact_stack_slots(function: &mut Function) {
         for (_, inst) in &mut block.instructions {
             match inst {
                 Instruction::StackLoad(slot) | Instruction::StackStore { slot, .. } => {
-                    let next = remap.len();
-                    *slot = *remap.entry(*slot).or_insert(next);
+                    let old = *slot;
+                    let mapped = *remap.entry(old).or_insert_with(|| {
+                        let next = new_slots.len();
+                        let ty = function.stack_slots.get(old).copied().unwrap_or(MirTy::Any);
+                        new_slots.push(ty);
+                        next
+                    });
+                    *slot = mapped;
                 }
                 _ => {}
             }
         }
     }
-    function.stack_slots = remap.len();
+    function.stack_slots = new_slots;
 }
 
 fn resolve_reg(map: &HashMap<Register, Register>, mut reg: Register) -> Register {

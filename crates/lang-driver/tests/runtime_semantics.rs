@@ -232,11 +232,11 @@ fn reachable_runtime_calls(func: &Function) -> Vec<&'static str> {
     for bid in func.rpo() {
         if let Some(block) = func.blocks.get(bid.0)
             && let Some(Terminator::Invoke {
-                target: Target::Runtime(sym),
+                target: Target::Runtime(op),
                 ..
             }) = &block.terminator
         {
-            calls.push(*sym);
+            calls.push(op.symbol());
         }
     }
     calls

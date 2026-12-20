@@ -5,8 +5,9 @@ use super::{
     IntUnaryOp, MirTy, Program, Register, Terminator,
 };
 
-use lang_abi::value::{
-    SMALL_INT_MAX as SMALL_MAX, SMALL_INT_MIN as SMALL_MIN, TAG_FALSE, TAG_TRUE,
+use lang_abi::{
+    ops::{AbiTy, MemEffect, RuntimeOp},
+    value::{SMALL_INT_MAX as SMALL_MAX, SMALL_INT_MIN as SMALL_MIN, TAG_FALSE, TAG_TRUE},
 };
 
 /// Runs intra-procedural SSA optimizations on every function in `program`:
@@ -43,50 +44,6 @@ pub(crate) fn optimize_function(function: &mut Function) {
             break;
         }
     }
-}
-
-/// Returns `true` when the runtime FFI symbol can never set `rt.unwinding`.
-pub fn runtime_is_nounwind(sym: &str) -> bool {
-    matches!(
-        sym,
-        "lrt_f64_literal"
-            | "lrt_f64_rem_raw"
-            | "lrt_array"
-            | "lrt_f64_array"
-            | "lrt_tuple1"
-            | "lrt_tuple2"
-            | "lrt_tuple3"
-            | "lrt_tuple4"
-            | "lrt_tuple_new"
-            | "lrt_map"
-            | "lrt_record0"
-            | "lrt_record1"
-            | "lrt_record2"
-            | "lrt_record3"
-            | "lrt_record4"
-            | "lrt_record_new"
-            | "lrt_tag1"
-            | "lrt_tag2"
-            | "lrt_tag3"
-            | "lrt_tag4"
-            | "lrt_tag_n_new"
-            | "lrt_is_tag_id"
-            | "lrt_closure"
-            | "lrt_cleanup_enter"
-            | "lrt_cleanup_leave"
-            | "lrt_write_barrier"
-            | "lrt_register_tag"
-            | "lrt_register_shape"
-            | "lrt_handler_push_fn"
-            | "lrt_handler_pop"
-            | "lrt_handler_leave_fn"
-            | "lrt_time_now_ms"
-            | "lrt_time_now_ns"
-            | "lrt_time_sleep_ms"
-            | "lrt_print"
-            | "lrt_eprint"
-            | "lrt_test_index"
-    )
 }
 
 /// Computes interprocedural `nounwind` facts across all functions in `program`.
@@ -139,7 +96,7 @@ pub(crate) fn compute_nounwind(program: &mut Program) {
             }
             if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
                 match target {
-                    crate::Target::Runtime(sym) if !runtime_is_nounwind(sym) => {
+                    crate::Target::Runtime(op) if !op.is_nounwind() => {
                         ok = false;
                         break;
                     }
@@ -307,26 +264,28 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
                     .flatten()
             });
 
-            let load_key = if !*cleanup && let crate::Target::Runtime(sym) = target {
-                match (*sym, arguments.as_slice()) {
-                    ("lrt_array_get", [a, k]) => Some(LoadKey::ArrayGet(
+            let load_key = if !*cleanup && let crate::Target::Runtime(op) = target {
+                match (*op, arguments.as_slice()) {
+                    (RuntimeOp::ArrayGet, [a, k]) => Some(LoadKey::ArrayGet(
                         canon(resolve_reg(&replacements, *a)),
                         canon(resolve_reg(&replacements, *k)),
                     )),
-                    ("lrt_f64_array_get", [a, k]) => Some(LoadKey::F64ArrayGet(
+                    (RuntimeOp::F64ArrayGet, [a, k]) => Some(LoadKey::F64ArrayGet(
                         canon(resolve_reg(&replacements, *a)),
                         canon(resolve_reg(&replacements, *k)),
                     )),
-                    ("lrt_record_get", [r, i]) => Some(LoadKey::RecordGet(
+                    (RuntimeOp::RecordGet, [r, i]) => Some(LoadKey::RecordGet(
                         canon(resolve_reg(&replacements, *r)),
                         canon(resolve_reg(&replacements, *i)),
                     )),
-                    ("lrt_record_get_f64", [r, i]) => Some(LoadKey::RecordGetF64(
+                    (RuntimeOp::RecordGetF64, [r, i]) => Some(LoadKey::RecordGetF64(
                         canon(resolve_reg(&replacements, *r)),
                         canon(resolve_reg(&replacements, *i)),
                     )),
-                    ("lrt_len", [o]) => Some(LoadKey::Len(canon(resolve_reg(&replacements, *o)))),
-                    ("lrt_is_tag_id", [o, t]) => Some(LoadKey::IsTagId(
+                    (RuntimeOp::Len, [o]) => {
+                        Some(LoadKey::Len(canon(resolve_reg(&replacements, *o))))
+                    }
+                    (RuntimeOp::IsTagId, [o, t]) => Some(LoadKey::IsTagId(
                         canon(resolve_reg(&replacements, *o)),
                         canon(resolve_reg(&replacements, *t)),
                     )),
@@ -346,25 +305,25 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
                 } else if normal_unique && let Some(param) = normal_param {
                     avail.insert(key, param);
                 }
-            } else if let crate::Target::Runtime(sym) = target {
-                match *sym {
-                    "lrt_record_set_f64" | "lrt_record_set" => {
+            } else if let crate::Target::Runtime(op) = target {
+                match op.mem_effect() {
+                    MemEffect::WriteRecord => {
                         avail.retain(|k, _| {
                             !matches!(k, LoadKey::RecordGet(..) | LoadKey::RecordGetF64(..))
                         });
                     }
-                    "lrt_f64_array_set" => {
+                    MemEffect::WriteF64Array => {
                         avail.retain(|k, _| !matches!(k, LoadKey::F64ArrayGet(..)));
                     }
-                    "lrt_f64_array_push" => {
+                    MemEffect::WriteF64ArrayLen => {
                         avail.retain(|k, _| {
                             !matches!(k, LoadKey::F64ArrayGet(..) | LoadKey::Len(_))
                         });
                     }
-                    "lrt_array_set" | "lrt_array_swap" => {
+                    MemEffect::WriteArray => {
                         avail.retain(|k, _| !matches!(k, LoadKey::ArrayGet(..)));
                     }
-                    "lrt_append" | "lrt_array_pop" => {
+                    MemEffect::WriteArrayLen => {
                         avail.retain(|k, _| {
                             !matches!(
                                 k,
@@ -372,71 +331,8 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
                             )
                         });
                     }
-                    "lrt_tag1"
-                    | "lrt_tag2"
-                    | "lrt_tag3"
-                    | "lrt_tag4"
-                    | "lrt_tag_n_new"
-                    | "lrt_record0"
-                    | "lrt_record1"
-                    | "lrt_record2"
-                    | "lrt_record3"
-                    | "lrt_record4"
-                    | "lrt_record_new"
-                    | "lrt_array"
-                    | "lrt_f64_array"
-                    | "lrt_tuple1"
-                    | "lrt_tuple2"
-                    | "lrt_tuple3"
-                    | "lrt_tuple4"
-                    | "lrt_tuple_new"
-                    | "lrt_map"
-                    | "lrt_f64_literal"
-                    | "lrt_f64_unbox"
-                    | "lrt_to_f64"
-                    | "lrt_to_f64_raw"
-                    | "lrt_f64_rem_raw"
-                    | "lrt_int_add"
-                    | "lrt_int_sub"
-                    | "lrt_int_mul"
-                    | "lrt_int_div"
-                    | "lrt_int_rem"
-                    | "lrt_int_and"
-                    | "lrt_int_or"
-                    | "lrt_int_xor"
-                    | "lrt_int_shl"
-                    | "lrt_int_shr"
-                    | "lrt_equal"
-                    | "lrt_not_equal"
-                    | "lrt_lt"
-                    | "lrt_le"
-                    | "lrt_gt"
-                    | "lrt_ge"
-                    | "lrt_neg"
-                    | "lrt_not"
-                    | "lrt_bit_not"
-                    | "lrt_math_floor"
-                    | "lrt_math_ceil"
-                    | "lrt_math_round"
-                    | "lrt_math_trunc"
-                    | "lrt_math_sqrt"
-                    | "lrt_math_pow"
-                    | "lrt_math_exp"
-                    | "lrt_math_ln"
-                    | "lrt_math_sin"
-                    | "lrt_math_cos"
-                    | "lrt_math_tan"
-                    | "lrt_math_atan2"
-                    | "lrt_string"
-                    | "lrt_static_string"
-                    | "lrt_bytes"
-                    | "lrt_static_bytes"
-                    | "lrt_closure"
-                    | "lrt_closure_address"
-                    | "lrt_closure_environment"
-                    | "lrt_cleanup_enter"
-                    | "lrt_cleanup_leave" => {}
-                    _ => avail.clear(),
+                    MemEffect::Pure => {}
+                    MemEffect::ClobberAll => avail.clear(),
                 }
             } else {
                 avail.clear();
@@ -973,18 +869,13 @@ fn unbox_f64_block_params(function: &mut Function) -> bool {
                     }
                 }
                 Terminator::Invoke {
-                    target: crate::Target::Runtime(sym),
+                    target: crate::Target::Runtime(op),
                     arguments,
                     ..
                 } => {
+                    let params = op.meta().params;
                     for (idx, arg) in arguments.iter_mut().enumerate() {
-                        let arg_is_raw_f64 = matches!(
-                            (*sym, idx),
-                            ("lrt_f64_rem_raw", 0 | 1)
-                                | ("lrt_f64_array_push", 1)
-                                | ("lrt_f64_array_set", 2)
-                                | ("lrt_record_set_f64", 2)
-                        );
+                        let arg_is_raw_f64 = params.get(idx) == Some(&AbiTy::F64);
                         if !arg_is_raw_f64 && useful.contains(arg) {
                             let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
                                 let id = Register(function.registers);

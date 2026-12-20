@@ -87,7 +87,7 @@ impl Builder<'_, '_> {
                         let tup = self.expr(init.value)?;
                         for idx in 0..items.len() {
                             let key = self.integer(&idx.to_string());
-                            let elem = self.runtime("lrt_load", vec![tup, key]);
+                            let elem = self.runtime(RuntimeOp::Load, vec![tup, key]);
                             init_regs.push(elem);
                         }
                     }
@@ -409,7 +409,7 @@ impl Builder<'_, '_> {
                             let tup = self.expr(arg.value)?;
                             for idx in 0..arity {
                                 let key = self.integer(&idx.to_string());
-                                elem_regs.push(self.runtime("lrt_load", vec![tup, key]));
+                                elem_regs.push(self.runtime(RuntimeOp::Load, vec![tup, key]));
                             }
                         }
                         if let Some(out) = slot_regs.get_mut(slot_idx) {

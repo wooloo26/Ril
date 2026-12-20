@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
+use lang_abi::ops::AbiTy;
 use lang_source::diag::Diagnostic;
 
 use super::{BlockId, Function, Instruction, MirTy, Program, Register, Target, Terminator};
@@ -8,7 +9,7 @@ fn err(function: &Function, detail: impl std::fmt::Display) -> Diagnostic {
     Diagnostic::unsupported(format!("MIR verifier error in {}: {detail}", function.name))
 }
 
-/// Verifies structural, CFG, SSA, stack-slot, and GC-type invariants on a MIR program.
+/// Verifies structural, CFG, SSA dominance, stack-slot, runtime-op ABI, and GC-type invariants.
 pub(crate) fn verify(program: &Program) -> Result<(), Diagnostic> {
     if program.entry.0 >= program.functions.len() {
         return Err(Diagnostic::unsupported(format!(
@@ -80,7 +81,67 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
     }
     order.reverse();
 
-    let mut defined = BTreeSet::new();
+    // Compute bitset dominators on reachable blocks for full SSA dominance verification.
+    let n = order.len();
+    let pos: HashMap<BlockId, usize> = order.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+    let mut preds = vec![Vec::new(); n];
+    for (i, &bid) in order.iter().enumerate() {
+        if let Some(block) = function.blocks.get(bid.0)
+            && let Some(term) = &block.terminator
+        {
+            for succ in term.successors() {
+                if let Some(&j) = pos.get(&succ)
+                    && let Some(p) = preds.get_mut(j)
+                    && !p.contains(&i)
+                {
+                    p.push(i);
+                }
+            }
+        }
+    }
+    let words = n.div_ceil(64).max(1);
+    let mut dom = vec![vec![u64::MAX; words]; n];
+    if let Some(entry_dom) = dom.first_mut() {
+        entry_dom.fill(0);
+        if let Some(w) = entry_dom.first_mut() {
+            *w |= 1;
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 1..n {
+            let Some(pred_list) = preds.get(i) else {
+                continue;
+            };
+            let mut next = vec![u64::MAX; words];
+            for &p in pred_list {
+                if let Some(pdom) = dom.get(p) {
+                    for (nw, &pw) in next.iter_mut().zip(pdom.iter()) {
+                        *nw &= pw;
+                    }
+                }
+            }
+            if let Some(w) = next.get_mut(i / 64) {
+                *w |= 1u64 << (i % 64);
+            }
+            if dom.get(i) != Some(&next) {
+                if let Some(slot) = dom.get_mut(i) {
+                    *slot = next;
+                }
+                changed = true;
+            }
+        }
+    }
+    let dominates = |a: BlockId, b: BlockId| -> bool {
+        let (Some(&ai), Some(&bi)) = (pos.get(&a), pos.get(&b)) else {
+            return false;
+        };
+        dom.get(bi)
+            .and_then(|bits| bits.get(ai / 64))
+            .is_some_and(|w| (w & (1u64 << (ai % 64))) != 0)
+    };
+
     let check_reg = |r: Register| -> Result<(), Diagnostic> {
         if r.0 >= function.registers {
             return Err(err(
@@ -90,9 +151,13 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
         }
         Ok(())
     };
-    let define = |defined: &mut BTreeSet<Register>, r: Register| -> Result<(), Diagnostic> {
+
+    // Pass 1: record unique SSA definition site `(block, pos)` (`0` = block param, `i + 1` = inst `i`).
+    let mut def_site: HashMap<Register, (BlockId, usize)> =
+        HashMap::with_capacity(function.registers);
+    let mut define = |r: Register, block_id: BlockId, site: usize| -> Result<(), Diagnostic> {
         check_reg(r)?;
-        if !defined.insert(r) {
+        if def_site.insert(r, (block_id, site)).is_some() {
             return Err(err(
                 function,
                 format!("SSA violation: register {:?} defined more than once", r),
@@ -100,16 +165,56 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
         }
         Ok(())
     };
-
     for &id in &order {
         let block = function
             .blocks
             .get(id.0)
             .ok_or_else(|| err(function, format!("invalid block {:?}", id)))?;
         for &param in &block.params {
-            define(&mut defined, param)?;
+            define(param, id, 0)?;
         }
-        for (dst, inst) in &block.instructions {
+        for (inst_idx, &(dst, _)) in block.instructions.iter().enumerate() {
+            define(dst, id, inst_idx + 1)?;
+        }
+    }
+
+    let check_use = |r: Register, use_block: BlockId, use_pos: usize| -> Result<(), Diagnostic> {
+        check_reg(r)?;
+        let Some(&(def_block, def_pos)) = def_site.get(&r) else {
+            return Err(err(
+                function,
+                format!(
+                    "SSA violation: register {:?} used in {:?} without a reachable definition",
+                    r, use_block
+                ),
+            ));
+        };
+        let dominated = if def_block == use_block {
+            def_pos <= use_pos
+        } else {
+            dominates(def_block, use_block)
+        };
+        if !dominated {
+            return Err(err(
+                function,
+                format!(
+                    "SSA dominance violation: use of {:?} in {:?} is not dominated by def in {:?}",
+                    r, use_block, def_block
+                ),
+            ));
+        }
+        Ok(())
+    };
+
+    let is_raw_f64 = |r: Register| function.reg_types.get(r.0) == Some(&MirTy::RawF64);
+
+    // Pass 2: verify dominance, stack slots, types, and runtime op ABI signatures.
+    for &id in &order {
+        let block = function
+            .blocks
+            .get(id.0)
+            .ok_or_else(|| err(function, format!("invalid block {:?}", id)))?;
+        for (inst_idx, (dst, inst)) in block.instructions.iter().enumerate() {
             match inst {
                 Instruction::FunctionAddress(fid) => {
                     if fid.0 >= function_count {
@@ -147,20 +252,50 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                         ));
                     }
                 }
-                Instruction::StackLoad(slot) | Instruction::StackStore { slot, .. }
-                    if *slot >= function.stack_slots =>
-                {
-                    return Err(err(
-                        function,
-                        format!(
-                            "stack slot {slot} out of range (max {})",
-                            function.stack_slots
-                        ),
-                    ));
+                Instruction::StackLoad(slot) => {
+                    let Some(&slot_ty) = function.stack_slots.get(*slot) else {
+                        return Err(err(
+                            function,
+                            format!(
+                                "stack slot {slot} out of range (max {})",
+                                function.stack_slots.len()
+                            ),
+                        ));
+                    };
+                    if is_raw_f64(*dst) != (slot_ty == MirTy::RawF64) {
+                        return Err(err(
+                            function,
+                            format!(
+                                "StackLoad dst {:?} (RawF64={}) mismatches slot {slot} ({slot_ty:?})",
+                                dst,
+                                is_raw_f64(*dst)
+                            ),
+                        ));
+                    }
+                }
+                Instruction::StackStore { slot, value } => {
+                    let Some(&slot_ty) = function.stack_slots.get(*slot) else {
+                        return Err(err(
+                            function,
+                            format!(
+                                "stack slot {slot} out of range (max {})",
+                                function.stack_slots.len()
+                            ),
+                        ));
+                    };
+                    if is_raw_f64(*value) != (slot_ty == MirTy::RawF64) {
+                        return Err(err(
+                            function,
+                            format!(
+                                "StackStore value {:?} (RawF64={}) mismatches slot {slot} ({slot_ty:?})",
+                                value,
+                                is_raw_f64(*value)
+                            ),
+                        ));
+                    }
                 }
                 _ => {}
             }
-            let is_raw_f64 = |r: Register| function.reg_types.get(r.0) == Some(&MirTy::RawF64);
             match inst {
                 Instruction::FloatConst(_)
                 | Instruction::UnboxF64(_)
@@ -196,18 +331,12 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                         ),
                     ));
                 }
-                Instruction::StackStore { value, .. } if is_raw_f64(*value) => {
-                    return Err(err(
-                        function,
-                        format!("StackStore value {:?} must not be MirTy::RawF64", value),
-                    ));
-                }
                 _ => {}
             }
             let mut read_err = None;
             inst.visit_reads(|r| {
                 if read_err.is_none()
-                    && let Err(e) = check_reg(r)
+                    && let Err(e) = check_use(r, id, inst_idx)
                 {
                     read_err = Some(e);
                 }
@@ -215,14 +344,13 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
             if let Some(e) = read_err {
                 return Err(e);
             }
-            define(&mut defined, *dst)?;
         }
         if let Some(term) = &block.terminator {
             match term {
                 Terminator::Unreachable => {}
                 Terminator::Return(r) => {
-                    check_reg(*r)?;
-                    if function.reg_types.get(r.0) == Some(&MirTy::RawF64) {
+                    check_use(*r, id, usize::MAX)?;
+                    if is_raw_f64(*r) {
                         return Err(err(
                             function,
                             format!("Return value {:?} must not be MirTy::RawF64", r),
@@ -230,7 +358,7 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                     }
                 }
                 Terminator::Branch { condition, yes, no } => {
-                    check_reg(*condition)?;
+                    check_use(*condition, id, usize::MAX)?;
                     for &target in &[yes, no] {
                         let target_block = function.blocks.get(target.0).ok_or_else(|| {
                             err(function, format!("invalid branch target {:?}", target))
@@ -259,9 +387,9 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                         ));
                     }
                     for (&arg, &param) in args.iter().zip(&target_block.params) {
-                        check_reg(arg)?;
-                        let arg_f64 = function.reg_types.get(arg.0) == Some(&MirTy::RawF64);
-                        let param_f64 = function.reg_types.get(param.0) == Some(&MirTy::RawF64);
+                        check_use(arg, id, usize::MAX)?;
+                        let arg_f64 = is_raw_f64(arg);
+                        let param_f64 = is_raw_f64(param);
                         if arg_f64 != param_f64 {
                             return Err(err(
                                 function,
@@ -282,7 +410,7 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                     ..
                 } => {
                     for &arg in arguments {
-                        check_reg(arg)?;
+                        check_use(arg, id, usize::MAX)?;
                     }
                     match target {
                         Target::Function(fid) => {
@@ -303,16 +431,44 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                                     format!("invoke target {:?} out of bounds", fid),
                                 ));
                             }
-                            check_reg(*environment)?;
+                            check_use(*environment, id, usize::MAX)?;
                         }
                         Target::Indirect {
                             address,
                             environment,
                         } => {
-                            check_reg(*address)?;
-                            check_reg(*environment)?;
+                            check_use(*address, id, usize::MAX)?;
+                            check_use(*environment, id, usize::MAX)?;
                         }
-                        Target::Runtime(_) | Target::Draft(_) => {}
+                        Target::Runtime(op) => {
+                            let meta = op.meta();
+                            if arguments.len() != meta.params.len() {
+                                return Err(err(
+                                    function,
+                                    format!(
+                                        "runtime op {} expects {} args, got {}",
+                                        meta.symbol,
+                                        meta.params.len(),
+                                        arguments.len()
+                                    ),
+                                ));
+                            }
+                            for (&arg, &expected_ty) in arguments.iter().zip(meta.params) {
+                                let expect_f64 = expected_ty == AbiTy::F64;
+                                if is_raw_f64(arg) != expect_f64 {
+                                    return Err(err(
+                                        function,
+                                        format!(
+                                            "runtime op {} arg {:?} (RawF64={}) mismatches ABI {expected_ty:?}",
+                                            meta.symbol,
+                                            arg,
+                                            is_raw_f64(arg)
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        Target::Draft(_) => {}
                     }
                     let normal_block = function.blocks.get(normal.0).ok_or_else(|| {
                         err(function, format!("invalid normal block {:?}", normal))
@@ -328,6 +484,23 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                                 expected_params
                             ),
                         ));
+                    }
+                    if let Target::Runtime(op) = target
+                        && let Some(&res) = normal_block.params.first()
+                    {
+                        let expect_f64 = op.meta().ret == AbiTy::F64;
+                        if is_raw_f64(res) != expect_f64 {
+                            return Err(err(
+                                function,
+                                format!(
+                                    "runtime op {} result {:?} (RawF64={}) mismatches ABI {:?}",
+                                    op.symbol(),
+                                    res,
+                                    is_raw_f64(res),
+                                    op.meta().ret
+                                ),
+                            ));
+                        }
                     }
                     let unwind_block = function.blocks.get(unwind.0).ok_or_else(|| {
                         err(function, format!("invalid unwind block {:?}", unwind))
