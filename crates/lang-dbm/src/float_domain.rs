@@ -684,6 +684,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat {
             return;
         }
+        self.record_floats_before_mut();
         let rhs_val = rhs.and_then(|r| self.resolve_float_const(r));
         if negated {
             if self.entails_float_bound(&atom, constraint, rhs, false) {
@@ -810,6 +811,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat {
             return;
         }
+        self.record_floats_before_mut();
         if lo == hi {
             if strict {
                 self.unsat = true;
@@ -943,6 +945,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat || facts == FloatFacts::default() {
             return;
         }
+        self.record_floats_before_mut();
         let entry = self.float_facts.entry(atom.clone()).or_default();
         entry.meet(&facts);
         if entry.is_unsat() {
@@ -1085,6 +1088,7 @@ impl<R: RootId> Dbm<R> {
         if !self.unsat
             && let Some(facts) = self.float_facts.get(src).cloned()
         {
+            self.record_floats_before_mut();
             self.float_facts.insert(dst.clone(), facts);
         }
     }

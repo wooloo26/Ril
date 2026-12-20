@@ -11,6 +11,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat || *atom == Atom::Zero {
             return;
         }
+        self.record_full_snapshot();
         // Always filter non-matrix facts BEFORE `atom_idx` early return (Map/Set/str/bool places are not in `atoms`).
         self.contains
             .retain(|(c, k)| !Self::same_container_atom(c, atom) && k != atom);
@@ -69,6 +70,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat {
             return;
         }
+        self.record_full_snapshot();
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.bool_facts.retain(|a, _| !pred(a));
@@ -307,6 +309,7 @@ impl<R: RootId> Dbm<R> {
         if self.clauses.is_empty() || from == to {
             return;
         }
+        self.record_clauses_before_mut();
         for clause in &mut self.clauses {
             for pred in clause.iter_mut() {
                 if let Some(mapped) = pred.map_atoms(&mut |a| {
@@ -329,6 +332,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat {
             return;
         }
+        self.record_full_snapshot();
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.bool_facts.retain(|a, _| !pred(a));

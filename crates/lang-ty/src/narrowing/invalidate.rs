@@ -499,6 +499,7 @@ impl Checker<'_> {
         if let Some(coll) = self.resolve_place(env, coll_expr) {
             let refs = &mut env.flow.refinements;
             let dbm = &mut refs.dbm;
+            let tables = &mut refs.tables;
             let container = Atom::Val(coll.clone());
             dbm.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
@@ -513,7 +514,9 @@ impl Checker<'_> {
             if !ge1 {
                 let (_, pre) = dbm.fresh_pop_pre_len();
                 dbm.add_eq(pre.clone(), len_atom.clone(), 0);
-                refs.pop_pre_lens.insert(cause_span, (coll.clone(), pre));
+                std::sync::Arc::make_mut(tables)
+                    .pop_pre_lens
+                    .insert(cause_span, (coll.clone(), pre));
             }
             dbm.assign_via_temp(len_atom.clone(), |d, t| {
                 d.add_le(Atom::Zero, t.clone(), 0);
@@ -871,6 +874,18 @@ impl Checker<'_> {
     }
 
     pub(crate) fn merge_refinement_states(&self, a: &Refinements, b: &Refinements) -> Refinements {
+        let dbm = CowDbm::join(&a.dbm, &b.dbm);
+        if std::sync::Arc::ptr_eq(&a.tables, &b.tables)
+            && a.tables.call_proofs.is_empty()
+            && a.tables.pop_pre_lens.is_empty()
+            && !a.dbm.unsat
+            && !b.dbm.unsat
+        {
+            return Refinements {
+                dbm,
+                tables: std::sync::Arc::clone(&a.tables),
+            };
+        }
         let mut options = HashMap::new();
         for (place, first) in &a.options {
             if let Some(second) = b.options.get(place) {
@@ -887,7 +902,6 @@ impl Checker<'_> {
                 );
             }
         }
-        let dbm = CowDbm::join(&a.dbm, &b.dbm);
         let mut unpacked = HashSet::new();
         if !a.dbm.unsat {
             unpacked.extend(a.unpacked.iter().copied());
@@ -902,13 +916,15 @@ impl Checker<'_> {
         if !b.dbm.unsat {
             protected_via_lens.extend(b.protected_via_lens.iter().copied());
         }
-        Refinements {
-            options,
+        Refinements::from_parts(
             dbm,
-            call_proofs: HashMap::new(),
-            pop_pre_lens: HashMap::new(),
-            unpacked,
-            protected_via_lens,
-        }
+            super::RefinementTables {
+                options,
+                call_proofs: HashMap::new(),
+                pop_pre_lens: HashMap::new(),
+                unpacked,
+                protected_via_lens,
+            },
+        )
     }
 }

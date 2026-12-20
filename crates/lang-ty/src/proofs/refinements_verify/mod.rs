@@ -257,7 +257,7 @@ impl Checker<'_> {
                             }
                             if !goals.is_empty() {
                                 let goal = ProofPred::and(goals);
-                                if !scratch.entails(&goal) {
+                                if !scratch.entails_mut(&goal) {
                                     let mut diag = Diagnostic::error(
                                         failure_code,
                                         report_span,
@@ -269,7 +269,7 @@ impl Checker<'_> {
                                     self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
                                     self.diagnostics.push(diag);
                                 } else {
-                                    self.record_via_len_reliance_for_pred(env, &scratch, &goal);
+                                    self.record_via_len_reliance_for_pred(env, &mut scratch, &goal);
                                 }
                             }
                         }

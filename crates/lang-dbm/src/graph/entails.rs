@@ -13,6 +13,22 @@ impl<R: RootId> Dbm<R> {
         if self.clauses.is_empty() {
             return false;
         }
+        let mut work = self.clone();
+        work.entails_via_clauses(pred)
+    }
+
+    /// Mutable variant of `entails` that uses scoped undo-trail backtracking instead of cloning `self`.
+    pub fn entails_mut(&mut self, pred: &ProofPred<Atom<R>>) -> bool {
+        if self.entails_direct_mut(pred) {
+            return true;
+        }
+        if self.clauses.is_empty() {
+            return false;
+        }
+        self.entails_via_clauses(pred)
+    }
+
+    fn entails_via_clauses(&mut self, pred: &ProofPred<Atom<R>>) -> bool {
         let mut goal_atoms = Vec::new();
         pred.any_atom(&mut |a| {
             if !goal_atoms.contains(a) {
@@ -20,8 +36,9 @@ impl<R: RootId> Dbm<R> {
             }
             false
         });
+        let clauses = self.clauses.clone();
         let mut tried = 0usize;
-        for clause in &self.clauses {
+        for clause in &clauses {
             if tried >= 8 {
                 break;
             }
@@ -34,10 +51,12 @@ impl<R: RootId> Dbm<R> {
             }
             tried += 1;
             let all_entail = clause.iter().all(|disjunct| {
-                let mut branch = self.clone();
-                branch.clauses.clear();
-                branch.assume(disjunct);
-                branch.entails_direct(pred)
+                self.scope(|branch| {
+                    branch.record_clauses_before_mut();
+                    branch.clauses.clear();
+                    branch.assume(disjunct);
+                    branch.entails_direct_mut(pred)
+                })
             });
             if all_entail {
                 return true;
@@ -46,8 +65,9 @@ impl<R: RootId> Dbm<R> {
         // Depth-1 sign split (`u <= -1` vs `u >= 1`) for `u != 0` in `non_equal`
         // when `u` appears in active clauses (e.g., `NonZero` unlocking sign-guarded `%` / `AbsOf`).
         if !self.non_equal.is_empty() {
+            let candidates: Vec<(usize, usize, i128)> = self.non_equal.iter().copied().collect();
             let mut sign_tried = 0usize;
-            for &(a, b, k) in &self.non_equal {
+            for (a, b, k) in candidates {
                 if sign_tried >= 4 {
                     break;
                 }
@@ -58,28 +78,50 @@ impl<R: RootId> Dbm<R> {
                 } else {
                     continue;
                 };
-                let Some(atom) = self.atoms.get(nz_idx) else {
+                let Some(atom) = self.atoms.get(nz_idx).cloned() else {
                     continue;
                 };
-                if !self.clauses_mention_any(atom, &Atom::Zero) {
+                if !self.clauses_mention_any(&atom, &Atom::Zero) {
                     continue;
                 }
                 sign_tried += 1;
                 let neg_pred = ProofPred::diff_le(Some(atom.clone()), None, -1);
-                let pos_pred = ProofPred::diff_le(None, Some(atom.clone()), -1);
-                let mut b_neg = self.clone();
-                b_neg.assume(&neg_pred);
-                if !b_neg.entails_direct(pred) {
+                let pos_pred = ProofPred::diff_le(None, Some(atom), -1);
+                let neg_ok = self.scope(|b_neg| {
+                    b_neg.assume(&neg_pred);
+                    b_neg.entails_direct_mut(pred)
+                });
+                if !neg_ok {
                     continue;
                 }
-                let mut b_pos = self.clone();
-                b_pos.assume(&pos_pred);
-                if b_pos.entails_direct(pred) {
+                let pos_ok = self.scope(|b_pos| {
+                    b_pos.assume(&pos_pred);
+                    b_pos.entails_direct_mut(pred)
+                });
+                if pos_ok {
                     return true;
                 }
             }
         }
         false
+    }
+
+    pub(super) fn entails_direct_mut(&mut self, pred: &ProofPred<Atom<R>>) -> bool {
+        if self.unsat {
+            return true;
+        }
+        match pred {
+            ProofPred::And(ps) => ps.iter().all(|p| self.entails_direct_mut(p)),
+            ProofPred::Or(ps) => {
+                if ps.iter().any(|p| self.entails_direct_mut(p)) {
+                    return true;
+                }
+                let mut budget = 8usize;
+                pred.try_negate()
+                    .is_some_and(|neg| self.is_refuted_mut(&neg, &mut budget))
+            }
+            _ => self.entails_direct(pred),
+        }
     }
 
     pub(super) fn entails_direct(&self, pred: &ProofPred<Atom<R>>) -> bool {
@@ -199,7 +241,36 @@ impl<R: RootId> Dbm<R> {
         preds_entail_rec(&mut dbm, &mut queue, goal, 8)
     }
 
+    /// Zero-clone variant of `entails_under` using scoped undo-trail backtracking.
+    pub fn entails_under_mut(
+        &mut self,
+        assumption: &ProofPred<Atom<R>>,
+        goal: &ProofPred<Atom<R>>,
+    ) -> bool {
+        self.scope(|dbm| {
+            let mut queue = vec![assumption.clone()];
+            preds_entail_rec(dbm, &mut queue, goal, 8)
+        })
+    }
+
     fn is_refuted(&self, neg_pred: &ProofPred<Atom<R>>, budget: &mut usize) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if *budget == 0 {
+            return false;
+        }
+        match neg_pred {
+            ProofPred::True => false,
+            ProofPred::False => true,
+            _ => {
+                let mut work = self.clone();
+                work.is_refuted_mut(neg_pred, budget)
+            }
+        }
+    }
+
+    fn is_refuted_mut(&mut self, neg_pred: &ProofPred<Atom<R>>, budget: &mut usize) -> bool {
         if self.unsat {
             return true;
         }
@@ -221,13 +292,12 @@ impl<R: RootId> Dbm<R> {
             | ProofPred::FloatBound { .. }
             | ProofPred::Forall { .. } => {
                 *budget -= 1;
-                let mut copy = self.clone();
-                copy.assume(neg_pred);
-                copy.unsat
+                self.scope(|copy| {
+                    copy.assume(neg_pred);
+                    copy.unsat
+                })
             }
-            ProofPred::And(ps) => {
-                // Split into non-Or parts first, then branch on first Or.
-                let mut copy = self.clone();
+            ProofPred::And(ps) => self.scope(|copy| {
                 let mut ors = Vec::new();
                 for p in ps {
                     if matches!(p, ProofPred::Or(_)) {
@@ -247,13 +317,13 @@ impl<R: RootId> Dbm<R> {
                     alts.iter().all(|alt| {
                         let mut sub = rest_vec.clone();
                         sub.push(alt.clone());
-                        copy.is_refuted(&ProofPred::and(sub), budget)
+                        copy.is_refuted_mut(&ProofPred::and(sub), budget)
                     })
                 } else {
                     copy.unsat
                 }
-            }
-            ProofPred::Or(ps) => ps.iter().all(|p| self.is_refuted(p, budget)),
+            }),
+            ProofPred::Or(ps) => ps.iter().all(|p| self.is_refuted_mut(p, budget)),
         }
     }
 
@@ -669,13 +739,14 @@ fn preds_entail_rec<R: RootId>(
                     continue;
                 }
                 return items.into_iter().all(|branch| {
-                    let mut branch_dbm = dbm.clone();
-                    let mut branch_q = queue.clone();
-                    branch_q.push(branch);
-                    preds_entail_rec(&mut branch_dbm, &mut branch_q, target, or_budget - 1)
+                    dbm.scope(|branch_dbm| {
+                        let mut branch_q = queue.clone();
+                        branch_q.push(branch);
+                        preds_entail_rec(branch_dbm, &mut branch_q, target, or_budget - 1)
+                    })
                 });
             }
         }
     }
-    dbm.entails(target)
+    dbm.entails_mut(target)
 }

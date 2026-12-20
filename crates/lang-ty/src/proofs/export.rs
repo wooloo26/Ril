@@ -289,43 +289,44 @@ impl Checker<'_> {
         let mut all_ok = true;
         let record_expr_guards = self.lower_nominal_record_expr_guards(adt);
         if !record_expr_guards.is_empty() {
-            let mut scratch = env.flow.refinements.dbm.clone();
-            let check_subject = match &subject {
-                ProofArgVal::Expr(rec_expr) => {
-                    let temp_root = adt.definition;
-                    let temp_place = Place {
-                        root: temp_root,
-                        path: vec![PathStep::field("#ctor")],
-                    };
-                    self.seed_record_ctor_fields_for_invariant(
-                        env,
-                        &mut scratch,
-                        adt,
-                        *rec_expr,
-                        &temp_place,
-                    );
-                    ProofArgVal::Place(temp_place)
-                }
-                other => other.clone(),
-            };
-            for (pred, guard_span) in &record_expr_guards {
-                if let Some(goal) = self.instantiate_proof_pred(
-                    env,
-                    &mut scratch,
-                    pred,
-                    std::slice::from_ref(&check_subject),
-                ) && !scratch.entails(&goal)
-                {
-                    all_ok = false;
-                    let mut diag =
-                        Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
-                    if !self.hir.is_stdlib_file(guard_span.file) {
-                        diag = diag.with_label(*guard_span, "required by this type invariant");
+            env.with_dbm_scope(|env, scratch| {
+                let check_subject = match &subject {
+                    ProofArgVal::Expr(rec_expr) => {
+                        let temp_root = adt.definition;
+                        let temp_place = Place {
+                            root: temp_root,
+                            path: vec![PathStep::field("#ctor")],
+                        };
+                        self.seed_record_ctor_fields_for_invariant(
+                            env,
+                            scratch,
+                            adt,
+                            *rec_expr,
+                            &temp_place,
+                        );
+                        ProofArgVal::Place(temp_place)
                     }
-                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
-                    self.diagnostics.push(diag);
+                    other => other.clone(),
+                };
+                for (pred, guard_span) in &record_expr_guards {
+                    if let Some(goal) = self.instantiate_proof_pred(
+                        env,
+                        scratch,
+                        pred,
+                        std::slice::from_ref(&check_subject),
+                    ) && !scratch.entails_mut(&goal)
+                    {
+                        all_ok = false;
+                        let mut diag =
+                            Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
+                        if !self.hir.is_stdlib_file(guard_span.file) {
+                            diag = diag.with_label(*guard_span, "required by this type invariant");
+                        }
+                        self.attach_proof_failure_notes(&mut diag, scratch, &goal);
+                        self.diagnostics.push(diag);
+                    }
                 }
-            }
+            });
         } else if let ProofArgVal::Expr(expr_id) = subject
             && let Some(rep) = self.representation(env, adt)
             && matches!(self.normalize(&rep), Ty::Refined(..) | Ty::Literal(_))
@@ -337,21 +338,22 @@ impl Checker<'_> {
         {
             for r in refs {
                 if let crate::TypeRefinement::NamedGuard { tf_id, span, .. } = r {
-                    let mut scratch = env.flow.refinements.dbm.clone();
                     let mut inner_place = place.clone();
                     inner_place.path.push(PathStep::Inner);
-                    let ok = self.verify_proof_obligation_with_scratch_code(
-                        env,
-                        &mut scratch,
-                        tf_id,
-                        &[ProofArgVal::Place(inner_place)],
-                        super::ProofReport {
-                            report_span,
-                            guard_span: span,
-                            msg_prefix,
-                            failure_code: Code::E0323,
-                        },
-                    );
+                    let ok = env.with_dbm_scope(|env, scratch| {
+                        self.verify_proof_obligation_with_scratch_code(
+                            env,
+                            scratch,
+                            tf_id,
+                            &[ProofArgVal::Place(inner_place)],
+                            super::ProofReport {
+                                report_span,
+                                guard_span: span,
+                                msg_prefix,
+                                failure_code: Code::E0323,
+                            },
+                        )
+                    });
                     if !ok {
                         all_ok = false;
                     }

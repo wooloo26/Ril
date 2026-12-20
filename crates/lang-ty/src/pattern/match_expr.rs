@@ -216,11 +216,11 @@ impl Checker<'_> {
             }
             env.merge_effects_from(&local);
             if found != Ty::Never {
+                merged_unpacked.extend(local.flow.refinements.tables.unpacked.iter().copied());
                 merged_dbm = Some(match merged_dbm {
                     None => local.flow.refinements.dbm,
                     Some(cur) => crate::narrowing::CowDbm::join(&cur, &local.flow.refinements.dbm),
                 });
-                merged_unpacked.extend(local.flow.refinements.unpacked.iter().copied());
             }
             result = self.join(env, span, result, found);
         }

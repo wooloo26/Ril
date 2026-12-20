@@ -35,19 +35,20 @@ impl Checker<'_> {
         guard_span: Span,
         msg_prefix: &str,
     ) -> bool {
-        let mut scratch = env.flow.refinements.dbm.clone();
-        self.verify_proof_obligation_with_scratch(
-            env,
-            &mut scratch,
-            tf_id,
-            arg_vals,
-            ProofReport {
-                report_span,
-                guard_span,
-                msg_prefix,
-                failure_code: Code::E0323,
-            },
-        )
+        env.with_dbm_scope(|env, scratch| {
+            self.verify_proof_obligation_with_scratch(
+                env,
+                scratch,
+                tf_id,
+                arg_vals,
+                ProofReport {
+                    report_span,
+                    guard_span,
+                    msg_prefix,
+                    failure_code: Code::E0323,
+                },
+            )
+        })
     }
 
     pub(super) fn verify_proof_obligation_with_scratch(
@@ -101,7 +102,7 @@ impl Checker<'_> {
                 return false;
             }
         };
-        let satisfied = goal.as_ref().is_some_and(|g| scratch.entails(g));
+        let satisfied = goal.as_ref().is_some_and(|g| scratch.entails_mut(g));
         if satisfied && let Some(ref g) = goal {
             self.record_via_len_reliance_for_pred(env, scratch, g);
         }
@@ -244,7 +245,7 @@ impl Checker<'_> {
 
     pub(crate) fn eval_type_fn_const(
         &mut self,
-        env: &Env,
+        env: &mut Env,
         tf_id: DefinitionId,
         const_values: Vec<Value>,
         report: ProofReport<'_>,
@@ -317,24 +318,29 @@ impl Checker<'_> {
             && decl.kind == syntax::TypeKind::Alias
             && matches!(self.ast(def_file).ty(*ty_id).value, Type::Refined(..))
         {
-            let mut scratch = env.flow.refinements.dbm.clone();
-            let arg_vals: Vec<ProofArgVal> = const_values
-                .iter()
-                .filter_map(|v| match v {
-                    Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
-                    Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                    Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
-                    Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
-                    Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
-                    Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
-                    _ => None,
-                })
-                .collect();
-            if arg_vals.len() == const_values.len()
-                && let Ok(Some(goal)) =
-                    self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
-                && !scratch.entails(&goal)
-            {
+            let ok = env.with_dbm_scope(|env, scratch| {
+                let arg_vals: Vec<ProofArgVal> = const_values
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
+                        Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
+                        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
+                        Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                        Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                        Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                        _ => None,
+                    })
+                    .collect();
+                if arg_vals.len() == const_values.len()
+                    && let Ok(Some(goal)) =
+                        self.lower_and_instantiate_proof(env, scratch, tf_id, &arg_vals)
+                {
+                    scratch.entails_mut(&goal)
+                } else {
+                    true
+                }
+            });
+            if !ok {
                 let tf_name = self.hir.definition(tf_id).name.value.clone();
                 let mut diag = Diagnostic::error(
                     failure_code,
@@ -455,7 +461,6 @@ impl Checker<'_> {
             }
             Err(crate::eval::Signal::Dependent(_)) => {
                 // Fall back to Mode B if static eval hit a dependent type parameter.
-                let mut scratch = env.flow.refinements.dbm.clone();
                 let arg_vals: Vec<ProofArgVal> = const_values
                     .iter()
                     .filter_map(|v| match v {
@@ -472,10 +477,12 @@ impl Checker<'_> {
                 if arg_vals.len() != const_values.len() {
                     return true;
                 }
-                self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|g| scratch.entails(&g))
+                env.with_dbm_scope(|env, scratch| {
+                    self.lower_and_instantiate_proof(env, scratch, tf_id, &arg_vals)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|g| scratch.entails_mut(&g))
+                })
             }
             other => {
                 self.finish_eval_unrecorded(report_span, other, true);

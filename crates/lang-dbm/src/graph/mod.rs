@@ -2,6 +2,7 @@ mod assume;
 mod entails;
 mod lattice;
 mod project;
+pub(crate) mod trail;
 
 pub use entails::preds_entail;
 
@@ -82,6 +83,7 @@ pub struct Dbm<R> {
     pub(crate) clauses: Vec<Vec<ProofPred<Atom<R>>>>,
     pub unsat: bool,
     pub(crate) next_temp: u32,
+    pub(crate) trail: trail::TrailSlot<R>,
 }
 
 impl<R: RootId> Default for Dbm<R> {
@@ -142,6 +144,7 @@ impl<R: RootId> Dbm<R> {
             clauses: Vec::new(),
             unsat: false,
             next_temp: 0,
+            trail: trail::TrailSlot::default(),
         }
     }
 
@@ -163,13 +166,21 @@ impl<R: RootId> Dbm<R> {
     }
 
     pub(crate) fn upsert_edge(&mut self, u: usize, v: usize, c: i128) {
+        let mut undo: Option<trail::UndoEntry<R>> = None;
         if let Some(outs) = self.out_edges.get_mut(u) {
             if let Some(slot) = outs.iter_mut().find(|(dst, _)| *dst == v) {
                 if c < slot.1 {
+                    let old_c = slot.1;
                     slot.1 = c;
+                    if self.trail.is_active() {
+                        undo = Some(trail::UndoEntry::EdgeTightened { u, v, old_c });
+                    }
                 }
             } else {
                 outs.push((v, c));
+                if self.trail.is_active() {
+                    undo = Some(trail::UndoEntry::EdgeAdded { u, v });
+                }
             }
         }
         if let Some(ins) = self.in_edges.get_mut(v) {
@@ -180,6 +191,9 @@ impl<R: RootId> Dbm<R> {
             } else {
                 ins.push((u, c));
             }
+        }
+        if let Some(entry) = undo {
+            self.log_undo(|| entry);
         }
     }
 

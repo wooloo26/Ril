@@ -73,6 +73,10 @@ impl CowDbm {
         Arc::make_mut(&mut self.0).forget_temps();
     }
 
+    pub(super) fn scope<T>(&mut self, f: impl FnOnce(&mut Dbm) -> T) -> T {
+        Arc::make_mut(&mut self.0).scope(f)
+    }
+
     pub(super) fn forget_matching<F>(&mut self, pred: F)
     where
         F: FnMut(&Atom) -> bool,
@@ -122,9 +126,8 @@ pub(super) struct Fact {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Refinements {
+pub(super) struct RefinementTables {
     pub(super) options: HashMap<Place, Fact>,
-    pub(super) dbm: CowDbm,
     pub(super) call_proofs: HashMap<ExprId, Vec<CallReturnProof>>,
     /// Pre-`pop`/`pop_entry` length snapshot keyed by the call expression span, consumed on
     /// immediate `Some`/`None` pattern branching.
@@ -134,6 +137,64 @@ pub(super) struct Refinements {
     /// Enclosing `via` parameters whose top-level `Atom::Len` was optimistically preserved across
     /// an open `@&` call or aliasing `^mut` write; any proof relying on them excludes `^mut` (`Input::Shared`).
     pub(super) protected_via_lens: HashSet<DefinitionId>,
+}
+
+impl RefinementTables {
+    fn empty_arc() -> Arc<Self> {
+        static EMPTY: OnceLock<Arc<RefinementTables>> = OnceLock::new();
+        Arc::clone(EMPTY.get_or_init(|| Arc::new(RefinementTables::default())))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.options.is_empty()
+            && self.call_proofs.is_empty()
+            && self.pop_pre_lens.is_empty()
+            && self.unpacked.is_empty()
+            && self.protected_via_lens.is_empty()
+    }
+}
+
+/// Flow-sensitive refinement state. Both `dbm` and auxiliary `tables` use Copy-on-Write `Arc`
+/// sharing with empty singletons so `Env::new()` allocates nothing and `Env::clone()` is O(1)
+/// while `Env::split_dbm()` borrows `&tables.call_proofs` disjointly from `&mut dbm`.
+#[derive(Clone)]
+pub(super) struct Refinements {
+    pub(super) dbm: CowDbm,
+    pub(super) tables: Arc<RefinementTables>,
+}
+
+impl Default for Refinements {
+    fn default() -> Self {
+        Self {
+            dbm: CowDbm::default(),
+            tables: RefinementTables::empty_arc(),
+        }
+    }
+}
+
+impl Refinements {
+    pub(super) fn from_parts(dbm: CowDbm, tables: RefinementTables) -> Self {
+        let tables = if tables.is_empty() {
+            RefinementTables::empty_arc()
+        } else {
+            Arc::new(tables)
+        };
+        Self { dbm, tables }
+    }
+}
+
+impl Deref for Refinements {
+    type Target = RefinementTables;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tables
+    }
+}
+
+impl DerefMut for Refinements {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.tables)
+    }
 }
 
 impl Checker<'_> {

@@ -102,6 +102,7 @@ impl<R: RootId> Dbm<R> {
                     *p = shifted;
                 }
             }
+            self.record_pot_before_mut();
             self.pot = next_pot;
         }
         self.upsert_edge(u, v, c);
@@ -138,7 +139,9 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         if let Some(entry) = Self::canonical_ne(u, v, k) {
-            self.non_equal.insert(entry);
+            if self.non_equal.insert(entry) {
+                self.log_undo(|| super::trail::UndoEntry::NonEqualInserted(entry));
+            }
             self.propagate_disequalities();
         }
     }
@@ -181,7 +184,9 @@ impl<R: RootId> Dbm<R> {
                 }
             }
             for item in drop_list {
-                self.non_equal.remove(&item);
+                if self.non_equal.remove(&item) {
+                    self.log_undo(|| super::trail::UndoEntry::NonEqualRemoved(item));
+                }
             }
             if let Some((u, v, c)) = tightened {
                 self.add_le_idx(u, v, c);
@@ -251,10 +256,12 @@ impl<R: RootId> Dbm<R> {
                 (Some(tl), Some(tr)) => {
                     if let Some(m) = tl.meet(tr) {
                         if lhs != Atom::Zero && !m.is_top() {
-                            self.tnum.insert(lhs.clone(), m);
+                            let prev = self.tnum.insert(lhs.clone(), m);
+                            self.log_undo(|| super::trail::UndoEntry::Tnum(lhs.clone(), prev));
                         }
                         if rhs != Atom::Zero && !m.is_top() {
-                            self.tnum.insert(rhs.clone(), m);
+                            let prev = self.tnum.insert(rhs.clone(), m);
+                            self.log_undo(|| super::trail::UndoEntry::Tnum(rhs.clone(), prev));
                         }
                     } else {
                         self.unsat = true;
@@ -269,6 +276,7 @@ impl<R: RootId> Dbm<R> {
                 _ => {}
             }
             if !self.unsat && !self.euf.is_empty() {
+                self.record_euf_before_mut();
                 let discovered = self.euf.add_eq(lhs, rhs);
                 for (ea, eb) in discovered {
                     if self.unsat {
@@ -442,7 +450,10 @@ impl<R: RootId> Dbm<R> {
                 }
                 match acc {
                     Some(joined) => {
+                        self.record_full_snapshot();
+                        let trail = std::mem::take(&mut self.trail);
                         *self = joined;
+                        self.trail = trail;
                         if (2..=MAX_CLAUSE_WIDTH).contains(&surviving.len())
                             && self.clauses.len() < MAX_CLAUSES
                             && !self.clauses.contains(&surviving)
@@ -461,6 +472,7 @@ impl<R: RootId> Dbm<R> {
             if self.unsat || self.clauses.is_empty() {
                 return;
             }
+            self.record_clauses_before_mut();
             let existing = std::mem::take(&mut self.clauses);
             let mut forced = Vec::new();
             for clause in existing {

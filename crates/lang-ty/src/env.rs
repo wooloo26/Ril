@@ -220,7 +220,7 @@ impl Env {
             DbmCtx {
                 file: self.ctx.file,
                 generics: &self.generics,
-                call_proofs: &self.flow.refinements.call_proofs,
+                call_proofs: &self.flow.refinements.tables.call_proofs,
             },
             &mut self.flow.refinements.dbm,
         )
@@ -230,8 +230,17 @@ impl Env {
         DbmCtx {
             file: self.ctx.file,
             generics: &self.generics,
-            call_proofs: &self.flow.refinements.call_proofs,
+            call_proofs: &self.flow.refinements.tables.call_proofs,
         }
+    }
+
+    /// Runs `f` with a scoped undo-trail session over `self.flow.refinements.dbm`, rolling back
+    /// all speculative DBM mutations on return. Avoids cloning `Dbm` when uniquely owned.
+    pub(crate) fn with_dbm_scope<R>(&mut self, f: impl FnOnce(&mut Env, &mut Dbm) -> R) -> R {
+        let mut dbm = std::mem::take(&mut self.flow.refinements.dbm);
+        let out = dbm.scope(|scratch| f(self, scratch));
+        self.flow.refinements.dbm = dbm;
+        out
     }
 
     pub(super) fn new(file: FileId, scope: ScopeId) -> Self {

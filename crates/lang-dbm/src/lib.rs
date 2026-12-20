@@ -384,4 +384,144 @@ mod tests {
         assert!(Dbm::subsumes(&w, &s1));
         assert!(Dbm::subsumes(&w, &s2));
     }
+
+    fn assert_dbm_eq(a: &Dbm<u32>, b: &Dbm<u32>) {
+        assert_eq!(a.unsat, b.unsat, "unsat mismatch");
+        assert_eq!(a.next_temp, b.next_temp, "next_temp mismatch");
+        assert_eq!(a.atoms, b.atoms, "atoms mismatch");
+        assert_eq!(a.index, b.index, "index mismatch");
+        assert_eq!(a.pot, b.pot, "pot mismatch");
+        assert_eq!(
+            a.out_edges.len(),
+            b.out_edges.len(),
+            "out_edges len mismatch"
+        );
+        for (i, (oa, ob)) in a.out_edges.iter().zip(b.out_edges.iter()).enumerate() {
+            let mut sa = oa.clone();
+            let mut sb = ob.clone();
+            sa.sort_unstable();
+            sb.sort_unstable();
+            assert_eq!(sa, sb, "out_edges[{i}] mismatch");
+        }
+        assert_eq!(a.in_edges.len(), b.in_edges.len(), "in_edges len mismatch");
+        for (i, (ia, ib)) in a.in_edges.iter().zip(b.in_edges.iter()).enumerate() {
+            let mut sa = ia.clone();
+            let mut sb = ib.clone();
+            sa.sort_unstable();
+            sb.sort_unstable();
+            assert_eq!(sa, sb, "in_edges[{i}] mismatch");
+        }
+        assert_eq!(a.non_equal, b.non_equal, "non_equal mismatch");
+        assert_eq!(a.sum_le, b.sum_le, "sum_le mismatch");
+        assert_eq!(a.diff_eq, b.diff_eq, "diff_eq mismatch");
+        assert_eq!(a.contains, b.contains, "contains mismatch");
+        assert_eq!(a.not_contains, b.not_contains, "not_contains mismatch");
+        assert_eq!(a.bool_facts, b.bool_facts, "bool_facts mismatch");
+        assert_eq!(a.tag_eq, b.tag_eq, "tag_eq mismatch");
+        assert_eq!(a.tag_ne, b.tag_ne, "tag_ne mismatch");
+        assert_eq!(a.lin_le, b.lin_le, "lin_le mismatch");
+        assert_eq!(a.mul_le, b.mul_le, "mul_le mismatch");
+        assert_eq!(a.prod_eq, b.prod_eq, "prod_eq mismatch");
+        assert_eq!(a.float_facts, b.float_facts, "float_facts mismatch");
+        assert_eq!(a.float_rel, b.float_rel, "float_rel mismatch");
+        assert_eq!(a.tnum, b.tnum, "tnum mismatch");
+        assert_eq!(a.foralls, b.foralls, "foralls mismatch");
+        assert_eq!(a.clauses, b.clauses, "clauses mismatch");
+    }
+
+    #[test]
+    fn dbm_scope_rollback_matches_clone_across_all_layers() {
+        let mut dbm: Dbm<u32> = Dbm::new();
+        let x = Atom::Val(Place::local(1));
+        let y = Atom::Val(Place::local(2));
+        let z = Atom::Val(Place::local(3));
+        let w = Atom::Val(Place::local(4));
+        let m = Place::local(5);
+        let f = Atom::Val(Place::local(6));
+        let g = Atom::Val(Place::local(7));
+
+        // Seed baseline facts across all solver layers.
+        dbm.add_le(Atom::Zero, x.clone(), 0); // x >= 0
+        dbm.add_le(x.clone(), y.clone(), 5); // x - y <= 5
+        dbm.add_ne(x.clone(), Atom::Zero, 0); // x != 0
+        dbm.add_sum_le(x.clone(), y.clone(), z.clone(), 10);
+        dbm.add_contains(Atom::Val(m.clone()), Atom::KeyConst(KeyConst::str("k1")));
+        dbm.add_bool_atom(w.clone(), true);
+        dbm.add_is_tag(Atom::Val(Place::local(8)), "Some");
+        dbm.add_tnum(x.clone(), Tnum::from_range(Some(0), Some(255)));
+        dbm.add_float_bound(f.clone(), FloatConstraint::Finite, None, false);
+        dbm.add_forall(
+            m.clone(),
+            Atom::Zero,
+            Atom::Len(m.clone()),
+            ProofPred::diff_le(None, Some(Atom::QuantElem), 0),
+        );
+        dbm.assume(&ProofPred::or(vec![
+            ProofPred::diff_le(Some(x.clone()), None, 10),
+            ProofPred::diff_le(Some(y.clone()), None, 10),
+        ]));
+
+        let baseline = dbm.clone();
+
+        // Scope 1: Fine-grained Layer 0-3 mutations + nested scope + unsat contradiction.
+        let inner_unsat = dbm.scope(|d| {
+            let t = d.fresh_temp();
+            d.add_le(x.clone(), y.clone(), 1); // tighten existing edge + shift potentials
+            d.add_le(y.clone(), t.clone(), 3); // new atom + new edge
+            d.add_ne(y.clone(), z.clone(), 2);
+            d.add_diff_eq(t.clone(), z.clone(), x.clone(), 1);
+            d.add_contains(Atom::Val(m.clone()), Atom::KeyConst(KeyConst::str("k2")));
+            d.add_not_contains(Atom::Val(m.clone()), Atom::KeyConst(KeyConst::str("k3")));
+            d.add_bool_atom(Atom::Val(Place::local(9)), false);
+            d.add_not_tag(Atom::Val(Place::local(10)), "None");
+            d.add_lin_le(&[(x.clone(), 2), (y.clone(), 3)], 100);
+            d.add_mul_le(x.clone(), y.clone(), z.clone());
+            d.add_prod_eq(t.clone(), x.clone(), y.clone());
+            d.add_float_bound(f.clone(), FloatConstraint::Lt, Some(&g), false);
+            d.add_tnum(y.clone(), Tnum::from_const(7));
+            d.add_store(&m, x.clone(), y.clone());
+
+            let mid = d.clone();
+            let nested_unsat = d.scope(|inner| {
+                // Force negative cycle + unsat inside nested scope.
+                inner.add_le(x.clone(), Atom::Zero, -1);
+                assert!(inner.unsat);
+                inner.unsat
+            });
+            assert_dbm_eq(d, &mid);
+            nested_unsat
+        });
+        assert!(inner_unsat);
+        assert_dbm_eq(&dbm, &baseline);
+
+        // Scope 2: Bulk destructive operations (`forget`, `project_out`, `Or` join, `on_array_permutation_foralls`).
+        dbm.scope(|d| {
+            d.add_le(x.clone(), Atom::Zero, 4);
+            d.on_array_permutation_foralls(&m);
+            d.forget(&y);
+            d.project_out(|a| a == &z);
+            d.assume(&ProofPred::or(vec![
+                ProofPred::diff_le(Some(x.clone()), None, 2),
+                ProofPred::diff_le(Some(x.clone()), None, 3),
+            ]));
+            assert!(d.ub(&x).is_some_and(|u| u <= 3));
+        });
+        assert_dbm_eq(&dbm, &baseline);
+
+        // Scope 3: `entails_mut` & `entails_under_mut` with clauses + sign splits must leave `dbm` unchanged.
+        let mut sign_dbm: Dbm<u32> = Dbm::new();
+        sign_dbm.add_ne(x.clone(), Atom::Zero, 0);
+        sign_dbm.assume(&ProofPred::or(vec![
+            ProofPred::diff_le(Some(x.clone()), None, -1),
+            ProofPred::diff_le(None, Some(y.clone()), -5),
+        ]));
+        let sign_baseline = sign_dbm.clone();
+        let goal = ProofPred::or(vec![
+            ProofPred::diff_le(Some(x.clone()), None, -1),
+            ProofPred::diff_le(None, Some(y.clone()), -1),
+        ]);
+        assert_eq!(sign_dbm.entails(&goal), sign_dbm.entails_mut(&goal));
+        assert!(sign_dbm.entails_mut(&goal));
+        assert_dbm_eq(&sign_dbm, &sign_baseline);
+    }
 }

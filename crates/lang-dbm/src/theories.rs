@@ -125,7 +125,10 @@ impl<R: RootId> Dbm<R> {
                 return;
             }
         }
-        self.contains.insert((container.clone(), key));
+        let entry = (container.clone(), key);
+        if self.contains.insert(entry.clone()) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::ContainsInserted(entry));
+        }
         // Distinct-key Map/Set cardinality lower bound: a greedy clique of pairwise-distinct
         // proven keys implies `len(container) >= clique.len()`.
         if let Some(len_a) = Self::len_atom_for_container(&container) {
@@ -161,7 +164,10 @@ impl<R: RootId> Dbm<R> {
             self.unsat = true;
             return;
         }
-        self.not_contains.insert((container, key));
+        let entry = (container, key);
+        if self.not_contains.insert(entry.clone()) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::NotContainsInserted(entry));
+        }
         if !self.unsat && !self.clauses.is_empty() {
             self.propagate_clauses();
         }
@@ -209,6 +215,7 @@ impl<R: RootId> Dbm<R> {
             })
             .cloned()
             .collect();
+        self.record_full_snapshot();
         self.not_contains = keep.into_iter().collect();
         if seed_key && let Some(ins) = key {
             self.add_contains(container.clone(), ins.clone());
@@ -236,6 +243,7 @@ impl<R: RootId> Dbm<R> {
             })
             .cloned()
             .collect();
+        self.record_full_snapshot();
         self.contains = keep.into_iter().collect();
         if seed_absent && let Some(rem) = key {
             self.add_not_contains(container.clone(), rem.clone());
@@ -243,6 +251,7 @@ impl<R: RootId> Dbm<R> {
     }
 
     pub fn invalidate_container_clear(&mut self, container: &Atom<R>) {
+        self.record_full_snapshot();
         self.contains
             .retain(|(c, _)| !Self::same_container_atom(c, container));
     }
@@ -264,10 +273,16 @@ impl<R: RootId> Dbm<R> {
             .map(|(_, k)| k.clone())
             .collect();
         for k in new_in {
-            self.contains.insert((dst.clone(), k));
+            let entry = (dst.clone(), k);
+            if self.contains.insert(entry.clone()) {
+                self.log_undo(|| crate::graph::trail::UndoEntry::ContainsInserted(entry));
+            }
         }
         for k in new_out {
-            self.not_contains.insert((dst.clone(), k));
+            let entry = (dst.clone(), k);
+            if self.not_contains.insert(entry.clone()) {
+                self.log_undo(|| crate::graph::trail::UndoEntry::NotContainsInserted(entry));
+            }
         }
     }
 
@@ -283,7 +298,8 @@ impl<R: RootId> Dbm<R> {
             self.unsat = true;
             return;
         }
-        self.bool_facts.insert(atom, val);
+        let prev = self.bool_facts.insert(atom.clone(), val);
+        self.log_undo(|| crate::graph::trail::UndoEntry::BoolFact(atom, prev));
         if !self.unsat && !self.clauses.is_empty() {
             self.propagate_clauses();
         }
@@ -311,7 +327,8 @@ impl<R: RootId> Dbm<R> {
             self.unsat = true;
             return;
         }
-        self.tag_eq.insert(target, tag);
+        let prev = self.tag_eq.insert(target.clone(), tag);
+        self.log_undo(|| crate::graph::trail::UndoEntry::TagEq(target, prev));
         if !self.unsat && !self.clauses.is_empty() {
             self.propagate_clauses();
         }
@@ -326,7 +343,10 @@ impl<R: RootId> Dbm<R> {
             self.unsat = true;
             return;
         }
-        self.tag_ne.insert((target, tag));
+        let entry = (target, tag);
+        if self.tag_ne.insert(entry.clone()) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::TagNeInserted(entry));
+        }
         if !self.unsat && !self.clauses.is_empty() {
             self.propagate_clauses();
         }
@@ -431,10 +451,16 @@ impl<R: RootId> Dbm<R> {
         {
             derived.push((ut, uhi, val));
         }
-        self.diff_eq.insert((ut, uhi, ulo, bonus));
+        let diff_entry = (ut, uhi, ulo, bonus);
+        if self.diff_eq.insert(diff_entry) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::DiffEqInserted(diff_entry));
+        }
         self.simplex_cache = None;
         let (x, y) = if ut <= ulo { (ut, ulo) } else { (ulo, ut) };
-        self.sum_le.insert((x, y, uhi, bonus));
+        let sum_entry = (x, y, uhi, bonus);
+        if self.sum_le.insert(sum_entry) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::SumLeInserted(sum_entry));
+        }
         for (u, v, delta) in derived {
             self.add_le_idx(u, v, delta);
             if let Some(neg) = delta.checked_neg() {
@@ -590,7 +616,10 @@ impl<R: RootId> Dbm<R> {
             return;
         };
         let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
-        self.sum_le.insert((x, y, uc, k));
+        let sum_entry = (x, y, uc, k);
+        if self.sum_le.insert(sum_entry) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::SumLeInserted(sum_entry));
+        }
         self.simplex_cache = None;
     }
 
@@ -715,7 +744,10 @@ impl<R: RootId> Dbm<R> {
             }
             [(a, 1), (b, 1), (c, -1)] | [(a, 1), (c, -1), (b, 1)] | [(c, -1), (a, 1), (b, 1)] => {
                 let (x, y) = if a <= b { (*a, *b) } else { (*b, *a) };
-                self.sum_le.insert((x, y, *c, rhs));
+                let sum_entry = (x, y, *c, rhs);
+                if self.sum_le.insert(sum_entry) {
+                    self.log_undo(|| crate::graph::trail::UndoEntry::SumLeInserted(sum_entry));
+                }
             }
             _ => {}
         }
@@ -852,6 +884,9 @@ impl<R: RootId> Dbm<R> {
                     peers.push(other.clone());
                 }
             }
+            if !peers.is_empty() {
+                self.record_euf_before_mut();
+            }
             for peer in peers {
                 let _ = self.euf.add_eq(atom.clone(), peer);
             }
@@ -866,6 +901,7 @@ impl<R: RootId> Dbm<R> {
         for a in &args {
             self.sync_dbm_eq_into_euf(a);
         }
+        self.record_euf_before_mut();
         let discovered = self.euf.add_app(def, &args, res);
         self.mirror_euf_equalities(discovered);
     }
@@ -876,6 +912,7 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         self.sync_dbm_eq_into_euf(&idx);
+        self.record_euf_before_mut();
         let mut euf = std::mem::take(&mut self.euf);
         let discovered = euf.add_select(place, idx, res, |a, b| {
             EufTable::distinct_const_keys(a, b) || self.atom_distinct_key(a, b)
@@ -891,6 +928,7 @@ impl<R: RootId> Dbm<R> {
         }
         self.sync_dbm_eq_into_euf(&idx);
         self.sync_dbm_eq_into_euf(&val);
+        self.record_euf_before_mut();
         self.euf.add_store(place, idx, val);
     }
 
@@ -901,12 +939,14 @@ impl<R: RootId> Dbm<R> {
         }
         self.sync_dbm_eq_into_euf(&i);
         self.sync_dbm_eq_into_euf(&j);
+        self.record_euf_before_mut();
         self.euf.add_swap(place, i, j);
     }
 
     /// Invalidates all prior `Select` facts on `place` by bumping its EUF array version.
     pub fn bump_arr_version(&mut self, place: &Place<R>) {
         if !self.euf.is_empty() {
+            self.record_euf_before_mut();
             let _ = self.euf.bump_arr_ver(place);
         }
     }
@@ -1057,7 +1097,10 @@ impl<R: RootId> Dbm<R> {
             idxs.push(u);
         }
         idxs.sort_unstable();
-        self.mul_le.insert((idxs, ur));
+        let entry = (idxs, ur);
+        if self.mul_le.insert(entry.clone()) {
+            self.log_undo(|| crate::graph::trail::UndoEntry::MulLeInserted(entry));
+        }
     }
 
     pub fn entails_mul_le(&self, a: &Atom<R>, b: &Atom<R>, rhs: &Atom<R>) -> bool {
@@ -1278,7 +1321,8 @@ impl<R: RootId> Dbm<R> {
         if self.unsat {
             return;
         }
-        self.prod_eq.insert(target.clone(), (a.clone(), b.clone()));
+        let prev = self.prod_eq.insert(target.clone(), (a.clone(), b.clone()));
+        self.log_undo(|| crate::graph::trail::UndoEntry::ProdEq(target.clone(), prev));
         // Also expand ND product chains (e.g. `(d * r) * c` -> `mul_le([d, r, c], target)`).
         if self.is_nonneg(&a) && self.is_nonneg(&b) {
             self.add_mul_le_n(&[a.clone(), b.clone()], target.clone());
@@ -1394,7 +1438,8 @@ impl<R: RootId> Dbm<R> {
                 .unwrap_or_else(|| self.fresh_temp());
             self.add_le(Atom::Zero, p_hs.clone(), 0);
             self.add_le(target.clone(), p_hs.clone(), -1);
-            self.prod_eq.insert(p_hs.clone(), (fh, fs));
+            let prev = self.prod_eq.insert(p_hs.clone(), (fh, fs));
+            self.log_undo(|| crate::graph::trail::UndoEntry::ProdEq(p_hs.clone(), prev));
             rem.push(p_hs);
             self.add_mul_le_n(&rem, cap);
         }
@@ -1430,7 +1475,8 @@ impl<R: RootId> Dbm<R> {
             return;
         };
         if !merged.is_top() {
-            self.tnum.insert(atom.clone(), merged);
+            let prev = self.tnum.insert(atom.clone(), merged);
+            self.log_undo(|| crate::graph::trail::UndoEntry::Tnum(atom.clone(), prev));
         }
         if let Some(c) = merged.exact_i128() {
             self.add_eq(atom, Atom::Zero, c);
@@ -1494,7 +1540,8 @@ impl<R: RootId> Dbm<R> {
             }
             Some(refined) => {
                 if refined != stored {
-                    self.tnum.insert(atom, refined);
+                    let prev = self.tnum.insert(atom.clone(), refined);
+                    self.log_undo(|| crate::graph::trail::UndoEntry::Tnum(atom, prev));
                 }
             }
         }
@@ -1606,6 +1653,7 @@ impl<R: RootId> Dbm<R> {
     ) {
         let len_atom = Atom::Len(container.clone());
         if !self.unsat && !self.foralls.is_empty() {
+            self.record_foralls_before_mut();
             let old = std::mem::take(&mut self.foralls);
             let mut surviving_for_container = Vec::new();
             let mut other_foralls = Vec::new();
@@ -1651,6 +1699,7 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         let len_atom = Atom::Len(container.clone());
+        self.record_foralls_before_mut();
         let old = std::mem::take(&mut self.foralls);
         let mut kept = Vec::with_capacity(old.len());
         for f in old {
@@ -1694,6 +1743,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat || self.foralls.is_empty() {
             return;
         }
+        self.record_foralls_before_mut();
         let old = std::mem::take(&mut self.foralls);
         let mut kept = Vec::with_capacity(old.len());
         for f in old {
@@ -1719,6 +1769,7 @@ impl<R: RootId> Dbm<R> {
         if self.unsat || self.foralls.is_empty() {
             return;
         }
+        self.record_foralls_before_mut();
         self.foralls.retain(|f| {
             &f.container != container || !f.pred.any_atom(&mut |a| matches!(a, Atom::QuantIdx))
         });
