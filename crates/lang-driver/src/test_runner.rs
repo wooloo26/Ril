@@ -1,9 +1,10 @@
 //! Native Ril test runner: single-compile multi-entry discovery and two-tier execution.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     ffi::OsStr,
     fs,
+    io::{BufReader, BufWriter, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -17,7 +18,6 @@ use std::{
 use lang_access::tests::TestCaseDesc;
 use lang_codegen as cranelift;
 use lang_mir as mir;
-use lang_pkg::{Unit, VirtualPackage};
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, SourceMap},
@@ -25,8 +25,7 @@ use lang_source::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CompileOptions, Compiler, Driver, LoadedTestTarget, TestTarget, load_test_target,
-    native::link_objects,
+    CompileOptions, Compiler, LoadedTestTarget, TestTarget, load_test_target, native::link_objects,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -130,15 +129,18 @@ pub struct TargetCompileError {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct TestWorkerWire {
-    entry: PathBuf,
-    budget: Option<u64>,
-    opt_stack_promote: bool,
+#[derive(Serialize)]
+struct TestWorkerWireRef<'a> {
+    program: &'a mir::Program,
+    test_fns: &'a [mir::FunctionId],
     opt_level: crate::OptLevel,
-    files: Vec<(PathBuf, Vec<u8>)>,
-    test_logical_paths: Vec<PathBuf>,
-    runnable_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct TestWorkerWire {
+    program: mir::Program,
+    test_fns: Vec<mir::FunctionId>,
+    opt_level: crate::OptLevel,
 }
 
 #[derive(Debug)]
@@ -149,51 +151,6 @@ enum RawOutcome {
     Exit(i32),
     Abort(String),
     Timeout(u64),
-}
-
-impl TestWorkerWire {
-    fn from_loaded(
-        loaded: &LoadedTestTarget,
-        options: CompileOptions,
-        runnable_ids: Vec<String>,
-    ) -> Self {
-        Self {
-            entry: loaded.package.entry.clone(),
-            budget: loaded.package.budget,
-            opt_stack_promote: options.opt_stack_promote,
-            opt_level: options.opt_level,
-            files: loaded
-                .package
-                .files
-                .iter()
-                .map(|(path, file)| (path.clone(), file.bytes.clone()))
-                .collect(),
-            test_logical_paths: loaded.test_logical_paths.iter().cloned().collect(),
-            runnable_ids,
-        }
-    }
-
-    fn into_package(
-        self,
-    ) -> (
-        VirtualPackage,
-        CompileOptions,
-        BTreeSet<PathBuf>,
-        Vec<String>,
-    ) {
-        let mut package = VirtualPackage::new(Unit::Lib);
-        package.entry = self.entry;
-        package.budget = self.budget;
-        for (path, bytes) in self.files {
-            package.insert(path, bytes);
-        }
-        let options = CompileOptions {
-            opt_stack_promote: self.opt_stack_promote,
-            opt_level: self.opt_level,
-        };
-        let paths = self.test_logical_paths.into_iter().collect();
-        (package, options, paths, self.runnable_ids)
-    }
 }
 
 /// Entry point invoked by `lang_driver::worker_entry` for `--__test_worker`.
@@ -229,74 +186,27 @@ pub(crate) fn test_worker_entry(mut args: impl Iterator<Item = std::ffi::OsStrin
             return 125;
         }
     };
-    let wire: TestWorkerWire = match serde_json::from_reader(file) {
+    let wire: TestWorkerWire = match serde_json::from_reader(BufReader::new(file)) {
         Ok(w) => w,
         Err(err) => {
             eprintln!("failed to decode test worker wire: {err}");
             return 125;
         }
     };
-    let (package, compile_opts, test_logical_paths, runnable_ids) = wire.into_package();
-    let compiler = Driver.with_options(compile_opts);
-    let (typed, analysis, _, _) = match compiler.analyze_arc(&package) {
-        Ok(res) => res,
-        Err(diags) => {
-            for d in diags {
-                eprintln!("{d}");
-            }
-            return 125;
-        }
-    };
-    let only_files: HashSet<FileId> = test_logical_paths
-        .iter()
-        .map(|p| FileId::from_path(p))
-        .collect();
-    let (all_tests, test_diags) =
-        lang_access::tests::discover_tests(&typed, &analysis, Some(&only_files));
-    if !test_diags.is_empty() {
-        for d in test_diags {
-            eprintln!("{d}");
-        }
-        return 125;
-    }
-
-    let by_id: BTreeMap<&str, lang_hir::DefinitionId> = all_tests
-        .iter()
-        .map(|t| (t.full_id.as_str(), t.def_id))
-        .collect();
-    let mut def_ids = Vec::with_capacity(runnable_ids.len());
-    for id in &runnable_ids {
-        let Some(&def_id) = by_id.get(id.as_str()) else {
-            eprintln!("missing test definition `{id}` in worker");
-            return 125;
-        };
-        def_ids.push(def_id);
-    }
-
-    let lowered =
-        match mir::lower_tests_with_options(&typed, &def_ids, compile_opts.lower_options()) {
+    let session =
+        match cranelift::JitTestSession::compile(&wire.program, wire.opt_level.to_backend()) {
             Ok(s) => s,
             Err(diag) => {
                 eprintln!("{diag}");
                 return 125;
             }
         };
-    let session = match cranelift::JitTestSession::compile(
-        &lowered.program,
-        compile_opts.opt_level.to_backend(),
-    ) {
-        Ok(s) => s,
-        Err(diag) => {
-            eprintln!("{diag}");
-            return 125;
-        }
-    };
 
     let Some(idx) = single_index else {
         eprintln!("missing --single <index> for test worker");
         return 125;
     };
-    let Some(&fn_id) = lowered.test_fns.get(idx) else {
+    let Some(&fn_id) = wire.test_fns.get(idx) else {
         eprintln!("test index {idx} out of range");
         return 125;
     };
@@ -734,7 +644,6 @@ pub fn run_native_tests(
 
         let runnable_defs: Vec<lang_hir::DefinitionId> =
             runnable.iter().map(|c| c.def_id).collect();
-        let runnable_ids: Vec<String> = runnable.iter().map(|c| c.full_id.clone()).collect();
         let lowered = match mir::lower_tests_with_options(
             &typed,
             &runnable_defs,
@@ -789,7 +698,6 @@ pub fn run_native_tests(
                 &typed,
                 &lowered,
                 &runnable,
-                &runnable_ids,
                 compiler.options(),
                 backend_opt,
                 target_gc_stress,
@@ -930,7 +838,6 @@ fn execute_jit_two_tier(
     typed: &lang_ty::TypedProgram,
     lowered: &mir::LoweredTestSuite,
     runnable: &[&TestCaseDesc],
-    runnable_ids: &[String],
     compile_opts: CompileOptions,
     backend_opt: cranelift::OptLevel,
     global_gc_stress: bool,
@@ -1030,9 +937,19 @@ fn execute_jit_two_tier(
                 .map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
             let wire_file = tempfile::NamedTempFile::new()
                 .map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
-            let wire = TestWorkerWire::from_loaded(loaded, compile_opts, runnable_ids.to_vec());
-            serde_json::to_writer(wire_file.as_file(), &wire)
-                .map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
+            let wire = TestWorkerWireRef {
+                program: &lowered.program,
+                test_fns: &lowered.test_fns,
+                opt_level: compile_opts.opt_level,
+            };
+            {
+                let mut writer = BufWriter::new(wire_file.as_file());
+                serde_json::to_writer(&mut writer, &wire)
+                    .map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
+                writer
+                    .flush()
+                    .map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
+            }
             let worker_count = jobs.max(1).min(tier2_indices.len());
             let queue = Arc::new(Mutex::new(
                 tier2_indices.into_iter().collect::<VecDeque<usize>>(),

@@ -1,6 +1,7 @@
 use std::{
     ffi::OsStr,
     fs,
+    io::{BufReader, BufWriter, Write as _},
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, OnceLock},
@@ -8,7 +9,7 @@ use std::{
 
 use lang_codegen as cranelift;
 use lang_mir as mir;
-use lang_pkg::{ExecOutput, Unit, VirtualPackage, run_worker};
+use lang_pkg::{ExecOutput, VirtualPackage, run_worker};
 use lang_source::diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
@@ -54,10 +55,14 @@ impl Compiler {
     }
 
     pub fn clif(&self, package: &VirtualPackage) -> Result<String> {
-        let (typed, analysis, access, codegen_hashes) = self.analyze_arc(package)?;
+        let prepared = crate::prepare_inputs(package, self.cache());
+        let access = crate::incremental::TypeKey {
+            package: prepared.package_key.clone(),
+            budget: package.budget,
+        };
         let key = MirKey {
-            access,
-            codegen_hashes,
+            access: access.clone(),
+            codegen_hashes: prepared.codegen_hashes.clone(),
             options: self.options(),
         };
         if let Some(cache) = self.cache()
@@ -65,6 +70,8 @@ impl Compiler {
         {
             return hit.map(|text| (*text).clone());
         }
+        let (typed, imports) = self.typed_with(package, prepared, access.clone())?;
+        let (typed, analysis) = self.analyze_with(typed, &imports, access)?;
         let compiled = self.lower_with(typed, analysis, key.clone())?;
         let result =
             cranelift::emit_clif_with_opt(&compiled, self.options().opt_level.to_backend())
@@ -280,14 +287,22 @@ impl Compiler {
         package: &VirtualPackage,
         argv: Option<Vec<String>>,
     ) -> Result<ExecOutput> {
-        // Pre-check in the parent process so compile-time diagnostics are returned as
-        // structured `Diagnostic` values (rendered with ariadne by the CLI) instead of
-        // plain-text worker stderr.
-        let _ = self.lower_arc(package)?;
+        // Compile to MIR once in the parent so compile-time diagnostics are returned as
+        // structured `Diagnostic` values and the worker executes MIR directly with zero
+        // duplicate frontend/type/access/lowering work.
+        let compiled = self.lower_arc(package)?;
         let executable = std::env::current_exe().map_err(failure)?;
         let temporary = tempfile::NamedTempFile::new().map_err(failure)?;
-        let wire = PackageWire::from_package(package, self.options(), argv);
-        serde_json::to_writer(temporary.as_file(), &wire).map_err(failure)?;
+        let wire = WorkerMirWireRef {
+            program: &compiled,
+            opt_level: self.options().opt_level,
+            argv,
+        };
+        {
+            let mut writer = BufWriter::new(temporary.as_file());
+            serde_json::to_writer(&mut writer, &wire).map_err(failure)?;
+            writer.flush().map_err(failure)?;
+        }
         run_worker(
             Command::new(executable)
                 .arg("--__worker")
@@ -332,15 +347,8 @@ impl Driver {
 
     fn worker(&self, path: &Path) -> Result<i32> {
         let file = fs::File::open(path).map_err(failure)?;
-        let wire: PackageWire = serde_json::from_reader(file).map_err(failure)?;
-        let options = CompileOptions {
-            opt_stack_promote: wire.opt_stack_promote,
-            opt_level: wire.opt_level,
-        };
-        let argv = wire.argv.clone();
-        let package = wire.into_package()?;
-        let program = self.with_options(options).lower(&package)?;
-        cranelift::jit_with_opt_and_args(&program, options.opt_level.to_backend(), argv)
+        let wire: WorkerMirWire = serde_json::from_reader(BufReader::new(file)).map_err(failure)?;
+        cranelift::jit_with_opt_and_args(&wire.program, wire.opt_level.to_backend(), wire.argv)
             .map_err(|err| vec![err])
     }
 }
@@ -596,94 +604,18 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct PackageWire {
-    unit: String,
-    entry: PathBuf,
-    budget: Option<u64>,
-    #[serde(default)]
-    opt_stack_promote: bool,
-    #[serde(default)]
+#[derive(Serialize)]
+struct WorkerMirWireRef<'a> {
+    program: &'a mir::Program,
     opt_level: crate::OptLevel,
-    files: Vec<(PathBuf, Vec<u8>)>,
-    #[serde(default)]
-    resources: Vec<(String, PathBuf, Vec<u8>)>,
-    #[serde(default)]
-    resource_roots: Vec<(String, Vec<String>)>,
-    #[serde(default)]
-    resource_errors: Vec<(String, String, String)>,
-    #[serde(default)]
-    allow_resources: bool,
-    #[serde(default)]
     argv: Option<Vec<String>>,
 }
 
-impl PackageWire {
-    fn from_package(
-        package: &VirtualPackage,
-        options: CompileOptions,
-        argv: Option<Vec<String>>,
-    ) -> Self {
-        let unit = match package.unit {
-            Unit::Bin => "bin",
-            Unit::Lib => "lib",
-            Unit::Snippet => "snippet",
-        };
-        Self {
-            unit: unit.into(),
-            entry: package.entry.clone(),
-            budget: package.budget,
-            opt_stack_promote: options.opt_stack_promote,
-            opt_level: options.opt_level,
-            files: package
-                .files
-                .iter()
-                .map(|(path, file)| (path.clone(), file.bytes.clone()))
-                .collect(),
-            resources: package
-                .resources
-                .iter()
-                .map(|((mount, path), bytes)| {
-                    (mount.clone(), path.clone(), bytes.as_ref().to_vec())
-                })
-                .collect(),
-            resource_roots: package
-                .resource_roots
-                .iter()
-                .map(|(m, r)| (m.clone(), r.clone()))
-                .collect(),
-            resource_errors: package
-                .resource_errors
-                .iter()
-                .map(|((m, p), e)| (m.clone(), p.clone(), e.clone()))
-                .collect(),
-            allow_resources: package.allow_resources,
-            argv,
-        }
-    }
-
-    fn into_package(self) -> Result<VirtualPackage> {
-        let mut package = VirtualPackage::new(self.unit.parse().map_err(failure)?);
-        package.entry = self.entry;
-        package.budget = self.budget;
-        package.allow_resources = self.allow_resources;
-        for (path, data) in self.files {
-            package.insert(path, data);
-        }
-        for (mount, path, bytes) in self.resources {
-            package.insert_resource(mount, path, bytes);
-        }
-        if !self.resource_roots.is_empty() {
-            package.resource_roots.clear();
-            for (m, r) in self.resource_roots {
-                package.resource_roots.insert(m, r);
-            }
-        }
-        for (m, p, e) in self.resource_errors {
-            package.resource_errors.insert((m, p), e);
-        }
-        Ok(package)
-    }
+#[derive(Deserialize)]
+struct WorkerMirWire {
+    program: mir::Program,
+    opt_level: crate::OptLevel,
+    argv: Option<Vec<String>>,
 }
 
 #[cfg(test)]

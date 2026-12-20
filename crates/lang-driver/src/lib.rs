@@ -330,7 +330,8 @@ impl Compiler {
                 lint: (*cached).clone(),
             };
         }
-        let partial = self.analyze_partial(pkg);
+        let partial =
+            self.analyze_partial_prepared(pkg, prepared.clone(), access::AnalysisMode::Check, true);
         let target_files: BTreeSet<FileId> = prepared
             .valid
             .iter()
@@ -391,6 +392,16 @@ impl Compiler {
         store_partial_cache: bool,
     ) -> PartialAnalysis {
         let prepared = prepare_inputs(pkg, self.cache());
+        self.analyze_partial_prepared(pkg, prepared, mode, store_partial_cache)
+    }
+
+    fn analyze_partial_prepared(
+        &self,
+        pkg: &VirtualPackage,
+        prepared: PreparedInputs,
+        mode: access::AnalysisMode,
+        store_partial_cache: bool,
+    ) -> PartialAnalysis {
         let mode_code = match mode {
             access::AnalysisMode::Check => 0u8,
             access::AnalysisMode::Fix => 1u8,
