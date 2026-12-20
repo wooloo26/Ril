@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::span::Span;
-use lang_syntax::syntax::{Argument, Expr, ExprId};
-use lang_ty::Value;
+use lang_ty::{
+    Value,
+    tir::{TirArg, TirExpr, TirExprId},
+};
 
 use super::{Builder, Result};
 use crate::{FloatUnaryOp, Instruction, Register, RuntimeOp, Terminator};
@@ -13,7 +15,7 @@ impl Builder<'_, '_> {
         &mut self,
         id: DefinitionId,
         name: &str,
-        args: &[Argument],
+        args: &[TirArg],
         span: Span,
     ) -> Result<Register> {
         let intrinsic = self.global.typed.hir.intrinsic(id);
@@ -30,7 +32,7 @@ impl Builder<'_, '_> {
         if intrinsic == Some(Intrinsic::StringRepr)
             && let [argument] = args
         {
-            let argument_span = self.ast().expr(argument.value).span;
+            let argument_span = self.tir().expr(argument.value).span;
             let value = self.expr(argument.value)?;
             if let Some(plan) = self
                 .global
@@ -49,13 +51,7 @@ impl Builder<'_, '_> {
             return Ok(self.runtime(RuntimeOp::Len, vec![value]));
         }
         let values = if let Some(decl) = self.global.declaration(id) {
-            self.arguments(
-                &decl.signature.params,
-                decl.name.span.file,
-                args,
-                &BTreeMap::new(),
-                span,
-            )?
+            self.arguments(&decl.params, args, &BTreeMap::new(), span)?
         } else {
             args.iter()
                 .map(|arg| self.expr(arg.value))
@@ -117,7 +113,7 @@ impl Builder<'_, '_> {
         Ok(self.runtime(op, values))
     }
 
-    fn absorb(&mut self, action: ExprId, span: Span) -> Result<Register> {
+    fn absorb(&mut self, action: TirExprId, span: Span) -> Result<Register> {
         let action = self.expr(action)?;
         let caught = self.block(0);
         let join = self.block(1);
@@ -140,12 +136,12 @@ impl Builder<'_, '_> {
 
     fn lower_meta_dispatch(
         &mut self,
-        subject_expr: ExprId,
-        handler_expr: ExprId,
+        subject_expr: TirExprId,
+        handler_expr: TirExprId,
         span: Span,
     ) -> Result<Register> {
-        let (params, body) = match &self.ast().expr(handler_expr).value {
-            Expr::Closure { params, body, .. } => (params.clone(), *body),
+        let (params, body) = match &self.tir().expr(handler_expr).kind {
+            TirExpr::Closure { params, body } => (params.clone(), *body),
             _ => return Err(self.unsupported(span, "Meta::dispatch requires an inline closure")),
         };
         let [case_param, payload_param] = params.as_slice() else {
@@ -228,13 +224,13 @@ impl Builder<'_, '_> {
             let arm_res = (|| -> Result<()> {
                 if let Some(pat) = case_param.pattern {
                     self.bind(pat, case_reg)?;
-                } else if let Some(name) = &case_param.name {
-                    self.bind_name(name, case_reg);
+                } else if let Some(def) = case_param.def {
+                    self.bind_def(def, case_reg);
                 }
                 if let Some(pat) = payload_param.pattern {
                     self.bind(pat, payload_reg)?;
-                } else if let Some(name) = &payload_param.name {
-                    self.bind_name(name, payload_reg);
+                } else if let Some(def) = payload_param.def {
+                    self.bind_def(def, payload_reg);
                 }
                 let result = self.expr(body)?;
                 active |= self.current.is_some();

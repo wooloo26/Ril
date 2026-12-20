@@ -20,6 +20,7 @@ pub mod reception;
 mod sct;
 mod staging;
 mod subst;
+pub mod tir;
 mod value;
 
 use lang_hir::Program;
@@ -38,6 +39,7 @@ pub use program::{
     StagingTables, TypedProgram,
 };
 pub use staging::MappedIterationOverlay;
+pub use tir::TirProgram;
 pub use value::{LiteralError, Value, arithmetic, literal, render, render_preview, render_shape};
 
 pub fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, Vec<Diagnostic>> {

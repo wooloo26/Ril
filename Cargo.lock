@@ -647,7 +647,6 @@ dependencies = [
  "lang-abi",
  "lang-hir",
  "lang-source",
- "lang-syntax",
  "lang-ty",
  "serde",
  "sha2",

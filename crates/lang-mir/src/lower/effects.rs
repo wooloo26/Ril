@@ -3,23 +3,22 @@ use super::*;
 impl<'a> Builder<'_, 'a> {
     pub(super) fn append_whole_effect_entries(
         &mut self,
-        handler: &Handler,
+        handler: &TirHandler,
         entries: Register,
         tag_is_bool: bool,
     ) -> Result<bool> {
         let Some(ops) = self
             .global
             .typed
-            .whole_effect_evidence(handler.operation.span, &self.types)
+            .whole_effect_evidence(handler.op_span, &self.types)
         else {
             return Ok(false);
         };
-        let rec_span = self.ast().expr(handler.value).span;
         let rec_ty = self
-            .global
-            .typed
-            .types
-            .get(&rec_span)
+            .tir()
+            .expr(handler.value)
+            .ty
+            .as_ref()
             .map(|ty| self.concrete(ty));
         let rec_val = self.expr(handler.value)?;
         for (op_name, op_label) in ops {
@@ -38,20 +37,23 @@ impl<'a> Builder<'_, 'a> {
         Ok(true)
     }
 
-    pub(super) fn encode_fn_frame(&mut self, handlers: &[Handler], span: Span) -> Result<Register> {
+    pub(super) fn encode_fn_frame(
+        &mut self,
+        handlers: &[TirHandler],
+        span: Span,
+    ) -> Result<Register> {
         let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
         for handler in handlers {
             if self.append_whole_effect_entries(handler, entries, true)? {
                 continue;
             }
-            let operation = self
-                .global
-                .resolve(handler.operation.span)
+            let operation = handler
+                .op_def
                 .ok_or_else(|| self.unsupported(span, "unresolved handler"))?;
             let label = self
                 .global
                 .typed
-                .operation_evidence(operation, handler.operation.span, &self.types)
+                .operation_evidence(operation, handler.op_span, &self.types)
                 .ok_or_else(|| self.unsupported(span, "invalid handler operation"))?;
             let op_id = self.global.effect_op_id(&label);
             let op_key = self.integer(&op_id.to_string());
@@ -64,25 +66,22 @@ impl<'a> Builder<'_, 'a> {
         Ok(entries)
     }
 
-    pub(super) fn is_tail_resumptive_ctl_arm(&self, expr_id: ExprId) -> Option<DefinitionId> {
-        let ast = self.ast();
-        let Expr::Closure { params, body, .. } = &ast.expr(expr_id).value else {
+    pub(super) fn is_tail_resumptive_ctl_arm(&self, expr_id: TirExprId) -> Option<DefinitionId> {
+        let tir = self.tir();
+        let TirExpr::Closure { params, body } = &tir.expr(expr_id).kind else {
             return None;
         };
         let last_param = params.last()?;
-        let k_span = if let Some(pat) = last_param.pattern {
-            match &ast.pattern(pat).value {
-                Pattern::Binding(_, name) if name.value != "_" => name.span,
+        let k_id = if let Some(pat) = last_param.pattern {
+            match &tir.pat(pat).kind {
+                TirPat::Binding { def, name } if name != "_" => (*def)?,
                 _ => return None,
             }
-        } else if let Some(name) = &last_param.name
-            && name.value != "_"
-        {
-            name.span
+        } else if last_param.name.as_deref().is_some_and(|n| n != "_") {
+            last_param.def?
         } else {
             return None;
         };
-        let k_id = self.global.resolve(k_span)?;
         self.expr_is_strictly_tail_resumptive(*body, k_id)
             .then_some(k_id)
     }
@@ -97,96 +96,82 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn expr_is_strictly_tail_resumptive(
         &self,
-        expr_id: ExprId,
+        expr_id: TirExprId,
         k_id: DefinitionId,
     ) -> bool {
-        let ast = self.ast();
-        let node = ast.expr(expr_id);
-        match &node.value {
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && self.global.resolve(path.span) == Some(k_id)
+        let tir = self.tir();
+        let node = tir.expr(expr_id);
+        match &node.kind {
+            TirExpr::Call { callee, args } => {
+                if let TirExpr::Path { def: Some(def), .. } = &tir.expr(*callee).kind
+                    && *def == k_id
                 {
                     return args
                         .iter()
-                        .all(|a| self.span_free_of(ast.expr(a.value).span, k_id));
+                        .all(|a| self.span_free_of(tir.expr(a.value).span, k_id));
                 }
                 false
             }
-            Expr::Pipeline {
-                value,
-                target,
-                propagate: false,
-                ..
-            } => {
-                if let Expr::Path(path) = &ast.expr(*target).value
-                    && self.global.resolve(path.span) == Some(k_id)
-                {
-                    return self.span_free_of(ast.expr(*value).span, k_id);
-                }
-                false
-            }
-            Expr::Block {
-                statements,
-                helpers,
-            } => {
-                if !helpers.is_empty() {
+            TirExpr::Block { stmts, has_helpers } => {
+                if *has_helpers {
                     return false;
                 }
-                let Some((&last, init)) = statements.split_last() else {
+                let Some((&last, init)) = stmts.split_last() else {
                     return false;
                 };
                 for &stmt_id in init {
-                    let stmt = ast.stmt(stmt_id);
-                    if matches!(
-                        &stmt.value.kind,
-                        StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::WithExpr { .. }
-                    ) || matches!(
-                        &stmt.value.kind,
-                        StmtKind::Binding(b) if b.fallback.is_some()
-                    ) {
+                    let stmt = tir.stmt(stmt_id);
+                    if matches!(&stmt.kind, TirStmt::Defer(_) | TirStmt::With(_))
+                        || matches!(
+                            &stmt.kind,
+                            TirStmt::Binding {
+                                fallback: Some(_),
+                                ..
+                            }
+                        )
+                    {
                         return false;
                     }
                     if !self.span_free_of(stmt.span, k_id) {
                         return false;
                     }
                 }
-                let StmtKind::Expr(tail) = ast.stmt(last).value.kind else {
+                let TirStmt::Expr(tail) = tir.stmt(last).kind else {
                     return false;
                 };
                 self.expr_is_strictly_tail_resumptive(tail, k_id)
             }
-            Expr::If {
-                condition,
+            TirExpr::If {
+                cond_span,
                 yes,
                 no: Some(no),
                 ..
             } => {
-                self.span_free_of(condition.span, k_id)
+                self.span_free_of(*cond_span, k_id)
                     && self.expr_is_strictly_tail_resumptive(*yes, k_id)
                     && self.expr_is_strictly_tail_resumptive(*no, k_id)
             }
-            Expr::Match { value, arms, .. } => {
-                if !self.span_free_of(ast.expr(*value).span, k_id) || arms.is_empty() {
+            TirExpr::Match { value, arms, .. } => {
+                if !self.span_free_of(tir.expr(*value).span, k_id) || arms.is_empty() {
                     return false;
                 }
                 arms.iter().all(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_none_or(|g| self.span_free_of(g.span, k_id))
+                    arm.guard_span.is_none_or(|g| self.span_free_of(g, k_id))
                         && self.expr_is_strictly_tail_resumptive(arm.body, k_id)
                 })
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
+            TirExpr::GuardMatch { arms, helpers, .. } => {
                 if !helpers.is_empty() || arms.is_empty() {
                     return false;
                 }
                 arms.iter().all(|arm| match arm {
-                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                    TirGuardArm::Wildcard(body) => {
                         self.expr_is_strictly_tail_resumptive(*body, k_id)
                     }
-                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        self.span_free_of(condition.span, k_id)
+                    TirGuardArm::Cond {
+                        cond_span, body, ..
+                    } => {
+                        self.span_free_of(*cond_span, k_id)
                             && self.expr_is_strictly_tail_resumptive(*body, k_id)
                     }
                 })
@@ -197,8 +182,8 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn lower_with_ctl(
         &mut self,
-        handlers: &[Handler],
-        statements: &[StmtId],
+        handlers: &[TirHandler],
+        statements: &[TirStmtId],
         span: Span,
     ) -> Result<Register> {
         let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
@@ -207,30 +192,30 @@ impl<'a> Builder<'_, 'a> {
             if !handler.is_ctl && self.append_whole_effect_entries(handler, entries, false)? {
                 continue;
             }
-            let operation = self
-                .global
-                .resolve(handler.operation.span)
+            let operation = handler
+                .op_def
                 .ok_or_else(|| self.unsupported(span, "unresolved handler"))?;
             let label = self
                 .global
                 .typed
-                .operation_evidence(operation, handler.operation.span, &self.types)
+                .operation_evidence(operation, handler.op_span, &self.types)
                 .ok_or_else(|| self.unsupported(span, "invalid handler operation"))?;
             let op_id = self.global.effect_op_id(&label);
             let op_key = self.integer(&op_id.to_string());
             let (arm_kind_tag, stored) = if handler.is_ctl {
-                let op_arity = self.global.declaration(operation).map_or(0, |decl| {
-                    decl.signature.params.iter().filter(|p| !p.is_meta).count()
-                });
+                let op_arity = self
+                    .global
+                    .declaration(operation)
+                    .map_or(0, |decl| decl.params.iter().filter(|p| !p.is_meta).count());
                 let omit_k = self.global.typed.hir.is_abort_only_ctl_operation(operation);
                 let abort_k_first = omit_k
                     || matches!(
-                        &self.ast().expr(handler.value).value,
-                        Expr::Closure { params, .. }
+                        &self.tir().expr(handler.value).kind,
+                        TirExpr::Closure { params, .. }
                             if params.last().is_some_and(|p| {
-                                p.name.as_ref().is_some_and(|n| n.value == "_")
+                                p.name.as_deref() == Some("_")
                                     || p.pattern.is_some_and(|pat| {
-                                        matches!(self.ast().pattern(pat).value, Pattern::Wildcard)
+                                        matches!(self.tir().pat(pat).kind, TirPat::Wildcard)
                                     })
                             })
                     );
@@ -278,12 +263,11 @@ impl<'a> Builder<'_, 'a> {
         }
         let body_spans: Vec<Span> = statements
             .iter()
-            .map(|&stmt| self.ast().stmt(stmt).span)
+            .map(|&stmt| self.tir().stmt(stmt).span)
             .collect();
         let captures = self.collect_captures_in_spans(body_spans);
         let body_env = self.environment(&captures);
         let body_fn = self.global.queue(Work::StmtThunk {
-            file: self.file,
             statements: statements.to_vec(),
             span,
             captures,

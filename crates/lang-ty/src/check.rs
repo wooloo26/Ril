@@ -228,6 +228,7 @@ fn check_impl(
         effects,
         adts,
         imported,
+        tir: std::sync::OnceLock::new(),
     };
     if let Err(spec_diags) = program.validate_specializations() {
         diagnostics.extend(spec_diags);

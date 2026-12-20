@@ -34,20 +34,18 @@ impl Builder<'_, '_> {
 
     pub(super) fn test_pattern(
         &mut self,
-        id: PatternId,
+        id: TirPatId,
         value: Register,
         yes: BlockId,
         no: BlockId,
     ) -> Result<()> {
-        let node = self.ast().pattern(id);
-        match &node.value {
-            Pattern::Binding(..) | Pattern::Wildcard | Pattern::Unit | Pattern::Rest(None) => {
+        let node = self.tir().pat(id);
+        match &node.kind {
+            TirPat::Binding { .. } | TirPat::Wildcard | TirPat::Unit | TirPat::Rest(None) => {
                 self.terminate(Terminator::Jump(yes, Vec::new()));
             }
-            Pattern::Literal(syntax) => {
-                let expected = ty::literal(syntax)
-                    .map_err(|_| self.unsupported(node.span, "invalid pattern literal"))?;
-                let expected = self.constant(&expected, node.span)?;
+            TirPat::Lit(expected) => {
+                let expected = self.constant(expected, node.span)?;
                 let equal = self.runtime(RuntimeOp::Equal, vec![value, expected]);
                 self.terminate(Terminator::Branch {
                     condition: equal,
@@ -55,10 +53,13 @@ impl Builder<'_, '_> {
                     no,
                 });
             }
-            Pattern::Wrap(_, items) => {
-                let (before, rest, after) = self.ast().slice_parts(items);
+            TirPat::Wrap {
+                before,
+                rest,
+                after,
+            } => {
                 let skipped = rest
-                    .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+                    .and_then(|r| self.lookup_rest_pattern_skipped_len(self.tir().pat(r).span))
                     .unwrap_or(0);
                 let total_arity = before.len() + skipped + after.len();
                 match total_arity {
@@ -70,33 +71,33 @@ impl Builder<'_, '_> {
                             self.terminate(Terminator::Jump(yes, Vec::new()));
                         }
                     }
-                    _ => self.test_parts(items, value, yes, no)?,
+                    _ => self.test_parts_split(before, *rest, after, value, yes, no)?,
                 }
             }
-            Pattern::Constructor(path, payload) => {
-                if payload.is_none() && self.global.typed.subset_tags.contains_key(&node.span) {
+            TirPat::Constructor {
+                tag,
+                is_unit_ctor,
+                is_unit_variant,
+                is_subset,
+                packed_tuple,
+                payload,
+            } => {
+                if *is_subset {
                     return self.test_subset_tags(node.span, value, yes, no);
                 }
-                let resolved = self.global.resolve(path.span);
-                if resolved.is_some_and(|id| self.global.typed.hir.unit_constructor(id)) {
+                if *is_unit_ctor {
                     self.terminate(Terminator::Jump(yes, Vec::new()));
                     return Ok(());
                 }
-                let tag = resolved
-                    .map(|id| self.global.typed.hir.definition(id).name.value.as_str())
-                    .or_else(|| path.segments.last().map(|part| part.name.value.as_str()))
-                    .ok_or_else(|| self.unsupported(node.span, "invalid constructor pattern"))?;
-                let is_unit_variant = payload.as_ref().is_none_or(Vec::is_empty)
-                    && resolved.is_some_and(|id| self.global.typed.is_unit_variant(id));
-                let test = self.is_tag(value, tag, is_unit_variant);
-                let Some(items) = payload.as_ref().filter(|items| !items.is_empty()) else {
+                let test = self.is_tag(value, tag, *is_unit_variant);
+                if payload.is_empty() {
                     self.terminate(Terminator::Branch {
                         condition: test,
                         yes,
                         no,
                     });
                     return Ok(());
-                };
+                }
                 let entry = self.block(0);
                 self.terminate(Terminator::Branch {
                     condition: test,
@@ -104,24 +105,42 @@ impl Builder<'_, '_> {
                     no,
                 });
                 self.current = Some(entry);
-                let target = if self.lookup_packed_tuple_pattern(node.span) {
+                let target = if *packed_tuple || self.lookup_packed_tuple_pattern(node.span) {
                     let key = self.integer("0");
                     self.runtime(RuntimeOp::Load, vec![value, key])
                 } else {
                     value
                 };
-                self.test_parts(items, target, yes, no)?;
+                self.test_parts(payload, target, yes, no)?;
             }
-            Pattern::Tuple(items) => self.test_parts(items, value, yes, no)?,
-            Pattern::Slice { text, elements } => {
-                self.test_slice(*text, elements, value, yes, no)?;
+            TirPat::Tuple(items) => self.test_parts(items, value, yes, no)?,
+            TirPat::Slice {
+                text,
+                before,
+                rest,
+                after,
+                text_before,
+                text_after,
+            } => {
+                self.test_slice(
+                    *text,
+                    before,
+                    *rest,
+                    after,
+                    text_before.as_deref(),
+                    text_after.as_deref(),
+                    node.span,
+                    value,
+                    yes,
+                    no,
+                )?;
             }
-            Pattern::Record { fields, .. } => {
-                let pat_ty = self.global.typed.types.get(&node.span);
-                for item in fields.iter().filter(|item| item.pattern.is_some()) {
-                    if let Some(pattern) = item.pattern {
+            TirPat::Record { fields, .. } => {
+                let pat_ty = node.ty.as_ref();
+                for (name, _, pattern) in fields {
+                    if let Some(pattern) = *pattern {
                         let field = if let Some((slot, is_f64)) =
-                            self.record_field_info(pat_ty, &item.name.value)
+                            self.record_field_info(pat_ty, name)
                         {
                             let idx = self.instruction(Instruction::RawU64(slot as u64));
                             if is_f64 {
@@ -131,7 +150,7 @@ impl Builder<'_, '_> {
                                 self.runtime(RuntimeOp::RecordGet, vec![value, idx])
                             }
                         } else {
-                            let key = self.string(&item.name.value);
+                            let key = self.string(name);
                             self.runtime(RuntimeOp::Load, vec![value, key])
                         };
                         let next = self.block(0);
@@ -141,7 +160,7 @@ impl Builder<'_, '_> {
                 }
                 self.terminate(Terminator::Jump(yes, Vec::new()));
             }
-            Pattern::Or(items) => {
+            TirPat::Or(items) => {
                 for (index, &item) in items.iter().enumerate() {
                     let last = index + 1 == items.len();
                     let next = if last { no } else { self.block(0) };
@@ -151,11 +170,8 @@ impl Builder<'_, '_> {
                     }
                 }
             }
-            Pattern::Subset { .. } => self.test_subset_tags(node.span, value, yes, no)?,
-            Pattern::Typed { pattern, .. } => {
-                self.test_pattern(*pattern, value, yes, no)?;
-            }
-            Pattern::Range {
+            TirPat::Subset { .. } => self.test_subset_tags(node.span, value, yes, no)?,
+            TirPat::Range {
                 start,
                 end,
                 inclusive,
@@ -231,14 +247,26 @@ impl Builder<'_, '_> {
 
     pub(super) fn test_parts(
         &mut self,
-        items: &[PatternId],
+        items: &[TirPatId],
         value: Register,
         yes: BlockId,
         no: BlockId,
     ) -> Result<()> {
-        let (before, rest, after) = self.ast().slice_parts(items);
+        let (before, rest, after) = self.tir().slice_parts(items);
+        self.test_parts_split(before, rest, after, value, yes, no)
+    }
+
+    fn test_parts_split(
+        &mut self,
+        before: &[TirPatId],
+        rest: Option<TirPatId>,
+        after: &[TirPatId],
+        value: Register,
+        yes: BlockId,
+        no: BlockId,
+    ) -> Result<()> {
         let skipped = rest
-            .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+            .and_then(|r| self.lookup_rest_pattern_skipped_len(self.tir().pat(r).span))
             .unwrap_or(0);
         for (index, &item) in before.iter().enumerate() {
             let key = self.integer(&index.to_string());
@@ -259,10 +287,20 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn bind_parts(&mut self, items: &[PatternId], value: Register) -> Result<()> {
-        let (before, rest, after) = self.ast().slice_parts(items);
+    pub(super) fn bind_parts(&mut self, items: &[TirPatId], value: Register) -> Result<()> {
+        let (before, rest, after) = self.tir().slice_parts(items);
+        self.bind_parts_split(before, rest, after, value)
+    }
+
+    fn bind_parts_split(
+        &mut self,
+        before: &[TirPatId],
+        rest: Option<TirPatId>,
+        after: &[TirPatId],
+        value: Register,
+    ) -> Result<()> {
         let skipped = rest
-            .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+            .and_then(|r| self.lookup_rest_pattern_skipped_len(self.tir().pat(r).span))
             .unwrap_or(0);
         for (index, &item) in before.iter().enumerate() {
             let key = self.integer(&index.to_string());
@@ -281,7 +319,7 @@ impl Builder<'_, '_> {
     pub(super) fn bind_alternatives(
         &mut self,
         span: Span,
-        items: &[PatternId],
+        items: &[TirPatId],
         value: Register,
     ) -> Result<()> {
         let names = self.global.typed.hir.bindings_within(span);
@@ -316,29 +354,50 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn bind_name(&mut self, name: &Name, value: Register) {
-        if let Some(id) = self.global.resolve(name.span) {
-            let value = if self.global.boxed.contains(&id) {
-                self.build_tuple(vec![value])
-            } else {
-                value
-            };
-            self.locals.insert(id, value);
-        }
+    pub(super) fn bind_def(&mut self, id: DefinitionId, value: Register) {
+        let value = if self.global.is_boxed(id) {
+            self.build_tuple(vec![value])
+        } else {
+            value
+        };
+        self.locals.insert(id, value);
     }
 
-    pub(super) fn bind(&mut self, id: PatternId, value: Register) -> Result<()> {
-        let node = self.ast().pattern(id);
-        match &node.value {
-            Pattern::Binding(_, name) => self.bind_name(name, value),
-            Pattern::Rest(Some(name)) => self.bind_name(name, value),
-            Pattern::Slice { text, elements } => self.bind_slice(*text, elements, value)?,
-            Pattern::Or(items) => self.bind_alternatives(node.span, items, value)?,
-            Pattern::Tuple(items) => self.bind_parts(items, value)?,
-            Pattern::Wrap(_, items) => {
-                let (before, rest, after) = self.ast().slice_parts(items);
+    pub(super) fn bind(&mut self, id: TirPatId, value: Register) -> Result<()> {
+        let node = self.tir().pat(id);
+        match &node.kind {
+            TirPat::Binding { def, .. } => {
+                if let Some(def) = *def {
+                    self.bind_def(def, value);
+                }
+            }
+            TirPat::Rest(Some(def)) => self.bind_def(*def, value),
+            TirPat::Slice {
+                text,
+                before,
+                rest,
+                after,
+                text_before,
+                text_after,
+            } => self.bind_slice(
+                *text,
+                before,
+                *rest,
+                after,
+                text_before.as_deref(),
+                text_after.as_deref(),
+                node.span,
+                value,
+            )?,
+            TirPat::Or(items) => self.bind_alternatives(node.span, items, value)?,
+            TirPat::Tuple(items) => self.bind_parts(items, value)?,
+            TirPat::Wrap {
+                before,
+                rest,
+                after,
+            } => {
                 let skipped = rest
-                    .and_then(|r| self.lookup_rest_pattern_skipped_len(self.ast().pattern(r).span))
+                    .and_then(|r| self.lookup_rest_pattern_skipped_len(self.tir().pat(r).span))
                     .unwrap_or(0);
                 let total_arity = before.len() + skipped + after.len();
                 match total_arity {
@@ -348,31 +407,38 @@ impl Builder<'_, '_> {
                             self.bind(inner, value)?;
                         }
                     }
-                    _ => self.bind_parts(items, value)?,
+                    _ => self.bind_parts_split(before, *rest, after, value)?,
                 }
             }
-            Pattern::Constructor(_, Some(items)) => {
-                let target = if self.lookup_packed_tuple_pattern(node.span) {
+            TirPat::Constructor {
+                packed_tuple,
+                payload,
+                ..
+            } if !payload.is_empty() => {
+                let target = if *packed_tuple || self.lookup_packed_tuple_pattern(node.span) {
                     let key = self.integer("0");
                     self.runtime(RuntimeOp::Load, vec![value, key])
                 } else {
                     value
                 };
-                self.bind_parts(items, target)?;
+                self.bind_parts(payload, target)?;
             }
-            Pattern::Record { fields, rest } => {
-                let pat_ty = self.global.typed.types.get(&node.span).cloned();
+            TirPat::Record {
+                fields,
+                rest_binding,
+            } => {
+                let pat_ty = node.ty.clone();
                 let mut matched = std::collections::HashSet::new();
-                for field in fields {
-                    matched.insert(field.name.value.as_str());
-                    let next = self.read_record_field(value, pat_ty.as_ref(), &field.name.value);
-                    if let Some(item) = field.pattern {
+                for (name, def, pattern) in fields {
+                    matched.insert(name.as_str());
+                    let next = self.read_record_field(value, pat_ty.as_ref(), name);
+                    if let Some(item) = *pattern {
                         self.bind(item, next)?;
-                    } else {
-                        self.bind_name(&field.name, next);
+                    } else if let Some(def) = *def {
+                        self.bind_def(def, next);
                     }
                 }
-                if let Some(rest_name) = rest.binding() {
+                if let Some((rest_def, rest_span)) = *rest_binding {
                     let mut provided = std::collections::BTreeMap::new();
                     let peeled = pat_ty.as_ref().map(|t| self.concrete(t).erased_base());
                     if let Some(Ty::Record(all_fields, _)) = peeled {
@@ -385,24 +451,25 @@ impl Builder<'_, '_> {
                         }
                     }
                     let f64_fields =
-                        self.record_f64_fields(self.global.typed.types.get(&rest_name.span));
+                        self.record_f64_fields(self.global.typed.types.get(&rest_span));
                     let rest_reg = self.build_record(provided, &f64_fields);
-                    self.bind_name(rest_name, rest_reg);
+                    if let Some(def) = rest_def {
+                        self.bind_def(def, rest_reg);
+                    }
                 }
             }
-            Pattern::Subset { binding, .. }
-            | Pattern::Typed {
-                pattern: binding, ..
-            } => {
+            TirPat::Subset { binding } => {
                 self.bind(*binding, value)?;
             }
-            Pattern::Wildcard
-            | Pattern::Rest(None)
-            | Pattern::Unit
-            | Pattern::Literal(_)
-            | Pattern::Constructor(_, None)
-            | Pattern::Range { .. } => {}
-            _ => return Err(self.unsupported(node.span, "this binding pattern")),
+            TirPat::Wildcard
+            | TirPat::Rest(None)
+            | TirPat::Unit
+            | TirPat::Lit(_)
+            | TirPat::Constructor { .. }
+            | TirPat::Range { .. } => {}
+            TirPat::RangeBind { .. } => {
+                return Err(self.unsupported(node.span, "this binding pattern"));
+            }
         }
         Ok(())
     }

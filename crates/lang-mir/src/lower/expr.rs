@@ -1,24 +1,15 @@
 use super::*;
 
 impl<'a> Builder<'_, 'a> {
-    pub(super) fn expr(&mut self, id: ExprId) -> Result<Register> {
-        let span = self.ast().expr(id).span;
-        let depth = self
-            .global
-            .typed
-            .proofs
-            .narrowings
-            .get(&span)
-            .copied()
-            .unwrap_or_default();
+    pub(super) fn expr(&mut self, id: TirExprId) -> Result<Register> {
+        let node = self.tir().expr(id);
+        let depth = node.narrowing_depth;
+        let is_never = node
+            .ty
+            .as_ref()
+            .is_some_and(|ty| self.concrete(ty) == Ty::Never);
         let mut value = self.expr_impl(id)?;
-        if self
-            .global
-            .typed
-            .types
-            .get(&span)
-            .is_some_and(|ty| self.concrete(ty) == Ty::Never)
-        {
+        if is_never {
             self.terminate(Terminator::Unreachable);
             return Ok(value);
         }
@@ -29,11 +20,11 @@ impl<'a> Builder<'_, 'a> {
         Ok(value)
     }
 
-    pub(super) fn expr_impl(&mut self, id: ExprId) -> Result<Register> {
+    pub(super) fn expr_impl(&mut self, id: TirExprId) -> Result<Register> {
         if self.current.is_none() {
             return Ok(self.register());
         }
-        let node = self.ast().expr(id);
+        let node = self.tir().expr(id);
         let span = node.span;
         if let Some(constant) = self
             .global
@@ -43,41 +34,27 @@ impl<'a> Builder<'_, 'a> {
         {
             return self.constant(&constant, span);
         }
-        if let Some((base, steps)) = self.ast().navigation_chain(id) {
-            return self.navigation(base, &steps, span);
-        }
-        match &node.value {
-            Expr::Unit => Ok(self.unit()),
-            Expr::Closure { .. } | Expr::Accessor(_) => self.lift(id, None),
-            Expr::Literal(literal) => self.constant(
-                &ty::literal(literal).map_err(|_| self.unsupported(span, "malformed literal"))?,
-                span,
-            ),
-            Expr::Path(path) => {
-                let def = self
-                    .global
-                    .resolve(path.span)
-                    .ok_or_else(|| self.unsupported(span, "namespace as a value"))?;
+        match &node.kind {
+            TirExpr::Unit => Ok(self.unit()),
+            TirExpr::Closure { .. } | TirExpr::Accessor(_) => self.lift(id, None),
+            TirExpr::Lit(value) => self.constant(value, span),
+            TirExpr::Path { def, .. } => {
+                let def = def.ok_or_else(|| self.unsupported(span, "namespace as a value"))?;
                 self.read(def, span)
             }
-            Expr::Block { statements, .. } => self.lower_statements(statements),
-            Expr::Derive {
-                base, draft, body, ..
+            TirExpr::Block { stmts, .. } => self.lower_statements(stmts),
+            TirExpr::Derive {
+                base,
+                draft_def,
+                body,
             } => {
                 let base_val = self.expr(*base)?;
                 let token = self.draft(DraftOp::Begin, vec![base_val]);
                 let copy = self.draft(DraftOp::Read, vec![token]);
                 let scope_depth = self.scopes.len();
                 let names: Vec<_> = self.locals.keys().copied().collect();
-                if draft.value != "_"
-                    && let Some(id) = self.global.typed.hir.def_by_name_span(draft.span)
-                {
-                    let bound = if self.global.boxed.contains(&id) {
-                        self.build_tuple(vec![copy])
-                    } else {
-                        copy
-                    };
-                    self.locals.insert(id, bound);
+                if let Some(id) = *draft_def {
+                    self.bind_def(id, copy);
                 }
                 self.scopes.push(ScopeAction::AbortDraft(token));
                 let _ = self.expr(*body)?;
@@ -90,34 +67,29 @@ impl<'a> Builder<'_, 'a> {
                     Ok(self.unit())
                 }
             }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
+            TirExpr::With { handlers, stmts } => {
                 if handlers.iter().any(|h| h.is_ctl) {
-                    self.lower_with_ctl(handlers, statements, span)
+                    self.lower_with_ctl(handlers, stmts, span)
                 } else {
                     let entries = self.encode_fn_frame(handlers, span)?;
                     let scope_depth = self.scopes.len();
                     let names: Vec<_> = self.locals.keys().copied().collect();
                     self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
                     self.scopes.push(ScopeAction::PopHandler);
-                    let result = self.lower_statements(statements)?;
+                    let result = self.lower_statements(stmts)?;
                     self.unwind_scopes_to(scope_depth);
                     self.locals
                         .retain(|&name, _| names.binary_search(&name).is_ok());
                     Ok(result)
                 }
             }
-            Expr::Unary { op, value } => {
+            TirExpr::Unary { op, value } => {
                 let is_f64 = self.is_f64_expr(*value);
                 let value = self.expr(*value)?;
-                match op.value.as_str() {
-                    "new" | "ref" | "^mut" => Ok(value),
-                    "?" => self.propagate(value),
-                    "!" => Ok(self.instruction(Instruction::BoolNot(value))),
-                    "-" if is_f64 => {
+                match op {
+                    TirUnaryOp::Propagate => self.propagate(value),
+                    TirUnaryOp::Not => Ok(self.instruction(Instruction::BoolNot(value))),
+                    TirUnaryOp::Neg if is_f64 => {
                         let raw = self.instruction(Instruction::UnboxF64(value));
                         let neg = self.instruction(Instruction::FloatUnaryOp {
                             op: FloatUnaryOp::Neg,
@@ -125,81 +97,60 @@ impl<'a> Builder<'_, 'a> {
                         });
                         Ok(self.instruction(Instruction::BoxF64(neg)))
                     }
-                    "-" => Ok(self.instruction(Instruction::IntUnaryOp {
+                    TirUnaryOp::Neg => Ok(self.instruction(Instruction::IntUnaryOp {
                         op: IntUnaryOp::Neg,
                         value,
                     })),
-                    "~" => Ok(self.instruction(Instruction::IntUnaryOp {
+                    TirUnaryOp::BitNot => Ok(self.instruction(Instruction::IntUnaryOp {
                         op: IntUnaryOp::BitNot,
                         value,
                     })),
-                    op => ManagedInt
-                        .unary(op)
-                        .map(|symbol| self.runtime(symbol, vec![value]))
-                        .ok_or_else(|| self.unsupported(span, "unary operator")),
                 }
             }
-            Expr::Binary { op, left, right } => self.binary(op, *left, *right, span),
-            Expr::In { value, target, .. } => self.in_expr(*value, target, span),
-            Expr::Call { callee, args } => self.call(*callee, args, span),
-            Expr::Wrap { path, args } => self.wrap(path, args, span),
-            Expr::Pipeline {
-                value,
-                pipe_span,
-                mode,
-                mode_span,
+            TirExpr::Binary {
+                op,
+                left,
+                right,
+                proved_small_shift,
+            } => self.binary(*op, *left, *right, *proved_small_shift, span),
+            TirExpr::Assign {
                 target,
-                propagate,
-            } => {
-                let mut arguments = vec![Argument {
-                    value: *value,
-                    mode: *mode,
-                    mode_span: *mode_span,
-                    pipe_span: Some(*pipe_span),
-                    name: None,
-                }];
-                let callee = if let Expr::Call { callee, args } = &self.ast().expr(*target).value {
-                    arguments.extend(args.iter().cloned());
-                    *callee
-                } else {
-                    *target
-                };
-                let value = self.call(callee, &arguments, span)?;
-                if *propagate {
-                    self.propagate(value)
-                } else {
-                    Ok(value)
-                }
-            }
-            Expr::Cast { value, .. } => self.expr(*value),
-            Expr::If {
+                op,
+                value,
+                proved_small_shift,
+            } => self.assign(*target, *op, *value, *proved_small_shift, span),
+            TirExpr::InRange {
+                value,
+                start,
+                end,
+                inclusive,
+            } => self.in_range(*value, *start, *end, *inclusive),
+            TirExpr::InExpr { value, target } => self.in_expr(*value, *target),
+            TirExpr::Call { callee, args } => self.call(*callee, args, span),
+            TirExpr::Wrap { args } => self.wrap(args),
+            TirExpr::If {
                 is_meta,
-                condition,
+                cond,
                 yes,
                 no,
-            } => self.conditional(*is_meta, condition, *yes, *no, span),
-            Expr::RecurLoop {
-                inits, body, exit, ..
-            } => self.recur_loop(inits, *body, *exit),
-            Expr::RecurJump { args } => {
+                ..
+            } => self.conditional(*is_meta, cond, *yes, *no, span),
+            TirExpr::RecurLoop { inits, body, exit } => self.recur_loop(inits, *body, *exit),
+            TirExpr::RecurJump { args } => {
                 self.recur_jump(args, span)?;
                 Ok(self.register())
             }
-            Expr::Match {
+            TirExpr::Match {
                 is_meta,
                 value,
                 arms,
-                ..
             } => self.match_expr(*is_meta, *value, arms, span),
-            Expr::GuardMatch {
+            TirExpr::GuardMatch {
                 is_meta,
                 arms,
                 helpers,
             } => self.guard_match(*is_meta, arms, helpers, span),
-            Expr::Transfer {
-                kind: Transfer::Return,
-                value,
-            } => {
+            TirExpr::Return(value) => {
                 let value = if let Some(value) = value {
                     self.expr(*value)?
                 } else {
@@ -208,12 +159,15 @@ impl<'a> Builder<'_, 'a> {
                 self.return_value(value)?;
                 Ok(self.register())
             }
-            Expr::Record {
-                name,
+            TirExpr::Record {
+                defaults_def,
                 fields,
                 spread,
-            } => self.lower_record_literal(fields, *spread, name.as_ref(), span),
-            Expr::MappedRecord { name, value, .. } => {
+            } => self.lower_record_literal(fields, *spread, *defaults_def, span),
+            TirExpr::MappedRecord {
+                defaults_def,
+                value,
+            } => {
                 let items =
                     self.global
                         .typed
@@ -245,13 +199,13 @@ impl<'a> Builder<'_, 'a> {
                     let lowered = lowered?;
                     provided.insert(key_str, lowered);
                 }
-                if let Some(name) = name {
-                    self.defaults(name, &mut provided)?;
+                if let Some(def) = *defaults_def {
+                    self.defaults(def, &mut provided)?;
                 }
-                let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
+                let f64_fields = self.record_f64_fields(node.ty.as_ref());
                 Ok(self.build_record(provided, &f64_fields))
             }
-            Expr::MappedTuple { value, .. } => {
+            TirExpr::MappedTuple { value } => {
                 let items =
                     self.global
                         .typed
@@ -277,14 +231,12 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(self.build_tuple(elems))
             }
-            Expr::DynamicMember { args, .. } => {
+            TirExpr::DynamicMember { args } => {
                 if let Some(target_id) = self.lookup_dynamic_target(span) {
                     if let Some(args) = args {
                         let callee_reg = self.read(target_id, span)?;
-                        let lowered: Vec<_> = args
-                            .iter()
-                            .map(|a| self.expr(a.value))
-                            .collect::<Result<_>>()?;
+                        let lowered: Vec<_> =
+                            args.iter().map(|&a| self.expr(a)).collect::<Result<_>>()?;
                         return Ok(self.invoke_closure(callee_reg, lowered));
                     }
                     return self.read(target_id, span);
@@ -305,7 +257,7 @@ impl<'a> Builder<'_, 'a> {
                         Ok(self.tag(&tag_name, payload))
                     }
                     Some([single]) => {
-                        let val = self.expr(single.value)?;
+                        let val = self.expr(*single)?;
                         if arity == 0 {
                             Ok(self.tag(&tag_name, Vec::new()))
                         } else if arity == 1 {
@@ -321,15 +273,13 @@ impl<'a> Builder<'_, 'a> {
                         }
                     }
                     Some(many) => {
-                        let vals: Vec<_> = many
-                            .iter()
-                            .map(|a| self.expr(a.value))
-                            .collect::<Result<_>>()?;
+                        let vals: Vec<_> =
+                            many.iter().map(|&a| self.expr(a)).collect::<Result<_>>()?;
                         Ok(self.tag(&tag_name, vals))
                     }
                 }
             }
-            Expr::Array(items) if self.is_f64_array_ty(self.global.typed.types.get(&span)) => {
+            TirExpr::Array(items) if self.is_f64_array_ty(node.ty.as_ref()) => {
                 let list = self.runtime(RuntimeOp::F64ArrayNew, Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
@@ -338,7 +288,7 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(list)
             }
-            Expr::Array(items) => {
+            TirExpr::Array(items) => {
                 let list = self.runtime(RuntimeOp::ArrayNew, Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
@@ -346,14 +296,14 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(list)
             }
-            Expr::Tuple(items) => {
+            TirExpr::Tuple(items) => {
                 let mut elems = Vec::with_capacity(items.len());
                 for &item in items {
                     elems.push(self.expr(item)?);
                 }
                 Ok(self.build_tuple(elems))
             }
-            Expr::Map(entries) => {
+            TirExpr::Map(entries) => {
                 let map = self.runtime(RuntimeOp::MapNew, Vec::new());
                 for &(key, value) in entries {
                     let key = self.expr(key)?;
@@ -362,45 +312,47 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(map)
             }
-            Expr::Raw(base) => self.expr(*base),
-            Expr::Member { base, member, .. } => {
-                let base_ty = self.global.typed.types.get(&self.ast().expr(*base).span);
-                let base = self.collection(*base)?;
-                if let Member::Name(name) = member
-                    && let Some((slot, is_f64)) = self.record_field_info(base_ty, &name.value)
+            TirExpr::Member { base, member } => {
+                let base_ty = self.tir().expr(*base).ty.as_ref();
+                let base_reg = self.collection(*base)?;
+                if let TirMember::Name(name) = member
+                    && let Some((slot, is_f64)) = self.record_field_info(base_ty, name)
                 {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     if is_f64 {
-                        let raw = self.runtime(RuntimeOp::RecordGetF64, vec![base, idx]);
+                        let raw = self.runtime(RuntimeOp::RecordGetF64, vec![base_reg, idx]);
                         return Ok(self.instruction(Instruction::BoxF64(raw)));
                     }
-                    return Ok(self.runtime(RuntimeOp::RecordGet, vec![base, idx]));
+                    return Ok(self.runtime(RuntimeOp::RecordGet, vec![base_reg, idx]));
                 }
                 let key = self.member_key(member)?;
-                Ok(self.runtime(RuntimeOp::Load, vec![base, key]))
+                Ok(self.runtime(RuntimeOp::Load, vec![base_reg, key]))
             }
-            Expr::Index { base, index, .. } => {
+            TirExpr::Index { base, index } => {
                 let is_f64_arr = self.is_f64_array_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
-                let base = self.collection(*base)?;
-                self.index(base, *index, false, is_f64_arr, is_arr)
+                let base_reg = self.collection(*base)?;
+                self.index_elem(base_reg, *index, false, is_f64_arr, is_arr)
             }
-            Expr::Interpolated(parts) => {
+            TirExpr::Slice {
+                base,
+                start,
+                end,
+                inclusive,
+            } => {
+                let base_reg = self.collection(*base)?;
+                self.slice_range(base_reg, *start, *end, *inclusive, false)
+            }
+            TirExpr::Navigate { base, steps } => self.navigation(*base, steps, span),
+            TirExpr::Interpolated(parts) => {
                 if parts.is_empty() {
                     return Ok(self.string(""));
                 }
                 let mut rendered = Vec::with_capacity(parts.len());
                 for part in parts {
                     let value = match part {
-                        StringPart::Text(text) => self.constant(
-                            &ty::literal(&lang_syntax::syntax::Literal {
-                                kind: lang_syntax::syntax::LiteralKind::String,
-                                text: text.clone(),
-                            })
-                            .map_err(|_| self.unsupported(span, "string escape"))?,
-                            span,
-                        )?,
-                        StringPart::Interpolation(expr) => {
+                        TirStringPart::Text(text) => self.string(text),
+                        TirStringPart::Interpolation(expr) => {
                             let value = self.expr(*expr)?;
                             self.runtime(RuntimeOp::Text, vec![value])
                         }
@@ -419,14 +371,13 @@ impl<'a> Builder<'_, 'a> {
                     }
                 }
             }
-            Expr::Meta(_) | Expr::MetaBlock { .. } => {
-                Err(self.unsupported(span, "unresolved meta expression"))
+            TirExpr::Range { .. } | TirExpr::Quote(_) | TirExpr::Unsupported => {
+                Err(self.unsupported(span, "this expression form"))
             }
-            _ => Err(self.unsupported(span, "this expression form")),
         }
     }
 
-    pub(super) fn lower_statements(&mut self, statements: &[StmtId]) -> Result<Register> {
+    pub(super) fn lower_statements(&mut self, statements: &[TirStmtId]) -> Result<Register> {
         let scope_depth = self.scopes.len();
         let names: Vec<_> = self.locals.keys().copied().collect();
         let mut result = self.unit();
@@ -434,12 +385,8 @@ impl<'a> Builder<'_, 'a> {
             if self.current.is_none() {
                 break;
             }
-            let stmt_node = self.ast().stmt(stmt_id);
-            if let StmtKind::WithExpr { desugared, .. } = stmt_node.value.kind {
-                result = self.expr(desugared)?;
-                break;
-            }
-            if let StmtKind::With(handler) = &stmt_node.value.kind
+            let stmt_node = self.tir().stmt(stmt_id);
+            if let TirStmt::With(handler) = &stmt_node.kind
                 && handler.is_ctl
             {
                 let rest = statements.get(index + 1..).unwrap_or_default();
@@ -455,22 +402,24 @@ impl<'a> Builder<'_, 'a> {
         Ok(result)
     }
 
-    pub(super) fn statement(&mut self, id: StmtId) -> Result<Register> {
-        let node = self.ast().stmt(id);
-        match &node.value.kind {
-            StmtKind::Expr(id) => self.expr(*id),
-            StmtKind::Binding(binding) if binding.value.is_some() => {
-                if binding.is_meta {
+    pub(super) fn statement(&mut self, id: TirStmtId) -> Result<Register> {
+        let node = self.tir().stmt(id);
+        match &node.kind {
+            TirStmt::Expr(expr) => self.expr(*expr),
+            TirStmt::Binding {
+                pattern,
+                value,
+                fallback,
+                is_meta,
+            } => {
+                if *is_meta {
                     return Ok(self.unit());
                 }
-                let expr = binding
-                    .value
-                    .unwrap_or_else(|| lang_source::ice!("checked binding value"));
-                let value = self.expr(expr)?;
-                if let Some(fallback) = binding.fallback {
+                let value_reg = self.expr(*value)?;
+                if let Some(fallback) = *fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
-                    self.test_pattern(binding.pattern, value, good, bad)?;
+                    self.test_pattern(*pattern, value_reg, good, bad)?;
                     let prior = self.locals.clone();
                     let scopes = self.scopes.clone();
                     self.current = Some(bad);
@@ -480,16 +429,15 @@ impl<'a> Builder<'_, 'a> {
                     self.scopes = scopes;
                     self.current = Some(good);
                 }
-                self.bind(binding.pattern, value)?;
+                self.bind(*pattern, value_reg)?;
                 Ok(self.unit())
             }
-            StmtKind::Defer(defer_expr) => {
-                let defer_span = self.ast().expr(*defer_expr).span;
+            TirStmt::Defer(defer_expr) => {
+                let defer_span = self.tir().expr(*defer_expr).span;
                 let captures = self.collect_captures_in_spans(std::iter::once(defer_span));
                 let environment = self.environment(&captures);
                 let function = self.global.queue(Work::DeferThunk {
-                    file: self.file,
-                    syntax: *defer_expr,
+                    expr: *defer_expr,
                     captures,
                     types: self.types.clone(),
                     statics: self.statics.clone(),
@@ -500,23 +448,22 @@ impl<'a> Builder<'_, 'a> {
                 });
                 Ok(self.unit())
             }
-            StmtKind::With(handler) => {
+            TirStmt::With(handler) => {
                 if let Some(ops) = self
                     .global
                     .typed
-                    .whole_effect_evidence(handler.operation.span, &self.types)
+                    .whole_effect_evidence(handler.op_span, &self.types)
                 {
                     match ops.as_slice() {
                         [] => {
                             let _ = self.expr(handler.value)?;
                         }
                         [(op_name, op_label)] => {
-                            let rec_span = self.ast().expr(handler.value).span;
                             let rec_ty = self
-                                .global
-                                .typed
-                                .types
-                                .get(&rec_span)
+                                .tir()
+                                .expr(handler.value)
+                                .ty
+                                .as_ref()
                                 .map(|ty| self.concrete(ty));
                             let rec_val = self.expr(handler.value)?;
                             let op_id = self.global.effect_op_id(op_label);
@@ -535,14 +482,13 @@ impl<'a> Builder<'_, 'a> {
                     }
                     return Ok(self.unit());
                 }
-                let operation = self
-                    .global
-                    .resolve(handler.operation.span)
+                let operation = handler
+                    .op_def
                     .ok_or_else(|| self.unsupported(node.span, "unresolved handler"))?;
                 let label = self
                     .global
                     .typed
-                    .operation_evidence(operation, handler.operation.span, &self.types)
+                    .operation_evidence(operation, handler.op_span, &self.types)
                     .ok_or_else(|| self.unsupported(node.span, "invalid handler operation"))?;
                 let op_id = self.global.effect_op_id(&label);
                 let key = self.instruction(Instruction::RawU64(op_id));
@@ -551,20 +497,15 @@ impl<'a> Builder<'_, 'a> {
                 self.scopes.push(ScopeAction::PopHandler);
                 Ok(self.unit())
             }
-            StmtKind::WithExpr { desugared, .. } => self.expr(*desugared),
-            _ => Ok(self.unit()),
+            TirStmt::Noop => Ok(self.unit()),
         }
     }
 
     pub(super) fn defaults(
         &mut self,
-        name: &lang_syntax::syntax::Path,
+        mut id: DefinitionId,
         provided: &mut BTreeMap<String, Register>,
     ) -> Result<()> {
-        use lang_syntax::syntax::{Type, TypeDefinition};
-        let Some(mut id) = self.global.resolve(name.span) else {
-            return Ok(());
-        };
         if self.global.typed.hir.definition(id).kind == DefinitionKind::Generic {
             if let Some(Ty::Adt(adt)) = self.types.get(&id) {
                 id = adt.definition;
@@ -572,39 +513,26 @@ impl<'a> Builder<'_, 'a> {
                 return Ok(());
             }
         }
-        let definition = self.global.typed.hir.definition(id);
-        let Some(stmt) = definition.stmt else {
-            return Ok(());
-        };
-        let ast = &self.global.typed.hir.file(definition.name.span.file).ast;
-        let StmtKind::Type(declaration) = &ast.stmt(stmt).value.kind else {
-            return Ok(());
-        };
-        let TypeDefinition::Data(repr) = declaration.definition else {
-            return Ok(());
-        };
-        let repr = lang_hir::Program::peel_refined_ty(ast, repr);
-        let Type::Record {
-            fields: declared, ..
-        } = &ast.ty(repr).value
-        else {
+        let Some(declared) = self.tir().record_defaults(id) else {
             return Ok(());
         };
         let old = self.locals.clone();
-        let file = std::mem::replace(&mut self.file, definition.name.span.file);
         let result = (|| {
             for field in declared {
-                if let Some(&value) = provided.get(&field.name.value) {
-                    self.bind_name(&field.name, value);
+                if let Some(&value) = provided.get(&field.name) {
+                    if let Some(def) = field.def {
+                        self.bind_def(def, value);
+                    }
                 } else if let Some(default) = field.default {
                     let value = self.expr(default)?;
-                    self.bind_name(&field.name, value);
-                    provided.insert(field.name.value.clone(), value);
+                    if let Some(def) = field.def {
+                        self.bind_def(def, value);
+                    }
+                    provided.insert(field.name.clone(), value);
                 }
             }
             Ok(())
         })();
-        self.file = file;
         self.locals = old;
         result
     }
@@ -661,28 +589,19 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn lower_record_literal(
         &mut self,
-        fields: &[lang_syntax::syntax::ValueField],
-        spread: Option<ExprId>,
-        defaults_path: Option<&lang_syntax::syntax::Path>,
+        fields: &[TirRecordField],
+        spread: Option<TirExprId>,
+        defaults_def: Option<DefinitionId>,
         span: Span,
     ) -> Result<Register> {
         let mut provided = BTreeMap::new();
         for field in fields {
-            let value = if let Some(value) = field.value {
-                self.expr(value)?
-            } else {
-                let def = self
-                    .global
-                    .resolve(field.name.span)
-                    .ok_or_else(|| self.unsupported(field.name.span, "record shorthand"))?;
-                self.read(def, field.name.span)?
-            };
-            provided.insert(field.name.value.clone(), value);
+            let value = self.expr(field.value)?;
+            provided.insert(field.name.clone(), value);
         }
         if let Some(spread_id) = spread {
-            let spread_span = self.ast().expr(spread_id).span;
+            let raw_ty = self.tir().expr(spread_id).ty.clone();
             let base = self.expr(spread_id)?;
-            let raw_ty = self.global.typed.types.get(&spread_span).cloned();
             if let Some(ref ty) = raw_ty
                 && let Some((spread_fields, _)) = self.unwrap_record_ty(ty)
             {
@@ -695,8 +614,8 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
         }
-        if let Some(path) = defaults_path {
-            self.defaults(path, &mut provided)?;
+        if let Some(def) = defaults_def {
+            self.defaults(def, &mut provided)?;
         }
         let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
         Ok(self.build_record(provided, &f64_fields))
@@ -842,7 +761,7 @@ impl<'a> Builder<'_, 'a> {
             return self.constant(&value, span);
         }
         if let Some(&value) = self.locals.get(&source) {
-            if self.global.boxed.contains(&source) {
+            if self.global.is_boxed(source) {
                 let key = self.integer("0");
                 return Ok(self.runtime(RuntimeOp::Load, vec![value, key]));
             }
@@ -858,38 +777,17 @@ impl<'a> Builder<'_, 'a> {
             return Ok(self.box_closure(function, arity, environment));
         }
         match def.kind {
-            DefinitionKind::Constant => {
-                let prev_file = self.file;
-                self.file = def.name.span.file;
-                let result = match def.stmt.map(|stmt| &self.ast().stmt(stmt).value.kind) {
-                    Some(StmtKind::Binding(binding)) if binding.value.is_some() => {
-                        let expr = binding
-                            .value
-                            .unwrap_or_else(|| lang_source::ice!("checked constant value"));
-                        self.expr(expr)
-                    }
-                    Some(StmtKind::Resource(decl)) => {
-                        let path_span = decl.path_span;
-                        let kind = decl.kind;
-                        let Some(bytes) = self.global.typed.hir.resource_bytes(path_span).cloned()
-                        else {
-                            return Err(self.unsupported(span, "missing embedded resource bytes"));
-                        };
-                        let blob_id = self.global.intern_rodata(bytes);
-                        Ok(self.instruction(match kind {
-                            lang_syntax::syntax::ResourceKind::Str => {
-                                Instruction::StaticText(blob_id)
-                            }
-                            lang_syntax::syntax::ResourceKind::Bytes => {
-                                Instruction::StaticBytes(blob_id)
-                            }
-                        }))
-                    }
-                    _ => Err(self.unsupported(span, "uninitialized constant")),
-                };
-                self.file = prev_file;
-                result
-            }
+            DefinitionKind::Constant => match self.tir().constant(source) {
+                Some(TirConst::Expr(expr)) => self.expr(*expr),
+                Some(TirConst::Resource { kind, bytes }) => {
+                    let blob_id = self.global.intern_rodata(bytes.clone());
+                    Ok(self.instruction(match kind {
+                        TirResourceKind::Str => Instruction::StaticText(blob_id),
+                        TirResourceKind::Bytes => Instruction::StaticBytes(blob_id),
+                    }))
+                }
+                None => Err(self.unsupported(span, "uninitialized constant")),
+            },
             DefinitionKind::Variant(_) => Ok(self.tag(&def.name.value, Vec::new())),
             DefinitionKind::Type if self.global.typed.hir.unit_constructor(source) => {
                 Ok(self.unit())
@@ -906,9 +804,10 @@ impl<'a> Builder<'_, 'a> {
                     .typed
                     .operation_evidence(source, span, &self.types)
                     .unwrap_or_else(|| lang_source::ice!("checked effect operation evidence"));
-                let arity = self.global.declaration(source).map_or(0, |f| {
-                    f.signature.params.iter().filter(|p| !p.is_meta).count()
-                });
+                let arity = self
+                    .global
+                    .declaration(source)
+                    .map_or(0, |f| f.params.iter().filter(|p| !p.is_meta).count());
                 let id = self.global.queue(Work::EffectOp {
                     id: source,
                     label,
@@ -927,7 +826,7 @@ impl<'a> Builder<'_, 'a> {
                 let arity = self
                     .global
                     .declaration(source)
-                    .map_or(0, |f| f.signature.params.len());
+                    .map_or(0, |f| f.params.len());
                 Ok(self.box_closure(id, arity, environment))
             }
             DefinitionKind::Primitive(_)
@@ -942,9 +841,10 @@ impl<'a> Builder<'_, 'a> {
                     .runtime_symbol(source)
                     .and_then(RuntimeOp::from_symbol)
                     .unwrap_or(RuntimeOp::Inspect);
-                let arity = self.global.declaration(source).map_or(0, |f| {
-                    f.signature.params.iter().filter(|p| !p.is_meta).count()
-                });
+                let arity = self
+                    .global
+                    .declaration(source)
+                    .map_or(0, |f| f.params.iter().filter(|p| !p.is_meta).count());
                 let id = self.global.queue(Work::Primitive(source, op, arity));
                 let environment = self.unit();
                 Ok(self.box_closure(id, arity, environment))
@@ -953,17 +853,17 @@ impl<'a> Builder<'_, 'a> {
         }
     }
 
-    pub(super) fn member_key(&mut self, member: &Member) -> Result<Register> {
+    pub(super) fn member_key(&mut self, member: &TirMember) -> Result<Register> {
         Ok(match member {
-            Member::Name(name) => self.string(&name.value),
-            Member::Index(index) => self.integer(&index.value),
-            Member::Computed(value) => self.expr(*value)?,
+            TirMember::Name(name) => self.string(name),
+            TirMember::Index(index) => self.integer(index),
+            TirMember::Computed(value) => self.expr(*value)?,
         })
     }
 
     pub(super) fn project_path(
         &mut self,
-        path: &[(bool, Member)],
+        path: &[(bool, TirMember)],
         mut value: Register,
     ) -> Result<Register> {
         let mut optional = false;

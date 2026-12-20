@@ -207,8 +207,8 @@ impl<'a> Lowering<'a> {
                 self.named_index.entry(id).or_default().push(function);
                 function
             }
-            Work::Closure { file, syntax, .. } => {
-                let key = (*file, *syntax);
+            Work::Closure { expr, .. } => {
+                let key = *expr;
                 if let Some(bucket) = self.closure_index.get(&key)
                     && let Some(&func) = bucket
                         .iter()
@@ -221,8 +221,8 @@ impl<'a> Lowering<'a> {
                 self.closure_index.entry(key).or_default().push(function);
                 function
             }
-            Work::DeferThunk { file, syntax, .. } => {
-                let key = (*file, *syntax);
+            Work::DeferThunk { expr, .. } => {
+                let key = *expr;
                 if let Some(bucket) = self.defer_index.get(&key)
                     && let Some(&func) = bucket
                         .iter()
@@ -235,8 +235,8 @@ impl<'a> Lowering<'a> {
                 self.defer_index.entry(key).or_default().push(function);
                 function
             }
-            Work::StmtThunk { file, span, .. } => {
-                let key = (*file, *span);
+            Work::StmtThunk { span, .. } => {
+                let key = *span;
                 if let Some(bucket) = self.stmt_thunk_index.get(&key)
                     && let Some(&func) = bucket
                         .iter()
@@ -266,21 +266,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub(super) fn resolve(&self, span: Span) -> Option<DefinitionId> {
-        self.typed
-            .hir
-            .resolve(span)
-            .and_then(Resolution::definition)
-    }
-
-    pub(super) fn declaration(&self, id: DefinitionId) -> Option<&'a SyntaxFunction> {
-        let def = self.typed.hir.definition(id);
-        let stmt = def.stmt?;
-        let ast = &self.typed.hir.file(def.name.span.file).ast;
-        match &ast.stmt(stmt).value.kind {
-            StmtKind::Function(func) => Some(func),
-            _ => None,
-        }
+    pub(super) fn declaration(&self, id: DefinitionId) -> Option<&'a TirFn> {
+        self.tir.function(id)
     }
 
     pub(super) fn mangle_symbol(
@@ -370,13 +357,12 @@ impl<'a> Lowering<'a> {
 
     pub(super) fn function(&mut self, work: Work) -> Result<Function> {
         let mut tail_resume_k = None;
-        let (kind_tag, fn_span, file, name, body, params, captures, types, statics) = match work {
+        let (kind_tag, fn_span, name, body, params, captures, types, statics) = match work {
             Work::Constructor(id, arity) => {
                 let def = self.typed.hir.definition(id);
                 (
                     "ctor",
                     def.name.span,
-                    def.name.span.file,
                     self.typed.hir.export_name(id),
                     NativeBody::Constructor(&def.name.value, arity),
                     &[][..],
@@ -390,7 +376,6 @@ impl<'a> Lowering<'a> {
                 (
                     "prim",
                     def.name.span,
-                    def.name.span.file,
                     self.typed.hir.export_name(id),
                     NativeBody::Primitive(symbol, arity),
                     &[][..],
@@ -404,7 +389,6 @@ impl<'a> Lowering<'a> {
                 (
                     "eff_op",
                     def.name.span,
-                    def.name.span.file,
                     label.clone(),
                     NativeBody::EffectOp(id, label, arity),
                     &[][..],
@@ -427,32 +411,29 @@ impl<'a> Lowering<'a> {
                 };
                 (
                     "fn",
-                    f.name.span,
-                    f.name.span.file,
+                    f.name_span,
                     self.typed.hir.export_name(id),
                     body,
-                    f.signature.params.as_slice(),
+                    f.params.as_slice(),
                     captures,
                     types,
                     statics,
                 )
             }
             Work::Closure {
-                file,
-                syntax,
+                expr,
                 captures,
                 types,
                 statics,
                 tail_resume_k: tr_k,
             } => {
                 tail_resume_k = tr_k;
-                let ast = &self.typed.hir.file(file).ast;
-                let node = ast.expr(syntax);
-                let (body, params) = match &node.value {
-                    Expr::Closure { params, body, .. } => {
+                let node = self.tir.expr(expr);
+                let (body, params) = match &node.kind {
+                    TirExpr::Closure { params, body } => {
                         (NativeBody::Expression(*body), params.as_slice())
                     }
-                    Expr::Accessor(path) => (NativeBody::Accessor(path), &[][..]),
+                    TirExpr::Accessor(path) => (NativeBody::Accessor(path), &[][..]),
                     _ => return Err(Diagnostic::unsupported("invalid closure body")),
                 };
                 let tag = if tr_k.is_some() {
@@ -463,10 +444,9 @@ impl<'a> Lowering<'a> {
                 (
                     tag,
                     node.span,
-                    file,
                     format!(
                         "{}:{tag}@{}",
-                        self.typed.hir.file(file).path.display(),
+                        self.typed.hir.file(node.span.file).path.display(),
                         node.span.start
                     ),
                     body,
@@ -477,23 +457,21 @@ impl<'a> Lowering<'a> {
                 )
             }
             Work::DeferThunk {
-                file,
-                syntax,
+                expr,
                 captures,
                 types,
                 statics,
             } => {
-                let span = self.typed.hir.file(file).ast.expr(syntax).span;
+                let span = self.tir.expr(expr).span;
                 (
                     "defer",
                     span,
-                    file,
                     format!(
                         "{}:defer@{}",
-                        self.typed.hir.file(file).path.display(),
+                        self.typed.hir.file(span.file).path.display(),
                         span.start
                     ),
-                    NativeBody::Expression(syntax),
+                    NativeBody::Expression(expr),
                     &[][..],
                     captures,
                     types,
@@ -501,7 +479,6 @@ impl<'a> Lowering<'a> {
                 )
             }
             Work::StmtThunk {
-                file,
                 statements,
                 span,
                 captures,
@@ -510,10 +487,9 @@ impl<'a> Lowering<'a> {
             } => (
                 "ctl_body",
                 span,
-                file,
                 format!(
                     "{}:ctl_body@{}",
-                    self.typed.hir.file(file).path.display(),
+                    self.typed.hir.file(span.file).path.display(),
                     span.start
                 ),
                 NativeBody::Statements(statements),
@@ -529,7 +505,6 @@ impl<'a> Lowering<'a> {
             } => (
                 "ctl_arm",
                 Span::new(FileId::BUILTIN, 0, 0),
-                self.typed.hir.entry,
                 format!("ctl_arm_adapter_{op_arity}_{abort_k_first}_{omit_k}"),
                 NativeBody::CtlArmAdapter {
                     op_arity,
@@ -556,7 +531,6 @@ impl<'a> Lowering<'a> {
         let inline_always = matches!(kind_tag, "closure" | "ctl_arm");
         let mut builder = Builder {
             global: self,
-            file,
             function: Function {
                 name,
                 symbol,
@@ -598,8 +572,8 @@ impl<'a> Lowering<'a> {
         for (param, value) in params.iter().zip(builder.params(entry)) {
             if let Some(pattern) = param.pattern {
                 builder.bind(pattern, value)?;
-            } else if let Some(name) = &param.name {
-                builder.bind_name(name, value);
+            } else if let Some(def) = param.def {
+                builder.bind_def(def, value);
             }
         }
         let result = match body {

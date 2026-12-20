@@ -1,7 +1,5 @@
 use super::*;
 
-use lang_syntax::syntax::{Condition, GuardArm, MatchArm};
-
 impl Builder<'_, '_> {
     pub(super) fn join_result(&mut self, join: BlockId, names: &[DefinitionId]) -> Register {
         self.current = Some(join);
@@ -21,15 +19,19 @@ impl Builder<'_, '_> {
     pub(super) fn conditional(
         &mut self,
         is_meta: bool,
-        condition: &Condition,
-        yes: ExprId,
-        no: Option<ExprId>,
+        cond: &[TirCondItem],
+        yes: TirExprId,
+        no: Option<TirExprId>,
         span: Span,
     ) -> Result<Register> {
+        let single_expr = match cond {
+            [TirCondItem::Expr(e)] => Some(*e),
+            _ => None,
+        };
         if is_meta {
             let decision = self.lookup_meta_if(span).or_else(|| {
-                condition.as_single_expr().and_then(|test| {
-                    let test_span = self.ast().expr(test).span;
+                single_expr.and_then(|test| {
+                    let test_span = self.tir().expr(test).span;
                     self.global
                         .typed
                         .static_condition(test_span, &self.statics, &self.types)
@@ -42,9 +44,8 @@ impl Builder<'_, '_> {
             if let Some(value) = decision {
                 return if value {
                     let prior = self.locals.clone();
-                    for item in &condition.items {
-                        if let lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } = item
-                        {
+                    for item in cond {
+                        if let TirCondItem::Let { pattern, value } = item {
                             let evaluated = self.expr(*value)?;
                             self.bind(*pattern, evaluated)?;
                         }
@@ -61,13 +62,13 @@ impl Builder<'_, '_> {
             return Err(self.unsupported(span, "unresolved meta if condition"));
         }
         if !is_meta
-            && let Some(test) = condition.as_single_expr()
+            && let Some(test) = single_expr
             && let Some(&proved) = self
                 .global
                 .typed
                 .proofs
                 .proved_conditions
-                .get(&self.ast().expr(test).span)
+                .get(&self.tir().expr(test).span)
         {
             return if proved {
                 self.expr(yes)
@@ -83,7 +84,7 @@ impl Builder<'_, '_> {
         let yes_block = self.block(0);
         let no_block = self.block(names.len());
         let join = self.block(1 + names.len());
-        self.lower_condition_chain(condition, &names, yes_block, no_block)?;
+        self.lower_condition_chain(cond, &names, yes_block, no_block)?;
         let result = if self.current.is_some() {
             self.expr(yes)?
         } else {
@@ -144,20 +145,20 @@ impl Builder<'_, '_> {
 
     fn lower_condition_chain(
         &mut self,
-        condition: &Condition,
+        items: &[TirCondItem],
         outer_names: &[lang_hir::DefinitionId],
         yes: BlockId,
         no: BlockId,
     ) -> Result<()> {
-        for (idx, item) in condition.items.iter().enumerate() {
+        for (idx, item) in items.iter().enumerate() {
             if self.current.is_none() {
                 return Ok(());
             }
-            let is_last = idx + 1 == condition.items.len();
+            let is_last = idx + 1 == items.len();
             let next_block = if is_last { yes } else { self.block(0) };
             let fail_trampoline = self.block(0);
             match item {
-                lang_syntax::syntax::ConditionItem::Expr(expr) => {
+                TirCondItem::Expr(expr) => {
                     let cond_reg = self.expr(*expr)?;
                     if self.current.is_none() {
                         return Ok(());
@@ -177,7 +178,7 @@ impl Builder<'_, '_> {
                     self.locals = after_locals;
                     self.current = Some(next_block);
                 }
-                lang_syntax::syntax::ConditionItem::Let { value, pattern, .. } => {
+                TirCondItem::Let { value, pattern } => {
                     let val_reg = self.expr(*value)?;
                     if self.current.is_none() {
                         return Ok(());
@@ -202,8 +203,8 @@ impl Builder<'_, '_> {
     pub(super) fn match_expr(
         &mut self,
         is_meta: bool,
-        value: ExprId,
-        arms: &[MatchArm],
+        value: TirExprId,
+        arms: &[TirMatchArm],
         span: Span,
     ) -> Result<Register> {
         if is_meta {
@@ -221,26 +222,21 @@ impl Builder<'_, '_> {
             {
                 let old_types = self.types.clone();
                 self.types.extend(bound_types);
-                let is_type_value = matches!(
-                    self.global.typed.types.get(&self.ast().expr(value).span),
-                    Some(Ty::TypeValue(_))
-                );
+                let val_node = self.tir().expr(value);
+                let is_type_value = matches!(val_node.ty, Some(Ty::TypeValue(_)));
                 let result = if is_type_value {
                     self.expr(arm.body)
                 } else {
                     let evaluated = if let Some(val) = folded_value {
-                        self.constant(&val, self.ast().expr(value).span)?
+                        self.constant(&val, val_node.span)?
                     } else {
                         self.expr(value)?
                     };
                     let prior = self.locals.clone();
                     self.bind(arm.pattern, evaluated)?;
                     if let Some(guard) = &arm.guard {
-                        for item in &guard.items {
-                            if let lang_syntax::syntax::ConditionItem::Let {
-                                pattern, value, ..
-                            } = item
-                            {
+                        for item in guard {
+                            if let TirCondItem::Let { pattern, value } = item {
                                 let val = self.expr(*value)?;
                                 self.bind(*pattern, val)?;
                             }
@@ -312,8 +308,8 @@ impl Builder<'_, '_> {
     pub(super) fn guard_match(
         &mut self,
         is_meta: bool,
-        arms: &[GuardArm],
-        helpers: &[StmtId],
+        arms: &[TirGuardArm],
+        helpers: &[TirStmtId],
         span: Span,
     ) -> Result<Register> {
         let outer_keys: Vec<_> = self.locals.keys().copied().collect();
@@ -325,11 +321,10 @@ impl Builder<'_, '_> {
             && let Some(arm) = arms.get(chosen)
         {
             let result = match arm {
-                GuardArm::Wildcard(body) => self.expr(*body)?,
-                GuardArm::Cond { condition, body } => {
-                    for item in &condition.items {
-                        if let lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } = item
-                        {
+                TirGuardArm::Wildcard(body) => self.expr(*body)?,
+                TirGuardArm::Cond { cond, body, .. } => {
+                    for item in cond {
+                        if let TirCondItem::Let { pattern, value } = item {
                             let val = self.expr(*value)?;
                             self.bind(*pattern, val)?;
                         }
@@ -347,7 +342,7 @@ impl Builder<'_, '_> {
         let mut active = false;
         for arm in arms {
             match arm {
-                GuardArm::Wildcard(body) => {
+                TirGuardArm::Wildcard(body) => {
                     let result = self.expr(*body)?;
                     active |= self.current.is_some();
                     if self.current.is_some() {
@@ -357,10 +352,10 @@ impl Builder<'_, '_> {
                     self.scopes.clone_from(&scopes);
                     break;
                 }
-                GuardArm::Cond { condition, body } => {
+                TirGuardArm::Cond { cond, body, .. } => {
                     let success = self.block(0);
                     let failure = self.block(names.len());
-                    self.lower_condition_chain(condition, &names, success, failure)?;
+                    self.lower_condition_chain(cond, &names, success, failure)?;
                     if self.current.is_some() {
                         let result = self.expr(*body)?;
                         active |= self.current.is_some();

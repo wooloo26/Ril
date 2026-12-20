@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use lang_hir::{DefinitionId, Program, ScopeId};
@@ -219,9 +219,16 @@ pub struct TypedProgram {
     pub effects: EffectTables,
     pub adts: AdtTables,
     pub imported: ImportedTables,
+    pub(crate) tir: OnceLock<crate::tir::TirProgram>,
 }
 
 impl TypedProgram {
+    /// Returns the canonical desugared `TirProgram` for this typed program, building it
+    /// lazily on first access and caching it for all downstream consumers (`lang-mir`, etc.).
+    pub fn tir(&self) -> &crate::tir::TirProgram {
+        self.tir.get_or_init(|| crate::tir::TirProgram::build(self))
+    }
+
     pub(crate) fn empty(hir: Program) -> Self {
         Self {
             hir,
@@ -246,6 +253,7 @@ impl TypedProgram {
             effects: EffectTables::default(),
             adts: AdtTables::default(),
             imported: ImportedTables::default(),
+            tir: OnceLock::new(),
         }
     }
     pub fn has_type_invariants(&self, def_id: DefinitionId) -> bool {

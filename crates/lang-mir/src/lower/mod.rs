@@ -13,16 +13,20 @@ mod work;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use lang_abi::ops::AbiTy;
-use lang_hir::{DefinitionId, DefinitionKind, Resolution};
+use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{
-    Argument, Ast, Expr, ExprId, Function as SyntaxFunction, Handler, Member, Name, Pattern,
-    PatternId, StmtId, StmtKind, StringPart, Transfer,
+use lang_ty::{
+    self as ty, Ty, TypedProgram, Value,
+    tir::{
+        TirAssignOp, TirBinaryOp, TirCondItem, TirConst, TirExpr, TirExprId, TirFn, TirGuardArm,
+        TirHandler, TirMatchArm, TirMember, TirNavStep, TirPat, TirPatId, TirProgram,
+        TirRecordField, TirRecurArg, TirRecurInit, TirResourceKind, TirStmt, TirStmtId,
+        TirStringPart, TirUnaryOp,
+    },
 };
-use lang_ty::{self as ty, Ty, TypedProgram, Value};
 
 use self::work::build_test_dispatch;
 use super::{
@@ -35,14 +39,14 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 type Locals = BTreeMap<DefinitionId, Register>;
 
 enum NativeBody<'a> {
-    Expression(ExprId),
-    Statements(Vec<StmtId>),
+    Expression(TirExprId),
+    Statements(Vec<TirStmtId>),
     CtlArmAdapter {
         op_arity: usize,
         abort_k_first: bool,
         omit_k: bool,
     },
-    Accessor(&'a [(bool, Member)]),
+    Accessor(&'a [(bool, TirMember)]),
     Constructor(&'a str, usize),
     Primitive(RuntimeOp, usize),
     EffectOp(DefinitionId, String, usize),
@@ -60,38 +64,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         })
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
-    let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let tag_index: HashMap<String, u32> = reserved_tags
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.clone(), i as u32))
-        .collect();
-    let mut lowering = Lowering {
-        typed,
-        queued: Vec::new(),
-        named_index: HashMap::new(),
-        ctor_index: HashMap::new(),
-        prim_index: HashMap::new(),
-        effect_op_index: HashMap::new(),
-        closure_index: HashMap::new(),
-        defer_index: HashMap::new(),
-        stmt_thunk_index: HashMap::new(),
-        adapter_index: HashMap::new(),
-        used_symbols: HashSet::new(),
-        source_locs: Vec::new(),
-        rodata: Vec::new(),
-        rodata_index: HashMap::new(),
-        tag_names: reserved_tags,
-        tag_index,
-        record_shapes: Vec::new(),
-        record_shape_index: HashMap::new(),
-        effect_ops: HashMap::new(),
-        top_level_fns: collect_top_level_functions(typed),
-        boxed: captured_slots(typed),
-    };
+    let mut lowering = Lowering::new(typed);
     let entry = lowering.queue(Work::Named(
         entry,
         BTreeMap::new(),
@@ -116,38 +89,7 @@ pub(super) fn lower_tests(
     typed: &TypedProgram,
     tests: &[DefinitionId],
 ) -> Result<super::LoweredTestSuite> {
-    let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let tag_index: HashMap<String, u32> = reserved_tags
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.clone(), i as u32))
-        .collect();
-    let mut lowering = Lowering {
-        typed,
-        queued: Vec::new(),
-        named_index: HashMap::new(),
-        ctor_index: HashMap::new(),
-        prim_index: HashMap::new(),
-        effect_op_index: HashMap::new(),
-        closure_index: HashMap::new(),
-        defer_index: HashMap::new(),
-        stmt_thunk_index: HashMap::new(),
-        adapter_index: HashMap::new(),
-        used_symbols: HashSet::new(),
-        source_locs: Vec::new(),
-        rodata: Vec::new(),
-        rodata_index: HashMap::new(),
-        tag_names: reserved_tags,
-        tag_index,
-        record_shapes: Vec::new(),
-        record_shape_index: HashMap::new(),
-        effect_ops: HashMap::new(),
-        top_level_fns: collect_top_level_functions(typed),
-        boxed: captured_slots(typed),
-    };
+    let mut lowering = Lowering::new(typed);
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
         let fn_id = lowering.queue(Work::Named(
@@ -177,47 +119,17 @@ pub(super) fn lower_tests(
     })
 }
 
-fn collect_top_level_functions(typed: &TypedProgram) -> HashSet<DefinitionId> {
-    fn walk_items(
-        typed: &TypedProgram,
-        ast: &Ast,
-        items: &[StmtId],
-        out: &mut HashSet<DefinitionId>,
-    ) {
-        for &stmt_id in items {
-            match &ast.stmt(stmt_id).value.kind {
-                StmtKind::Function(fun) => {
-                    if let Some(Resolution::Definition(id)) = typed.hir.resolve(fun.name.span) {
-                        out.insert(id);
-                    }
-                }
-                StmtKind::Sub { items, .. } => walk_items(typed, ast, items, out),
-                _ => {}
-            }
-        }
-    }
-
-    let mut out = HashSet::new();
-    for file in typed.hir.files() {
-        walk_items(typed, &file.ast, &file.ast.items, &mut out);
-    }
-    out
-}
-
-fn captured_slots(typed: &TypedProgram) -> BTreeSet<DefinitionId> {
-    typed.boxed_var_captures.clone()
-}
-
 struct Lowering<'a> {
     typed: &'a TypedProgram,
+    tir: &'a TirProgram,
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
     prim_index: HashMap<DefinitionId, FunctionId>,
     effect_op_index: HashMap<(DefinitionId, String), FunctionId>,
-    closure_index: HashMap<(FileId, ExprId), Vec<FunctionId>>,
-    defer_index: HashMap<(FileId, ExprId), Vec<FunctionId>>,
-    stmt_thunk_index: HashMap<(FileId, Span), Vec<FunctionId>>,
+    closure_index: HashMap<TirExprId, Vec<FunctionId>>,
+    defer_index: HashMap<TirExprId, Vec<FunctionId>>,
+    stmt_thunk_index: HashMap<Span, Vec<FunctionId>>,
     adapter_index: HashMap<(usize, bool, bool), FunctionId>,
     used_symbols: HashSet<String>,
     source_locs: Vec<SourceLocEntry>,
@@ -228,8 +140,51 @@ struct Lowering<'a> {
     record_shapes: Vec<Vec<(String, bool)>>,
     record_shape_index: HashMap<Vec<(String, bool)>, u32>,
     effect_ops: HashMap<String, u64>,
-    top_level_fns: HashSet<DefinitionId>,
-    boxed: BTreeSet<DefinitionId>,
+}
+
+impl<'a> Lowering<'a> {
+    fn new(typed: &'a TypedProgram) -> Self {
+        let tir = typed.tir();
+        let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let tag_index: HashMap<String, u32> = reserved_tags
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i as u32))
+            .collect();
+        Self {
+            typed,
+            tir,
+            queued: Vec::new(),
+            named_index: HashMap::new(),
+            ctor_index: HashMap::new(),
+            prim_index: HashMap::new(),
+            effect_op_index: HashMap::new(),
+            closure_index: HashMap::new(),
+            defer_index: HashMap::new(),
+            stmt_thunk_index: HashMap::new(),
+            adapter_index: HashMap::new(),
+            used_symbols: HashSet::new(),
+            source_locs: Vec::new(),
+            rodata: Vec::new(),
+            rodata_index: HashMap::new(),
+            tag_names: reserved_tags,
+            tag_index,
+            record_shapes: Vec::new(),
+            record_shape_index: HashMap::new(),
+            effect_ops: HashMap::new(),
+        }
+    }
+
+    pub(super) fn is_boxed(&self, id: DefinitionId) -> bool {
+        self.tir.boxed_vars.contains(&id)
+    }
+
+    pub(super) fn is_top_level(&self, id: DefinitionId) -> bool {
+        self.tir.function(id).is_some_and(|f| f.is_top_level)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -248,23 +203,20 @@ enum Work {
         BTreeMap<DefinitionId, Value>,
     ),
     Closure {
-        file: FileId,
-        syntax: ExprId,
+        expr: TirExprId,
         captures: Vec<DefinitionId>,
         types: BTreeMap<DefinitionId, Ty>,
         statics: BTreeMap<DefinitionId, Value>,
         tail_resume_k: Option<DefinitionId>,
     },
     DeferThunk {
-        file: FileId,
-        syntax: ExprId,
+        expr: TirExprId,
         captures: Vec<DefinitionId>,
         types: BTreeMap<DefinitionId, Ty>,
         statics: BTreeMap<DefinitionId, Value>,
     },
     StmtThunk {
-        file: FileId,
-        statements: Vec<StmtId>,
+        statements: Vec<TirStmtId>,
         span: Span,
         captures: Vec<DefinitionId>,
         types: BTreeMap<DefinitionId, Ty>,
@@ -316,7 +268,6 @@ struct RecurFrame {
 
 struct Builder<'b, 'a> {
     global: &'b mut Lowering<'a>,
-    file: FileId,
     function: Function,
     current: Option<BlockId>,
     locals: Locals,
@@ -332,6 +283,11 @@ struct Builder<'b, 'a> {
 }
 
 impl<'a> Builder<'_, 'a> {
+    #[inline]
+    pub(super) fn tir(&self) -> &'a TirProgram {
+        self.global.tir
+    }
+
     pub(super) fn lookup_type_arguments(&self, span: Span) -> Option<&BTreeMap<DefinitionId, Ty>> {
         self.overlays
             .iter()
@@ -428,9 +384,6 @@ impl<'a> Builder<'_, 'a> {
                     .ok()
                     .flatten()
             })
-    }
-    fn ast(&self) -> &'a Ast {
-        &self.global.typed.hir.file(self.file).ast
     }
 
     fn register(&mut self) -> Register {
@@ -632,8 +585,8 @@ impl<'a> Builder<'_, 'a> {
         self.concrete(ty).erased_base() == Ty::F64
     }
 
-    pub(super) fn is_f64_expr(&self, expr: ExprId) -> bool {
-        self.is_f64_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
+    pub(super) fn is_f64_expr(&self, expr: TirExprId) -> bool {
+        self.is_f64_ty(self.tir().expr(expr).ty.as_ref())
     }
 
     pub(super) fn is_f64_array_ty(&self, ty: Option<&Ty>) -> bool {
@@ -646,8 +599,8 @@ impl<'a> Builder<'_, 'a> {
         )
     }
 
-    pub(super) fn is_f64_array_expr(&self, expr: ExprId) -> bool {
-        self.is_f64_array_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
+    pub(super) fn is_f64_array_expr(&self, expr: TirExprId) -> bool {
+        self.is_f64_array_ty(self.tir().expr(expr).ty.as_ref())
     }
 
     pub(super) fn is_generic_array_ty(&self, ty: Option<&Ty>) -> bool {
@@ -660,15 +613,15 @@ impl<'a> Builder<'_, 'a> {
         )
     }
 
-    pub(super) fn is_generic_array_expr(&self, expr: ExprId) -> bool {
-        self.is_generic_array_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
+    pub(super) fn is_generic_array_expr(&self, expr: TirExprId) -> bool {
+        self.is_generic_array_ty(self.tir().expr(expr).ty.as_ref())
     }
 
     fn draft(&mut self, operation: DraftOp, arguments: Vec<Register>) -> Register {
         self.invoke(Target::Draft(operation), arguments, false)
     }
 
-    fn collection(&mut self, expression: ExprId) -> Result<Register> {
+    fn collection(&mut self, expression: TirExprId) -> Result<Register> {
         self.expr(expression)
     }
 

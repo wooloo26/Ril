@@ -3,16 +3,16 @@ use super::*;
 impl Builder<'_, '_> {
     pub(super) fn recur_loop(
         &mut self,
-        inits: &[lang_syntax::syntax::RecurInit],
-        body: ExprId,
-        exit: Option<ExprId>,
+        inits: &[TirRecurInit],
+        body: TirExprId,
+        exit: Option<TirExprId>,
     ) -> Result<Register> {
         enum InitShape {
             Value {
                 name: Option<String>,
             },
             Tuple {
-                items: Vec<PatternId>,
+                items: Vec<TirPatId>,
             },
             Range {
                 single_cursor: bool,
@@ -26,20 +26,17 @@ impl Builder<'_, '_> {
         let mut init_regs = Vec::with_capacity(inits.len());
         let mut shapes = Vec::with_capacity(inits.len());
         for init in inits {
-            let pat_id = match &self.ast().pattern(init.pattern).value {
-                Pattern::Typed { pattern, .. } => *pattern,
-                _ => init.pattern,
-            };
-            let pat_val = self.ast().pattern(pat_id).value.clone();
-            let init_expr_val = self.ast().expr(init.value).value.clone();
-            match (&pat_val, &init_expr_val) {
+            let pat_kind = self.tir().pat(init.pattern).kind.clone();
+            let init_expr_kind = self.tir().expr(init.value).kind.clone();
+            match (&pat_kind, &init_expr_kind) {
                 (
-                    Pattern::RangeBind {
-                        lo,
-                        hi,
+                    TirPat::RangeBind {
+                        lo_name,
+                        hi_name,
                         inclusive: pat_inc,
+                        ..
                     },
-                    Expr::Range {
+                    TirExpr::Range {
                         start: Some(start),
                         end: Some(end),
                         ..
@@ -52,14 +49,14 @@ impl Builder<'_, '_> {
                     shapes.push(InitShape::Range {
                         single_cursor: false,
                         inclusive: *pat_inc,
-                        lo_name: Some(lo.value.clone()),
-                        hi_name: Some(hi.value.clone()),
+                        lo_name: Some(lo_name.clone()),
+                        hi_name: Some(hi_name.clone()),
                         const_hi: None,
                     });
                 }
                 (
-                    Pattern::Binding(_, name),
-                    Expr::Range {
+                    TirPat::Binding { name, .. },
+                    TirExpr::Range {
                         start: Some(start),
                         end: Some(end),
                         inclusive,
@@ -71,13 +68,13 @@ impl Builder<'_, '_> {
                     shapes.push(InitShape::Range {
                         single_cursor: true,
                         inclusive: *inclusive,
-                        lo_name: Some(name.value.clone()),
+                        lo_name: Some(name.clone()),
                         hi_name: None,
                         const_hi: Some(hi_reg),
                     });
                 }
-                (Pattern::Tuple(items), _) if items.len() >= 2 => {
-                    if let Expr::Tuple(exprs) = &init_expr_val
+                (TirPat::Tuple(items), _) if items.len() >= 2 => {
+                    if let TirExpr::Tuple(exprs) = &init_expr_kind
                         && exprs.len() == items.len()
                     {
                         for &e in exprs {
@@ -98,8 +95,8 @@ impl Builder<'_, '_> {
                 _ => {
                     let val = self.expr(init.value)?;
                     init_regs.push(val);
-                    let name = if let Pattern::Binding(_, n) = &pat_val {
-                        Some(n.value.clone())
+                    let name = if let TirPat::Binding { name, .. } = &pat_kind {
+                        Some(name.clone())
                     } else {
                         None
                     };
@@ -132,10 +129,6 @@ impl Builder<'_, '_> {
         let mut frame_slots = Vec::with_capacity(inits.len());
         let mut single_cursor_guards: Vec<(Register, Register, bool)> = Vec::new();
         for (init, shape) in inits.iter().zip(shapes) {
-            let pat_id = match &self.ast().pattern(init.pattern).value {
-                Pattern::Typed { pattern, .. } => *pattern,
-                _ => init.pattern,
-            };
             match shape {
                 InitShape::Range {
                     single_cursor: false,
@@ -149,11 +142,11 @@ impl Builder<'_, '_> {
                     let Some(hi_reg) = state_iter.next() else {
                         break;
                     };
-                    if let Pattern::RangeBind { lo, hi, .. } = &self.ast().pattern(pat_id).value {
-                        if let Some(def) = self.global.resolve(lo.span) {
+                    if let TirPat::RangeBind { lo, hi, .. } = &self.tir().pat(init.pattern).kind {
+                        if let Some(def) = *lo {
                             self.locals.insert(def, lo_reg);
                         }
-                        if let Some(def) = self.global.resolve(hi.span) {
+                        if let Some(def) = *hi {
                             self.locals.insert(def, hi_reg);
                         }
                     }
@@ -176,10 +169,10 @@ impl Builder<'_, '_> {
                         break;
                     };
                     let hi_reg = const_hi.unwrap_or(lo_reg);
-                    if let Pattern::Binding(_, name) = &self.ast().pattern(pat_id).value
-                        && let Some(def) = self.global.resolve(name.span)
+                    if let TirPat::Binding { def: Some(def), .. } =
+                        &self.tir().pat(init.pattern).kind
                     {
-                        self.locals.insert(def, lo_reg);
+                        self.locals.insert(*def, lo_reg);
                     }
                     single_cursor_guards.push((lo_reg, hi_reg, inclusive));
                     frame_slots.push(super::RecurSlotKind::Range {
@@ -228,7 +221,6 @@ impl Builder<'_, '_> {
             return Ok(result);
         }
 
-        // Single-cursor guarded header: check `lo < hi` (or `<=`) for each cursor before entering body.
         let header_locals = self.locals.clone();
         let guard_exit_block = self.block(0);
         for &(lo_reg, hi_reg, inclusive) in &single_cursor_guards {
@@ -292,11 +284,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    pub(super) fn recur_jump(
-        &mut self,
-        args: &[lang_syntax::syntax::RecurArg],
-        span: Span,
-    ) -> Result<()> {
+    pub(super) fn recur_jump(&mut self, args: &[TirRecurArg], span: Span) -> Result<()> {
         let Some(target) = self.recurs.last().cloned() else {
             return Err(self.unsupported(span, "recur jump without target"));
         };
@@ -304,7 +292,6 @@ impl Builder<'_, '_> {
             return Ok(());
         }
 
-        // Pre-fill each slot's jump registers with its current header registers (carry-through default).
         let mut slot_regs: Vec<Vec<Register>> = target
             .slots
             .iter()
@@ -335,7 +322,7 @@ impl Builder<'_, '_> {
                 let Some(name) = &arg.name else { continue };
                 for (slot_idx, slot) in target.slots.iter().enumerate() {
                     match slot {
-                        super::RecurSlotKind::Value { name: Some(sn), .. } if *sn == name.value => {
+                        super::RecurSlotKind::Value { name: Some(sn), .. } if sn == name => {
                             if let Some(out) = slot_regs.get_mut(slot_idx) {
                                 *out = vec![val];
                             }
@@ -347,7 +334,7 @@ impl Builder<'_, '_> {
                             hi_name,
                             ..
                         } => {
-                            if lo_name.as_deref() == Some(name.value.as_str()) {
+                            if lo_name.as_deref() == Some(name.as_str()) {
                                 if let Some(out) = slot_regs.get_mut(slot_idx)
                                     && let Some(first) = out.first_mut()
                                 {
@@ -355,7 +342,7 @@ impl Builder<'_, '_> {
                                 }
                                 break;
                             }
-                            if !*single_cursor && hi_name.as_deref() == Some(name.value.as_str()) {
+                            if !*single_cursor && hi_name.as_deref() == Some(name.as_str()) {
                                 if let Some(out) = slot_regs.get_mut(slot_idx)
                                     && let Some(second) = out.get_mut(1)
                                 {
@@ -370,17 +357,17 @@ impl Builder<'_, '_> {
             }
         } else {
             for (slot_idx, (arg, slot)) in args.iter().zip(target.slots.iter()).enumerate() {
-                let arg_val = self.ast().expr(arg.value).value.clone();
+                let arg_kind = self.tir().expr(arg.value).kind.clone();
                 match slot {
                     super::RecurSlotKind::Range {
                         single_cursor: false,
                         ..
                     } => {
-                        if let Expr::Range {
+                        if let TirExpr::Range {
                             start: Some(start),
                             end: Some(end),
                             ..
-                        } = arg_val
+                        } = arg_kind
                         {
                             let lo = self.expr(start)?;
                             if let Some(out) = slot_regs.get_mut(slot_idx)
@@ -399,7 +386,7 @@ impl Builder<'_, '_> {
                     super::RecurSlotKind::Tuple { regs } => {
                         let arity = regs.len();
                         let mut elem_regs = Vec::with_capacity(arity);
-                        if let Expr::Tuple(exprs) = &arg_val
+                        if let TirExpr::Tuple(exprs) = &arg_kind
                             && exprs.len() == arity
                         {
                             for &e in exprs {

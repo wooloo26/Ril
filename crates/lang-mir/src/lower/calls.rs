@@ -1,40 +1,24 @@
 use std::collections::BTreeMap;
 
 use lang_hir::{DefinitionId, DefinitionKind};
-use lang_source::span::{FileId, Span};
-use lang_syntax::syntax::{Argument, Expr, ExprId, Parameter};
-use lang_ty::{Ty, Value};
+use lang_source::span::Span;
+use lang_ty::{
+    Ty, Value,
+    tir::{TirArg, TirExpr, TirExprId, TirParam},
+};
 
 use super::{Builder, Result, Work};
 use crate::{Instruction, Register, RuntimeOp, Target};
 
 impl Builder<'_, '_> {
-    pub(super) fn wrap(
-        &mut self,
-        path: &lang_syntax::syntax::Path,
-        args: &[Argument],
-        _span: Span,
-    ) -> Result<Register> {
+    pub(super) fn wrap(&mut self, args: &[TirExprId]) -> Result<Register> {
         match args {
             [] => Ok(self.unit()),
-            [arg] => {
-                if let Expr::Record {
-                    name: None,
-                    fields,
-                    spread,
-                } = &self.ast().expr(arg.value).value
-                {
-                    let fields = fields.clone();
-                    let spread = *spread;
-                    let arg_span = self.ast().expr(arg.value).span;
-                    return self.lower_record_literal(&fields, spread, Some(path), arg_span);
-                }
-                self.expr(arg.value)
-            }
+            [arg] => self.expr(*arg),
             many => {
                 let mut elems = Vec::with_capacity(many.len());
-                for arg in many {
-                    elems.push(self.expr(arg.value)?);
+                for &arg in many {
+                    elems.push(self.expr(arg)?);
                 }
                 Ok(self.build_tuple(elems))
             }
@@ -43,13 +27,13 @@ impl Builder<'_, '_> {
 
     pub(super) fn call(
         &mut self,
-        callee: ExprId,
-        args: &[Argument],
+        callee: TirExprId,
+        args: &[TirArg],
         span: Span,
     ) -> Result<Register> {
-        let callee_expression = &self.ast().expr(callee).value;
-        let Expr::Path(path) = callee_expression else {
-            if let Expr::Closure { params, .. } = callee_expression
+        let callee_node = self.tir().expr(callee);
+        let TirExpr::Path { def, path_span } = &callee_node.kind else {
+            if let TirExpr::Closure { params, .. } = &callee_node.kind
                 && params.iter().any(|param| param.is_meta)
             {
                 let metadata =
@@ -57,48 +41,42 @@ impl Builder<'_, '_> {
                         .typed
                         .static_arguments(span, &self.statics, &self.types)?;
                 let value = self.lift(callee, Some(&metadata))?;
-                let args = self.arguments(params, self.file, args, &metadata, span)?;
+                let args = self.arguments(params, args, &metadata, span)?;
                 return Ok(self.invoke_closure(value, args));
             }
-            let callee_span = self.ast().expr(callee).span;
+            let callee_span = callee_node.span;
+            let callee_ty = callee_node.ty.as_ref();
             let value = self.expr(callee)?;
-            let args = self.indirect_arguments(callee_span, args, span)?;
+            let args = self.indirect_arguments(callee_ty, args, span)?;
             if self.is_ctl_callable(callee_span) {
                 let arg = args.first().copied().unwrap_or_else(|| self.unit());
                 return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![value, arg]));
             }
             return Ok(self.invoke_closure(value, args));
         };
-        let id = self
-            .global
-            .resolve(path.span)
-            .ok_or_else(|| self.unsupported(span, "unresolved call"))?;
-        let def = self.global.typed.hir.definition(id);
-        let name = def.name.value.as_str();
-        if matches!(def.kind, DefinitionKind::Primitive(_)) {
+        let id = def.ok_or_else(|| self.unsupported(span, "unresolved call"))?;
+        let path_span = *path_span;
+        let def_info = self.global.typed.hir.definition(id);
+        let name = def_info.name.value.as_str();
+        if matches!(def_info.kind, DefinitionKind::Primitive(_)) {
             return self.primitive(id, name, args, span);
         }
         if let Some(label) = self
             .global
             .typed
-            .operation_evidence(id, path.span, &self.types)
+            .operation_evidence(id, path_span, &self.types)
         {
             let operation = self
                 .global
                 .declaration(id)
                 .ok_or_else(|| self.unsupported(span, "missing effect operation"))?;
-            let args = self.arguments(
-                &operation.signature.params,
-                operation.name.span.file,
-                args,
-                &BTreeMap::new(),
-                span,
-            )?;
+            let args = self.arguments(&operation.params, args, &BTreeMap::new(), span)?;
             return Ok(self.perform_effect_op(id, &label, args));
         }
-        if def.kind == DefinitionKind::Local {
-            let callee_span = self.ast().expr(callee).span;
-            let args = self.indirect_arguments(callee_span, args, span)?;
+        if def_info.kind == DefinitionKind::Local {
+            let callee_span = callee_node.span;
+            let callee_ty = callee_node.ty.as_ref();
+            let args = self.indirect_arguments(callee_ty, args, span)?;
             if self.tail_resume_k == Some(id) {
                 return Ok(args.first().copied().unwrap_or_else(|| self.unit()));
             }
@@ -109,7 +87,7 @@ impl Builder<'_, '_> {
             }
             return Ok(self.invoke_closure(closure, args));
         }
-        if matches!(def.kind, DefinitionKind::Variant(_)) {
+        if matches!(def_info.kind, DefinitionKind::Variant(_)) {
             let unit_payload = args.is_empty();
             let mut args = args
                 .iter()
@@ -140,13 +118,7 @@ impl Builder<'_, '_> {
             .global
             .typed
             .static_arguments(span, &self.statics, &self.types)?;
-        let values = self.arguments(
-            &function.signature.params,
-            function.name.span.file,
-            args,
-            &metadata,
-            span,
-        )?;
+        let values = self.arguments(&function.params, args, &metadata, span)?;
         if function.body.is_some() {
             let (types, statics) = self.project_callee_env(id, span, metadata);
             let captures = self.named_captures(id);
@@ -214,11 +186,7 @@ impl Builder<'_, '_> {
         call_span: Span,
         extra_statics: BTreeMap<DefinitionId, Value>,
     ) -> (BTreeMap<DefinitionId, Ty>, BTreeMap<DefinitionId, Value>) {
-        // Top-level and `sub`-level functions have no enclosing function scope, so
-        // they depend solely on their own generic and meta arguments — never the
-        // caller's unrelated `self.types`/`self.statics`. Local functions and `where`
-        // helpers retain enclosing bindings.
-        let is_top_level = self.global.top_level_fns.contains(&id);
+        let is_top_level = self.global.is_top_level(id);
         let mut types = if is_top_level {
             BTreeMap::new()
         } else {
@@ -255,9 +223,8 @@ impl Builder<'_, '_> {
 
     pub(super) fn arguments(
         &mut self,
-        parameters: &[Parameter],
-        callee_file: FileId,
-        args: &[Argument],
+        parameters: &[TirParam],
+        args: &[TirArg],
         metadata: &BTreeMap<DefinitionId, Value>,
         span: Span,
     ) -> Result<Vec<Register>> {
@@ -265,11 +232,9 @@ impl Builder<'_, '_> {
         let mut provided = vec![false; values.len()];
         for arg in args {
             let index = if let Some(name) = &arg.name {
-                parameters.iter().position(|p| {
-                    p.name
-                        .as_ref()
-                        .is_some_and(|param| param.value == name.value)
-                })
+                parameters
+                    .iter()
+                    .position(|p| p.name.as_deref() == Some(name.as_str()))
             } else {
                 provided.iter().position(|present| !present)
             }
@@ -284,11 +249,9 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        let file = self.file;
         let locals = self.locals.clone();
         let statics = self.statics.clone();
         self.statics.extend(metadata.clone());
-        self.file = callee_file;
         let mut ordered = Vec::new();
         let result = (|| {
             for (param, value) in parameters.iter().zip(values) {
@@ -302,18 +265,13 @@ impl Builder<'_, '_> {
                 } else {
                     return Err(self.unsupported(span, "missing argument"));
                 };
-                if let Some(id) = param
-                    .name
-                    .as_ref()
-                    .and_then(|name| self.global.resolve(name.span))
-                {
+                if let Some(id) = param.def {
                     self.locals.insert(id, value);
                 }
                 ordered.push(value);
             }
             Ok(ordered)
         })();
-        self.file = file;
         self.locals = locals;
         self.statics = statics;
         result
@@ -321,14 +279,14 @@ impl Builder<'_, '_> {
 
     fn indirect_arguments(
         &mut self,
-        callee_span: Span,
-        args: &[Argument],
+        callee_ty: Option<&Ty>,
+        args: &[TirArg],
         span: Span,
     ) -> Result<Vec<Register>> {
         if !args.iter().any(|arg| arg.name.is_some()) {
             return args.iter().map(|arg| self.expr(arg.value)).collect();
         }
-        let Some(Ty::Callable(sig)) = self.global.typed.types.get(&callee_span) else {
+        let Some(Ty::Callable(sig)) = callee_ty else {
             return args.iter().map(|arg| self.expr(arg.value)).collect();
         };
         let mut provided = vec![false; sig.parameters.len()];
@@ -337,7 +295,7 @@ impl Builder<'_, '_> {
             let index = if let Some(name) = &arg.name {
                 sig.parameters
                     .iter()
-                    .position(|p| p.label.as_deref() == Some(name.value.as_str()))
+                    .position(|p| p.label.as_deref() == Some(name.as_str()))
             } else {
                 provided.iter().position(|present| !present)
             }

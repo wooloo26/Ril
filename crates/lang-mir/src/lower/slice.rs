@@ -1,28 +1,35 @@
-use lang_syntax::syntax::{Pattern, PatternId};
-use lang_ty::text_slice_fragment;
+use lang_source::span::Span;
+use lang_ty::tir::{TirPat, TirPatId};
 
 use super::{BlockId, Builder, Register, Result, Terminator};
 use crate::RuntimeOp;
 
 impl Builder<'_, '_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn test_slice(
         &mut self,
         text: bool,
-        items: &[PatternId],
+        before: &[TirPatId],
+        rest: Option<TirPatId>,
+        after: &[TirPatId],
+        text_before: Option<&str>,
+        text_after: Option<&str>,
+        span: Span,
         value: Register,
         yes: BlockId,
         no: BlockId,
     ) -> Result<()> {
-        let (before, rest, after) = self.ast().slice_parts(items);
         if text {
-            let prefix = self.text_fragment(before)?;
+            let prefix = text_before
+                .ok_or_else(|| self.unsupported(span, "invalid string slice fragment"))?;
             if rest.is_none() {
-                let expected = self.string(&prefix);
+                let expected = self.string(prefix);
                 let condition = self.runtime(RuntimeOp::Equal, vec![value, expected]);
                 self.terminate(Terminator::Branch { condition, yes, no });
                 return Ok(());
             }
-            let suffix = self.text_fragment(after)?;
+            let suffix = text_after
+                .ok_or_else(|| self.unsupported(span, "invalid string slice fragment"))?;
             self.test_slice_length(
                 value,
                 prefix.chars().count() + suffix.chars().count(),
@@ -30,14 +37,14 @@ impl Builder<'_, '_> {
                 no,
             );
             if !prefix.is_empty() {
-                let prefix = self.string(&prefix);
+                let prefix = self.string(prefix);
                 let starts = self.runtime(RuntimeOp::StrStartsWith, vec![value, prefix]);
                 self.continue_slice_test(starts, no);
             }
             if suffix.is_empty() {
                 self.terminate(Terminator::Jump(yes, Vec::new()));
             } else {
-                let suffix = self.string(&suffix);
+                let suffix = self.string(suffix);
                 let condition = self.runtime(RuntimeOp::StrEndsWith, vec![value, suffix]);
                 self.terminate(Terminator::Branch { condition, yes, no });
             }
@@ -55,13 +62,18 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_slice(
         &mut self,
         text: bool,
-        items: &[PatternId],
+        before: &[TirPatId],
+        rest: Option<TirPatId>,
+        after: &[TirPatId],
+        text_before: Option<&str>,
+        text_after: Option<&str>,
+        span: Span,
         value: Register,
     ) -> Result<()> {
-        let (before, rest, after) = self.ast().slice_parts(items);
         let length = self.runtime(RuntimeOp::Len, vec![value]);
         if !text {
             for (item, index, from_end) in slice_indices(before, after) {
@@ -70,13 +82,14 @@ impl Builder<'_, '_> {
             }
         }
         if let Some(rest) = rest
-            && matches!(self.ast().pattern(rest).value, Pattern::Rest(Some(_)))
+            && matches!(self.tir().pat(rest).kind, TirPat::Rest(Some(_)))
         {
             let (start, trailing) = if text {
-                (
-                    self.text_fragment(before)?.chars().count(),
-                    self.text_fragment(after)?.chars().count(),
-                )
+                let pre = text_before
+                    .ok_or_else(|| self.unsupported(span, "invalid string slice fragment"))?;
+                let suf = text_after
+                    .ok_or_else(|| self.unsupported(span, "invalid string slice fragment"))?;
+                (pre.chars().count(), suf.chars().count())
             } else {
                 (before.len(), after.len())
             };
@@ -87,16 +100,6 @@ impl Builder<'_, '_> {
             self.bind(rest, slice)?;
         }
         Ok(())
-    }
-
-    fn text_fragment(&self, items: &[PatternId]) -> Result<String> {
-        text_slice_fragment(self.ast(), items).ok_or_else(|| {
-            let span = items
-                .first()
-                .map(|&id| self.ast().pattern(id).span)
-                .unwrap_or_default();
-            self.unsupported(span, "invalid string slice fragment")
-        })
     }
 
     fn test_slice_length(
@@ -155,9 +158,9 @@ impl Builder<'_, '_> {
 }
 
 fn slice_indices<'a>(
-    before: &'a [PatternId],
-    after: &'a [PatternId],
-) -> impl Iterator<Item = (PatternId, usize, bool)> + 'a {
+    before: &'a [TirPatId],
+    after: &'a [TirPatId],
+) -> impl Iterator<Item = (TirPatId, usize, bool)> + 'a {
     before
         .iter()
         .copied()
