@@ -36,6 +36,16 @@ impl Drop for ManagedChild {
     }
 }
 
+fn some(rt: &mut Runtime, payload: Value) -> Value {
+    rt.gc.pin(payload);
+    let out = rt.gc.alloc(Object::Tag1 {
+        tag: crate::gc::TAG_SOME,
+        payload,
+    });
+    rt.gc.unpin(payload);
+    out
+}
+
 fn ok(rt: &mut Runtime, payload: Value) -> Value {
     rt.gc.pin(payload);
     let out = rt.gc.alloc(Object::Tag1 {
@@ -153,6 +163,35 @@ pub(crate) fn read_stdin_bytes(rt: &mut Runtime) -> Value {
     let mut buf = Vec::new();
     match std::io::stdin().lock().read_to_end(&mut buf) {
         Ok(_) => {
+            let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
+            ok(rt, payload)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn read_stdin_line(rt: &mut Runtime) -> Value {
+    use std::io::BufRead as _;
+
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(0) => ok(rt, Value::NONE),
+        Ok(_) => {
+            let payload = rt.gc.alloc(Object::Str(RtStr::new(line)));
+            let opt = some(rt, payload);
+            ok(rt, opt)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn read_stdin_exact(rt: &mut Runtime, count: Value) -> Value {
+    let Some(n) = rt.gc.integer(count).and_then(|v| v.to_usize()) else {
+        return err_str(rt, "invalid byte count".to_owned());
+    };
+    let mut buf = vec![0u8; n];
+    match std::io::stdin().lock().read_exact(&mut buf) {
+        Ok(()) => {
             let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
             ok(rt, payload)
         }

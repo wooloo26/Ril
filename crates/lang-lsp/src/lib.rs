@@ -758,9 +758,9 @@ fn formatting(state: &LspState, params: &Value) -> Option<Value> {
         .and_then(lang_driver::detect_stdlib_file)
         .is_some()
     {
-        lang_driver::fmt_tool::format_source(&source, FileKind::Module).ok()?
+        lang_driver::fmt_tool::format_source_worker(&source, FileKind::Module).ok()?
     } else {
-        lang_driver::fmt_tool::format_source_auto(&source).ok()?
+        lang_driver::fmt_tool::format_source_auto_worker(&source).ok()?
     };
     if formatted == *text {
         return Some(json!([]));

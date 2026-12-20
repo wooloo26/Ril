@@ -148,6 +148,20 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(ReadStdinBytes),
         ),
         prim(
+            "Io",
+            "read_stdin_line_raw",
+            Runtime,
+            Some("lrt_read_stdin_line"),
+            Some(ReadStdinLine),
+        ),
+        prim(
+            "Io",
+            "read_stdin_exact_raw",
+            Runtime,
+            Some("lrt_read_stdin_exact"),
+            Some(ReadStdinExact),
+        ),
+        prim(
             "Env",
             "args_raw",
             Runtime,

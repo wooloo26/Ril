@@ -18,6 +18,8 @@ crate::__define_runtime_functions! {
     }
     fn lrt_eprint(rt, value: Value) -> Value { crate::sys::eprint(rt, value) }
     fn lrt_read_stdin_bytes(rt) -> Value { crate::sys::read_stdin_bytes(rt) }
+    fn lrt_read_stdin_line(rt) -> Value { crate::sys::read_stdin_line(rt) }
+    fn lrt_read_stdin_exact(rt, count: Value) -> Value { crate::sys::read_stdin_exact(rt, count) }
     fn lrt_env_args(rt) -> Value { crate::sys::env_args(rt) }
     fn lrt_env_var(rt, name: Value) -> Value { crate::sys::env_var(rt, name) }
     fn lrt_env_vars(rt) -> Value { crate::sys::env_vars(rt) }

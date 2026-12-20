@@ -10,11 +10,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write as _,
+    io::{BufRead as _, BufReader, BufWriter, Read as _, Write as _},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     str::FromStr as _,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use lang_pkg::{Unit, VirtualPackage};
@@ -423,18 +423,173 @@ fn run_self_hosted_fmt(source: &SourceFile, kind_arg: &str) -> Result<String, Ve
 
 /// Formats `source` canonically with an explicit `FileKind` using the self-hosted formatter.
 pub fn format_source(source: &SourceFile, kind: FileKind) -> Result<String, Vec<Diagnostic>> {
-    let kind_arg = match kind {
-        FileKind::Module => "module",
-        FileKind::Interface => "interface",
-        FileKind::Executable => "executable",
-        FileKind::Snippet => "snippet",
-    };
-    run_self_hosted_fmt(source, kind_arg)
+    run_self_hosted_fmt(source, file_kind_arg(kind))
 }
 
 /// Formats `source` canonically while inferring `FileKind` from its top-level token stream.
 pub fn format_source_auto(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
     run_self_hosted_fmt(source, "auto")
+}
+
+/// Formats `source` with an explicit `FileKind` via a persistent `ril_fmt fmt-worker` daemon
+/// process (zero process spawn per call after warm-up; auto-restarts on broken pipe).
+pub fn format_source_worker(
+    source: &SourceFile,
+    kind: FileKind,
+) -> Result<String, Vec<Diagnostic>> {
+    run_self_hosted_fmt_worker(source, file_kind_arg(kind))
+}
+
+/// Formats `source` with inferred `FileKind` via a persistent `ril_fmt fmt-worker` daemon process.
+pub fn format_source_auto_worker(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
+    run_self_hosted_fmt_worker(source, "auto")
+}
+
+const fn file_kind_arg(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Module => "module",
+        FileKind::Interface => "interface",
+        FileKind::Executable => "executable",
+        FileKind::Snippet => "snippet",
+    }
+}
+
+struct FmtWorkerProcess {
+    bin: PathBuf,
+    child: Child,
+    stdin: Option<BufWriter<ChildStdin>>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for FmtWorkerProcess {
+    fn drop(&mut self) {
+        // Closing stdin signals clean EOF to `fmt-worker`.
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl FmtWorkerProcess {
+    fn spawn(bin: &Path) -> Result<Self, String> {
+        let mut child = Command::new(bin)
+            .env_remove("RIL_GC_STRESS")
+            .arg("fmt-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("failed to spawn fmt-worker {}: {err}", bin.display()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "fmt-worker missing stdin pipe".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "fmt-worker missing stdout pipe".to_owned())?;
+        Ok(Self {
+            bin: bin.to_path_buf(),
+            child,
+            stdin: Some(BufWriter::new(stdin)),
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    fn format_one(
+        &mut self,
+        source: &SourceFile,
+        kind_arg: &str,
+    ) -> Result<Result<String, Vec<Diagnostic>>, String> {
+        let label = source
+            .path()
+            .display()
+            .to_string()
+            .replace(['\t', '\n', '\r'], " ");
+        let bytes = source.text().as_bytes();
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "fmt-worker stdin closed".to_owned())?;
+        writeln!(stdin, "{kind_arg}\t{label}\t{}", bytes.len())
+            .and_then(|()| stdin.write_all(bytes))
+            .and_then(|()| stdin.flush())
+            .map_err(|err| format!("fmt-worker write failed: {err}"))?;
+
+        let mut header = String::new();
+        let read = self
+            .stdout
+            .read_line(&mut header)
+            .map_err(|err| format!("fmt-worker read header failed: {err}"))?;
+        if read == 0 {
+            return Err("fmt-worker closed stdout unexpectedly".to_owned());
+        }
+        let header_trimmed = header.trim_end_matches(['\r', '\n']);
+        if let Some(len_str) = header_trimmed.strip_prefix("OK\t")
+            && let Ok(byte_len) = len_str.parse::<usize>()
+        {
+            let mut body = vec![0u8; byte_len];
+            self.stdout
+                .read_exact(&mut body)
+                .map_err(|err| format!("fmt-worker read body failed: {err}"))?;
+            return match String::from_utf8(body) {
+                Ok(text) => Ok(Ok(text)),
+                Err(err) => Ok(Err(vec![Diagnostic::unsupported(format!(
+                    "self-hosted formatter emitted invalid UTF-8: {err}"
+                ))])),
+            };
+        }
+        if let Some(count_str) = header_trimmed.strip_prefix("ERR\t")
+            && let Ok(diag_count) = count_str.parse::<usize>()
+        {
+            let mut diag_text = String::new();
+            for _ in 0..diag_count {
+                let mut line = String::new();
+                let n = self
+                    .stdout
+                    .read_line(&mut line)
+                    .map_err(|err| format!("fmt-worker read diag failed: {err}"))?;
+                if n == 0 {
+                    return Err("fmt-worker closed stdout mid-diagnostics".to_owned());
+                }
+                diag_text.push_str(&line);
+            }
+            return Ok(Err(parse_stderr_diagnostics(source, &diag_text)));
+        }
+        Err(format!("unexpected fmt-worker header `{header_trimmed}`"))
+    }
+}
+
+static PERSISTENT_WORKER: Mutex<Option<FmtWorkerProcess>> = Mutex::new(None);
+
+fn run_self_hosted_fmt_worker(
+    source: &SourceFile,
+    kind_arg: &str,
+) -> Result<String, Vec<Diagnostic>> {
+    let bin = resolve_fmt_binary().map_err(|err| vec![Diagnostic::unsupported(err)])?;
+    let Ok(mut guard) = PERSISTENT_WORKER.lock() else {
+        return run_self_hosted_fmt(source, kind_arg);
+    };
+    for _attempt in 0..2 {
+        let needs_spawn = guard.as_ref().is_none_or(|w| w.bin != bin);
+        if needs_spawn {
+            *guard = None;
+            match FmtWorkerProcess::spawn(&bin) {
+                Ok(worker) => *guard = Some(worker),
+                Err(_) => break,
+            }
+        }
+        if let Some(worker) = guard.as_mut() {
+            match worker.format_one(source, kind_arg) {
+                Ok(result) => return result,
+                Err(_) => {
+                    *guard = None;
+                }
+            }
+        }
+    }
+    drop(guard);
+    run_self_hosted_fmt(source, kind_arg)
 }
 
 fn parse_batch_chunk_output(
@@ -647,5 +802,37 @@ mod tests {
                 "unused std module `{unused}` should not invalidate ril_fmt cache"
             );
         }
+    }
+
+    #[test]
+    fn persistent_fmt_worker_formats_multiple_requests_and_reports_diagnostics() {
+        let src1 = SourceFile::from_bytes(
+            FileId(1),
+            PathBuf::from("a.ril"),
+            b"fn main()->(){let x=1+2\nlet _=x}\n",
+        )
+        .expect("src1");
+        let out1 = format_source_auto_worker(&src1).expect("format src1 via worker");
+        assert!(
+            out1.contains("fn main() -> () {\n"),
+            "unexpected out1: {out1}"
+        );
+
+        let bad = SourceFile::from_bytes(FileId(2), PathBuf::from("bad.ril"), b"fn main( -> ()")
+            .expect("bad");
+        let err = format_source_auto_worker(&bad).expect_err("expected parse diagnostics");
+        assert!(
+            !err.is_empty(),
+            "expected non-empty diagnostics from worker"
+        );
+
+        let src2 = SourceFile::from_bytes(
+            FileId(3),
+            PathBuf::from("b.ril"),
+            b"pub fn add(a:int,b:int)->int{a+b}\n",
+        )
+        .expect("src2");
+        let out2 = format_source_worker(&src2, FileKind::Module).expect("format src2 via worker");
+        assert_eq!(out2, "pub fn add(a: int, b: int) -> int {\n    a + b\n}\n");
     }
 }

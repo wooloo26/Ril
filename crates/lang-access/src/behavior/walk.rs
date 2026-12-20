@@ -150,6 +150,8 @@ impl<'a> Collector<'a> {
                         );
                     }
                     Intrinsic::ReadStdinBytes
+                    | Intrinsic::ReadStdinLine
+                    | Intrinsic::ReadStdinExact
                     | Intrinsic::ProcRun
                     | Intrinsic::ProcExit
                     | Intrinsic::ProcWait

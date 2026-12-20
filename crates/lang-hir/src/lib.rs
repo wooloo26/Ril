@@ -71,6 +71,8 @@ pub enum Intrinsic {
     Print,
     Eprint,
     ReadStdinBytes,
+    ReadStdinLine,
+    ReadStdinExact,
     EnvArgs,
     EnvVar,
     EnvVars,

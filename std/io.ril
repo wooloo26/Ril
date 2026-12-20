@@ -1,6 +1,6 @@
 -- Standard Io module: capability-based console I/O (`Io::Console`) plus host and capture handlers.
 
-use std/core::(Err, None, Ok, Some)
+use std/core::(Err, None, Ok, Some, len)
 use std/string
 
 fn print_raw(text: str) @io -> ()
@@ -9,11 +9,17 @@ fn eprint_raw(text: str) @io -> ()
 
 fn read_stdin_bytes_raw() @io -> new !<bytes, str>
 
+fn read_stdin_line_raw() @io -> new !<?str, str>
+
+fn read_stdin_exact_raw(count: int) @io -> new !<bytes, str>
+
 -- Console I/O capability effect for stdout, stderr, and stdin.
 pub eff Console {
     fn print(text: str) -> ()
     fn eprint(text: str) -> ()
     fn read_stdin_bytes() -> new !<bytes, str>
+    fn read_stdin_line() -> new !<?str, str>
+    fn read_stdin_exact(count: int) -> new !<bytes, str>
 }
 
 -- Writes `text` to standard output without a trailing newline (`@Io::Console`).
@@ -52,6 +58,17 @@ pub fn read_stdin() @Console -> new !<str, str> {
     }
 }
 
+-- Reads a single UTF-8 line (including trailing `\n` when present) from standard input,
+-- returning `Ok(None)` at EOF (`@Io::Console`).
+pub fn read_stdin_line() @Console -> new !<?str, str> {
+    Console::read_stdin_line()
+}
+
+-- Reads exactly `count` bytes from standard input, returning `Err` on negative count or EOF (`@Io::Console`).
+pub fn read_stdin_exact(count: int) @Console -> new !<bytes, str> {
+    Console::read_stdin_exact(count)
+}
+
 -- Captured output returned by `Io::capture`, `Io::with_capture`, and `Io::with_capture_stdin`.
 pub type Captured = .{ stdout: str, stderr: str }
 
@@ -59,7 +76,9 @@ pub type Captured = .{ stdout: str, stderr: str }
 pub type ConsoleCapture = .{
     fn print(text: str) &up(^mut) -> (),
     fn eprint(text: str) &up(^mut) -> (),
-    fn read_stdin_bytes() -> new !<bytes, str>,
+    fn read_stdin_bytes() &up(^mut) -> new !<bytes, str>,
+    fn read_stdin_line() &up(^mut) -> new !<?str, str>,
+    fn read_stdin_exact(count: int) &up(^mut) -> new !<bytes, str>,
     fn finish() &up(ref) -> new Captured,
 }
 
@@ -67,13 +86,65 @@ pub type ConsoleCapture = .{
 pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
+    let mut cursor = .{ var pos: 0 }
     ConsoleCapture.{
         print: ^mut \text -> String::push(mut out_buf, text),
         eprint: ^mut \text -> String::push(mut err_buf, text),
-        read_stdin_bytes: \-> Ok(stdin_data),
+        read_stdin_bytes: ^mut do_read_all,
+        read_stdin_line: ^mut do_read_line,
+        read_stdin_exact: ^mut do_read_exact,
         finish: ref do_finish,
     }
 where
+    fn do_read_all() &up(mut cursor) -> new !<bytes, str> {
+        let total = len(stdin_data)
+        let start = cursor.pos
+        cursor.pos = total
+        match stdin_data?[start..total] {
+            Some(rest) -> Ok(rest)
+            None -> Ok(bytes"")
+        }
+    }
+
+    fn do_read_line() &up(mut cursor) -> new !<?str, str> {
+        let total = len(stdin_data)
+        let start = cursor.pos
+        if !in(start, 0..total) {
+            return Ok(None)
+        }
+        let end = recur start..total as i {
+            if stdin_data[i] == '\n' {
+                i + 1
+            } else {
+                recur(i + 1)
+            }
+        } else {
+            total
+        }
+        cursor.pos = end
+        match stdin_data?[start..end] {
+            Some(chunk) -> match String::decode_utf8(chunk) {
+                Some(line) -> Ok(Some(line))
+                None -> Err("stdin is not valid UTF-8")
+            }
+            None -> Ok(None)
+        }
+    }
+
+    fn do_read_exact(count: int) &up(mut cursor) -> new !<bytes, str> {
+        let total = len(stdin_data)
+        let start = cursor.pos
+        if count < 0 || start < 0 || start + count > total {
+            return Err("unexpected EOF")
+        }
+        let end = start + count
+        cursor.pos = end
+        match stdin_data?[start..end] {
+            Some(chunk) -> Ok(chunk)
+            None -> Err("unexpected EOF")
+        }
+    }
+
     fn do_finish() &up(ref out_buf, ref err_buf) -> new Captured {
         Captured.{
             stdout: String::finish(ref out_buf),
@@ -87,6 +158,8 @@ pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> inf
     with Console::print = print_raw
     with Console::eprint = eprint_raw
     with Console::read_stdin_bytes = read_stdin_bytes_raw
+    with Console::read_stdin_line = read_stdin_line_raw
+    with Console::read_stdin_exact = read_stdin_exact_raw
     action()
 }
 
