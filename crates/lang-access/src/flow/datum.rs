@@ -2,7 +2,7 @@ use super::*;
 
 impl Datum {
     pub(crate) fn source(span: Span, mode: Access, new: bool) -> Self {
-        Self {
+        Self::from_inner(DatumInner {
             roots: vec![Origin {
                 region: if new {
                     Region::allocation(span)
@@ -33,8 +33,8 @@ impl Datum {
                 draft: None,
             }],
             requires_new: new,
-            ..Self::default()
-        }
+            ..DatumInner::default()
+        })
     }
 
     pub(crate) fn opaque_new(span: Span) -> Self {
@@ -144,6 +144,9 @@ impl Datum {
     }
 
     pub(crate) fn joined(mut self, mut other: Self) -> Self {
+        if self.ptr_eq(&other) {
+            return self;
+        }
         let self_empty = self.roots.is_empty() && self.members.is_empty();
         let other_empty = other.roots.is_empty() && other.members.is_empty();
         if self.requires_new
@@ -163,37 +166,39 @@ impl Datum {
         }
         self.materialize_range_alternatives(&other);
         other.materialize_range_alternatives(&self);
-        if self.roots.is_empty() {
-            self.capture_paths = std::mem::take(&mut other.capture_paths);
+        let mut other = other.into_inner();
+        let this = self.inner_mut();
+        if this.roots.is_empty() {
+            this.capture_paths = other.capture_paths;
         } else if !other.roots.is_empty() {
-            for (path, definite) in &mut self.capture_paths {
+            for (path, definite) in &mut this.capture_paths {
                 *definite &= other.capture_paths.remove(path).unwrap_or(false);
             }
-            self.capture_paths
+            this.capture_paths
                 .extend(other.capture_paths.into_keys().map(|path| (path, false)));
         }
-        self.roots.append(&mut other.roots);
-        self.roots.sort_unstable();
-        self.roots.dedup();
+        this.roots.append(&mut other.roots);
+        this.roots.sort_unstable();
+        this.roots.dedup();
         // Widen branch correlations before fact growth makes nested branches impractical.
-        if self.roots.len() > BRANCH_LIMIT {
-            for root in &mut self.roots {
+        if this.roots.len() > BRANCH_LIMIT {
+            for root in &mut this.roots {
                 root.branches.clear();
             }
-            self.roots.sort_unstable();
-            self.roots.dedup();
-        } else if self.roots.iter().any(|root| root.branches.is_empty())
-            && self.roots.iter().any(|root| !root.branches.is_empty())
+            this.roots.sort_unstable();
+            this.roots.dedup();
+        } else if this.roots.iter().any(|root| root.branches.is_empty())
+            && this.roots.iter().any(|root| !root.branches.is_empty())
         {
             // An unbranched origin subsumes identical branch-tagged origins,
             // keeping widening monotone across loop fixpoint iterations.
-            let unbranched: BTreeSet<Origin> = self
+            let unbranched: BTreeSet<Origin> = this
                 .roots
                 .iter()
                 .filter(|root| root.branches.is_empty())
                 .cloned()
                 .collect();
-            self.roots.retain(|root| {
+            this.roots.retain(|root| {
                 if root.branches.is_empty() {
                     return true;
                 }
@@ -203,7 +208,7 @@ impl Datum {
             });
         }
         for (coordinate, value) in other.members {
-            match self.members.entry(coordinate) {
+            match this.members.entry(coordinate) {
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
                     let prev = std::mem::take(entry.get_mut());
                     *entry.get_mut() = prev.joined(value);
@@ -213,38 +218,38 @@ impl Datum {
                 }
             }
         }
-        self.results.append(&mut other.results);
-        self.linear.append(&mut other.linear);
-        if self.array_len != other.array_len {
-            self.array_len = None;
+        this.results.append(&mut other.results);
+        this.linear.append(&mut other.linear);
+        if this.array_len != other.array_len {
+            this.array_len = None;
         }
-        if self.map_keys != other.map_keys {
-            self.map_keys = None;
+        if this.map_keys != other.map_keys {
+            this.map_keys = None;
         }
-        self.requires_new = match (self_empty, other_empty) {
+        this.requires_new = match (self_empty, other_empty) {
             (true, false) => other.requires_new,
-            (false, true) => self.requires_new,
-            _ => self.requires_new && other.requires_new,
+            (false, true) => this.requires_new,
+            _ => this.requires_new && other.requires_new,
         };
-        self.latent_effects.append(&mut other.latent_effects);
-        self.latent_operations.append(&mut other.latent_operations);
-        self.latent_effect_vars
+        this.latent_effects.append(&mut other.latent_effects);
+        this.latent_operations.append(&mut other.latent_operations);
+        this.latent_effect_vars
             .append(&mut other.latent_effect_vars);
-        self.latent_open_effect |= other.latent_open_effect;
-        self.latent_direct_open_effect |= other.latent_direct_open_effect;
-        self.environments.append(&mut other.environments);
+        this.latent_open_effect |= other.latent_open_effect;
+        this.latent_direct_open_effect |= other.latent_direct_open_effect;
+        this.environments.append(&mut other.environments);
         for (owner, existing_storage) in other.publications {
-            *self.publications.entry(owner).or_default() |= existing_storage;
+            *this.publications.entry(owner).or_default() |= existing_storage;
         }
         for (owner, sources) in other.invocations {
-            let captures = self.invocations.entry(owner).or_default();
+            let captures = this.invocations.entry(owner).or_default();
             for (source, targets) in sources {
                 captures.entry(source).or_default().extend(targets);
             }
         }
-        self.live_callable_state |= other.live_callable_state;
-        self.uses_ctl_handler |= other.uses_ctl_handler;
-        self.result_fresh &= other.result_fresh;
+        this.live_callable_state |= other.live_callable_state;
+        this.uses_ctl_handler |= other.uses_ctl_handler;
+        this.result_fresh &= other.result_fresh;
         self
     }
 
@@ -282,7 +287,7 @@ impl Datum {
         if !self.roots.is_empty() && self.roots.iter().all(|root| root.draft.is_some()) {
             // Access is to the draft path. The stored value may have come
             // from an immutable source that the update does not mutate.
-            let path = self.project_opaque(coordinate.clone(), mode);
+            let path = self.project_opaque(coordinate.clone(), mode).into_inner();
             member.roots = path.roots;
             member.requires_new = path.requires_new;
         } else {
@@ -359,11 +364,11 @@ impl Datum {
                 origin
             })
             .collect();
-        let mut member = Self {
+        let mut member = Self::from_inner(DatumInner {
             requires_new: self.requires_new && roots.iter().all(|root| root.new),
             roots,
-            ..Self::default()
-        };
+            ..DatumInner::default()
+        });
         self.project_capture_paths(&coordinate, &mut member, false);
         member
     }
@@ -395,10 +400,10 @@ impl Datum {
             // addresses a slot within that object.
             root.region.selection.push(coordinate.clone());
         }
-        let mut slot = Self {
+        let mut slot = Self::from_inner(DatumInner {
             roots,
-            ..Self::default()
-        };
+            ..DatumInner::default()
+        });
         self.project_capture_paths(&coordinate, &mut slot, false);
         slot
     }
@@ -500,7 +505,7 @@ impl Datum {
                 // A callable keeps the immutable sources in its environment.
                 value.members.clone()
             };
-            Datum {
+            Datum::from_inner(DatumInner {
                 requires_new: !roots.is_empty(),
                 roots,
                 members,
@@ -513,8 +518,8 @@ impl Datum {
                 invocations: value.invocations.clone(),
                 live_callable_state: value.live_callable_state,
                 result_fresh: value.result_fresh,
-                ..Datum::default()
-            }
+                ..DatumInner::default()
+            })
         }
 
         let mut fresh = Self::source(span, Access::Mut, true);

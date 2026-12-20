@@ -149,7 +149,7 @@ impl Analyzer<'_> {
         let mu_len = self.mode_uses.len();
         let glc_len = self.generic_linear_calls.len();
 
-        let mut probe_ctx = Context::new(body_span);
+        let mut probe_ctx = crate::check::ContextInner::new(body_span);
         probe_ctx.hir_scope = Some(self.hir_scope(ctx));
         probe_ctx.in_function = true;
         probe_ctx.set_caller_storage(before_ledger);

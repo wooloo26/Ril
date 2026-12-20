@@ -273,25 +273,25 @@ fn import_graph(
                     origin.return_allocation = Some(identity);
                 }
             }
-            datum.roots
+            datum.into_inner().roots
         })
         .collect();
-    let value = Datum {
-        roots,
-        members: graph
-            .members
-            .iter()
-            .map(|(coordinate, member)| {
-                (
-                    coordinate.clone(),
-                    import_graph(owner, formals, providers, member, (ledger, next_identity)),
-                )
-            })
-            .collect(),
-        requires_new: graph.new_root,
-        environments: graph.environment.then_some(owner).into_iter().collect(),
-        ..Datum::default()
-    };
+    let mut value = Datum::default();
+    value.roots = roots;
+    value.members = graph
+        .members
+        .iter()
+        .map(|(coordinate, member)| {
+            (
+                coordinate.clone(),
+                import_graph(owner, formals, providers, member, (ledger, next_identity)),
+            )
+        })
+        .collect();
+    value.requires_new = graph.new_root;
+    if graph.environment {
+        value.environments.insert(owner);
+    }
     ledger.restore_snapshot_overwrites(&value, &graph.replaced);
     value
 }

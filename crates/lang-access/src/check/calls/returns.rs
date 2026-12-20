@@ -62,11 +62,10 @@ impl Analyzer<'_> {
                         sampled += 1;
                         return Some(value);
                     }
-                    return Some(Datum {
-                        roots: vec![origin.clone()],
-                        requires_new: template.requires_new,
-                        ..Datum::default()
-                    });
+                    let mut d = Datum::default();
+                    d.roots.push(origin.clone());
+                    d.requires_new = template.requires_new;
+                    return Some(d);
                 }
                 if let Some(result) = origin.callback_result
                     && self.resolving_callback_results.insert(result.template)
@@ -189,11 +188,10 @@ impl Analyzer<'_> {
                         mapped.anchor_scopes.clear();
                         mapped.draft = None;
                     }
-                    Some(Datum {
-                        roots: vec![mapped],
-                        requires_new: template.requires_new,
-                        ..Datum::default()
-                    })
+                    let mut d = Datum::default();
+                    d.roots.push(mapped);
+                    d.requires_new = template.requires_new;
+                    Some(d)
                 }
             })
             .reduce(Datum::joined)

@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lang_source::span::Span;
 
-use super::{Analyzer, Datum, DefinitionCheck, Ledger, Region, Replacement, collect};
+use super::{
+    Analyzer, CallEdge, Datum, DefinitionCheck, Ledger, Region, Replacement, collect,
+    collect_scoped,
+};
 use crate::flow::{Coordinate, InvocationSite, StorageFlow};
 use lang_ty::TypedProgram;
 
@@ -176,6 +179,21 @@ pub(super) fn solve_recursive_storage<'a>(
     }
     let mut opaque = BTreeSet::new();
     let mut reads = discovery.storage_read_sites.clone();
+    // Compute the transitive call closure starting from recursive targets so intermediate
+    // fixpoint passes only re-analyze recursive functions and their transitive callees.
+    let active_owners_for = |targets: &BTreeSet<Span>, edges: &[CallEdge]| -> BTreeSet<Span> {
+        let mut active = targets.clone();
+        let mut worklist: Vec<Span> = targets.iter().copied().collect();
+        while let Some(caller) = worklist.pop() {
+            for edge in edges {
+                if edge.caller_owner == caller && active.insert(edge.callee_owner) {
+                    worklist.push(edge.callee_owner);
+                }
+            }
+        }
+        active
+    };
+    let mut active_owners = active_owners_for(&targets, &discovery.call_edges);
     loop {
         let mut summaries: BTreeMap<_, _> = targets
             .difference(&opaque)
@@ -201,11 +219,24 @@ pub(super) fn solve_recursive_storage<'a>(
         let mut passes = 0;
         loop {
             passes += 1;
-            let pass = collect(program, imports, reachable_stdlib, summaries.clone(), reads);
+            let pass = collect_scoped(
+                program,
+                imports,
+                reachable_stdlib,
+                summaries.clone(),
+                reads,
+                Some(&active_owners),
+            );
             reads = pass.storage_read_sites.clone();
             let old_len = targets.len();
             targets.extend(pass.recursive_calls.iter().copied());
             if old_len != targets.len() {
+                active_owners = active_owners_for(&targets, &discovery.call_edges);
+                for edge in &pass.call_edges {
+                    if active_owners.contains(&edge.caller_owner) {
+                        active_owners.insert(edge.callee_owner);
+                    }
+                }
                 break;
             }
             let mut next = BTreeMap::new();
@@ -239,7 +270,9 @@ pub(super) fn solve_recursive_storage<'a>(
                 break;
             }
             if next == summaries {
-                return pass;
+                // Summaries have stabilized over the recursive closure; run one final
+                // full-program pass with the converged recursive summaries.
+                return collect(program, imports, reachable_stdlib, summaries, reads);
             }
             summaries = next;
         }

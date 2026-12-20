@@ -328,10 +328,11 @@ impl Ledger {
             });
             slot.value.stamp_results(&selected);
         }
-        for replacement in self
+        let inner = self.inner_mut();
+        for replacement in inner
             .replacements
             .values_mut()
-            .chain(self.capture_updates.values_mut())
+            .chain(inner.capture_updates.values_mut())
         {
             replacement.value.transform(&mut |origin| {
                 origin.branches.insert(key, arm);
@@ -409,23 +410,27 @@ impl Ledger {
         if samples.is_empty() {
             return;
         }
-        self.obligations.retain(|item| !samples.contains(item));
-        self.inspected.retain(|item| !samples.contains(item));
-        self.pending_result_paths
+        let inner = self.inner_mut();
+        inner.obligations.retain(|item| !samples.contains(item));
+        inner.inspected.retain(|item| !samples.contains(item));
+        inner
+            .pending_result_paths
             .retain(|item, _| !samples.contains(item));
-        self.result_samples
+        inner
+            .result_samples
             .retain(|item, _| !samples.contains(item));
-        for value in self
+        for value in inner
             .slots
             .values_mut()
             .map(|slot| &mut slot.value)
             .chain(
-                self.replacements
+                inner
+                    .replacements
                     .values_mut()
                     .map(|update| &mut update.value),
             )
-            .chain(self.loop_members.values_mut())
-            .chain(self.holds.iter_mut().map(|(_, value, _)| value))
+            .chain(inner.loop_members.values_mut())
+            .chain(inner.holds.iter_mut().map(|(_, value, _)| value))
         {
             value
                 .rewrite_results(&mut |item| (!samples.contains(&item.occurrence)).then_some(item));
@@ -535,9 +540,10 @@ impl Ledger {
                 ledger
                     .inspected
                     .retain(|item| compatible(&item.created_in, &path));
-                ledger
+                let l_inner = ledger.inner_mut();
+                l_inner
                     .pending_result_paths
-                    .retain(|item, _| ledger.obligations.contains(item));
+                    .retain(|item, _| l_inner.obligations.contains(item));
                 for slot in ledger.slots.values_mut() {
                     slot.value.select_results(&path);
                 }

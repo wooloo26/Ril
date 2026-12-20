@@ -134,7 +134,7 @@ struct RecurSlotAccess {
 }
 
 #[derive(Clone)]
-struct Context {
+struct ContextInner {
     owner: Span,
     file: FileId,
     scope: Span,
@@ -168,9 +168,11 @@ struct Context {
     runtime: bool,
 }
 
-impl Context {
-    fn new(owner: Span) -> Self {
-        Self {
+type Context = Box<ContextInner>;
+
+impl ContextInner {
+    fn new(owner: Span) -> Context {
+        Box::new(Self {
             owner,
             file: owner.file,
             scope: owner,
@@ -202,7 +204,7 @@ impl Context {
             probing_defer: false,
             in_function: false,
             runtime: true,
-        }
+        })
     }
 
     fn set_caller_storage(&mut self, outer: &Ledger) {
@@ -355,12 +357,86 @@ struct Analyzer<'a> {
     generic_linear_calls: Vec<(DefinitionId, Span)>,
 }
 
+struct AnalyzerCheckpoint {
+    diagnostics: usize,
+    rules: usize,
+    requirements: usize,
+    deferred_errors: usize,
+    capture_conflicts: usize,
+    mode_constraints: usize,
+    mode_applications: usize,
+    via_callable_coercions: usize,
+    mode_uses: usize,
+    generic_linear_calls: usize,
+    snapshot_invocations: usize,
+    callback_results: usize,
+    call_edges: usize,
+    functions: usize,
+}
+
+impl Analyzer<'_> {
+    pub(super) fn checkpoint(&self) -> AnalyzerCheckpoint {
+        AnalyzerCheckpoint {
+            diagnostics: self.diagnostics.len(),
+            rules: self.rules.len(),
+            requirements: self.requirements.len(),
+            deferred_errors: self.deferred_errors.len(),
+            capture_conflicts: self.capture_conflicts.len(),
+            mode_constraints: self.mode_constraints.len(),
+            mode_applications: self.mode_applications.len(),
+            via_callable_coercions: self.via_callable_coercions.len(),
+            mode_uses: self.mode_uses.len(),
+            generic_linear_calls: self.generic_linear_calls.len(),
+            snapshot_invocations: self.snapshot_invocations.len(),
+            callback_results: self.callback_results.len(),
+            call_edges: self.call_edges.len(),
+            functions: self.functions.len(),
+        }
+    }
+
+    pub(super) fn rollback(&mut self, cp: AnalyzerCheckpoint) {
+        self.diagnostics.truncate(cp.diagnostics);
+        self.rules.truncate(cp.rules);
+        self.requirements.truncate(cp.requirements);
+        self.deferred_errors.truncate(cp.deferred_errors);
+        self.capture_conflicts.truncate(cp.capture_conflicts);
+        self.mode_constraints.truncate(cp.mode_constraints);
+        self.mode_applications.truncate(cp.mode_applications);
+        self.via_callable_coercions
+            .truncate(cp.via_callable_coercions);
+        self.mode_uses.truncate(cp.mode_uses);
+        self.generic_linear_calls.truncate(cp.generic_linear_calls);
+        self.snapshot_invocations.truncate(cp.snapshot_invocations);
+        self.callback_results.truncate(cp.callback_results);
+        self.call_edges.truncate(cp.call_edges);
+        self.functions.truncate(cp.functions);
+    }
+}
+
 fn collect<'a>(
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
     reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
     storage_read_sites: BTreeMap<storage::ReadSite, usize>,
+) -> Analyzer<'a> {
+    collect_scoped(
+        program,
+        imports,
+        reachable_stdlib,
+        recursive_storage,
+        storage_read_sites,
+        None,
+    )
+}
+
+fn collect_scoped<'a>(
+    program: &'a TypedProgram,
+    imports: &'a super::ImportedAccess,
+    reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
+    recursive_storage: BTreeMap<Span, storage::CallStorage>,
+    storage_read_sites: BTreeMap<storage::ReadSite, usize>,
+    active_owners: Option<&BTreeSet<Span>>,
 ) -> Analyzer<'a> {
     let mut analyzer = Analyzer {
         program,
@@ -407,18 +483,29 @@ fn collect<'a>(
         let is_pruned_stdlib =
             reachable_stdlib.is_some() && program.hir.is_embedded_stdlib_file(file.id);
         let mut ledger = Ledger::default();
-        let mut context = Context::new(Span::new(file.id, 0, 0));
+        let mut context = ContextInner::new(Span::new(file.id, 0, 0));
         for &item in &file.ast.items {
-            if is_pruned_stdlib
-                && let StmtKind::Function(fun) = &file.ast.stmt(item).value.kind
-                && fun.body.is_some()
-                && let Some(fn_id) = program
-                    .hir
-                    .resolve(fun.name.span)
-                    .and_then(Resolution::definition)
-                && reachable_stdlib.is_some_and(|set| !set.contains(&fn_id))
-            {
-                continue;
+            let stmt_node = file.ast.stmt(item);
+            if let StmtKind::Function(fun) = &stmt_node.value.kind {
+                if is_pruned_stdlib
+                    && fun.body.is_some()
+                    && let Some(fn_id) = program
+                        .hir
+                        .resolve(fun.name.span)
+                        .and_then(Resolution::definition)
+                    && reachable_stdlib.is_some_and(|set| !set.contains(&fn_id))
+                {
+                    continue;
+                }
+                if let Some(active) = active_owners
+                    && !active.iter().any(|owner| {
+                        owner.file == stmt_node.span.file
+                            && stmt_node.span.start <= owner.start
+                            && owner.end <= stmt_node.span.end
+                    })
+                {
+                    continue;
+                }
             }
             analyzer.statement(&mut context, &mut ledger, item, false);
         }
@@ -442,21 +529,7 @@ fn analyze_with_mode_impl(
     mode: super::AnalysisMode,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
-    const ACCESS_STACK_BYTES: usize = 32 * 1024 * 1024;
-    std::thread::scope(|scope| {
-        match std::thread::Builder::new()
-            .name("lang-access".to_owned())
-            .stack_size(ACCESS_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                analyze_with_mode_inner(program, imports, mode, prune_unreachable_stdlib)
-            }) {
-            Ok(handle) => match handle.join() {
-                Ok(result) => result,
-                Err(payload) => std::panic::resume_unwind(payload),
-            },
-            Err(_) => analyze_with_mode_inner(program, imports, mode, prune_unreachable_stdlib),
-        }
-    })
+    analyze_with_mode_inner(program, imports, mode, prune_unreachable_stdlib)
 }
 
 fn analyze_with_mode_inner(

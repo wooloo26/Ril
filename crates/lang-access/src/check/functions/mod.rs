@@ -24,7 +24,7 @@ impl Analyzer<'_> {
         let Some(body) = fun.body else {
             return;
         };
-        let mut ctx = Box::new(Context::new(fun.name.span));
+        let mut ctx = ContextInner::new(fun.name.span);
         if let Some(statement) = self.program.hir.definition(id).stmt {
             ctx.scope = self.ast(ctx.file).stmt(statement).span;
         }

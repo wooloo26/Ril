@@ -50,31 +50,33 @@ impl Ledger {
             });
         };
 
-        for slot in self.slots.values_mut() {
+        let inner = self.inner_mut();
+        for slot in inner.slots.values_mut() {
             age_value(&mut slot.value);
-            slot.value.fold_old_allocations(&mut self.loop_members);
+            slot.value.fold_old_allocations(&mut inner.loop_members);
         }
         for datum in extra_datums {
             age_value(datum);
-            datum.fold_old_allocations(&mut self.loop_members);
+            datum.fold_old_allocations(&mut inner.loop_members);
         }
-        let formals = self.storage_formals.clone();
-        let captures = self.storage_captures.clone();
+        let formals = inner.storage_formals.clone();
+        let captures = inner.storage_captures.clone();
         let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
-        for (mut slot, mut member) in std::mem::take(&mut self.loop_members) {
+        for (mut slot, mut member) in std::mem::take(&mut inner.loop_members) {
             slot.age_allocation(local(slot.source));
             age_value(&mut member);
-            member.fold_old_allocations(&mut self.loop_members);
+            member.fold_old_allocations(&mut inner.loop_members);
             member.compact_immutable_subtrees(is_external);
-            merge_member(&mut self.loop_members, slot, member);
+            merge_member(&mut inner.loop_members, slot, member);
         }
-        for (mut region, mut update) in std::mem::take(&mut self.replacements) {
+        for (mut region, mut update) in std::mem::take(&mut inner.replacements) {
             region.age_allocation(local(region.source));
             update.definite &= !region.summarized();
             age_value(&mut update.value);
-            update.value.fold_old_allocations(&mut self.loop_members);
+            update.value.fold_old_allocations(&mut inner.loop_members);
             update.value.compact_immutable_subtrees(is_external);
-            self.replacements
+            inner
+                .replacements
                 .entry(region)
                 .and_modify(|prior| {
                     prior.value = std::mem::take(&mut prior.value).joined(update.value.clone());
@@ -82,22 +84,22 @@ impl Ledger {
                 })
                 .or_insert(update);
         }
-        for update in self.capture_updates.values_mut() {
+        for update in inner.capture_updates.values_mut() {
             age_value(&mut update.value);
-            update.value.fold_old_allocations(&mut self.loop_members);
+            update.value.fold_old_allocations(&mut inner.loop_members);
             update.value.compact_immutable_subtrees(is_external);
         }
-        for sample in self.storage_samples.values_mut() {
+        for sample in inner.storage_samples.values_mut() {
             age_value(sample);
-            sample.fold_old_allocations(&mut self.loop_members);
+            sample.fold_old_allocations(&mut inner.loop_members);
             sample.compact_immutable_subtrees(is_external);
         }
-        if self.storage_flow != entry.storage_flow
-            && let Some(flow) = &mut self.storage_flow
+        if inner.storage_flow != entry.storage_flow
+            && let Some(flow) = &mut inner.storage_flow
         {
             for value in flow.values_mut() {
                 age_value(value);
-                value.fold_old_allocations(&mut self.loop_members);
+                value.fold_old_allocations(&mut inner.loop_members);
             }
             if repeated_storage {
                 flow.widen();
@@ -252,10 +254,11 @@ impl Ledger {
                 .collect()
         };
         self.merge_pending_paths(prior, &alternatives);
-        let formals = &self.storage_formals;
-        let captures = &self.storage_captures;
+        let inner = self.inner_mut();
+        let formals = &inner.storage_formals;
+        let captures = &inner.storage_captures;
         let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in &mut inner.slots {
             if let Some(mut value) = alternatives
                 .iter()
                 .filter_map(|branch| branch.slots.get(id).map(|slot| slot.value.clone()))
@@ -353,9 +356,10 @@ impl Ledger {
                 .clone_from(&prior.pending_result_paths);
             return;
         };
-        self.pending_result_paths.clear();
-        for item in &self.obligations {
-            if self.inspected.contains(item) {
+        let inner = self.inner_mut();
+        inner.pending_result_paths.clear();
+        for item in &inner.obligations {
+            if inner.inspected.contains(item) {
                 continue;
             }
             let prior_paths = first.pending_result_paths.get(item);
@@ -365,7 +369,8 @@ impl Ledger {
                 // Nothing narrows the pending paths when every branch keeps
                 // the same obligation. This also avoids adding loop axes to it.
                 if let Some(paths) = prior_paths {
-                    self.pending_result_paths
+                    inner
+                        .pending_result_paths
                         .insert(item.clone(), paths.clone());
                 }
                 continue;
@@ -386,9 +391,9 @@ impl Ledger {
                 }
             }
             if paths.is_empty() {
-                self.inspected.insert(item.clone());
+                inner.inspected.insert(item.clone());
             } else if !paths.contains(&Choices::new()) {
-                self.pending_result_paths.insert(item.clone(), paths);
+                inner.pending_result_paths.insert(item.clone(), paths);
             }
         }
     }
@@ -595,9 +600,10 @@ impl Ledger {
                     &value,
                     strong_store,
                 );
-                if let Some(entry) = self.capture_updates.get_mut(&path.region) {
-                    let formals = &self.storage_formals;
-                    let captures = &self.storage_captures;
+                let inner = self.inner_mut();
+                if let Some(entry) = inner.capture_updates.get_mut(&path.region) {
+                    let formals = &inner.storage_formals;
+                    let captures = &inner.storage_captures;
                     let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
                     entry.value.compact_immutable_subtrees(is_external);
                 }
@@ -697,11 +703,12 @@ impl Ledger {
     }
 
     pub(super) fn replace_region(&mut self, region: &Region, value: &Datum, definite: bool) {
-        let formals = &self.storage_formals;
-        let captures = &self.storage_captures;
+        let inner = self.inner_mut();
+        let formals = &inner.storage_formals;
+        let captures = &inner.storage_captures;
         let is_external = |s: Span| formals.contains(&Some(s)) || captures.contains(&s);
-        Self::record_replacement(&mut self.replacements, region, value, definite);
-        if let Some(entry) = self.replacements.get_mut(region) {
+        Self::record_replacement(&mut inner.replacements, region, value, definite);
+        if let Some(entry) = inner.replacements.get_mut(region) {
             entry.value.compact_immutable_subtrees(is_external);
         }
     }
@@ -822,12 +829,12 @@ impl Ledger {
             base.project_known(value, &coordinate, mode);
         }
         if !missing.is_empty() {
-            let fallback = Datum {
+            let fallback = Datum::from_inner(DatumInner {
                 roots: missing,
                 requires_new: base.requires_new,
                 capture_paths: base.capture_paths.clone(),
-                ..Datum::default()
-            };
+                ..DatumInner::default()
+            });
             projected = join_member(projected, fallback.project_opaque(coordinate, mode));
         }
         projected.unwrap_or_default()

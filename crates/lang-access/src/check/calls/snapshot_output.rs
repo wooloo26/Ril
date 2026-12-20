@@ -504,7 +504,7 @@ impl Analyzer<'_> {
                 root.region.selection.clone_from(&source.path);
             }
         }
-        node.roots.extend(value.roots);
+        node.roots.extend(value.into_inner().roots);
         node.roots.sort_unstable();
         node.roots.dedup();
         node.requires_new = (node.requires_new || projection.qualified)

@@ -103,7 +103,7 @@ impl<'p> Analyzer<'p> {
                 }
                 if value.roots.is_empty() && self.program.is_must_consume(self.ty(span)) {
                     let mut source = Datum::source(span, Access::Mut, true);
-                    source.linear = value.linear;
+                    source.linear = value.into_inner().linear;
                     value = source;
                 }
                 value

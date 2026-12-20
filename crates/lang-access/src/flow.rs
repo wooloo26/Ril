@@ -1,6 +1,8 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    ops::{Deref, DerefMut},
+    sync::{Arc, OnceLock},
 };
 
 use lang_source::span::Span;
@@ -480,7 +482,7 @@ pub(super) struct LinearOccurrence {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct Datum {
+pub(super) struct DatumInner {
     pub roots: Vec<Origin>,
     pub members: BTreeMap<Coordinate, Datum>,
     pub array_len: Option<usize>,
@@ -503,6 +505,57 @@ pub(super) struct Datum {
     pub live_callable_state: bool,
     pub uses_ctl_handler: bool,
     pub result_fresh: bool,
+}
+
+/// Copy-on-Write 8-byte `Arc<DatumInner>` handle with process-wide empty singleton.
+#[derive(Clone, Debug, Eq)]
+pub(super) struct Datum(Arc<DatumInner>);
+
+impl Datum {
+    pub(super) fn from_inner(inner: DatumInner) -> Self {
+        Self(Arc::new(inner))
+    }
+
+    pub(super) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn inner_mut(&mut self) -> &mut DatumInner {
+        Arc::make_mut(&mut self.0)
+    }
+
+    pub(super) fn into_inner(self) -> DatumInner {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
+impl Default for Datum {
+    fn default() -> Self {
+        static EMPTY: OnceLock<Arc<DatumInner>> = OnceLock::new();
+        Self(Arc::clone(
+            EMPTY.get_or_init(|| Arc::new(DatumInner::default())),
+        ))
+    }
+}
+
+impl PartialEq for Datum {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Deref for Datum {
+    type Target = DatumInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Datum {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -529,15 +582,15 @@ impl ArrayExtent {
 }
 
 #[derive(Clone, Default, Eq, PartialEq)]
-pub(super) struct Ledger {
+pub(super) struct LedgerInner {
     pub slots: BTreeMap<Span, Slot>,
-    revoked: BTreeMap<Occurrence, Revocations>,
-    obligations: BTreeSet<ResultOccurrence>,
+    pub(super) revoked: BTreeMap<Occurrence, Revocations>,
+    pub(super) obligations: BTreeSet<ResultOccurrence>,
     pub inspected: BTreeSet<ResultOccurrence>,
     // Only obligations outstanding on a subset of the incoming paths need
     // a disjunction. An absent entry leaves the ordinary obligation in force.
-    pending_result_paths: BTreeMap<ResultOccurrence, BTreeSet<Choices>>,
-    result_samples: BTreeMap<ResultOccurrence, BTreeSet<ResultOccurrence>>,
+    pub(super) pending_result_paths: BTreeMap<ResultOccurrence, BTreeSet<Choices>>,
+    pub(super) result_samples: BTreeMap<ResultOccurrence, BTreeSet<ResultOccurrence>>,
     pub lost_results: BTreeSet<Span>,
     pub linear_obligations: BTreeSet<LinearOccurrence>,
     pub linear_consumed: BTreeSet<LinearOccurrence>,
@@ -545,20 +598,59 @@ pub(super) struct Ledger {
     pub holds: Vec<(Mode, Datum, Span)>,
     pub choices: Choices,
     pub no_continuation: bool,
-    replacements: BTreeMap<Region, Replacement>,
+    pub(super) replacements: BTreeMap<Region, Replacement>,
     // The ordinary ledger tracks object identities. Call summaries also
     // need paths relative to the captured bindings at that call's entry.
-    capture_owner: Option<Span>,
-    capture_updates: BTreeMap<Region, Replacement>,
-    storage_formals: Vec<Option<Span>>,
-    storage_captures: BTreeSet<Span>,
+    pub(super) capture_owner: Option<Span>,
+    pub(super) capture_updates: BTreeMap<Region, Replacement>,
+    pub(super) storage_formals: Vec<Option<Span>>,
+    pub(super) storage_captures: BTreeSet<Span>,
     pub storage_flow: Option<StorageFlow>,
-    storage_samples: BTreeMap<(Span, Vec<InvocationSite>, usize), Datum>,
-    loop_members: BTreeMap<Region, Datum>,
+    pub(super) storage_samples: BTreeMap<(Span, Vec<InvocationSite>, usize), Datum>,
+    pub(super) loop_members: BTreeMap<Region, Datum>,
     // Draft handles are path cursors into private working graphs. Ordinary
     // replacements in the same transfer can still update caller storage.
-    drafts: BTreeMap<Region, Datum>,
+    pub(super) drafts: BTreeMap<Region, Datum>,
     // Length evidence for array objects. Result iteration separately
     // tracks the immutable layout it needs to discharge obligations.
-    array_extents: BTreeMap<Region, ArrayExtent>,
+    pub(super) array_extents: BTreeMap<Region, ArrayExtent>,
+}
+
+/// Copy-on-Write 8-byte `Arc<LedgerInner>` handle with process-wide empty singleton.
+#[derive(Clone, Eq)]
+pub(super) struct Ledger(Arc<LedgerInner>);
+
+impl Ledger {
+    pub(super) fn inner_mut(&mut self) -> &mut LedgerInner {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Default for Ledger {
+    fn default() -> Self {
+        static EMPTY: OnceLock<Arc<LedgerInner>> = OnceLock::new();
+        Self(Arc::clone(
+            EMPTY.get_or_init(|| Arc::new(LedgerInner::default())),
+        ))
+    }
+}
+
+impl PartialEq for Ledger {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Deref for Ledger {
+    type Target = LedgerInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Ledger {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
 }

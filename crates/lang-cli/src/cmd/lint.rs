@@ -132,22 +132,25 @@ pub(crate) fn run(
             let slots: Vec<std::sync::Mutex<Option<Result<_, String>>>> = (0..target_configs.len())
                 .map(|_| std::sync::Mutex::new(None))
                 .collect();
+            const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
             std::thread::scope(|scope| {
                 for _ in 0..workers {
-                    scope.spawn(|| {
-                        loop {
-                            let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(pair) = target_configs.get(idx) else {
-                                break;
-                            };
-                            let res = lint_one(pair);
-                            if let Some(slot) = slots.get(idx)
-                                && let Ok(mut guard) = slot.lock()
-                            {
-                                *guard = Some(res);
+                    let _ = std::thread::Builder::new()
+                        .stack_size(WORKER_STACK_BYTES)
+                        .spawn_scoped(scope, || {
+                            loop {
+                                let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(pair) = target_configs.get(idx) else {
+                                    break;
+                                };
+                                let res = lint_one(pair);
+                                if let Some(slot) = slots.get(idx)
+                                    && let Ok(mut guard) = slot.lock()
+                                {
+                                    *guard = Some(res);
+                                }
                             }
-                        }
-                    });
+                        });
                 }
             });
             slots

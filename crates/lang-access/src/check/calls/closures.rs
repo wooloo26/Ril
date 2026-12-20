@@ -422,7 +422,7 @@ impl Analyzer<'_> {
         locals.clear_linear_obligations();
         locals.clear_array_extents();
         locals.no_continuation = false;
-        let mut inner = Context::new(node.span);
+        let mut inner = crate::check::ContextInner::new(node.span);
         inner.hir_scope = Some(self.hir_scope(ctx));
         inner.in_function = true;
         inner.set_caller_storage(ledger);

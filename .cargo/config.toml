@@ -1,0 +1,3 @@
+[env]
+# Match standard 8 MiB OS thread stacks during unoptimized debug `cargo test` runs.
+RUST_MIN_STACK = "8388608"

@@ -90,16 +90,7 @@ impl Analyzer<'_> {
                 });
                 let pending: Vec<_> = ledger.pending_linear().cloned().collect();
                 if !pending.is_empty() && ctx.reachable && !ctx.probing_defer {
-                    let diag_len = self.diagnostics.len();
-                    let rules_len = self.rules.len();
-                    let req_len = self.requirements.len();
-                    let def_err_len = self.deferred_errors.len();
-                    let cc_len = self.capture_conflicts.len();
-                    let mc_len = self.mode_constraints.len();
-                    let ma_len = self.mode_applications.len();
-                    let vc_len = self.via_callable_coercions.len();
-                    let mu_len = self.mode_uses.len();
-                    let glc_len = self.generic_linear_calls.len();
+                    let cp = self.checkpoint();
                     let mut probe_ctx = ctx.clone();
                     probe_ctx.probing_defer = true;
                     probe_ctx.scope = node.span;
@@ -108,16 +99,7 @@ impl Analyzer<'_> {
                     probe_ctx.reachable = true;
                     let mut probe = ledger.clone();
                     let _ = self.expr(&mut probe_ctx, &mut probe, *defer_expr);
-                    self.diagnostics.truncate(diag_len);
-                    self.rules.truncate(rules_len);
-                    self.requirements.truncate(req_len);
-                    self.deferred_errors.truncate(def_err_len);
-                    self.capture_conflicts.truncate(cc_len);
-                    self.mode_constraints.truncate(mc_len);
-                    self.mode_applications.truncate(ma_len);
-                    self.via_callable_coercions.truncate(vc_len);
-                    self.mode_uses.truncate(mu_len);
-                    self.generic_linear_calls.truncate(glc_len);
+                    self.rollback(cp);
                     for occ in pending {
                         if probe.linear_consumed.contains(&occ) {
                             ledger.linear_armed.insert(occ, node.span);
@@ -171,9 +153,10 @@ impl Analyzer<'_> {
                 let mut value = self.expr_with_truth(ctx, ledger, *value, operand_truth);
                 match op.value.as_str() {
                     "ref" => {
+                        let requires_new = value.requires_new;
                         for root in &mut value.roots {
                             root.fix_mode(Access::Ref);
-                            root.new &= value.requires_new;
+                            root.new &= requires_new;
                         }
                         value.requires_new = false;
                     }
@@ -184,8 +167,9 @@ impl Analyzer<'_> {
                             self.error(Code::E0520, span, "sharing requires writable authority");
                         }
                         self.require_schema(ctx, &value, SchemaRequirement::Writable);
+                        let requires_new = value.requires_new;
                         for root in &mut value.roots {
-                            root.new &= value.requires_new || root.explicit_share;
+                            root.new &= requires_new || root.explicit_share;
                             root.fix_mode(Access::Shared);
                             root.explicit_share = true;
                         }
@@ -206,120 +190,10 @@ impl Analyzer<'_> {
                 value
             }
             Expr::Binary { op, left, right } => {
-                // These predicate outcomes require both operands to be evaluated.
-                let both = matches!(
-                    (op.value.as_str(), truth),
-                    ("&&", Some(true)) | ("||", Some(false))
-                );
-                let operand_truth = truth.filter(|_| both);
-                let lhs = self.expr_with_truth(ctx, ledger, *left, operand_truth);
-                let literal = self.literal_bool(ctx, *left);
-                let skip = matches!(
-                    (op.value.as_str(), literal),
-                    ("&&", Some(false)) | ("||", Some(true))
-                );
-                let optional_rhs = op.value == "??"
-                    || !both && matches!((op.value.as_str(), literal), ("&&" | "||", None));
-                let rhs = if skip {
-                    let mut dead = ctx.clone();
-                    dead.reachable = false;
-                    self.expr(&mut dead, &mut ledger.clone(), *right)
-                } else if optional_rhs {
-                    let before = ledger.clone();
-                    let mut skipped = before.clone();
-                    skipped.take_choice(span, 0);
-                    ledger.take_choice(span, 1);
-                    let mut rhs_ctx = ctx.clone();
-                    let result = self.expr(&mut rhs_ctx, ledger, *right);
-                    ctx.return_values = rhs_ctx.return_values;
-                    let mut taken = ledger.clone();
-                    taken.no_continuation |= self.ty(ast.expr(*right).span) == &Ty::Never;
-                    ledger.merge(&before, &[skipped, taken]);
-                    result
-                } else {
-                    self.expr_with_truth(ctx, ledger, *right, operand_truth)
-                };
-                if is_assignment(&op.value) {
-                    let place = self.place(ctx, ledger, *left, lhs);
-                    self.write(ctx, ledger, *left, &place, rhs, span);
-                    Datum::default()
-                } else if op.value == "??" {
-                    self.record_via_callable_coercion(ctx, op.span, &rhs);
-                    ledger
-                        .project(&lhs, Coordinate::Index("0".into()), Access::Immutable)
-                        .joined(rhs)
-                } else {
-                    if matches!(op.value.as_str(), "==" | "!=")
-                        && (self.result_constructor(ctx, *right)
-                            || self.result_constructor(ctx, *left))
-                    {
-                        ledger.inspect_root(&lhs);
-                        ledger.inspect_root(&rhs);
-                    }
-                    Datum::default()
-                }
+                self.check_binary_expr(ctx, ledger, op, *left, *right, span, truth)
             }
             Expr::Record { fields, spread, .. } => {
-                let mut record = Datum::source(span, Access::Mut, true);
-                let mut explicit_names = std::collections::HashSet::new();
-                for field in fields {
-                    explicit_names.insert(field.name.value.as_str());
-                    let coordinate = Coordinate::Field(field.name.value.clone());
-                    let field_span = field.value.map_or(field.name.span, |id| ast.expr(id).span);
-                    let mut value = if let Some(expr) = field.value {
-                        self.expr(ctx, ledger, expr)
-                    } else {
-                        let val = self.read_span(ctx, ledger, field.name.span);
-                        self.record_via_callable_coercion(ctx, field.name.span, &val);
-                        val
-                    };
-                    if self.program.is_must_consume(self.ty(field_span)) {
-                        self.consume_linear(ctx, ledger, &mut value);
-                    }
-                    let access = self.member_schema(span, &coordinate).0;
-                    let value = self.receive_member(ctx, ledger, value, access, field_span);
-                    record.members.insert(coordinate, value);
-                }
-                if let Some(spread_id) = spread {
-                    let spread_span = ast.expr(*spread_id).span;
-                    let mut base = self.expr(ctx, ledger, *spread_id);
-                    let mut spread_ty = self.ty(spread_span).clone();
-                    while let Ty::Refined(inner, _) = spread_ty {
-                        spread_ty = *inner;
-                    }
-                    let spread_ty = self.program.unwrap_wrapper(&spread_ty).erased_base();
-                    let base_is_linear = self.program.is_must_consume(&spread_ty);
-                    if let Ty::Record(spread_fields, _) = &spread_ty {
-                        let mut any_linear_overwritten = false;
-                        for (fname, member) in spread_fields {
-                            if explicit_names.contains(fname.as_str()) {
-                                if self.program.is_must_consume(&member.ty) {
-                                    any_linear_overwritten = true;
-                                }
-                                continue;
-                            }
-                            let coordinate = Coordinate::Field(fname.clone());
-                            let mut child = self.project_observed_with_ty(
-                                ctx,
-                                ledger,
-                                &base,
-                                (coordinate.clone(), member.mode.mode, spread_span),
-                                &member.ty,
-                            );
-                            if base.requires_new {
-                                child.requires_new = true;
-                            }
-                            let access = self.member_schema(span, &coordinate).0;
-                            let child =
-                                self.receive_member(ctx, ledger, child, access, spread_span);
-                            record.members.insert(coordinate, child);
-                        }
-                        if base_is_linear && !any_linear_overwritten {
-                            self.consume_linear(ctx, ledger, &mut base);
-                        }
-                    }
-                }
-                record
+                self.check_record_expr(ctx, ledger, fields, *spread, span)
             }
             Expr::MappedRecord {
                 pattern,
@@ -335,86 +209,9 @@ impl Analyzer<'_> {
                 self.eval_dynamic_member_access(ctx, ledger, args.as_deref(), span)
             }
             Expr::Tuple(items) | Expr::Array(items) => {
-                let mut sequence = Datum::source(span, Access::Mut, true);
-                if let Ty::Array(member) = self.ty(span) {
-                    if higher_order::carries_callable(self.program, &member.ty) {
-                        ledger.record_array_length(span, items.len());
-                    }
-                    if results::carries_result(self.program, self.hir_scope(ctx), &member.ty) {
-                        sequence.array_len = Some(items.len());
-                    }
-                }
-                for (i, &item) in items.iter().enumerate() {
-                    let coordinate = Coordinate::Index(i.to_string());
-                    let item_span = ast.expr(item).span;
-                    let mut value = self.expr(ctx, ledger, item);
-                    if self.program.is_must_consume(self.ty(item_span)) {
-                        self.consume_linear(ctx, ledger, &mut value);
-                    }
-                    let access = self.member_schema(span, &coordinate).0;
-                    let value = self.receive_member(ctx, ledger, value, access, item_span);
-                    sequence.members.insert(coordinate, value);
-                }
-                sequence
+                self.check_sequence_expr(ctx, ledger, items, span)
             }
-            Expr::Map(entries) => {
-                let mut map = Datum::source(span, Access::Mut, true);
-                let keys: Option<Vec<_>> = entries
-                    .iter()
-                    .map(|&(id, _)| self.constant_map_key(ctx, id))
-                    .collect();
-                let keys = keys.or_else(|| (entries.len() == 1).then(|| vec![Coordinate::Dynamic]));
-                let mut ordered_keys = Vec::new();
-                for (index, &(key, value)) in entries.iter().enumerate() {
-                    let mut key_value = self.expr(ctx, ledger, key);
-                    if self.program.is_must_consume(self.ty(ast.expr(key).span)) {
-                        self.consume_linear(ctx, ledger, &mut key_value);
-                    }
-                    if !key_value.roots.is_empty() {
-                        // A later duplicate replaces the value while retaining the first key.
-                        if index > 0 {
-                            key_value.forget_results();
-                        }
-                        let key_value = self.receive_member(
-                            ctx,
-                            ledger,
-                            key_value,
-                            Access::Immutable,
-                            ast.expr(key).span,
-                        );
-                        let slot = map.members.entry(Coordinate::MapKey).or_default();
-                        *slot = std::mem::take(slot).joined(key_value);
-                    }
-                    let coordinate = keys
-                        .as_ref()
-                        .and_then(|keys| keys.get(index))
-                        .cloned()
-                        .unwrap_or(Coordinate::Dynamic);
-                    let access = self.member_schema(span, &coordinate).0;
-                    let mut datum = self.expr(ctx, ledger, value);
-                    if self.program.is_must_consume(self.ty(ast.expr(value).span)) {
-                        self.consume_linear(ctx, ledger, &mut datum);
-                    }
-                    if keys.is_none() && index + 1 < entries.len() {
-                        // An unknown later key may replace this occurrence.
-                        datum.forget_results();
-                    }
-                    let datum =
-                        self.receive_member(ctx, ledger, datum, access, ast.expr(value).span);
-                    if keys.is_some() {
-                        if map.members.insert(coordinate.clone(), datum).is_none() {
-                            ordered_keys.push(coordinate);
-                        }
-                    } else {
-                        let slot = map.members.entry(coordinate).or_default();
-                        *slot = std::mem::take(slot).joined(datum);
-                    }
-                }
-                if results::carries_result(self.program, self.hir_scope(ctx), self.ty(span)) {
-                    map.map_keys = keys.map(|_| ordered_keys);
-                }
-                map
-            }
+            Expr::Map(entries) => self.check_map_expr(ctx, ledger, entries, span),
             Expr::Raw(base) => {
                 let value = self.expr(ctx, ledger, *base);
                 let base_span = ast.expr(*base).span;
@@ -516,92 +313,7 @@ impl Analyzer<'_> {
             Expr::Block {
                 statements,
                 helpers,
-            } => {
-                let mut local_ctx = ctx.clone();
-                local_ctx.scope = span;
-                for &helper in helpers {
-                    if let StmtKind::Effect { name, .. } = &ast.stmt(helper).value.kind
-                        && let Some(effect) = self.definition(name.span)
-                    {
-                        local_ctx
-                            .local_effects
-                            .insert(self.program.hir.effect_label(effect));
-                    }
-                }
-                let start_returns = local_ctx.return_values.len();
-                let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
-                let prior_holds = ledger.holds.len();
-                let prior_defers = local_ctx.defers.len();
-                let mut result = Datum::default();
-                for (i, &item) in statements.iter().enumerate() {
-                    let is_tail = i + 1 == statements.len();
-                    let block_exit = ExitContext {
-                        prior_slots: &prior,
-                        prior_holds,
-                        prior_defers,
-                        exiting_function: false,
-                    };
-                    if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
-                        result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, block_exit);
-                        if self.ty(ast.expr(desugared).span) == &Ty::Never {
-                            local_ctx.reachable = false;
-                        }
-                        break;
-                    }
-                    if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
-                        result = self.eval_exit_expr(&mut local_ctx, ledger, tail_expr, block_exit);
-                        if self.ty(ast.expr(tail_expr).span) == &Ty::Never {
-                            local_ctx.reachable = false;
-                        }
-                    } else {
-                        result = self.statement(&mut local_ctx, ledger, item, is_tail);
-                        if let StmtKind::Expr(expr) = ast.stmt(item).value.kind
-                            && self.ty(ast.expr(expr).span) == &Ty::Never
-                        {
-                            local_ctx.reachable = false;
-                        }
-                    }
-                }
-                for &helper in helpers {
-                    self.statement(&mut local_ctx, ledger, helper, false);
-                }
-                if local_ctx.reachable && !ledger.no_continuation {
-                    self.run_defers(&mut local_ctx, ledger, prior_defers);
-                    ledger.holds.truncate(prior_holds);
-                    self.try_promote_exit_new(
-                        &local_ctx,
-                        ledger,
-                        &mut result,
-                        &prior,
-                        prior_holds,
-                        false,
-                    );
-                } else if local_ctx.defers.len() > prior_defers {
-                    let unchecked = local_ctx
-                        .defers
-                        .get(prior_defers..)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|d| !self.checked_defers.contains(&d.span));
-                    if unchecked {
-                        let mut unwind_ledger = ledger.clone();
-                        self.run_defers(&mut local_ctx, &mut unwind_ledger, prior_defers);
-                    }
-                }
-                local_ctx.defers.truncate(prior_defers);
-                if result.origins().any(|origin| {
-                    origin
-                        .draft
-                        .is_some_and(|id| span.start <= id.start && id.end <= span.end)
-                }) {
-                    self.error(Code::E0607, span, "draft escapes its block");
-                }
-                ledger.slots.retain(|id, _| prior.contains(id));
-                ledger.holds.truncate(prior_holds);
-                ctx.return_values
-                    .extend(local_ctx.return_values.into_iter().skip(start_returns));
-                result
-            }
+            } => self.check_block_expr(ctx, ledger, statements, helpers, span),
             Expr::Derive {
                 base, draft, body, ..
             } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),
@@ -1129,7 +841,7 @@ impl Analyzer<'_> {
 
     #[inline(never)]
     fn eval_meta_access(&mut self, ctx: &Context, inner: ExprId, span: Span) -> Datum {
-        let mut meta_ctx = Box::new(Context::new(span));
+        let mut meta_ctx = ContextInner::new(span);
         meta_ctx.file = ctx.file;
         meta_ctx.hir_scope = ctx.hir_scope;
         meta_ctx.runtime = false;
@@ -1137,5 +849,329 @@ impl Analyzer<'_> {
         let _ = self.expr(&mut meta_ctx, &mut meta_ledger, inner);
         self.check_linear(&meta_ledger, &BTreeSet::new());
         self.snapshot_value(span)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_binary_expr(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        op: &lang_syntax::syntax::Name,
+        left: ExprId,
+        right: ExprId,
+        span: Span,
+        truth: Option<bool>,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        // These predicate outcomes require both operands to be evaluated.
+        let both = matches!(
+            (op.value.as_str(), truth),
+            ("&&", Some(true)) | ("||", Some(false))
+        );
+        let operand_truth = truth.filter(|_| both);
+        let lhs = self.expr_with_truth(ctx, ledger, left, operand_truth);
+        let literal = self.literal_bool(ctx, left);
+        let skip = matches!(
+            (op.value.as_str(), literal),
+            ("&&", Some(false)) | ("||", Some(true))
+        );
+        let optional_rhs = op.value == "??"
+            || !both && matches!((op.value.as_str(), literal), ("&&" | "||", None));
+        let rhs = if skip {
+            let mut dead = ctx.clone();
+            dead.reachable = false;
+            self.expr(&mut dead, &mut ledger.clone(), right)
+        } else if optional_rhs {
+            let before = ledger.clone();
+            let mut skipped = before.clone();
+            skipped.take_choice(span, 0);
+            ledger.take_choice(span, 1);
+            let mut rhs_ctx = ctx.clone();
+            let result = self.expr(&mut rhs_ctx, ledger, right);
+            ctx.return_values = rhs_ctx.return_values;
+            let mut taken = ledger.clone();
+            taken.no_continuation |= self.ty(ast.expr(right).span) == &Ty::Never;
+            ledger.merge(&before, &[skipped, taken]);
+            result
+        } else {
+            self.expr_with_truth(ctx, ledger, right, operand_truth)
+        };
+        if is_assignment(&op.value) {
+            let place = self.place(ctx, ledger, left, lhs);
+            self.write(ctx, ledger, left, &place, rhs, span);
+            Datum::default()
+        } else if op.value == "??" {
+            self.record_via_callable_coercion(ctx, op.span, &rhs);
+            ledger
+                .project(&lhs, Coordinate::Index("0".into()), Access::Immutable)
+                .joined(rhs)
+        } else {
+            if matches!(op.value.as_str(), "==" | "!=")
+                && (self.result_constructor(ctx, right) || self.result_constructor(ctx, left))
+            {
+                ledger.inspect_root(&lhs);
+                ledger.inspect_root(&rhs);
+            }
+            Datum::default()
+        }
+    }
+
+    #[inline(never)]
+    fn check_record_expr(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        fields: &[lang_syntax::syntax::ValueField],
+        spread: Option<ExprId>,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut record = Datum::source(span, Access::Mut, true);
+        let mut explicit_names = std::collections::HashSet::new();
+        for field in fields {
+            explicit_names.insert(field.name.value.as_str());
+            let coordinate = Coordinate::Field(field.name.value.clone());
+            let field_span = field.value.map_or(field.name.span, |id| ast.expr(id).span);
+            let mut value = if let Some(expr) = field.value {
+                self.expr(ctx, ledger, expr)
+            } else {
+                let val = self.read_span(ctx, ledger, field.name.span);
+                self.record_via_callable_coercion(ctx, field.name.span, &val);
+                val
+            };
+            if self.program.is_must_consume(self.ty(field_span)) {
+                self.consume_linear(ctx, ledger, &mut value);
+            }
+            let access = self.member_schema(span, &coordinate).0;
+            let value = self.receive_member(ctx, ledger, value, access, field_span);
+            record.members.insert(coordinate, value);
+        }
+        if let Some(spread_id) = spread {
+            let spread_span = ast.expr(spread_id).span;
+            let mut base = self.expr(ctx, ledger, spread_id);
+            let mut spread_ty = self.ty(spread_span).clone();
+            while let Ty::Refined(inner, _) = spread_ty {
+                spread_ty = *inner;
+            }
+            let spread_ty = self.program.unwrap_wrapper(&spread_ty).erased_base();
+            let base_is_linear = self.program.is_must_consume(&spread_ty);
+            if let Ty::Record(spread_fields, _) = &spread_ty {
+                let mut any_linear_overwritten = false;
+                for (fname, member) in spread_fields {
+                    if explicit_names.contains(fname.as_str()) {
+                        if self.program.is_must_consume(&member.ty) {
+                            any_linear_overwritten = true;
+                        }
+                        continue;
+                    }
+                    let coordinate = Coordinate::Field(fname.clone());
+                    let mut child = self.project_observed_with_ty(
+                        ctx,
+                        ledger,
+                        &base,
+                        (coordinate.clone(), member.mode.mode, spread_span),
+                        &member.ty,
+                    );
+                    if base.requires_new {
+                        child.requires_new = true;
+                    }
+                    let access = self.member_schema(span, &coordinate).0;
+                    let child = self.receive_member(ctx, ledger, child, access, spread_span);
+                    record.members.insert(coordinate, child);
+                }
+                if base_is_linear && !any_linear_overwritten {
+                    self.consume_linear(ctx, ledger, &mut base);
+                }
+            }
+        }
+        record
+    }
+
+    #[inline(never)]
+    fn check_sequence_expr(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        items: &[ExprId],
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut sequence = Datum::source(span, Access::Mut, true);
+        if let Ty::Array(member) = self.ty(span) {
+            if higher_order::carries_callable(self.program, &member.ty) {
+                ledger.record_array_length(span, items.len());
+            }
+            if results::carries_result(self.program, self.hir_scope(ctx), &member.ty) {
+                sequence.array_len = Some(items.len());
+            }
+        }
+        for (i, &item) in items.iter().enumerate() {
+            let coordinate = Coordinate::Index(i.to_string());
+            let item_span = ast.expr(item).span;
+            let mut value = self.expr(ctx, ledger, item);
+            if self.program.is_must_consume(self.ty(item_span)) {
+                self.consume_linear(ctx, ledger, &mut value);
+            }
+            let access = self.member_schema(span, &coordinate).0;
+            let value = self.receive_member(ctx, ledger, value, access, item_span);
+            sequence.members.insert(coordinate, value);
+        }
+        sequence
+    }
+
+    #[inline(never)]
+    fn check_map_expr(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        entries: &[(ExprId, ExprId)],
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut map = Datum::source(span, Access::Mut, true);
+        let keys: Option<Vec<_>> = entries
+            .iter()
+            .map(|&(id, _)| self.constant_map_key(ctx, id))
+            .collect();
+        let keys = keys.or_else(|| (entries.len() == 1).then(|| vec![Coordinate::Dynamic]));
+        let mut ordered_keys = Vec::new();
+        for (index, &(key, value)) in entries.iter().enumerate() {
+            let mut key_value = self.expr(ctx, ledger, key);
+            if self.program.is_must_consume(self.ty(ast.expr(key).span)) {
+                self.consume_linear(ctx, ledger, &mut key_value);
+            }
+            if !key_value.roots.is_empty() {
+                // A later duplicate replaces the value while retaining the first key.
+                if index > 0 {
+                    key_value.forget_results();
+                }
+                let key_value = self.receive_member(
+                    ctx,
+                    ledger,
+                    key_value,
+                    Access::Immutable,
+                    ast.expr(key).span,
+                );
+                let slot = map.members.entry(Coordinate::MapKey).or_default();
+                *slot = std::mem::take(slot).joined(key_value);
+            }
+            let coordinate = keys
+                .as_ref()
+                .and_then(|keys| keys.get(index))
+                .cloned()
+                .unwrap_or(Coordinate::Dynamic);
+            let access = self.member_schema(span, &coordinate).0;
+            let mut datum = self.expr(ctx, ledger, value);
+            if self.program.is_must_consume(self.ty(ast.expr(value).span)) {
+                self.consume_linear(ctx, ledger, &mut datum);
+            }
+            if keys.is_none() && index + 1 < entries.len() {
+                // An unknown later key may replace this occurrence.
+                datum.forget_results();
+            }
+            let datum = self.receive_member(ctx, ledger, datum, access, ast.expr(value).span);
+            if keys.is_some() {
+                if map.members.insert(coordinate.clone(), datum).is_none() {
+                    ordered_keys.push(coordinate);
+                }
+            } else {
+                let slot = map.members.entry(coordinate).or_default();
+                *slot = std::mem::take(slot).joined(datum);
+            }
+        }
+        if results::carries_result(self.program, self.hir_scope(ctx), self.ty(span)) {
+            map.map_keys = keys.map(|_| ordered_keys);
+        }
+        map
+    }
+
+    #[inline(never)]
+    fn check_block_expr(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        statements: &[StmtId],
+        helpers: &[StmtId],
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut local_ctx = ctx.clone();
+        local_ctx.scope = span;
+        for &helper in helpers {
+            if let StmtKind::Effect { name, .. } = &ast.stmt(helper).value.kind
+                && let Some(effect) = self.definition(name.span)
+            {
+                local_ctx
+                    .local_effects
+                    .insert(self.program.hir.effect_label(effect));
+            }
+        }
+        let start_returns = local_ctx.return_values.len();
+        let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
+        let prior_holds = ledger.holds.len();
+        let prior_defers = local_ctx.defers.len();
+        let mut result = Datum::default();
+        for (i, &item) in statements.iter().enumerate() {
+            let is_tail = i + 1 == statements.len();
+            let block_exit = ExitContext {
+                prior_slots: &prior,
+                prior_holds,
+                prior_defers,
+                exiting_function: false,
+            };
+            if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
+                result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, block_exit);
+                if self.ty(ast.expr(desugared).span) == &Ty::Never {
+                    local_ctx.reachable = false;
+                }
+                break;
+            }
+            if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
+                result = self.eval_exit_expr(&mut local_ctx, ledger, tail_expr, block_exit);
+                if self.ty(ast.expr(tail_expr).span) == &Ty::Never {
+                    local_ctx.reachable = false;
+                }
+            } else {
+                result = self.statement(&mut local_ctx, ledger, item, is_tail);
+                if let StmtKind::Expr(expr) = ast.stmt(item).value.kind
+                    && self.ty(ast.expr(expr).span) == &Ty::Never
+                {
+                    local_ctx.reachable = false;
+                }
+            }
+        }
+        for &helper in helpers {
+            self.statement(&mut local_ctx, ledger, helper, false);
+        }
+        if local_ctx.reachable && !ledger.no_continuation {
+            self.run_defers(&mut local_ctx, ledger, prior_defers);
+            ledger.holds.truncate(prior_holds);
+            self.try_promote_exit_new(&local_ctx, ledger, &mut result, &prior, prior_holds, false);
+        } else if local_ctx.defers.len() > prior_defers {
+            let unchecked = local_ctx
+                .defers
+                .get(prior_defers..)
+                .unwrap_or_default()
+                .iter()
+                .any(|d| !self.checked_defers.contains(&d.span));
+            if unchecked {
+                let mut unwind_ledger = ledger.clone();
+                self.run_defers(&mut local_ctx, &mut unwind_ledger, prior_defers);
+            }
+        }
+        local_ctx.defers.truncate(prior_defers);
+        if result.origins().any(|origin| {
+            origin
+                .draft
+                .is_some_and(|id| span.start <= id.start && id.end <= span.end)
+        }) {
+            self.error(Code::E0607, span, "draft escapes its block");
+        }
+        ledger.slots.retain(|id, _| prior.contains(id));
+        ledger.holds.truncate(prior_holds);
+        ctx.return_values
+            .extend(local_ctx.return_values.into_iter().skip(start_returns));
+        result
     }
 }

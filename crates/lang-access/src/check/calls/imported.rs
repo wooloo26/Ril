@@ -575,10 +575,11 @@ impl<'program> Analyzer<'program> {
         {
             Datum::source(owner, Access::Mut, true)
         } else {
-            Datum {
-                requires_new: constructs,
-                ..Datum::default()
+            let mut d = Datum::default();
+            if constructs {
+                d.requires_new = true;
             }
+            d
         };
         for source in sources {
             let Some(formal) = formals.get(source.formal).copied().flatten() else {
@@ -594,7 +595,7 @@ impl<'program> Analyzer<'program> {
             }
             self.exported_path(&mut value, &source.result_path, ty, owner, implicit)
                 .roots
-                .extend(origin.roots);
+                .extend(origin.into_inner().roots);
         }
         for callback in callbacks {
             let results = self.exported_callback(owner, formals, callback);
@@ -617,7 +618,7 @@ impl<'program> Analyzer<'program> {
             }
             self.exported_path(&mut value, &allocation.path, ty, owner, false)
                 .roots
-                .extend(source.roots);
+                .extend(source.into_inner().roots);
             if !allocation.path.is_empty() {
                 *qualification.entry(&allocation.path).or_insert(true) &= allocation.qualified;
             }
@@ -646,7 +647,9 @@ impl<'program> Analyzer<'program> {
             self.restore_snapshot_projection(owner, formals, node, projection, preserve_unobserved);
         }
         if value.roots.is_empty() && !projections.is_empty() && !value.members.is_empty() {
-            value.roots = Datum::source(owner, Access::Immutable, false).roots;
+            value.roots = Datum::source(owner, Access::Immutable, false)
+                .into_inner()
+                .roots;
         }
         for (path, len) in array_layouts {
             if let Some(len) = len
@@ -777,7 +780,7 @@ impl<'program> Analyzer<'program> {
                     cap: callback.cap,
                 });
             }
-            origins.extend(placeholder.roots);
+            origins.extend(placeholder.into_inner().roots);
         }
         origins
     }

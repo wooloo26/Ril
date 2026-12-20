@@ -829,7 +829,10 @@ impl Parser<'_> {
         self.require("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let mut generics = self.generics()?;
-        let (kind, rep_vis, definition, guards) = if !is_linear && !is_let && self.eat("->") {
+        let (kind, rep_vis, definition, guards, body_span) = if !is_linear
+            && !is_let
+            && self.eat("->")
+        {
             self.skip_lines();
             let ret = self.ty()?;
             let params = std::mem::take(&mut generics);
@@ -838,6 +841,7 @@ impl Parser<'_> {
                 crate::syntax::RepVisibility::Transparent,
                 TypeDefinition::BuiltinFunction(params, ret),
                 Vec::new(),
+                None,
             )
         } else if (is_linear || is_let) && self.is("->") {
             return Err(self.error(
@@ -923,9 +927,11 @@ impl Parser<'_> {
                 crate::syntax::RepVisibility::Transparent,
                 definition,
                 Vec::new(),
+                None,
             )
         } else if self.is("{") || (matches!(self.text(), "sub" | "pkg") && self.next_text() == "{")
         {
+            let body_start = self.current().span;
             let rep_vis = if self.eat("sub") {
                 crate::syntax::RepVisibility::Sub
             } else if self.eat("pkg") {
@@ -974,6 +980,7 @@ impl Parser<'_> {
                 }
             }
             self.close("}")?;
+            let sum_body_span = body_start.join(self.last);
             if self.is("|>") {
                 return Err(self.error(
                     Code::E0120,
@@ -986,6 +993,7 @@ impl Parser<'_> {
                 rep_vis,
                 TypeDefinition::Sum(variants),
                 Vec::new(),
+                Some(sum_body_span),
             )
         } else if self.tight("(") {
             let opening = self.open("(", ")", Layout::List)?;
@@ -1022,6 +1030,7 @@ impl Parser<'_> {
                             rep_vis,
                             TypeDefinition::Sealed,
                             Vec::new(),
+                            Some(full_span),
                         )
                     }
                     crate::syntax::RepVisibility::Package => {
@@ -1140,7 +1149,14 @@ impl Parser<'_> {
                         "linear types cannot carry static invariants",
                     ));
                 }
-                (TypeKind::Nominal, rep_vis, TypeDefinition::Data(ty), guards)
+                let full_body_span = opening.join(self.last);
+                (
+                    TypeKind::Nominal,
+                    rep_vis,
+                    TypeDefinition::Data(ty),
+                    guards,
+                    Some(full_body_span),
+                )
             }
         } else if self.is("|>") {
             return Err(self.error(
@@ -1163,6 +1179,7 @@ impl Parser<'_> {
                 crate::syntax::RepVisibility::Transparent,
                 TypeDefinition::Unit,
                 Vec::new(),
+                None,
             )
         } else {
             return Err(self.error(
@@ -1180,6 +1197,7 @@ impl Parser<'_> {
             generics,
             definition,
             guards,
+            body_span,
         })
     }
 

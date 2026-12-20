@@ -140,31 +140,34 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
         let failures = std::sync::Mutex::new(Vec::<(usize, String)>::new());
         let passed = std::sync::atomic::AtomicUsize::new(0);
         let failed = std::sync::atomic::AtomicUsize::new(0);
+        const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((path, suite_name, case)) = work.get(idx) else {
-                            break;
-                        };
-                        if let Err(error) = lang_test::run_case(case, &shared) {
-                            let msg = format!(
-                                "{}:{} {}::{}\n{error}",
-                                path.display(),
-                                case.line,
-                                suite_name,
-                                case.id
-                            );
-                            if let Ok(mut guard) = failures.lock() {
-                                guard.push((idx, msg));
+                let _ = std::thread::Builder::new()
+                    .stack_size(WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, || {
+                        loop {
+                            let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some((path, suite_name, case)) = work.get(idx) else {
+                                break;
+                            };
+                            if let Err(error) = lang_test::run_case(case, &shared) {
+                                let msg = format!(
+                                    "{}:{} {}::{}\n{error}",
+                                    path.display(),
+                                    case.line,
+                                    suite_name,
+                                    case.id
+                                );
+                                if let Ok(mut guard) = failures.lock() {
+                                    guard.push((idx, msg));
+                                }
+                                failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            } else {
+                                passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             }
-                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        } else {
-                            passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                    }
-                });
+                    });
             }
         });
         if let Ok(mut guard) = failures.lock() {

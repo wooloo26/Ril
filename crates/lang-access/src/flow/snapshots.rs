@@ -344,11 +344,12 @@ impl Datum {
         {
             return;
         }
-        let parents: BTreeSet<_> = self.roots.iter().map(|root| &root.region).collect();
+        let inner = self.inner_mut();
+        let parents: BTreeSet<_> = inner.roots.iter().map(|root| &root.region).collect();
         // Earlier instances can come from different branches. If a join has
         // lost the association between a parent and its fields, keep the
         // possible edges for each represented allocation.
-        for (coordinate, mut member) in std::mem::take(&mut self.members) {
+        for (coordinate, mut member) in std::mem::take(&mut inner.members) {
             member.transform(&mut |origin| origin.branches.clear());
             for parent in &parents {
                 let mut slot = (*parent).clone();
@@ -448,12 +449,12 @@ impl Datum {
             }
             true
         });
-        *self = Self {
+        *self = Self::from_inner(DatumInner {
             roots: roots.into_iter().collect(),
             requires_new: self.requires_new,
             live_callable_state,
-            ..Self::default()
-        };
+            ..DatumInner::default()
+        });
     }
 
     pub(super) fn visit_snapshot_graph(
@@ -489,8 +490,9 @@ impl Datum {
                 root.new = false;
             }
         }
+        let child_owned = owned && self.environments.is_empty();
         for member in self.members.values_mut() {
-            member.specialize_freezable_sources(owned && self.environments.is_empty());
+            member.specialize_freezable_sources(child_owned);
         }
     }
 
@@ -933,7 +935,7 @@ impl Ledger {
                 continue;
             };
             if let Some(stored) = parent.members.get(step) {
-                for origin in parent.slot_projection(step.clone()).roots {
+                for origin in parent.slot_projection(step.clone()).into_inner().roots {
                     if !origin.region.summarized()
                         && !origin.region.selection.iter().any(Coordinate::is_range)
                     {

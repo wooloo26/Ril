@@ -427,6 +427,8 @@ pub struct TypeDecl {
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
     pub guards: Vec<Path>,
+    /// Span covering the representation body (`(...)` for nominal data types, `[sub|pkg] { ... }` for sum types).
+    pub body_span: Option<Span>,
 }
 
 #[derive(Clone, Debug)]

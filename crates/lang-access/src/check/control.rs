@@ -494,7 +494,7 @@ impl Analyzer<'_> {
         let (is_meta, mode, value) = (*is_meta, *mode, *value);
         let val_span = ast.expr(value).span;
         let mut value = if is_meta {
-            let mut meta_ctx = Context::new(val_span);
+            let mut meta_ctx = ContextInner::new(val_span);
             meta_ctx.file = ctx.file;
             meta_ctx.hir_scope = ctx.hir_scope;
             meta_ctx.runtime = false;
@@ -589,7 +589,7 @@ impl Analyzer<'_> {
         let (is_meta, yes, no) = (*is_meta, *yes, *no);
         if is_meta && let Some(&taken) = self.program.staging.meta_if_decisions.get(&span) {
             if let Some(test) = condition.as_single_expr() {
-                let mut meta_ctx = Box::new(Context::new(ast.expr(test).span));
+                let mut meta_ctx = ContextInner::new(ast.expr(test).span);
                 meta_ctx.file = ctx.file;
                 meta_ctx.hir_scope = ctx.hir_scope;
                 meta_ctx.runtime = false;
@@ -607,7 +607,7 @@ impl Analyzer<'_> {
                         ..
                     } = item
                     {
-                        let mut meta_ctx = Box::new(Context::new(ast.expr(*value).span));
+                        let mut meta_ctx = ContextInner::new(ast.expr(*value).span);
                         meta_ctx.file = ctx.file;
                         meta_ctx.hir_scope = ctx.hir_scope;
                         meta_ctx.runtime = false;

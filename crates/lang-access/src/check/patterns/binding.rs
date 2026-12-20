@@ -201,7 +201,7 @@ impl Analyzer<'_> {
         }
         if binding_is_must_consume && value.roots.is_empty() {
             let mut source = Datum::source(name.span, access, true);
-            source.linear = value.linear;
+            source.linear = value.into_inner().linear;
             value = source;
         }
         value.transform(&mut |origin| {

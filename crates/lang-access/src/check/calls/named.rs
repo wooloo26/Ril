@@ -353,10 +353,8 @@ impl<'program> Analyzer<'program> {
             .filter_map(|(_, path)| self.declaration(path.span))
             .map(|decl| (decl, BTreeSet::from([decl])))
             .collect();
-        let enclosing = Datum {
-            invocations: BTreeMap::from([(fun.name.span, lexical)]),
-            ..Datum::default()
-        };
+        let mut enclosing = Datum::default();
+        enclosing.invocations.insert(fun.name.span, lexical);
         self.link_invocation(ctx, &enclosing);
         if ctx.in_function
             && let Some(callee_id) = self.definition(fun.name.span)
