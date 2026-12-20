@@ -191,6 +191,25 @@ fn find_abort_ctl_site(
                 Instruction::RawU64(val) => {
                     raw_u64s.insert(dst, *val);
                 }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::ArrayNew,
+                    arguments,
+                } if arguments.is_empty() => {
+                    valid_arrays.insert(dst);
+                    array_appends.insert(dst, Vec::new());
+                }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Closure,
+                    arguments,
+                } => {
+                    if let [addr_r, arity_r, env_r] = arguments.as_slice()
+                        && let (Some(&fid), Some(&arity)) =
+                            (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
+                        && let Ok(arity_usize) = usize::try_from(arity)
+                    {
+                        known_closures.insert(dst, (fid, arity_usize, *env_r));
+                    }
+                }
                 _ => {}
             }
         }

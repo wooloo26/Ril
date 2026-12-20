@@ -59,6 +59,18 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
                 Instruction::RawU64(val) => {
                     raw_u64s.insert(dst, *val);
                 }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Closure,
+                    arguments,
+                } => {
+                    if let [addr_r, arity_r, env_r] = arguments.as_slice()
+                        && let (Some(&fid), Some(&arity)) =
+                            (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
+                        && let Ok(arity_usize) = usize::try_from(arity)
+                    {
+                        known_closures.insert(dst, (fid, arity_usize, *env_r));
+                    }
+                }
                 _ => {}
             }
         }
@@ -241,6 +253,22 @@ pub(crate) fn eliminate_dead_closure_ops(function: &mut Function) -> bool {
                 round_changed = true;
                 changed = true;
             }
+            if let Some(block) = function.blocks.get_mut(bid.0) {
+                let before = block.instructions.len();
+                block.instructions.retain(|(dst, inst)| {
+                    !matches!(
+                        inst,
+                        Instruction::RuntimeCall {
+                            op: RuntimeOp::Closure,
+                            ..
+                        }
+                    ) || used.contains(dst)
+                });
+                if block.instructions.len() != before {
+                    round_changed = true;
+                    changed = true;
+                }
+            }
         }
         if !round_changed {
             break;
@@ -329,6 +357,17 @@ fn callee_has_indirect_call(func: &Function) -> bool {
 fn caller_closure_regs(caller: &Function) -> BTreeSet<Register> {
     let mut closures = BTreeSet::new();
     for block in &caller.blocks {
+        for &(dst, ref inst) in &block.instructions {
+            if matches!(
+                inst,
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Closure,
+                    ..
+                }
+            ) {
+                closures.insert(dst);
+            }
+        }
         if let Some(Terminator::Invoke {
             target: Target::Runtime(RuntimeOp::Closure),
             normal,
@@ -349,6 +388,19 @@ fn is_closure_record_factory(func: &Function) -> bool {
     let mut has_closure = false;
     let mut has_record = false;
     for block in &func.blocks {
+        for (_, inst) in &block.instructions {
+            if let Instruction::RuntimeCall { op, .. } = inst {
+                match op {
+                    RuntimeOp::Closure => has_closure = true,
+                    RuntimeOp::Record1
+                    | RuntimeOp::Record2
+                    | RuntimeOp::Record3
+                    | RuntimeOp::Record4
+                    | RuntimeOp::RecordNew => has_record = true,
+                    _ => {}
+                }
+            }
+        }
         match &block.terminator {
             Some(Terminator::Branch { .. }) => return false,
             Some(Terminator::Invoke { target, .. }) => match target {
@@ -597,6 +649,10 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
         Instruction::StackStore { slot, value } => Instruction::StackStore {
             slot: *slot,
             value: *value,
+        },
+        Instruction::RuntimeCall { op, arguments } => Instruction::RuntimeCall {
+            op: *op,
+            arguments: arguments.clone(),
         },
     }
 }

@@ -180,6 +180,9 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::StackStore { slot, value } => {
             let _ = write!(out, "stack_store s{slot}, r{}", value.0);
         }
+        Instruction::RuntimeCall { op, arguments } => {
+            let _ = write!(out, "call {}({})", op.symbol(), fmt_regs(arguments));
+        }
     }
 }
 

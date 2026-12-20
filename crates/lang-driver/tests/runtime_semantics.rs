@@ -230,13 +230,19 @@ fn find_mir_fn<'a>(program: &'a lang_mir::Program, name: &str) -> Result<&'a Fun
 fn reachable_runtime_calls(func: &Function) -> Vec<&'static str> {
     let mut calls = Vec::new();
     for bid in func.rpo() {
-        if let Some(block) = func.blocks.get(bid.0)
-            && let Some(Terminator::Invoke {
+        if let Some(block) = func.blocks.get(bid.0) {
+            for (_, inst) in &block.instructions {
+                if let lang_mir::Instruction::RuntimeCall { op, .. } = inst {
+                    calls.push(op.symbol());
+                }
+            }
+            if let Some(Terminator::Invoke {
                 target: Target::Runtime(op),
                 ..
             }) = &block.terminator
-        {
-            calls.push(op.symbol());
+            {
+                calls.push(op.symbol());
+            }
         }
     }
     calls

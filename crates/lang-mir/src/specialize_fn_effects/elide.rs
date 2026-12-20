@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use crate::{BlockId, Function, FunctionId, Program, Register, RuntimeOp, Target, Terminator};
+use crate::{
+    BlockId, Function, FunctionId, Instruction, Program, Register, RuntimeOp, Target, Terminator,
+};
 
 use super::{
     EffectSummary,
@@ -293,6 +295,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
 fn eliminate_dead_write_only_arrays(func: &mut Function) {
     let order = func.rpo();
     let mut array_defs: HashMap<Register, (BlockId, BlockId, bool)> = HashMap::new();
+    let mut array_inst_defs: HashMap<Register, (BlockId, usize)> = HashMap::new();
     let mut array_appends: HashMap<Register, Vec<(BlockId, BlockId, bool)>> = HashMap::new();
     let mut bad_uses: HashSet<Register> = HashSet::new();
 
@@ -300,7 +303,16 @@ fn eliminate_dead_write_only_arrays(func: &mut Function) {
         let Some(block) = func.blocks.get(bid.0) else {
             continue;
         };
-        for (_, inst) in &block.instructions {
+        for (inst_idx, &(dst, ref inst)) in block.instructions.iter().enumerate() {
+            if let Instruction::RuntimeCall {
+                op: RuntimeOp::ArrayNew,
+                arguments,
+            } = inst
+                && arguments.is_empty()
+            {
+                array_inst_defs.insert(dst, (bid, inst_idx));
+                continue;
+            }
             inst.visit_reads(|r| {
                 bad_uses.insert(r);
             });
@@ -355,5 +367,20 @@ fn eliminate_dead_write_only_arrays(func: &mut Function) {
             }
         }
         rewrite_to_unit_jump(func, def_bid, def_normal, def_keep);
+    }
+    for (arr_r, (def_bid, inst_idx)) in array_inst_defs {
+        if bad_uses.contains(&arr_r) {
+            continue;
+        }
+        if let Some(appends) = array_appends.get(&arr_r) {
+            for &(app_bid, app_normal, app_keep) in appends {
+                rewrite_to_unit_jump(func, app_bid, app_normal, app_keep);
+            }
+        }
+        if let Some(block) = func.blocks.get_mut(def_bid.0)
+            && let Some((_, inst)) = block.instructions.get_mut(inst_idx)
+        {
+            *inst = Instruction::Handle(0);
+        }
     }
 }

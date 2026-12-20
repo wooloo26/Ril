@@ -249,6 +249,54 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
         let Some(block) = function.blocks.get(bid.0) else {
             continue;
         };
+        for &(dst, ref inst) in &block.instructions {
+            if let Instruction::RuntimeCall { op, arguments } = inst {
+                match (*op, arguments.as_slice()) {
+                    (RuntimeOp::IsTagId, [o, t]) => {
+                        let key = LoadKey::IsTagId(
+                            canon(resolve_reg(&replacements, *o)),
+                            canon(resolve_reg(&replacements, *t)),
+                        );
+                        if let Some(&cached) = avail.get(&key) {
+                            let cached = resolve_reg(&replacements, cached);
+                            replacements.insert(dst, cached);
+                        } else {
+                            avail.insert(key, dst);
+                        }
+                    }
+                    _ => match op.mem_effect() {
+                        MemEffect::Pure => {}
+                        MemEffect::WriteRecord => {
+                            avail.retain(|k, _| {
+                                !matches!(k, LoadKey::RecordGet(..) | LoadKey::RecordGetF64(..))
+                            });
+                        }
+                        MemEffect::WriteF64Array => {
+                            avail.retain(|k, _| !matches!(k, LoadKey::F64ArrayGet(..)));
+                        }
+                        MemEffect::WriteF64ArrayLen => {
+                            avail.retain(|k, _| {
+                                !matches!(k, LoadKey::F64ArrayGet(..) | LoadKey::Len(_))
+                            });
+                        }
+                        MemEffect::WriteArray => {
+                            avail.retain(|k, _| !matches!(k, LoadKey::ArrayGet(..)));
+                        }
+                        MemEffect::WriteArrayLen => {
+                            avail.retain(|k, _| {
+                                !matches!(
+                                    k,
+                                    LoadKey::ArrayGet(..)
+                                        | LoadKey::F64ArrayGet(..)
+                                        | LoadKey::Len(_)
+                                )
+                            });
+                        }
+                        MemEffect::ClobberAll => avail.clear(),
+                    },
+                }
+            }
+        }
         if let Some(Terminator::Invoke {
             target,
             arguments,
@@ -341,7 +389,7 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
         out_avail.insert(bid, avail);
     }
 
-    if rewrites.is_empty() {
+    if rewrites.is_empty() && replacements.is_empty() {
         return false;
     }
 
@@ -1248,7 +1296,9 @@ pub(super) fn eliminate_dead_instructions(function: &mut Function) -> bool {
         };
         let before = block.instructions.len();
         block.instructions.retain(|(reg, inst)| {
-            matches!(inst, Instruction::StackStore { .. }) || used.contains(reg)
+            matches!(inst, Instruction::StackStore { .. })
+                || matches!(inst, Instruction::RuntimeCall { op, .. } if !op.is_dce_safe())
+                || used.contains(reg)
         });
         if block.instructions.len() != before {
             removed = true;

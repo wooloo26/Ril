@@ -448,6 +448,13 @@ fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> Saf
             }
         }
         Instruction::IntUnaryOp { .. } => SafepointKind::Cold,
+        Instruction::RuntimeCall { op, .. } => {
+            if op.may_alloc() {
+                SafepointKind::Hot
+            } else {
+                SafepointKind::None
+            }
+        }
         _ => SafepointKind::None,
     }
 }

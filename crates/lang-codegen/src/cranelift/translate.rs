@@ -338,6 +338,21 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let out = self.emit_int_to_f64(&mut builder, rt, a)?;
                         registers.insert(*result, out);
                     }
+                    Instruction::RuntimeCall { op, arguments } => {
+                        let args: Vec<Value> = arguments
+                            .iter()
+                            .map(|r| reg(&registers, *r))
+                            .collect::<Result<_>>()?;
+                        let out = if *op == RuntimeOp::IsTagId
+                            && let [obj, expected] = args.as_slice()
+                        {
+                            self.emit_inline_is_tag_id(&mut builder, rt, *obj, *expected)?
+                        } else {
+                            self.call_runtime_op(&mut builder, rt, *op, &args)?
+                        };
+                        registers.insert(*result, out);
+                        store_root(&mut builder, root_frame, &root_layout, *result, out);
+                    }
                     _ => {
                         let value = self.instruction(&mut builder, rt, instruction)?;
                         registers.insert(*result, value);
@@ -1272,6 +1287,64 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         }
     }
 
+    fn emit_inline_is_tag_id(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        obj: Value,
+        expected: Value,
+    ) -> Result<Value> {
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I64);
+        builder.set_cold_block(slow_block);
+
+        let has_drafts = builder.ins().load(
+            types::I8,
+            ir::MemFlagsData::trusted(),
+            rt,
+            RT_HAS_DRAFTS_OFF,
+        );
+        let no_drafts = builder.create_block();
+        builder
+            .ins()
+            .brif(has_drafts, slow_block, &[], no_drafts, &[]);
+        builder.switch_to_block(no_drafts);
+        Self::emit_ptr_guard(builder, obj, slow_block);
+        let kind = builder
+            .ins()
+            .load(types::I8, ir::MemFlagsData::trusted(), obj, HDR_KIND_OFF);
+        let is_fast_tag = builder
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, kind, KIND_TAG2);
+        let fast_block = builder.create_block();
+        builder
+            .ins()
+            .brif(is_fast_tag, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let tag32 = builder
+            .ins()
+            .load(types::I32, ir::MemFlagsData::trusted(), obj, HDR_AUX_OFF);
+        let tag64 = builder.ins().uextend(types::I64, tag32);
+        let eq = builder.ins().icmp(IntCC::Equal, tag64, expected);
+        let t = builder.ins().iconst(types::I64, TAG_TRUE);
+        let f = builder.ins().iconst(types::I64, TAG_FALSE);
+        let res = builder.ins().select(eq, t, f);
+        builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+
+        builder.switch_to_block(slow_block);
+        let out = self.call_runtime_op(builder, rt, RuntimeOp::IsTagId, &[obj, expected])?;
+        builder.ins().jump(merge_block, &[BlockArg::Value(out)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for IsTagId"))
+    }
+
     fn emit_int_to_f64(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -1339,7 +1412,10 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::FloatBinOp { .. }
             | Instruction::FloatCmp { .. }
             | Instruction::FloatUnaryOp { .. }
-            | Instruction::IntToF64(_) => Err(diagnostic("missing native incoming parameter")),
+            | Instruction::IntToF64(_)
+            | Instruction::RuntimeCall { .. } => {
+                Err(diagnostic("missing native incoming parameter"))
+            }
             Instruction::ConstSmallInt(number) => {
                 let tagged = (u64::from_ne_bytes(number.to_ne_bytes()) << 1) | 1;
                 Ok(builder

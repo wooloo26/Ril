@@ -74,11 +74,24 @@ impl KnownValues {
                     }
                     _ => {}
                 }
-                inst.visit_reads(|r| {
-                    rec_bad_use.insert(r);
-                    tuple_bad_use.insert(r);
-                    array_bad_use.insert(r);
-                });
+                if let Instruction::RuntimeCall {
+                    op: RuntimeOp::Closure,
+                    arguments,
+                } = inst
+                    && let [addr_r, arity_r, env_r] = arguments.as_slice()
+                {
+                    rec_bad_use.insert(*addr_r);
+                    rec_bad_use.insert(*arity_r);
+                    rec_bad_use.insert(*env_r);
+                    // Passing `env_r` to `lrt_closure` does NOT mutate `env_r`!
+                    array_bad_use.insert(*env_r);
+                } else {
+                    inst.visit_reads(|r| {
+                        rec_bad_use.insert(r);
+                        tuple_bad_use.insert(r);
+                        array_bad_use.insert(r);
+                    });
+                }
             }
             if let Some(term) = &block.terminator {
                 match term {
@@ -164,6 +177,74 @@ impl KnownValues {
             let Some(block) = func.blocks.get(bid.0) else {
                 continue;
             };
+            for &(dst, ref inst) in &block.instructions {
+                let Instruction::RuntimeCall { op, arguments } = inst else {
+                    continue;
+                };
+                match (*op, arguments.as_slice()) {
+                    (RuntimeOp::Closure, [addr_r, arity_r, env_r]) => {
+                        tuple_frozen.insert(*env_r);
+                        if let (Some(&fid), Some(&arity)) =
+                            (fn_addrs.get(addr_r), const_u64.get(arity_r))
+                            && let Ok(arity_usize) = usize::try_from(arity)
+                        {
+                            known_closures.insert(dst, (fid, arity_usize, *env_r));
+                        }
+                    }
+                    (RuntimeOp::Tuple1, [v0]) if !tuple_bad_use.contains(&dst) => {
+                        tuple_slots.insert(dst, vec![Some(*v0)]);
+                    }
+                    (RuntimeOp::Tuple2, [v0, v1]) if !tuple_bad_use.contains(&dst) => {
+                        tuple_slots.insert(dst, vec![Some(*v0), Some(*v1)]);
+                    }
+                    (RuntimeOp::Tuple3, [v0, v1, v2]) if !tuple_bad_use.contains(&dst) => {
+                        tuple_slots.insert(dst, vec![Some(*v0), Some(*v1), Some(*v2)]);
+                    }
+                    (RuntimeOp::Tuple4, [v0, v1, v2, v3]) if !tuple_bad_use.contains(&dst) => {
+                        tuple_slots.insert(dst, vec![Some(*v0), Some(*v1), Some(*v2), Some(*v3)]);
+                    }
+                    (RuntimeOp::TupleNew, [len_r]) if !tuple_bad_use.contains(&dst) => {
+                        if let Some(&len) = const_u64.get(len_r)
+                            && let Ok(len_usize) = usize::try_from(len)
+                            && len_usize <= 64
+                        {
+                            tuple_slots.insert(dst, vec![None; len_usize]);
+                        }
+                    }
+                    (RuntimeOp::ArrayNew, []) if !array_bad_use.contains(&dst) => {
+                        array_items.insert(dst, Vec::new());
+                    }
+                    (RuntimeOp::Record1, [_shape, v0])
+                        if !rec_bad_use.contains(&dst) && !rec_set_blocks.contains_key(&dst) =>
+                    {
+                        record_fields.insert(dst, vec![Some(*v0)]);
+                    }
+                    (RuntimeOp::Record2, [_shape, v0, v1])
+                        if !rec_bad_use.contains(&dst) && !rec_set_blocks.contains_key(&dst) =>
+                    {
+                        record_fields.insert(dst, vec![Some(*v0), Some(*v1)]);
+                    }
+                    (RuntimeOp::Record3, [_shape, v0, v1, v2])
+                        if !rec_bad_use.contains(&dst) && !rec_set_blocks.contains_key(&dst) =>
+                    {
+                        record_fields.insert(dst, vec![Some(*v0), Some(*v1), Some(*v2)]);
+                    }
+                    (RuntimeOp::Record4, [_shape, v0, v1, v2, v3])
+                        if !rec_bad_use.contains(&dst) && !rec_set_blocks.contains_key(&dst) =>
+                    {
+                        record_fields.insert(dst, vec![Some(*v0), Some(*v1), Some(*v2), Some(*v3)]);
+                    }
+                    (RuntimeOp::RecordNew, [_shape, len_r]) if !rec_bad_use.contains(&dst) => {
+                        if let Some(&len) = const_u64.get(len_r)
+                            && let Ok(len_usize) = usize::try_from(len)
+                            && len_usize <= 64
+                        {
+                            record_fields.insert(dst, vec![None; len_usize]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let Some(Terminator::Invoke {
                 target: Target::Runtime(op),
                 arguments,

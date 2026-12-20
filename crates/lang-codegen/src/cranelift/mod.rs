@@ -314,6 +314,15 @@ pub fn cgu_fingerprint(
                         h.update((*slot as u64).to_le_bytes());
                         h.update((value.0 as u64).to_le_bytes());
                     }
+                    Instruction::RuntimeCall { op, arguments } => {
+                        h.update([26]);
+                        h.update(op.symbol().as_bytes());
+                        h.update([0]);
+                        h.update((arguments.len() as u64).to_le_bytes());
+                        for a in arguments {
+                            h.update((a.0 as u64).to_le_bytes());
+                        }
+                    }
                 }
             }
             match &block.terminator {

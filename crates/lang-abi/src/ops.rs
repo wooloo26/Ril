@@ -144,6 +144,34 @@ macro_rules! define_runtime_ops {
             pub const fn inline_kind(self) -> InlineKind {
                 self.meta().inline
             }
+
+            /// Returns `true` when this runtime op is emitted as a straight-line MIR
+            /// `Instruction::RuntimeCall` instead of a block-splitting `Terminator::Invoke`.
+            ///
+            /// Handler-frame delimiters (`HandlerPushFn`, `HandlerPop`, `HandlerLeaveFn`) remain
+            /// `Terminator::Invoke` so `specialize_fn_effects` can track handler regions by block.
+            pub const fn is_straight_line(self) -> bool {
+                self.is_nounwind()
+                    && !matches!(
+                        self,
+                        Self::Create
+                            | Self::Finish
+                            | Self::CleanupEnter
+                            | Self::CleanupLeave
+                            | Self::WriteBarrier
+                            | Self::RegisterShape
+                            | Self::RegisterTag
+                            | Self::HandlerPushFn
+                            | Self::HandlerPop
+                            | Self::HandlerLeaveFn
+                    )
+            }
+
+            /// Returns `true` when an unused straight-line `Instruction::RuntimeCall` of this op
+            /// has no observable side effects and may be removed by dead-code elimination.
+            pub const fn is_dce_safe(self) -> bool {
+                self.is_straight_line() && matches!(self.mem_effect(), MemEffect::Pure)
+            }
         }
     };
 }

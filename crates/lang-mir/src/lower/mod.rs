@@ -487,6 +487,38 @@ impl<'a> Builder<'_, 'a> {
             Instruction::Bytes(_) | Instruction::StaticBytes(_) => MirTy::Bytes,
             Instruction::IntBinOp { op, .. } => op.result_ty(),
             Instruction::IntUnaryOp { .. } | Instruction::StackLoad(_) => MirTy::Any,
+            Instruction::RuntimeCall { op, .. } => match op {
+                RuntimeOp::IsTagId => MirTy::Bool,
+                RuntimeOp::F64Literal => MirTy::F64,
+                RuntimeOp::F64RemRaw => MirTy::RawF64,
+                RuntimeOp::ArrayNew | RuntimeOp::F64ArrayNew => MirTy::Array,
+                RuntimeOp::MapNew => MirTy::Map,
+                RuntimeOp::Closure => MirTy::Closure,
+                RuntimeOp::Tag1
+                | RuntimeOp::Tag2
+                | RuntimeOp::Tag3
+                | RuntimeOp::Tag4
+                | RuntimeOp::TagNNew => MirTy::Sum,
+                RuntimeOp::Record0
+                | RuntimeOp::Record1
+                | RuntimeOp::Record2
+                | RuntimeOp::Record3
+                | RuntimeOp::Record4
+                | RuntimeOp::RecordNew
+                | RuntimeOp::Tuple1
+                | RuntimeOp::Tuple2
+                | RuntimeOp::Tuple3
+                | RuntimeOp::Tuple4
+                | RuntimeOp::TupleNew => MirTy::Obj,
+                RuntimeOp::Print | RuntimeOp::Eprint | RuntimeOp::TimeSleepMs => MirTy::Unit,
+                _ => {
+                    if op.meta().ret == AbiTy::F64 {
+                        MirTy::RawF64
+                    } else {
+                        MirTy::Any
+                    }
+                }
+            },
         }
     }
 
@@ -573,6 +605,9 @@ impl<'a> Builder<'_, 'a> {
     }
 
     fn runtime(&mut self, op: RuntimeOp, arguments: Vec<Register>) -> Register {
+        if op.is_straight_line() {
+            return self.instruction(Instruction::RuntimeCall { op, arguments });
+        }
         let result = self.invoke(Target::Runtime(op), arguments, false);
         if op == RuntimeOp::ClosureAddress
             && let Some(ty) = self.function.reg_types.get_mut(result.0)

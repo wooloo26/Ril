@@ -331,6 +331,54 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                         ),
                     ));
                 }
+                Instruction::RuntimeCall { op, arguments } => {
+                    if !op.is_nounwind() {
+                        return Err(err(
+                            function,
+                            format!("Instruction::RuntimeCall {} must be nounwind", op.symbol()),
+                        ));
+                    }
+                    let meta = op.meta();
+                    if arguments.len() != meta.params.len() {
+                        return Err(err(
+                            function,
+                            format!(
+                                "runtime call {} expects {} args, got {}",
+                                meta.symbol,
+                                meta.params.len(),
+                                arguments.len()
+                            ),
+                        ));
+                    }
+                    for (&arg, &expected_ty) in arguments.iter().zip(meta.params) {
+                        let expect_f64 = expected_ty == AbiTy::F64;
+                        if is_raw_f64(arg) != expect_f64 {
+                            return Err(err(
+                                function,
+                                format!(
+                                    "runtime call {} arg {:?} RawF64={} mismatches ABI {:?}",
+                                    meta.symbol,
+                                    arg,
+                                    is_raw_f64(arg),
+                                    expected_ty
+                                ),
+                            ));
+                        }
+                    }
+                    let expect_ret_f64 = meta.ret == AbiTy::F64;
+                    if is_raw_f64(*dst) != expect_ret_f64 {
+                        return Err(err(
+                            function,
+                            format!(
+                                "runtime call {} result {:?} RawF64={} mismatches ABI {:?}",
+                                meta.symbol,
+                                dst,
+                                is_raw_f64(*dst),
+                                meta.ret
+                            ),
+                        ));
+                    }
+                }
                 _ => {}
             }
             let mut read_err = None;

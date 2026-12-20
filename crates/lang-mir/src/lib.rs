@@ -450,6 +450,10 @@ pub enum Instruction {
         slot: usize,
         value: Register,
     },
+    RuntimeCall {
+        op: RuntimeOp,
+        arguments: Vec<Register>,
+    },
 }
 
 impl Instruction {
@@ -469,6 +473,11 @@ impl Instruction {
             | Self::FloatCmp { left, right, .. } => {
                 visit(*left);
                 visit(*right);
+            }
+            Self::RuntimeCall { arguments, .. } => {
+                for &arg in arguments {
+                    visit(arg);
+                }
             }
             Self::Handle(_)
             | Self::ConstSmallInt(_)
@@ -502,6 +511,11 @@ impl Instruction {
             | Self::FloatCmp { left, right, .. } => {
                 remap(left);
                 remap(right);
+            }
+            Self::RuntimeCall { arguments, .. } => {
+                for arg in arguments {
+                    remap(arg);
+                }
             }
             Self::Handle(_)
             | Self::ConstSmallInt(_)
