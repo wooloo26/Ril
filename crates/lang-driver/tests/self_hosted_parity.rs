@@ -6,10 +6,18 @@ use std::{
     process::{Command, Stdio},
 };
 
-use lang_source::span::{FileId, SourceFile};
+use lang_source::span::{FileId, SourceFile, Span};
 use lang_syntax::{
     lexer,
     parser::{self, FileKind},
+    syntax::{
+        Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail, GenericArg,
+        GenericParam, GuardArm, Handler, ImportTarget, InTarget, Literal, LiteralKind, Member,
+        Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId, RecordRest,
+        RefinementPred, RepVisibility, ResourceKind, Signature, StateKind, StmtId, StmtKind,
+        Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId, TypeKind, Variant,
+        Visibility, WhereProof,
+    },
 };
 
 fn repo_root() -> PathBuf {
@@ -29,9 +37,1272 @@ fn kind_arg(kind: FileKind) -> &'static str {
     }
 }
 
+/// Canonical dual-lane 32-bit FNV-1a structural AST hasher matching `compiler/src/ast/hash.ril`.
+struct AstHasher {
+    h1: u64,
+    h2: u64,
+}
+
+impl AstHasher {
+    const MASK: u64 = 0xFFFF_FFFF;
+
+    const fn new() -> Self {
+        Self {
+            h1: 2_166_136_261,
+            h2: 3_326_293_297,
+        }
+    }
+
+    fn finish(self) -> String {
+        format!("{}_{}", self.h1, self.h2)
+    }
+
+    fn mix(&mut self, x: usize) {
+        let v = (x as u64) & Self::MASK;
+        self.h1 = ((self.h1 ^ v).wrapping_mul(16_777_619)) & Self::MASK;
+        self.h2 = ((self.h2 ^ v).wrapping_mul(33_554_467)) & Self::MASK;
+    }
+
+    fn mix_bool(&mut self, b: bool) {
+        self.mix(usize::from(b));
+    }
+
+    fn mix_str(&mut self, s: &str) {
+        let raw = s.as_bytes();
+        self.mix(raw.len());
+        for &b in raw {
+            self.mix(usize::from(b));
+        }
+    }
+
+    fn mix_span(&mut self, sp: Span) {
+        self.mix(sp.start);
+        self.mix(sp.end);
+    }
+
+    fn mix_name(&mut self, name: &Name) {
+        self.mix_str(&name.value);
+        self.mix_span(name.span);
+    }
+
+    fn mix_opt_name(&mut self, opt: Option<&Name>) {
+        match opt {
+            Some(n) => {
+                self.mix(1);
+                self.mix_name(n);
+            }
+            None => self.mix(0),
+        }
+    }
+
+    fn mix_vis(&mut self, v: Visibility) {
+        self.mix(match v {
+            Visibility::Private => 0,
+            Visibility::Package => 1,
+            Visibility::Public => 2,
+        });
+    }
+
+    fn mix_rep_vis(&mut self, v: RepVisibility) {
+        self.mix(match v {
+            RepVisibility::Transparent => 0,
+            RepVisibility::Package => 1,
+            RepVisibility::Sub => 2,
+        });
+    }
+
+    fn mix_mode(&mut self, m: Mode) {
+        self.mix(match m {
+            Mode::Plain => 0,
+            Mode::Ref => 1,
+            Mode::Mut => 2,
+            Mode::Shared => 3,
+            Mode::New => 4,
+            Mode::Via => 5,
+            Mode::Infer => 6,
+        });
+    }
+
+    fn mix_state_kind(&mut self, k: StateKind) {
+        self.mix(match k {
+            StateKind::Share => 0,
+            StateKind::Capture => 1,
+            StateKind::Environment => 2,
+            StateKind::Return => 3,
+        });
+    }
+
+    fn mix_type_kind(&mut self, k: TypeKind) {
+        self.mix(match k {
+            TypeKind::Alias => 0,
+            TypeKind::Nominal => 1,
+        });
+    }
+
+    fn mix_literal(&mut self, lit: &Literal) {
+        self.mix(match lit.kind {
+            LiteralKind::Bool => 0,
+            LiteralKind::Int => 1,
+            LiteralKind::Char => 2,
+            LiteralKind::F64 => 3,
+            LiteralKind::String => 4,
+            LiteralKind::RawString => 5,
+            LiteralKind::Bytes => 6,
+            LiteralKind::RawBytes => 7,
+        });
+        self.mix_str(&lit.text);
+    }
+
+    fn hash_path(&mut self, ast: &Ast, p: &AstPath) {
+        self.mix_span(p.span);
+        self.mix(p.segments.len());
+        for seg in &p.segments {
+            self.mix_name(&seg.name);
+            self.mix(seg.arguments.len());
+            for arg in &seg.arguments {
+                self.hash_generic_arg(ast, arg);
+            }
+        }
+    }
+
+    fn hash_paths(&mut self, ast: &Ast, paths: &[AstPath]) {
+        self.mix(paths.len());
+        for p in paths {
+            self.hash_path(ast, p);
+        }
+    }
+
+    fn hash_opt_path(&mut self, ast: &Ast, opt: Option<&AstPath>) {
+        match opt {
+            Some(p) => {
+                self.mix(1);
+                self.hash_path(ast, p);
+            }
+            None => self.mix(0),
+        }
+    }
+
+    fn hash_opt_expr(&mut self, ast: &Ast, opt: Option<ExprId>) {
+        match opt {
+            Some(id) => {
+                self.mix(1);
+                self.hash_expr(ast, id);
+            }
+            None => self.mix(0),
+        }
+    }
+
+    fn hash_opt_ty(&mut self, ast: &Ast, opt: Option<TypeId>) {
+        match opt {
+            Some(id) => {
+                self.mix(1);
+                self.hash_ty(ast, id);
+            }
+            None => self.mix(0),
+        }
+    }
+
+    fn hash_opt_pat(&mut self, ast: &Ast, opt: Option<PatternId>) {
+        match opt {
+            Some(id) => {
+                self.mix(1);
+                self.hash_pat(ast, id);
+            }
+            None => self.mix(0),
+        }
+    }
+
+    fn hash_exprs(&mut self, ast: &Ast, xs: &[ExprId]) {
+        self.mix(xs.len());
+        for &id in xs {
+            self.hash_expr(ast, id);
+        }
+    }
+
+    fn hash_tys(&mut self, ast: &Ast, xs: &[TypeId]) {
+        self.mix(xs.len());
+        for &id in xs {
+            self.hash_ty(ast, id);
+        }
+    }
+
+    fn hash_pats(&mut self, ast: &Ast, xs: &[PatternId]) {
+        self.mix(xs.len());
+        for &id in xs {
+            self.hash_pat(ast, id);
+        }
+    }
+
+    fn hash_stmts(&mut self, ast: &Ast, xs: &[StmtId]) {
+        self.mix(xs.len());
+        for &id in xs {
+            self.hash_stmt(ast, id);
+        }
+    }
+
+    fn hash_storage(&mut self, ast: &Ast, st: &Storage) {
+        self.mix_bool(st.variable);
+        self.mix_mode(st.mode);
+        self.hash_opt_path(ast, st.slot_path.as_ref());
+        self.hash_opt_path(ast, st.mode_path.as_ref());
+        self.hash_opt_expr(ast, st.slot_expr);
+        self.hash_opt_expr(ast, st.access_expr);
+        self.mix_bool(st.bind_slot);
+        self.mix_bool(st.bind_mode);
+    }
+
+    fn hash_generic_arg(&mut self, ast: &Ast, arg: &GenericArg) {
+        match arg {
+            GenericArg::Type(t) => {
+                self.mix(1);
+                self.hash_ty(ast, *t);
+            }
+            GenericArg::Value(e) => {
+                self.mix(2);
+                self.hash_expr(ast, *e);
+            }
+            GenericArg::Mode(st) => {
+                self.mix(3);
+                self.hash_storage(ast, st);
+            }
+            GenericArg::Effect(paths, sp) => {
+                self.mix(4);
+                self.hash_paths(ast, paths);
+                self.mix_span(*sp);
+            }
+        }
+    }
+
+    fn hash_generic_params(&mut self, ast: &Ast, params: &[GenericParam]) {
+        self.mix(params.len());
+        for gp in params {
+            self.mix_name(&gp.name);
+            self.mix_bool(gp.is_effect);
+            self.mix_bool(gp.direct_only);
+            self.hash_tys(ast, &gp.bound);
+            self.hash_paths(ast, &gp.guards);
+            match &gp.default {
+                Some(d) => {
+                    self.mix(1);
+                    self.hash_generic_arg(ast, d);
+                }
+                None => self.mix(0),
+            }
+        }
+    }
+
+    fn hash_args(&mut self, ast: &Ast, args: &[Argument]) {
+        self.mix(args.len());
+        for a in args {
+            self.mix_opt_name(a.name.as_ref());
+            self.mix_mode(a.mode);
+            self.hash_expr(ast, a.value);
+        }
+    }
+
+    fn hash_params(&mut self, ast: &Ast, params: &[Parameter]) {
+        self.mix(params.len());
+        for p in params {
+            self.mix_opt_name(p.name.as_ref());
+            self.hash_opt_pat(ast, p.pattern);
+            self.mix_bool(p.is_meta);
+            self.mix_mode(p.mode);
+            self.hash_opt_ty(ast, p.ty);
+            self.hash_paths(ast, &p.guards);
+            self.hash_opt_expr(ast, p.default);
+        }
+    }
+
+    fn hash_obligations(&mut self, ast: &Ast, ob: &Obligations) {
+        self.hash_paths(ast, &ob.effects);
+        self.mix_bool(ob.open_effects);
+        self.mix_bool(ob.direct_open_effects);
+        self.mix(ob.state.len());
+        for cl in &ob.state {
+            self.mix_state_kind(cl.kind);
+            self.mix_span(cl.span);
+            self.mix(cl.bindings.len());
+            for (s, p) in &cl.bindings {
+                self.hash_storage(ast, s);
+                self.hash_path(ast, p);
+            }
+        }
+        self.mix_bool(ob.open_state);
+    }
+
+    fn hash_refinement_pred(&mut self, ast: &Ast, pred: &RefinementPred) {
+        match pred {
+            RefinementPred::Named(p) => {
+                self.mix(1);
+                self.hash_path(ast, p);
+            }
+            RefinementPred::Expr(e) => {
+                self.mix(2);
+                self.hash_expr(ast, *e);
+            }
+            RefinementPred::Lambda { param, body, span } => {
+                self.mix(3);
+                self.mix_name(param);
+                self.hash_expr(ast, *body);
+                self.mix_span(*span);
+            }
+            RefinementPred::Range {
+                start,
+                end,
+                inclusive,
+                span,
+            } => {
+                self.mix(4);
+                self.hash_opt_expr(ast, *start);
+                self.hash_opt_expr(ast, *end);
+                self.mix_bool(*inclusive);
+                self.mix_span(*span);
+            }
+        }
+    }
+
+    fn hash_where_proofs(&mut self, ast: &Ast, proofs: &[WhereProof]) {
+        self.mix(proofs.len());
+        for wp in proofs {
+            self.mix_bool(wp.is_exit);
+            self.hash_refinement_pred(ast, &wp.pred);
+            self.mix_span(wp.span);
+        }
+    }
+
+    fn hash_signature(&mut self, ast: &Ast, sig: &Signature) {
+        self.mix_bool(sig.is_ctl);
+        self.hash_params(ast, &sig.params);
+        self.hash_obligations(ast, &sig.obligations);
+        self.mix_mode(sig.result_mode);
+        self.mix(sig.result_sources.len());
+        for src in &sig.result_sources {
+            self.mix_name(src);
+        }
+        self.hash_opt_ty(ast, sig.result);
+        self.hash_paths(ast, &sig.guards);
+        self.hash_where_proofs(ast, &sig.where_proofs);
+    }
+
+    fn hash_handler(&mut self, ast: &Ast, hd: &Handler) {
+        self.mix_bool(hd.is_ctl);
+        self.hash_path(ast, &hd.operation);
+        self.mix_mode(hd.mode);
+        self.hash_expr(ast, hd.value);
+    }
+
+    fn hash_member(&mut self, ast: &Ast, m: &Member) {
+        match m {
+            Member::Name(n) => {
+                self.mix(1);
+                self.mix_name(n);
+            }
+            Member::Index(n) => {
+                self.mix(2);
+                self.mix_name(n);
+            }
+            Member::Computed(e) => {
+                self.mix(3);
+                self.hash_expr(ast, *e);
+            }
+        }
+    }
+
+    fn hash_condition(&mut self, ast: &Ast, cond: &Condition) {
+        self.mix_span(cond.span);
+        self.mix(cond.items.len());
+        for item in &cond.items {
+            match item {
+                ConditionItem::Expr(e) => {
+                    self.mix(1);
+                    self.hash_expr(ast, *e);
+                }
+                ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    span,
+                } => {
+                    self.mix(2);
+                    self.mix_mode(*mode);
+                    self.hash_pat(ast, *pattern);
+                    self.hash_expr(ast, *value);
+                    self.mix_span(*span);
+                }
+            }
+        }
+    }
+
+    fn hash_type_field(&mut self, ast: &Ast, f: &TypeField) {
+        self.mix_name(&f.name);
+        self.mix_rep_vis(f.visibility);
+        self.hash_storage(ast, &f.storage);
+        self.hash_ty(ast, f.ty);
+        self.hash_opt_expr(ast, f.default);
+        self.hash_exprs(ast, &f.attrs);
+        self.mix_bool(f.is_method);
+    }
+
+    fn hash_stmt(&mut self, ast: &Ast, id: StmtId) {
+        let node = ast.stmt(id);
+        self.mix_span(node.span);
+        let st = &node.value;
+        self.mix_vis(st.visibility);
+        self.hash_exprs(ast, &st.attrs);
+        match &st.kind {
+            StmtKind::Function(f) => {
+                self.mix(1);
+                self.mix_name(&f.name);
+                self.mix_bool(f.is_meta);
+                self.hash_generic_params(ast, &f.generics);
+                self.hash_signature(ast, &f.signature);
+                self.hash_stmts(ast, &f.helpers);
+                self.hash_opt_expr(ast, f.body);
+            }
+            StmtKind::Type(td) => {
+                self.mix(2);
+                self.mix_name(&td.name);
+                self.mix_type_kind(td.kind);
+                self.mix_rep_vis(td.rep_vis);
+                self.mix_bool(td.is_linear);
+                self.mix_bool(td.is_let);
+                self.hash_generic_params(ast, &td.generics);
+                match &td.definition {
+                    TypeDefinition::Data(t) => {
+                        self.mix(1);
+                        self.hash_ty(ast, *t);
+                    }
+                    TypeDefinition::Function(ps, body) => {
+                        self.mix(2);
+                        self.hash_generic_params(ast, ps);
+                        self.hash_expr(ast, *body);
+                    }
+                    TypeDefinition::BuiltinFunction(ps, ret) => {
+                        self.mix(3);
+                        self.hash_generic_params(ast, ps);
+                        self.hash_ty(ast, *ret);
+                    }
+                    TypeDefinition::Sum(vs) => {
+                        self.mix(4);
+                        self.mix(vs.len());
+                        for v in vs {
+                            match v {
+                                Variant::Constructor {
+                                    name,
+                                    payload,
+                                    attrs,
+                                } => {
+                                    self.mix(1);
+                                    self.mix_name(name);
+                                    match payload {
+                                        Some(ts) => {
+                                            self.mix(1);
+                                            self.hash_tys(ast, ts);
+                                        }
+                                        None => self.mix(0),
+                                    }
+                                    self.hash_exprs(ast, attrs);
+                                }
+                                Variant::Spread(t) => {
+                                    self.mix(2);
+                                    self.hash_ty(ast, *t);
+                                }
+                            }
+                        }
+                    }
+                    TypeDefinition::Unit => self.mix(5),
+                    TypeDefinition::Sealed => self.mix(6),
+                }
+                self.hash_paths(ast, &td.guards);
+            }
+            StmtKind::Effect {
+                name,
+                generics,
+                operations,
+                spreads,
+            } => {
+                self.mix(3);
+                self.mix_name(name);
+                self.hash_generic_params(ast, generics);
+                self.hash_stmts(ast, operations);
+                self.hash_tys(ast, spreads);
+            }
+            StmtKind::Sub { name, items } => {
+                self.mix(4);
+                self.mix_name(name);
+                self.hash_stmts(ast, items);
+            }
+            StmtKind::Import(imp) => {
+                self.mix(5);
+                match &imp.file {
+                    Some(fs) => {
+                        self.mix(1);
+                        self.mix(fs.len());
+                        for f in fs {
+                            self.mix_name(f);
+                        }
+                    }
+                    None => self.mix(0),
+                }
+                self.mix(imp.modules.len());
+                for m in &imp.modules {
+                    self.mix_name(m);
+                }
+                match &imp.target {
+                    ImportTarget::Module(alias) => {
+                        self.mix(1);
+                        self.mix_opt_name(alias.as_ref());
+                    }
+                    ImportTarget::Items(items) => {
+                        self.mix(2);
+                        self.mix(items.len());
+                        for (n, a) in items {
+                            self.mix_name(n);
+                            self.mix_opt_name(a.as_ref());
+                        }
+                    }
+                    ImportTarget::Glob => self.mix(3),
+                }
+            }
+            StmtKind::Resource(r) => {
+                self.mix(6);
+                self.mix_str(&r.path_raw);
+                self.mix_span(r.path_span);
+                self.mix_name(&r.name);
+                self.mix(match r.kind {
+                    ResourceKind::Str => 0,
+                    ResourceKind::Bytes => 1,
+                });
+            }
+            StmtKind::Binding(b) => {
+                self.mix(7);
+                self.hash_storage(ast, &b.storage);
+                self.hash_pat(ast, b.pattern);
+                self.hash_opt_ty(ast, b.ty);
+                self.hash_paths(ast, &b.guards);
+                self.hash_opt_expr(ast, b.value);
+                self.hash_opt_expr(ast, b.fallback);
+                self.mix_bool(b.is_meta);
+            }
+            StmtKind::Defer(e) => {
+                self.mix(8);
+                self.hash_expr(ast, *e);
+            }
+            StmtKind::With(hd) => {
+                self.mix(9);
+                self.hash_handler(ast, hd);
+            }
+            StmtKind::WithExpr { expr, desugared } => {
+                self.mix(10);
+                self.hash_expr(ast, *expr);
+                self.hash_expr(ast, *desugared);
+            }
+            StmtKind::Expr(e) => {
+                self.mix(11);
+                self.hash_expr(ast, *e);
+            }
+            StmtKind::Error => self.mix(12),
+        }
+    }
+
+    fn hash_ty(&mut self, ast: &Ast, id: TypeId) {
+        let node = ast.ty(id);
+        self.mix_span(node.span);
+        match &node.value {
+            Type::PatternBinding(n) => {
+                self.mix(1);
+                self.mix_name(n);
+            }
+            Type::PatternWildcard => self.mix(2),
+            Type::PatternLiteral(l) => {
+                self.mix(3);
+                self.mix_literal(l);
+            }
+            Type::Named(p) => {
+                self.mix(4);
+                self.hash_path(ast, p);
+            }
+            Type::Unit => self.mix(5),
+            Type::Tuple(elems) => {
+                self.mix(6);
+                self.mix(elems.len());
+                for (st, t) in elems {
+                    self.hash_storage(ast, st);
+                    self.hash_ty(ast, *t);
+                }
+            }
+            Type::TupleAny => self.mix(7),
+            Type::Array(st, t) => {
+                self.mix(8);
+                self.hash_storage(ast, st);
+                self.hash_ty(ast, *t);
+            }
+            Type::Map(k, st, v) => {
+                self.mix(9);
+                self.hash_ty(ast, *k);
+                self.hash_storage(ast, st);
+                self.hash_ty(ast, *v);
+            }
+            Type::Result(ok_t, err_t) => {
+                self.mix(10);
+                self.hash_ty(ast, *ok_t);
+                self.hash_ty(ast, *err_t);
+            }
+            Type::Option(t) => {
+                self.mix(11);
+                self.hash_ty(ast, *t);
+            }
+            Type::Record { fields, tail } => {
+                self.mix(12);
+                self.mix(fields.len());
+                for f in fields {
+                    self.hash_type_field(ast, f);
+                }
+                match tail {
+                    Some(FieldTail::Open) => self.mix(1),
+                    Some(FieldTail::Named(n)) => {
+                        self.mix(2);
+                        self.mix_name(n);
+                    }
+                    None => self.mix(0),
+                }
+            }
+            Type::Mapped {
+                storage,
+                pattern,
+                iterable,
+                field,
+            } => {
+                self.mix(13);
+                self.hash_storage(ast, storage);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *iterable);
+                self.hash_ty(ast, *field);
+            }
+            Type::MappedTuple {
+                storage,
+                pattern,
+                iterable,
+                elem,
+            } => {
+                self.mix(14);
+                self.hash_storage(ast, storage);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *iterable);
+                self.hash_ty(ast, *elem);
+            }
+            Type::Callable(sig) => {
+                self.mix(15);
+                self.hash_signature(ast, sig);
+            }
+            Type::TypeFn {
+                any_params,
+                params,
+                result,
+            } => {
+                self.mix(16);
+                self.mix_bool(*any_params);
+                self.hash_tys(ast, params);
+                self.hash_ty(ast, *result);
+            }
+            Type::CallablePattern {
+                is_ctl,
+                any_params,
+                params,
+                obligations,
+                result_mode,
+                result,
+            } => {
+                self.mix(17);
+                self.mix_bool(*is_ctl);
+                self.mix_bool(*any_params);
+                self.mix(params.len());
+                for (m, t) in params {
+                    self.mix_mode(*m);
+                    self.hash_ty(ast, *t);
+                }
+                self.hash_obligations(ast, obligations);
+                match result_mode {
+                    Some(m) => {
+                        self.mix(1);
+                        self.mix_mode(*m);
+                    }
+                    None => self.mix(0),
+                }
+                self.hash_ty(ast, *result);
+            }
+            Type::Unquote(e) => {
+                self.mix(18);
+                self.hash_expr(ast, *e);
+            }
+            Type::Project { base, field } => {
+                self.mix(19);
+                self.hash_ty(ast, *base);
+                self.hash_member(ast, field);
+            }
+            Type::Raw(t) => {
+                self.mix(20);
+                self.hash_ty(ast, *t);
+            }
+            Type::NominalPattern { outer, payload } => {
+                self.mix(21);
+                self.mix_opt_name(outer.as_ref());
+                self.hash_ty(ast, *payload);
+            }
+            Type::SumPattern {
+                outer,
+                variants,
+                rest,
+            } => {
+                self.mix(22);
+                self.mix_opt_name(outer.as_ref());
+                self.mix(variants.len());
+                for v in variants {
+                    self.mix_name(&v.name);
+                    match &v.payload {
+                        Some(ts) => {
+                            self.mix(1);
+                            self.hash_tys(ast, ts);
+                        }
+                        None => self.mix(0),
+                    }
+                }
+                self.mix_bool(*rest);
+            }
+            Type::TypeSet(ts) => {
+                self.mix(23);
+                self.hash_tys(ast, ts);
+            }
+            Type::Refined(base, preds) => {
+                self.mix(24);
+                self.hash_opt_ty(ast, *base);
+                self.mix(preds.len());
+                for pred in preds {
+                    self.hash_refinement_pred(ast, pred);
+                }
+            }
+            Type::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.mix(25);
+                self.hash_opt_expr(ast, *start);
+                self.hash_opt_expr(ast, *end);
+                self.mix_bool(*inclusive);
+            }
+            Type::SizedArray { storage, len, elem } => {
+                self.mix(26);
+                self.hash_storage(ast, storage);
+                match len {
+                    ArrayLen::Expr(e) => {
+                        self.mix(1);
+                        self.hash_expr(ast, *e);
+                    }
+                    ArrayLen::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        self.mix(2);
+                        self.hash_opt_expr(ast, *start);
+                        self.hash_opt_expr(ast, *end);
+                        self.mix_bool(*inclusive);
+                    }
+                    ArrayLen::PatternBinding(n) => {
+                        self.mix(3);
+                        self.mix_name(n);
+                    }
+                    ArrayLen::PatternWildcard => self.mix(4),
+                }
+                self.hash_ty(ast, *elem);
+            }
+            Type::Literal(l) => {
+                self.mix(27);
+                self.mix_literal(l);
+            }
+            Type::StaticExpr(e) => {
+                self.mix(28);
+                self.hash_expr(ast, *e);
+            }
+        }
+    }
+
+    fn hash_expr(&mut self, ast: &Ast, id: ExprId) {
+        let node = ast.expr(id);
+        self.mix_span(node.span);
+        self.mix_bool(ast.is_grouped(id));
+        self.mix_bool(ast.is_synthetic(id));
+        match &node.value {
+            Expr::Path(p) => {
+                self.mix(1);
+                self.hash_path(ast, p);
+            }
+            Expr::Unit => self.mix(2),
+            Expr::Literal(l) => {
+                self.mix(3);
+                self.mix_literal(l);
+            }
+            Expr::Interpolated(parts) => {
+                self.mix(4);
+                self.mix(parts.len());
+                for part in parts {
+                    match part {
+                        StringPart::Text(s) => {
+                            self.mix(1);
+                            self.mix_str(s);
+                        }
+                        StringPart::Interpolation(e) => {
+                            self.mix(2);
+                            self.hash_expr(ast, *e);
+                        }
+                    }
+                }
+            }
+            Expr::Block {
+                statements,
+                helpers,
+            } => {
+                self.mix(5);
+                self.hash_stmts(ast, statements);
+                self.hash_stmts(ast, helpers);
+            }
+            Expr::With {
+                handlers,
+                statements,
+                helpers,
+            } => {
+                self.mix(6);
+                self.mix(handlers.len());
+                for hd in handlers {
+                    self.hash_handler(ast, hd);
+                }
+                self.hash_stmts(ast, statements);
+                self.hash_stmts(ast, helpers);
+            }
+            Expr::Derive {
+                base,
+                draft,
+                body,
+                shorthand,
+                pipe_span,
+            } => {
+                self.mix(7);
+                self.hash_expr(ast, *base);
+                self.mix_name(draft);
+                self.hash_expr(ast, *body);
+                self.mix_bool(*shorthand);
+                self.mix_bool(pipe_span.is_some());
+            }
+            Expr::Unary { op, value } => {
+                self.mix(8);
+                self.mix_name(op);
+                self.hash_expr(ast, *value);
+            }
+            Expr::Binary { op, left, right } => {
+                self.mix(9);
+                self.mix_name(op);
+                self.hash_expr(ast, *left);
+                self.hash_expr(ast, *right);
+            }
+            Expr::Cast { value, target } => {
+                self.mix(10);
+                self.hash_expr(ast, *value);
+                self.hash_ty(ast, *target);
+            }
+            Expr::Pipeline {
+                value,
+                pipe_span,
+                mode,
+                target,
+                propagate,
+                ..
+            } => {
+                self.mix(11);
+                self.hash_expr(ast, *value);
+                self.mix_span(*pipe_span);
+                self.mix_mode(*mode);
+                self.hash_expr(ast, *target);
+                self.mix_bool(*propagate);
+            }
+            Expr::In {
+                value,
+                target,
+                pipe_span,
+            } => {
+                self.mix(12);
+                self.hash_expr(ast, *value);
+                match target {
+                    InTarget::Range {
+                        start,
+                        end,
+                        inclusive,
+                        span,
+                    } => {
+                        self.mix(1);
+                        self.hash_opt_expr(ast, *start);
+                        self.hash_opt_expr(ast, *end);
+                        self.mix_bool(*inclusive);
+                        self.mix_span(*span);
+                    }
+                    InTarget::Expr(e) => {
+                        self.mix(2);
+                        self.hash_expr(ast, *e);
+                    }
+                }
+                self.mix_bool(pipe_span.is_some());
+            }
+            Expr::Member { base, member, safe } => {
+                self.mix(13);
+                self.hash_expr(ast, *base);
+                self.hash_member(ast, member);
+                self.mix_bool(*safe);
+            }
+            Expr::Raw(e) => {
+                self.mix(14);
+                self.hash_expr(ast, *e);
+            }
+            Expr::Index { base, index, safe } => {
+                self.mix(15);
+                self.hash_expr(ast, *base);
+                self.hash_expr(ast, *index);
+                self.mix_bool(*safe);
+            }
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.mix(16);
+                self.hash_opt_expr(ast, *start);
+                self.hash_opt_expr(ast, *end);
+                self.mix_bool(*inclusive);
+            }
+            Expr::Call { callee, args } => {
+                self.mix(17);
+                self.hash_expr(ast, *callee);
+                self.hash_args(ast, args);
+            }
+            Expr::Wrap { path, args } => {
+                self.mix(18);
+                self.hash_path(ast, path);
+                self.hash_args(ast, args);
+            }
+            Expr::DynamicMember { path, member, args } => {
+                self.mix(19);
+                self.hash_path(ast, path);
+                self.hash_expr(ast, *member);
+                match args {
+                    Some(xs) => {
+                        self.mix(1);
+                        self.hash_args(ast, xs);
+                    }
+                    None => self.mix(0),
+                }
+            }
+            Expr::Record {
+                name,
+                fields,
+                spread,
+            } => {
+                self.mix(20);
+                self.hash_opt_path(ast, name.as_ref());
+                self.mix(fields.len());
+                for f in fields {
+                    self.mix_name(&f.name);
+                    self.hash_storage(ast, &f.storage);
+                    self.hash_opt_expr(ast, f.value);
+                }
+                self.hash_opt_expr(ast, *spread);
+            }
+            Expr::MappedRecord {
+                name,
+                storage,
+                pattern,
+                iterable,
+                value,
+            } => {
+                self.mix(21);
+                self.hash_opt_path(ast, name.as_ref());
+                self.hash_storage(ast, storage);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *iterable);
+                self.hash_expr(ast, *value);
+            }
+            Expr::Array(xs) => {
+                self.mix(22);
+                self.hash_exprs(ast, xs);
+            }
+            Expr::Tuple(xs) => {
+                self.mix(23);
+                self.hash_exprs(ast, xs);
+            }
+            Expr::MappedTuple {
+                pattern,
+                iterable,
+                value,
+            } => {
+                self.mix(24);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *iterable);
+                self.hash_expr(ast, *value);
+            }
+            Expr::Map(entries) => {
+                self.mix(25);
+                self.mix(entries.len());
+                for (k, v) in entries {
+                    self.hash_expr(ast, *k);
+                    self.hash_expr(ast, *v);
+                }
+            }
+            Expr::Quote(t) => {
+                self.mix(26);
+                self.hash_ty(ast, *t);
+            }
+            Expr::Meta(e) => {
+                self.mix(27);
+                self.hash_expr(ast, *e);
+            }
+            Expr::MetaBlock { deps, body } => {
+                self.mix(28);
+                self.mix(deps.len());
+                for d in deps {
+                    self.mix_name(d);
+                }
+                self.hash_expr(ast, *body);
+            }
+            Expr::If {
+                is_meta,
+                condition,
+                yes,
+                no,
+            } => {
+                self.mix(29);
+                self.mix_bool(*is_meta);
+                self.hash_condition(ast, condition);
+                self.hash_expr(ast, *yes);
+                self.hash_opt_expr(ast, *no);
+            }
+            Expr::RecurLoop {
+                allow_diverge,
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
+                self.mix(30);
+                self.mix_bool(*allow_diverge);
+                self.mix(inits.len());
+                for init in inits {
+                    self.hash_expr(ast, init.value);
+                    self.mix_mode(init.mode);
+                    self.hash_pat(ast, init.pattern);
+                }
+                self.hash_where_proofs(ast, &spec.invariants);
+                self.hash_stmts(ast, &spec.helpers);
+                self.hash_expr(ast, *body);
+                self.hash_opt_expr(ast, *exit);
+            }
+            Expr::RecurJump { args } => {
+                self.mix(31);
+                self.mix(args.len());
+                for a in args {
+                    self.mix_opt_name(a.name.as_ref());
+                    self.mix_mode(a.mode);
+                    self.hash_expr(ast, a.value);
+                }
+            }
+            Expr::Match {
+                is_meta,
+                mode,
+                value,
+                arms,
+            } => {
+                self.mix(32);
+                self.mix_bool(*is_meta);
+                self.mix_mode(*mode);
+                self.hash_expr(ast, *value);
+                self.mix(arms.len());
+                for arm in arms {
+                    self.hash_pat(ast, arm.pattern);
+                    match &arm.guard {
+                        Some(c) => {
+                            self.mix(1);
+                            self.hash_condition(ast, c);
+                        }
+                        None => self.mix(0),
+                    }
+                    self.hash_expr(ast, arm.body);
+                }
+            }
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => {
+                self.mix(33);
+                self.mix_bool(*is_meta);
+                self.mix(arms.len());
+                for arm in arms {
+                    match arm {
+                        GuardArm::Wildcard(e) => {
+                            self.mix(1);
+                            self.hash_expr(ast, *e);
+                        }
+                        GuardArm::Cond { condition, body } => {
+                            self.mix(2);
+                            self.hash_condition(ast, condition);
+                            self.hash_expr(ast, *body);
+                        }
+                    }
+                }
+                self.hash_stmts(ast, helpers);
+            }
+            Expr::Closure {
+                params,
+                obligations,
+                body,
+            } => {
+                self.mix(34);
+                self.hash_params(ast, params);
+                self.hash_obligations(ast, obligations);
+                self.hash_expr(ast, *body);
+            }
+            Expr::Accessor(steps) => {
+                self.mix(35);
+                self.mix(steps.len());
+                for (safe, mem) in steps {
+                    self.mix_bool(*safe);
+                    self.hash_member(ast, mem);
+                }
+            }
+            Expr::Transfer { kind, value } => {
+                self.mix(36);
+                self.mix(match kind {
+                    Transfer::Return => 0,
+                });
+                self.hash_opt_expr(ast, *value);
+            }
+            Expr::Hole => self.mix(37),
+        }
+    }
+
+    fn hash_pat(&mut self, ast: &Ast, id: PatternId) {
+        let node = ast.pattern(id);
+        self.mix_span(node.span);
+        match &node.value {
+            Pattern::Wildcard => self.mix(1),
+            Pattern::Unit => self.mix(2),
+            Pattern::Binding(st, n) => {
+                self.mix(3);
+                self.hash_storage(ast, st);
+                self.mix_name(n);
+            }
+            Pattern::Literal(l) => {
+                self.mix(4);
+                self.mix_literal(l);
+            }
+            Pattern::Or(ps) => {
+                self.mix(5);
+                self.hash_pats(ast, ps);
+            }
+            Pattern::Tuple(ps) => {
+                self.mix(6);
+                self.hash_pats(ast, ps);
+            }
+            Pattern::Slice { text, elements } => {
+                self.mix(7);
+                self.mix_bool(*text);
+                self.hash_pats(ast, elements);
+            }
+            Pattern::Rest(n) => {
+                self.mix(8);
+                self.mix_opt_name(n.as_ref());
+            }
+            Pattern::Constructor(p, pl) => {
+                self.mix(9);
+                self.hash_path(ast, p);
+                match pl {
+                    Some(ps) => {
+                        self.mix(1);
+                        self.hash_pats(ast, ps);
+                    }
+                    None => self.mix(0),
+                }
+            }
+            Pattern::Wrap(p, ps) => {
+                self.mix(10);
+                self.hash_path(ast, p);
+                self.hash_pats(ast, ps);
+            }
+            Pattern::Record { fields, rest } => {
+                self.mix(11);
+                self.mix(fields.len());
+                for f in fields {
+                    self.mix_name(&f.name);
+                    self.hash_storage(ast, &f.storage);
+                    self.hash_opt_pat(ast, f.pattern);
+                }
+                match rest {
+                    RecordRest::None => self.mix(0),
+                    RecordRest::Ignore => self.mix(1),
+                    RecordRest::Bind(n) => {
+                        self.mix(2);
+                        self.mix_name(n);
+                    }
+                }
+            }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.mix(12);
+                self.hash_opt_expr(ast, *start);
+                self.hash_opt_expr(ast, *end);
+                self.mix_bool(*inclusive);
+            }
+            Pattern::RangeBind { lo, hi, inclusive } => {
+                self.mix(13);
+                self.mix_name(lo);
+                self.mix_name(hi);
+                self.mix_bool(*inclusive);
+            }
+            Pattern::Subset { ty, binding } => {
+                self.mix(14);
+                self.hash_ty(ast, *ty);
+                self.hash_pat(ast, *binding);
+            }
+            Pattern::Typed { pattern, ty } => {
+                self.mix(15);
+                self.hash_pat(ast, *pattern);
+                self.hash_ty(ast, *ty);
+            }
+            Pattern::Type(t) => {
+                self.mix(16);
+                self.hash_ty(ast, *t);
+            }
+            Pattern::TypeBinding(n) => {
+                self.mix(17);
+                self.mix_name(n);
+            }
+        }
+    }
+}
+
+fn hash_ast(ast: &Ast) -> String {
+    let mut h = AstHasher::new();
+    h.hash_stmts(ast, &ast.items);
+    h.finish()
+}
+
 #[derive(Debug, Eq, PartialEq)]
 enum Outcome {
-    Ok { tokens: usize, items: usize },
+    Ok {
+        tokens: usize,
+        items: usize,
+        ast_hash: String,
+    },
     EncErr(String),
     LexErr(String),
     ParseErr(String),
@@ -63,6 +1334,7 @@ fn run_rust_frontend(label: &str, bytes: &[u8], kind: Option<FileKind>) -> Outco
         Ok(ast) => Outcome::Ok {
             tokens: lexed.tokens.len(),
             items: ast.items.len(),
+            ast_hash: hash_ast(&ast),
         },
         Err(diag) => {
             let code = diag
@@ -122,6 +1394,7 @@ fn run_self_hosted_parity_batch(items: &[(String, Option<FileKind>, Vec<u8>)]) -
                 Some("OK") => Outcome::Ok {
                     tokens: parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
                     items: parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+                    ast_hash: parts.get(3).copied().unwrap_or_default().to_owned(),
                 },
                 Some("ENC_ERR") => {
                     Outcome::EncErr(parts.get(1).copied().unwrap_or_default().to_owned())

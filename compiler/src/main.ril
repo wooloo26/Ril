@@ -5,6 +5,7 @@ use std/fs
 use std/io
 use std/process
 use pkg/ast/arena
+use pkg/ast/hash
 use pkg/cst
 use pkg/diag
 use pkg/fmt
@@ -603,10 +604,8 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
         Ok(ast) -> {
             let tok_count = len(lex_out.tokens)
             let ni = len(Arena::items(ast))
-            let counts = Arena::snapshot_len(ast)
-            Io::println(
-                "OK\t{tok_count}\t{ni}\t{counts.exprs}\t{counts.types}\t{counts.patterns}\t{counts.statements}",
-            )
+            let digest = Hash::hash_ast(ast)
+            Io::println("OK\t{tok_count}\t{ni}\t{digest}")
         }
         Err(d) -> {
             let code = Diag::code_str(d.code)
