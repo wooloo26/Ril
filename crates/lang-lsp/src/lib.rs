@@ -335,13 +335,17 @@ fn dispatch_message<W: Write>(
             }
         }
         "workspace/didChangeWatchedFiles" => {
+            state.invalidate_all_latest();
             let open_uris: Vec<String> = state.documents.keys().cloned().collect();
-            for uri in &open_uris {
-                state.cache.remove(uri);
-            }
-            for uri in open_uris {
-                let notif = publish_diagnostics(state, &uri);
-                write_message(writer, &notif)?;
+            if let Some(queue) = dirty_queue {
+                for uri in open_uris {
+                    enqueue_dirty(queue, uri);
+                }
+            } else {
+                for uri in open_uris {
+                    let notif = publish_diagnostics(state, &uri);
+                    write_message(writer, &notif)?;
+                }
             }
         }
         "textDocument/didOpen" => {
@@ -357,6 +361,7 @@ fn dispatch_message<W: Write>(
                     text.to_owned()
                 };
                 state.documents.insert(uri.to_owned(), normalized);
+                let _ = state.invalidate_uri_and_dependents(uri);
                 let notif = publish_diagnostics(state, uri);
                 write_message(writer, &notif)?;
             }

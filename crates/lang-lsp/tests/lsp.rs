@@ -1761,3 +1761,130 @@ fn lsp_async_session_debounces_and_honors_cancel_request() -> Result<(), String>
     );
     Ok(())
 }
+
+#[test]
+fn lsp_parse_only_document_symbols_and_workspace_wide_symbol_search() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ril_lsp_ws_sym_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("src")).map_err(|e| e.to_string())?;
+    let root = base.canonicalize().map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("ril.toml"),
+        "[package]\nname = \"symdemo\"\n[targets]\nlib = \"src/lib.ril\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let lib_path = root.join("src/lib.ril");
+    std::fs::write(
+        &lib_path,
+        "pub type Widget = .{ id: int }\npub fn build_widget(x: int) -> Widget { Widget.{ id: x } }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let extra_path = root.join("src/unopened_helper.ril");
+    std::fs::write(
+        &extra_path,
+        "pub type UnopenedTag {\n    Alpha\n    Beta\n}\npub fn unopened_magic_fn() -> int { 7 }\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let root_uri = format!("file://{}", root.display());
+    let broken_uri = "file:///workspace/broken_outline.ril";
+    let broken_src = "use pkg/nonexistent_module\ntype BrokenRec = .{ x: UnknownTy }\nfn broken_fn() -> UnknownTy { missing_call() }\n";
+
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "rootUri": root_uri }
+    })));
+    // 1. Query workspace/symbol BEFORE opening any document (scans workspace_root on disk).
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "workspace/symbol",
+        "params": { "query": "unopened" }
+    })));
+    // 2. Open a broken document with missing imports / unresolved types and query documentSymbol.
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": broken_uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": broken_src
+            }
+        }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "textDocument/documentSymbol",
+        "params": { "textDocument": { "uri": broken_uri } }
+    })));
+    // 3. Query workspace/symbol matching both open buffer and unopened disk files.
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "workspace/symbol",
+        "params": { "query": "" }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": null }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+
+    let ws_unopened = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(2)))
+        .and_then(|f| f.get("result"))
+        .and_then(Value::as_array)
+        .ok_or("missing workspace/symbol response id=2")?;
+    let ws_names: Vec<&str> = ws_unopened
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Value::as_str))
+        .collect();
+    assert!(
+        ws_names.contains(&"UnopenedTag") && ws_names.contains(&"unopened_magic_fn"),
+        "expected symbols from unopened workspace file, got {ws_names:?}"
+    );
+
+    let doc_syms = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(3)))
+        .and_then(|f| f.get("result"))
+        .and_then(Value::as_array)
+        .ok_or("missing documentSymbol response id=3")?;
+    let doc_names: Vec<&str> = doc_syms
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Value::as_str))
+        .collect();
+    assert!(
+        doc_names.contains(&"BrokenRec") && doc_names.contains(&"broken_fn"),
+        "expected parse-only outline symbols on broken file, got {doc_names:?}"
+    );
+
+    let ws_all = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(4)))
+        .and_then(|f| f.get("result"))
+        .and_then(Value::as_array)
+        .ok_or("missing workspace/symbol response id=4")?;
+    let all_names: Vec<&str> = ws_all
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Value::as_str))
+        .collect();
+    assert!(
+        all_names.contains(&"build_widget")
+            && all_names.contains(&"unopened_magic_fn")
+            && all_names.contains(&"broken_fn"),
+        "expected combined open + disk workspace symbols, got {all_names:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}

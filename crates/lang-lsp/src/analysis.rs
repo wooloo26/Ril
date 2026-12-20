@@ -16,8 +16,15 @@ use crate::workspace::{
     DepGraph, LspConfig, WorkspacePackage, build_package_with_override, canonicalize_uri,
 };
 
+pub(crate) type AnalysisSnapshot = (
+    Arc<WorkspacePackage>,
+    Arc<TypedProgram>,
+    Option<Arc<Analysis>>,
+);
+
 #[derive(Default)]
 pub(crate) struct CachedDoc {
+    pub(crate) latest_package: Option<Arc<WorkspacePackage>>,
     pub(crate) latest_typed: Option<Arc<TypedProgram>>,
     pub(crate) last_good_typed: Option<Arc<TypedProgram>>,
     pub(crate) latest_analysis: Option<Arc<Analysis>>,
@@ -25,6 +32,19 @@ pub(crate) struct CachedDoc {
     pub(crate) latest_diagnostics: Vec<Diagnostic>,
     pub(crate) latest_lints: Vec<lang_lint::LintDiagnostic>,
     pub(crate) latest_sources: Option<SourceMap>,
+}
+
+impl CachedDoc {
+    /// Clears volatile `latest_*` state on edit or external file change while preserving
+    /// `last_good_typed` / `last_good_analysis` for fault-tolerant fallback during broken edits.
+    pub(crate) fn invalidate_latest(&mut self) {
+        self.latest_package = None;
+        self.latest_typed = None;
+        self.latest_analysis = None;
+        self.latest_diagnostics.clear();
+        self.latest_lints.clear();
+        self.latest_sources = None;
+    }
 }
 
 pub(crate) struct LspState {
@@ -51,8 +71,15 @@ impl LspState {
     }
 
     pub(crate) fn invalidate_uri_and_dependents(&mut self, uri: &str) -> Vec<String> {
-        self.cache.remove(uri);
+        if let Some(doc) = self.cache.get_mut(uri) {
+            doc.invalidate_latest();
+        }
         let canon = canonicalize_uri(uri);
+        if canon != uri
+            && let Some(doc) = self.cache.get_mut(&canon)
+        {
+            doc.invalidate_latest();
+        }
         let mut open_dependents = Vec::new();
         for dep_canon in self.dep_graph.transitive_dependents(&canon) {
             let matching_open: Vec<String> = self
@@ -61,15 +88,25 @@ impl LspState {
                 .filter(|open_uri| canonicalize_uri(open_uri) == dep_canon)
                 .cloned()
                 .collect();
-            self.cache.remove(&dep_canon);
+            if let Some(doc) = self.cache.get_mut(&dep_canon) {
+                doc.invalidate_latest();
+            }
             for open_uri in matching_open {
-                self.cache.remove(&open_uri);
+                if let Some(doc) = self.cache.get_mut(&open_uri) {
+                    doc.invalidate_latest();
+                }
                 if open_uri != uri && !open_dependents.contains(&open_uri) {
                     open_dependents.push(open_uri);
                 }
             }
         }
         open_dependents
+    }
+
+    pub(crate) fn invalidate_all_latest(&mut self) {
+        for doc in self.cache.values_mut() {
+            doc.invalidate_latest();
+        }
     }
 
     pub(crate) fn build_package(&self, uri: &str) -> Option<WorkspacePackage> {
@@ -80,11 +117,12 @@ impl LspState {
     pub(crate) fn refresh_document(
         &mut self,
         uri: &str,
-    ) -> Option<(WorkspacePackage, PartialAnalysis)> {
-        let ws = self.build_package(uri)?;
+    ) -> Option<(Arc<WorkspacePackage>, PartialAnalysis)> {
+        let ws = Arc::new(self.build_package(uri)?);
         self.dep_graph.record_package(uri, &ws);
         let partial = self.compiler.analyze_partial(&ws.pkg);
         let entry = self.cache.entry(uri.to_owned()).or_default();
+        entry.latest_package = Some(Arc::clone(&ws));
         entry.latest_diagnostics = partial.diagnostics.clone();
         entry.latest_sources = Some(partial.sources.clone());
         if let Some(ref typed) = partial.typed {
@@ -98,30 +136,34 @@ impl LspState {
         Some((ws, partial))
     }
 
-    /// Returns the best available `TypedProgram` for `uri`, preferring `latest_typed`
+    /// Returns the best available `TypedProgram` for `uri`, preferring cached `latest_typed`
     /// and falling back to fresh partial analysis or `last_good_typed`.
     pub(crate) fn best_typed(
         &mut self,
         uri: &str,
-    ) -> Option<(WorkspacePackage, Arc<TypedProgram>)> {
+    ) -> Option<(Arc<WorkspacePackage>, Arc<TypedProgram>)> {
         let (ws, typed, _) = self.best_analysis(uri)?;
         Some((ws, typed))
     }
 
-    /// Returns the best available `(TypedProgram, Option<Analysis>)` snapshot for `uri`.
-    pub(crate) fn best_analysis(
-        &mut self,
-        uri: &str,
-    ) -> Option<(WorkspacePackage, Arc<TypedProgram>, Option<Arc<Analysis>>)> {
-        let ws = self.build_package(uri)?;
-        self.dep_graph.record_package(uri, &ws);
+    /// Returns the best available `(WorkspacePackage, TypedProgram, Option<Analysis>)` snapshot
+    /// for `uri` without reloading from disk when the cache entry is warm.
+    pub(crate) fn best_analysis(&mut self, uri: &str) -> Option<AnalysisSnapshot> {
         if let Some(cached) = self.cache.get(uri)
+            && let Some(ref ws) = cached.latest_package
             && let Some(ref typed) = cached.latest_typed
         {
-            return Some((ws, Arc::clone(typed), cached.latest_analysis.clone()));
+            return Some((
+                Arc::clone(ws),
+                Arc::clone(typed),
+                cached.latest_analysis.clone(),
+            ));
         }
+        let ws = Arc::new(self.build_package(uri)?);
+        self.dep_graph.record_package(uri, &ws);
         let partial = self.compiler.analyze_partial(&ws.pkg);
         let entry = self.cache.entry(uri.to_owned()).or_default();
+        entry.latest_package = Some(Arc::clone(&ws));
         if let Some(typed) = partial.typed {
             entry.latest_typed = Some(Arc::clone(&typed));
             entry.latest_analysis = partial.analysis.clone();
@@ -252,4 +294,48 @@ pub(crate) fn lookup_expr_type_near(
         })
         .min_by_key(|(span, _)| span.end.saturating_sub(span.start))
         .map(|(_, ty)| ty.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalidate_preserves_last_good_and_best_analysis_reuses_cached_package() {
+        let mut state = LspState::new();
+        let uri = "file:///workspace/cache_check.ril";
+        state
+            .documents
+            .insert(uri.to_owned(), "fn answer() -> int { 42 }\n".to_owned());
+
+        let (ws1, typed1, _) = state.best_analysis(uri).expect("initial analysis");
+        let (ws2, typed2, _) = state.best_analysis(uri).expect("warm cached analysis");
+        assert!(
+            Arc::ptr_eq(&ws1, &ws2),
+            "warm best_analysis must reuse cached Arc<WorkspacePackage> without reloading"
+        );
+        assert!(Arc::ptr_eq(&typed1, &typed2));
+
+        // Invalidating on edit clears volatile latest_* while preserving last_good_*.
+        state.invalidate_uri_and_dependents(uri);
+        let cached = state.cache.get(uri).expect("cache slot preserved");
+        assert!(cached.latest_package.is_none());
+        assert!(cached.latest_typed.is_none());
+        assert!(
+            cached
+                .last_good_typed
+                .as_ref()
+                .is_some_and(|lg| Arc::ptr_eq(lg, &typed1)),
+            "last_good_typed must survive didChange invalidation"
+        );
+        assert!(
+            cached.last_good_analysis.is_some(),
+            "last_good_analysis must survive didChange invalidation"
+        );
+
+        // External file-watcher invalidation also preserves last_good_*.
+        state.invalidate_all_latest();
+        let cached_after_watch = state.cache.get(uri).expect("cache slot still preserved");
+        assert!(cached_after_watch.last_good_typed.is_some());
+    }
 }

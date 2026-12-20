@@ -1,35 +1,81 @@
-use lang_hir::{DefinitionKind, File};
-use lang_source::span::FileId;
-use lang_syntax::syntax::{Pattern, StmtId, StmtKind, TypeDefinition, Variant};
+use std::collections::BTreeSet;
+
+use lang_source::span::{FileId, SourceFile};
+use lang_syntax::{
+    directive, lexer, parser,
+    syntax::{Ast, Pattern, StmtId, StmtKind, TypeDefinition, Variant},
+};
 use serde_json::{Value, json};
 
-use crate::{analysis::LspState, protocol::span_to_file_range, workspace::logical_path_to_uri};
+use crate::{
+    analysis::LspState,
+    protocol::{fs_path_to_uri, span_to_file_range, uri_to_fs_path, uri_to_logical_path},
+    workspace::canonicalize_uri,
+};
+
+fn parse_text_for_symbols(uri: &str, text: &str) -> Option<(SourceFile, Ast)> {
+    if directive::is_suite_file(text) {
+        return None;
+    }
+    let logical = uri_to_logical_path(uri);
+    let source =
+        SourceFile::from_bytes(FileId::from_path(&logical), logical, text.as_bytes()).ok()?;
+    let lexed = lexer::lex_with_recovery(&source);
+    let kind = parser::infer_file_kind(&source, &lexed.tokens);
+    let parsed = parser::parse_with_recovery(&source, &lexed.tokens, kind);
+    Some((source, parsed.ast))
+}
 
 pub(crate) fn document_symbols(state: &mut LspState, params: &Value) -> Value {
     let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
         return json!([]);
     };
-    let Some((ws, typed)) = state.best_typed(uri) else {
+    // Fast path 1: reuse warm AST if already cached for this document.
+    if let Some(cached) = state.cache.get(uri)
+        && let Some(ref ws) = cached.latest_package
+        && let Some(ref typed) = cached.latest_typed
+        && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
+    {
+        return json!(collect_stmt_symbols(
+            file.source(),
+            &file.ast,
+            &file.ast.items
+        ));
+    }
+    // Fast path 2: parse-only directly from open buffer or disk (zero typechecking / package reload).
+    let owned_disk;
+    let text = if let Some(open) = state.documents.get(uri) {
+        open.as_str()
+    } else if let Some(fs_path) = uri_to_fs_path(uri)
+        && fs_path.is_file()
+        && let Ok(raw) = std::fs::read_to_string(&fs_path)
+    {
+        owned_disk = if raw.contains("\r\n") {
+            raw.replace("\r\n", "\n")
+        } else {
+            raw
+        };
+        owned_disk.as_str()
+    } else {
         return json!([]);
     };
-    let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical) else {
+    let Some((source, ast)) = parse_text_for_symbols(uri, text) else {
         return json!([]);
     };
-    let symbols = collect_stmt_symbols(file, &file.ast.items);
-    json!(symbols)
+    json!(collect_stmt_symbols(&source, &ast, &ast.items))
 }
 
-fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
+fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec<Value> {
     let mut out = Vec::new();
     for &stmt_id in items {
-        let node = file.ast.stmt(stmt_id);
-        let Some(full_range) = span_to_file_range(file.source(), node.span) else {
+        let node = ast.stmt(stmt_id);
+        let Some(full_range) = span_to_file_range(source, node.span) else {
             continue;
         };
         match &node.value.kind {
             StmtKind::Function(fun) => {
-                let sel = span_to_file_range(file.source(), fun.name.span)
-                    .unwrap_or_else(|| full_range.clone());
+                let sel =
+                    span_to_file_range(source, fun.name.span).unwrap_or_else(|| full_range.clone());
                 let detail = if fun.is_meta { "meta fn" } else { "fn" };
                 out.push(json!({
                     "name": fun.name.value,
@@ -41,7 +87,7 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                 }));
             }
             StmtKind::Type(decl) => {
-                let sel = span_to_file_range(file.source(), decl.name.span)
+                let sel = span_to_file_range(source, decl.name.span)
                     .unwrap_or_else(|| full_range.clone());
                 let (kind, children) = match &decl.definition {
                     TypeDefinition::Sum(variants) => {
@@ -49,7 +95,7 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                             .iter()
                             .filter_map(|v| match v {
                                 Variant::Constructor { name, .. } => {
-                                    let vr = span_to_file_range(file.source(), name.span)?;
+                                    let vr = span_to_file_range(source, name.span)?;
                                     Some(json!({
                                         "name": name.value,
                                         "kind": 22, // EnumMember
@@ -63,12 +109,12 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                         (10, kids) // Enum
                     }
                     TypeDefinition::Data(ty_id) => {
-                        let peeled = lang_hir::Program::peel_refined_ty(&file.ast, *ty_id);
-                        let kids = match &file.ast.ty(peeled).value {
+                        let peeled = lang_hir::Program::peel_refined_ty(ast, *ty_id);
+                        let kids = match &ast.ty(peeled).value {
                             lang_syntax::syntax::Type::Record { fields, .. } => fields
                                 .iter()
                                 .filter_map(|f| {
-                                    let fr = span_to_file_range(file.source(), f.name.span)?;
+                                    let fr = span_to_file_range(source, f.name.span)?;
                                     Some(json!({
                                         "name": f.name.value,
                                         "kind": 8, // Field
@@ -94,9 +140,9 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
             StmtKind::Effect {
                 name, operations, ..
             } => {
-                let sel = span_to_file_range(file.source(), name.span)
-                    .unwrap_or_else(|| full_range.clone());
-                let children = collect_stmt_symbols(file, operations);
+                let sel =
+                    span_to_file_range(source, name.span).unwrap_or_else(|| full_range.clone());
+                let children = collect_stmt_symbols(source, ast, operations);
                 out.push(json!({
                     "name": name.value,
                     "detail": "eff",
@@ -107,9 +153,9 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                 }));
             }
             StmtKind::Sub { name, items } => {
-                let sel = span_to_file_range(file.source(), name.span)
-                    .unwrap_or_else(|| full_range.clone());
-                let children = collect_stmt_symbols(file, items);
+                let sel =
+                    span_to_file_range(source, name.span).unwrap_or_else(|| full_range.clone());
+                let children = collect_stmt_symbols(source, ast, items);
                 out.push(json!({
                     "name": name.value,
                     "detail": "sub",
@@ -120,9 +166,9 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                 }));
             }
             StmtKind::Binding(binding) => {
-                if let Pattern::Binding(_, name) = &file.ast.pattern(binding.pattern).value {
-                    let sel = span_to_file_range(file.source(), name.span)
-                        .unwrap_or_else(|| full_range.clone());
+                if let Pattern::Binding(_, name) = &ast.pattern(binding.pattern).value {
+                    let sel =
+                        span_to_file_range(source, name.span).unwrap_or_else(|| full_range.clone());
                     out.push(json!({
                         "name": name.value,
                         "detail": if binding.is_meta { "meta let" } else { "let" },
@@ -138,53 +184,159 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
     out
 }
 
+fn collect_workspace_symbols_from_ast(
+    uri: &str,
+    source: &SourceFile,
+    ast: &Ast,
+    items: &[StmtId],
+    query: &str,
+    out: &mut Vec<Value>,
+) {
+    let matches_query = |name: &str| query.is_empty() || name.to_ascii_lowercase().contains(query);
+    for &stmt_id in items {
+        let node = ast.stmt(stmt_id);
+        match &node.value.kind {
+            StmtKind::Function(fun) => {
+                if matches_query(&fun.name.value)
+                    && let Some(range) = span_to_file_range(source, fun.name.span)
+                {
+                    out.push(json!({
+                        "name": fun.name.value,
+                        "kind": 12,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+            }
+            StmtKind::Type(decl) => {
+                let kind = match &decl.definition {
+                    TypeDefinition::Sum(_) => 10,
+                    _ => 23,
+                };
+                if matches_query(&decl.name.value)
+                    && let Some(range) = span_to_file_range(source, decl.name.span)
+                {
+                    out.push(json!({
+                        "name": decl.name.value,
+                        "kind": kind,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+                if let TypeDefinition::Sum(variants) = &decl.definition {
+                    for variant in variants {
+                        if let Variant::Constructor { name, .. } = variant
+                            && matches_query(&name.value)
+                            && let Some(range) = span_to_file_range(source, name.span)
+                        {
+                            out.push(json!({
+                                "name": name.value,
+                                "kind": 22,
+                                "location": { "uri": uri, "range": range }
+                            }));
+                        }
+                    }
+                }
+            }
+            StmtKind::Effect {
+                name, operations, ..
+            } => {
+                if matches_query(&name.value)
+                    && let Some(range) = span_to_file_range(source, name.span)
+                {
+                    out.push(json!({
+                        "name": name.value,
+                        "kind": 11,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+                collect_workspace_symbols_from_ast(uri, source, ast, operations, query, out);
+            }
+            StmtKind::Sub { name, items } => {
+                if matches_query(&name.value)
+                    && let Some(range) = span_to_file_range(source, name.span)
+                {
+                    out.push(json!({
+                        "name": name.value,
+                        "kind": 2,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+                collect_workspace_symbols_from_ast(uri, source, ast, items, query, out);
+            }
+            StmtKind::Binding(binding) => {
+                if let Pattern::Binding(_, name) = &ast.pattern(binding.pattern).value
+                    && matches_query(&name.value)
+                    && let Some(range) = span_to_file_range(source, name.span)
+                {
+                    out.push(json!({
+                        "name": name.value,
+                        "kind": 14,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn workspace_symbols(state: &mut LspState, params: &Value) -> Value {
     let query = params
         .get("query")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    let Some(active_uri) = state.documents.keys().next().cloned() else {
-        return json!([]);
-    };
-    let Some((ws, typed)) = state.best_typed(&active_uri) else {
-        return json!([]);
-    };
 
     let mut out = Vec::new();
-    for (_, def) in typed.hir.definitions() {
-        if def.name.span.file == FileId::BUILTIN
-            || typed.hir.is_embedded_stdlib_file(def.name.span.file)
+    let mut visited_canon = BTreeSet::new();
+
+    // 1. Scan all open documents first (preferring live buffers and warm AST caches).
+    for (uri, text) in &state.documents {
+        visited_canon.insert(canonicalize_uri(uri));
+        if let Some(cached) = state.cache.get(uri)
+            && let Some(ref ws) = cached.latest_package
+            && let Some(ref typed) = cached.latest_typed
+            && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
         {
-            continue;
-        }
-        let kind = match def.kind {
-            DefinitionKind::Function => 12,
-            DefinitionKind::Type => 23,
-            DefinitionKind::Sum(_) => 10,
-            DefinitionKind::Variant(_) => 22,
-            DefinitionKind::Effect(_) => 11,
-            DefinitionKind::Namespace(_) => 2,
-            DefinitionKind::Constant => 14,
-            _ => continue,
-        };
-        if !query.is_empty() && !def.name.value.to_ascii_lowercase().contains(&query) {
-            continue;
-        }
-        let file = typed.hir.file(def.name.span.file);
-        if let Some(range) = span_to_file_range(file.source(), def.name.span) {
-            let target_uri = logical_path_to_uri(
-                state.workspace_root.as_deref(),
-                &ws,
-                &file.path,
-                &active_uri,
+            collect_workspace_symbols_from_ast(
+                uri,
+                file.source(),
+                &file.ast,
+                &file.ast.items,
+                &query,
+                &mut out,
             );
-            out.push(json!({
-                "name": def.name.value,
-                "kind": kind,
-                "location": { "uri": target_uri, "range": range }
-            }));
+            continue;
+        }
+        if let Some((source, ast)) = parse_text_for_symbols(uri, text) {
+            collect_workspace_symbols_from_ast(uri, &source, &ast, &ast.items, &query, &mut out);
         }
     }
+
+    // 2. Scan unopened `.ril` files across `workspace_root` (parse-only, skipping suite files).
+    if let Some(root) = state.workspace_root.as_deref()
+        && let Ok(files) = lang_driver::collect_ril_files_checked(&[root.to_path_buf()], &[])
+    {
+        for path in files {
+            let canon = path.canonicalize().unwrap_or(path);
+            let uri = fs_path_to_uri(&canon);
+            if !visited_canon.insert(uri.clone()) {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&canon) else {
+                continue;
+            };
+            let text = if raw.contains("\r\n") {
+                raw.replace("\r\n", "\n")
+            } else {
+                raw
+            };
+            if let Some((source, ast)) = parse_text_for_symbols(&uri, &text) {
+                collect_workspace_symbols_from_ast(
+                    &uri, &source, &ast, &ast.items, &query, &mut out,
+                );
+            }
+        }
+    }
+
     json!(out)
 }
