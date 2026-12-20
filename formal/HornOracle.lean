@@ -69,21 +69,6 @@ def JsonModeCall.contract (call : JsonModeCall) :
      | other => some other.compress)),
    call.recursive_path.map (·.map Json.compress)⟩
 
-def legacyModeCalls (invocations : List JsonInvocation) : List JsonModeCall :=
-  (invocations.map (·.receiver)).eraseDups.flatMap fun receiver =>
-    let calls := invocations.filter (·.receiver == receiver)
-    let parameters := (calls.map (·.parameter)).eraseDups.mergeSort (· ≤ ·)
-    let offers := parameters.map fun parameter =>
-      (calls.filter (·.parameter == parameter)).map fun call =>
-        let mode := match call.formal with
-          | some formal => Json.mkObj [("Axis", Json.mkObj [
-              ("parameter", toJson formal), ("path", .arr #[])])]
-          | none => Json.mkObj [("Input", toJson (call.input.getD ""))]
-        (⟨parameter, []⟩, mode)
-    let combinations := offers.foldr
-      (fun modes suffixes => modes.flatMap fun mode => suffixes.map (mode :: ·)) [[]]
-    combinations.map fun arguments => ⟨⟨receiver, []⟩, arguments, none⟩
-
 structure JsonSnapshotOrigin where
   shape : Json
   provider : Option Nat
@@ -144,12 +129,18 @@ structure JsonStorageDerivation where
   updater : JsonStorageOperand
   deriving FromJson
 
+structure JsonStorageClone where
+  index : Nat
+  base : JsonStorageOperand
+  deriving FromJson
+
 structure JsonStorageStep where
   write : Option JsonStorageUpdate
   invoke : Option JsonStorageInvocation
   read : Option JsonStorageRead
   write_observed : Option JsonStorageObservedWrite
   derivation : Option JsonStorageDerivation
+  clone : Option JsonStorageClone
   deriving FromJson
 
 structure JsonStorageFlow where
@@ -205,29 +196,26 @@ structure JsonSnapshotProvider where
   returns_new : Bool
   deriving FromJson
 
-abbrev ProviderPairs := List (Nat × Nat)
+def JsonSnapshotOrigin.contract (origin : JsonSnapshotOrigin) : AccessModel.SnapshotOriginContract :=
+  ⟨origin.shape.compress, origin.provider⟩
 
-def snapshotOriginsSubsumed (pairs : ProviderPairs) (old new : List JsonSnapshotOrigin) : Bool :=
-  new.all fun required => old.any fun offered => offered.shape.compress == required.shape.compress &&
-    match offered.provider, required.provider with
-    | none, none => true
-    | some i, some j => pairs.contains (i, j)
-    | _, _ => false
+def JsonSnapshotProjection.contract (proj : JsonSnapshotProjection) : AccessModel.SnapshotProjectionContract :=
+  ⟨proj.shape.compress, proj.live_callable_state.getD false, proj.origin.contract⟩
 
-def snapshotProjectionsSubsumed (pairs : ProviderPairs) (old new : List JsonSnapshotProjection) : Bool :=
-  new.all fun required => old.any fun offered =>
-    offered.shape.compress == required.shape.compress &&
-      (offered.live_callable_state.getD false || !required.live_callable_state.getD false) &&
-      snapshotOriginsSubsumed pairs [offered.origin] [required.origin]
+def snapshotOriginsSubsumed (pairs : AccessModel.ProviderPairs) (old new : List JsonSnapshotOrigin) : Bool :=
+  AccessModel.snapshotOriginsSubsumed pairs (old.map JsonSnapshotOrigin.contract) (new.map JsonSnapshotOrigin.contract)
 
-def snapshotCallbackReturnsSubsumed (pairs : ProviderPairs) (old new : List JsonCallbackReturn) : Bool :=
+def snapshotProjectionsSubsumed (pairs : AccessModel.ProviderPairs) (old new : List JsonSnapshotProjection) : Bool :=
+  AccessModel.snapshotProjectionsSubsumed pairs (old.map JsonSnapshotProjection.contract) (new.map JsonSnapshotProjection.contract)
+
+def snapshotCallbackReturnsSubsumed (pairs : AccessModel.ProviderPairs) (old new : List JsonCallbackReturn) : Bool :=
   new.all fun required => old.any fun offered =>
     offered.shape.compress == required.shape.compress &&
     offered.projections.length == required.projections.length &&
     (offered.projections.zip required.projections).all fun (left, right) =>
       snapshotProjectionsSubsumed pairs left right
 
-def snapshotStorageUpdatesSubsumed (pairs : ProviderPairs) (old new : List JsonStorageUpdate) : Bool :=
+def snapshotStorageUpdatesSubsumed (pairs : AccessModel.ProviderPairs) (old new : List JsonStorageUpdate) : Bool :=
   AccessModel.storageUpdatesSubsumed (old.map JsonStorageUpdate.contract)
     (new.map JsonStorageUpdate.contract) &&
   new.all fun update => old.any fun allowed =>
@@ -235,14 +223,14 @@ def snapshotStorageUpdatesSubsumed (pairs : ProviderPairs) (old new : List JsonS
       snapshotCallbackReturnsSubsumed pairs allowed.callback_returns update.callback_returns &&
       snapshotProjectionsSubsumed pairs allowed.snapshot_projections update.snapshot_projections
 
-def storageOperandSubsumed (pairs : ProviderPairs) (old new : JsonStorageOperand) : Bool :=
+def storageOperandSubsumed (pairs : AccessModel.ProviderPairs) (old new : JsonStorageOperand) : Bool :=
   old.shape.compress == new.shape.compress &&
     snapshotProjectionsSubsumed pairs old.projections new.projections &&
     old.callback_returns.length == new.callback_returns.length &&
     (old.callback_returns.zip new.callback_returns).all fun (left, right) =>
       snapshotCallbackReturnsSubsumed pairs [left] [right]
 
-def storageStepSubsumed (pairs : ProviderPairs) (old new : JsonStorageStep) : Bool :=
+def storageStepSubsumed (pairs : AccessModel.ProviderPairs) (old new : JsonStorageStep) : Bool :=
   match old.write, new.write, old.invoke, new.invoke, old.read, new.read with
   | some left, some right, _, _, _, _ => snapshotStorageUpdatesSubsumed pairs [left] [right]
   | none, none, some left, some right, _, _ =>
@@ -252,35 +240,31 @@ def storageStepSubsumed (pairs : ProviderPairs) (old new : JsonStorageStep) : Bo
   | none, none, none, none, some left, some right =>
       left.shape.compress == right.shape.compress && storageOperandSubsumed pairs left.base right.base
   | none, none, none, none, none, none =>
-      match old.write_observed, new.write_observed, old.derivation, new.derivation with
-      | some left, some right, _, _ => left.shape.compress == right.shape.compress &&
+      match old.write_observed, new.write_observed, old.derivation, new.derivation, old.clone, new.clone with
+      | some left, some right, _, _, _, _ => left.shape.compress == right.shape.compress &&
           (!left.definite || right.definite) && storageOperandSubsumed pairs left.value right.value
-      | none, none, some left, some right => left.index == right.index &&
+      | none, none, some left, some right, _, _ => left.index == right.index &&
           storageOperandSubsumed pairs left.base right.base &&
           storageOperandSubsumed pairs left.updater right.updater
-      | _, _, _, _ => false
+      | none, none, none, none, some left, some right => left.index == right.index &&
+          storageOperandSubsumed pairs left.base right.base
+      | _, _, _, _, _, _ => false
   | _, _, _, _, _, _ => false
 
-def storageFlowsSubsumed (pairs : ProviderPairs) (old new : Option JsonStorageFlow) : Bool :=
-  match old, new with
-  | none, none => true
-  | some left, some right =>
-      if left.interleaved then
-        right.paths.flatten.all fun required => left.paths.flatten.any fun allowed =>
-          storageStepSubsumed pairs allowed required
-      else
-        !right.interleaved && right.paths.all fun path => left.paths.any fun allowed =>
-          allowed.length == path.length && (allowed.zip path).all fun (left, right) =>
-            storageStepSubsumed pairs left right
-  | _, _ => false
+def JsonStorageFlow.contract (flow : JsonStorageFlow) : AccessModel.StorageFlowContract JsonStorageStep :=
+  ⟨flow.interleaved, flow.paths⟩
 
-def snapshotArgsSubsumed (pairs : ProviderPairs) (old new : List JsonSnapshotArgument) : Bool :=
+def storageFlowsSubsumed (pairs : AccessModel.ProviderPairs) (old new : Option JsonStorageFlow) : Bool :=
+  AccessModel.storageFlowsSubsumed (storageStepSubsumed pairs)
+    (old.map JsonStorageFlow.contract) (new.map JsonStorageFlow.contract)
+
+def snapshotArgsSubsumed (pairs : AccessModel.ProviderPairs) (old new : List JsonSnapshotArgument) : Bool :=
   old.length == new.length && (old.zip new).all fun (offered, required) =>
     offered.shape.compress == required.shape.compress && offered.graph.length == required.graph.length &&
     (offered.graph.zip required.graph).all fun (left, right) =>
       left.shape.compress == right.shape.compress && snapshotOriginsSubsumed pairs left.roots right.roots
 
-def snapshotCallsSubsumed (pairs : ProviderPairs) (old new : List JsonSnapshotCall) : Bool :=
+def snapshotCallsSubsumed (pairs : AccessModel.ProviderPairs) (old new : List JsonSnapshotCall) : Bool :=
   new.all fun required => old.any fun offered =>
     offered.shape.compress == required.shape.compress &&
       snapshotArgsSubsumed pairs offered.arguments required.arguments &&
@@ -288,7 +272,7 @@ def snapshotCallsSubsumed (pairs : ProviderPairs) (old new : List JsonSnapshotCa
       (offered.factory_steps.zip required.factory_steps).all fun (left, right) =>
         left.shape.compress == right.shape.compress && snapshotArgsSubsumed pairs left.arguments right.arguments
 
-def pruneSnapshotProviders (old new : Array JsonSnapshotProvider) : Nat → ProviderPairs → ProviderPairs
+def pruneSnapshotProviders (old new : Array JsonSnapshotProvider) : Nat → AccessModel.ProviderPairs → AccessModel.ProviderPairs
   | 0, pairs => pairs
   | fuel + 1, pairs =>
     let next := pairs.filter fun (i, j) =>
@@ -303,7 +287,7 @@ def pruneSnapshotProviders (old new : Array JsonSnapshotProvider) : Nat → Prov
       | _, _ => false
     if next.length == pairs.length then pairs else pruneSnapshotProviders old new fuel next
 
-def compareSnapshotProviders (old new : List JsonSnapshotProvider) : ProviderPairs :=
+def compareSnapshotProviders (old new : List JsonSnapshotProvider) : AccessModel.ProviderPairs :=
   let seed := old.zipIdx.flatMap fun (left, i) => new.zipIdx.filterMap fun (right, j) =>
     if left.via_parameters == right.via_parameters &&
        AccessModel.snapshotInputsSubsumed (left.inputs.map JsonSnapshotInput.contract)
@@ -324,7 +308,7 @@ structure JsonSummary where
   effects : List Nat
   effect_uses : List JsonEffectUse
   invocations : List JsonInvocation
-  mode_calls : Option (List JsonModeCall)
+  mode_calls : List JsonModeCall
   invoked : List Nat
   callback_returns : List JsonCallbackReturn
   storage_updates : List JsonStorageUpdate
@@ -332,10 +316,9 @@ structure JsonSummary where
   captures : Bool
   constructs : Bool
   nonreturning : Bool
-  no_ctl_params : Option (List Nat)
-  forbids_linear_drop : Option (List Nat)
-  forbids_linear_dup : Option (List Nat)
-  forbids_linear_suspend : Option (List Nat)
+  forbids_linear_drop : List Nat
+  forbids_linear_dup : List Nat
+  forbids_linear_suspend : List Nat
   deriving FromJson
 
 def JsonSummary.formal (summary : JsonSummary) : AccessModel.SummaryOf JsonSource :=
@@ -365,18 +348,17 @@ def compareSummaries (baseline revision : JsonSummary) : Bool :=
     AccessModel.callbackInvocationsSubsumed (baseline.invocations.map JsonInvocation.contract)
       (revision.invocations.map JsonInvocation.contract) &&
     AccessModel.callbackModeCallsSubsumed
-      ((baseline.mode_calls.getD (legacyModeCalls baseline.invocations)).map JsonModeCall.contract)
-      ((revision.mode_calls.getD (legacyModeCalls revision.invocations)).map JsonModeCall.contract) &&
+      (baseline.mode_calls.map JsonModeCall.contract)
+      (revision.mode_calls.map JsonModeCall.contract) &&
     revision.invoked.all baseline.invoked.contains &&
     snapshotCallbackReturnsSubsumed providers baseline.callback_returns revision.callback_returns &&
     snapshotStorageUpdatesSubsumed providers baseline.storage_updates revision.storage_updates &&
     storageFlowsSubsumed providers baseline.storage_flow revision.storage_flow &&
     (!baseline.constructs || revision.constructs) &&
     (!baseline.nonreturning || revision.nonreturning) &&
-    (revision.no_ctl_params.getD []).all (baseline.no_ctl_params.getD []).contains &&
-    (revision.forbids_linear_drop.getD []).all (baseline.forbids_linear_drop.getD []).contains &&
-    (revision.forbids_linear_dup.getD []).all (baseline.forbids_linear_dup.getD []).contains &&
-    (revision.forbids_linear_suspend.getD []).all (baseline.forbids_linear_suspend.getD []).contains
+    revision.forbids_linear_drop.all baseline.forbids_linear_drop.contains &&
+    revision.forbids_linear_dup.all baseline.forbids_linear_dup.contains &&
+    revision.forbids_linear_suspend.all baseline.forbids_linear_suspend.contains
 
 structure JsonInstance where
   modes : List String

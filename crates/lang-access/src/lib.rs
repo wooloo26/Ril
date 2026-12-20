@@ -6,6 +6,7 @@ mod flow;
 pub mod horn;
 pub mod iface;
 mod modes;
+pub mod oracle_wire;
 mod snapshot_contracts;
 mod summary;
 pub mod tests;

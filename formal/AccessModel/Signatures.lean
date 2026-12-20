@@ -519,4 +519,95 @@ theorem disjoint_check_sound (h : disjointUnknownSelections left right = true) :
   intro x hx
   exact of_decide_eq_true (List.all_eq_true.mp h x hx)
 
+/-- Provider equivalence pairs computed by greatest-fixpoint refinement across
+mutually-recursive snapshot provider graphs. -/
+abbrev ProviderPairs := List (Nat × Nat)
+
+structure SnapshotOriginContract where
+  shape : String
+  provider : Option Nat
+  deriving Repr, DecidableEq
+
+def snapshotOriginPermits (pairs : ProviderPairs)
+    (offered required : SnapshotOriginContract) : Bool :=
+  offered.shape == required.shape &&
+    match offered.provider, required.provider with
+    | none, none => true
+    | some i, some j => pairs.contains (i, j)
+    | _, _ => false
+
+def snapshotOriginsSubsumed (pairs : ProviderPairs)
+    (baseline revision : List SnapshotOriginContract) : Bool :=
+  revision.all fun required => baseline.any fun offered =>
+    snapshotOriginPermits pairs offered required
+
+theorem snapshotOriginsSubsumed_iff {pairs : ProviderPairs}
+    {baseline revision : List SnapshotOriginContract} :
+    snapshotOriginsSubsumed pairs baseline revision = true ↔
+      ∀ required ∈ revision, ∃ offered ∈ baseline,
+        snapshotOriginPermits pairs offered required = true := by
+  simp [snapshotOriginsSubsumed, List.all_eq_true, List.any_eq_true]
+
+structure SnapshotProjectionContract where
+  shape : String
+  liveCallableState : Bool
+  origin : SnapshotOriginContract
+  deriving Repr, DecidableEq
+
+def snapshotProjectionsSubsumed (pairs : ProviderPairs)
+    (baseline revision : List SnapshotProjectionContract) : Bool :=
+  revision.all fun required => baseline.any fun offered =>
+    offered.shape == required.shape &&
+      (offered.liveCallableState || !required.liveCallableState) &&
+      snapshotOriginPermits pairs offered.origin required.origin
+
+theorem snapshotProjectionsSubsumed_iff {pairs : ProviderPairs}
+    {baseline revision : List SnapshotProjectionContract} :
+    snapshotProjectionsSubsumed pairs baseline revision = true ↔
+      ∀ required ∈ revision, ∃ offered ∈ baseline,
+        offered.shape == required.shape ∧
+          (offered.liveCallableState || !required.liveCallableState) = true ∧
+          snapshotOriginPermits pairs offered.origin required.origin = true := by
+  simp [snapshotProjectionsSubsumed, List.all_eq_true, List.any_eq_true, Bool.and_eq_true,
+    and_assoc]
+
+/-- Storage-transfer flow subsumption parameterized by a step-level subsumption
+relation. Interleaved baseline flows allow any step set covered by the flattened
+baseline; ordered baseline flows require every revision path to match a baseline
+path step-by-step. -/
+structure StorageFlowContract (Step : Type) where
+  interleaved : Bool
+  paths : List (List Step)
+
+def storageFlowsSubsumed (stepSubsumed : Step → Step → Bool)
+    (baseline revision : Option (StorageFlowContract Step)) : Bool :=
+  match baseline, revision with
+  | none, none => true
+  | some left, some right =>
+      if left.interleaved then
+        right.paths.flatten.all fun required => left.paths.flatten.any fun allowed =>
+          stepSubsumed allowed required
+      else
+        !right.interleaved && right.paths.all fun path => left.paths.any fun allowed =>
+          allowed.length == path.length && (allowed.zip path).all fun (a, b) =>
+            stepSubsumed a b
+  | _, _ => false
+
+theorem storageFlowsSubsumed_interleaved_iff {stepSubsumed : Step → Step → Bool}
+    {left right : StorageFlowContract Step} (h : left.interleaved = true) :
+    storageFlowsSubsumed stepSubsumed (some left) (some right) = true ↔
+      ∀ required ∈ right.paths.flatten, ∃ allowed ∈ left.paths.flatten,
+        stepSubsumed allowed required = true := by
+  simp only [storageFlowsSubsumed, h, ↓reduceIte, List.all_eq_true, List.any_eq_true]
+
+theorem storageFlowsSubsumed_ordered_iff {stepSubsumed : Step → Step → Bool}
+    {left right : StorageFlowContract Step} (h : left.interleaved = false) :
+    storageFlowsSubsumed stepSubsumed (some left) (some right) = true ↔
+      right.interleaved = false ∧
+        ∀ path ∈ right.paths, ∃ allowed ∈ left.paths,
+          allowed.length = path.length ∧
+            ∀ pair ∈ allowed.zip path, stepSubsumed pair.1 pair.2 = true := by
+  simp only [storageFlowsSubsumed, h, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+    Bool.not_eq_true', List.all_eq_true, List.any_eq_true, beq_iff_eq]
+
 end AccessModel
