@@ -164,12 +164,14 @@ pub fn stmt(via ast: Ast, id: StmtId) -> Spanned<Stmt> {
     ast::_.statements[idx]
 }
 
--- Allocates a parenthesized clone of `inner` and marks it grouped.
+-- Updates `inner`'s span to cover its enclosing parentheses and marks it grouped.
 pub fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
-    let inner_val = expr(ref ast, inner).value
-    let id = add_expr(mut ast, span, inner_val)
-    Array::push(mut ast::_.grouped, id::_)
-    id
+    let idx = inner::_
+    assert(in(idx, 0..len(ref ast::_.exprs)))
+    let old = ast::_.exprs[idx]
+    ast::_.exprs[idx] = Ids::spanned(old.value, span)
+    Array::push(mut ast::_.grouped, idx)
+    inner
 }
 
 -- Reports whether `id` was explicitly parenthesized in source.

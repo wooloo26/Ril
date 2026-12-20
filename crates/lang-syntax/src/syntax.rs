@@ -85,9 +85,11 @@ impl Ast {
     }
 
     pub(crate) fn add_group(&mut self, span: Span, inner: ExprId) -> ExprId {
-        let id = self.add_expr(span, self.expr(inner).value.clone());
-        self.grouped.insert(id);
-        id
+        if let Some(node) = self.exprs.get_mut(inner.0) {
+            node.span = span;
+        }
+        self.grouped.insert(inner);
+        inner
     }
 
     pub fn is_grouped(&self, id: ExprId) -> bool {
