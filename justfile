@@ -25,7 +25,7 @@ build-compiler:
 # Build release `ril` and pre-bundle sibling `ril_fmt` next to it (zero cold AOT on first fmt)
 build-release:
     cargo build --release --locked -p lang-cli --bin ril
-    ./target/release/ril build compiler -O speed --opt-stack-promote -o ./target/release/ril_fmt
+    ./target/release/ril build compiler -O 2 --opt-stack-promote -o ./target/release/ril_fmt
 
 # Ensure compiler exists and is fresh when crates/ or embedded std/*.ril changes.
 # Prefers `./target/release/ril` when it is already present and up to date with Rust crates
