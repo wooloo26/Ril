@@ -1,0 +1,317 @@
+use std::io::Write as _;
+
+use num_bigint::BigInt;
+use num_traits::{FromPrimitive as _, ToPrimitive as _};
+
+use crate::{ObjRef, Object, RtStr, Runtime, Value, text};
+
+use super::{borrow_str, raw_bytes, read_text};
+
+crate::__define_runtime_functions! {
+    fn lrt_cleanup_enter(rt) { rt.enter_cleanup(); }
+    fn lrt_cleanup_leave(rt) { rt.leave_cleanup(); }
+    fn lrt_write_barrier(rt, parent: Value) { rt.gc.remember_parent(parent); }
+    fn lrt_int_literal(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes the address and length of the literal's data symbol.
+        let data = unsafe { raw_bytes(data, len) };
+        if let Ok(text) = std::str::from_utf8(data)
+            && let Ok(number) = text.parse::<i64>()
+        { return rt.gc.int_i64(number); }
+        if let Some(num) = BigInt::parse_bytes(data, 10) { rt.gc.int(num).into() }
+        else { rt.raise("invalid native integer literal"); Value::UNIT }
+    }
+    fn lrt_f64_literal(rt, bits: u64) -> Value { rt.gc.alloc_f64(bits) }
+    fn lrt_f64_unbox(rt, value: Value) -> f64 {
+        match rt.gc.object(value) {
+            Some(ObjRef::F64(bits)) => f64::from_bits(bits),
+            _ => {
+                rt.raise("expected f64");
+                0.0
+            }
+        }
+    }
+    fn lrt_to_f64_raw(rt, value: Value) -> f64 {
+        if let Some(number) = rt.gc.integer(value) {
+            number.to_f64().unwrap_or_else(|| {
+                if number.is_negative() {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                }
+            })
+        } else {
+            rt.raise("expected int");
+            0.0
+        }
+    }
+    fn lrt_f64_rem_raw(_rt, a: f64, b: f64) -> f64 { a % b }
+    fn lrt_string(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
+        let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
+        match std::str::from_utf8(data) {
+            Ok(text) => rt.gc.intern_static_str(text),
+            Err(_) => { rt.raise("invalid native string literal"); Value::UNIT }
+        }
+    }
+    fn lrt_bytes(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes the address and length of the bytes' data symbol.
+        let data = unsafe { raw_bytes(data, len) };
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(data.to_vec())))
+    }
+    fn lrt_static_string(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
+        let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
+        match std::str::from_utf8(data) {
+            Ok(text) => rt.gc.intern_static_str(text),
+            Err(_) => { rt.raise("invalid static string resource"); Value::UNIT }
+        }
+    }
+    fn lrt_static_bytes(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
+        let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Borrowed(data)))
+    }
+    fn lrt_int_add(rt, a: Value, b: Value) -> Value { numeric(rt, "+", a, b) }
+    fn lrt_int_sub(rt, a: Value, b: Value) -> Value { numeric(rt, "-", a, b) }
+    fn lrt_int_mul(rt, a: Value, b: Value) -> Value { numeric(rt, "*", a, b) }
+    fn lrt_int_div(rt, a: Value, b: Value) -> Value { numeric(rt, "/", a, b) }
+    fn lrt_int_rem(rt, a: Value, b: Value) -> Value { numeric(rt, "%", a, b) }
+    fn lrt_int_and(rt, a: Value, b: Value) -> Value { numeric(rt, "&", a, b) }
+    fn lrt_int_or(rt, a: Value, b: Value) -> Value { numeric(rt, "|", a, b) }
+    fn lrt_int_xor(rt, a: Value, b: Value) -> Value { numeric(rt, "^", a, b) }
+    fn lrt_int_shl(rt, a: Value, b: Value) -> Value { numeric(rt, "<<", a, b) }
+    fn lrt_int_shr(rt, a: Value, b: Value) -> Value { numeric(rt, ">>", a, b) }
+    fn lrt_equal(rt, a: Value, b: Value) -> Value { numeric(rt, "==", a, b) }
+    fn lrt_not_equal(rt, a: Value, b: Value) -> Value { numeric(rt, "!=", a, b) }
+    fn lrt_lt(rt, a: Value, b: Value) -> Value { numeric(rt, "<", a, b) }
+    fn lrt_le(rt, a: Value, b: Value) -> Value { numeric(rt, "<=", a, b) }
+    fn lrt_gt(rt, a: Value, b: Value) -> Value { numeric(rt, ">", a, b) }
+    fn lrt_ge(rt, a: Value, b: Value) -> Value { numeric(rt, ">=", a, b) }
+    fn lrt_neg(rt, a: Value) -> Value { unary(rt, "-", a) }
+    fn lrt_not(rt, a: Value) -> Value { unary(rt, "!", a) }
+    fn lrt_bit_not(rt, a: Value) -> Value { unary(rt, "~", a) }
+    fn lrt_to_f64(rt, value: Value) -> Value {
+        if let Some(number) = rt.gc.integer(value) {
+            let f = number.to_f64().unwrap_or_else(|| {
+                if number.is_negative() {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                }
+            });
+            rt.gc.alloc_f64(f.to_bits())
+        } else {
+            rt.raise("expected int");
+            Value::UNIT
+        }
+    }
+    fn lrt_trunc(rt, value: Value) -> Value { float_to_int(rt, value) }
+    fn lrt_parse_f64(rt, value: Value) -> Value {
+        let parsed = match rt.gc.object(value) {
+            Some(ObjRef::Str(text)) => {
+                let s = text.as_str();
+                (!s.is_empty() && !s.as_bytes().iter().any(u8::is_ascii_whitespace))
+                    .then(|| s.parse::<f64>().ok().filter(|v| v.is_finite()))
+                    .flatten()
+            }
+            _ => return rt.checked(Err("Numeric::parse_f64 requires str")),
+        };
+        let item = parsed.map(|v| rt.gc.alloc_f64(v.to_bits()));
+        text::option(&mut rt.gc, item)
+    }
+    fn lrt_math_floor(rt, value: Value) -> Value { math_unary(rt, value, f64::floor) }
+    fn lrt_math_ceil(rt, value: Value) -> Value { math_unary(rt, value, f64::ceil) }
+    fn lrt_math_round(rt, value: Value) -> Value { math_unary(rt, value, f64::round) }
+    fn lrt_math_trunc(rt, value: Value) -> Value { math_unary(rt, value, f64::trunc) }
+    fn lrt_math_sqrt(rt, value: Value) -> Value { math_unary(rt, value, f64::sqrt) }
+    fn lrt_math_pow(rt, a: Value, b: Value) -> Value { math_binary(rt, a, b, f64::powf) }
+    fn lrt_math_exp(rt, value: Value) -> Value { math_unary(rt, value, f64::exp) }
+    fn lrt_math_ln(rt, value: Value) -> Value { math_unary(rt, value, f64::ln) }
+    fn lrt_math_sin(rt, value: Value) -> Value { math_unary(rt, value, f64::sin) }
+    fn lrt_math_cos(rt, value: Value) -> Value { math_unary(rt, value, f64::cos) }
+    fn lrt_math_tan(rt, value: Value) -> Value { math_unary(rt, value, f64::tan) }
+    fn lrt_math_atan2(rt, y: Value, x: Value) -> Value { math_binary(rt, y, x, f64::atan2) }
+    fn lrt_print(rt, value: Value) -> Value { print(rt, value) }
+    fn lrt_panic(rt, message: Value) -> Value {
+        let text = read_text(rt, message).unwrap_or_else(|message| message.into());
+        rt.raise(text);
+        Value::UNIT
+    }
+    fn lrt_panic_take(rt) -> Value {
+        let message = rt.take_panic().unwrap_or_default();
+        rt.gc.alloc(Object::Str(RtStr::new(message)))
+    }
+    fn lrt_len(rt, value: Value) -> Value {
+        let value = if rt.gc.has_drafts == 0 {
+            value
+        } else {
+            rt.gc.draft_read(value).unwrap_or(value)
+        };
+        let len = match rt.gc.object(value) {
+            Some(ObjRef::Str(s)) => s.scalar_len(),
+            Some(ObjRef::Bytes(bytes)) => bytes.len(),
+            Some(ObjRef::Array(items) | ObjRef::Tuple(items)) => items.len(),
+            Some(ObjRef::FloatArray(items)) => items.len(),
+            Some(ObjRef::Map(map)) => map.len(),
+            _ => { rt.raise("len requires a collection, bytes, or str"); return Value::UNIT; }
+        };
+        match i64::try_from(len) {
+            Ok(len) => rt.gc.int_i64(len),
+            Err(_) => rt.gc.int(len.into()).into(),
+        }
+    }
+    fn lrt_inspect(rt, value: Value) -> Value {
+        let text = rt.gc.inspect(value);
+        rt.gc.alloc(Object::Str(RtStr::new(text)))
+    }
+    fn lrt_inspect_typed(rt, value: Value, plan: Value) -> Value {
+        let text = rt.gc.inspect_typed(value, plan);
+        rt.gc.alloc(Object::Str(RtStr::new(text)))
+    }
+    fn lrt_text(rt, value: Value) -> Value {
+        if matches!(rt.gc.object(value), Some(ObjRef::Str(_))) { value }
+        else { let text = rt.gc.inspect(value); rt.gc.alloc(Object::Str(RtStr::new(text))) }
+    }
+    fn lrt_concat(rt, left: Value, right: Value) -> Value {
+        let combined = match (borrow_str(rt, left), borrow_str(rt, right)) {
+            (Some(l), Some(r)) => {
+                let mut out = String::with_capacity(l.len() + r.len());
+                out.push_str(l);
+                out.push_str(r);
+                Ok(out)
+            }
+            _ => Err("expected str"),
+        };
+        match combined {
+            Ok(text) => rt.gc.alloc(Object::Str(RtStr::new(text))),
+            Err(msg) => { rt.raise(msg); Value::UNIT }
+        }
+    }
+    fn lrt_concat_many(rt, parts: Value) -> Value {
+        let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {
+            rt.raise("lrt_concat_many requires an array");
+            return Value::UNIT;
+        };
+        let mut total_len = 0usize;
+        for &item in items {
+            match rt.gc.object(item) {
+                Some(ObjRef::Str(s)) => total_len = total_len.saturating_add(s.len()),
+                _ => {
+                    rt.raise("expected str");
+                    return Value::UNIT;
+                }
+            }
+        }
+        let mut out = String::with_capacity(total_len);
+        for &item in items {
+            if let Some(ObjRef::Str(s)) = rt.gc.object(item) {
+                out.push_str(s);
+            }
+        }
+        rt.gc.alloc(Object::Str(RtStr::new(out)))
+    }
+    fn lrt_str_starts_with(rt, value: Value, prefix: Value) -> Value {
+        let test = match (borrow_str(rt, value), borrow_str(rt, prefix)) {
+            (Some(text), Some(prefix)) => Ok(Value::boolean(text.starts_with(prefix))),
+            _ => Err("expected str"),
+        };
+        rt.checked(test)
+    }
+    fn lrt_str_ends_with(rt, value: Value, suffix: Value) -> Value {
+        let test = match (borrow_str(rt, value), borrow_str(rt, suffix)) {
+            (Some(text), Some(suffix)) => Ok(Value::boolean(text.ends_with(suffix))),
+            _ => Err("expected str"),
+        };
+        rt.checked(test)
+    }
+    fn lrt_str_at(rt, value: Value, index: Value) -> Value {
+        let Some(item) = text::str_at(&rt.gc, value, index) else {
+            rt.raise("index out of bounds");
+            return Value::UNIT;
+        };
+        rt.gc.int_i64(i64::from(item))
+    }
+    fn lrt_bytes_from_array(rt, values: Value) -> Value {
+        let result = text::bytes(&rt.gc, values)
+            .map(|bytes| rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes))));
+        text::option(&mut rt.gc, result)
+    }
+    fn lrt_encode_utf8(rt, value: Value) -> Value {
+        match rt.gc.object(value) {
+            Some(ObjRef::Str(text)) => {
+                rt.gc
+                    .alloc(Object::Bytes(std::borrow::Cow::Owned(text.as_bytes().to_vec())))
+            }
+            _ => rt.checked(Err("String::encode_utf8 requires str")),
+        }
+    }
+    fn lrt_decode_utf8(rt, value: Value) -> Value {
+        let result = match rt.gc.object(value) {
+            Some(ObjRef::Bytes(bytes)) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+            _ => return rt.checked(Err("String::decode_utf8 requires bytes")),
+        };
+        let item = result.map(|text| rt.gc.alloc(Object::Str(RtStr::new(text))));
+        text::option(&mut rt.gc, item)
+    }
+}
+
+fn math_unary(rt: &mut Runtime, value: Value, op: fn(f64) -> f64) -> Value {
+    match rt.gc.object(value) {
+        Some(ObjRef::F64(bits)) => rt.gc.alloc_f64(op(f64::from_bits(bits)).to_bits()),
+        _ => {
+            rt.raise("expected f64");
+            Value::UNIT
+        }
+    }
+}
+
+fn math_binary(rt: &mut Runtime, a: Value, b: Value, op: fn(f64, f64) -> f64) -> Value {
+    match (rt.gc.object(a), rt.gc.object(b)) {
+        (Some(ObjRef::F64(ab)), Some(ObjRef::F64(bb))) => rt
+            .gc
+            .alloc_f64(op(f64::from_bits(ab), f64::from_bits(bb)).to_bits()),
+        _ => {
+            rt.raise("expected f64");
+            Value::UNIT
+        }
+    }
+}
+
+fn float_to_int(rt: &mut Runtime, value: Value) -> Value {
+    let number = match rt.gc.object(value) {
+        Some(ObjRef::F64(bits)) => f64::from_bits(bits),
+        _ => {
+            rt.raise("expected f64");
+            return Value::UNIT;
+        }
+    };
+    if let Some(integer) = BigInt::from_f64(number.trunc()) {
+        let payload = rt.gc.int(integer).into();
+        text::option(&mut rt.gc, Some(payload))
+    } else {
+        Value::NONE
+    }
+}
+
+fn numeric(rt: &mut Runtime, op: &str, a: Value, b: Value) -> Value {
+    let result = rt.gc.binary(op, a, b);
+    rt.checked(result)
+}
+
+fn unary(rt: &mut Runtime, op: &str, a: Value) -> Value {
+    let result = rt.gc.unary(op, a);
+    rt.checked(result)
+}
+
+fn print(rt: &mut Runtime, value: Value) -> Value {
+    if let Some(ObjRef::Str(text)) = rt.gc.object(value) {
+        let bytes = text.as_bytes();
+        if let Some(buf) = &mut rt.stdout_capture {
+            buf.extend_from_slice(bytes);
+        } else {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
+        }
+    }
+    Value::UNIT
+}
