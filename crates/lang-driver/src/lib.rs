@@ -444,7 +444,10 @@ impl Compiler {
                 diagnostics.extend(lexed.diagnostics);
                 let out = parser::parse_with_recovery(file, &lexed.tokens, kind);
                 diagnostics.extend(out.diagnostics);
-                parsed.push(hir::File::new(file.clone(), kind, out.ast, lexed.tokens));
+                parsed.push(
+                    hir::File::new(file.clone(), kind, out.ast, lexed.tokens)
+                        .with_trivia(lexed.trivia),
+                );
             }
         }
 
@@ -1070,7 +1073,8 @@ fn run_frontend_full(
                         if !out.diagnostics.is_empty() {
                             Err(out.diagnostics)
                         } else {
-                            Ok(hir::File::new(file.clone(), kind, out.ast, lexed.tokens))
+                            Ok(hir::File::new(file.clone(), kind, out.ast, lexed.tokens)
+                                .with_trivia(lexed.trivia))
                         }
                     }
                 }

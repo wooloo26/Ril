@@ -24,7 +24,7 @@ use lang_source::{
 };
 
 use lang_syntax::{
-    lexer::{Kind, Token},
+    lexer::{Kind, Token, Trivia},
     parser::FileKind,
     syntax::{Ast, Name, StmtId, StmtKind, TypeDefinition, Visibility},
 };
@@ -210,7 +210,8 @@ pub struct File {
     pub kind: FileKind,
     pub ast: Arc<Ast>,
     source: SourceFile,
-    tokens: Vec<Token>,
+    tokens: Arc<Vec<Token>>,
+    trivia: Option<Arc<Vec<Trivia>>>,
 }
 
 impl File {
@@ -221,8 +222,14 @@ impl File {
             kind,
             ast: Arc::new(ast),
             source,
-            tokens,
+            tokens: Arc::new(tokens),
+            trivia: None,
         }
+    }
+
+    pub fn with_trivia(mut self, trivia: Vec<Trivia>) -> Self {
+        self.trivia = Some(Arc::new(trivia));
+        self
     }
 
     pub fn token_text(&self, span: Span) -> impl Iterator<Item = &str> {
@@ -247,6 +254,14 @@ impl File {
 
     pub fn tokens(&self) -> &[Token] {
         &self.tokens
+    }
+
+    pub fn tokens_arc(&self) -> Arc<Vec<Token>> {
+        Arc::clone(&self.tokens)
+    }
+
+    pub fn trivia_arc(&self) -> Option<Arc<Vec<Trivia>>> {
+        self.trivia.as_ref().map(Arc::clone)
     }
 
     pub fn is_interface(&self) -> bool {

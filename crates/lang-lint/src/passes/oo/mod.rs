@@ -93,7 +93,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         fn_spans.sort_by_key(|(span, ..)| span.start);
 
         let callers = if check_tma || check_pt {
-            compute_caller_attribution(&typed.hir, file_id, &ast, &fn_spans)
+            compute_caller_attribution(ctx, &typed.hir, file_id, &ast, &fn_spans)
         } else {
             BTreeMap::new()
         };
@@ -261,58 +261,57 @@ pub(super) fn collect_non_where_fns(
 }
 
 pub(super) fn compute_caller_attribution(
+    ctx: &LintContext<'_>,
     hir: &Program,
     file_id: FileId,
     ast: &Ast,
     fn_spans: &[(Span, DefinitionId, String, Span)],
 ) -> BTreeMap<DefinitionId, CallerAttribution> {
     let mut callers: BTreeMap<DefinitionId, CallerAttribution> = BTreeMap::new();
-    for (&ref_span, &res) in hir.resolutions() {
-        let Some(target_id) = res.definition() else {
-            continue;
-        };
+    for &(_, target_id, _, _) in fn_spans {
         let target_def = hir.definition(target_id);
-        if target_def.kind != DefinitionKind::Function
-            || target_def.name.span.file != file_id
-            || target_def.name.span == ref_span
-        {
+        if target_def.kind != DefinitionKind::Function || target_def.name.span.file != file_id {
             continue;
         }
-        if let Some(target_stmt) = target_def.stmt {
-            let target_stmt_span = ast.stmt(target_stmt).span;
-            if ref_span.file == file_id
-                && ref_span.start >= target_stmt_span.start
-                && ref_span.end <= target_stmt_span.end
+        let target_stmt_span = target_def.stmt.map(|s| ast.stmt(s).span);
+        for &ref_span in ctx.def_refs(target_id) {
+            if target_def.name.span == ref_span {
+                continue;
+            }
+            if let Some(ts) = target_stmt_span
+                && ref_span.file == file_id
+                && ref_span.start >= ts.start
+                && ref_span.end <= ts.end
             {
                 continue;
             }
-        }
-        let entry = callers.entry(target_id).or_insert(CallerAttribution::None);
-        if matches!(entry, CallerAttribution::MultipleOrExternal) {
-            continue;
-        }
-        if ref_span.file != file_id {
-            *entry = CallerAttribution::MultipleOrExternal;
-            continue;
-        }
-        let idx = fn_spans.partition_point(|(s, ..)| s.start <= ref_span.start);
-        let enclosing = idx
-            .checked_sub(1)
-            .and_then(|i| fn_spans.get(i))
-            .filter(|(s, ..)| ref_span.end <= s.end);
-        match enclosing {
-            Some((_, caller_id, caller_name, caller_span)) => match entry {
-                CallerAttribution::None => {
-                    *entry = CallerAttribution::Single {
-                        def_id: *caller_id,
-                        name: caller_name.clone(),
-                        name_span: *caller_span,
-                    };
-                }
-                CallerAttribution::Single { def_id, .. } if *def_id == *caller_id => {}
-                _ => *entry = CallerAttribution::MultipleOrExternal,
-            },
-            None => *entry = CallerAttribution::MultipleOrExternal,
+            let entry = callers.entry(target_id).or_insert(CallerAttribution::None);
+            if matches!(entry, CallerAttribution::MultipleOrExternal) {
+                break;
+            }
+            if ref_span.file != file_id {
+                *entry = CallerAttribution::MultipleOrExternal;
+                break;
+            }
+            let idx = fn_spans.partition_point(|(s, ..)| s.start <= ref_span.start);
+            let enclosing = idx
+                .checked_sub(1)
+                .and_then(|i| fn_spans.get(i))
+                .filter(|(s, ..)| ref_span.end <= s.end);
+            match enclosing {
+                Some((_, caller_id, caller_name, caller_span)) => match entry {
+                    CallerAttribution::None => {
+                        *entry = CallerAttribution::Single {
+                            def_id: *caller_id,
+                            name: caller_name.clone(),
+                            name_span: *caller_span,
+                        };
+                    }
+                    CallerAttribution::Single { def_id, .. } if *def_id == *caller_id => {}
+                    _ => *entry = CallerAttribution::MultipleOrExternal,
+                },
+                None => *entry = CallerAttribution::MultipleOrExternal,
+            }
         }
     }
     callers

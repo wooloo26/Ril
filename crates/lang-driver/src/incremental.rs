@@ -376,7 +376,8 @@ impl IncrementalCache {
             if !out.diagnostics.is_empty() {
                 Err(out.diagnostics)
             } else {
-                Ok(hir::File::new(source.clone(), kind, out.ast, lexed.tokens))
+                Ok(hir::File::new(source.clone(), kind, out.ast, lexed.tokens)
+                    .with_trivia(lexed.trivia))
             }
         };
         self.lock().parsed_files.insert(key, parsed.clone());
@@ -402,7 +403,8 @@ impl IncrementalCache {
         let mut diags = lexed.diagnostics;
         let out = parser::parse_with_recovery(source, &lexed.tokens, kind);
         diags.extend(out.diagnostics);
-        let hir_file = hir::File::new(source.clone(), kind, out.ast, lexed.tokens);
+        let hir_file =
+            hir::File::new(source.clone(), kind, out.ast, lexed.tokens).with_trivia(lexed.trivia);
         if diags.is_empty() {
             self.lock().parsed_files.insert(key, Ok(hir_file.clone()));
         }

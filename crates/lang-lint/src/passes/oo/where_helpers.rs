@@ -355,10 +355,8 @@ pub(super) fn check_redundant_where_params(
 
             // Exempt helpers that escape as a first-class value (non-direct-call reference).
             let direct_callee_spans: BTreeSet<Span> = calls.iter().map(|c| c.callee_span).collect();
-            let escapes = hir.resolutions().any(|(&ref_span, &res)| {
-                res.definition() == Some(helper_def_id)
-                    && ref_span != fun.name.span
-                    && !direct_callee_spans.contains(&ref_span)
+            let escapes = ctx.def_refs(helper_def_id).iter().any(|&ref_span| {
+                ref_span != fun.name.span && !direct_callee_spans.contains(&ref_span)
             });
             if escapes {
                 continue;

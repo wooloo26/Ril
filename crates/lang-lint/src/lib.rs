@@ -15,7 +15,7 @@ pub mod registry;
 mod render;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -27,7 +27,7 @@ use lang_source::{
     span::{FileId, SourceMap, Span},
 };
 use lang_syntax::{
-    lexer::{self, LexOutput},
+    lexer::{self, Token, Trivia},
     parser::{self, FileKind},
     syntax::Ast,
 };
@@ -72,7 +72,8 @@ impl LintReport {
 }
 
 pub struct SyntaxFileData {
-    pub lexed: LexOutput,
+    pub tokens: Arc<Vec<Token>>,
+    pub trivia: Arc<Vec<Trivia>>,
     pub ast: Arc<Ast>,
 }
 
@@ -97,6 +98,7 @@ pub struct LintContext<'a> {
     pub analysis: Option<&'a Analysis>,
     pruned_meta_spans: BTreeMap<FileId, Vec<Span>>,
     directives: BTreeMap<FileId, directive::FileDirectives>,
+    def_refs: HashMap<hir::DefinitionId, Vec<Span>>,
     raw_findings: Vec<RawFinding>,
 }
 
@@ -136,6 +138,11 @@ impl<'a> LintContext<'a> {
 
     pub fn is_target_file(&self, file: FileId) -> bool {
         self.target_files.contains(&file)
+    }
+
+    /// All spans across the program that resolve to `def` (built once per lint run in O(R)).
+    pub fn def_refs(&self, def: hir::DefinitionId) -> &[Span] {
+        self.def_refs.get(&def).map_or(&[], Vec::as_slice)
     }
 
     pub fn source_text(&self, file: FileId) -> &'a str {
@@ -386,23 +393,49 @@ pub fn run_partial(
         let Some(source) = sources.get(file_id) else {
             continue;
         };
-        let lexed = lexer::lex_with_recovery(source);
-        let ast = if let Some(typed) = typed
+        let (tokens, trivia, ast) = if let Some(typed) = typed
             && let Some(hir_file) = typed.hir.files().find(|f| f.id == file_id)
+            && let Some(cached_trivia) = hir_file.trivia_arc()
         {
-            Arc::clone(&hir_file.ast)
+            (
+                hir_file.tokens_arc(),
+                cached_trivia,
+                Arc::clone(&hir_file.ast),
+            )
         } else {
-            let kind = parser::infer_file_kind(source, &lexed.tokens);
-            Arc::new(parser::parse_with_recovery(source, &lexed.tokens, kind).ast)
+            let lexed = lexer::lex_with_recovery(source);
+            let ast = if let Some(typed) = typed
+                && let Some(hir_file) = typed.hir.files().find(|f| f.id == file_id)
+            {
+                Arc::clone(&hir_file.ast)
+            } else {
+                let kind = parser::infer_file_kind(source, &lexed.tokens);
+                Arc::new(parser::parse_with_recovery(source, &lexed.tokens, kind).ast)
+            };
+            (Arc::new(lexed.tokens), Arc::new(lexed.trivia), ast)
         };
-        let parsed_dirs =
-            directive::FileDirectives::parse(source, &lexed.tokens, &lexed.trivia, &ast);
+        let parsed_dirs = directive::FileDirectives::parse(source, &tokens, &trivia, &ast);
         directives.insert(file_id, parsed_dirs);
-        syntax_files.insert(file_id, SyntaxFileData { lexed, ast });
+        syntax_files.insert(
+            file_id,
+            SyntaxFileData {
+                tokens,
+                trivia,
+                ast,
+            },
+        );
     }
 
     let pruned_meta_spans = typed.map_or_else(BTreeMap::new, collect_pruned_meta_spans);
     let hir = typed.map(|t| &t.hir);
+    let mut def_refs: HashMap<hir::DefinitionId, Vec<Span>> = HashMap::new();
+    if let Some(hir) = hir {
+        for (&span, &res) in hir.resolutions() {
+            if let Some(def) = res.definition() {
+                def_refs.entry(def).or_default().push(span);
+            }
+        }
+    }
     let mut ctx = LintContext {
         sources,
         config,
@@ -413,6 +446,7 @@ pub fn run_partial(
         analysis,
         pruned_meta_spans,
         directives,
+        def_refs,
         raw_findings: Vec::new(),
     };
 
@@ -441,7 +475,8 @@ pub fn lint_source(
     if !lexed.diagnostics.is_empty() || !parsed.diagnostics.is_empty() {
         return run_partial(&sources, &targets, None, None, config);
     }
-    let file = hir::File::new(source.clone(), kind, parsed.ast, lexed.tokens);
+    let file =
+        hir::File::new(source.clone(), kind, parsed.ast, lexed.tokens).with_trivia(lexed.trivia);
     let (hir_prog, hir_diags) = hir::lower_partial(vec![file], id);
     let (typed, ty_diags) = lang_ty::check_partial(hir_prog, None);
     let analysis = if hir_diags.is_empty() && ty_diags.is_empty() {

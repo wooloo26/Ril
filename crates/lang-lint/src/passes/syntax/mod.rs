@@ -19,7 +19,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = data.ast.clone();
-        let tokens = &data.lexed.tokens;
+        let tokens = &data.tokens;
         let src = ctx.source_text(file_id);
         let env = SyntaxEnv {
             file_id,
