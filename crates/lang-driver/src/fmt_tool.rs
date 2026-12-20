@@ -17,18 +17,17 @@ use std::{
     sync::OnceLock,
 };
 
+use lang_pkg::{Unit, VirtualPackage};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, Span},
 };
 use lang_syntax::{lexer::lex, parser::FileKind};
-use lang_test::{Unit, VirtualPackage};
 use sha2::{Digest as _, Sha256};
 
-use crate::{
-    CompileOptions, Compiler, OptLevel, file_lock::FileLock, load_package,
-    package::scan_use_imports,
-};
+#[cfg(feature = "native")]
+use crate::{CompileOptions, Compiler, OptLevel, file_lock::FileLock};
+use crate::{load_package, package::scan_use_imports};
 
 const CACHE_SCHEMA_TAG: &[u8] = b"ril-fmt-v1\0";
 
@@ -150,6 +149,7 @@ fn compute_compiler_digest(root: &Path, pkg: &VirtualPackage) -> Result<String, 
     Ok(hex)
 }
 
+#[cfg(feature = "native")]
 fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBuf, String> {
     if cached.is_file() {
         return Ok(cached.to_path_buf());
@@ -206,6 +206,18 @@ fn build_cached_fmt_binary(pkg: &VirtualPackage, cached: &Path) -> Result<PathBu
     Ok(cached.to_path_buf())
 }
 
+#[cfg(not(feature = "native"))]
+fn build_cached_fmt_binary(_pkg: &VirtualPackage, cached: &Path) -> Result<PathBuf, String> {
+    if cached.is_file() {
+        return Ok(cached.to_path_buf());
+    }
+    Err(format!(
+        "cached self-hosted formatter {} is missing and native codegen is disabled (set RIL_FMT_BIN or run `ril fmt` once to populate it)",
+        cached.display()
+    ))
+}
+
+#[cfg(feature = "native")]
 fn prune_tools_cache(cache_dir: &Path, keep_current: &Path) {
     let Ok(read_dir) = fs::read_dir(cache_dir) else {
         return;

@@ -9,7 +9,6 @@ use lang_source::{
 };
 use lang_syntax::syntax::{Ast, StmtId, StmtKind, Visibility};
 use lang_ty::{Ty, TypedProgram, Value};
-use num_traits::ToPrimitive as _;
 
 use crate::{Analysis, behavior};
 
@@ -321,7 +320,7 @@ fn extract_str(value: Option<&Value>) -> Option<String> {
 fn extract_positive_u64(value: Option<&Value>) -> Option<u64> {
     match value? {
         Value::Int(n) => {
-            let v = n.to_u64()?;
+            let v = u64::try_from(n).ok()?;
             (v > 0).then_some(v)
         }
         Value::Tag(_, items) => items.first().and_then(|v| extract_positive_u64(Some(v))),

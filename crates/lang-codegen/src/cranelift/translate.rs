@@ -22,26 +22,26 @@ use super::{
     liveness::{ColdSite, RootLayout, emit_cold_spills, reachable, store_root, target_can_unwind},
 };
 
-// Fixed `#[repr(C)]` layout constants verified by `const _` assertions in `lang-rt`.
-const RT_HAS_DRAFTS_OFF: i32 = 16;
-const HDR_KIND_OFF: i32 = 8;
-const HDR_FLAGS_OFF: i32 = 9;
-const HDR_AUX_OFF: i32 = 12;
-const FLAG_YOUNG: i64 = 0x02;
-const FLAG_REMEMBERED: i64 = 0x08;
-const F64_BITS_OFF: i32 = 16;
-const TAG_PAYLOAD_OFF: i32 = 16;
-const REC_LEN_OFF: i32 = 16;
-const REC_FIELDS_OFF: i32 = 24;
-const ARR_PTR_OFF: i32 = 16;
-const ARR_LEN_OFF: i32 = 24;
+// Fixed `#[repr(C)]` layout constants sourced from `lang-abi` (verified in `lang-rt`).
+const RT_HAS_DRAFTS_OFF: i32 = lang_abi::layout::RT_HAS_DRAFTS_OFF as i32;
+const HDR_KIND_OFF: i32 = lang_abi::layout::HDR_KIND_OFF as i32;
+const HDR_FLAGS_OFF: i32 = lang_abi::layout::HDR_FLAGS_OFF as i32;
+const HDR_AUX_OFF: i32 = lang_abi::layout::HDR_AUX_OFF as i32;
+const FLAG_YOUNG: i64 = lang_abi::heap::FLAG_YOUNG as i64;
+const FLAG_REMEMBERED: i64 = lang_abi::heap::FLAG_REMEMBERED as i64;
+const F64_BITS_OFF: i32 = lang_abi::layout::F64_BITS_OFF as i32;
+const TAG_PAYLOAD_OFF: i32 = lang_abi::layout::TAG_PAYLOAD_OFF as i32;
+const REC_LEN_OFF: i32 = lang_abi::layout::REC_LEN_OFF as i32;
+const REC_FIELDS_OFF: i32 = lang_abi::layout::REC_FIELDS_OFF as i32;
+const ARR_PTR_OFF: i32 = lang_abi::layout::ARR_PTR_OFF as i32;
+const ARR_LEN_OFF: i32 = lang_abi::layout::ARR_LEN_OFF as i32;
 
-const KIND_TAG1: i64 = 1;
-const KIND_TAG2: i64 = 2;
-const KIND_F64: i64 = 3;
-const KIND_RECORD: i64 = 4;
-const KIND_ARRAY: i64 = 5;
-const KIND_FLOAT_ARRAY: i64 = 6;
+const KIND_TAG1: i64 = lang_abi::heap::KIND_TAG1 as i64;
+const KIND_TAG2: i64 = lang_abi::heap::KIND_TAG2 as i64;
+const KIND_F64: i64 = lang_abi::heap::KIND_F64 as i64;
+const KIND_RECORD: i64 = lang_abi::heap::KIND_RECORD as i64;
+const KIND_ARRAY: i64 = lang_abi::heap::KIND_ARRAY as i64;
+const KIND_FLOAT_ARRAY: i64 = lang_abi::heap::KIND_FLOAT_ARRAY as i64;
 
 impl<M: Module> MirToClifTranslator<'_, M> {
     pub(super) fn translate(

@@ -2,8 +2,8 @@ use std::{io::IsTerminal as _, path::PathBuf, process::ExitCode, time::Instant};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit, load_package};
+use lang_pkg::{Stage, Unit};
 use lang_source::diag::Severity;
-use lang_test::{Stage, Unit};
 
 use crate::common::{
     MessageFormat, compiler_for, display, render_diagnostic, resolve_incremental_dir,

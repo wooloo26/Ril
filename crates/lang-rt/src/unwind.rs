@@ -1,10 +1,13 @@
-use crate::{GcRuntime, ObjRef, Value, gc::RootFrameHeader};
+use lang_abi::ctl::{UNWIND_ABORT, UNWIND_CTL_ABORT, UNWIND_EXIT, UNWIND_NONE, UNWIND_PANIC};
+use lang_abi::layout;
 
-pub(crate) const UNWIND_NONE: u8 = 0;
-pub(crate) const UNWIND_PANIC: u8 = 1;
-pub(crate) const UNWIND_ABORT: u8 = 2;
-pub(crate) const UNWIND_CTL_ABORT: u8 = 3;
-pub(crate) const UNWIND_EXIT: u8 = 4;
+use crate::{
+    GcRuntime, ObjRef, Value,
+    gc::{
+        GcArray, GcClosure, GcF64, GcFloatArray, GcHeader, GcRecordHeader, GcSeqHeader, GcTag1,
+        GcTag2, RootFrameHeader,
+    },
+};
 
 #[derive(Default)]
 pub(crate) enum UnwindState {
@@ -38,13 +41,44 @@ pub struct Runtime {
 }
 
 const _: () = {
-    assert!(std::mem::offset_of!(Runtime, unwinding) == 0);
-    assert!(std::mem::offset_of!(Runtime, gc) == 8);
-    assert!(std::mem::offset_of!(GcRuntime, top_frame) == 0);
-    assert!(std::mem::offset_of!(GcRuntime, has_drafts) == 8);
-    assert!(std::mem::offset_of!(RootFrameHeader, prev) == 0);
-    assert!(std::mem::offset_of!(RootFrameHeader, count) == 8);
-    assert!(std::mem::size_of::<RootFrameHeader>() == 16);
+    assert!(std::mem::offset_of!(Runtime, unwinding) == layout::RT_UNWINDING_OFF);
+    assert!(std::mem::offset_of!(Runtime, gc) == layout::RT_GC_OFF);
+    assert!(std::mem::offset_of!(GcRuntime, top_frame) == layout::GC_TOP_FRAME_OFF);
+    assert!(std::mem::offset_of!(GcRuntime, has_drafts) == layout::GC_HAS_DRAFTS_OFF);
+    assert!(
+        std::mem::offset_of!(Runtime, gc) + std::mem::offset_of!(GcRuntime, top_frame)
+            == layout::RT_TOP_FRAME_OFF
+    );
+    assert!(
+        std::mem::offset_of!(Runtime, gc) + std::mem::offset_of!(GcRuntime, has_drafts)
+            == layout::RT_HAS_DRAFTS_OFF
+    );
+    assert!(std::mem::offset_of!(RootFrameHeader, prev) == layout::ROOT_FRAME_PREV_OFF);
+    assert!(std::mem::offset_of!(RootFrameHeader, count) == layout::ROOT_FRAME_COUNT_OFF);
+    assert!(std::mem::size_of::<RootFrameHeader>() == layout::ROOT_FRAME_HEADER_SIZE);
+    assert!(std::mem::offset_of!(GcHeader, next) == layout::HDR_NEXT_OFF);
+    assert!(std::mem::offset_of!(GcHeader, kind) == layout::HDR_KIND_OFF);
+    assert!(std::mem::offset_of!(GcHeader, flags) == layout::HDR_FLAGS_OFF);
+    assert!(std::mem::offset_of!(GcHeader, age) == layout::HDR_AGE_OFF);
+    assert!(std::mem::offset_of!(GcHeader, aux) == layout::HDR_AUX_OFF);
+    assert!(std::mem::size_of::<GcHeader>() == layout::HDR_SIZE);
+    assert!(std::mem::offset_of!(GcTag1, payload) == layout::TAG_PAYLOAD_OFF);
+    assert!(std::mem::offset_of!(GcTag2, a) == layout::TAG2_A_OFF);
+    assert!(std::mem::offset_of!(GcTag2, b) == layout::TAG2_B_OFF);
+    assert!(std::mem::offset_of!(GcF64, bits) == layout::F64_BITS_OFF);
+    assert!(std::mem::offset_of!(GcClosure, function) == layout::CLOSURE_FN_OFF);
+    assert!(std::mem::offset_of!(GcClosure, arity) == layout::CLOSURE_ARITY_OFF);
+    assert!(std::mem::offset_of!(GcClosure, environment) == layout::CLOSURE_ENV_OFF);
+    assert!(std::mem::offset_of!(GcRecordHeader, len) == layout::REC_LEN_OFF);
+    assert!(std::mem::size_of::<GcRecordHeader>() == layout::REC_FIELDS_OFF);
+    assert!(std::mem::offset_of!(GcSeqHeader, len) == layout::SEQ_LEN_OFF);
+    assert!(std::mem::size_of::<GcSeqHeader>() == layout::SEQ_ITEMS_OFF);
+    assert!(std::mem::offset_of!(GcArray, ptr) == layout::ARR_PTR_OFF);
+    assert!(std::mem::offset_of!(GcArray, len) == layout::ARR_LEN_OFF);
+    assert!(std::mem::offset_of!(GcArray, cap) == layout::ARR_CAP_OFF);
+    assert!(std::mem::offset_of!(GcFloatArray, ptr) == layout::ARR_PTR_OFF);
+    assert!(std::mem::offset_of!(GcFloatArray, len) == layout::ARR_LEN_OFF);
+    assert!(std::mem::offset_of!(GcFloatArray, cap) == layout::ARR_CAP_OFF);
 };
 
 /// Structured outcome of executing a Ril entry or test function.

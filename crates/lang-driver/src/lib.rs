@@ -12,6 +12,9 @@ use lang_access::{
     iface::{self, Export, Interface},
 };
 use lang_hir::{self as hir, Program};
+#[cfg(feature = "native")]
+use lang_pkg::ExecOutput;
+use lang_pkg::{CheckResult, Stage, TestDriver, Unit, VirtualPackage};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceMap, Span},
@@ -20,19 +23,22 @@ use lang_syntax::{
     lexer,
     parser::{self, FileKind},
 };
-use lang_test::{CheckResult, ExecOutput, Stage, TestDriver, Unit, VirtualPackage};
 use lang_ty::{self as ty, TypedProgram};
 
+#[cfg(feature = "native")]
 mod file_lock;
 pub mod fix;
 pub mod fmt_tool;
 mod incremental;
 pub mod inspect;
+#[cfg(feature = "native")]
 mod native;
 mod package;
+#[cfg(feature = "native")]
 pub mod test_runner;
 
 pub use incremental::{IncrementalCache, QueryStats};
+#[cfg(feature = "native")]
 pub use native::worker_entry;
 pub use package::{
     LintOptionsOverlay, LoadedTestTarget, PackageManifest, ProjectTargets, TestManifestConfig,
@@ -57,9 +63,9 @@ pub fn format_file(path: &std::path::Path) -> Result<String, String> {
     })
 }
 
-use incremental::{
-    CheckKey, ContentDigest, FileFingerprint, LintKey, MirKey, PackageKey, TypeKey, sha256,
-};
+#[cfg(feature = "native")]
+use incremental::MirKey;
+use incremental::{CheckKey, ContentDigest, FileFingerprint, LintKey, PackageKey, TypeKey, sha256};
 
 #[derive(
     Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize,
@@ -71,6 +77,7 @@ pub enum OptLevel {
     SpeedAndSize,
 }
 
+#[cfg(feature = "native")]
 impl OptLevel {
     pub const fn to_backend(self) -> lang_codegen::OptLevel {
         match self {
@@ -90,6 +97,7 @@ pub struct CompileOptions {
     pub opt_level: OptLevel,
 }
 
+#[cfg(feature = "native")]
 impl CompileOptions {
     pub const fn lower_options(self) -> lang_mir::LowerOptions {
         lang_mir::LowerOptions {
@@ -212,19 +220,29 @@ impl Compiler {
                 package: prepared.package_key.clone(),
                 budget: pkg.budget,
             };
+            #[cfg(feature = "native")]
             let codegen_hashes = prepared.codegen_hashes.clone();
             let (typed, imports) = self.typed_with(pkg, prepared, type_key.clone())?;
             if stage == Stage::Access {
                 self.analyze_with(typed.clone(), &imports, type_key)?;
             } else if stage >= Stage::Mir {
-                let (typed, analysis) =
-                    self.analyze_with(typed.clone(), &imports, type_key.clone())?;
-                let mir_key = MirKey {
-                    access: type_key,
-                    codegen_hashes,
-                    options: self.options,
-                };
-                self.lower_with(typed, analysis, mir_key)?;
+                #[cfg(feature = "native")]
+                {
+                    let (typed, analysis) =
+                        self.analyze_with(typed.clone(), &imports, type_key.clone())?;
+                    let mir_key = MirKey {
+                        access: type_key,
+                        codegen_hashes,
+                        options: self.options,
+                    };
+                    self.lower_with(typed, analysis, mir_key)?;
+                }
+                #[cfg(not(feature = "native"))]
+                {
+                    return Err(vec![Diagnostic::unsupported(
+                        "native backend is disabled in this build",
+                    )]);
+                }
             }
             Ok(CheckResult {
                 signatures: iface::signatures(&typed),
@@ -577,6 +595,7 @@ impl Compiler {
         result
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn lower_with(
         &self,
         typed: Arc<TypedProgram>,
@@ -1293,14 +1312,17 @@ impl TestDriver for Compiler {
         }
     }
 
+    #[cfg(feature = "native")]
     fn run_jit(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
         self.execute_jit(package)
     }
 
+    #[cfg(feature = "native")]
     fn run_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
         self.execute_jit_isolated(package)
     }
 
+    #[cfg(feature = "native")]
     fn build_aot(
         &self,
         package: &VirtualPackage,
@@ -1321,16 +1343,19 @@ impl TestDriver for Driver {
             .check_compat(base, revision)
     }
 
+    #[cfg(feature = "native")]
     fn run_jit(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
         self.with_options(CompileOptions::default())
             .run_jit(package)
     }
 
+    #[cfg(feature = "native")]
     fn run_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
         self.with_options(CompileOptions::default())
             .run_jit_isolated(package)
     }
 
+    #[cfg(feature = "native")]
     fn build_aot(
         &self,
         package: &VirtualPackage,

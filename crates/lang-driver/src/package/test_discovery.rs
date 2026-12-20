@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lang_test::{Unit, VirtualPackage};
+use lang_pkg::{Unit, VirtualPackage};
 
 use super::{
     MountInfo, PackageManifest, TestManifestConfig, default_root_resource_roots,

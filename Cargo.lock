@@ -522,15 +522,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "lang-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "lang-access"
 version = "0.1.0"
 dependencies = [
- "lang-dbm",
  "lang-hir",
  "lang-source",
  "lang-syntax",
  "lang-ty",
- "num-traits",
  "serde",
  "serde_json",
  "sha2",
@@ -544,6 +549,7 @@ dependencies = [
  "lang-driver",
  "lang-lint",
  "lang-lsp",
+ "lang-pkg",
  "lang-source",
  "lang-syntax",
  "lang-test",
@@ -561,6 +567,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
+ "lang-abi",
  "lang-mir",
  "lang-rt",
  "lang-source",
@@ -583,6 +590,7 @@ dependencies = [
  "lang-hir",
  "lang-lint",
  "lang-mir",
+ "lang-pkg",
  "lang-source",
  "lang-syntax",
  "lang-test",
@@ -598,6 +606,7 @@ name = "lang-hir"
 version = "0.1.0"
 dependencies = [
  "lang-source",
+ "lang-std-embed",
  "lang-syntax",
 ]
 
@@ -623,9 +632,9 @@ dependencies = [
  "lang-driver",
  "lang-hir",
  "lang-lint",
+ "lang-pkg",
  "lang-source",
  "lang-syntax",
- "lang-test",
  "lang-ty",
  "serde_json",
 ]
@@ -634,6 +643,7 @@ dependencies = [
 name = "lang-mir"
 version = "0.1.0"
 dependencies = [
+ "lang-abi",
  "lang-hir",
  "lang-source",
  "lang-syntax",
@@ -643,10 +653,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-pkg"
+version = "0.1.0"
+dependencies = [
+ "lang-source",
+]
+
+[[package]]
 name = "lang-rt"
 version = "0.1.0"
 dependencies = [
  "corosensei",
+ "lang-abi",
  "num-bigint",
  "num-traits",
 ]
@@ -657,8 +675,11 @@ version = "0.1.0"
 dependencies = [
  "ariadne",
  "serde",
- "serde_json",
 ]
+
+[[package]]
+name = "lang-std-embed"
+version = "0.1.0"
 
 [[package]]
 name = "lang-syntax"
@@ -673,6 +694,7 @@ version = "0.1.0"
 dependencies = [
  "lang-access",
  "lang-driver",
+ "lang-pkg",
  "lang-source",
  "lang-ty",
  "libtest-mimic",

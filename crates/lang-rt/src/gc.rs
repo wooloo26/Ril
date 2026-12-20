@@ -11,34 +11,15 @@ use crate::{
     map::{RtMap, RtStr},
 };
 
-pub(crate) const TAG_NONE: u32 = 0;
-pub(crate) const TAG_SOME: u32 = 1;
-pub(crate) const TAG_OK: u32 = 2;
-pub(crate) const TAG_ERR: u32 = 3;
-pub(crate) const TAG_SET: u32 = 4;
-
-pub const RESERVED_TAG_NAMES: &[&str] = &["None", "Some", "Ok", "Err", "Set"];
-
-pub const KIND_TAG1: u8 = 1;
-pub const KIND_TAG2: u8 = 2;
-pub const KIND_F64: u8 = 3;
-pub const KIND_RECORD: u8 = 4;
-pub const KIND_ARRAY: u8 = 5;
-pub const KIND_FLOAT_ARRAY: u8 = 6;
-pub const KIND_BOXED: u8 = 7;
-pub const KIND_CLOSURE: u8 = 8;
-pub const KIND_TUPLE: u8 = 9;
-pub const KIND_TAG_N: u8 = 10;
-
-/// Header flag bits (shared with Cranelift inline write barriers).
-/// - Bit 0 (`0x01`): Major GC flip-bit mark parity (matches `GcRuntime.mark_bit` when live).
-/// - Bit 1 (`0x02`): Object lives in the young nursery generation.
-/// - Bit 2 (`0x04`): Object is allocated inside an Immix 64 KiB block (POD, no Drop).
-/// - Bit 3 (`0x08`): Old-Gen object is already queued in `GcRuntime.remembered_set`.
-pub const FLAG_MARK_MASK: u8 = 0x01;
-pub const FLAG_YOUNG: u8 = 0x02;
-pub const FLAG_IMMIX: u8 = 0x04;
-pub const FLAG_REMEMBERED: u8 = 0x08;
+pub(crate) use lang_abi::value::{TAG_ERR, TAG_NONE, TAG_OK, TAG_SET, TAG_SOME};
+pub use lang_abi::{
+    heap::{
+        FLAG_IMMIX, FLAG_MARK_MASK, FLAG_REMEMBERED, FLAG_YOUNG, KIND_ARRAY, KIND_BOXED,
+        KIND_CLOSURE, KIND_F64, KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
+        KIND_TUPLE,
+    },
+    value::RESERVED_TAG_NAMES,
+};
 
 /// Immix block geometry (64 KiB aligned blocks with 256-byte lines; 4 KiB under Miri).
 #[cfg(not(miri))]
@@ -96,17 +77,17 @@ fn block_layout() -> Layout {
 pub struct Value(pub u64);
 
 impl Value {
-    pub const UNIT: Self = Self(0);
-    pub const FALSE: Self = Self(0b010);
-    pub const TRUE: Self = Self(0b110);
+    pub const UNIT: Self = Self(lang_abi::value::TAG_UNIT);
+    pub const FALSE: Self = Self(lang_abi::value::TAG_FALSE);
+    pub const TRUE: Self = Self(lang_abi::value::TAG_TRUE);
     pub const NONE: Self = Self::from_unit_tag(TAG_NONE);
 
     pub const fn from_unit_tag(tag_id: u32) -> Self {
-        Self(((tag_id as u64) << 3) | 0b100)
+        Self(((tag_id as u64) << 3) | lang_abi::value::UNIT_TAG_BITS)
     }
 
     pub const fn unit_tag_id(self) -> Option<u32> {
-        if (self.0 & 0b111) == 0b100 {
+        if (self.0 & lang_abi::value::IMM_TAG_MASK) == lang_abi::value::UNIT_TAG_BITS {
             Some((self.0 >> 3) as u32)
         } else {
             None

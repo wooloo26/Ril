@@ -8,8 +8,8 @@ use std::{
 
 use lang_codegen as cranelift;
 use lang_mir as mir;
+use lang_pkg::{ExecOutput, Unit, VirtualPackage, run_worker};
 use lang_source::diag::Diagnostic;
-use lang_test::{ExecOutput, Unit, VirtualPackage, run_worker};
 use serde::{Deserialize, Serialize};
 
 use crate::{CompileOptions, Compiler, Driver, incremental::MirKey};
@@ -691,7 +691,7 @@ mod tests {
     use super::*;
 
     fn pkg_with(src: &str) -> VirtualPackage {
-        let mut pkg = VirtualPackage::new(lang_test::Unit::Bin);
+        let mut pkg = VirtualPackage::new(lang_pkg::Unit::Bin);
         pkg.insert(PathBuf::from("pkg/main.ril"), src.as_bytes().to_vec());
         pkg
     }

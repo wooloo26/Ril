@@ -25,6 +25,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 tempfile = "3.27.0"
+lang-abi = { path = "crates/lang-abi" }
+lang-pkg = { path = "crates/lang-pkg" }
+lang-std-embed = { path = "crates/lang-std-embed" }
 lang-dbm = { path = "crates/lang-dbm" }
 lang-source = { path = "crates/lang-source" }
 lang-syntax = { path = "crates/lang-syntax" }
@@ -35,7 +38,7 @@ lang-lint = { path = "crates/lang-lint" }
 lang-mir = { path = "crates/lang-mir" }
 lang-codegen = { path = "crates/lang-codegen" }
 lang-rt = { path = "crates/lang-rt" }
-lang-driver = { path = "crates/lang-driver" }
+lang-driver = { path = "crates/lang-driver", default-features = false }
 lang-lsp = { path = "crates/lang-lsp" }
 lang-test = { path = "crates/lang-test" }
 

@@ -7,7 +7,7 @@ use std::{
 
 use clap::Args;
 use lang_driver::{infer_unit, load_package};
-use lang_test::Unit;
+use lang_pkg::Unit;
 
 use crate::common::{
     Backend, IrFormat, MessageFormat, compiler_for, exit, parse_opt_level, render_compile_errors,

@@ -7,8 +7,8 @@ use std::{
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit, load_package};
+use lang_pkg::Unit;
 use lang_source::diag::Severity;
-use lang_test::Unit;
 
 use crate::common::{
     MessageFormat, compiler_for, prepare_lint_targets, render_diagnostic, render_lint_diagnostic,

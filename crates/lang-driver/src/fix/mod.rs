@@ -11,13 +11,13 @@ use std::{
 };
 
 use lang_access::AnalysisMode;
+use lang_pkg::{Unit, VirtualPackage};
 use lang_source::{
     diag::{Code, Diagnostic, Severity},
     fix::{CapabilityDelta, Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, SourceFile, SourceMap, Span},
 };
 use lang_syntax::parser::FileKind;
-use lang_test::{Unit, VirtualPackage};
 use serde::Serialize;
 
 pub use self::{

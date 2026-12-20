@@ -4,7 +4,7 @@ use std::{
 };
 
 use lang_driver::{detect_stdlib_file, infer_unit, is_stdlib_dir, load_package_with_paths};
-use lang_test::{Unit, VirtualPackage};
+use lang_pkg::{Unit, VirtualPackage};
 
 use crate::protocol::{fs_path_to_uri, uri_to_fs_path, uri_to_logical_path};
 

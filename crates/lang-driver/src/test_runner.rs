@@ -17,11 +17,11 @@ use std::{
 use lang_access::tests::TestCaseDesc;
 use lang_codegen as cranelift;
 use lang_mir as mir;
+use lang_pkg::{Unit, VirtualPackage};
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, SourceMap},
 };
-use lang_test::{Unit, VirtualPackage};
 use serde::{Deserialize, Serialize};
 
 use crate::{

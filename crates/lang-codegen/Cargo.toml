@@ -11,6 +11,7 @@ workspace = true
 native-runtime = ["dep:lang-rt", "dep:cranelift-jit"]
 
 [dependencies]
+lang-abi.workspace = true
 lang-source.workspace = true
 lang-mir.workspace = true
 lang-rt = { workspace = true, optional = true }

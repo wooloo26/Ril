@@ -1,0 +1,22 @@
+//! Heap object kind discriminants and GC header flag bits.
+
+pub const KIND_TAG1: u8 = 1;
+pub const KIND_TAG2: u8 = 2;
+pub const KIND_F64: u8 = 3;
+pub const KIND_RECORD: u8 = 4;
+pub const KIND_ARRAY: u8 = 5;
+pub const KIND_FLOAT_ARRAY: u8 = 6;
+pub const KIND_BOXED: u8 = 7;
+pub const KIND_CLOSURE: u8 = 8;
+pub const KIND_TUPLE: u8 = 9;
+pub const KIND_TAG_N: u8 = 10;
+
+/// Header flag bits shared between `lang-rt` and Cranelift inline write barriers:
+/// - Bit 0 (`0x01`): Major GC flip-bit mark parity.
+/// - Bit 1 (`0x02`): Object lives in the young nursery generation.
+/// - Bit 2 (`0x04`): Object is allocated inside an Immix 64 KiB block (POD, no Drop).
+/// - Bit 3 (`0x08`): Old-Gen object is already queued in `GcRuntime.remembered_set`.
+pub const FLAG_MARK_MASK: u8 = 0x01;
+pub const FLAG_YOUNG: u8 = 0x02;
+pub const FLAG_IMMIX: u8 = 0x04;
+pub const FLAG_REMEMBERED: u8 = 0x08;

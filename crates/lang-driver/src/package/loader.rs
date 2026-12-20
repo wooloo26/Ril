@@ -5,9 +5,9 @@ use std::{
 };
 
 use lang_access::iface::Interface;
+use lang_pkg::{Unit, VirtualPackage};
 use lang_source::span::{FileId, SourceFile};
 use lang_syntax::lexer;
-use lang_test::{Unit, VirtualPackage};
 
 use super::{
     MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, MountInfo, PackageManifest,

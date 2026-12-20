@@ -28,10 +28,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-abi"
+version = "0.1.0"
+
+[[package]]
 name = "lang-rt"
 version = "0.1.0"
 dependencies = [
  "corosensei",
+ "lang-abi",
  "num-bigint",
  "num-traits",
 ]

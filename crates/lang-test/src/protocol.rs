@@ -234,8 +234,7 @@ impl FileSet {
             return Ok(());
         }
         let file = package.files.entry(self.active.clone()).or_default();
-        file.suite_lines = vec![line; output.iter().filter(|&&b| b == b'\n').count() + 1];
-        file.bytes = output;
+        file.set_bytes_at_line(output, line);
         self.started = true;
         Ok(())
     }

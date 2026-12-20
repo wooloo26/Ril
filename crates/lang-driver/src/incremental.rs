@@ -7,7 +7,9 @@ use std::{
 
 use lang_access::{Analysis, iface::Interface};
 use lang_hir as hir;
+#[cfg(feature = "native")]
 use lang_mir as mir;
+use lang_pkg::{CheckResult, Stage, Unit};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, SourceMap, Span},
@@ -16,7 +18,6 @@ use lang_syntax::{
     lexer,
     parser::{self, FileKind},
 };
-use lang_test::{CheckResult, Stage, Unit};
 use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -152,6 +153,7 @@ pub(crate) struct LintKey {
     pub(crate) config_hash: ContentDigest,
 }
 
+#[cfg(feature = "native")]
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct MirKey {
     pub(crate) access: TypeKey,
@@ -255,8 +257,11 @@ struct CacheState {
     typed: LruCache<TypeKey, TypedResult>,
     analysis: LruCache<TypeKey, AnalysisResult>,
     interfaces: LruCache<TypeKey, Result<Arc<Interface>, Vec<Diagnostic>>>,
+    #[cfg(feature = "native")]
     mir: LruCache<MirKey, Result<Arc<mir::Program>, Vec<Diagnostic>>>,
+    #[cfg(feature = "native")]
     clif: LruCache<MirKey, Result<Arc<String>, Vec<Diagnostic>>>,
+    #[cfg(feature = "native")]
     objects: LruCache<MirKey, Result<Arc<Vec<u8>>, Vec<Diagnostic>>>,
     lints: LruCache<LintKey, Arc<lang_lint::LintReport>>,
     partial_analyses: LruCache<(TypeKey, u8), crate::PartialAnalysis>,
@@ -272,8 +277,11 @@ impl Default for CacheState {
             typed: LruCache::new(16),
             analysis: LruCache::new(16),
             interfaces: LruCache::new(32),
+            #[cfg(feature = "native")]
             mir: LruCache::new(8),
+            #[cfg(feature = "native")]
             clif: LruCache::new(8),
+            #[cfg(feature = "native")]
             objects: LruCache::new(16),
             lints: LruCache::new(32),
             partial_analyses: LruCache::new(16),
@@ -515,6 +523,7 @@ impl IncrementalCache {
         self.lock().interfaces.insert(key, value);
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn get_mir(
         &self,
         key: &MirKey,
@@ -528,10 +537,12 @@ impl IncrementalCache {
         None
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn put_mir(&self, key: MirKey, value: Result<Arc<mir::Program>, Vec<Diagnostic>>) {
         self.lock().mir.insert(key, value);
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn get_mir_disk(
         &self,
         key: &MirKey,
@@ -560,6 +571,7 @@ impl IncrementalCache {
         Some(Ok(program))
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn put_mir_disk(
         &self,
         key: MirKey,
@@ -575,6 +587,7 @@ impl IncrementalCache {
         self.lock().mir.insert(key, value);
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn get_cgu_object(&self, digest: &ContentDigest) -> Option<Vec<u8>> {
         let path = self.disk_path("cgu", "o", digest)?;
         let Ok(bytes) = fs::read(&path) else {
@@ -585,6 +598,7 @@ impl IncrementalCache {
         Some(bytes)
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn put_cgu_object(&self, digest: &ContentDigest, bytes: &[u8]) {
         if let Some(path) = self.disk_path("cgu", "o", digest) {
             write_atomic(&path, bytes);
@@ -592,6 +606,7 @@ impl IncrementalCache {
         }
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn get_clif(&self, key: &MirKey) -> Option<Result<Arc<String>, Vec<Diagnostic>>> {
         let mut state = self.lock();
         if let Some(hit) = state.clif.get(key).cloned() {
@@ -602,10 +617,12 @@ impl IncrementalCache {
         None
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn put_clif(&self, key: MirKey, value: Result<Arc<String>, Vec<Diagnostic>>) {
         self.lock().clif.insert(key, value);
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn get_object(&self, key: &MirKey) -> Option<Result<Arc<Vec<u8>>, Vec<Diagnostic>>> {
         {
             let mut state = self.lock();
@@ -627,6 +644,7 @@ impl IncrementalCache {
         Some(Ok(object))
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn put_object(&self, key: MirKey, value: Result<Arc<Vec<u8>>, Vec<Diagnostic>>) {
         if let Ok(bytes) = &value
             && let Some(path) = self.disk_path("obj", "o", &key)
@@ -667,6 +685,7 @@ impl IncrementalCache {
             && let Ok(bytes) = serde_json::to_vec(&*value)
         {
             write_atomic(&path, &bytes);
+            self.maybe_prune_disk_cache();
         }
         self.lock().lints.insert(key, value);
     }

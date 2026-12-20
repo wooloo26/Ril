@@ -18,9 +18,9 @@ use lang_mir::{self, FunctionId, Instruction, Target, Terminator};
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 
-const TAG_UNIT: i64 = 0;
-const TAG_FALSE: i64 = 0b010;
-const TAG_TRUE: i64 = 0b110;
+const TAG_UNIT: i64 = lang_abi::value::TAG_UNIT as i64;
+const TAG_FALSE: i64 = lang_abi::value::TAG_FALSE as i64;
+const TAG_TRUE: i64 = lang_abi::value::TAG_TRUE as i64;
 
 /// Cranelift backend optimization level exposed to `ril build` / `ril run`.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]

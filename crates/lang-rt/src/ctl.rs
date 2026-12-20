@@ -219,13 +219,13 @@ fn decode_arms(rt: &Runtime, entries: Value) -> Option<Vec<HandlerEntry>> {
             HandlerArmKind::CtlCoro
         } else {
             match is_ctl_val.small_int() {
-                Some(0) => HandlerArmKind::Fn,
-                Some(1) => HandlerArmKind::CtlCoro,
-                Some(2) => HandlerArmKind::CtlTail,
-                Some(3) => HandlerArmKind::CtlAbort,
-                Some(4) => HandlerArmKind::CtlTailDirect0,
-                Some(5) => HandlerArmKind::CtlTailDirect1,
-                Some(6) => HandlerArmKind::CtlTailDirect2,
+                Some(lang_abi::ctl::ARM_FN) => HandlerArmKind::Fn,
+                Some(lang_abi::ctl::ARM_CTL_CORO) => HandlerArmKind::CtlCoro,
+                Some(lang_abi::ctl::ARM_CTL_TAIL) => HandlerArmKind::CtlTail,
+                Some(lang_abi::ctl::ARM_CTL_ABORT) => HandlerArmKind::CtlAbort,
+                Some(lang_abi::ctl::ARM_CTL_TAIL_DIRECT0) => HandlerArmKind::CtlTailDirect0,
+                Some(lang_abi::ctl::ARM_CTL_TAIL_DIRECT1) => HandlerArmKind::CtlTailDirect1,
+                Some(lang_abi::ctl::ARM_CTL_TAIL_DIRECT2) => HandlerArmKind::CtlTailDirect2,
                 _ => return None,
             }
         };

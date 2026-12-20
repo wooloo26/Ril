@@ -8,9 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use lang_pkg::Unit;
 use lang_source::span::{FileId, SourceFile};
 use lang_syntax::lexer::{self, Kind, Kw, Token};
-use lang_test::Unit;
 
 use loader::resolve_dep_root;
 pub use loader::{
@@ -455,7 +455,7 @@ mod tests {
         )
         .unwrap();
 
-        let pkg = super::load_package(&root.join("src/main.ril"), lang_test::Unit::Bin)
+        let pkg = super::load_package(&root.join("src/main.ril"), lang_pkg::Unit::Bin)
             .expect("directory entry package should load");
         assert!(
             pkg.files
@@ -466,7 +466,7 @@ mod tests {
                 .contains_key(std::path::Path::new("pkg/parser/helper.ril"))
         );
         let diags = crate::Driver
-            .check(&pkg, lang_test::Stage::Access)
+            .check(&pkg, lang_pkg::Stage::Access)
             .result
             .diagnostics;
         assert!(diags.is_empty(), "expected clean check, got: {diags:?}");
@@ -477,7 +477,7 @@ mod tests {
             "pub fn parse_val() -> int { 0 }\n",
         )
         .unwrap();
-        let colliding = super::load_package(&root.join("src/main.ril"), lang_test::Unit::Bin)
+        let colliding = super::load_package(&root.join("src/main.ril"), lang_pkg::Unit::Bin)
             .expect("colliding package should still load both files for HIR");
         assert!(
             colliding
@@ -490,7 +490,7 @@ mod tests {
                 .contains_key(std::path::Path::new("pkg/parser/parser.ril"))
         );
         let diags = crate::Driver
-            .check(&colliding, lang_test::Stage::Access)
+            .check(&colliding, lang_pkg::Stage::Access)
             .result
             .diagnostics;
         assert!(

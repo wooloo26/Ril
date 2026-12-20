@@ -5,10 +5,9 @@ use super::{
     IntUnaryOp, MirTy, Program, Register, Terminator,
 };
 
-const SMALL_MIN: i64 = i64::MIN >> 1;
-const SMALL_MAX: i64 = i64::MAX >> 1;
-const TAG_FALSE: u64 = 0b010;
-const TAG_TRUE: u64 = 0b110;
+use lang_abi::value::{
+    SMALL_INT_MAX as SMALL_MAX, SMALL_INT_MIN as SMALL_MIN, TAG_FALSE, TAG_TRUE,
+};
 
 /// Runs intra-procedural SSA optimizations on every function in `program`:
 /// 1. Redundant block-parameter elimination (prunes immutable `let` locals threaded across CFGs)

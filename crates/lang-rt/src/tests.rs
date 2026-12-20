@@ -2,6 +2,28 @@ use crate::{GcRuntime, ObjRef, Object, Runtime, Value, gc::ObjMut};
 use num_bigint::BigInt;
 
 #[test]
+fn runtime_op_abi_table_matches_ffi_symbols_bijectively() {
+    use std::collections::BTreeSet;
+    let abi_syms: BTreeSet<&'static str> = lang_abi::ops::RuntimeOp::ALL
+        .iter()
+        .map(|op| op.symbol())
+        .collect();
+    let ffi_syms: BTreeSet<&'static str> = crate::ffi::symbols()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        abi_syms.len(),
+        lang_abi::ops::RuntimeOp::ALL.len(),
+        "duplicate symbol in RuntimeOp::ALL"
+    );
+    assert_eq!(
+        abi_syms, ffi_syms,
+        "lang-abi RuntimeOp::ALL drifted from lang-rt ffi::symbols()"
+    );
+}
+
+#[test]
 fn small_int_arithmetic_promotes_and_demotes_without_allocating_in_range() {
     let mut gc = GcRuntime::new(true);
     let minimum: Value = gc.int(BigInt::from(-(1_i64 << 62))).into();
