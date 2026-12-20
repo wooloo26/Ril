@@ -26,9 +26,11 @@ pub(super) use super::subst::{
 use super::{
     AdtKind, AdtTables, Callable, EffectTables, GenericValue, ImportedTables, MemberMode,
     Parameter, ProofTables, StagingTables, Ty, TypedProgram, Value,
+    cow_table::{CowBTreeMap, CowMap, CowSet},
 };
 
 pub(super) const DEFAULT_BUDGET: u64 = 10_000;
+pub(super) const MAX_TYPE_EVAL_DEPTH: u64 = 256;
 
 pub(super) fn check_with_imports(
     hir: Program,
@@ -109,7 +111,9 @@ fn check_impl(
     if !partial && !diagnostics.is_empty() {
         return (TypedProgram::empty(hir), diagnostics);
     }
-    let types = std::mem::take(&mut ck.types)
+    let types = ck
+        .types
+        .take_owned()
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
         .collect();
@@ -117,11 +121,15 @@ fn check_impl(
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
         .collect();
-    let bindings = std::mem::take(&mut ck.bindings)
+    let bindings = ck
+        .bindings
+        .take_owned()
         .into_iter()
         .map(|(id, ty)| (id, ck.finalize(&ty)))
         .collect();
-    let navigation_values = std::mem::take(&mut ck.navigation_values)
+    let navigation_values = ck
+        .navigation_values
+        .take_owned()
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
         .collect();
@@ -129,11 +137,17 @@ fn check_impl(
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
         .collect();
-    let nominal_layouts = std::mem::take(&mut ck.adts.nominal_layouts)
+    let nominal_layouts = ck
+        .adts
+        .nominal_layouts
+        .take_owned()
         .into_iter()
         .map(|(id, ty)| (id, ck.finalize(&ty)))
         .collect();
-    let sum_variant_payloads = std::mem::take(&mut ck.adts.sum_variant_payloads)
+    let sum_variant_payloads = ck
+        .adts
+        .sum_variant_payloads
+        .take_owned()
         .into_iter()
         .map(|(id, variants)| {
             (
@@ -146,7 +160,9 @@ fn check_impl(
         })
         .collect();
     ck.finalize_fn_sct();
-    let static_generic_arguments = std::mem::take(&mut ck.generic_arguments)
+    let static_generic_arguments = ck
+        .generic_arguments
+        .take_owned()
         .into_iter()
         .map(|(span, arguments)| {
             let arguments: HashMap<_, _> = arguments
@@ -180,16 +196,18 @@ fn check_impl(
             (span, args)
         })
         .collect();
-    let rest_pattern_skipped = std::mem::take(&mut ck.rest_pattern_skipped)
+    let rest_pattern_skipped = ck
+        .rest_pattern_skipped
+        .take_owned()
         .into_iter()
         .map(|(span, tys)| (span, tys.into_iter().map(|ty| ck.finalize(&ty)).collect()))
         .collect();
     let Checker {
         callables,
-        mut staging,
+        staging,
         proofs,
         effects,
-        mut adts,
+        adts,
         imported,
         budget,
         inspection_scopes,
@@ -201,6 +219,14 @@ fn check_impl(
         via_callable_coercions,
         ..
     } = ck;
+    let callables = callables.into_owned();
+    let mut staging = staging.into_owned();
+    let proofs = proofs.into_owned();
+    let mut adts = adts.into_owned();
+    let tuple_payloads = tuple_payloads.into_owned();
+    let packed_tuple_payloads = packed_tuple_payloads.into_owned();
+    let packed_tuple_patterns = packed_tuple_patterns.into_owned();
+    let imported = imported.into_owned();
     staging.static_generic_arguments = static_generic_arguments;
     staging.static_budget = budget;
     adts.nominal_layouts = nominal_layouts;
@@ -258,15 +284,175 @@ pub(super) struct LocalAuthoritySets {
 }
 
 #[derive(Default)]
-pub(super) struct RecursionGuards {
+pub(super) struct RecursionGuards<'a> {
     pub(super) resolving: HashSet<DefinitionId>,
     pub(super) rep_active: HashSet<DefinitionId>,
     pub(super) must_consume_active: Vec<Arc<super::Adt>>,
-    pub(super) checked: HashSet<DefinitionId>,
+    checked: HashSet<DefinitionId>,
+    checked_base: Option<&'a BTreeMap<DefinitionId, Arc<Callable>>>,
     pub(super) schemes: HashSet<DefinitionId>,
     pub(super) constants: HashSet<DefinitionId>,
     pub(super) active_metadata: HashSet<Span>,
     pub(super) stack: Vec<DefinitionId>,
+}
+
+impl<'a> RecursionGuards<'a> {
+    fn for_static_evaluation(callables: &'a BTreeMap<DefinitionId, Arc<Callable>>) -> Self {
+        Self {
+            checked_base: Some(callables),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn mark_checked(&mut self, id: DefinitionId) -> bool {
+        if self.checked_base.is_some_and(|b| b.contains_key(&id)) {
+            return false;
+        }
+        self.checked.insert(id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CheckerStagingTables<'a> {
+    pub(super) static_values: CowMap<'a, Span, Value>,
+    pub(super) meta_calls: HashMap<Span, super::staging::MetaCall>,
+    pub(super) static_folds: HashMap<Span, super::staging::StaticFold>,
+    pub(super) static_conditions: HashMap<Span, super::staging::StaticCondition>,
+    pub(super) static_matches: HashMap<Span, super::staging::StaticMatch>,
+    pub(super) static_mapped: HashMap<Span, super::staging::StaticMapped>,
+    pub(super) concrete_mapped: HashMap<Span, Vec<Value>>,
+    pub(super) static_dynamic_members: HashMap<Span, super::staging::StaticDynamicMember>,
+    pub(super) concrete_dynamic_tags: HashMap<Span, String>,
+    pub(super) concrete_dynamic_targets: HashMap<Span, DefinitionId>,
+    pub(super) static_generic_wraps: HashMap<Span, super::staging::StaticGenericWrap>,
+    pub(super) static_sum_dispatches: HashMap<Span, super::staging::StaticSumDispatch>,
+    pub(super) concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
+    pub(super) meta_if_decisions: HashMap<Span, bool>,
+    pub(super) meta_match_decisions: HashMap<Span, usize>,
+    pub(super) unreachable_match_arms: Vec<Span>,
+    pub(super) meta_parameters: CowSet<'a, DefinitionId>,
+}
+
+impl<'a> CheckerStagingTables<'a> {
+    fn borrowed(src: &'a StagingTables) -> Self {
+        Self {
+            static_values: CowMap::borrowed(&src.static_values),
+            meta_parameters: CowSet::borrowed(&src.meta_parameters),
+            ..Self::default()
+        }
+    }
+
+    fn into_owned(self) -> StagingTables {
+        StagingTables {
+            static_values: self.static_values.into_owned(),
+            meta_calls: self.meta_calls,
+            static_folds: self.static_folds,
+            static_conditions: self.static_conditions,
+            static_matches: self.static_matches,
+            static_mapped: self.static_mapped,
+            concrete_mapped: self.concrete_mapped,
+            static_dynamic_members: self.static_dynamic_members,
+            concrete_dynamic_tags: self.concrete_dynamic_tags,
+            concrete_dynamic_targets: self.concrete_dynamic_targets,
+            static_generic_wraps: self.static_generic_wraps,
+            static_sum_dispatches: self.static_sum_dispatches,
+            concrete_sum_dispatches: self.concrete_sum_dispatches,
+            meta_if_decisions: self.meta_if_decisions,
+            meta_match_decisions: self.meta_match_decisions,
+            unreachable_match_arms: self.unreachable_match_arms,
+            static_generic_arguments: HashMap::new(),
+            static_budget: 0,
+            meta_parameters: self.meta_parameters.into_owned(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CheckerProofTables<'a> {
+    pub(super) narrowings: CowMap<'a, Span, usize>,
+    pub(super) narrow_drops: Vec<super::NarrowDrop>,
+    pub(super) proved_ops: HashSet<Span>,
+    pub(super) proved_small_shifts: HashSet<Span>,
+    pub(super) proved_checked_ops: HashSet<Span>,
+    pub(super) proved_conditions: HashMap<Span, bool>,
+    pub(super) proved_terminating_loops: HashSet<Span>,
+    pub(super) zero_jump_loops: HashSet<Span>,
+    pub(super) recur_varying_outer: HashMap<Span, HashSet<Span>>,
+    pub(super) drained_containers: HashMap<Span, Vec<Span>>,
+    pub(super) proved_terminating_fns: HashSet<DefinitionId>,
+    pub(super) exported_param_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
+    pub(super) exported_return_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
+    pub(super) exported_type_invariants: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
+    pub(super) disjoint_index_pairs: HashSet<(Span, Span)>,
+    pub(super) via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
+}
+
+impl<'a> CheckerProofTables<'a> {
+    fn borrowed(src: &'a ProofTables) -> Self {
+        Self {
+            narrowings: CowMap::borrowed(&src.narrowings),
+            ..Self::default()
+        }
+    }
+
+    fn into_owned(self) -> ProofTables {
+        ProofTables {
+            narrowings: self.narrowings.into_owned(),
+            narrow_drops: self.narrow_drops,
+            proved_ops: self.proved_ops,
+            proved_small_shifts: self.proved_small_shifts,
+            proved_checked_ops: self.proved_checked_ops,
+            proved_conditions: self.proved_conditions,
+            proved_terminating_loops: self.proved_terminating_loops,
+            zero_jump_loops: self.zero_jump_loops,
+            recur_varying_outer: self.recur_varying_outer,
+            drained_containers: self.drained_containers,
+            proved_terminating_fns: self.proved_terminating_fns,
+            exported_param_proofs: self.exported_param_proofs,
+            exported_return_proofs: self.exported_return_proofs,
+            exported_type_invariants: self.exported_type_invariants,
+            disjoint_index_pairs: self.disjoint_index_pairs,
+            via_non_shared_required: self.via_non_shared_required,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CheckerAdtTables<'a> {
+    pub(super) nominal_layouts: CowMap<'a, DefinitionId, Ty>,
+    pub(super) sum_variant_payloads: CowMap<'a, DefinitionId, BTreeMap<String, Vec<Ty>>>,
+    pub(super) sum_must_consume: HashSet<DefinitionId>,
+    pub(super) record_adts: CowSet<'a, DefinitionId>,
+    pub(super) field_visibilities:
+        CowMap<'a, DefinitionId, BTreeMap<String, syntax::RepVisibility>>,
+    pub(super) mutable_invariant_adts: HashSet<DefinitionId>,
+}
+
+impl<'a> CheckerAdtTables<'a> {
+    fn borrowed(src: &'a AdtTables) -> Self {
+        Self {
+            nominal_layouts: CowMap::borrowed(&src.nominal_layouts),
+            sum_variant_payloads: CowMap::borrowed(&src.sum_variant_payloads),
+            record_adts: CowSet::borrowed(&src.record_adts),
+            field_visibilities: CowMap::borrowed(&src.field_visibilities),
+            ..Self::default()
+        }
+    }
+
+    fn into_owned(self) -> AdtTables {
+        AdtTables {
+            nominal_layouts: self.nominal_layouts.into_owned(),
+            sum_variant_payloads: self.sum_variant_payloads.into_owned(),
+            sum_must_consume: self.sum_must_consume,
+            record_adts: self.record_adts.into_owned(),
+            field_visibilities: self.field_visibilities.into_owned(),
+            mutable_invariant_adts: self.mutable_invariant_adts,
+            non_generic_known: HashSet::new(),
+            non_generic_must_consume: HashSet::new(),
+            non_generic_may_carry_result: HashSet::new(),
+            non_generic_carries_callable: HashSet::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -292,29 +478,29 @@ pub(super) enum PendingInferCheck {
 pub(super) struct Checker<'a> {
     pub(super) hir: &'a Program,
     pub(super) diagnostics: Vec<Diagnostic>,
-    pub(super) types: HashMap<Span, Ty>,
-    pub(super) generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
-    pub(super) bindings: HashMap<DefinitionId, Ty>,
-    pub(super) callables: BTreeMap<DefinitionId, Arc<Callable>>,
-    pub(super) navigation_values: HashMap<Span, Ty>,
+    pub(super) types: CowMap<'a, Span, Ty>,
+    pub(super) generic_arguments: CowMap<'a, Span, HashMap<DefinitionId, GenericValue>>,
+    pub(super) bindings: CowMap<'a, DefinitionId, Ty>,
+    pub(super) callables: CowBTreeMap<'a, DefinitionId, Arc<Callable>>,
+    pub(super) navigation_values: CowMap<'a, Span, Ty>,
     pub(super) propagation_inputs: HashMap<Span, Ty>,
     pub(super) subset_tags: HashMap<Span, Vec<String>>,
     pub(super) subset_types: HashMap<Span, Ty>,
-    pub(super) tuple_payloads: HashMap<Span, usize>,
-    pub(super) packed_tuple_payloads: HashSet<Span>,
-    pub(super) packed_tuple_patterns: HashSet<Span>,
-    pub(super) rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
+    pub(super) tuple_payloads: CowMap<'a, Span, usize>,
+    pub(super) packed_tuple_payloads: CowSet<'a, Span>,
+    pub(super) packed_tuple_patterns: CowSet<'a, Span>,
+    pub(super) rest_pattern_skipped: CowMap<'a, Span, Vec<Ty>>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
     pub(super) via_callable_coercions: HashMap<Span, Vec<Mode>>,
     pub(super) inspection_scopes: HashMap<Span, ScopeId>,
-    pub(super) staging: StagingTables,
-    pub(super) proofs: ProofTables,
+    pub(super) staging: CheckerStagingTables<'a>,
+    pub(super) proofs: CheckerProofTables<'a>,
     pub(super) effects: EffectTables,
-    pub(super) adts: AdtTables,
-    pub(super) imported: ImportedTables,
+    pub(super) adts: CheckerAdtTables<'a>,
+    pub(super) imported: Cow<'a, ImportedTables>,
     pub(super) infer: InferState,
     pub(super) locals: LocalAuthoritySets,
-    pub(super) guards: RecursionGuards,
+    pub(super) guards: RecursionGuards<'a>,
     pub(super) proof_scratch: ProofScratch,
     pub(super) implicit_exits: Vec<ImplicitExits>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
@@ -334,26 +520,26 @@ impl<'a> Checker<'a> {
         Self {
             hir,
             diagnostics: Vec::new(),
-            types: HashMap::new(),
-            generic_arguments: HashMap::new(),
-            bindings: HashMap::new(),
-            callables: BTreeMap::new(),
-            navigation_values: HashMap::new(),
+            types: CowMap::new(),
+            generic_arguments: CowMap::new(),
+            bindings: CowMap::new(),
+            callables: CowBTreeMap::new(),
+            navigation_values: CowMap::new(),
             propagation_inputs: HashMap::new(),
             subset_tags: HashMap::new(),
             subset_types: HashMap::new(),
-            tuple_payloads: HashMap::new(),
-            packed_tuple_payloads: HashSet::new(),
-            packed_tuple_patterns: HashSet::new(),
-            rest_pattern_skipped: HashMap::new(),
+            tuple_payloads: CowMap::new(),
+            packed_tuple_payloads: CowSet::new(),
+            packed_tuple_patterns: CowSet::new(),
+            rest_pattern_skipped: CowMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
             inspection_scopes: HashMap::new(),
-            staging: StagingTables::default(),
-            proofs: ProofTables::default(),
+            staging: CheckerStagingTables::default(),
+            proofs: CheckerProofTables::default(),
             effects: EffectTables::default(),
-            adts: AdtTables::default(),
-            imported,
+            adts: CheckerAdtTables::default(),
+            imported: Cow::Owned(imported),
             infer: InferState::default(),
             locals: LocalAuthoritySets::default(),
             guards: RecursionGuards::default(),
@@ -363,6 +549,14 @@ impl<'a> Checker<'a> {
             pending_infer_checks: Vec::new(),
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
+    }
+
+    pub(super) fn type_eval_depth_limit(&self) -> u64 {
+        self.budget.min(MAX_TYPE_EVAL_DEPTH)
+    }
+
+    pub(super) fn type_stack_exceeded(&self) -> bool {
+        u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.type_eval_depth_limit()
     }
 
     pub(super) fn contains_infer(&self, ty: &Ty) -> bool {
@@ -514,71 +708,38 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn for_static_evaluation(program: &'a TypedProgram) -> Self {
-        let mut checker = Self::new(
-            &program.hir,
-            Some(program.staging.static_budget),
-            program.imported.clone(),
-        );
-        checker
-            .adts
-            .field_visibilities
-            .clone_from(&program.adts.field_visibilities);
-        checker
-            .adts
-            .nominal_layouts
-            .clone_from(&program.adts.nominal_layouts);
-        checker
-            .adts
-            .record_adts
-            .clone_from(&program.adts.record_adts);
-        checker.types.clone_from(&program.types);
-        checker.bindings.clone_from(&program.bindings);
-        checker.callables.clone_from(&program.callables);
-        checker
-            .guards
-            .checked
-            .extend(program.callables.keys().copied());
-        checker
-            .staging
-            .static_values
-            .clone_from(&program.staging.static_values);
-        checker
-            .staging
-            .meta_parameters
-            .clone_from(&program.staging.meta_parameters);
-        checker
-            .generic_arguments
-            .clone_from(&program.staging.static_generic_arguments);
-        checker
-            .proofs
-            .narrowings
-            .clone_from(&program.proofs.narrowings);
-        checker
-            .navigation_values
-            .clone_from(&program.navigation_values);
-        checker.tuple_payloads.clone_from(&program.tuple_payloads);
-        checker
-            .packed_tuple_payloads
-            .clone_from(&program.packed_tuple_payloads);
-        checker
-            .packed_tuple_patterns
-            .clone_from(&program.packed_tuple_patterns);
-        checker
-            .rest_pattern_skipped
-            .clone_from(&program.rest_pattern_skipped);
-        checker
-            .adts
-            .nominal_layouts
-            .clone_from(&program.adts.nominal_layouts);
-        checker
-            .adts
-            .sum_variant_payloads
-            .clone_from(&program.adts.sum_variant_payloads);
-        checker
-            .adts
-            .record_adts
-            .clone_from(&program.adts.record_adts);
-        checker
+        Self {
+            hir: &program.hir,
+            diagnostics: Vec::new(),
+            types: CowMap::borrowed(&program.types),
+            generic_arguments: CowMap::borrowed(&program.staging.static_generic_arguments),
+            bindings: CowMap::borrowed(&program.bindings),
+            callables: CowBTreeMap::borrowed(&program.callables),
+            navigation_values: CowMap::borrowed(&program.navigation_values),
+            propagation_inputs: HashMap::new(),
+            subset_tags: HashMap::new(),
+            subset_types: HashMap::new(),
+            tuple_payloads: CowMap::borrowed(&program.tuple_payloads),
+            packed_tuple_payloads: CowSet::borrowed(&program.packed_tuple_payloads),
+            packed_tuple_patterns: CowSet::borrowed(&program.packed_tuple_patterns),
+            rest_pattern_skipped: CowMap::borrowed(&program.rest_pattern_skipped),
+            receptions: HashMap::new(),
+            via_callable_coercions: HashMap::new(),
+            inspection_scopes: HashMap::new(),
+            staging: CheckerStagingTables::borrowed(&program.staging),
+            proofs: CheckerProofTables::borrowed(&program.proofs),
+            effects: EffectTables::default(),
+            adts: CheckerAdtTables::borrowed(&program.adts),
+            imported: Cow::Borrowed(&program.imported),
+            infer: InferState::default(),
+            locals: LocalAuthoritySets::default(),
+            guards: RecursionGuards::for_static_evaluation(&program.callables),
+            proof_scratch: ProofScratch::default(),
+            implicit_exits: Vec::new(),
+            pending_clone_checks: Vec::new(),
+            pending_infer_checks: Vec::new(),
+            budget: program.staging.static_budget,
+        }
     }
 
     pub(super) fn ast(&self, file: FileId) -> &'a Ast {

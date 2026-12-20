@@ -3,6 +3,7 @@
 mod captures;
 mod check;
 mod coverage;
+mod cow_table;
 pub mod dbm;
 mod display;
 pub mod effects;

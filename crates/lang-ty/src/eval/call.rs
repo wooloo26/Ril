@@ -618,13 +618,7 @@ impl Checker<'_> {
                 }));
         }
         fuel.step(span)?;
-        if fuel.depth >= 96 {
-            return Err(Signal::Error(
-                Code::E0811,
-                span,
-                "compile-time evaluation exceeded recursion capacity",
-            ));
-        }
+        fuel.check_call_depth(span)?;
         let mut bound: Vec<Option<(Value, Option<Place>)>> = vec![None; fun.signature.params.len()];
         for (label, value, place) in args {
             let index = if let Some(label) = label {
@@ -640,8 +634,7 @@ impl Checker<'_> {
             };
             *slot = Some((value, place));
         }
-        fuel.depth += 1;
-        let result = (|| {
+        fuel.with_call_frame(span, |fuel| {
             let mut slots = Frame::default();
             let mut guards = Vec::new();
             let mut writebacks = Vec::new();
@@ -703,9 +696,7 @@ impl Checker<'_> {
                 }
             }
             outcome
-        })();
-        fuel.depth -= 1;
-        result
+        })
     }
 
     pub(super) fn eval_closure(
@@ -781,13 +772,7 @@ impl Checker<'_> {
         fuel: &mut Budget,
     ) -> Eval {
         fuel.step(span)?;
-        if fuel.depth >= 96 {
-            return Err(Signal::Error(
-                Code::E0811,
-                span,
-                "compile-time evaluation exceeded recursion capacity",
-            ));
-        }
+        fuel.check_call_depth(span)?;
         match callable {
             crate::value::StaticCallable::Fn(id) => self.eval_function(
                 env,
@@ -812,10 +797,9 @@ impl Checker<'_> {
                     locals: captures.into_iter().collect(),
                     ..Frame::default()
                 };
-                fuel.depth += 1;
-                let res = self.eval_closure(&mut local, &mut local_slots, expr, input, span, fuel);
-                fuel.depth -= 1;
-                res
+                fuel.with_call_frame(span, |fuel| {
+                    self.eval_closure(&mut local, &mut local_slots, expr, input, span, fuel)
+                })
             }
         }
     }

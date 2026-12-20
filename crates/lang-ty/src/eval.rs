@@ -84,19 +84,52 @@ impl Place {
     }
 }
 
-struct Budget {
+/// Unified compile-time evaluation step and call-recursion budget.
+pub(super) struct Budget {
     remaining: u64,
     depth: usize,
 }
 
 impl Budget {
-    fn step(&mut self, span: Span) -> Eval<()> {
+    pub(super) const MAX_CALL_DEPTH: usize = 96;
+
+    pub(super) fn new(remaining: u64) -> Self {
+        Self {
+            remaining,
+            depth: 0,
+        }
+    }
+
+    pub(super) fn step(&mut self, span: Span) -> Eval<()> {
         self.remaining = self.remaining.checked_sub(1).ok_or(Signal::Error(
             Code::E0811,
             span,
             "compile-time step budget exhausted",
         ))?;
         Ok(())
+    }
+
+    pub(super) fn check_call_depth(&self, span: Span) -> Eval<()> {
+        if self.depth >= Self::MAX_CALL_DEPTH {
+            return Err(Signal::Error(
+                Code::E0811,
+                span,
+                "compile-time evaluation exceeded recursion capacity",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn with_call_frame<T>(
+        &mut self,
+        span: Span,
+        f: impl FnOnce(&mut Self) -> Eval<T>,
+    ) -> Eval<T> {
+        self.check_call_depth(span)?;
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
     }
 }
 
@@ -158,10 +191,7 @@ impl Checker<'_> {
         bindings: &mut Values,
     ) -> Eval {
         let mut env = env.clone();
-        let mut fuel = Budget {
-            remaining: self.budget,
-            depth: 0,
-        };
+        let mut fuel = Budget::new(self.budget);
         let mut slots = Frame {
             locals: std::mem::take(bindings),
             ..Frame::default()
@@ -180,10 +210,7 @@ impl Checker<'_> {
         condition: &lang_syntax::syntax::Condition,
         bindings: &mut Values,
     ) -> Eval<bool> {
-        let mut fuel = Budget {
-            remaining: self.budget,
-            depth: 0,
-        };
+        let mut fuel = Budget::new(self.budget);
         let mut slots = Frame {
             locals: std::mem::take(bindings),
             ..Frame::default()

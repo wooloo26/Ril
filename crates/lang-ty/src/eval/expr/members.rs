@@ -68,17 +68,9 @@ impl Checker<'_> {
                     return Ok(value.clone());
                 }
                 fuel.step(span)?;
-                if fuel.depth >= 96 {
-                    return Err(Signal::Error(
-                        Code::E0811,
-                        span,
-                        "compile-time evaluation exceeded recursion capacity",
-                    ));
-                }
-                fuel.depth += 1;
-                let result = self.evaluate(&mut local, &mut Frame::default(), value, fuel);
-                fuel.depth -= 1;
-                result
+                fuel.with_call_frame(span, |fuel| {
+                    self.evaluate(&mut local, &mut Frame::default(), value, fuel)
+                })
             }
             DefinitionKind::Variant(_) => Ok(Value::Tag(def.name.value.clone(), Vec::new())),
             DefinitionKind::Type if self.hir.unit_constructor(id) => Ok(Value::Unit),

@@ -112,7 +112,7 @@ impl Checker<'_> {
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
-        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if self.type_stack_exceeded() {
             return Err(Signal::Error(
                 Code::E0811,
                 span,
@@ -259,7 +259,7 @@ impl Checker<'_> {
         path: &syntax::Path,
         fuel: &mut Budget,
     ) -> Eval {
-        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if self.type_stack_exceeded() {
             return Err(Signal::Error(
                 Code::E0811,
                 path.span,

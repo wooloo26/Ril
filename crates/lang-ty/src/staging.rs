@@ -477,7 +477,7 @@ impl TypedProgram {
                 let _ = checker.expr(&mut env, plan.body, None);
             }
         }
-        let raw_generic_args = std::mem::take(&mut checker.generic_arguments);
+        let raw_generic_args = checker.generic_arguments.take_local();
         let type_arguments = raw_generic_args
             .into_iter()
             .map(|(s, args)| {
@@ -491,7 +491,9 @@ impl TypedProgram {
                 (s, mapped)
             })
             .collect();
-        let rest_pattern_skipped = std::mem::take(&mut checker.rest_pattern_skipped)
+        let rest_pattern_skipped = checker
+            .rest_pattern_skipped
+            .take_local()
             .into_iter()
             .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
             .collect();
@@ -501,9 +503,9 @@ impl TypedProgram {
             meta_match_decisions: checker.staging.meta_match_decisions,
             dynamic_tags: checker.staging.concrete_dynamic_tags,
             dynamic_targets: checker.staging.concrete_dynamic_targets,
-            tuple_payloads: checker.tuple_payloads,
-            packed_tuple_payloads: checker.packed_tuple_payloads,
-            packed_tuple_patterns: checker.packed_tuple_patterns,
+            tuple_payloads: checker.tuple_payloads.into_local(),
+            packed_tuple_payloads: checker.packed_tuple_payloads.into_local(),
+            packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
             rest_pattern_skipped,
             bound_statics: bound.into_iter().collect(),
         }
@@ -635,7 +637,7 @@ impl TypedProgram {
         {
             return Err(err);
         }
-        let raw_generic_args = std::mem::take(&mut checker.generic_arguments);
+        let raw_generic_args = checker.generic_arguments.take_local();
         let type_arguments = raw_generic_args
             .into_iter()
             .map(|(s, args)| {
@@ -649,7 +651,9 @@ impl TypedProgram {
                 (s, mapped)
             })
             .collect();
-        let rest_pattern_skipped = std::mem::take(&mut checker.rest_pattern_skipped)
+        let rest_pattern_skipped = checker
+            .rest_pattern_skipped
+            .take_local()
             .into_iter()
             .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
             .collect();
@@ -659,9 +663,9 @@ impl TypedProgram {
             meta_match_decisions: checker.staging.meta_match_decisions,
             dynamic_tags: checker.staging.concrete_dynamic_tags,
             dynamic_targets: checker.staging.concrete_dynamic_targets,
-            tuple_payloads: checker.tuple_payloads,
-            packed_tuple_payloads: checker.packed_tuple_payloads,
-            packed_tuple_patterns: checker.packed_tuple_patterns,
+            tuple_payloads: checker.tuple_payloads.into_local(),
+            packed_tuple_payloads: checker.packed_tuple_payloads.into_local(),
+            packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
             rest_pattern_skipped,
             bound_statics: bound,
         })

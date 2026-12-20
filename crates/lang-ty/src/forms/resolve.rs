@@ -911,9 +911,7 @@ impl Checker<'_> {
             }
             TypeDefinition::Function(_, body) => {
                 if !local.generics.sym_values.is_empty() {
-                    if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX)
-                        >= self.budget.min(256)
-                    {
+                    if self.type_stack_exceeded() {
                         self.error(
                             Code::E0811,
                             path.span,
@@ -952,9 +950,7 @@ impl Checker<'_> {
                 }) {
                     return Ty::Unknown;
                 }
-                if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX)
-                    >= self.budget.min(256)
-                {
+                if self.type_stack_exceeded() {
                     self.error(
                         Code::E0811,
                         path.span,

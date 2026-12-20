@@ -117,7 +117,7 @@ impl Checker<'_> {
         let Some(id) = self.resolve(fun.name.span) else {
             return;
         };
-        if !self.guards.checked.insert(id) {
+        if !self.guards.mark_checked(id) {
             return;
         }
         let mut local = env.clone();

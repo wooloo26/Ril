@@ -1226,7 +1226,7 @@ impl Checker<'_> {
         span: Span,
         call_span: Span,
     ) {
-        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if self.type_stack_exceeded() {
             self.error(
                 Code::E0811,
                 span,
