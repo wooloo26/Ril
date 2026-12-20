@@ -1,21 +1,104 @@
 use std::{
     cmp::Ordering,
     collections::HashMap,
+    fmt,
     hash::{DefaultHasher, Hash, Hasher},
     num::NonZeroU32,
     sync::{OnceLock, RwLock},
 };
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// A compact, 4-byte interned identifier with niche optimization (`Option<Symbol>` is 4 bytes).
 ///
-/// Intentionally does not implement `Ord` so callers never accidentally sort or hash
-/// symbols by non-deterministic interning order; use [`cmp_str`] or [`Interner::cmp`].
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// Equality and hashing operate directly on the 4-byte handle; ordering compares resolved
+/// UTF-8 text deterministically (with an O(1) `self == other` fast path), independent of
+/// interning order.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct Symbol(NonZeroU32);
 
 impl Symbol {
     pub const fn as_u32(self) -> u32 {
         self.0.get()
+    }
+
+    /// Returns the interned static UTF-8 slice for this symbol.
+    pub fn as_str(self) -> &'static str {
+        let guard = global_interner()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.resolve(self).unwrap_or("")
+    }
+}
+
+impl fmt::Debug for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Symbol").field(&self.as_str()).finish()
+    }
+}
+
+impl fmt::Display for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialOrd for Symbol {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Symbol {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self == other {
+            Ordering::Equal
+        } else {
+            self.as_str().cmp(other.as_str())
+        }
+    }
+}
+
+impl PartialEq<str> for Symbol {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Symbol {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for Symbol {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl From<&str> for Symbol {
+    fn from(value: &str) -> Self {
+        intern(value)
+    }
+}
+
+impl From<String> for Symbol {
+    fn from(value: String) -> Self {
+        intern(&value)
+    }
+}
+
+impl Serialize for Symbol {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Symbol {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(intern(&text))
     }
 }
 
@@ -59,7 +142,8 @@ pub const PREINTERNED: &[&str] = &[
     "f64",
     "str",
     "bytes",
-    "never", // Common stdlib names
+    "never",
+    // Common stdlib names
     "Option",
     "Some",
     "None",
@@ -104,10 +188,9 @@ fn hash_str(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Arena-backed string interner using a single contiguous UTF-8 text buffer.
+/// Process-lifetime string interner handing out zero-copy `&'static str` slices.
 pub struct Interner {
-    buffer: String,
-    spans: Vec<(u32, u32)>,
+    strings: Vec<&'static str>,
     buckets: HashMap<u64, Vec<Symbol>>,
 }
 
@@ -120,14 +203,29 @@ impl Default for Interner {
 impl Interner {
     pub fn new() -> Self {
         let mut interner = Self {
-            buffer: String::with_capacity(1024),
-            spans: Vec::with_capacity(128),
+            strings: Vec::with_capacity(128),
             buckets: HashMap::with_capacity(128),
         };
         for &word in PREINTERNED {
-            let _ = interner.intern(word);
+            let _ = interner.intern_static(word);
         }
         interner
+    }
+
+    pub fn intern_static(&mut self, name: &'static str) -> Symbol {
+        let hash = hash_str(name);
+        if let Some(candidates) = self.buckets.get(&hash) {
+            for &sym in candidates {
+                if self.resolve(sym) == Some(name) {
+                    return sym;
+                }
+            }
+        }
+        self.strings.push(name);
+        let raw = u32::try_from(self.strings.len()).unwrap_or(u32::MAX);
+        let sym = Symbol(NonZeroU32::new(raw).unwrap_or(NonZeroU32::MIN));
+        self.buckets.entry(hash).or_default().push(sym);
+        sym
     }
 
     pub fn intern(&mut self, name: &str) -> Symbol {
@@ -139,20 +237,17 @@ impl Interner {
                 }
             }
         }
-        let start = u32::try_from(self.buffer.len()).unwrap_or(u32::MAX);
-        self.buffer.push_str(name);
-        let end = u32::try_from(self.buffer.len()).unwrap_or(u32::MAX);
-        self.spans.push((start, end));
-        let raw = u32::try_from(self.spans.len()).unwrap_or(u32::MAX);
+        let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        self.strings.push(leaked);
+        let raw = u32::try_from(self.strings.len()).unwrap_or(u32::MAX);
         let sym = Symbol(NonZeroU32::new(raw).unwrap_or(NonZeroU32::MIN));
         self.buckets.entry(hash).or_default().push(sym);
         sym
     }
 
-    pub fn resolve(&self, symbol: Symbol) -> Option<&str> {
+    pub fn resolve(&self, symbol: Symbol) -> Option<&'static str> {
         let idx = usize::try_from(symbol.0.get().checked_sub(1)?).ok()?;
-        let &(start, end) = self.spans.get(idx)?;
-        self.buffer.get(start as usize..end as usize)
+        self.strings.get(idx).copied()
     }
 
     pub fn cmp(&self, a: Symbol, b: Symbol) -> Ordering {
@@ -163,11 +258,11 @@ impl Interner {
     }
 
     pub fn len(&self) -> usize {
-        self.spans.len()
+        self.strings.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.spans.is_empty()
+        self.strings.is_empty()
     }
 }
 
@@ -195,25 +290,15 @@ pub fn intern(name: &str) -> Symbol {
 }
 
 pub fn with_str<R>(symbol: Symbol, f: impl FnOnce(&str) -> R) -> R {
-    let guard = global_interner()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let text = guard.resolve(symbol).unwrap_or("");
-    f(text)
+    f(symbol.as_str())
 }
 
 pub fn resolve_owned(symbol: Symbol) -> String {
-    with_str(symbol, str::to_owned)
+    symbol.as_str().to_owned()
 }
 
 pub fn cmp_str(a: Symbol, b: Symbol) -> Ordering {
-    if a == b {
-        return Ordering::Equal;
-    }
-    let guard = global_interner()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.cmp(a, b)
+    a.cmp(&b)
 }
 
 #[cfg(test)]
@@ -244,12 +329,14 @@ mod tests {
         let s1 = intern("let");
         let s2 = intern("let");
         assert_eq!(s1, s2);
+        assert_eq!(s1.as_str(), "let");
         assert_eq!(resolve_owned(s1), "let");
         let custom = intern("r1_test_custom_ident");
         assert_eq!(
             cmp_str(intern("alpha_cmp"), intern("beta_cmp")),
             Ordering::Less
         );
-        assert_eq!(resolve_owned(custom), "r1_test_custom_ident");
+        assert_eq!(custom.as_str(), "r1_test_custom_ident");
+        assert!(intern("alpha_cmp") < intern("beta_cmp"));
     }
 }

@@ -11,11 +11,11 @@ use crate::diag::{Code, Diagnostic};
 #[derive(
     Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
 )]
-pub struct FileId(pub usize);
+pub struct FileId(pub u32);
 
 impl FileId {
     /// Dedicated sentinel for synthetic built-in declarations (`std/prelude`, etc.).
-    pub const BUILTIN: Self = Self(usize::MAX);
+    pub const BUILTIN: Self = Self(u32::MAX);
 
     /// Compute a deterministic, path-stable `FileId` independent of file enumeration order.
     ///
@@ -31,8 +31,8 @@ impl FileId {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        let mut raw = usize::try_from(hash).unwrap_or((hash & 0xffff_ffff) as usize);
-        if raw == 0 || raw == usize::MAX {
+        let mut raw = ((hash ^ (hash >> 32)) & 0xffff_ffff) as u32;
+        if raw == 0 || raw == u32::MAX {
             raw = 1;
         }
         Self(raw)
@@ -136,7 +136,7 @@ impl SourceFile {
 pub struct SourceMap {
     files: HashMap<FileId, Option<SourceFile>>,
     paths: HashMap<FileId, PathBuf>,
-    next_id: usize,
+    next_id: u32,
 }
 
 impl SourceMap {

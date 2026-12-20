@@ -83,7 +83,7 @@ impl Checker<'_> {
                 negated,
             } => ProofPred::IsTag {
                 target: self.resolve_proof_membership_atom(env, dbm, target, arg_vals)?,
-                tag: tag.clone(),
+                tag: *tag,
                 negated: *negated,
             },
             ProofPred::Forall {
@@ -233,7 +233,7 @@ impl Checker<'_> {
                     }),
                     ProofArgVal::Place(base) => {
                         let mut p = base.clone();
-                        p.path.extend(pp.path.iter().cloned());
+                        p.path.extend(pp.path.iter().copied());
                         Some(ProofPred::Bool {
                             atom: Atom::Val(p),
                             negated: false,
@@ -300,7 +300,7 @@ impl Checker<'_> {
                     ProofArgVal::Atom(a) if pp.path.is_empty() => Some(a.clone()),
                     ProofArgVal::Place(base) => {
                         let mut p = base.clone();
-                        p.path.extend(pp.path.iter().cloned());
+                        p.path.extend(pp.path.iter().copied());
                         Some(Atom::Val(p))
                     }
                     ProofArgVal::Expr(e) => {
@@ -372,7 +372,7 @@ impl Checker<'_> {
             }
             ProofArgVal::Place(base) => {
                 let mut p = base.clone();
-                p.path.extend(pp.path.iter().cloned());
+                p.path.extend(pp.path.iter().copied());
                 let atom = if pp.is_entry {
                     Atom::EntryVal(p)
                 } else {
@@ -478,7 +478,7 @@ impl Checker<'_> {
             }
             ProofArgVal::Place(base) => {
                 let mut p = base.clone();
-                p.path.extend(pp.path.iter().cloned());
+                p.path.extend(pp.path.iter().copied());
                 let atom = if pp.is_entry {
                     Atom::EntryLen(p)
                 } else {
@@ -591,7 +591,7 @@ impl Checker<'_> {
         path: &[PathStep],
     ) -> Option<Place> {
         if let Some(mut base) = self.resolve_place(env, expr) {
-            base.path.extend(path.iter().cloned());
+            base.path.extend(path.iter().copied());
             return Some(base);
         }
         let (first_seg, rest_path) = path.split_first()?;
@@ -601,13 +601,13 @@ impl Checker<'_> {
                 let PathStep::Field(name) = first_seg else {
                     return None;
                 };
-                let field = fields.iter().find(|f| f.name.value == *name)?;
+                let field = fields.iter().find(|f| f.name.value == name.as_str())?;
                 if let Some(val) = field.value {
                     self.project_expr_to_place(env, val, rest_path)
                 } else {
                     let id = self.resolve(field.name.span)?;
                     let mut p = Place::local(id);
-                    p.path.extend(rest_path.iter().cloned());
+                    p.path.extend(rest_path.iter().copied());
                     Some(p)
                 }
             }
@@ -699,7 +699,7 @@ impl Checker<'_> {
                     let PathStep::Field(name) = seg else {
                         return None;
                     };
-                    let field = fields.iter().find(|f| f.name.value == *name)?;
+                    let field = fields.iter().find(|f| f.name.value == name.as_str())?;
                     expr = field.value?;
                 }
                 Expr::Tuple(items) => {

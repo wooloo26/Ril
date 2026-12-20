@@ -739,7 +739,7 @@ impl Checker<'_> {
                     && p.root == place.root
                     && p.path.len() == place.path.len() + 1
                     && p.path.starts_with(&place.path)
-                    && matches!(p.path.last(), Some(crate::dbm::PathStep::Field(name)) if preserved_fields.contains(name))
+                    && matches!(p.path.last(), Some(crate::dbm::PathStep::Field(name)) if preserved_fields.contains(name.as_str()))
             };
             // Soundness fix: ALWAYS invalidate `Len(place.*)` when `!preserve_len`, even when
             // `place` is an indexed sub-collection `xs.0` (since `p.extends(&place)` preserves

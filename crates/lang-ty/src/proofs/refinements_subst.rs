@@ -184,7 +184,7 @@ impl Checker<'_> {
                                             subst.get(&p.root)
                                         {
                                             let mut merged = caller_p.clone();
-                                            merged.path.extend(p.path.iter().cloned());
+                                            merged.path.extend(p.path.iter().copied());
                                             crate::FloatBound::Place(merged)
                                         } else {
                                             b.clone()
@@ -625,7 +625,7 @@ impl Checker<'_> {
             // Fallback: project from caller `Place` (`a.rows`, `Len<a.data>`).
             if let Some(p) = &caller_place {
                 let mut full = p.clone();
-                full.path.extend(path.iter().cloned());
+                full.path.extend(path.iter().copied());
                 let bound = if is_len {
                     crate::BoundExpr::Len(full, -total_off)
                 } else {

@@ -189,7 +189,7 @@ impl Checker<'_> {
                     let inst_ty = member.ty.instantiate_self_fields(&base_place);
                     if Self::ty_contains_refinement(&self.normalize(&inst_ty)) {
                         let mut fplace = base_place.clone();
-                        fplace.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                        fplace.path.push(crate::dbm::PathStep::field(fname));
                         self.verify_ty_refinements_on_atom(
                             env,
                             &dbm,

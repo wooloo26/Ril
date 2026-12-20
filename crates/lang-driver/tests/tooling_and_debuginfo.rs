@@ -3,26 +3,8 @@
 use lang_driver::fmt_tool::format_source;
 use lang_driver::{CompileOptions, Compiler, Driver};
 use lang_source::span::{FileId, SourceFile};
-use lang_syntax::{cst::CstFile, parser::FileKind};
+use lang_syntax::parser::FileKind;
 use lang_test::{Unit, VirtualPackage};
-
-#[test]
-fn cst_is_byte_for_byte_lossless() -> Result<(), String> {
-    let sample = "-- header comment\n\
-type Box = .{ var value: int } -- inline note\n\n\
-fn add(a: int,   b: int) -> int {\n\
-    let msg = \"hello ${a + b}\"\n\
-    let _ = msg\n\
-    a + b   -- trailing note\n\
-}\n";
-    let path = std::path::PathBuf::from("pkg/sample.ril");
-    let src = SourceFile::from_bytes(FileId::from_path(&path), path, sample.as_bytes())
-        .map_err(|d| d.to_string())?;
-    let cst = CstFile::lex(&src);
-    assert!(cst.diagnostics.is_empty(), "{:?}", cst.diagnostics);
-    assert_eq!(cst.reconstruct(&src), sample);
-    Ok(())
-}
 
 #[test]
 fn ril_fmt_preserves_comments_and_is_idempotent() -> Result<(), String> {

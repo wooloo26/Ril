@@ -295,7 +295,7 @@ impl Checker<'_> {
                     let temp_root = adt.definition;
                     let temp_place = Place {
                         root: temp_root,
-                        path: vec![PathStep::Field("#ctor".to_owned())],
+                        path: vec![PathStep::field("#ctor")],
                     };
                     self.seed_record_ctor_fields_for_invariant(
                         env,
@@ -466,7 +466,7 @@ impl Checker<'_> {
             if let Some(fid) = self.resolve(fspan) {
                 let place = ProofPlace {
                     param_idx: 0,
-                    path: vec![PathStep::Field(fname)],
+                    path: vec![PathStep::field(&fname)],
                     is_entry: false,
                 };
                 field_locals.insert(fid, TfLocal::Place(place));
@@ -519,7 +519,7 @@ impl Checker<'_> {
         let src_place = self.resolve_place(env, rec_expr);
         for field in fields {
             let mut fplace = prefix.clone();
-            fplace.path.push(PathStep::Field(field.name.value.clone()));
+            fplace.path.push(PathStep::field(&field.name.value));
             if let Some(&(fspan, val_opt)) = explicit_fields.get(field.name.value.as_str()) {
                 if let Some(val_expr) = val_opt {
                     let dctx = env.dbm_ctx();
@@ -555,7 +555,7 @@ impl Checker<'_> {
                 }
             } else if let Some(ref sp) = src_place {
                 let mut src_f = sp.clone();
-                src_f.path.push(PathStep::Field(field.name.value.clone()));
+                src_f.path.push(PathStep::field(&field.name.value));
                 dbm.copy_atom_eq(Atom::Val(fplace.clone()), Atom::Val(src_f.clone()));
                 dbm.copy_atom_eq(Atom::Len(fplace), Atom::Len(src_f));
             }
@@ -805,7 +805,7 @@ impl Checker<'_> {
                         Ty::Record(fields, _) => {
                             for (fname, m) in fields {
                                 let mut sub = place.clone();
-                                sub.path.push(PathStep::Field(fname.clone()));
+                                sub.path.push(PathStep::field(fname));
                                 self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                             }
                         }
@@ -841,7 +841,7 @@ impl Checker<'_> {
             Ty::Record(fields, _) => {
                 for (fname, m) in fields {
                     let mut sub = place.clone();
-                    sub.path.push(PathStep::Field(fname));
+                    sub.path.push(PathStep::field(&fname));
                     let field_ty = m.ty.instantiate_self_fields(place);
                     self.seed_type_invariants_rec(env, &sub, &field_ty, depth + 1, seen);
                 }

@@ -235,19 +235,19 @@ impl<R: RootId> Dbm<R> {
                 out.bool_facts.insert(place.clone(), val);
             }
         }
-        for (target, tag) in &a.tag_eq {
+        for (target, &tag) in &a.tag_eq {
             if b.entails_is_tag(target, tag) {
-                out.tag_eq.insert(target.clone(), tag.clone());
+                out.tag_eq.insert(target.clone(), tag);
             }
         }
         for (target, tag) in &a.tag_ne {
-            if b.entails_not_tag(target, tag) {
-                out.tag_ne.insert((target.clone(), tag.clone()));
+            if b.entails_not_tag(target, *tag) {
+                out.tag_ne.insert((target.clone(), *tag));
             }
         }
         for (target, tag) in &b.tag_ne {
-            if a.entails_not_tag(target, tag) {
-                out.tag_ne.insert((target.clone(), tag.clone()));
+            if a.entails_not_tag(target, *tag) {
+                out.tag_ne.insert((target.clone(), *tag));
             }
         }
         // Symmetric `lin_le` join with RHS widening (`L <= c1` ∧ `L <= c2` => `L <= max(c1, c2)`).
@@ -498,13 +498,13 @@ impl<R: RootId> Dbm<R> {
                 return false;
             }
         }
-        for (at, tag) in &sup.tag_eq {
+        for (at, &tag) in &sup.tag_eq {
             if !sub.entails_is_tag(at, tag) {
                 return false;
             }
         }
         for (at, tag) in &sup.tag_ne {
-            if !sub.entails_not_tag(at, tag) {
+            if !sub.entails_not_tag(at, *tag) {
                 return false;
             }
         }
@@ -765,14 +765,14 @@ impl<R: RootId> Dbm<R> {
                 out.bool_facts.insert(at.clone(), val);
             }
         }
-        for (at, tag) in &prev.tag_eq {
+        for (at, &tag) in &prev.tag_eq {
             if next.entails_is_tag(at, tag) {
-                out.tag_eq.insert(at.clone(), tag.clone());
+                out.tag_eq.insert(at.clone(), tag);
             }
         }
         for (at, tag) in &prev.tag_ne {
-            if next.entails_not_tag(at, tag) {
-                out.tag_ne.insert((at.clone(), tag.clone()));
+            if next.entails_not_tag(at, *tag) {
+                out.tag_ne.insert((at.clone(), *tag));
             }
         }
         for (pf, pr) in &prev.mul_le {

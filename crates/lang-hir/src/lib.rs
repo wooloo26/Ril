@@ -310,9 +310,9 @@ impl From<Target> for Resolution {
 }
 
 pub struct Program {
-    files: BTreeMap<usize, File>,
+    files: BTreeMap<u32, File>,
     modules: BTreeMap<PathBuf, ScopeId>,
-    roots: BTreeMap<usize, ScopeId>,
+    roots: BTreeMap<u32, ScopeId>,
     scopes: Vec<Scope>,
     definitions: Vec<Definition>,
     defs_by_name_span: HashMap<Span, DefinitionId>,

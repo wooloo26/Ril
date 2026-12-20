@@ -23,7 +23,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let mut full = pp.clone();
-                full.path.extend(p.path.iter().cloned());
+                full.path.extend(p.path.iter().copied());
                 Some(LinExpr::Pos {
                     atom: ProofAtom::Val(full),
                     offset: *off,
@@ -34,7 +34,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let mut full = pp.clone();
-                full.path.extend(p.path.iter().cloned());
+                full.path.extend(p.path.iter().copied());
                 Some(LinExpr::Pos {
                     atom: ProofAtom::Len(full),
                     offset: *off,
@@ -125,7 +125,7 @@ impl Checker<'_> {
                                             return None;
                                         };
                                         let mut merged = pp.clone();
-                                        merged.path.extend(p.path.iter().cloned());
+                                        merged.path.extend(p.path.iter().copied());
                                         Some(ProofAtom::Val(merged))
                                     }
                                     crate::FloatBound::Expr(file, expr) => self

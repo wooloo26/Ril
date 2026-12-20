@@ -57,9 +57,9 @@ pub struct Dbm<R> {
     /// Proven boolean facts on boolean atoms: `atom -> bool`.
     pub(crate) bool_facts: HashMap<Atom<R>, bool>,
     /// Proven exact sum-type tag facts: `atom -> variant_tag_name`.
-    pub(crate) tag_eq: HashMap<Atom<R>, String>,
+    pub(crate) tag_eq: HashMap<Atom<R>, lang_source::symbol::Symbol>,
     /// Proven negated sum-type tag facts: `(atom, excluded_variant_tag_name)`.
-    pub(crate) tag_ne: HashSet<(Atom<R>, String)>,
+    pub(crate) tag_ne: HashSet<(Atom<R>, lang_source::symbol::Symbol)>,
     /// Layer 2 general linear integer inequalities: `Σ coeff_i * atoms[idx_i] <= rhs`.
     pub(crate) lin_le: Vec<(Vec<(usize, i128)>, i128)>,
     /// Lazy Copy-on-Write cached Layer 2 `DualSimplex` tableau (`Dbm::clone` stays O(1)).

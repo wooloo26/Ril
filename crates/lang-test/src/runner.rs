@@ -192,7 +192,10 @@ fn diagnostic_line(
         .and_then(|path| pkg.files.get(path))
         .or_else(|| {
             let FileId(index) = span.file;
-            pkg.files.iter().nth(index).map(|(_, file)| file)
+            pkg.files
+                .iter()
+                .nth(usize::try_from(index).ok()?)
+                .map(|(_, file)| file)
         })?;
     let line = if let Ok(source) = SourceFile::from_bytes(span.file, pkg.entry.clone(), &file.bytes)
     {

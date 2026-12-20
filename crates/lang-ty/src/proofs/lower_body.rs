@@ -411,7 +411,7 @@ impl Checker<'_> {
             Expr::Literal(lit) => match crate::literal(lit).ok()? {
                 Value::Int(n) => n.to_i128().map(KeyConst::Int),
                 Value::F64(bits) => Some(KeyConst::F64(bits)),
-                Value::Str(s) => Some(KeyConst::Str(s)),
+                Value::Str(s) => Some(KeyConst::str(&s)),
                 Value::Bool(b) => Some(KeyConst::Bool(b)),
                 Value::Bytes(b) => Some(KeyConst::Bytes(b)),
                 _ => None,
@@ -428,7 +428,7 @@ impl Checker<'_> {
                 match self.static_constant_value(id)? {
                     Value::Int(n) => n.to_i128().map(KeyConst::Int),
                     Value::F64(bits) => Some(KeyConst::F64(*bits)),
-                    Value::Str(s) => Some(KeyConst::Str(s.clone())),
+                    Value::Str(s) => Some(KeyConst::str(s)),
                     Value::Bool(b) => Some(KeyConst::Bool(*b)),
                     Value::Bytes(b) => Some(KeyConst::Bytes(b.clone())),
                     Value::Unit => Some(KeyConst::Unit),
@@ -646,7 +646,7 @@ impl Checker<'_> {
                 };
                 for f in fields {
                     let mut field_place = base_place.clone();
-                    field_place.path.push(PathStep::Field(f.name.value.clone()));
+                    field_place.path.push(PathStep::field(&f.name.value));
                     if let Some(sub_pat_id) = f.pattern {
                         self.bind_tf_place_pattern(
                             file,
@@ -707,7 +707,7 @@ impl Checker<'_> {
             Pattern::Record { fields, .. } => {
                 for f in fields {
                     let mut sub_place = place.clone();
-                    sub_place.path.push(PathStep::Field(f.name.value.clone()));
+                    sub_place.path.push(PathStep::field(&f.name.value));
                     if let Some(sub_pat) = f.pattern {
                         self.bind_tf_place_pattern(file, sub_pat, sub_place, locals, span)?;
                     } else if let Some(id) = self.resolve(f.name.span) {

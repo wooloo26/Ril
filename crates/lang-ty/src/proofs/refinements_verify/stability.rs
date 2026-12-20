@@ -360,9 +360,9 @@ impl Checker<'_> {
                     for fname in sp_fields.keys() {
                         if !explicit.contains(fname.as_str()) {
                             let mut dst = synth.clone();
-                            dst.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            dst.path.push(crate::dbm::PathStep::field(fname));
                             let mut src = sp_place.clone();
-                            src.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            src.path.push(crate::dbm::PathStep::field(fname));
                             scratch.add_eq(Atom::Val(dst.clone()), Atom::Val(src.clone()), 0);
                             scratch.add_eq(Atom::Len(dst), Atom::Len(src), 0);
                         }
@@ -371,7 +371,7 @@ impl Checker<'_> {
                 for field in fields {
                     let mut dst = synth.clone();
                     dst.path
-                        .push(crate::dbm::PathStep::Field(field.name.value.clone()));
+                        .push(crate::dbm::PathStep::field(&field.name.value));
                     if let Some(val_expr) = field.value {
                         self.seed_field_expr_into_scratch(env, scratch, &dst, val_expr);
                     }

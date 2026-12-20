@@ -343,7 +343,7 @@ fn collect_rename_spans(typed: &TypedProgram, target_id: DefinitionId) -> Vec<Sp
             }
         }
     }
-    let mut seen: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+    let mut seen: BTreeSet<(u32, usize, usize)> = BTreeSet::new();
     let mut out = Vec::new();
     for id in ids {
         for s in collect_symbol_spans(typed, id, true) {
@@ -396,7 +396,7 @@ fn collect_symbol_spans(
     target_id: DefinitionId,
     include_decl: bool,
 ) -> Vec<Span> {
-    let mut seen: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+    let mut seen: BTreeSet<(u32, usize, usize)> = BTreeSet::new();
     let mut out = Vec::new();
     let def = typed.hir.definition(target_id);
     if include_decl && def.name.span.file != FileId::BUILTIN {

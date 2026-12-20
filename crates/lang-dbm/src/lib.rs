@@ -48,7 +48,7 @@ mod tests {
         let m_place = Place::local(m_root);
         let m_inner_key = Place {
             root: m_root,
-            path: vec![PathStep::Key("#inner".to_owned())],
+            path: vec![PathStep::key("#inner")],
         };
         let m_wrapper_inner = Place {
             root: m_root,
@@ -66,7 +66,7 @@ mod tests {
         assert_eq!(dbm.exact(&Atom::Len(m_inner_key.clone())), None);
 
         // Nor may `k in m["#inner"]` collide with `k not in m`.
-        let key = Atom::KeyConst(KeyConst::Str("k".to_owned()));
+        let key = Atom::KeyConst(KeyConst::str("k"));
         dbm.add_not_contains(Atom::Val(m_place.clone()), key.clone());
         dbm.add_contains(Atom::Val(m_inner_key), key.clone());
         assert!(!dbm.unsat);
@@ -85,11 +85,11 @@ mod tests {
         };
         let p_key = Place {
             root: 1u32,
-            path: vec![PathStep::Key("0".to_owned())],
+            path: vec![PathStep::key("0")],
         };
         let p_field = Place {
             root: 1u32,
-            path: vec![PathStep::Field("0".to_owned())],
+            path: vec![PathStep::field("0")],
         };
         assert_ne!(p_tuple, p_index);
         assert_ne!(p_tuple, p_key);
@@ -121,7 +121,7 @@ mod tests {
             root: 3,
             path: vec![PathStep::Inner],
         };
-        let k = Atom::KeyConst(KeyConst::Str("a".to_owned()));
+        let k = Atom::KeyConst(KeyConst::str("a"));
         dbm.add_contains(Atom::Val(m_inner.clone()), k.clone());
         assert!(dbm.entails_contains(&Atom::Val(m.clone()), &k));
         dbm.forget(&Atom::Val(m.clone()));
@@ -353,18 +353,9 @@ mod tests {
 
         // Distinct-key Map cardinality clique: 3 distinct string keys => `len(m) >= 3`.
         let m = Place::local(10);
-        dbm.add_contains(
-            Atom::Val(m.clone()),
-            Atom::KeyConst(KeyConst::Str("a".to_owned())),
-        );
-        dbm.add_contains(
-            Atom::Val(m.clone()),
-            Atom::KeyConst(KeyConst::Str("b".to_owned())),
-        );
-        dbm.add_contains(
-            Atom::Val(m.clone()),
-            Atom::KeyConst(KeyConst::Str("c".to_owned())),
-        );
+        dbm.add_contains(Atom::Val(m.clone()), Atom::KeyConst(KeyConst::str("a")));
+        dbm.add_contains(Atom::Val(m.clone()), Atom::KeyConst(KeyConst::str("b")));
+        dbm.add_contains(Atom::Val(m.clone()), Atom::KeyConst(KeyConst::str("c")));
         assert!(dbm.lb(&Atom::Len(m)).is_some_and(|l| l >= 3));
     }
 

@@ -296,17 +296,18 @@ impl<R: RootId> Dbm<R> {
         self.bool_facts.get(atom) == Some(&val)
     }
 
-    pub fn add_is_tag(&mut self, target: Atom<R>, tag: String) {
+    pub fn add_is_tag(&mut self, target: Atom<R>, tag: impl Into<lang_source::symbol::Symbol>) {
         if self.unsat {
             return;
         }
-        if let Some(existing) = self.tag_eq.get(&target) {
-            if existing != &tag {
+        let tag = tag.into();
+        if let Some(&existing) = self.tag_eq.get(&target) {
+            if existing != tag {
                 self.unsat = true;
             }
             return;
         }
-        if self.tag_ne.contains(&(target.clone(), tag.clone())) {
+        if self.tag_ne.contains(&(target.clone(), tag)) {
             self.unsat = true;
             return;
         }
@@ -316,11 +317,12 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
-    pub fn add_not_tag(&mut self, target: Atom<R>, tag: String) {
+    pub fn add_not_tag(&mut self, target: Atom<R>, tag: impl Into<lang_source::symbol::Symbol>) {
         if self.unsat {
             return;
         }
-        if self.tag_eq.get(&target).is_some_and(|t| t == &tag) {
+        let tag = tag.into();
+        if self.tag_eq.get(&target).is_some_and(|&t| t == tag) {
             self.unsat = true;
             return;
         }
@@ -330,36 +332,43 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
-    pub fn entails_is_tag(&self, target: &Atom<R>, tag: &str) -> bool {
+    pub fn entails_is_tag(
+        &self,
+        target: &Atom<R>,
+        tag: impl Into<lang_source::symbol::Symbol>,
+    ) -> bool {
         if self.unsat {
             return true;
         }
-        self.tag_eq.get(target).is_some_and(|t| t == tag)
+        let tag = tag.into();
+        self.tag_eq.get(target).is_some_and(|&t| t == tag)
     }
 
-    pub fn entails_not_tag(&self, target: &Atom<R>, tag: &str) -> bool {
+    pub fn entails_not_tag(
+        &self,
+        target: &Atom<R>,
+        tag: impl Into<lang_source::symbol::Symbol>,
+    ) -> bool {
         if self.unsat {
             return true;
         }
-        self.tag_eq.get(target).is_some_and(|t| t != tag)
-            || self
-                .tag_ne
-                .iter()
-                .any(|(t, name)| t == target && name == tag)
+        let tag = tag.into();
+        self.tag_eq.get(target).is_some_and(|&t| t != tag)
+            || self.tag_ne.contains(&(target.clone(), tag))
     }
 
     pub fn copy_tag_facts(&mut self, dst: &Atom<R>, src: &Atom<R>) {
         if self.unsat || dst == src {
             return;
         }
-        if let Some(tag) = self.tag_eq.get(src).cloned() {
+        if let Some(&tag) = self.tag_eq.get(src) {
             self.add_is_tag(dst.clone(), tag);
         }
-        let negs: Vec<String> = self
+        let negs: Vec<lang_source::symbol::Symbol> = self
             .tag_ne
             .iter()
             .filter(|(t, _)| t == src)
-            .map(|(_, tag)| tag.clone())
+            .map(|&(_, tag)| tag)
             .collect();
         for tag in negs {
             self.add_not_tag(dst.clone(), tag);

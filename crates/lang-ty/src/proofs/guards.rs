@@ -674,7 +674,7 @@ impl Checker<'_> {
             } => {
                 let base_val = self.eval_guard_arg(def_file, ProofAstArg::Expr(*base), mapping)?;
                 let seg = match member {
-                    Member::Name(n) => PathStep::Field(n.value.clone()),
+                    Member::Name(n) => PathStep::field(&n.value),
                     Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
                     Member::Computed(_) => return None,
                 };
@@ -720,7 +720,7 @@ impl Checker<'_> {
         match &ast.expr(guard_arg).value {
             Expr::Literal(lit) => match crate::literal(lit).ok()? {
                 Value::Int(n) => Some(CallerArgRef::Const(n.to_i128()?)),
-                Value::Str(s) => Some(CallerArgRef::KeyConst(KeyConst::Str(s))),
+                Value::Str(s) => Some(CallerArgRef::KeyConst(KeyConst::str(&s))),
                 Value::Bool(b) => Some(CallerArgRef::KeyConst(KeyConst::Bool(b))),
                 Value::Bytes(b) => Some(CallerArgRef::KeyConst(KeyConst::Bytes(b))),
                 _ => None,
@@ -776,7 +776,7 @@ impl Checker<'_> {
                 } else if let Some(val) = self.static_constant_value(id) {
                     return match val {
                         Value::Int(n) => Some(CallerArgRef::Const(n.to_i128()?)),
-                        Value::Str(s) => Some(CallerArgRef::KeyConst(KeyConst::Str(s.clone()))),
+                        Value::Str(s) => Some(CallerArgRef::KeyConst(KeyConst::str(s))),
                         Value::Bool(b) => Some(CallerArgRef::KeyConst(KeyConst::Bool(*b))),
                         Value::Bytes(b) => Some(CallerArgRef::KeyConst(KeyConst::Bytes(b.clone()))),
                         Value::Unit => Some(CallerArgRef::KeyConst(KeyConst::Unit)),
@@ -799,7 +799,7 @@ impl Checker<'_> {
                     formal_to_caller,
                 )?;
                 let seg = match member {
-                    Member::Name(n) => PathStep::Field(n.value.clone()),
+                    Member::Name(n) => PathStep::field(&n.value),
                     Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
                     Member::Computed(_) => return None,
                 };
@@ -841,7 +841,7 @@ fn value_to_proof_arg_val(val: &Value) -> Option<ProofArgVal> {
     match val {
         Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
         Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
         Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
         Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),

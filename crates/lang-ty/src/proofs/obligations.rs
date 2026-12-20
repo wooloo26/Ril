@@ -135,7 +135,7 @@ impl Checker<'_> {
                 ProofArgVal::Const(c) => out.push(Value::Int((*c).into())),
                 ProofArgVal::KeyConst(kc) => out.push(match kc {
                     KeyConst::Int(c) => Value::Int((*c).into()),
-                    KeyConst::Str(s) => Value::Str(s.clone()),
+                    KeyConst::Str(s) => Value::Str(s.as_str().to_owned()),
                     KeyConst::Bool(b) => Value::Bool(*b),
                     KeyConst::Bytes(b) => Value::Bytes(b.clone()),
                     KeyConst::Unit => Value::Unit,
@@ -323,7 +323,7 @@ impl Checker<'_> {
                 .filter_map(|v| match v {
                     Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
                     Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                    Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                    Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
                     Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
                     Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
                     Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
@@ -461,7 +461,7 @@ impl Checker<'_> {
                     .filter_map(|v| match v {
                         Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
                         Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
                         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
                         Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
                         Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),

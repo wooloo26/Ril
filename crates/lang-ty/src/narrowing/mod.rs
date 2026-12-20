@@ -158,12 +158,12 @@ impl Checker<'_> {
             } => {
                 let mut place = self.place_in(file, *base)?;
                 let step = match member {
-                    Member::Name(name) => PathStep::Field(name.value.clone()),
+                    Member::Name(name) => PathStep::field(&name.value),
                     Member::Index(name) => PathStep::Tuple(name.value.parse::<usize>().ok()?),
                     Member::Computed(expr) => {
                         match self.staging.static_values.get(&ast.expr(*expr).span)? {
                             Value::Int(v) => PathStep::Tuple(usize::try_from(v.to_i128()?).ok()?),
-                            Value::Str(v) => PathStep::Field(v.clone()),
+                            Value::Str(v) => PathStep::field(v),
                             _ => return None,
                         }
                     }
@@ -182,7 +182,7 @@ impl Checker<'_> {
                 };
                 let step = match super::literal(value).ok()? {
                     Value::Int(v) => PathStep::Index(v.to_i128()?),
-                    Value::Str(v) => PathStep::Key(v),
+                    Value::Str(v) => PathStep::key(&v),
                     _ => return None,
                 };
                 place.path.push(step);

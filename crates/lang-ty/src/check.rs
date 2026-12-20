@@ -77,7 +77,9 @@ fn check_impl(
             ck.declare_function(id);
         }
     }
-    for file in hir.files() {
+    let mut ordered_files: Vec<_> = hir.files().collect();
+    ordered_files.sort_by_key(|file| (!hir.is_embedded_stdlib_file(file.id), &file.path));
+    for file in ordered_files {
         let is_pruned_stdlib = reachable_stdlib.is_some() && hir.is_embedded_stdlib_file(file.id);
         let scope = hir.module_scope(file.id);
         let mut env = Env::new(file.id, scope);

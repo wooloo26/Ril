@@ -637,7 +637,7 @@ impl Checker<'_> {
             } => {
                 let mut p = self.lower_tf_place(file, *base, locals)?;
                 match member {
-                    Member::Name(n) => p.path.push(PathStep::Field(n.value.clone())),
+                    Member::Name(n) => p.path.push(PathStep::field(&n.value)),
                     Member::Index(n) => p.path.push(PathStep::Tuple(n.value.parse().ok()?)),
                     Member::Computed(_) => return None,
                 }

@@ -481,7 +481,7 @@ impl Checker<'_> {
                 for (name, member) in fields {
                     if Self::ty_contains_refinement(&member.ty) {
                         let mut sub = place.clone();
-                        sub.path.push(PathStep::Field(name.clone()));
+                        sub.path.push(PathStep::field(name));
                         self.seed_ty_refinements(env, &sub, &member.ty);
                     }
                 }
@@ -500,14 +500,14 @@ impl Checker<'_> {
         match atom {
             crate::RefinementAtom::SelfVal(steps) => {
                 let mut p = place.clone();
-                p.path.extend(steps.iter().cloned());
+                p.path.extend(steps.iter().copied());
                 let a = Atom::Val(p);
                 dbm.ensure_atom(a.clone());
                 Some(a)
             }
             crate::RefinementAtom::SelfLen(steps) => {
                 let mut p = place.clone();
-                p.path.extend(steps.iter().cloned());
+                p.path.extend(steps.iter().copied());
                 let a = Atom::Len(p);
                 dbm.ensure_atom(a.clone());
                 Some(a)

@@ -141,7 +141,7 @@ impl Checker<'_> {
             match val {
                 Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
                 Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(*bits))),
-                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::Str(s.clone()))),
+                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::str(s))),
                 Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(*b))),
                 Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b.clone()))),
                 Value::Unit => return Some(Atom::KeyConst(KeyConst::Unit)),
@@ -153,7 +153,7 @@ impl Checker<'_> {
             Expr::Literal(lit) => match crate::literal(lit).ok()? {
                 Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
                 Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(bits))),
-                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::Str(s))),
+                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::str(&s))),
                 Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(b))),
                 Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b))),
                 _ => return None,

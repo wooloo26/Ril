@@ -374,9 +374,9 @@ impl<R: RootId> Dbm<R> {
                 negated,
             } => {
                 if *negated {
-                    self.add_not_tag(target.clone(), tag.clone());
+                    self.add_not_tag(target.clone(), *tag);
                 } else {
-                    self.add_is_tag(target.clone(), tag.clone());
+                    self.add_is_tag(target.clone(), *tag);
                 }
             }
             ProofPred::Forall {

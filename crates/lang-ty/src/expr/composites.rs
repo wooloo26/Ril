@@ -537,7 +537,7 @@ impl Checker<'_> {
                         let mut dbm = env.flow.refinements.dbm.clone();
                         let field_atom = if let Some(ref base_place) = spread_place {
                             let mut sub = base_place.clone();
-                            sub.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            sub.path.push(crate::dbm::PathStep::field(&fname));
                             crate::dbm::Atom::Val(sub)
                         } else {
                             let tmp = crate::dbm::Atom::Temp(spread_span.start as u32);

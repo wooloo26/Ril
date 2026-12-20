@@ -1,25 +1,34 @@
+use lang_source::symbol::{Symbol, intern};
 use serde::{Deserialize, Serialize};
 
 use crate::RootId;
 
 /// A typed projection step inside a statically tracked [`Place`] or [`ProofPlace`].
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum PathStep {
-    Field(String),
+    Field(Symbol),
     Tuple(usize),
     Index(i128),
-    Key(String),
+    Key(Symbol),
     Inner,
     TupleCall,
 }
 
 impl PathStep {
+    pub fn field(name: &str) -> Self {
+        Self::Field(intern(name))
+    }
+
+    pub fn key(key: &str) -> Self {
+        Self::Key(intern(key))
+    }
+
     pub fn append_display(&self, out: &mut String) {
         use std::fmt::Write;
         match self {
             Self::Field(name) => {
                 out.push('.');
-                out.push_str(name);
+                out.push_str(name.as_str());
             }
             Self::Tuple(idx) => {
                 let _ = write!(out, ".{idx}");
@@ -28,7 +37,7 @@ impl PathStep {
                 let _ = write!(out, "[{idx}]");
             }
             Self::Key(key) => {
-                let _ = write!(out, "[{key:?}]");
+                let _ = write!(out, "[{:?}]", key.as_str());
             }
             Self::Inner => out.push_str("::_"),
             Self::TupleCall => {}

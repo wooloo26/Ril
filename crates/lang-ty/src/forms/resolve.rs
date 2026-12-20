@@ -2308,7 +2308,7 @@ impl Checker<'_> {
                 let mut steps = self.expr_to_refinement_self_path(env, param_id, *base)?;
                 match member {
                     syntax::Member::Name(name) => {
-                        steps.push(crate::dbm::PathStep::Field(name.value.clone()));
+                        steps.push(crate::dbm::PathStep::field(&name.value));
                         Some(steps)
                     }
                     syntax::Member::Index(name) => {

@@ -599,7 +599,8 @@ impl Checker<'_> {
             ));
         }
         let body = fun.body.ok_or_else(|| nonstatic(span))?;
-        self.function(&local, fun);
+        let fn_env = Env::new(def.name.span.file, def.scope);
+        self.function(&fn_env, fun);
         local.flags.require_concrete_types = env.flags.require_concrete_types;
         if let Some(arguments) = self.generic_arguments.get(&span) {
             local

@@ -578,6 +578,7 @@ dependencies = [
 name = "lang-dbm"
 version = "0.1.0"
 dependencies = [
+ "lang-source",
  "serde",
 ]
 

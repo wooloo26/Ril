@@ -294,7 +294,7 @@ impl Checker<'_> {
             }
             match (step, &cur) {
                 (crate::dbm::PathStep::Field(name), Ty::Record(fields, _)) => {
-                    let Some(m) = fields.get(name) else {
+                    let Some(m) = fields.get(name.as_str()) else {
                         return false;
                     };
                     if m.mode.variable || m.mode.mode != lang_syntax::syntax::Mode::Plain {

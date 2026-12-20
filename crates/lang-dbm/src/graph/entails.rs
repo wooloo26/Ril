@@ -130,9 +130,9 @@ impl<R: RootId> Dbm<R> {
                 negated,
             } => {
                 if *negated {
-                    self.entails_not_tag(target, tag)
+                    self.entails_not_tag(target, *tag)
                 } else {
-                    self.entails_is_tag(target, tag)
+                    self.entails_is_tag(target, *tag)
                 }
             }
             ProofPred::LinLe { .. } => self.entails_via_simplex(pred),

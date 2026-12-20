@@ -404,7 +404,7 @@ fn instantiate_return_proof_pred(
                 match arg {
                     CallerArgRef::Place(base) => {
                         let mut p = base.clone();
-                        p.path.extend(pp.path.iter().cloned());
+                        p.path.extend(pp.path.iter().copied());
                         Some(ReturnAtom::Caller(Atom::Val(p)))
                     }
                     CallerArgRef::Const(c) if pp.path.is_empty() => {
@@ -426,7 +426,7 @@ fn instantiate_return_proof_pred(
                 match arg {
                     CallerArgRef::Place(base) => {
                         let mut p = base.clone();
-                        p.path.extend(pp.path.iter().cloned());
+                        p.path.extend(pp.path.iter().copied());
                         Some(ReturnAtom::Caller(Atom::Len(p)))
                     }
                     CallerArgRef::KeyConst(KeyConst::Str(s))
@@ -434,7 +434,7 @@ fn instantiate_return_proof_pred(
                         if pp.path.is_empty() =>
                     {
                         let snap = dbm.fresh_call_snap();
-                        dbm.add_eq(snap.clone(), Atom::Zero, s.chars().count() as i128);
+                        dbm.add_eq(snap.clone(), Atom::Zero, s.as_str().chars().count() as i128);
                         Some(ReturnAtom::Caller(snap))
                     }
                     CallerArgRef::KeyConst(KeyConst::Bytes(b))
@@ -509,7 +509,7 @@ fn instantiate_return_proof_pred(
             negated,
         } => ProofPred::IsTag {
             target: map_atom(dbm, target, extra_resolved)?,
-            tag: tag.clone(),
+            tag: *tag,
             negated: *negated,
         },
         ProofPred::Forall {
@@ -627,12 +627,12 @@ pub(super) fn instantiate_call_return_pred(
     pred.map_atoms(&mut |ra| match ra {
         ReturnAtom::SubjectVal(path) => {
             let mut p = target.clone();
-            p.path.extend(path.iter().cloned());
+            p.path.extend(path.iter().copied());
             Some(Atom::Val(p))
         }
         ReturnAtom::SubjectLen(path) => {
             let mut p = target.clone();
-            p.path.extend(path.iter().cloned());
+            p.path.extend(path.iter().copied());
             Some(Atom::Len(p))
         }
         ReturnAtom::Caller(a) => Some(a.clone()),
@@ -670,7 +670,7 @@ fn substitute_tf_pred(
             ProofAtom::Val(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
-                    p.path.extend(pp.path.iter().cloned());
+                    p.path.extend(pp.path.iter().copied());
                     Some(LinExpr::Pos {
                         atom: ProofAtom::Val(p),
                         offset: 0,
@@ -683,7 +683,7 @@ fn substitute_tf_pred(
             ProofAtom::Len(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
-                    p.path.extend(pp.path.iter().cloned());
+                    p.path.extend(pp.path.iter().copied());
                     Some(LinExpr::Pos {
                         atom: ProofAtom::Len(p),
                         offset: 0,
@@ -711,7 +711,7 @@ fn substitute_tf_pred(
             ProofAtom::Val(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) | TfLocal::FloatPlace(base) => {
                     let mut p = base.clone();
-                    p.path.extend(pp.path.iter().cloned());
+                    p.path.extend(pp.path.iter().copied());
                     Some(ProofAtom::Val(p))
                 }
                 TfLocal::Const(kc) if pp.path.is_empty() => Some(ProofAtom::Const(kc.clone())),
@@ -727,7 +727,7 @@ fn substitute_tf_pred(
             ProofAtom::Len(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
-                    p.path.extend(pp.path.iter().cloned());
+                    p.path.extend(pp.path.iter().copied());
                     Some(ProofAtom::Len(p))
                 }
                 _ => None,
@@ -775,7 +775,7 @@ fn substitute_tf_pred(
             negated,
         } => ProofPred::IsTag {
             target: subst_raw_atom(target, args)?,
-            tag: tag.clone(),
+            tag: *tag,
             negated: *negated,
         },
         ProofPred::Forall {
@@ -814,7 +814,7 @@ fn substitute_tf_pred(
                 }
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
-                    p.path.extend(pp.path.iter().cloned());
+                    p.path.extend(pp.path.iter().copied());
                     ProofPred::Bool {
                         atom: ProofAtom::Val(p),
                         negated: *negated,

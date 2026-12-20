@@ -682,7 +682,7 @@ impl Checker<'_> {
                 let mut p = self.callee_place_to_caller(env, def_file, *base, formal_to_caller)?;
                 match member {
                     syntax::Member::Name(name) => {
-                        p.path.push(crate::dbm::PathStep::Field(name.value.clone()));
+                        p.path.push(crate::dbm::PathStep::field(&name.value));
                     }
                     syntax::Member::Index(idx) => {
                         p.path.push(crate::dbm::PathStep::Tuple(

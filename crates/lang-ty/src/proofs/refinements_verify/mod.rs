@@ -674,7 +674,7 @@ impl Checker<'_> {
                         }
                         if let Some(ref p) = base_place {
                             let mut sub = p.clone();
-                            sub.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            sub.path.push(crate::dbm::PathStep::field(fname));
                             let dbm = env.flow.refinements.dbm.clone();
                             self.verify_ty_refinements_on_atom(
                                 env,

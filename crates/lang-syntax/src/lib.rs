@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
-pub mod cst;
 pub mod directive;
 pub mod lexer;
 pub mod parser;

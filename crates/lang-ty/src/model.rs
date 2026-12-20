@@ -38,12 +38,12 @@ impl BoundExpr {
         match self {
             Self::SelfField(name, off) => {
                 let mut p = base.clone();
-                p.path.push(dbm::PathStep::Field(name.clone()));
+                p.path.push(dbm::PathStep::field(name));
                 Self::Place(p, *off)
             }
             Self::SelfFieldLen(name, off) => {
                 let mut p = base.clone();
-                p.path.push(dbm::PathStep::Field(name.clone()));
+                p.path.push(dbm::PathStep::field(name));
                 Self::Len(p, *off)
             }
             other => other.clone(),

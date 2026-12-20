@@ -233,14 +233,14 @@ impl Checker<'_> {
                 ProofArgVal::KeyConst(KeyConst::Str(s))
                     if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag) =>
                 {
-                    tf_args.push(TfLocal::Const(KeyConst::Str(s.clone())));
+                    tf_args.push(TfLocal::Const(KeyConst::Str(*s)));
                 }
                 ProofArgVal::Expr(e)
                     if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag)
                         && let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(*e).value
                         && let Ok(crate::Value::Str(s)) = crate::literal(lit) =>
                 {
-                    tf_args.push(TfLocal::Const(KeyConst::Str(s)));
+                    tf_args.push(TfLocal::Const(KeyConst::str(&s)));
                 }
                 _ => {
                     let place = ProofPlace {
@@ -283,7 +283,7 @@ impl Checker<'_> {
             };
             return Ok(ProofPred::IsTag {
                 target: ProofAtom::Val(target_place.clone()),
-                tag: tag.clone(),
+                tag: *tag,
                 negated: false,
             });
         }

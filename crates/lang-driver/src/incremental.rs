@@ -118,7 +118,7 @@ impl PackageKey {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct ParseKey {
-    pub(crate) file_id: usize,
+    pub(crate) file_id: u32,
     pub(crate) path: PathBuf,
     pub(crate) kind: u8,
     pub(crate) hash: ContentDigest,
@@ -818,7 +818,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
 
 #[derive(Serialize, Deserialize)]
 struct DiskLabel {
-    span: (usize, usize, usize),
+    span: (u32, usize, usize),
     message: String,
 }
 
@@ -826,7 +826,7 @@ struct DiskLabel {
 struct DiskDiagnostic {
     severity: String,
     code: Option<String>,
-    primary: Option<(usize, usize, usize)>,
+    primary: Option<(u32, usize, usize)>,
     message: String,
     labels: Vec<DiskLabel>,
     notes: Vec<String>,
@@ -841,7 +841,7 @@ struct DiskDiagnostic {
 struct DiskCheckEntry {
     diagnostics: Vec<DiskDiagnostic>,
     signatures: BTreeMap<String, String>,
-    file_paths: BTreeMap<usize, PathBuf>,
+    file_paths: BTreeMap<u32, PathBuf>,
 }
 
 impl From<&CheckResult> for DiskCheckEntry {

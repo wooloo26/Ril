@@ -452,7 +452,7 @@ impl Checker<'_> {
                         };
                         if let Some(id) = target_id {
                             let mut sub = base.clone();
-                            sub.path.push(PathStep::Field(field.name.value.clone()));
+                            sub.path.push(PathStep::field(&field.name.value));
                             let dst = Place::local(id);
                             env.flow
                                 .refinements
@@ -476,9 +476,9 @@ impl Checker<'_> {
                                 continue;
                             }
                             let mut src = base.clone();
-                            src.path.push(PathStep::Field(fname.clone()));
+                            src.path.push(PathStep::field(fname));
                             let mut dst = Place::local(rest_id);
-                            dst.path.push(PathStep::Field(fname.clone()));
+                            dst.path.push(PathStep::field(fname));
                             env.flow
                                 .refinements
                                 .dbm
@@ -1068,7 +1068,7 @@ impl Checker<'_> {
                 for f in fields {
                     explicit.insert(f.name.value.as_str());
                     let mut sub = prefix.clone();
-                    sub.path.push(PathStep::Field(f.name.value.clone()));
+                    sub.path.push(PathStep::field(&f.name.value));
                     if let Some(v) = f.value {
                         self.seed_place_from_expr(env, &sub, v);
                     } else if let Some(src) = self.resolve(f.name.span) {
@@ -1095,9 +1095,9 @@ impl Checker<'_> {
                             continue;
                         }
                         let mut src = spread_base.clone();
-                        src.path.push(PathStep::Field(fname.clone()));
+                        src.path.push(PathStep::field(fname));
                         let mut dst = prefix.clone();
-                        dst.path.push(PathStep::Field(fname.clone()));
+                        dst.path.push(PathStep::field(fname));
                         env.flow
                             .refinements
                             .dbm
@@ -1193,7 +1193,7 @@ impl Checker<'_> {
                     Some(PathStep::Field(name))
                         if preserved_by_root
                             .get(&p.root)
-                            .is_some_and(|fs| fs.contains(name))
+                            .is_some_and(|fs| fs.contains(name.as_str()))
                 )
         };
         for var in mutated_vars {

@@ -1,3 +1,4 @@
+use lang_source::symbol::{Symbol, intern};
 use serde::{Deserialize, Serialize};
 
 use crate::path::{Place, ProofPlace};
@@ -7,10 +8,16 @@ use crate::path::{Place, ProofPlace};
 pub enum KeyConst {
     Int(i128),
     F64(u64),
-    Str(String),
+    Str(Symbol),
     Bool(bool),
     Bytes(Vec<u8>),
     Unit,
+}
+
+impl KeyConst {
+    pub fn str(text: &str) -> Self {
+        Self::Str(intern(text))
+    }
 }
 
 /// IEEE-754 `f64` classification / interval constraint kind stored in `ProofPred::FloatBound`.
@@ -109,7 +116,7 @@ pub enum ProofPred<A> {
     /// Sum-type constructor tag predicate (`IsTag<target, tag>` when `!negated`, `!IsTag<target, tag>` when `negated`).
     IsTag {
         target: A,
-        tag: String,
+        tag: Symbol,
         #[serde(default)]
         negated: bool,
     },
@@ -281,7 +288,7 @@ impl<A: Clone + Eq> ProofPred<A> {
                 negated,
             } => Self::IsTag {
                 target: target.clone(),
-                tag: tag.clone(),
+                tag: *tag,
                 negated: !negated,
             },
             Self::Forall { .. } => return None,
@@ -406,7 +413,7 @@ impl<A: Clone + Eq> ProofPred<A> {
                 negated,
             } => ProofPred::IsTag {
                 target: f(target)?,
-                tag: tag.clone(),
+                tag: *tag,
                 negated: *negated,
             },
             Self::Forall {
