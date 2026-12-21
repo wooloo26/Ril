@@ -1,4 +1,4 @@
-use lang_source::diag::Code;
+use lang_source::{diag::Code, span::Span};
 
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
@@ -37,76 +37,20 @@ impl Parser<'_> {
                 break;
             }
             let attrs = self.attributes()?;
-            if !pattern
-                && attrs.is_empty()
-                && fields.is_empty()
-                && self.looks_like_mapped_clause("}")
-            {
-                let cp = self.checkpoint();
-                if let Ok(mut mapped_storage) = self.storage(true) {
-                    let mut exprs = Vec::new();
-                    while !self.is("[") && exprs.len() < 2 {
-                        if mapped_storage.mode == Mode::Plain {
-                            let (m, ms) =
-                                self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
-                            if m != Mode::Plain {
-                                mapped_storage.mode = m;
-                                mapped_storage.mode_span = ms;
-                                continue;
-                            }
-                        }
-                        if matches!(
-                            self.current().kind,
-                            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-                        ) {
-                            if let Ok(expr) = self.mapped_mode_expr() {
-                                exprs.push(expr);
-                            } else {
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                    if self.eat("[") {
-                        self.commit(cp);
-                        match exprs.as_slice() {
-                            [only] => {
-                                if mapped_storage.mode_path.is_some() {
-                                    mapped_storage.slot_path = mapped_storage.mode_path.take();
-                                }
-                                mapped_storage.access_expr = Some(*only);
-                            }
-                            [first, second] => {
-                                mapped_storage.slot_expr = Some(*first);
-                                mapped_storage.access_expr = Some(*second);
-                            }
-                            _ => {}
-                        }
-                        let iterable = self.expression(
-                            6,
-                            ExprContext {
-                                stop_at_as: true,
-                                allow_range: true,
-                                ..ExprContext::default()
-                            },
-                        )?;
-                        self.require("as")?;
-                        let pattern = self.pattern(false)?;
-                        self.require("]")?;
-                        self.require(":")?;
-                        let field = self.ty()?;
-                        self.skip_lines();
-                        self.close("}")?;
-                        return Ok(Type::Mapped {
-                            storage: mapped_storage,
-                            pattern,
-                            iterable,
-                            field,
-                        });
-                    }
-                }
-                self.rollback(cp);
+            if !pattern && attrs.is_empty() && fields.is_empty() && self.at_in_let_clause() {
+                let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+                self.require(":")?;
+                self.skip_lines();
+                let mapped_storage = self.parse_mapped_field_storage()?;
+                let field = self.ty()?;
+                self.skip_lines();
+                self.close("}")?;
+                return Ok(Type::Mapped {
+                    storage: mapped_storage,
+                    pattern,
+                    iterable,
+                    field,
+                });
             }
             let vis_span = self.current().span;
             if !pattern && self.is("pub") {
@@ -532,31 +476,124 @@ impl Parser<'_> {
         // the list separator is retained as such; static kind checking resolves names.
         let cp = self.checkpoint();
         if self.at_kind(Kind::Lt) {
-            // Distinguish type unquote `<tv>` (`Type::Unquote`) from type quote `<int>` / `<Point>` (`Expr::Quote`).
-            let quote_cp = self.checkpoint();
-            let mut is_type_quote = false;
+            let start_pos = self.pos;
+            if let Some((arg, end_pos, end_last)) = self.angled_arg_memo.get(&start_pos).cloned() {
+                self.pos = end_pos;
+                self.last = end_last;
+                self.commit(cp);
+                return Ok(arg);
+            }
+            let start_span = self.current().span;
+            // 1. Try parsing `<inner_ty>` as a standalone Quote argument.
+            let mut quote_parsed: Option<(TypeId, ExprId, usize, Span)> = None;
+            let quote_cp = self.cursor_checkpoint();
             if self.open("<", ">", Layout::List).is_ok() {
                 self.skip_lines();
-                if let Ok(inner_ty) = self.ty() {
+                if let Ok(inner_ty) = self.type_set(false) {
                     self.skip_lines();
-                    if self.at_end(">")
-                        && self.close(">").is_ok()
-                        && (self.is(",") || self.is("->") || self.at_end(">"))
-                        && !self.is_likely_unquote_expr_type(inner_ty)
-                    {
-                        is_type_quote = true;
+                    if self.at_end(">") && self.close(">").is_ok() {
+                        let end_span = start_span.join(self.last);
+                        let after_pos = self.pos;
+                        let after_last = self.last;
+                        self.skip_lines();
+                        if self.is(",") || self.is("->") || self.at_end(">") {
+                            let quote_expr = self.ast.add_expr(end_span, Expr::Quote(inner_ty));
+                            quote_parsed = Some((inner_ty, quote_expr, after_pos, after_last));
+                        }
                     }
                 }
             }
-            self.rollback(quote_cp);
-            if !is_type_quote && let Ok(ty) = self.ty() {
+            self.rewind_cursor(quote_cp);
+
+            // Non-ambiguous type syntax (`<int>`, `<1>`, `<.{ ... }>`, `<0..n>`, `<fn() -> int>`, etc.)
+            // cannot evaluate to a `Type<U>` expression; emit `GenericArg::Value(Quote)` directly.
+            if let Some((inner_ty, quote_expr, end_pos, end_last)) = quote_parsed
+                && !self.can_also_be_type_value_expr(inner_ty)
+            {
+                self.pos = end_pos;
+                self.last = end_last;
+                self.commit(cp);
+                let arg = GenericArg::Value(quote_expr);
+                self.angled_arg_memo
+                    .insert(start_pos, (arg.clone(), end_pos, end_last));
+                return Ok(arg);
+            }
+
+            // 2. Try parsing `<inner_expr>` as a standalone `Type::Unquote` argument.
+            let mut unquote_parsed: Option<(TypeId, usize, Span)> = None;
+            let unq_cp = self.cursor_checkpoint();
+            if self.open("<", ">", Layout::List).is_ok()
+                && let Ok(inner_expr) = self.expression(
+                    1,
+                    ExprContext {
+                        angle: true,
+                        ..ExprContext::default()
+                    },
+                )
+            {
                 self.skip_lines();
-                if self.is(",") || self.is("->") || self.at_end(">") {
-                    self.commit(cp);
-                    return Ok(GenericArg::Type(ty));
+                if self.at_end(">") && self.close(">").is_ok() {
+                    let end_span = start_span.join(self.last);
+                    let after_pos = self.pos;
+                    let after_last = self.last;
+                    self.skip_lines();
+                    if self.is(",") || self.is("->") || self.at_end(">") {
+                        let unq_ty = self.ast.add_ty(end_span, Type::Unquote(inner_expr));
+                        unquote_parsed = Some((unq_ty, after_pos, after_last));
+                    }
                 }
             }
-            self.rollback(cp);
+            self.rewind_cursor(unq_cp);
+
+            match (quote_parsed, unquote_parsed) {
+                (Some((_, quote_expr, q_pos, _)), Some((unq_ty, u_pos, u_last)))
+                    if q_pos == u_pos =>
+                {
+                    let span = start_span.join(u_last);
+                    self.pos = u_pos;
+                    self.last = u_last;
+                    self.commit(cp);
+                    let arg = GenericArg::Angled {
+                        unquote: unq_ty,
+                        quote: quote_expr,
+                        span,
+                    };
+                    self.angled_arg_memo
+                        .insert(start_pos, (arg.clone(), u_pos, u_last));
+                    return Ok(arg);
+                }
+                (Some((_, quote_expr, q_pos, q_last)), None) => {
+                    self.pos = q_pos;
+                    self.last = q_last;
+                    self.commit(cp);
+                    let arg = GenericArg::Value(quote_expr);
+                    self.angled_arg_memo
+                        .insert(start_pos, (arg.clone(), q_pos, q_last));
+                    return Ok(arg);
+                }
+                (_, Some((unq_ty, u_pos, u_last))) => {
+                    self.pos = u_pos;
+                    self.last = u_last;
+                    self.commit(cp);
+                    let arg = GenericArg::Type(unq_ty);
+                    self.angled_arg_memo
+                        .insert(start_pos, (arg.clone(), u_pos, u_last));
+                    return Ok(arg);
+                }
+                (None, None) => {
+                    // Trailing continuation after `>` (e.g. `<tv>.x`, `<tv>::_`, `<tv> |> P`, `<tv> | str`, `<int> == <str>`).
+                    self.rollback(cp);
+                    let ty_cp = self.checkpoint();
+                    if let Ok(ty) = self.ty() {
+                        self.skip_lines();
+                        if self.is(",") || self.is("->") || self.at_end(">") {
+                            self.commit(ty_cp);
+                            return Ok(GenericArg::Type(ty));
+                        }
+                    }
+                    self.rollback(ty_cp);
+                }
+            }
         } else if !matches!(
             self.current().kind,
             Kind::Ident(IdentKind::Value | IdentKind::Constant)
@@ -568,8 +605,10 @@ impl Parser<'_> {
                 self.commit(cp);
                 return Ok(GenericArg::Type(ty));
             }
+            self.rollback(cp);
+        } else {
+            self.rollback(cp);
         }
-        self.rollback(cp);
         let value = if matches!(self.current().kind, Kind::DotDot | Kind::DotDotEq) {
             let op_tok = self.bump();
             let inclusive = op_tok.kind == Kind::DotDotEq;
@@ -603,64 +642,101 @@ impl Parser<'_> {
         Ok(GenericArg::Value(value))
     }
 
-    pub(super) fn is_likely_unquote_expr_type(&self, id: TypeId) -> bool {
+    /// Reports whether `id` (already parsed inside `<...>`) could also legitimately evaluate
+    /// as an expression of type `Type<U>` (e.g. a local/const/path/projection/unquote), requiring
+    /// type-directed `GenericArg::Angled` disambiguation rather than an immediate `Expr::Quote`.
+    pub(super) fn can_also_be_type_value_expr(&self, id: TypeId) -> bool {
         match &self.ast.ty(id).value {
-            Type::StaticExpr(_) => true,
-            Type::Named(path) => path.segments.last().is_some_and(|seg| {
-                matches!(
-                    crate::lexer::word_kind(&seg.name.value),
-                    Some(Word::Value | Word::Constant)
-                )
-            }),
-            Type::Project { base, .. } | Type::Raw(base) => self.is_likely_unquote_expr_type(*base),
+            Type::StaticExpr(_) | Type::Unquote(_) | Type::Project { .. } | Type::Raw(_) => true,
+            Type::Named(path) => !matches!(
+                path.segments.as_slice(),
+                [seg]
+                    if seg.arguments.is_empty()
+                        && matches!(
+                            seg.name.value.as_str(),
+                            "bool" | "int" | "f64" | "str" | "bytes" | "never"
+                        )
+            ),
             _ => false,
         }
     }
 
-    pub(in crate::parser) fn looks_like_mapped_clause(&self, close: &str) -> bool {
-        let close_kind = match close {
-            "}" => Kind::RBrace,
-            ")" => Kind::RParen,
-            _ => return false,
+    /// Parses optional storage/mode modifiers right of `:` in `.{ in(let pat, iter): [modifiers] Ty }`
+    /// or `(in(let pat, iter): [modifiers] Ty)`, stopping before the actual field/element type.
+    pub(in crate::parser) fn parse_mapped_field_storage(&mut self) -> Result<Storage> {
+        let mut storage = Storage::default();
+        let let_span = if self.eat("let") {
+            Some(self.last)
+        } else {
+            None
         };
-        let mut look = self.lookahead();
-        let mut depth = 0usize;
-        let mut in_bracket = false;
-        while let Some(tok) = look.current() {
-            if tok.kind == Kind::Eof {
-                return false;
-            }
-            if depth == 0 && tok.kind == close_kind {
-                return false;
-            }
-            if depth == 0 && tok.kind == Kind::LBracket && !in_bracket {
-                in_bracket = true;
-                depth = 1;
-                look.advance();
-                continue;
-            }
-            if in_bracket {
-                match tok.kind {
-                    Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => depth += 1,
-                    Kind::RParen | Kind::RBracket | Kind::RBrace => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 && tok.kind == Kind::RBracket {
-                            look.advance();
-                            look.skip_newlines();
-                            return look.kind() == Some(Kind::Colon);
-                        }
-                    }
-                    _ => {}
-                }
-            } else if matches!(
-                tok.kind,
-                Kind::Comma | Kind::Colon | Kind::Arrow | Kind::Semi
-            ) {
-                return false;
-            }
-            look.advance();
+        if self.eat("var") {
+            storage.variable = true;
+            storage.keyword_span = Some(self.last);
+        } else {
+            storage.keyword_span = let_span;
         }
-        false
+        let (m, ms) = self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+        storage.mode = m;
+        storage.mode_span = ms;
+
+        let mut exprs = Vec::new();
+        while exprs.len() < 2 {
+            if storage.mode == Mode::Plain {
+                let (m2, ms2) = self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+                if m2 != Mode::Plain {
+                    storage.mode = m2;
+                    storage.mode_span = ms2;
+                    continue;
+                }
+            }
+            if !matches!(
+                self.current().kind,
+                Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+            ) {
+                break;
+            }
+            let cp = self.checkpoint();
+            if let Ok(expr) = self.mapped_mode_expr() {
+                let mut look = self.lookahead();
+                look.skip_newlines();
+                let is_stop = matches!(
+                    look.kind(),
+                    None | Some(
+                        Kind::RBrace
+                            | Kind::RParen
+                            | Kind::RBracket
+                            | Kind::Comma
+                            | Kind::Semi
+                            | Kind::Pipe
+                            | Kind::PipeGt
+                            | Kind::DotDot
+                            | Kind::DotDotEq
+                            | Kind::Arrow
+                            | Kind::Eof
+                    )
+                ) || (look.kind() == Some(Kind::Question)
+                    && look.peek_kind(1) == Some(Kind::Question));
+                if !is_stop {
+                    self.commit(cp);
+                    exprs.push(expr);
+                    continue;
+                }
+            }
+            self.rollback(cp);
+            break;
+        }
+        match exprs.as_slice() {
+            [only] => {
+                storage.access_expr = Some(*only);
+            }
+            [first, second] => {
+                storage.slot_expr = Some(*first);
+                storage.access_expr = Some(*second);
+            }
+            _ => {}
+        }
+        Ok(storage)
     }
 
     pub(super) fn is_likely_value_expr_type(&self, id: TypeId) -> bool {

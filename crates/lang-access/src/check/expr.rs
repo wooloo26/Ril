@@ -211,6 +211,13 @@ impl Analyzer<'_> {
             Expr::Tuple(items) | Expr::Array(items) => {
                 self.check_sequence_expr(ctx, ledger, items, span)
             }
+            Expr::ArrayComp {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => self.check_array_comp(ctx, ledger, (*mode, *pattern, *source, *body), span),
             Expr::Map(entries) => self.check_map_expr(ctx, ledger, entries, span),
             Expr::Raw(base) => {
                 let value = self.expr(ctx, ledger, *base);
@@ -322,6 +329,13 @@ impl Analyzer<'_> {
             Expr::RecurLoop {
                 inits, body, exit, ..
             } => self.check_recur_loop(ctx, ledger, inits, *body, *exit, span),
+            Expr::RecurIn {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => self.check_recur_in(ctx, ledger, (*mode, *pattern, *source, *body), span),
             Expr::RecurJump { args } => self.check_recur_jump(ctx, ledger, args, span),
             Expr::Match { .. } => self.check_match_access(ctx, ledger, id, None),
             Expr::GuardMatch { .. } => self.check_guard_match_access(ctx, ledger, id, None),

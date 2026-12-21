@@ -1,4 +1,5 @@
 use super::*;
+use crate::flow::HoldKind;
 
 impl Analyzer<'_> {
     pub(in crate::check) fn handlers(
@@ -131,7 +132,7 @@ impl Analyzer<'_> {
             }
         }
         for (_, mode, val, hold_span) in new_holds {
-            ledger.holds.push((mode, val, hold_span));
+            ledger.holds.push((HoldKind::Handler, mode, val, hold_span));
         }
         for op in installed.keys() {
             ctx.outer_ctl_handlers.remove(op);

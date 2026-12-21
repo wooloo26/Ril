@@ -23,19 +23,7 @@ pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values> {
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
-    let mut out: []int = []
-    recur 0..len(data) as i..n
-    where
-        (Len<out> == i)
-        (i <= n)
-        (n == Len<data>)
-    {
-        if i < n {
-            Array::push(mut out, data[i])
-            recur((i + 1)..n)
-        }
-    }
-    out
+    [in(let b, data): b]
 }
 
 -- Lexicographic ordering on `bytes`.
@@ -55,13 +43,10 @@ pub fn concat(a: bytes, b: bytes) -> bytes {
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
 pub fn concat_all(via parts: []bytes) -> bytes {
     let mut out: []int = []
-    recur 0..len(parts) as p {
-        let chunk = parts[p]
-        recur 0..len(chunk) as i {
-            Array::push(mut out, chunk[i])
-            recur(i + 1)
+    recur in(let chunk, parts) {
+        recur in(let b, chunk) {
+            Array::push(mut out, b)
         }
-        recur(p + 1)
     }
     from_array(ref out) ?? bytes""
 }

@@ -387,12 +387,17 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            if ledger.holds.iter().take(prior_holds).any(|(_, held, _)| {
-                ledger
-                    .loop_snapshot(held)
-                    .origins()
-                    .any(|active| root.overlaps(active))
-            }) {
+            if ledger
+                .holds
+                .iter()
+                .take(prior_holds)
+                .any(|(_, _, held, _)| {
+                    ledger
+                        .loop_snapshot(held)
+                        .origins()
+                        .any(|active| root.overlaps(active))
+                })
+            {
                 return false;
             }
             for (decl, slot) in &ledger.slots {

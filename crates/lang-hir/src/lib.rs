@@ -294,6 +294,12 @@ enum Target {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AngledKind {
+    Unquote,
+    Quote,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Resolution {
     Definition(DefinitionId),
     Module(ScopeId),
@@ -355,9 +361,13 @@ pub struct Program {
     prelude: ScopeId,
     resources: HashMap<Span, Arc<[u8]>>,
     resource_paths: HashMap<Span, String>,
+    angled_arg_kinds: HashMap<Span, AngledKind>,
 }
 
 impl Program {
+    pub fn angled_arg_kind(&self, span: Span) -> Option<AngledKind> {
+        self.angled_arg_kinds.get(&span).copied()
+    }
     pub fn def_by_name_span(&self, span: Span) -> Option<DefinitionId> {
         self.defs_by_name_span.get(&span).copied()
     }

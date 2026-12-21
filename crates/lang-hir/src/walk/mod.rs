@@ -255,7 +255,54 @@ impl Walk<'_> {
         id
     }
 
-    fn argument(&mut self, argument: &GenericArg) {
+    fn target_param_expects_value(&self, target: Option<Target>, param_idx: usize) -> Option<bool> {
+        let def_id = match target? {
+            Target::Def(id) | Target::TypeAndModule(id, _) => id,
+            Target::Module(_) => return None,
+        };
+        let def = self.program.definition(def_id);
+        match def.kind {
+            DefinitionKind::Primitive(_) if def.name.value == "Type" => return Some(false),
+            DefinitionKind::Local => return Some(true),
+            DefinitionKind::Generic => {
+                return def
+                    .name
+                    .value
+                    .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                    .then_some(true);
+            }
+            _ => {}
+        }
+        let stmt_id = def.stmt?;
+        let file_id = def.name.span.file;
+        let ast = &self.program.file(file_id).ast;
+        let params: &[lang_syntax::syntax::GenericParam] = match &ast.stmt(stmt_id).value.kind {
+            StmtKind::Type(decl) => match &decl.definition {
+                lang_syntax::syntax::TypeDefinition::Function(params, _)
+                | lang_syntax::syntax::TypeDefinition::BuiltinFunction(params, _) => params,
+                _ => &decl.generics,
+            },
+            StmtKind::Function(fun) => &fun.generics,
+            StmtKind::Effect { generics, .. } => generics,
+            _ => return None,
+        };
+        let param = params.get(param_idx)?;
+        if param.is_effect {
+            return None;
+        }
+        Some(
+            param
+                .name
+                .value
+                .starts_with(|c: char| c.is_ascii_lowercase() || c == '_'),
+        )
+    }
+
+    pub(super) fn argument_with_kind(
+        &mut self,
+        argument: &GenericArg,
+        expects_value: Option<bool>,
+    ) {
         match argument {
             GenericArg::Type(ty) => self.ty(*ty),
             GenericArg::Value(expr) => self.expr(*expr),
@@ -265,21 +312,51 @@ impl Walk<'_> {
                     self.resolve_effect_path(path);
                 }
             }
+            GenericArg::Angled {
+                unquote,
+                quote,
+                span,
+            } => {
+                if expects_value == Some(true) {
+                    self.program
+                        .angled_arg_kinds
+                        .insert(*span, crate::AngledKind::Quote);
+                    self.expr(*quote);
+                } else {
+                    self.program
+                        .angled_arg_kinds
+                        .insert(*span, crate::AngledKind::Unquote);
+                    self.ty(*unquote);
+                }
+            }
         }
     }
 
     pub(super) fn path(&mut self, path: &Path) {
-        self.resolve_path_with(path, Code::E0209, true, Self::argument);
+        self.resolve_path_with(path, Code::E0209, true, 0, |this, target, idx, arg| {
+            let expects_value = this.target_param_expects_value(target, idx);
+            this.argument_with_kind(arg, expects_value);
+        });
+    }
+
+    pub(super) fn guard_path(&mut self, path: &Path) {
+        self.resolve_path_with(path, Code::E0209, true, 1, |this, target, idx, arg| {
+            let expects_value = this.target_param_expects_value(target, idx);
+            this.argument_with_kind(arg, expects_value);
+        });
     }
 
     /// Resolves a qualified `Path`, invoking `walk_arg` on every segment's generic arguments.
+    /// `last_arg_offset` shifts the parameter index on the final segment (1 for `|>` guards).
     pub(super) fn resolve_path_with(
         &mut self,
         path: &Path,
         qual_err: Code,
         allow_defer: bool,
-        mut walk_arg: impl FnMut(&mut Self, &GenericArg),
+        last_arg_offset: usize,
+        mut walk_arg: impl FnMut(&mut Self, Option<Target>, usize, &GenericArg),
     ) {
+        let seg_count = path.segments.len();
         let mut parts = path.segments.iter();
         let Some(first) = parts.next() else { return };
         let mut target = if first.name.value == "Super" {
@@ -288,10 +365,11 @@ impl Walk<'_> {
         } else {
             self.resolve_name(&first.name)
         };
-        for argument in &first.arguments {
-            walk_arg(self, argument);
+        let first_offset = if seg_count == 1 { last_arg_offset } else { 0 };
+        for (idx, argument) in first.arguments.iter().enumerate() {
+            walk_arg(self, target, idx + first_offset, argument);
         }
-        for segment in path.segments.iter().skip(1) {
+        for (seg_idx, segment) in path.segments.iter().enumerate().skip(1) {
             target = target.and_then(|current| {
                 let Some(namespace) = self.program.namespace(current) else {
                     let msg = if qual_err == Code::E0204 {
@@ -332,8 +410,13 @@ impl Walk<'_> {
                     }
                 }
             });
-            for argument in &segment.arguments {
-                walk_arg(self, argument);
+            let offset = if seg_idx + 1 == seg_count {
+                last_arg_offset
+            } else {
+                0
+            };
+            for (idx, argument) in segment.arguments.iter().enumerate() {
+                walk_arg(self, target, idx + offset, argument);
             }
         }
         if let Some(target) = target {

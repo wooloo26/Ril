@@ -172,12 +172,12 @@ impl Walk<'_> {
                         }
                     }
                     for pred in preds {
-                        self.refinement_pred(pred);
+                        self.refinement_pred(pred, true);
                     }
                     self.frames.pop();
                 } else {
                     for pred in preds {
-                        self.refinement_pred(pred);
+                        self.refinement_pred(pred, true);
                     }
                 }
             }
@@ -262,7 +262,7 @@ impl Walk<'_> {
         match &self.ast.ty(id).value {
             Type::PatternBinding(name) => self.bind_type_pattern_name(name, alias, seen),
             Type::Named(path) => {
-                self.resolve_path_with(path, Code::E0204, false, |this, arg| match arg {
+                self.resolve_path_with(path, Code::E0204, false, 0, |this, _, _, arg| match arg {
                     GenericArg::Type(ty) => this.ty_pattern(*ty, alias, seen),
                     GenericArg::Value(expr) => this.expr(*expr),
                     GenericArg::Mode(storage) => this.ty_pattern_storage(storage, alias, seen),
@@ -271,6 +271,7 @@ impl Walk<'_> {
                             this.resolve_effect_path(p);
                         }
                     }
+                    GenericArg::Angled { unquote, .. } => this.ty_pattern(*unquote, alias, seen),
                 });
             }
             Type::Tuple(items) => {
@@ -307,7 +308,7 @@ impl Walk<'_> {
                     self.ty_pattern(*b, alias, seen);
                 }
                 for pred in preds {
-                    self.refinement_pred(pred);
+                    self.refinement_pred(pred, true);
                 }
             }
             Type::Range { start, end, .. } => {

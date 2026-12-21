@@ -142,6 +142,7 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
         recover: false,
         allow_record_field_vis: false,
         diagnostics: Vec::new(),
+        angled_arg_memo: std::collections::HashMap::new(),
     };
     parser.ast.items = parser.sequence(
         None,
@@ -167,6 +168,7 @@ pub fn parse_with_recovery(file: &SourceFile, tokens: &[Token], kind: FileKind) 
         recover: true,
         allow_record_field_vis: false,
         diagnostics: Vec::new(),
+        angled_arg_memo: std::collections::HashMap::new(),
     };
     let context = if kind == FileKind::Snippet {
         decl::Context::Snippet
@@ -241,6 +243,15 @@ impl<'a> Lookahead<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct CursorCheckpoint {
+    pos: usize,
+    last: Span,
+    delimiters: usize,
+    diagnostics: usize,
+    recover: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct AstCheckpoint {
     pos: usize,
     last: Span,
@@ -275,11 +286,119 @@ struct Parser<'a> {
     recover: bool,
     allow_record_field_vis: bool,
     diagnostics: Vec<Diagnostic>,
+    angled_arg_memo: std::collections::HashMap<usize, (crate::syntax::GenericArg, usize, Span)>,
 }
 
 impl<'a> Parser<'a> {
     fn lookahead(&self) -> Lookahead<'a> {
         Lookahead::new(self.tokens, self.pos)
+    }
+
+    /// LL(3) lookahead for parenthesized `in(let ...)` generator clauses:
+    /// `Kw::In`, tight `(`, optional newlines, `Kw::Let`.
+    pub(in crate::parser) fn at_in_let_clause(&self) -> bool {
+        if self.current().kind != Kind::Keyword(Kw::In) {
+            return false;
+        }
+        let Some(lp) = self.peek_token(1) else {
+            return false;
+        };
+        if lp.kind != Kind::LParen || !lp.tight_left {
+            return false;
+        }
+        let mut idx = 2usize;
+        while let Some(tok) = self.peek_token(idx) {
+            if tok.kind == Kind::Newline {
+                idx += 1;
+                continue;
+            }
+            return tok.kind == Kind::Keyword(Kw::Let);
+        }
+        false
+    }
+
+    /// Parses `in(let [ref] pat, source)`.
+    /// When `allow_mode` is `true`, permits optional `ref` (rejecting `mut`/`^mut` under
+    /// read-only iteration); when `false`, forbids leading mode modifiers before `pat`.
+    pub(in crate::parser) fn parse_in_let_clause(
+        &mut self,
+        allow_mode: bool,
+    ) -> Result<(
+        crate::syntax::Mode,
+        Option<Span>,
+        crate::syntax::PatternId,
+        crate::syntax::ExprId,
+    )> {
+        self.require("in")?;
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "'in' requires tightly attached '(' as 'in(let pat, source)'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        self.require("let")?;
+        let (mode, mode_span) = if allow_mode {
+            let (m, ms) = self.mode_spanned(&[
+                crate::syntax::Mode::Ref,
+                crate::syntax::Mode::Mut,
+                crate::syntax::Mode::Shared,
+            ]);
+            if matches!(m, crate::syntax::Mode::Mut | crate::syntax::Mode::Shared) {
+                return Err(self.error(
+                    Code::E0120,
+                    ms.unwrap_or(self.current().span),
+                    "'in(let ...)' iteration is read-only; only 'let' or 'let ref' is allowed",
+                ));
+            }
+            (m, ms)
+        } else {
+            (crate::syntax::Mode::Plain, None)
+        };
+        let pattern = self.pattern(false)?;
+        if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
+            return Err(self.error(
+                Code::E0120,
+                var_span,
+                "'var' is not allowed in 'in(let ...)' pattern",
+            ));
+        }
+        self.require(",")?;
+        self.skip_lines();
+        let source = self.expression(
+            1,
+            expr::ExprContext {
+                allow_range: true,
+                ..expr::ExprContext::default()
+            },
+        )?;
+        self.skip_lines();
+        self.eat(",");
+        self.skip_lines();
+        self.close(")")?;
+        Ok((mode, mode_span, pattern, source))
+    }
+
+    fn cursor_checkpoint(&mut self) -> CursorCheckpoint {
+        let cp = CursorCheckpoint {
+            pos: self.pos,
+            last: self.last,
+            delimiters: self.delimiters.len(),
+            diagnostics: self.diagnostics.len(),
+            recover: self.recover,
+        };
+        self.recover = false;
+        cp
+    }
+
+    fn rewind_cursor(&mut self, cp: CursorCheckpoint) {
+        self.pos = cp.pos;
+        self.last = cp.last;
+        self.delimiters.truncate(cp.delimiters);
+        self.diagnostics.truncate(cp.diagnostics);
+        self.recover = cp.recover;
     }
 
     fn checkpoint(&mut self) -> AstCheckpoint {
@@ -306,6 +425,7 @@ impl<'a> Parser<'a> {
         self.ast.truncate(cp.ast);
         self.diagnostics.truncate(cp.diagnostics);
         self.recover = cp.recover;
+        self.angled_arg_memo.clear();
     }
 
     fn current(&self) -> Token {

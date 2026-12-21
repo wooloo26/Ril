@@ -329,6 +329,7 @@ define_runtime_ops! {
     Store => { sym: "lrt_store", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
     Load => { sym: "lrt_load", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: FastHotFallback },
     IterAt => { sym: "lrt_iter_at", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
+    MapKeyAt => { sym: "lrt_map_key_at", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     SafeLoad => { sym: "lrt_safe_load", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     Slice => { sym: "lrt_slice", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     SafeSlice => { sym: "lrt_safe_slice", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },

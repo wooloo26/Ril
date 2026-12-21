@@ -327,7 +327,7 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "fn ok_after_seps() -> int {{",
         "    1;;;2",
         "}}",
-        "type Mapped<K> = .{{ mut [K as k]: int }}",
+        "type Mapped<K> = .{{ in(let k, K): mut int }}",
         "",
     ])
     let ast = parse_ok(37, text, FileKind::Module)

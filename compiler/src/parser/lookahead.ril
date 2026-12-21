@@ -277,47 +277,20 @@ pub fn starts_float_range() @Parser -> bool {
     false
 }
 
--- Reports whether the upcoming tokens before `close` form a mapped comprehension clause `[...]:`.
-pub fn looks_like_mapped_clause(close: str) @Parser -> bool {
-    let close_kind = match close {
-        "}}" -> Kind::RightBrace
-        ")" -> Kind::RightParen
-        _ -> return false
+-- LL(3) lookahead for parenthesized `in(let ...)` generator clauses:
+-- `Kw::In`, tight `(`, optional newlines, `Kw::Let`.
+pub fn at_in_let_clause() @Parser -> bool {
+    if State::current().kind != Kind::Keyword(Kw::In) {
+        return false
     }
-    let toks = Parser::tokens()
-    let start = Parser::pos()
-    let total = len(toks)
-    recur start..total as idx, 0 as depth, false as in_bracket {
-        let k = toks[idx].kind
-        if k == Kind::Eof || (depth == 0 && k == close_kind) {
-            return false
-        }
-        if depth == 0 && k == Kind::LeftBracket && !in_bracket {
-            recur(idx + 1, 1, true)
-        }
-        if !in_bracket {
-            match k {
-                Kind::Comma | Kind::Colon | Kind::Arrow | Kind::Semi -> return false
-                _ -> recur(idx + 1, depth, false)
-            }
-        }
-        match k {
-            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
-                recur(idx + 1, depth + 1, true)
-            Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
-                let next_d = if depth > 0 { depth - 1 } else { 0 }
-                if next_d == 0 && k == Kind::RightBracket {
-                    let after = State::skip_newlines_from(idx + 1)
-                    kind_at(after) == Some(Kind::Colon)
-                } else {
-                    recur(idx + 1, next_d, true)
-                }
-            }
-            _ -> recur(idx + 1, depth, true)
-        }
-    } else {
-        false
+    let Some(lp) = State::peek_token(1) else {
+        return false
     }
+    if lp.kind != Kind::LeftParen || !lp.tight_left {
+        return false
+    }
+    let after = State::skip_newlines_from(Parser::pos() + 2)
+    kind_at(after) == Some(Kind::Keyword(Kw::Let))
 }
 
 -- Depth-0 prescan inside `[...]` type brackets looking for `:` (map) or `;` (dual-slot sized array).

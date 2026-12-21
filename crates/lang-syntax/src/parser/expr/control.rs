@@ -358,36 +358,21 @@ impl Parser<'_> {
     ) -> Result<Expr> {
         self.open(".{", "}", Layout::List)?;
         self.skip_lines();
-        if self.looks_like_mapped_clause("}") {
-            let cp = self.checkpoint();
-            if let Ok(storage) = self.storage(false)
-                && self.eat("[")
-            {
-                self.commit(cp);
-                let iterable = self.expression(
-                    1,
-                    ExprContext {
-                        stop_at_as: true,
-                        allow_range: true,
-                        ..ExprContext::default()
-                    },
-                )?;
-                self.require("as")?;
-                let pattern = self.pattern(false)?;
-                self.require("]")?;
-                self.require(":")?;
-                let value = self.expr()?;
-                self.skip_lines();
-                self.close("}")?;
-                return Ok(Expr::MappedRecord {
-                    name,
-                    storage,
-                    pattern,
-                    iterable,
-                    value,
-                });
-            }
-            self.rollback(cp);
+        if self.at_in_let_clause() {
+            let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+            self.require(":")?;
+            self.skip_lines();
+            let storage = self.storage(false)?;
+            let value = self.expr()?;
+            self.skip_lines();
+            self.close("}")?;
+            return Ok(Expr::MappedRecord {
+                name,
+                storage,
+                pattern,
+                iterable,
+                value,
+            });
         }
         let mut fields = Vec::new();
         let mut spread = None;
@@ -435,6 +420,20 @@ impl Parser<'_> {
         } else if self.is("]") {
             self.close("]")?;
             Expr::Array(Vec::new())
+        } else if self.at_in_let_clause() {
+            let (mode, mode_span, pattern, source) = self.parse_in_let_clause(true)?;
+            self.require(":")?;
+            self.skip_lines();
+            let body = self.expr()?;
+            self.skip_lines();
+            self.close("]")?;
+            Expr::ArrayComp {
+                mode,
+                mode_span,
+                pattern,
+                source,
+                body,
+            }
         } else {
             let first = self.expr()?;
             if self.eat(":") {
@@ -508,7 +507,7 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn pattern_var_span(
+    pub(in crate::parser) fn pattern_var_span(
         ast: &crate::syntax::Ast,
         id: crate::syntax::PatternId,
     ) -> Option<lang_source::span::Span> {

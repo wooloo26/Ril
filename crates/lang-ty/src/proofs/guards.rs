@@ -43,7 +43,10 @@ impl Checker<'_> {
         let mut bound: Vec<Option<ProofAstArg>> = vec![None; trailing.len()];
         for (idx, slot) in bound.iter_mut().enumerate() {
             match angle_args.get(idx) {
-                Some(syntax::GenericArg::Value(expr)) => {
+                Some(
+                    syntax::GenericArg::Value(expr)
+                    | syntax::GenericArg::Angled { quote: expr, .. },
+                ) => {
                     *slot = Some(ProofAstArg::Expr(*expr));
                 }
                 Some(syntax::GenericArg::Type(ty_id)) => {
@@ -107,7 +110,10 @@ impl Checker<'_> {
                 .map(|s| s.arguments.as_slice())
                 .unwrap_or(&[]);
             let arg0 = match angle_args.first() {
-                Some(syntax::GenericArg::Value(expr)) => Some(ProofAstArg::Expr(*expr)),
+                Some(
+                    syntax::GenericArg::Value(expr)
+                    | syntax::GenericArg::Angled { quote: expr, .. },
+                ) => Some(ProofAstArg::Expr(*expr)),
                 _ => None,
             };
             return Some((tf_id, vec![arg0]));
@@ -128,7 +134,10 @@ impl Checker<'_> {
         let mut bound: Vec<Option<ProofAstArg>> = vec![None; 1 + trailing.len()];
         for (idx, slot) in bound.iter_mut().enumerate() {
             match angle_args.get(idx) {
-                Some(syntax::GenericArg::Value(expr)) => {
+                Some(
+                    syntax::GenericArg::Value(expr)
+                    | syntax::GenericArg::Angled { quote: expr, .. },
+                ) => {
                     *slot = Some(ProofAstArg::Expr(*expr));
                 }
                 Some(syntax::GenericArg::Type(ty_id)) => {
@@ -191,7 +200,8 @@ impl Checker<'_> {
                         s.arguments
                             .iter()
                             .filter_map(|a| match a {
-                                syntax::GenericArg::Value(e) => Some(*e),
+                                syntax::GenericArg::Value(e)
+                                | syntax::GenericArg::Angled { quote: e, .. } => Some(*e),
                                 _ => None,
                             })
                             .collect()
@@ -431,7 +441,9 @@ impl Checker<'_> {
             Expr::Path(path) => {
                 for seg in &path.segments {
                     for arg in &seg.arguments {
-                        if let syntax::GenericArg::Value(e) = arg {
+                        if let syntax::GenericArg::Value(e)
+                        | syntax::GenericArg::Angled { quote: e, .. } = arg
+                        {
                             self.collect_pre_places_in_expr(env, *e, out);
                         }
                     }

@@ -186,6 +186,29 @@ pub enum GenericArg {
     Value(ExprId),
     Mode(Storage),
     Effect(Vec<Path>, Span),
+    /// Type-directed `<...>` argument inside a generic list whose Quote vs Unquote
+    /// interpretation is resolved by the callee's parameter kind in HIR / `lang-ty`.
+    Angled {
+        unquote: TypeId,
+        quote: ExprId,
+        span: Span,
+    },
+}
+
+impl GenericArg {
+    pub const fn as_type_id(&self) -> Option<TypeId> {
+        match self {
+            Self::Type(ty) | Self::Angled { unquote: ty, .. } => Some(*ty),
+            Self::Value(_) | Self::Mode(_) | Self::Effect(..) => None,
+        }
+    }
+
+    pub const fn as_value_expr(&self) -> Option<ExprId> {
+        match self {
+            Self::Value(expr) | Self::Angled { quote: expr, .. } => Some(*expr),
+            Self::Type(_) | Self::Mode(_) | Self::Effect(..) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -835,6 +858,13 @@ pub enum Expr {
         value: ExprId,
     },
     Array(Vec<ExprId>),
+    ArrayComp {
+        mode: Mode,
+        mode_span: Option<Span>,
+        pattern: PatternId,
+        source: ExprId,
+        body: ExprId,
+    },
     Tuple(Vec<ExprId>),
     MappedTuple {
         pattern: PatternId,
@@ -860,6 +890,14 @@ pub enum Expr {
         spec: LoopSpec,
         body: ExprId,
         exit: Option<ExprId>,
+    },
+    RecurIn {
+        mode: Mode,
+        mode_span: Option<Span>,
+        pattern: PatternId,
+        source: ExprId,
+        spec: LoopSpec,
+        body: ExprId,
     },
     RecurJump {
         args: Vec<RecurArg>,

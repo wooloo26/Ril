@@ -339,7 +339,7 @@ impl Checker<'_> {
                             _ => false,
                         })
                 }
-                GenericArg::Effect(..) => None,
+                GenericArg::Effect(..) | GenericArg::Angled { .. } => None,
             };
             if let Some(data) = tag {
                 return GenericValue::Data(data);
@@ -361,7 +361,7 @@ impl Checker<'_> {
             .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
         {
             let evaluated = match arg {
-                GenericArg::Value(expr) => {
+                GenericArg::Value(expr) | GenericArg::Angled { quote: expr, .. } => {
                     let mut meta_env = env.clone();
                     meta_env.ctx.phase = Phase::MetaValue;
                     self.eval_root(&meta_env, *expr, true)
@@ -475,8 +475,8 @@ impl Checker<'_> {
     }
 
     pub(crate) fn type_argument(&mut self, env: &mut Env, arg: &GenericArg) -> Ty {
-        if let GenericArg::Type(ty) = arg {
-            self.type_expr(env, *ty)
+        if let Some(ty) = arg.as_type_id() {
+            self.type_expr(env, ty)
         } else if let GenericArg::Value(expr) = arg {
             let span = self.ast(env.ctx.file).expr(*expr).span;
             if let Some(ty) = self.value_expr_to_type_argument(env, *expr) {
@@ -495,7 +495,9 @@ impl Checker<'_> {
                         self.ast(env.ctx.file).stmt(id).span
                     }),
                 GenericArg::Effect(_, span) => *span,
-                GenericArg::Type(_) => lang_source::ice!("type argument was already handled"),
+                GenericArg::Type(_) | GenericArg::Angled { .. } => {
+                    lang_source::ice!("type argument was already handled")
+                }
             };
             self.error(Code::E0306, span, "type parameter requires type syntax");
             Ty::Unknown

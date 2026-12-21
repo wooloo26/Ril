@@ -550,7 +550,10 @@ impl Checker<'_> {
             return None;
         };
         match arg {
-            syntax::GenericArg::Value(inner_expr) => {
+            syntax::GenericArg::Value(inner_expr)
+            | syntax::GenericArg::Angled {
+                quote: inner_expr, ..
+            } => {
                 let (_, Intrinsic::Pre, inner_args) =
                     self.erased_type_fn_call(file, *inner_expr)?
                 else {
@@ -598,7 +601,8 @@ impl Checker<'_> {
         }
         let mut args = Vec::new();
         for arg in &seg.arguments {
-            if let syntax::GenericArg::Value(e) = arg {
+            if let syntax::GenericArg::Value(e) | syntax::GenericArg::Angled { quote: e, .. } = arg
+            {
                 args.push(*e);
             }
         }

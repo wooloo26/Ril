@@ -95,7 +95,10 @@ impl Checker<'_> {
             .unwrap_or(Ty::Unknown);
         let expected_arg = crate::check::substitute(&param_ty, &state.subst);
         match arg {
-            GenericArg::Value(arg_expr) => {
+            GenericArg::Value(arg_expr)
+            | GenericArg::Angled {
+                quote: arg_expr, ..
+            } => {
                 if matches!(mode, StyleAArgMode::StaticProof { .. }) {
                     self.validate_static_proof_arg_expr(env.ctx.file, *arg_expr);
                 }
@@ -175,6 +178,18 @@ impl Checker<'_> {
                     }
                 } else if mode != StyleAArgMode::DeduceOnly {
                     self.error(Code::E0314, sub_span, missing_val_msg);
+                }
+            }
+            GenericArg::Type(ty_id)
+                if matches!(self.normalize(&expected_arg), Ty::TypeValue(_)) =>
+            {
+                let inner = self.type_expr(env, *ty_id);
+                let actual = Ty::TypeValue(Some(Box::new(inner)));
+                let ty_span = self.ast(env.ctx.file).ty(*ty_id).span;
+                if mode == StyleAArgMode::DeduceOnly {
+                    let _ = self.fits(env, &actual, &expected_arg);
+                } else {
+                    self.require(env, ty_span, &actual, &expected_arg);
                 }
             }
             _ => {
@@ -379,6 +394,7 @@ impl Checker<'_> {
                 let body = *body;
                 self.validate_static_proof_arg_expr(file, body)
             }
+            syntax::Expr::Quote(_) => true,
             _ => {
                 self.error(
                     Code::E0306,
@@ -581,7 +597,7 @@ impl Checker<'_> {
             }
             for arg in angle_args {
                 match arg {
-                    GenericArg::Value(expr) => {
+                    GenericArg::Value(expr) | GenericArg::Angled { quote: expr, .. } => {
                         let mut arg_env = env.clone();
                         arg_env.ctx.phase = Phase::TypeEval;
                         arg_env.flags.shadow = true;

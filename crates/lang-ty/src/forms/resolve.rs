@@ -511,6 +511,13 @@ impl Checker<'_> {
                 return Ty::Unknown;
             }
         };
+        if !storage.is_plain() {
+            self.error(
+                Code::E0356,
+                self.ast(env.ctx.file).ty(elem).span,
+                "tuple elements cannot carry member storage modes",
+            );
+        }
         let mut members = Vec::with_capacity(items.len());
         for item in items {
             let mut local = env.clone();
@@ -1647,7 +1654,9 @@ impl Checker<'_> {
         let value_args = angle_args
             .iter()
             .map(|a| match a {
-                syntax::GenericArg::Value(e) => Some(crate::ProofAstArg::Expr(*e)),
+                syntax::GenericArg::Value(e) | syntax::GenericArg::Angled { quote: e, .. } => {
+                    Some(crate::ProofAstArg::Expr(*e))
+                }
                 syntax::GenericArg::Type(ty_id) => {
                     if let syntax::Type::Range {
                         start,

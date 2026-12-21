@@ -189,18 +189,18 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ f.slot f.access [chosen as f]: T.(f.key) }>
+    <.{ in(let f, chosen): f.slot f.access T.(f.key) }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]>
 meta let _ = assert(<Patch> == <.{ var title: str, mut rows: []int }>)
 
 -- @case invalid_mapped_record_field_label compile-fail E0815
-type Invalid = .{ [["where"] as key]: int }
+type Invalid = .{ in(let key, ["where"]): int }
 -- ^ E0815
 
 -- @case duplicate_mapped_record_field_label compile-fail E0210
-type Invalid = .{ [["key", "key"] as key]: int }
+type Invalid = .{ in(let key, ["key", "key"]): int }
 -- ^ E0210
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
@@ -389,7 +389,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ f.slot f.access [chosen as f]: T.(f.key) }>
+    <.{ in(let f, chosen): f.slot f.access T.(f.key) }>
 }
 type Box = \T -> <.{ value: T }>
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -511,7 +511,7 @@ type IsDirectThunk = \F -> match <F> {
 
 type JoinOut = \T: .{ .. } -> {
     let keys = Meta::field_keys(<T>)
-    <.{ [keys as k]: ReturnOf<T.(k)> }>
+    <.{ in(let k, keys): ReturnOf<T.(k)> }>
 }
 
 type OkOf = \F -> match <F> {
@@ -521,7 +521,7 @@ type OkOf = \F -> match <F> {
 
 type TryJoinOut = \T: .{ .. } -> {
     let keys = Meta::field_keys(<T>)
-    <.{ [keys as k]: OkOf<T.(k)> }>
+    <.{ in(let k, keys): OkOf<T.(k)> }>
 }
 
 type Tasks = .{
@@ -742,11 +742,11 @@ fn main() -> () {
 type Point = .{ x: int, y: int }
 
 fn make_zero_point() -> new Point {
-    Point.{ [Meta::fields(<Point>) as f]: if f.key == "x" { 10 } else { 20 } }
+    Point.{ in(let f, Meta::fields(<Point>)): if f.key == "x" { 10 } else { 20 } }
 }
 
 fn make_anon_mapped() -> new .{ a: str, b: str } {
-    .{ [["a", "b"] as k]: "val:{k}" }
+    .{ in(let k, ["a", "b"]): "val:{k}" }
 }
 
 fn main() -> () {
@@ -757,9 +757,9 @@ fn main() -> () {
 }
 
 -- @case mapped_tuple_type_and_value_synthesis run-pass
-type Triple = ([0..3 as _]: int)
-type Empty = ([0..0 as _]: int)
-type Mirrored<T |> Meta::TupleTarget> = ([0..Meta::tuple_len(<T>) as i]: T.(i))
+type Triple = (in(let _, 0..3): int)
+type Empty = (in(let _, 0..0): int)
+type Mirrored<T |> Meta::TupleTarget> = (in(let i, 0..Meta::tuple_len(<T>)): T.(i))
 
 meta let _ = assert(<Triple> == <(int, int, int)>)
 meta let _ = assert(<Empty> == <()>)
@@ -767,11 +767,11 @@ meta let _ = assert(<Mirrored<(int, str)>> == <(int, str)>)
 meta let _ = assert(<Mirrored<()>> == <()>)
 
 fn make_triple(base: int) -> new Triple {
-    ([0..3 as i]: base + i)
+    (in(let i, 0..3): base + i)
 }
 
 fn make_empty() -> Empty {
-    ([0..0 as i]: i)
+    (in(let i, 0..0): i)
 }
 
 fn main() -> () {
@@ -782,12 +782,12 @@ fn main() -> () {
 }
 
 -- @case mapped_tuple_single_element_type_rejected_e0312 compile-fail E0312
-type Bad = ([0..1 as _]: int)
+type Bad = (in(let _, 0..1): int)
 --         ^ E0312
 
 -- @case mapped_tuple_single_element_value_rejected_e0312 compile-fail E0312
 fn bad() -> () {
-    let _ = ([0..1 as i]: i)
+    let _ = (in(let i, 0..1): i)
     --      ^ E0312
 }
 
@@ -955,7 +955,7 @@ meta fn split_lines_nonempty(s: str) -> []str {
 }
 
 meta let ROUTE_KEYS = split_lines_nonempty(ROUTES)
-type RouteTable = .{ [ROUTE_KEYS as k]: int }
+type RouteTable = .{ in(let k, ROUTE_KEYS): int }
 
 fn main() -> () {
     -- Default type is `str`, not `Ty::Literal`, so array literal unifies cleanly:
@@ -1152,8 +1152,37 @@ fn bad_lit<T: "GET" | "POST">(s: str) -> T {
 
 -- @case mapped_record_requires_string_key_e0341 compile-fail E0341
 fn bad() -> () {
-    let _ = .{ [[1, 2] as k]: k }
+    let _ = .{ in(let k, [1, 2]): k }
 }
 
 -- @case meta_fn_forbids_effects_e0813 compile-fail E0813
 meta fn bad() @io -> int { 1 }
+
+-- @case type_directed_angled_generic_bridge run-pass
+type Point = .{ x: int, y: int }
+type Wrap<T> = ?T
+type IsSameType = \a: Type, b: Type -> a == b
+type GuardMatches = \T, target: Type -> <T> == target
+type SigmaQuoteOk = \t: Type -> t == <.{ x: int, y: int }>
+type UnquoteInTypeParam = \T -> {
+    let my_ty = <T>
+    <Wrap<<my_ty>>>
+}
+
+meta let _ = assert(IsSameType<<Point>, <Point>>)
+meta let _ = assert(!IsSameType<<Point>, <int>>)
+meta let _ = assert(IsSameType<Point, Point>)
+meta let _ = assert(SigmaQuoteOk<<.{ x: int, y: int }>>)
+
+fn check_guard<T |> GuardMatches<<Point>>>(p: T) -> T {
+    p
+}
+
+fn main() -> () {
+    let a: UnquoteInTypeParam<int> = Some(42)
+    let b: UnquoteInTypeParam<Point> = Some(Point.{ x: 1, y: 2 })
+    assert(a == Some(42))
+    assert(b == Some(Point.{ x: 1, y: 2 }))
+    let p = check_guard(Point.{ x: 3, y: 4 })
+    assert(p.x == 3 && p.y == 4)
+}

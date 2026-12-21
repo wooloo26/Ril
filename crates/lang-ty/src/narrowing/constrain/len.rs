@@ -231,6 +231,45 @@ impl Checker<'_> {
                     self.constrain_len_expr(dctx, dbm, target, tail);
                 }
             }
+            Expr::ArrayComp { source, .. } => {
+                if let Expr::Range {
+                    start: Some(lo_expr),
+                    end: Some(hi_expr),
+                    inclusive,
+                } = ast.expr(*source).value
+                {
+                    let lo_a = self.expr_to_atom(dctx, dbm, lo_expr);
+                    let hi_a = self.expr_to_atom(dctx, dbm, hi_expr);
+                    let bonus = i128::from(inclusive);
+                    if let (Some(lo_c), Some(hi_c)) = (dbm.exact(&lo_a), dbm.exact(&hi_a)) {
+                        let exact_len = (hi_c - lo_c + bonus).max(0);
+                        dbm.add_eq(target.clone(), Atom::Zero, exact_len);
+                    } else if dbm.entails_le(&hi_a, &lo_a, -bonus) {
+                        dbm.add_eq(target.clone(), Atom::Zero, 0);
+                    } else if dbm.entails_le(&lo_a, &hi_a, bonus) {
+                        if lo_a == Atom::Zero {
+                            dbm.add_eq(target.clone(), hi_a, bonus);
+                        } else {
+                            dbm.add_lin_le(
+                                &[(target.clone(), 1), (hi_a.clone(), -1), (lo_a.clone(), 1)],
+                                bonus,
+                            );
+                            dbm.add_lin_le(&[(target.clone(), -1), (hi_a, 1), (lo_a, -1)], -bonus);
+                        }
+                    } else {
+                        // Unknown-sign range (e.g. unconstrained `n: int` in `0..n`):
+                        // assert only `target >= 0` (already added) and `target >= hi - lo + bonus`
+                        // so negative ranges never poison `dbm.unsat`.
+                        if lo_a == Atom::Zero {
+                            dbm.add_le(hi_a, target.clone(), -bonus);
+                        } else {
+                            dbm.add_lin_le(&[(target.clone(), -1), (hi_a, 1), (lo_a, -1)], -bonus);
+                        }
+                    }
+                } else {
+                    self.constrain_len_expr(dctx, dbm, target, *source);
+                }
+            }
             _ => {}
         }
     }

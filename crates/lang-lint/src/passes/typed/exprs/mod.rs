@@ -522,6 +522,38 @@ pub(in crate::passes::typed) fn walk_expr(
                 walk_expr(ctx, env, *exit, clean_flags);
             }
         }
+        Expr::RecurIn {
+            pattern,
+            source,
+            spec,
+            body,
+            ..
+        } => {
+            walk_pattern(ctx, env, *pattern);
+            walk_expr(ctx, env, *source, clean_flags);
+            let loop_flags = WalkFlags {
+                in_loop: true,
+                ..clean_flags
+            };
+            for &h in &spec.helpers {
+                super::walk_stmt(ctx, env, h, clean_flags.reset_fn());
+            }
+            walk_expr(ctx, env, *body, loop_flags);
+        }
+        Expr::ArrayComp {
+            pattern,
+            source,
+            body,
+            ..
+        } => {
+            walk_pattern(ctx, env, *pattern);
+            walk_expr(ctx, env, *source, clean_flags);
+            let loop_flags = WalkFlags {
+                in_loop: true,
+                ..clean_flags
+            };
+            walk_expr(ctx, env, *body, loop_flags);
+        }
         Expr::RecurJump { args } => {
             for arg in args {
                 walk_expr(ctx, env, arg.value, clean_flags);

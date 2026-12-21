@@ -10,9 +10,10 @@ use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/parse_expr
 use pkg/parser/state
-use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
+use pkg/parser/state::(Angle, AngledArgEntry, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans
+use pkg/spans::(Span)
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
@@ -143,60 +144,82 @@ pkg fn path_has_generic_args(segs: []Segment) -> bool {
     Array::any(segs, \s -> len(s.arguments) > 0)
 }
 
-pkg fn try_parse_mapped_storage() @Parser -> new ?Storage {
-    let cp = State::checkpoint()
-    let Ok(base_st) = parse_storage(true) else {
-        State::rollback(cp)
-        return None
+fn is_mapped_storage_stop(idx: int) @Parser -> bool {
+    match State::token_at(idx) {
+        None -> true
+        Some(t) -> match t.kind {
+            | Kind::RightBrace
+            | Kind::RightParen
+            | Kind::RightBracket
+            | Kind::Comma
+            | Kind::Semi
+            | Kind::Pipe
+            | Kind::PipeGt
+            | Kind::DotDot
+            | Kind::DotDotEq
+            | Kind::Arrow
+            | Kind::Eof -> true
+            Kind::Question -> State::is_token_kind_at(idx + 1, Kind::Question)
+            _ -> false
+        }
     }
-    var mode = base_st.mode
-    var mode_span = base_st.mode_span
-    let mut exprs: []ExprId = []
+}
+
+pkg fn parse_mapped_field_storage() @Parser -> new !<Storage, Diagnostic> {
+    let let_span = if State::eat_kind(Kind::Keyword(Kw::Let)) {
+        Some(State::last_span())
+    } else {
+        None
+    }
+    let variable = State::eat_kind(Kind::Keyword(Kw::Var))
+    let keyword_span = if variable { Some(State::last_span()) } else { let_span }
     let modes = State::storage_modes()
+    let (init_mode, init_span) = State::parse_mode_spanned(modes)
+    var mode = init_mode
+    var mode_span = init_span
+    let mut exprs: []ExprId = []
     recur 0..3 as step {
-        if !State::is_text("[") && len(ref exprs) < 2 {
+        if len(ref exprs) < 2 {
             if mode == Mode::Plain {
-                let (m, ms) = State::parse_mode_spanned(modes)
-                if m != Mode::Plain {
-                    mode = m
-                    mode_span = ms
+                let (m2, ms2) = State::parse_mode_spanned(modes)
+                if m2 != Mode::Plain {
+                    mode = m2
+                    mode_span = ms2
                     recur(step + 1)
                 }
             }
-            if is_mapped_mode_ident() && let Ok(expr) = parse_mapped_mode_expr() {
-                Array::push(mut exprs, expr)
-                recur(step + 1)
+            if is_mapped_mode_ident() {
+                let cp = State::checkpoint()
+                if let Ok(expr) = parse_mapped_mode_expr() &&
+                    !is_mapped_storage_stop(State::skip_newlines_from(Parser::pos())) {
+                    State::commit(cp)
+                    Array::push(mut exprs, expr)
+                    recur(step + 1)
+                }
+                State::rollback(cp)
             }
         }
     } else {
         ()
     }
-    if !State::eat_text("[") {
-        State::rollback(cp)
-        return None
-    }
-    State::commit(cp)
     let n_exprs = len(ref exprs)
-    let updated = base_st
-        |> derive(st) {
-            st.mode = mode
-            st.mode_span = mode_span
-            match {
-                n_exprs == 1 -> {
-                    if let Some(mp) = base_st.mode_path {
-                        st.slot_path = Some(mp)
-                        st.mode_path = None
-                    }
-                    st.access_expr = Some(exprs[0])
-                }
-                n_exprs == 2 -> {
-                    st.slot_expr = Some(exprs[0])
-                    st.access_expr = Some(exprs[1])
-                }
-                _ -> ()
-            }
-        }
-    Some(updated)
+    let (slot_expr, access_expr) = match {
+        n_exprs == 1 -> (None, Some(exprs[0]))
+        n_exprs == 2 -> (Some(exprs[0]), Some(exprs[1]))
+        _ -> (None, None)
+    }
+    Ok(Storage::(.{
+        variable,
+        mode,
+        slot_path: None,
+        mode_path: None,
+        slot_expr,
+        access_expr,
+        bind_slot: false,
+        bind_mode: false,
+        keyword_span,
+        mode_span,
+    }))
 }
 
 fn parse_mapped_mode_expr() @Parser -> new !<ExprId, Diagnostic> {
@@ -482,11 +505,20 @@ fn path_last_is_value_or_const(path: Path) -> bool {
     wk == Some(Word::Value) || wk == Some(Word::Constant)
 }
 
-fn is_likely_unquote_expr_type(id: TypeId) @Parser -> bool {
+fn can_also_be_type_value_expr(id: TypeId) @Parser -> bool {
     match Parser::ty(id).value {
-        TypeNode::StaticExpr(_) -> true
-        TypeNode::Named(path) -> path_last_is_value_or_const(path)
-        TypeNode::Project(base, _) | TypeNode::Raw(base) -> is_likely_unquote_expr_type(base)
+        TypeNode::StaticExpr(_) | TypeNode::Unquote(_) | TypeNode::Project(..) | TypeNode::Raw(_) ->
+            true
+        TypeNode::Named(path) -> {
+            let segs = path.segments
+            if len(segs) == 1 && len(segs[0].arguments) == 0 {
+                let n = segs[0].name.value
+                n != "bool" && n != "int" && n != "f64" && n != "str" && n != "bytes" &&
+                    n != "never"
+            } else {
+                true
+            }
+        }
         _ -> false
     }
 }
@@ -597,39 +629,133 @@ fn at_generic_arg_delim() @Parser -> bool {
     State::is_text(",") || State::is_text("->") || State::at_end(">")
 }
 
-fn is_type_quote_generic_arg() @Parser -> bool {
-    let quote_cp = State::checkpoint()
-    defer { State::rollback(quote_cp) }
-    let Ok(_) = State::open_delim("<", ">", Layout::List) else {
-        return false
+fn try_parse_angled_generic_arg() @Parser -> new ?GenericArg {
+    let cp = State::checkpoint()
+    let start_pos = Parser::pos()
+    if let Some(entry) = State::get_angled_arg_memo(start_pos) {
+        Parser::set_pos(entry.end_pos)
+        Parser::set_last(entry.end_last)
+        State::commit(cp)
+        return Some(entry.arg)
     }
-    State::skip_lines()
-    let Ok(inner_ty) = Ty::parse_ty() else {
-        return false
+    let start_span = State::cur_span()
+    -- 1. Try parsing `<inner_ty>` as a standalone Quote argument.
+    var quote_parsed: ?(TypeId, ExprId, int, Span) = None
+    let quote_cp = State::cursor_checkpoint()
+    if let Ok(_) = State::open_delim("<", ">", Layout::List) {
+        State::skip_lines()
+        if let Ok(inner_ty) = Ty::parse_ty() {
+            State::skip_lines()
+            if State::at_end(">") && let Ok(_) = State::close_delim(">") {
+                let end_span = State::join_last(start_span)
+                let after_pos = Parser::pos()
+                let after_last = Parser::last()
+                State::skip_lines()
+                if at_generic_arg_delim() {
+                    let quote_expr = Parser::add_expr(end_span, Expr::Quote(inner_ty))
+                    quote_parsed = Some(inner_ty, quote_expr, after_pos, after_last)
+                }
+            }
+        }
     }
-    State::skip_lines()
-    if !State::at_end(">") {
-        return false
+    State::rewind_cursor(quote_cp)
+
+    if let Some(inner_ty, quote_expr, end_pos, end_last) = quote_parsed &&
+        !can_also_be_type_value_expr(inner_ty) {
+        Parser::set_pos(end_pos)
+        Parser::set_last(end_last)
+        State::commit(cp)
+        let arg = GenericArg::ValueArg(quote_expr)
+        State::set_angled_arg_memo(start_pos, AngledArgEntry::(.{ arg, end_pos, end_last }))
+        return Some(arg)
     }
-    let Ok(_) = State::close_delim(">") else {
-        return false
+
+    -- 2. Try parsing `<inner_expr>` as a standalone `TypeNode::Unquote` argument.
+    var unquote_parsed: ?(TypeId, int, Span) = None
+    let unq_cp = State::cursor_checkpoint()
+    if let Ok(_) = State::open_delim("<", ">", Layout::List) &&
+        let Ok(inner_expr) = ParseExpr::parse_expression(1, ExprContext::(.{ angle: true })) {
+        State::skip_lines()
+        if State::at_end(">") && let Ok(_) = State::close_delim(">") {
+            let end_span = State::join_last(start_span)
+            let after_pos = Parser::pos()
+            let after_last = Parser::last()
+            State::skip_lines()
+            if at_generic_arg_delim() {
+                let unq_ty = Parser::add_ty(end_span, TypeNode::Unquote(inner_expr))
+                unquote_parsed = Some(unq_ty, after_pos, after_last)
+            }
+        }
     }
-    at_generic_arg_delim() && !is_likely_unquote_expr_type(inner_ty)
+    State::rewind_cursor(unq_cp)
+
+    match (quote_parsed, unquote_parsed) {
+        (Some(_, quote_expr, q_pos, _), Some(unq_ty, u_pos, u_last)) ->
+            if q_pos == u_pos {
+                let sp = Spans::join(start_span, u_last)
+                Parser::set_pos(u_pos)
+                Parser::set_last(u_last)
+                State::commit(cp)
+                let arg = GenericArg::AngledArg(unq_ty, quote_expr, sp)
+                State::set_angled_arg_memo(
+                    start_pos,
+                    AngledArgEntry::(.{ arg, end_pos: u_pos, end_last: u_last }),
+                )
+                Some(arg)
+            } else {
+                Parser::set_pos(u_pos)
+                Parser::set_last(u_last)
+                State::commit(cp)
+                let arg = GenericArg::TypeArg(unq_ty)
+                State::set_angled_arg_memo(
+                    start_pos,
+                    AngledArgEntry::(.{ arg, end_pos: u_pos, end_last: u_last }),
+                )
+                Some(arg)
+            }
+        (Some(_, quote_expr, q_pos, q_last), None) -> {
+            Parser::set_pos(q_pos)
+            Parser::set_last(q_last)
+            State::commit(cp)
+            let arg = GenericArg::ValueArg(quote_expr)
+            State::set_angled_arg_memo(
+                start_pos,
+                AngledArgEntry::(.{ arg, end_pos: q_pos, end_last: q_last }),
+            )
+            Some(arg)
+        }
+        (None, Some(unq_ty, u_pos, u_last)) -> {
+            Parser::set_pos(u_pos)
+            Parser::set_last(u_last)
+            State::commit(cp)
+            let arg = GenericArg::TypeArg(unq_ty)
+            State::set_angled_arg_memo(
+                start_pos,
+                AngledArgEntry::(.{ arg, end_pos: u_pos, end_last: u_last }),
+            )
+            Some(arg)
+        }
+        (None, None) -> {
+            State::rollback(cp)
+            let ty_cp = State::checkpoint()
+            if let Ok(ty) = Ty::parse_ty() {
+                State::skip_lines()
+                if at_generic_arg_delim() {
+                    State::commit(ty_cp)
+                    return Some(GenericArg::TypeArg(ty))
+                }
+            }
+            State::rollback(ty_cp)
+            None
+        }
+    }
 }
 
 fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
-    let cp = State::checkpoint()
     if State::at_kind(Kind::Lt) {
-        if !is_type_quote_generic_arg() && let Ok(ty) = Ty::parse_ty() {
-            State::skip_lines()
-            if at_generic_arg_delim() {
-                State::commit(cp)
-                return Some(GenericArg::TypeArg(ty))
-            }
-        }
-        State::rollback(cp)
-        return None
+        return try_parse_angled_generic_arg()
     }
+    let cp = State::checkpoint()
     let cur_k = State::current().kind
     if cur_k != Kind::Ident(IdentKind::Value) &&
         cur_k != Kind::Ident(IdentKind::Constant) &&

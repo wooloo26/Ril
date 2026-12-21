@@ -14,8 +14,8 @@ use super::{
     Access, Analysis, CallbackModeCall, EffectUse, Input, Invocation, InvocationMode, ReturnSource,
     StorageUpdate, Summary, ViaDomain,
     flow::{
-        AccessConflict, ConflictKind, Coordinate, Datum, Ledger, LinearOccurrence, Origin,
-        Reception, Region, Replacement, ResultOccurrence, Slot, StorageFlow, conflicts,
+        AccessConflict, ConflictKind, Coordinate, Datum, HoldKind, Ledger, LinearOccurrence,
+        Origin, Reception, Region, Replacement, ResultOccurrence, Slot, StorageFlow, conflicts,
     },
     horn::{self, Rule},
 };

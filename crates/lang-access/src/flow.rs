@@ -581,6 +581,12 @@ impl ArrayExtent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HoldKind {
+    Handler,
+    Iteration,
+}
+
 #[derive(Clone, Default, Eq, PartialEq)]
 pub(super) struct LedgerInner {
     pub slots: BTreeMap<Span, Slot>,
@@ -595,7 +601,7 @@ pub(super) struct LedgerInner {
     pub linear_obligations: BTreeSet<LinearOccurrence>,
     pub linear_consumed: BTreeSet<LinearOccurrence>,
     pub linear_armed: BTreeMap<LinearOccurrence, Span>,
-    pub holds: Vec<(Mode, Datum, Span)>,
+    pub holds: Vec<(HoldKind, Mode, Datum, Span)>,
     pub choices: Choices,
     pub no_continuation: bool,
     pub(super) replacements: BTreeMap<Region, Replacement>,

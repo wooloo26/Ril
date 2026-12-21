@@ -485,6 +485,17 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_expr(ast, item);
             }
         }
+        Expr::ArrayComp {
+            mode: _,
+            mode_span: _,
+            pattern,
+            source,
+            body,
+        } => {
+            v.visit_pattern(ast, *pattern);
+            v.visit_expr(ast, *source);
+            v.visit_expr(ast, *body);
+        }
         Expr::MappedTuple {
             pattern,
             iterable,
@@ -529,6 +540,19 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             if let Some(exit) = exit {
                 v.visit_expr(ast, *exit);
             }
+        }
+        Expr::RecurIn {
+            mode: _,
+            mode_span: _,
+            pattern,
+            source,
+            spec,
+            body,
+        } => {
+            v.visit_pattern(ast, *pattern);
+            v.visit_expr(ast, *source);
+            v.visit_loop_spec(ast, spec);
+            v.visit_expr(ast, *body);
         }
         Expr::RecurJump { args } => {
             for arg in args {
@@ -856,6 +880,10 @@ pub fn walk_generic_arg<'ast, V: AstVisitor<'ast> + ?Sized>(
             for path in paths {
                 v.visit_path(ast, path);
             }
+        }
+        GenericArg::Angled { unquote, quote, .. } => {
+            v.visit_ty(ast, *unquote);
+            v.visit_expr(ast, *quote);
         }
     }
 }

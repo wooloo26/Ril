@@ -781,4 +781,343 @@ impl Checker<'_> {
             body_ty
         }
     }
+
+    fn resolve_in_source(&mut self, env: &mut Env, source: ExprId) -> (Ty, InSourceFacts) {
+        let source_span = self.ast(env.ctx.file).expr(source).span;
+        if let Expr::Range {
+            start,
+            end,
+            inclusive,
+        } = self.ast(env.ctx.file).expr(source).value
+        {
+            if let (Some(s), Some(e)) = (start, end) {
+                self.expect(env, s, &Ty::Int);
+                self.expect(env, e, &Ty::Int);
+                self.types.insert(source_span, Ty::Int);
+                return (
+                    Ty::Int,
+                    InSourceFacts::Range {
+                        start: s,
+                        end: e,
+                        inclusive,
+                    },
+                );
+            }
+            self.error(
+                Code::E0301,
+                source_span,
+                "iteration range requires both start and end bounds (e.g. '0..n' or '0..=n')",
+            );
+            return (Ty::Unknown, InSourceFacts::None);
+        }
+        let source_ty = self.expr(env, source, None);
+        let mut base = self.normalize(&source_ty);
+        while let Ty::Refined(inner, _) = base {
+            base = self.normalize(&inner);
+        }
+        let source_place = self.resolve_place_in(env.ctx.file, source);
+        if let Some(elem) = base.as_set(self.hir).cloned() {
+            return (
+                elem,
+                InSourceFacts::Set {
+                    place: source_place,
+                },
+            );
+        }
+        match base {
+            Ty::Array(member) => (
+                member.ty.clone(),
+                InSourceFacts::Array {
+                    place: source_place,
+                },
+            ),
+            Ty::Bytes => (Ty::Int, InSourceFacts::Bytes),
+            Ty::Map(k, v) => (
+                Ty::Tuple(vec![crate::Member::plain((*k).clone()), (*v).clone()]),
+                InSourceFacts::Map {
+                    place: source_place,
+                },
+            ),
+            Ty::Unknown | Ty::Never => (Ty::Unknown, InSourceFacts::None),
+            _ => {
+                self.error(
+                    Code::E0301,
+                    source_span,
+                    "cannot iterate over this type with 'in(let ...)'; expected a bounded range, array, bytes, map, or Set",
+                );
+                (Ty::Unknown, InSourceFacts::None)
+            }
+        }
+    }
+
+    fn bind_in_pattern(
+        &mut self,
+        env: &mut Env,
+        (mode, mode_span): (Mode, Option<Span>),
+        pattern: syntax::PatternId,
+        elem_ty: &Ty,
+        facts: &InSourceFacts,
+    ) -> Vec<DefinitionId> {
+        use crate::dbm::{Atom, Place};
+        let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+        if mode == Mode::Ref {
+            if self.is_value_ty(env, elem_ty) {
+                self.error(
+                    Code::E0410,
+                    mode_span.unwrap_or(pat_span),
+                    "access modes require a shared object type",
+                );
+            } else if self.is_let_type_ty(env, elem_ty) {
+                self.error(
+                    Code::E0410,
+                    mode_span.unwrap_or(pat_span),
+                    "let type cannot carry ref access mode",
+                );
+            }
+        }
+        let norm_elem = self.normalize(elem_ty);
+        if !matches!(norm_elem, Ty::Unknown | Ty::Never) {
+            let shape = self.pattern_shape(env, pattern, &norm_elem);
+            if self.useful(env, &[shape], crate::coverage::Shape::Any, &norm_elem) {
+                self.error(
+                    Code::E0345,
+                    pat_span,
+                    "'in(let ...)' iteration pattern must be irrefutable",
+                );
+            }
+        }
+        self.pattern(env, pattern, &norm_elem);
+        let mut bound_defs = Vec::new();
+        self.collect_pattern_defs(env, pattern, &mut bound_defs);
+        if mode == Mode::Ref {
+            for &d in &bound_defs {
+                self.locals.live.insert(d);
+            }
+        }
+        let simple_def = match &self.ast(env.ctx.file).pattern(pattern).value {
+            syntax::Pattern::Binding(_, name) => self.resolve(name.span),
+            syntax::Pattern::Typed { pattern: inner, .. } => {
+                if let syntax::Pattern::Binding(_, name) =
+                    &self.ast(env.ctx.file).pattern(*inner).value
+                {
+                    self.resolve(name.span)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(d) = simple_def {
+            self.seed_ty_refinements(env, &Place::local(d), &norm_elem);
+        }
+        let mut d = env.flow.refinements.dbm.clone();
+        match facts {
+            InSourceFacts::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                if let Some(def) = simple_def {
+                    let lo = self.expr_to_atom(env.dbm_ctx(), &mut d, *start);
+                    let hi = self.expr_to_atom(env.dbm_ctx(), &mut d, *end);
+                    let var = Atom::Val(Place::local(def));
+                    d.add_le(lo, var.clone(), 0);
+                    d.add_le(var, hi, if *inclusive { 0 } else { -1 });
+                }
+            }
+            InSourceFacts::Bytes => {
+                if let Some(def) = simple_def {
+                    let var = Atom::Val(Place::local(def));
+                    d.add_le(Atom::Zero, var.clone(), 0);
+                    d.add_le(var, Atom::Zero, 255);
+                }
+            }
+            InSourceFacts::Array {
+                place: Some(src_place),
+            } => {
+                if let Some(def) = simple_def {
+                    let idx = d.fresh_temp();
+                    d.add_le(Atom::Zero, idx.clone(), 0);
+                    d.add_le(idx.clone(), Atom::Len(src_place.clone()), -1);
+                    d.instantiate_foralls_at(src_place, &idx, &Atom::Val(Place::local(def)));
+                }
+            }
+            InSourceFacts::Set {
+                place: Some(src_place),
+            } => {
+                if let Some(def) = simple_def {
+                    d.add_contains(Atom::Val(src_place.clone()), Atom::Val(Place::local(def)));
+                }
+            }
+            InSourceFacts::Map {
+                place: Some(src_place),
+            } => {
+                let key_def = match &self.ast(env.ctx.file).pattern(pattern).value {
+                    syntax::Pattern::Tuple(items) => match items.as_slice() {
+                        [first, _] => match &self.ast(env.ctx.file).pattern(*first).value {
+                            syntax::Pattern::Binding(_, name) => self.resolve(name.span),
+                            syntax::Pattern::Typed { pattern: inner, .. } => {
+                                if let syntax::Pattern::Binding(_, name) =
+                                    &self.ast(env.ctx.file).pattern(*inner).value
+                                {
+                                    self.resolve(name.span)
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(kdef) = key_def {
+                    d.add_contains(Atom::Val(src_place.clone()), Atom::Val(Place::local(kdef)));
+                }
+            }
+            _ => {}
+        }
+        env.flow.refinements.dbm = d;
+        bound_defs
+    }
+
+    pub(in crate::expr) fn check_recur_in(
+        &mut self,
+        env: &mut Env,
+        (mode, mode_span, pattern, source, body): (
+            Mode,
+            Option<Span>,
+            syntax::PatternId,
+            ExprId,
+            ExprId,
+        ),
+        spec: &syntax::LoopSpec,
+        span: Span,
+    ) -> Ty {
+        let mode = (mode, mode_span);
+        let (elem_ty, facts) = self.resolve_in_source(env, source);
+        let mut loop_env = env.clone();
+        for &helper in &spec.helpers {
+            self.statement(&mut loop_env, helper, false);
+        }
+        for inv in &spec.invariants {
+            self.check_where_pred(&mut loop_env, &inv.pred);
+        }
+        self.repack_all_unpacked(
+            env,
+            span,
+            "mutable invariant must be restored before entering recur loop",
+        );
+        if !spec.invariants.is_empty() {
+            let mut entry_env = loop_env.clone();
+            self.verify_loop_invariants(
+                &mut entry_env,
+                &spec.invariants,
+                span,
+                "loop invariant does not hold on entry to 'recur in'",
+            );
+        }
+        self.invalidate_loop_mutations(&mut loop_env, body);
+        let inv_env = loop_env.clone();
+        self.seed_loop_invariants(
+            &inv_env,
+            &mut loop_env.flow.refinements.dbm,
+            &spec.invariants,
+        );
+        let mut body_env = loop_env.clone();
+        body_env.frame.recur_frame = None;
+        let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
+        let body_ty = self.expect(&mut body_env, body, &Ty::Unit);
+        if !spec.invariants.is_empty()
+            && body_ty != Ty::Never
+            && !body_env.flow.refinements.dbm.unsat
+        {
+            self.verify_loop_invariants(
+                &mut body_env,
+                &spec.invariants,
+                span,
+                "loop invariant is not preserved by 'recur in' iteration",
+            );
+        }
+        env.merge_effects_from(&body_env);
+        self.proofs.proved_terminating_loops.insert(span);
+        self.invalidate_loop_mutations(env, body);
+        let post_env = env.clone();
+        self.seed_loop_invariants(&post_env, &mut env.flow.refinements.dbm, &spec.invariants);
+        Ty::Unit
+    }
+
+    pub(in crate::expr) fn check_array_comp(
+        &mut self,
+        env: &mut Env,
+        (mode, mode_span, pattern, source, body): (
+            Mode,
+            Option<Span>,
+            syntax::PatternId,
+            ExprId,
+            ExprId,
+        ),
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let mode = (mode, mode_span);
+        let (elem_ty, facts) = self.resolve_in_source(env, source);
+        let expected_elem = expected.and_then(|t| {
+            let mut cur = self.normalize(t);
+            while let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+            }
+            if let Ty::Array(m) = cur {
+                Some(m.ty.clone())
+            } else {
+                None
+            }
+        });
+        self.repack_all_unpacked(
+            env,
+            span,
+            "mutable invariant must be restored before entering array comprehension",
+        );
+        let mut body_env = env.clone();
+        self.invalidate_loop_mutations(&mut body_env, body);
+        body_env.frame.recur_frame = None;
+        let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
+        let out_ty = self.expr(&mut body_env, body, expected_elem.as_ref());
+        if !env.flags.shadow
+            && let Some(exp) = &expected_elem
+            && matches!(self.normalize(exp), Ty::Refined(..) | Ty::Literal(_))
+        {
+            let body_span = self.ast(env.ctx.file).expr(body).span;
+            self.verify_ty_refinements(
+                &mut body_env,
+                body,
+                exp,
+                body_span,
+                "comprehension element does not satisfy refined type",
+            );
+        }
+        env.merge_effects_from(&body_env);
+        self.proofs.proved_terminating_loops.insert(span);
+        self.invalidate_loop_mutations(env, body);
+        Ty::Array(Box::new(crate::Member::plain(out_ty)))
+    }
+}
+
+enum InSourceFacts {
+    None,
+    Range {
+        start: ExprId,
+        end: ExprId,
+        inclusive: bool,
+    },
+    Array {
+        place: Option<crate::dbm::Place>,
+    },
+    Bytes,
+    Map {
+        place: Option<crate::dbm::Place>,
+    },
+    Set {
+        place: Option<crate::dbm::Place>,
+    },
 }

@@ -136,6 +136,11 @@ impl<'a> Builder<'_, 'a> {
                 ..
             } => self.conditional(*is_meta, cond, *yes, *no, span),
             TirExpr::RecurLoop { inits, body, exit } => self.recur_loop(inits, *body, *exit),
+            TirExpr::RecurIn {
+                source,
+                pattern,
+                body,
+            } => self.in_loop(source, *pattern, *body, None),
             TirExpr::RecurJump { args } => {
                 self.recur_jump(args, span)?;
                 Ok(self.register())
@@ -295,6 +300,15 @@ impl<'a> Builder<'_, 'a> {
                     self.runtime(RuntimeOp::Append, vec![list, value]);
                 }
                 Ok(list)
+            }
+            TirExpr::ArrayComp {
+                source,
+                pattern,
+                body,
+                elem_is_f64,
+            } => {
+                let is_f64 = *elem_is_f64 || self.is_f64_array_ty(node.ty.as_ref());
+                self.in_loop(source, *pattern, *body, Some(is_f64))
             }
             TirExpr::Tuple(items) => {
                 let mut elems = Vec::with_capacity(items.len());

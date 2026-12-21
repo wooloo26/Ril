@@ -56,6 +56,10 @@ crate::__define_runtime_functions! {
         let value = iter_at(rt, target, position);
         rt.checked(value.ok_or("iteration position is outside the collection"))
     }
+    fn lrt_map_key_at(rt, target: Value, position: Value) -> Value {
+        let value = map_key_at(rt, target, position);
+        rt.checked(value.ok_or("iteration position is outside the collection"))
+    }
     fn lrt_safe_load(rt, target: Value, key: Value) -> Value {
         let value = load(rt, target, key);
         text::option(&mut rt.gc, value)
@@ -315,6 +319,19 @@ fn iter_at(rt: &mut Runtime, target: Value, position: Value) -> Option<Value> {
     rt.gc.unpin(key);
     let value = value?;
     Some(rt.gc.alloc(Object::Tuple(vec![key, value])))
+}
+
+fn map_key_at(rt: &mut Runtime, target: Value, position: Value) -> Option<Value> {
+    let target = rt.gc.draft_read(target).unwrap_or(target);
+    let Some(ObjRef::Map(map)) = rt.gc.object(target) else {
+        return None;
+    };
+    let index = position
+        .small_int()
+        .and_then(|n| usize::try_from(n).ok())
+        .or_else(|| rt.gc.integer(position)?.to_usize())?;
+    let (key, _) = map.get_entry(index)?;
+    Some(key)
 }
 
 fn slice(

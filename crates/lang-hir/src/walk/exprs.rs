@@ -200,6 +200,22 @@ impl Walk<'_> {
                     self.expr(value);
                 }
             }
+            Expr::ArrayComp {
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                self.expr(*source);
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                let prev_recurs = std::mem::take(&mut self.recurs);
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.expr(*body);
+                self.fn_top_block = prev_top;
+                self.recurs = prev_recurs;
+                self.frames.pop();
+            }
             Expr::Map(entries) => {
                 for &(key, value) in entries {
                     self.expr(key);
@@ -296,7 +312,7 @@ impl Walk<'_> {
                     self.statement(helper);
                 }
                 for inv in &spec.invariants {
-                    self.refinement_pred(&inv.pred);
+                    self.refinement_pred(&inv.pred, false);
                 }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.recurs.push(slot_names);
@@ -307,6 +323,32 @@ impl Walk<'_> {
                 if let Some(exit) = exit {
                     self.expr(*exit);
                 }
+                self.frames.pop();
+            }
+            Expr::RecurIn {
+                pattern,
+                source,
+                spec,
+                body,
+                ..
+            } => {
+                self.expr(*source);
+                self.frames.push(Frame::default());
+                self.hoist(&spec.helpers);
+                for &helper in &spec.helpers {
+                    self.statement(helper);
+                }
+                for inv in &spec.invariants {
+                    self.refinement_pred(&inv.pred, false);
+                }
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                let prev_recurs = std::mem::take(&mut self.recurs);
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.expr(*body);
+                self.fn_top_block = prev_top;
+                self.recurs = prev_recurs;
+                self.frames.pop();
                 self.frames.pop();
             }
             Expr::RecurJump { args } => {

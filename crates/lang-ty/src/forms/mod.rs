@@ -74,7 +74,7 @@ impl Checker<'_> {
                     GenericArg::Type(ty) => self.ast(env.ctx.file).ty(*ty).span,
                     GenericArg::Value(expr) => self.ast(env.ctx.file).expr(*expr).span,
                     GenericArg::Mode(_) => continue,
-                    GenericArg::Effect(_, span) => *span,
+                    GenericArg::Effect(_, span) | GenericArg::Angled { span, .. } => *span,
                 };
                 let refs: HashSet<_> = self.hir.references_within(span).map(|(_, id)| id).collect();
                 if parameters

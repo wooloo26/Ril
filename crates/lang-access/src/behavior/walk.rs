@@ -760,6 +760,17 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *exit, all_fns);
                 }
             }
+            Expr::RecurIn {
+                source, spec, body, ..
+            } => {
+                self.walk_expr(ctx, *source, all_fns);
+                self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
+                self.walk_expr(ctx, *body, all_fns);
+            }
+            Expr::ArrayComp { source, body, .. } => {
+                self.walk_expr(ctx, *source, all_fns);
+                self.walk_expr(ctx, *body, all_fns);
+            }
             Expr::RecurJump { args } => {
                 for arg in args {
                     self.walk_expr(ctx, arg.value, all_fns);
@@ -1349,6 +1360,9 @@ fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         } => expr_contains_transfer(ast, *iterable) || expr_contains_transfer(ast, *value),
         Expr::Array(items) | Expr::Tuple(items) => {
             items.iter().any(|&e| expr_contains_transfer(ast, e))
+        }
+        Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+            expr_contains_transfer(ast, *source) || expr_contains_transfer(ast, *body)
         }
         Expr::Map(entries) => entries
             .iter()

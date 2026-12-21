@@ -254,13 +254,9 @@ impl Checker<'_> {
         stack: &mut HashSet<DefinitionId>,
     ) -> Result<Option<TfLocal>, LowerError> {
         match arg {
-            syntax::GenericArg::Value(expr) => Ok(Some(self.lower_tf_arg_with_types(
-                file,
-                *expr,
-                locals,
-                type_bindings,
-                stack,
-            )?)),
+            syntax::GenericArg::Value(expr) | syntax::GenericArg::Angled { quote: expr, .. } => Ok(
+                Some(self.lower_tf_arg_with_types(file, *expr, locals, type_bindings, stack)?),
+            ),
             syntax::GenericArg::Type(ty_id) => {
                 if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
                     return Ok(Some(TfLocal::TypeFnRef(sub_id)));

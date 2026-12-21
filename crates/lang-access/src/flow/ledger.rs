@@ -32,7 +32,7 @@ impl Ledger {
         let carried = self.rebase_results(local, age_choices);
         self.choices
             .retain(|key, _| key.span != owner && !local(key.span));
-        for (_, value, _) in &mut self.holds {
+        for (_, _, value, _) in &mut self.holds {
             value.remap_results(&carried, age_choices);
             value.age_linear(age_choices);
         }

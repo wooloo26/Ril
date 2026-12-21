@@ -270,6 +270,16 @@ impl AstHasher {
                 self.hash_paths(ast, paths);
                 self.mix_span(*sp);
             }
+            GenericArg::Angled {
+                unquote,
+                quote,
+                span,
+            } => {
+                self.mix(5);
+                self.hash_ty(ast, *unquote);
+                self.hash_expr(ast, *quote);
+                self.mix_span(*span);
+            }
         }
     }
 
@@ -1184,6 +1194,35 @@ impl AstHasher {
                 self.hash_opt_expr(ast, *value);
             }
             Expr::Hole => self.mix(37),
+            Expr::ArrayComp {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                self.mix(38);
+                self.mix_mode(*mode);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *source);
+                self.hash_expr(ast, *body);
+            }
+            Expr::RecurIn {
+                mode,
+                pattern,
+                source,
+                spec,
+                body,
+                ..
+            } => {
+                self.mix(39);
+                self.mix_mode(*mode);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *source);
+                self.hash_where_proofs(ast, &spec.invariants);
+                self.hash_stmts(ast, &spec.helpers);
+                self.hash_expr(ast, *body);
+            }
         }
     }
 

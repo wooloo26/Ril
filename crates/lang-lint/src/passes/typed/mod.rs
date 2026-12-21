@@ -90,6 +90,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             walk_stmt(ctx, env, stmt_id, root_flags);
         }
         proofs::check_prefer_type_pipelines(ctx, env);
+        proofs::check_nested_angle_generic_args(ctx, env);
     }
 }
 

@@ -899,3 +899,79 @@ fn redundant_wildcards_collapses_consecutive_and_adjacent_rest_safely() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn type_quote_roundtrip_and_nested_angle_generic_arg_lints() -> Result<(), String> {
+    let src = concat!(
+        "pub type Point = .{ x: int, y: int }\n",
+        "pub type SameTy = \\a: Type, b: Type -> a == b\n",
+        "pub type RoundTripTy = <<int>>\n",
+        "pub meta let CHECK_QUOTE = SameTy<<int>, <Point>>\n",
+        "pub type NestedDemo = \\T -> {\n",
+        "    let tv = <T>\n",
+        "    let _ = <<tv>>\n",
+        "    <Option<<tv>>>\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let rt_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_type_quote_roundtrip")
+        .collect();
+    assert_eq!(
+        rt_hits.len(),
+        2,
+        "expected 2 redundant_type_quote_roundtrip hits, got: {rt_hits:?}"
+    );
+    let nested_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "nested_angle_generic_arg")
+        .collect();
+    assert_eq!(
+        nested_hits.len(),
+        3,
+        "expected 3 nested_angle_generic_arg hits (<int>, <Point>, <tv>), got: {nested_hits:?}"
+    );
+
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("pub type RoundTripTy = int"),
+        "expected <<int>> simplified:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("let _ = tv"),
+        "expected <<tv>> simplified:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("pub meta let CHECK_QUOTE = SameTy<int, Point>"),
+        "expected SameTy<<int>, <Point>> simplified:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("<Option<<tv>>>"),
+        "type-param unquote must not be blindly stripped:\n{fixed}"
+    );
+
+    let after = run(&fixed, &LintConfig::default())?;
+    let remaining_rt: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_type_quote_roundtrip")
+        .collect();
+    assert!(
+        remaining_rt.is_empty(),
+        "expected 0 roundtrip warnings after fix, got: {remaining_rt:?}\nfixed:\n{fixed}"
+    );
+    let remaining_nested: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "nested_angle_generic_arg")
+        .collect();
+    assert_eq!(
+        remaining_nested.len(),
+        1,
+        "expected only the Option<<MY_TY>> unquote warning to remain, got: {remaining_nested:?}\nfixed:\n{fixed}"
+    );
+    Ok(())
+}

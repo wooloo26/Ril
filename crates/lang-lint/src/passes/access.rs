@@ -385,6 +385,19 @@ fn walk_expr(
                 walk_expr(ctx, env, *exit, in_loop, in_new_fn);
             }
         }
+        Expr::RecurIn {
+            source, spec, body, ..
+        } => {
+            walk_expr(ctx, env, *source, in_loop, false);
+            for &h in &spec.helpers {
+                walk_stmt(ctx, env, h, true, false);
+            }
+            walk_expr(ctx, env, *body, true, false);
+        }
+        Expr::ArrayComp { source, body, .. } => {
+            walk_expr(ctx, env, *source, in_loop, false);
+            walk_expr(ctx, env, *body, true, false);
+        }
         Expr::RecurJump { args } => {
             for arg in args {
                 walk_expr(ctx, env, arg.value, in_loop, false);

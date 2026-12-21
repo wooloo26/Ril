@@ -97,28 +97,26 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         }
         TypeNode::Record(fields, tail) -> print_record_type(fields, tail, sp)
         TypeNode::Mapped(storage, pattern, iterable, field) -> {
-            let o = Context::text(".{{ ")
-            let st = print_storage(storage, true)
-            let lb = Context::text("[")
-            let it = FmtExpr::print_expr(iterable)
-            let a = Context::text(" as ")
+            let o = Context::text(".{{ in(let ")
             let pat = Pat::print_pattern(pattern)
-            let rb = Context::text("]: ")
+            let sep = Context::text(", ")
+            let it = FmtExpr::print_expr(iterable)
+            let rb = Context::text("): ")
+            let st = print_storage(storage, true)
             let f = print_type(field)
             let c = Context::text(" }}")
-            Context::concat([o, st, lb, it, a, pat, rb, f, c])
+            Context::concat([o, pat, sep, it, rb, st, f, c])
         }
         TypeNode::MappedTuple(storage, pattern, iterable, elem) -> {
-            let o = Context::text("(")
-            let st = print_storage(storage, true)
-            let lb = Context::text("[")
-            let it = FmtExpr::print_expr(iterable)
-            let a = Context::text(" as ")
+            let o = Context::text("(in(let ")
             let pat = Pat::print_pattern(pattern)
-            let rb = Context::text("]: ")
+            let sep = Context::text(", ")
+            let it = FmtExpr::print_expr(iterable)
+            let rb = Context::text("): ")
+            let st = print_storage(storage, true)
             let e = print_type(elem)
             let c = Context::text(")")
-            Context::concat([o, st, lb, it, a, pat, rb, e, c])
+            Context::concat([o, pat, sep, it, rb, st, e, c])
         }
         TypeNode::Callable(sig) -> {
             let kw = Context::text(if sig.is_ctl { "ctl" } else { "fn" })
@@ -404,6 +402,7 @@ fn generic_arg_span(arg: GenericArg, fallback: Span) @Fmt -> Span {
         GenericArg::ValueArg(e) -> Arena::expr(Fmt::ast(), e).span
         GenericArg::ModeArg(s) -> s.mode_span ?? s.keyword_span ?? fallback
         GenericArg::EffectArg(_, sp) -> sp
+        GenericArg::AngledArg(.., sp) -> sp
     }
 }
 
@@ -432,6 +431,7 @@ fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
             }
             Context::concat(ref parts)
         }
+        GenericArg::AngledArg(unq, ..) -> print_type(unq)
     }
 }
 

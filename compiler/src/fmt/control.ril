@@ -5,7 +5,7 @@
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Mode, StmtId)
+use pkg/ast/ids::(ExprId, Mode, PatternId, StmtId)
 use pkg/ast/nodes::(
     Condition,
     ConditionItem,
@@ -293,6 +293,38 @@ pkg fn print_recur_loop(
         Array::push(mut parts, Context::text(" else "))
         Array::push(mut parts, print_block(ex, true))
     }
+    Context::concat(ref parts)
+}
+
+pkg fn print_recur_in(
+    mode: Mode,
+    pattern: PatternId,
+    source: ExprId,
+    spec: LoopSpec,
+    body: ExprId,
+) @Fmt -> DocId {
+    let mut parts: []DocId = [Context::text("recur in(let ")]
+    if let Some(m) = Ids::mode_as_str(mode) {
+        Array::push(mut parts, Context::text(m))
+        Array::push(mut parts, Context::text(" "))
+    }
+    Array::push(mut parts, Pat::print_pattern(pattern))
+    Array::push(mut parts, Context::text(", "))
+    Array::push(mut parts, FmtExpr::print_expr(source))
+    Array::push(mut parts, Context::text(")"))
+    let body_start = Arena::expr(Fmt::ast(), body).span.start
+    let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
+    Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start)
+    let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
+    if has_where || had_lb {
+        Array::push(mut parts, Context::hard_line())
+        if had_lb {
+            Array::push(mut parts, leading_body)
+        }
+    } else {
+        Array::push(mut parts, Context::text(" "))
+    }
+    Array::push(mut parts, print_block(body, true))
     Context::concat(ref parts)
 }
 

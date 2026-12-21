@@ -501,6 +501,10 @@ impl Analyzer<'_> {
                 Expr::Array(items) | Expr::Tuple(items) => {
                     items.iter().any(|&e| expr_has_transfer_or_recur(ast, e))
                 }
+                Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+                    expr_has_transfer_or_recur(ast, *source)
+                        || expr_has_transfer_or_recur(ast, *body)
+                }
                 Expr::Map(entries) => entries.iter().any(|&(k, v)| {
                     expr_has_transfer_or_recur(ast, k) || expr_has_transfer_or_recur(ast, v)
                 }),
@@ -1381,6 +1385,288 @@ impl Analyzer<'_> {
                 }
             }
             Mode::Via | Mode::New | Mode::Infer => {}
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn check_recur_in(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
+        span: Span,
+    ) -> Datum {
+        self.check_in_generator(ctx, ledger, parts, span, false)
+    }
+
+    #[inline(never)]
+    pub(super) fn check_array_comp(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
+        span: Span,
+    ) -> Datum {
+        self.check_in_generator(ctx, ledger, parts, span, true)
+    }
+
+    fn check_in_generator(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        (mode, pattern, source, body): (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
+        span: Span,
+        collect: bool,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let source_span = ast.expr(source).span;
+        let body_span = ast.expr(body).span;
+        let (is_range, source_datum) =
+            if let Expr::Range { start, end, .. } = ast.expr(source).value {
+                if let Some(s) = start {
+                    self.expr(ctx, ledger, s);
+                }
+                if let Some(e) = end {
+                    self.expr(ctx, ledger, e);
+                }
+                (true, Datum::default())
+            } else {
+                (false, self.expr(ctx, ledger, source))
+            };
+
+        let elem_datum = if is_range {
+            Datum::default()
+        } else {
+            let mut source_ty = self.ty(source_span).clone();
+            while let Ty::Refined(inner, _) = source_ty {
+                source_ty = *inner;
+            }
+            if let Some(elem_ty) = source_ty.as_set(&self.program.hir).cloned() {
+                if self.program.is_must_consume(&elem_ty) {
+                    self.error(
+                        Code::E0548,
+                        source_span,
+                        "cannot iterate over a container of must-consume values; use destructive extraction",
+                    );
+                }
+                self.project_observed_with_ty(
+                    ctx,
+                    ledger,
+                    &source_datum,
+                    (Coordinate::MapKey, Mode::Plain, source_span),
+                    &elem_ty,
+                )
+            } else {
+                match &source_ty {
+                    Ty::Array(member) => {
+                        if self.program.is_must_consume(&member.ty) {
+                            self.error(
+                                Code::E0548,
+                                source_span,
+                                "cannot iterate over a container of must-consume values; use destructive extraction",
+                            );
+                        }
+                        self.project_observed_with_ty(
+                            ctx,
+                            ledger,
+                            &source_datum,
+                            (Coordinate::Dynamic, member.mode.mode, source_span),
+                            &member.ty,
+                        )
+                    }
+                    Ty::Bytes => Datum::default(),
+                    Ty::Map(k, v) => {
+                        if self.program.is_must_consume(&v.ty) || self.program.is_must_consume(k) {
+                            self.error(
+                                Code::E0548,
+                                source_span,
+                                "cannot iterate over a container of must-consume values; use destructive extraction",
+                            );
+                        }
+                        let mut pair = Datum::source(source_span, Access::Mut, true);
+                        let kd = self.project_observed_with_ty(
+                            ctx,
+                            ledger,
+                            &source_datum,
+                            (Coordinate::MapKey, Mode::Plain, source_span),
+                            k,
+                        );
+                        let vd = self.project_observed_with_ty(
+                            ctx,
+                            ledger,
+                            &source_datum,
+                            (Coordinate::Dynamic, v.mode.mode, source_span),
+                            &v.ty,
+                        );
+                        pair.members.insert(Coordinate::Index("0".into()), kd);
+                        pair.members.insert(Coordinate::Index("1".into()), vd);
+                        pair
+                    }
+                    _ => Datum::default(),
+                }
+            }
+        };
+
+        let prior_holds = ledger.holds.len();
+        if !is_range && !source_datum.roots.is_empty() {
+            ledger.holds.push((
+                HoldKind::Iteration,
+                Mode::Ref,
+                source_datum.clone(),
+                source_span,
+            ));
+        }
+
+        let source_results = if !is_range {
+            source_datum.results()
+        } else {
+            BTreeSet::new()
+        };
+        let elem_ty = self.ty(ast.pattern(pattern).span).clone();
+
+        let entry = Box::new(ledger.clone());
+        let scope = ctx.scope;
+        let program = self.program;
+        let local_data = |s: Span| {
+            s.file == scope.file
+                && s.start >= scope.start
+                && s.end <= scope.end
+                && program.types.get(&s).is_some_and(|ty| {
+                    !matches!(
+                        ty,
+                        Ty::Callable(_) | Ty::Unknown | Ty::Param(_) | Ty::Infer(_)
+                    )
+                })
+        };
+
+        let elem_is_linear = collect && self.program.is_must_consume(self.ty(body_span));
+        let elem_access = if collect {
+            self.member_schema(span, &Coordinate::Dynamic).0
+        } else {
+            Access::Immutable
+        };
+
+        let max_passes = 64 + entry.slots.len();
+        let mut head = Box::new((*entry).clone());
+        head.take_choice(span, 0);
+        let mut acc_datum = if collect {
+            Datum::source(span, Access::Mut, true)
+        } else {
+            Datum::default()
+        };
+        let mut last_body_exit: Option<Ledger> = None;
+        let mut covered_source_results = !source_results.is_empty();
+
+        for _ in 1..=max_passes {
+            let mut inside = Box::new((*head).clone());
+            let mut local = Box::new(ctx.clone());
+            local.scope = body_span;
+            local.recur_owner = None;
+            local.recur_slots.clear();
+            local.recur_traversal = None;
+
+            let mut bound_elem = elem_datum.clone();
+            let mut iter_samples = BTreeSet::new();
+            if !source_results.is_empty() {
+                bound_elem.clear_all_results();
+                bound_elem = results::receive_results(
+                    self.program,
+                    self.hir_scope(&local),
+                    &mut inside,
+                    &elem_ty,
+                    bound_elem,
+                    ast.pattern(pattern).span,
+                );
+                iter_samples = bound_elem.results();
+                if !iter_samples.is_empty() {
+                    inside.register_result_samples(&iter_samples, &source_results);
+                }
+            }
+            self.bind(
+                &local,
+                &mut inside,
+                pattern,
+                &Storage {
+                    mode,
+                    ..Storage::default()
+                },
+                bound_elem,
+                BindingSite::Declaration,
+            );
+            let mut iter_val = if local.reachable {
+                self.expr(&mut local, &mut inside, body)
+            } else {
+                Datum::default()
+            };
+            let ret_start = ctx.return_values.len();
+            ctx.return_values
+                .extend(local.return_values.drain(ret_start..));
+
+            let body_reached_end = local.reachable && !inside.no_continuation;
+            if body_reached_end {
+                if !iter_samples.is_empty() {
+                    let all_inspected = iter_samples.iter().all(|item| {
+                        inside.inspected.contains(item) && !inside.lost_results.contains(&item.span)
+                    });
+                    if !all_inspected {
+                        covered_source_results = false;
+                    }
+                    inside.forget_result_samples(&iter_samples);
+                }
+                if collect {
+                    if elem_is_linear {
+                        self.consume_linear(&local, &mut inside, &mut iter_val);
+                    }
+                    let received =
+                        self.receive_member(&local, &inside, iter_val, elem_access, body_span);
+                    let slot = acc_datum.members.entry(Coordinate::Dynamic).or_default();
+                    *slot = std::mem::take(slot).joined(received);
+                    if elem_is_linear && acc_datum.all_linear().is_empty() {
+                        inside.record_linear(&mut acc_datum, span, true);
+                    }
+                }
+                last_body_exit = Some((*inside).clone());
+
+                let mut backedge = *inside;
+                let mut extra = [acc_datum.clone()];
+                backedge.loop_backedge_with_datums(
+                    span, body_span, &entry, local_data, true, &mut extra,
+                );
+                backedge.take_choice(span, 1);
+                let mut next_acc = extra.into_iter().next().unwrap_or_default();
+                next_acc.compact_snapshot(local_data);
+
+                let mut next_head = (*entry).clone();
+                next_head.merge(&entry, &[(*head).clone(), backedge]);
+                if next_head == *head && next_acc == acc_datum {
+                    break;
+                }
+                *head = next_head;
+                acc_datum = next_acc;
+            } else {
+                covered_source_results = false;
+                break;
+            }
+        }
+
+        if let Some(mut exit_ledger) = last_body_exit {
+            exit_ledger
+                .slots
+                .retain(|id, _| entry.slots.contains_key(id));
+            ledger.merge(&entry, &[(*entry).clone(), exit_ledger]);
+        }
+        ledger.holds.truncate(prior_holds);
+        if !source_results.is_empty() && covered_source_results {
+            ledger.inspect(&source_datum);
+        }
+        if collect {
+            if elem_is_linear {
+                acc_datum.clear_linear();
+                ledger.record_linear(&mut acc_datum, span, true);
+            }
+            acc_datum
+        } else {
+            Datum::default()
         }
     }
 }

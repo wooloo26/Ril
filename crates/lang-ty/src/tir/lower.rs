@@ -8,13 +8,13 @@ use lang_syntax::syntax::{
     StmtKind, StringPart, Transfer, Type, TypeDefinition,
 };
 
-use crate::{TypedProgram, Value, pattern::text_slice_fragment};
+use crate::{Ty, TypedProgram, Value, pattern::text_slice_fragment};
 
 use super::{
     TirArg, TirAssignOp, TirBinaryOp, TirCondItem, TirConst, TirExpr, TirExprId, TirExprNode,
-    TirFn, TirGuardArm, TirHandler, TirMatchArm, TirMember, TirNavStep, TirParam, TirPat, TirPatId,
-    TirPatNode, TirProgram, TirRecordDefault, TirRecordField, TirRecurArg, TirRecurInit,
-    TirResourceKind, TirStmt, TirStmtId, TirStmtNode, TirStringPart, TirUnaryOp,
+    TirFn, TirGuardArm, TirHandler, TirInSource, TirMatchArm, TirMember, TirNavStep, TirParam,
+    TirPat, TirPatId, TirPatNode, TirProgram, TirRecordDefault, TirRecordField, TirRecurArg,
+    TirRecurInit, TirResourceKind, TirStmt, TirStmtId, TirStmtNode, TirStringPart, TirUnaryOp,
 };
 
 pub(super) fn build_tir(typed: &TypedProgram) -> TirProgram {
@@ -751,6 +751,16 @@ impl<'a> TirLowerer<'a> {
                 body: self.lower_expr(file, *body),
                 exit: exit.map(|e| self.lower_expr(file, e)),
             },
+            Expr::RecurIn {
+                pattern,
+                source,
+                body,
+                ..
+            } => TirExpr::RecurIn {
+                source: self.lower_in_source(file, *source),
+                pattern: self.lower_pat(file, *pattern),
+                body: self.lower_expr(file, *body),
+            },
             Expr::RecurJump { args } => TirExpr::RecurJump {
                 args: args
                     .iter()
@@ -828,6 +838,25 @@ impl<'a> TirLowerer<'a> {
             },
             Expr::Array(items) => {
                 TirExpr::Array(items.iter().map(|&e| self.lower_expr(file, e)).collect())
+            }
+            Expr::ArrayComp {
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                let body_span = ast.expr(*body).span;
+                let elem_is_f64 = self
+                    .typed
+                    .types
+                    .get(&body_span)
+                    .is_some_and(|t| matches!(t.erased_base(), Ty::F64));
+                TirExpr::ArrayComp {
+                    source: self.lower_in_source(file, *source),
+                    pattern: self.lower_pat(file, *pattern),
+                    body: self.lower_expr(file, *body),
+                    elem_is_f64,
+                }
             }
             Expr::Tuple(items) => {
                 TirExpr::Tuple(items.iter().map(|&e| self.lower_expr(file, e)).collect())
@@ -1067,6 +1096,45 @@ impl<'a> TirLowerer<'a> {
         let tid = self.push_pat(TirPatNode { kind, ty, span });
         self.lowered_pats.insert((file, id), tid);
         tid
+    }
+
+    fn lower_in_source(&mut self, file: FileId, source: ExprId) -> TirInSource {
+        let ast = self.ast(file);
+        let source_span = ast.expr(source).span;
+        if let Expr::Range {
+            start: Some(start),
+            end: Some(end),
+            inclusive,
+        } = ast.expr(source).value
+        {
+            return TirInSource::Range {
+                start: self.lower_expr(file, start),
+                end: self.lower_expr(file, end),
+                inclusive,
+            };
+        }
+        let lowered = self.lower_expr(file, source);
+        let base = self.typed.types.get(&source_span).map(Ty::erased_base);
+        if self
+            .typed
+            .types
+            .get(&source_span)
+            .is_some_and(|t| t.as_set(&self.typed.hir).is_some())
+        {
+            return TirInSource::Set(lowered);
+        }
+        match base {
+            Some(Ty::Array(member)) => {
+                if matches!(member.ty.erased_base(), Ty::F64) {
+                    TirInSource::FloatArray(lowered)
+                } else {
+                    TirInSource::Array(lowered)
+                }
+            }
+            Some(Ty::Bytes) => TirInSource::Bytes(lowered),
+            Some(Ty::Map(..)) => TirInSource::Map(lowered),
+            _ => TirInSource::Array(lowered),
+        }
     }
 }
 

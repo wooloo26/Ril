@@ -329,14 +329,30 @@ impl<'a> Analyzer<'a> {
                 "collection mutation overlaps a scoped element view",
             );
         }
-        for conflict in ledger.hold_conflicts(value, Mode::Mut) {
-            self.check_conflict(
-                ctx,
-                conflict,
-                None,
-                span,
-                "write overlaps an active lexical handler hold",
-            );
+        for (conflict, kind, held_span) in ledger.hold_conflicts_with_kind(value, Mode::Mut) {
+            match kind {
+                HoldKind::Iteration => {
+                    let mut diag = Diagnostic::error(
+                        Code::E0537,
+                        span,
+                        "collection mutation overlaps an active iteration",
+                    );
+                    if held_span != span {
+                        diag = diag
+                            .with_label(held_span, "iteration over this collection starts here");
+                    }
+                    self.error_diag(diag);
+                }
+                HoldKind::Handler => {
+                    self.check_conflict(
+                        ctx,
+                        conflict,
+                        None,
+                        span,
+                        "write overlaps an active lexical handler hold",
+                    );
+                }
+            }
         }
         self.require_schema(ctx, value, SchemaRequirement::Writable);
         self.record_write(ctx, value);

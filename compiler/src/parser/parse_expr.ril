@@ -4,7 +4,7 @@
 -- Expression, Pratt precedence, call, pipeline, literal, and record parsing for the self-hosted Ril parser.
 
 use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, Transfer)
+use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, PatternId, Transfer)
 use pkg/ast/nodes
 use pkg/ast/nodes::(Argument, Expr, InTarget, Member, Parameter, Path, StringPart, ValueField)
 use pkg/diag
@@ -589,15 +589,10 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
         tok_txt == "(" -> {
             let _ = State::open_delim("(", ")", Layout::List)?
             State::skip_lines()
-            if Lookahead::looks_like_mapped_clause(")") && State::eat_text("[") {
-                let iterable = parse_expression(
-                    1,
-                    ExprContext::(.{ stop_at_as: true, allow_range: true }),
-                )?
-                State::require_text("as")?
-                let pat = Pat::parse_pattern(false)?
-                State::require_text("]")?
+            if Lookahead::at_in_let_clause() {
+                let (.., pat, iterable) = parse_in_let_clause(false)?
                 State::require_text(":")?
+                State::skip_lines()
                 let val = parse_expr()?
                 State::skip_lines()
                 State::close_delim(")")?
@@ -866,32 +861,63 @@ fn parse_in_target() @Parser -> new !<InTarget, Diagnostic> {
     }
 }
 
+pkg fn parse_in_let_clause(allow_mode: bool)
+    @Parser
+    -> new !<(Mode, ?Span, PatternId, ExprId), Diagnostic> {
+    State::require_text("in")?
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "'in' requires tightly attached '(' as 'in(let pat, source)'",
+        ))
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    State::require_text("let")?
+    let (mode, mode_span) = if allow_mode {
+        let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared])
+        if m == Mode::Mut || m == Mode::Shared {
+            return Err(Diag::error(
+                Code::E0120,
+                ms ?? State::cur_span(),
+                "'in(let ...)' iteration is read-only; only 'let' or 'let ref' is allowed",
+            ))
+        }
+        (m, ms)
+    } else {
+        (Mode::Plain, None)
+    }
+    let pat = Pat::parse_pattern(false)?
+    if let Some(var_sp) = Pat::pattern_var_span(pat) {
+        return Err(Diag::error(
+            Code::E0120,
+            var_sp,
+            "'var' is not allowed in 'in(let ...)' pattern",
+        ))
+    }
+    State::require_text(",")?
+    State::skip_lines()
+    let source = parse_expression(1, ExprContext::(.{ allow_range: true }))?
+    State::skip_lines()
+    let _ = State::eat_text(",")
+    State::skip_lines()
+    State::close_delim(")")?
+    Ok(mode, mode_span, pat, source)
+}
+
 fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::open_delim(".{{", "}}", Layout::List)?
     State::skip_lines()
-    if Lookahead::looks_like_mapped_clause("}}") {
-        let cp = State::checkpoint()
-        match ParsePath::parse_storage(false) {
-            Ok(storage) -> {
-                if State::eat_text("[") {
-                    State::commit(cp)
-                    let iterable = parse_expression(
-                        1,
-                        ExprContext::(.{ stop_at_as: true, allow_range: true }),
-                    )?
-                    State::require_text("as")?
-                    let pat = Pat::parse_pattern(false)?
-                    State::require_text("]")?
-                    State::require_text(":")?
-                    let val = parse_expr()?
-                    State::skip_lines()
-                    State::close_delim("}}")?
-                    return Ok(Expr::MappedRecord(name, storage, pat, iterable, val))
-                }
-                State::rollback(cp)
-            }
-            Err(_) -> State::rollback(cp)
-        }
+    if Lookahead::at_in_let_clause() {
+        let (.., pat, iterable) = parse_in_let_clause(false)?
+        State::require_text(":")?
+        State::skip_lines()
+        let storage = ParsePath::parse_storage(false)?
+        let val = parse_expr()?
+        State::skip_lines()
+        State::close_delim("}}")?
+        return Ok(Expr::MappedRecord(name, storage, pat, iterable, val))
     }
     let mut fields: []ValueField = []
     var spread: ?ExprId = None
@@ -935,6 +961,15 @@ fn parse_collection() @Parser -> new !<ExprId, Diagnostic> {
         State::is_text("]") -> {
             State::close_delim("]")?
             Expr::ArrayExpr([])
+        }
+        Lookahead::at_in_let_clause() -> {
+            let (mode, mode_span, pat, source) = parse_in_let_clause(true)?
+            State::require_text(":")?
+            State::skip_lines()
+            let body = parse_expr()?
+            State::skip_lines()
+            State::close_delim("]")?
+            Expr::ArrayComp(mode, mode_span, pat, source, body)
         }
         _ -> {
             let first = parse_expr()?

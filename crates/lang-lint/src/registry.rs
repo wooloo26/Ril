@@ -444,6 +444,26 @@ pub const NEEDLESS_NOMINAL_ROUNDTRIP: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const REDUNDANT_TYPE_QUOTE_ROUNDTRIP: LintDescriptor = LintDescriptor {
+    id: "redundant_type_quote_roundtrip",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Immediate type quote/unquote round-trip (`<<T>>` or `<<tv>>`)",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const NESTED_ANGLE_GENERIC_ARG: LintDescriptor = LintDescriptor {
+    id: "nested_angle_generic_arg",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Nested `<...>` inside generic argument list obscures whether a type or `Type<T>` value is passed",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     id: "redundant_checked_access",
     category: LintCategory::Idiom,
@@ -1241,6 +1261,8 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_CHAR_LITERAL,
     &PREFER_RANGE_TYPE_OVER_BETWEEN,
     &UNHANDLED_PANIC_IN_MAIN,
+    &REDUNDANT_TYPE_QUOTE_ROUNDTRIP,
+    &NESTED_ANGLE_GENERIC_ARG,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

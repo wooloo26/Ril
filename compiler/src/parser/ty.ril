@@ -26,7 +26,6 @@ use pkg/parser/lookahead
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/parse_stmt
-use pkg/parser/pat
 use pkg/parser/state
 use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
 use pkg/spans::(Span)
@@ -768,17 +767,11 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> new !<TypeNode, Dia
         State::close_delim(")")?
         return Ok(TypeNode::Unit)
     }
-    if !pattern &&
-        Lookahead::looks_like_mapped_clause(")") &&
-        let Some(mapped_storage) = ParsePath::try_parse_mapped_storage() {
-        let iterable = ParseExpr::parse_expression(
-            1,
-            ExprContext::(.{ stop_at_as: true, allow_range: true }),
-        )?
-        State::require_text("as")?
-        let pat = Pat::parse_pattern(false)?
-        State::require_text("]")?
+    if !pattern && Lookahead::at_in_let_clause() {
+        let (.., pat, iterable) = ParseExpr::parse_in_let_clause(false)?
         State::require_text(":")?
+        State::skip_lines()
+        let mapped_storage = ParsePath::parse_mapped_field_storage()?
         let elem = parse_ty()?
         State::skip_lines()
         State::close_delim(")")?
@@ -941,12 +934,16 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 State::skip_lines()
             } else {
                 let attrs = ParseStmt::parse_attributes()?
-                if !pattern &&
-                    len(attrs) == 0 &&
-                    len(ref fields) == 0 &&
-                    Lookahead::looks_like_mapped_clause("}}") &&
-                    let Some(mapped) = try_parse_mapped_record_body()? {
-                    return Ok(mapped)
+                if !pattern && len(attrs) == 0 && len(ref fields) == 0 &&
+                    Lookahead::at_in_let_clause() {
+                    let (.., pat, iterable) = ParseExpr::parse_in_let_clause(false)?
+                    State::require_text(":")?
+                    State::skip_lines()
+                    let mapped_storage = ParsePath::parse_mapped_field_storage()?
+                    let field = parse_ty()?
+                    State::skip_lines()
+                    State::close_delim("}}")?
+                    return Ok(TypeNode::Mapped(mapped_storage, pat, iterable, field))
                 }
                 let vis_span = State::cur_span()
                 if !pattern && State::is_text("pub") {
@@ -1156,22 +1153,4 @@ fn normalize_method_up_clauses(
         recur(si + 1)
     }
     Ok(field_mode, field_mode_span, out)
-}
-
-fn try_parse_mapped_record_body() @Parser -> new !<?TypeNode, Diagnostic> {
-    let Some(mapped_storage) = ParsePath::try_parse_mapped_storage() else {
-        return Ok(None)
-    }
-    let iterable = ParseExpr::parse_expression(
-        6,
-        ExprContext::(.{ stop_at_as: true, allow_range: true }),
-    )?
-    State::require_text("as")?
-    let pat = Pat::parse_pattern(false)?
-    State::require_text("]")?
-    State::require_text(":")?
-    let field = parse_ty()?
-    State::skip_lines()
-    State::close_delim("}}")?
-    Ok(Some(TypeNode::Mapped(mapped_storage, pat, iterable, field)))
 }

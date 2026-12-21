@@ -202,7 +202,13 @@ impl Checker<'_> {
         for (idx, param) in value_params.iter().enumerate() {
             let val = if let Some(v) = values.get(idx) {
                 v.clone()
-            } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
+            } else if let Some(
+                syntax::GenericArg::Value(def_expr)
+                | syntax::GenericArg::Angled {
+                    quote: def_expr, ..
+                },
+            ) = &param.default
+            {
                 self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
             } else {
                 return Err(nonstatic(span));
@@ -325,7 +331,10 @@ impl Checker<'_> {
             let mut vals = Vec::new();
             for arg in &angle_args {
                 match arg {
-                    syntax::GenericArg::Value(arg_expr) => {
+                    syntax::GenericArg::Value(arg_expr)
+                    | syntax::GenericArg::Angled {
+                        quote: arg_expr, ..
+                    } => {
                         vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
                     }
                     syntax::GenericArg::Type(ty_id)
@@ -376,7 +385,13 @@ impl Checker<'_> {
                 }
             }
             for (idx, param) in value_params.iter().enumerate() {
-                let val = if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.get(idx) {
+                let val = if let Some(
+                    syntax::GenericArg::Value(arg_expr)
+                    | syntax::GenericArg::Angled {
+                        quote: arg_expr, ..
+                    },
+                ) = angle_args.get(idx)
+                {
                     self.evaluate(env, slots, *arg_expr, fuel)?
                 } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
                     && let Some((sub_id, sub_path)) =
@@ -388,7 +403,23 @@ impl Checker<'_> {
                         self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
                 {
                     Value::TypeFnRef(sub_id)
-                } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
+                } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
+                    && param.bound.first().is_some_and(|&bound| {
+                        matches!(
+                            &self.ast(param.name.span.file).ty(bound).value,
+                            syntax::Type::Named(p)
+                                if p.segments.last().is_some_and(|s| s.name.value == "Type")
+                        )
+                    })
+                {
+                    Value::Type(Box::new(self.type_expr(env, *ty_id)))
+                } else if let Some(
+                    syntax::GenericArg::Value(def_expr)
+                    | syntax::GenericArg::Angled {
+                        quote: def_expr, ..
+                    },
+                ) = &param.default
+                {
                     self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
                 } else {
                     return Err(nonstatic(path.span));

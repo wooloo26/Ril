@@ -45,6 +45,7 @@ pub type GenericArg {
     ValueArg(ExprId)
     ModeArg(Storage)
     EffectArg([]Path, Span)
+    AngledArg(TypeId, ExprId, Span)
 }
 
 -- Generic parameter declaration.
@@ -426,6 +427,7 @@ pub type Expr {
     Record(?Path, []ValueField, ?ExprId)
     MappedRecord(?Path, Storage, PatternId, ExprId, ExprId)
     ArrayExpr([]ExprId)
+    ArrayComp(Mode, ?Span, PatternId, ExprId, ExprId)
     TupleExpr([]ExprId)
     MappedTuple(PatternId, ExprId, ExprId)
     MapExpr([](ExprId, ExprId))
@@ -434,6 +436,7 @@ pub type Expr {
     MetaBlock([]Name, ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
     RecurLoop(bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
+    RecurIn(Mode, ?Span, PatternId, ExprId, LoopSpec, ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)
     GuardMatch(bool, []GuardArm, []StmtId)

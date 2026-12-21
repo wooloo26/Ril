@@ -159,19 +159,33 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             let docs = print_expr_items(items)
             Context::delimited_list("[", "]", ref docs, (sp.start, sp.end))
         }
+        Expr::ArrayComp(mode, _, pattern, source, body) -> {
+            let mut parts: []DocId = [Context::text("[in(let ")]
+            if let Some(m) = Ids::mode_as_str(mode) {
+                Array::push(mut parts, Context::text(m))
+                Array::push(mut parts, Context::text(" "))
+            }
+            Array::push(mut parts, Pat::print_pattern(pattern))
+            Array::push(mut parts, Context::text(", "))
+            Array::push(mut parts, print_expr(source))
+            Array::push(mut parts, Context::text("): "))
+            Array::push(mut parts, print_expr(body))
+            Array::push(mut parts, Context::text("]"))
+            Context::concat(ref parts)
+        }
         Expr::TupleExpr(items) -> {
             let docs = print_expr_items(items)
             Context::delimited_list("(", ")", ref docs, (sp.start, sp.end))
         }
         Expr::MappedTuple(pattern, iterable, value) -> {
-            let o = Context::text("([")
-            let it = print_expr(iterable)
-            let a = Context::text(" as ")
+            let o = Context::text("(in(let ")
             let pat = Pat::print_pattern(pattern)
-            let rb = Context::text("]: ")
+            let sep = Context::text(", ")
+            let it = print_expr(iterable)
+            let rb = Context::text("): ")
             let v = print_expr(value)
             let c = Context::text(")")
-            Context::concat([o, it, a, pat, rb, v, c])
+            Context::concat([o, pat, sep, it, rb, v, c])
         }
         Expr::MapExpr(entries) -> print_map_expr(entries, sp)
         Expr::Quote(ty_id) -> {
@@ -211,6 +225,14 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             body,
             exit,
         ) -> Control::print_recur_loop(allow_diverge, inits, spec, (body, exit))
+        Expr::RecurIn(
+            mode,
+            _,
+            pattern,
+            source,
+            spec,
+            body,
+        ) -> Control::print_recur_in(mode, pattern, source, spec, body)
         Expr::RecurJump(args) -> Control::print_recur_jump(args, sp)
         Expr::MatchExpr(
             is_meta,
@@ -476,16 +498,15 @@ fn print_mapped_record_expr(spec: MappedRecSpec) @Fmt -> DocId {
         Some(p) -> Ty::print_path(p)
         None -> Docs::EMPTY
     }
-    let o = Context::text(".{{ ")
-    let st = Ty::print_storage(spec.storage, true)
-    let lb = Context::text("[")
-    let it = print_expr(spec.iterable)
-    let a = Context::text(" as ")
+    let o = Context::text(".{{ in(let ")
     let pat = Pat::print_pattern(spec.pattern)
-    let rb = Context::text("]: ")
+    let sep = Context::text(", ")
+    let it = print_expr(spec.iterable)
+    let rb = Context::text("): ")
+    let st = Ty::print_storage(spec.storage, true)
     let v = print_expr(spec.value)
     let c = Context::text(" }}")
-    Context::concat([prefix, o, st, lb, it, a, pat, rb, v, c])
+    Context::concat([prefix, o, pat, sep, it, rb, st, v, c])
 }
 
 fn print_expr_items(via items: []ExprId) @Fmt -> new []SpannedDoc {

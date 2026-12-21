@@ -5,7 +5,7 @@ use pkg/ast/arena
 use pkg/ast/arena::(Ast, AstLen)
 use pkg/ast/ids::(ExprId, Mode, Name, PatternId, Spanned, StmtId, TypeId)
 use pkg/ast/ids
-use pkg/ast/nodes::(Expr, Pattern, Stmt, TypeNode)
+use pkg/ast/nodes::(Expr, GenericArg, Pattern, Stmt, TypeNode)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
@@ -72,6 +72,22 @@ pub let type AstCheckpoint(.{
     recover: bool,
 })
 
+-- Saved cursor-only snapshot (preserves allocated AST arena nodes).
+pub let type CursorCheckpoint(.{
+    pos: int,
+    last: Span,
+    delimiters: int,
+    diagnostics: int,
+    recover: bool,
+})
+
+-- Memoized dual-parse result for an angled generic argument at a token position.
+pub let type AngledArgEntry(.{
+    arg: GenericArg,
+    end_pos: int,
+    end_last: Span,
+})
+
 -- Result of parsing with error recovery enabled.
 pub type ParseOutput = .{
     ast: Ast,
@@ -103,6 +119,10 @@ pub eff Parser {
     fn checkpoint() -> AstCheckpoint
     fn commit(cp: AstCheckpoint) -> ()
     fn rollback(cp: AstCheckpoint) -> ()
+    fn cursor_checkpoint() -> CursorCheckpoint
+    fn rewind_cursor(cp: CursorCheckpoint) -> ()
+    fn get_angled_arg_memo(pos: int) -> new ?AngledArgEntry
+    fn set_angled_arg_memo(pos: int, entry: AngledArgEntry) -> ()
     fn add_expr(span: Span, value: Expr) -> ExprId
     fn add_ty(span: Span, value: TypeNode) -> TypeId
     fn add_pattern(span: Span, value: Pattern) -> PatternId
@@ -137,6 +157,10 @@ pub type ParserHandle = .{
     fn checkpoint() &up(^mut) -> AstCheckpoint,
     fn commit(cp: AstCheckpoint) &up(^mut) -> (),
     fn rollback(cp: AstCheckpoint) &up(^mut) -> (),
+    fn cursor_checkpoint() &up(^mut) -> CursorCheckpoint,
+    fn rewind_cursor(cp: CursorCheckpoint) &up(^mut) -> (),
+    fn get_angled_arg_memo(pos: int) &up(ref) -> new ?AngledArgEntry,
+    fn set_angled_arg_memo(pos: int, entry: AngledArgEntry) &up(^mut) -> (),
     fn add_expr(span: Span, value: Expr) &up(^mut) -> ExprId,
     fn add_ty(span: Span, value: TypeNode) &up(^mut) -> TypeId,
     fn add_pattern(span: Span, value: Pattern) &up(^mut) -> PatternId,
@@ -178,6 +202,7 @@ pub fn new_parser(
         recover,
         allow_record_field_vis: false,
         diagnostics: [],
+        angled_arg_memo: [:],
     }
     ParserHandle.{
         source: ref \-> st.source,
@@ -203,6 +228,12 @@ pub fn new_parser(
         checkpoint: ^mut do_checkpoint,
         commit: ^mut \cp -> st.recover = cp.recover,
         rollback: ^mut do_rollback,
+        cursor_checkpoint: ^mut do_cursor_checkpoint,
+        rewind_cursor: ^mut do_rewind_cursor,
+        get_angled_arg_memo: ref \pos -> st.angled_arg_memo?[pos],
+        set_angled_arg_memo: ^mut \pos, entry -> {
+            st.angled_arg_memo[pos] = entry
+        },
         add_expr: ^mut \span, value -> Arena::add_expr(mut st.ast, span, value),
         add_ty: ^mut \span, value -> Arena::add_ty(mut st.ast, span, value),
         add_pattern: ^mut \span, value -> Arena::add_pattern(mut st.ast, span, value),
@@ -226,6 +257,7 @@ where
         var recover: bool,
         var allow_record_field_vis: bool,
         mut diagnostics: []Diagnostic,
+        mut angled_arg_memo: [int: AngledArgEntry],
     }
 
     fn get_top_delimiter() &up(ref st) -> new ?Delimiter {
@@ -259,6 +291,27 @@ where
         Arena::truncate(mut st.ast, cp.ast)
         pop_to_len(mut st.diagnostics, cp.diagnostics)
         st.recover = cp.recover
+        Map::clear(mut st.angled_arg_memo)
+    }
+
+    fn do_cursor_checkpoint() &up(mut st) -> CursorCheckpoint {
+        let prev_recover = st.recover
+        st.recover = false
+        CursorCheckpoint::(.{
+            pos: Cursor::pos(ref st.cur),
+            last: st.last,
+            delimiters: len(ref st.delimiters),
+            diagnostics: len(ref st.diagnostics),
+            recover: prev_recover,
+        })
+    }
+
+    fn do_rewind_cursor(cp: CursorCheckpoint) &up(mut st) -> () {
+        Cursor::set_pos(mut st.cur, cp.pos)
+        st.last = cp.last
+        pop_to_len(mut st.delimiters, cp.delimiters)
+        pop_to_len(mut st.diagnostics, cp.diagnostics)
+        st.recover = cp.recover
     }
 
     fn do_finish() &up(ref st) -> new ParseOutput {
@@ -287,6 +340,26 @@ pub fn commit(cp: AstCheckpoint) @Parser -> () {
 -- Rolls back cursor, delimiters, AST arena, diagnostics, and recovery flag to `cp`.
 pub fn rollback(cp: AstCheckpoint) @Parser -> () {
     Parser::rollback(cp)
+}
+
+-- Saves a cursor-only checkpoint without truncating allocated AST arena nodes on rewind.
+pub fn cursor_checkpoint() @Parser -> CursorCheckpoint {
+    Parser::cursor_checkpoint()
+}
+
+-- Rewinds cursor, delimiters, diagnostics, and recovery flag while keeping allocated AST nodes.
+pub fn rewind_cursor(cp: CursorCheckpoint) @Parser -> () {
+    Parser::rewind_cursor(cp)
+}
+
+-- Looks up a memoized angled generic argument at token index `pos`.
+pub fn get_angled_arg_memo(pos: int) @Parser -> new ?AngledArgEntry {
+    Parser::get_angled_arg_memo(pos)
+}
+
+-- Stores a memoized angled generic argument at token index `pos`.
+pub fn set_angled_arg_memo(pos: int, entry: AngledArgEntry) @Parser -> () {
+    Parser::set_angled_arg_memo(pos, entry)
 }
 
 -- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.

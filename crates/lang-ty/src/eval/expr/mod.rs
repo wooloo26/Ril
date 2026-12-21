@@ -596,6 +596,65 @@ impl Checker<'_> {
             Expr::Range { .. } | Expr::With { .. } => Err(nonstatic(span)),
             Expr::Tuple(items) => self.eval_list(env, slots, items, fuel).map(Value::Tuple),
             Expr::Array(items) => self.eval_list(env, slots, items, fuel).map(Value::Array),
+            Expr::RecurIn {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                let items = self.eval_in_source_items(env, slots, *source, fuel)?;
+                let outer_keys: std::collections::HashSet<_> =
+                    slots.locals.keys().copied().collect();
+                for item in items {
+                    fuel.step(span)?;
+                    let mut local = env.clone();
+                    if !self.bind_pattern_value(
+                        &mut local,
+                        slots,
+                        *pattern,
+                        &(item, None),
+                        *mode,
+                    )? {
+                        slots.locals.retain(|k, _| outer_keys.contains(k));
+                        return Err(defect(span, "irrefutable 'in(let ...)' pattern failed"));
+                    }
+                    let res = self.evaluate(&mut local, slots, *body, fuel);
+                    slots.locals.retain(|k, _| outer_keys.contains(k));
+                    res?;
+                }
+                Ok(Value::Unit)
+            }
+            Expr::ArrayComp {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                let items = self.eval_in_source_items(env, slots, *source, fuel)?;
+                let outer_keys: std::collections::HashSet<_> =
+                    slots.locals.keys().copied().collect();
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    fuel.step(span)?;
+                    let mut local = env.clone();
+                    if !self.bind_pattern_value(
+                        &mut local,
+                        slots,
+                        *pattern,
+                        &(item, None),
+                        *mode,
+                    )? {
+                        slots.locals.retain(|k, _| outer_keys.contains(k));
+                        return Err(defect(span, "irrefutable 'in(let ...)' pattern failed"));
+                    }
+                    let res = self.evaluate(&mut local, slots, *body, fuel);
+                    slots.locals.retain(|k, _| outer_keys.contains(k));
+                    out.push(res?);
+                }
+                Ok(Value::Array(out))
+            }
             Expr::Map(entries) => {
                 let mut map = Vec::new();
                 for &(key, value) in entries {
@@ -748,6 +807,66 @@ impl Checker<'_> {
             .iter()
             .map(|&id| self.evaluate(env, slots, id, fuel))
             .collect()
+    }
+
+    fn eval_in_source_items(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        source: ExprId,
+        fuel: &mut Budget,
+    ) -> Eval<Vec<Value>> {
+        let ast = self.ast(env.ctx.file);
+        let source_span = ast.expr(source).span;
+        if let Expr::Range {
+            start: Some(s),
+            end: Some(e),
+            inclusive,
+        } = ast.expr(source).value
+        {
+            let Value::Int(lo) = self.evaluate(env, slots, s, fuel)? else {
+                return Err(nonstatic(source_span));
+            };
+            let Value::Int(hi) = self.evaluate(env, slots, e, fuel)? else {
+                return Err(nonstatic(source_span));
+            };
+            let bonus = num_bigint::BigInt::from(i32::from(inclusive));
+            let diff = &hi - &lo + bonus;
+            if diff <= num_bigint::BigInt::from(0) {
+                return Ok(Vec::new());
+            }
+            let Some(count) = num_traits::ToPrimitive::to_usize(&diff) else {
+                return Err(Signal::Error(
+                    lang_source::diag::Code::E0811,
+                    source_span,
+                    "static iteration range exceeded evaluation budget",
+                ));
+            };
+            let mut out = Vec::with_capacity(count.min(1024));
+            for offset in 0..count {
+                fuel.step(source_span)?;
+                out.push(Value::Int(&lo + num_bigint::BigInt::from(offset)));
+            }
+            return Ok(out);
+        }
+        let is_set = self
+            .types
+            .get(&source_span)
+            .is_some_and(|t| self.normalize(t).as_set(self.hir).is_some());
+        let val = self.evaluate(env, slots, source, fuel)?;
+        match val {
+            Value::Array(items) => Ok(items),
+            Value::Bytes(bytes) => Ok(bytes
+                .into_iter()
+                .map(|b| Value::Int(num_bigint::BigInt::from(b)))
+                .collect()),
+            Value::Map(entries) if is_set => Ok(entries.into_iter().map(|(k, _)| k).collect()),
+            Value::Map(entries) => Ok(entries
+                .into_iter()
+                .map(|(k, v)| Value::Tuple(vec![k, v]))
+                .collect()),
+            _ => Err(nonstatic(source_span)),
+        }
     }
 
     pub(in crate::eval) fn eval_condition(

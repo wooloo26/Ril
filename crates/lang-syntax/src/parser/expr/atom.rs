@@ -122,69 +122,90 @@ impl Parser<'_> {
                         }
                     }
                     self.skip_lines();
-                    let mut inits = Vec::new();
-                    if !self.is("{") && !self.is("where") {
-                        loop {
-                            let started_with_paren = self.is("(");
-                            let (mode, mode_span) = self.mode_spanned(ARGUMENT);
-                            let value = self.expression(
-                                1,
-                                ExprContext {
-                                    stop_at_as: true,
-                                    allow_range: true,
-                                    ..ExprContext::default()
-                                },
-                            )?;
-                            if !self.is("as") && started_with_paren && inits.is_empty() {
-                                return Err(self.error(
-                                    Code::E0124,
-                                    self.current().span,
-                                    "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
-                                ));
-                            }
-                            self.require("as")?;
-                            self.skip_lines();
-                            let pattern = self.pattern_for_recur()?;
-                            if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
-                                return Err(self.error(
-                                    Code::E0120,
-                                    var_span,
-                                    "'var' is not allowed on recur state bindings; update state via recur(...)",
-                                ));
-                            }
-                            inits.push(RecurInit {
-                                value,
-                                mode,
-                                mode_span,
-                                pattern,
-                            });
-                            if !self.eat(",") {
-                                break;
-                            }
-                            self.skip_lines();
-                            if self.is("{") || self.is("where") {
-                                break;
+                    if self.at_in_let_clause() {
+                        if allow_diverge {
+                            return Err(self.error(
+                                Code::E0120,
+                                start,
+                                "'@diverge' is not allowed on 'recur in(let ...)' because iteration is guaranteed to terminate",
+                            ));
+                        }
+                        let (mode, mode_span, pattern, source) = self.parse_in_let_clause(true)?;
+                        let spec = self.loop_spec()?;
+                        let body = self.block()?;
+                        Expr::RecurIn {
+                            mode,
+                            mode_span,
+                            pattern,
+                            source,
+                            spec,
+                            body,
+                        }
+                    } else {
+                        let mut inits = Vec::new();
+                        if !self.is("{") && !self.is("where") {
+                            loop {
+                                let started_with_paren = self.is("(");
+                                let (mode, mode_span) = self.mode_spanned(ARGUMENT);
+                                let value = self.expression(
+                                    1,
+                                    ExprContext {
+                                        stop_at_as: true,
+                                        allow_range: true,
+                                        ..ExprContext::default()
+                                    },
+                                )?;
+                                if !self.is("as") && started_with_paren && inits.is_empty() {
+                                    return Err(self.error(
+                                        Code::E0124,
+                                        self.current().span,
+                                        "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
+                                    ));
+                                }
+                                self.require("as")?;
+                                self.skip_lines();
+                                let pattern = self.pattern_for_recur()?;
+                                if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
+                                    return Err(self.error(
+                                        Code::E0120,
+                                        var_span,
+                                        "'var' is not allowed on recur state bindings; update state via recur(...)",
+                                    ));
+                                }
+                                inits.push(RecurInit {
+                                    value,
+                                    mode,
+                                    mode_span,
+                                    pattern,
+                                });
+                                if !self.eat(",") {
+                                    break;
+                                }
+                                self.skip_lines();
+                                if self.is("{") || self.is("where") {
+                                    break;
+                                }
                             }
                         }
-                    }
-                    let spec = self.loop_spec()?;
-                    let body = self.block()?;
-                    self.continue_lines(|rest| {
-                        rest.first()
-                            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
-                    });
-                    let exit = if self.eat("else") {
-                        self.skip_lines();
-                        Some(self.block()?)
-                    } else {
-                        None
-                    };
-                    Expr::RecurLoop {
-                        allow_diverge,
-                        inits,
-                        spec,
-                        body,
-                        exit,
+                        let spec = self.loop_spec()?;
+                        let body = self.block()?;
+                        self.continue_lines(|rest| {
+                            rest.first()
+                                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+                        });
+                        let exit = if self.eat("else") {
+                            self.skip_lines();
+                            Some(self.block()?)
+                        } else {
+                            None
+                        };
+                        Expr::RecurLoop {
+                            allow_diverge,
+                            inits,
+                            spec,
+                            body,
+                            exit,
+                        }
                     }
                 }
             }
@@ -207,19 +228,10 @@ impl Parser<'_> {
             "(" => {
                 self.open("(", ")", Layout::List)?;
                 self.skip_lines();
-                if self.looks_like_mapped_clause(")") && self.eat("[") {
-                    let iterable = self.expression(
-                        1,
-                        ExprContext {
-                            stop_at_as: true,
-                            allow_range: true,
-                            ..ExprContext::default()
-                        },
-                    )?;
-                    self.require("as")?;
-                    let pattern = self.pattern(false)?;
-                    self.require("]")?;
+                if self.at_in_let_clause() {
+                    let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
                     self.require(":")?;
+                    self.skip_lines();
                     let value = self.expr()?;
                     self.skip_lines();
                     self.close(")")?;

@@ -4877,3 +4877,57 @@ fn bad(mut xs: []Box |> (\a -> len(a) > 0)) -> int {
     -- ^ E0537
     e.v
 }
+
+-- @case recur_in_push_mutation_during_iteration_e0537 compile-fail E0537
+fn bad(mut xs: []int) -> () {
+    recur in(let x, xs) {
+        if x > 0 {
+            Array::push(mut xs, x)
+            --              ^ E0537
+        }
+    }
+}
+
+-- @case recur_in_index_mutation_during_iteration_e0537 compile-fail E0537
+fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
+    recur in(let x, xs) {
+        xs[0] = x
+        -- ^ E0537
+    }
+}
+
+-- @case recur_in_linear_container_rejected_e0548 compile-fail E0548
+linear type Handle(int)
+fn bad(xs: []Handle) -> []Handle {
+    recur in(let _h, xs) {
+    --               ^ E0548
+        ()
+    }
+    xs
+}
+
+-- @case array_comp_linear_early_exit_rejected_e0625 compile-fail E0625
+linear type Token(int)
+fn make_tok(n: int) -> Token { Token::(n) }
+fn bad(flag: bool) -> new !<[]Token, str> {
+    let out = [in(let i, 0..3): {
+    --        ^ E0625
+        if flag && i == 1 {
+            return Err("stop")
+        }
+        make_tok(i)
+    }]
+    Ok(out)
+}
+
+-- @case recur_in_forbids_recur_jump_e0707 compile-fail E0707
+fn bad() -> () {
+    recur in(let i, 0..3) {
+        recur(i + 1)
+        -- ^ E0707
+    }
+}
+
+-- @case mapped_tuple_rejects_storage_mode_e0356 compile-fail E0356
+type BadTuple = (in(let _, 0..3): mut int)
+--                                    ^ E0356

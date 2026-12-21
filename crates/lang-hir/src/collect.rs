@@ -60,6 +60,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         prelude: ScopeId(0),
         resources: HashMap::new(),
         resource_paths: HashMap::new(),
+        angled_arg_kinds: HashMap::new(),
     };
     program.init_prelude();
     let units: Vec<_> = program

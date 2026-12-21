@@ -1,4 +1,5 @@
 use super::*;
+use crate::flow::HoldKind;
 
 type AliasMap<'a> = BTreeMap<Span, (DefinitionId, &'a Function)>;
 type ClosureMap = BTreeMap<Span, ClosureModes>;
@@ -752,7 +753,7 @@ impl<'p> Analyzer<'p> {
                     self.record_non_shared_downgrade(ctx, value, code, Vec::new(), argument_span);
                 }
             }
-            for (held_mode, held, held_span) in &ledger.holds {
+            for (kind, held_mode, held, held_span) in &ledger.holds {
                 if matches!(held_mode, Mode::Mut | Mode::Ref) {
                     let code = if *held_mode == Mode::Mut {
                         Code::E0523
@@ -766,7 +767,11 @@ impl<'p> Analyzer<'p> {
                             "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
                         );
                         if *held_span != span {
-                            diag = diag.with_label(*held_span, "handler hold starts here");
+                            let label = match kind {
+                                HoldKind::Handler => "handler hold starts here",
+                                HoldKind::Iteration => "iteration hold starts here",
+                            };
+                            diag = diag.with_label(*held_span, label);
                         }
                         self.error_diag(diag);
                     }
@@ -816,14 +821,41 @@ impl<'p> Analyzer<'p> {
         value_spans: &[Span],
     ) {
         for (i, ((_, mode, value), &argument_span)) in values.iter().zip(value_spans).enumerate() {
-            for conflict in ledger.hold_conflicts(value, *mode) {
-                self.check_conflict(
-                    ctx,
-                    conflict,
-                    None,
-                    argument_span,
-                    "argument authority overlaps an active handler hold",
-                );
+            for (conflict, kind, held_span) in ledger.hold_conflicts_with_kind(value, *mode) {
+                match kind {
+                    HoldKind::Iteration if matches!(mode, Mode::Mut | Mode::Shared) => {
+                        let mut diag = Diagnostic::error(
+                            Code::E0537,
+                            argument_span,
+                            "collection mutation overlaps an active iteration",
+                        );
+                        if held_span != argument_span {
+                            diag = diag.with_label(
+                                held_span,
+                                "iteration over this collection starts here",
+                            );
+                        }
+                        self.error_diag(diag);
+                    }
+                    HoldKind::Iteration => {
+                        self.check_conflict(
+                            ctx,
+                            conflict,
+                            None,
+                            argument_span,
+                            "argument authority overlaps an active iteration",
+                        );
+                    }
+                    HoldKind::Handler => {
+                        self.check_conflict(
+                            ctx,
+                            conflict,
+                            None,
+                            argument_span,
+                            "argument authority overlaps an active handler hold",
+                        );
+                    }
+                }
             }
             for (prev_idx, (_, previous_mode, previous)) in values.iter().take(i).enumerate() {
                 let prev_span = value_spans.get(prev_idx).copied();

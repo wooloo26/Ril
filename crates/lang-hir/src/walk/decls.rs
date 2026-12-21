@@ -60,12 +60,12 @@ impl Walk<'_> {
                                 }
                             }
                             for guard in &decl.guards {
-                                self.path(guard);
+                                self.guard_path(guard);
                             }
                             self.frames.pop();
                         } else {
                             for guard in &decl.guards {
-                                self.path(guard);
+                                self.guard_path(guard);
                             }
                         }
                     }
@@ -163,7 +163,7 @@ impl Walk<'_> {
                     self.ty(ty);
                 }
                 for guard in &binding.guards {
-                    self.path(guard);
+                    self.guard_path(guard);
                 }
                 self.exposure = Visibility::Private;
                 if let Some(value) = binding.value {
@@ -262,9 +262,19 @@ impl Walk<'_> {
         self.recurs = previous_recurs;
     }
 
-    pub(super) fn refinement_pred(&mut self, pred: &lang_syntax::syntax::RefinementPred) {
+    pub(super) fn refinement_pred(
+        &mut self,
+        pred: &lang_syntax::syntax::RefinementPred,
+        is_pipe_guard: bool,
+    ) {
         match pred {
-            lang_syntax::syntax::RefinementPred::Named(path) => self.path(path),
+            lang_syntax::syntax::RefinementPred::Named(path) => {
+                if is_pipe_guard {
+                    self.guard_path(path);
+                } else {
+                    self.path(path);
+                }
+            }
             lang_syntax::syntax::RefinementPred::Expr(expr) => self.expr(*expr),
             lang_syntax::syntax::RefinementPred::Lambda { param, body, .. } => {
                 self.frames.push(Frame::default());
@@ -299,11 +309,11 @@ impl Walk<'_> {
             self.ty(result);
         }
         for guard in &signature.guards {
-            self.path(guard);
+            self.guard_path(guard);
         }
         self.in_type_expr = false;
         for wp in &signature.where_proofs {
-            self.refinement_pred(&wp.pred);
+            self.refinement_pred(&wp.pred, false);
         }
         for source in &signature.result_sources {
             self.resolve_name(source);
@@ -317,7 +327,7 @@ impl Walk<'_> {
             self.ty(ty);
         }
         for guard in &parameter.guards {
-            self.path(guard);
+            self.guard_path(guard);
         }
         if let Some(value) = parameter.default {
             let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
@@ -338,10 +348,14 @@ impl Walk<'_> {
                 self.ty(bound);
             }
             for guard in &param.guards {
-                self.path(guard);
+                self.guard_path(guard);
             }
             if let Some(default) = &param.default {
-                self.argument(default);
+                let expects_value = param
+                    .name
+                    .value
+                    .starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+                self.argument_with_kind(default, Some(expects_value));
             }
         }
     }

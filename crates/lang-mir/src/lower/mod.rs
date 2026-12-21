@@ -22,7 +22,7 @@ use lang_ty::{
     self as ty, Ty, TypedProgram, Value,
     tir::{
         TirAssignOp, TirBinaryOp, TirCondItem, TirConst, TirExpr, TirExprId, TirFn, TirGuardArm,
-        TirHandler, TirMatchArm, TirMember, TirNavStep, TirPat, TirPatId, TirProgram,
+        TirHandler, TirInSource, TirMatchArm, TirMember, TirNavStep, TirPat, TirPatId, TirProgram,
         TirRecordField, TirRecurArg, TirRecurInit, TirResourceKind, TirStmt, TirStmtId,
         TirStringPart, TirUnaryOp,
     },

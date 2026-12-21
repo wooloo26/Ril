@@ -1440,6 +1440,7 @@ impl Checker<'_> {
                             let s = match d {
                                 syntax::GenericArg::Type(t) => file.ast.ty(*t).span,
                                 syntax::GenericArg::Value(e) => file.ast.expr(*e).span,
+                                syntax::GenericArg::Angled { span, .. } => *span,
                                 syntax::GenericArg::Mode(_) | syntax::GenericArg::Effect(_, _) => {
                                     continue;
                                 }

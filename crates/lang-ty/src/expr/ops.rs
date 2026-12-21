@@ -109,7 +109,10 @@ impl Checker<'_> {
                     }
                     for (arg, expected_param) in seg.arguments.iter().zip(&params) {
                         match arg {
-                            syntax::GenericArg::Value(arg_expr) => {
+                            syntax::GenericArg::Value(arg_expr)
+                            | syntax::GenericArg::Angled {
+                                quote: arg_expr, ..
+                            } => {
                                 let _ = self.expect(env, *arg_expr, expected_param);
                             }
                             syntax::GenericArg::Type(ty_id)
@@ -133,6 +136,14 @@ impl Checker<'_> {
                                         "expected value argument for static type function parameter",
                                     );
                                 }
+                            }
+                            syntax::GenericArg::Type(ty_id)
+                                if matches!(self.normalize(expected_param), Ty::TypeValue(_)) =>
+                            {
+                                let inner = self.type_expr(env, *ty_id);
+                                let actual = Ty::TypeValue(Some(Box::new(inner)));
+                                let ty_span = self.ast(env.ctx.file).ty(*ty_id).span;
+                                self.require(env, ty_span, &actual, expected_param);
                             }
                             _ => {
                                 self.error(

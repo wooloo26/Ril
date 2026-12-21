@@ -169,7 +169,8 @@ fn render_piped_type_call(
             let arg_span = match arg {
                 lang_syntax::syntax::GenericArg::Type(t) => ast.ty(*t).span,
                 lang_syntax::syntax::GenericArg::Value(e) => ast.expr(*e).span,
-                lang_syntax::syntax::GenericArg::Effect(_, s) => *s,
+                lang_syntax::syntax::GenericArg::Effect(_, s)
+                | lang_syntax::syntax::GenericArg::Angled { span: s, .. } => *s,
                 lang_syntax::syntax::GenericArg::Mode(s) => s
                     .mode_span
                     .or(s.slot_path.as_ref().map(|p| p.span))
@@ -757,4 +758,210 @@ pub(super) fn check_proof_placement(
         }
         ProofPlacement::Any => {}
     }
+}
+
+fn param_expects_type_value(
+    typed: &TypedProgram,
+    path: &lang_syntax::syntax::Path,
+    arg_idx: usize,
+) -> bool {
+    let Some(res) = typed.hir.resolve(path.span) else {
+        return false;
+    };
+    let Some(def_id) = res.definition() else {
+        return false;
+    };
+    let def = typed.hir.definition(def_id);
+    let Some(stmt) = def.stmt else {
+        return false;
+    };
+    let def_file = def.name.span.file;
+    let Some(file) = typed.hir.files().find(|f| f.id == def_file) else {
+        return false;
+    };
+    let params = match &file.ast.stmt(stmt).value.kind {
+        StmtKind::Type(decl) => match &decl.definition {
+            TypeDefinition::Function(params, _) => params.as_slice(),
+            _ => decl.generics.as_slice(),
+        },
+        StmtKind::Function(fun) => fun.generics.as_slice(),
+        StmtKind::Effect { generics, .. } => generics.as_slice(),
+        _ => return false,
+    };
+    let check_param = |p: &lang_syntax::syntax::GenericParam| {
+        p.name
+            .value
+            .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && p.bound.first().is_some_and(|&bound| {
+                matches!(
+                    &file.ast.ty(bound).value,
+                    Type::Named(bpath)
+                        if bpath.segments.last().is_some_and(|seg| seg.name.value == "Type")
+                )
+            })
+    };
+    // Check direct position; also handle `|>` guard +1 subject shift when present.
+    params.get(arg_idx).is_some_and(check_param)
+        || (params.get(arg_idx + 1).is_some_and(check_param)
+            && params.first().is_some_and(|p| {
+                p.name
+                    .value
+                    .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            }))
+}
+
+pub(super) fn check_nested_angle_generic_args(ctx: &mut LintContext<'_>, env: TypedEnv<'_>) {
+    if !ctx.may_fire(&registry::NESTED_ANGLE_GENERIC_ARG) {
+        return;
+    }
+    struct NestedAngleVisitor<'a, 'b> {
+        ctx: &'a mut LintContext<'b>,
+        env: TypedEnv<'a>,
+        seen: std::collections::HashSet<Span>,
+    }
+    impl<'ast> lang_syntax::visit::AstVisitor<'ast> for NestedAngleVisitor<'_, '_> {
+        fn visit_path(&mut self, ast: &'ast Ast, path: &'ast lang_syntax::syntax::Path) {
+            if !self.ctx.is_in_pruned_meta_branch(path.span) {
+                for seg in &path.segments {
+                    for (arg_idx, arg) in seg.arguments.iter().enumerate() {
+                        self.check_arg(ast, path, arg_idx, arg);
+                    }
+                }
+            }
+            lang_syntax::visit::walk_path(self, ast, path);
+        }
+    }
+    impl NestedAngleVisitor<'_, '_> {
+        fn check_arg(
+            &mut self,
+            ast: &Ast,
+            path: &lang_syntax::syntax::Path,
+            arg_idx: usize,
+            arg: &lang_syntax::syntax::GenericArg,
+        ) {
+            let TypedEnv {
+                typed,
+                file_id,
+                src,
+                ..
+            } = self.env;
+            enum Kind {
+                Quote { outer: Span, inner: Span },
+                Unquote { outer: Span },
+            }
+            let found = match arg {
+                lang_syntax::syntax::GenericArg::Value(expr_id) => {
+                    let sp = ast.expr(*expr_id);
+                    if let Expr::Quote(inner_ty) = sp.value
+                        && !matches!(ast.ty(inner_ty).value, Type::Unquote(_))
+                    {
+                        Some(Kind::Quote {
+                            outer: sp.span,
+                            inner: ast.ty(inner_ty).span,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                lang_syntax::syntax::GenericArg::Type(ty_id) => {
+                    let sp = ast.ty(*ty_id);
+                    if let Type::Unquote(inner_expr) = sp.value
+                        && !matches!(ast.expr(inner_expr).value, Expr::Quote(_))
+                    {
+                        Some(Kind::Unquote { outer: sp.span })
+                    } else {
+                        None
+                    }
+                }
+                lang_syntax::syntax::GenericArg::Angled {
+                    unquote,
+                    quote,
+                    span,
+                } => match typed.hir.angled_arg_kind(*span) {
+                    Some(lang_hir::AngledKind::Quote) => {
+                        if let Expr::Quote(inner_ty) = ast.expr(*quote).value
+                            && !matches!(ast.ty(inner_ty).value, Type::Unquote(_))
+                        {
+                            Some(Kind::Quote {
+                                outer: *span,
+                                inner: ast.ty(inner_ty).span,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => {
+                        if let Type::Unquote(inner_expr) = ast.ty(*unquote).value
+                            && !matches!(ast.expr(inner_expr).value, Expr::Quote(_))
+                        {
+                            Some(Kind::Unquote { outer: *span })
+                        } else {
+                            None
+                        }
+                    }
+                },
+                lang_syntax::syntax::GenericArg::Mode(_)
+                | lang_syntax::syntax::GenericArg::Effect(..) => None,
+            };
+            match found {
+                Some(Kind::Quote { outer, inner }) => {
+                    if !self.seen.insert(outer) {
+                        return;
+                    }
+                    if param_expects_type_value(typed, path, arg_idx)
+                        && let Some(inner_src) = src.get(inner.start..inner.end)
+                    {
+                        let fix = Fix {
+                            id: format!("nested_angle_generic_arg:{}:{}", file_id.0, outer.start),
+                            title: format!("Replace `<{inner_src}>` with bare type `{inner_src}`"),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(outer, inner_src.to_owned())],
+                            delta: None,
+                        };
+                        self.ctx
+                            .report(
+                                &registry::NESTED_ANGLE_GENERIC_ARG,
+                                outer,
+                                format!(
+                                    "nested `<{inner_src}>` inside generic argument list is unnecessary; this parameter accepts bare type `{inner_src}` directly"
+                                ),
+                            )
+                            .with_fix(fix);
+                    } else {
+                        self.ctx
+                            .report(
+                                &registry::NESTED_ANGLE_GENERIC_ARG,
+                                outer,
+                                "nested `<...>` inside generic argument list obscures whether a type or `Type<T>` value is passed",
+                            )
+                            .with_help("bind `meta let TY = <...>` and pass `TY` cleanly");
+                    }
+                }
+                Some(Kind::Unquote { outer }) => {
+                    if !self.seen.insert(outer) {
+                        return;
+                    }
+                    self.ctx
+                        .report(
+                            &registry::NESTED_ANGLE_GENERIC_ARG,
+                            outer,
+                            "nested `<...>` unquote inside generic argument list obscures whether a type or `Type<T>` value is passed",
+                        )
+                        .with_help(
+                            "bind `type Elem = <...>` (or use the enclosing type parameter directly, or `?<...>` / `[]<...>` shorthand)",
+                        );
+                }
+                None => {}
+            }
+        }
+    }
+    let mut visitor = NestedAngleVisitor {
+        ctx,
+        env,
+        seen: std::collections::HashSet::new(),
+    };
+    lang_syntax::visit::walk_ast(&mut visitor, env.ast);
 }

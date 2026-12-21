@@ -193,73 +193,21 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(Type::Unit);
         }
-        // Check for type-level tuple comprehension `([S as pat]: Elem)` before `has_expr_op` prescan.
-        if !pattern && self.looks_like_mapped_clause(")") {
-            let cp = self.checkpoint();
-            if let Ok(mut mapped_storage) = self.storage(true) {
-                let mut exprs = Vec::new();
-                while !self.is("[") && exprs.len() < 2 {
-                    if mapped_storage.mode == Mode::Plain {
-                        let (m, ms) =
-                            self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
-                        if m != Mode::Plain {
-                            mapped_storage.mode = m;
-                            mapped_storage.mode_span = ms;
-                            continue;
-                        }
-                    }
-                    if matches!(
-                        self.current().kind,
-                        Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-                    ) {
-                        if let Ok(expr) = self.mapped_mode_expr() {
-                            exprs.push(expr);
-                        } else {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if self.eat("[") {
-                    self.commit(cp);
-                    match exprs.as_slice() {
-                        [only] => {
-                            if mapped_storage.mode_path.is_some() {
-                                mapped_storage.slot_path = mapped_storage.mode_path.take();
-                            }
-                            mapped_storage.access_expr = Some(*only);
-                        }
-                        [first, second] => {
-                            mapped_storage.slot_expr = Some(*first);
-                            mapped_storage.access_expr = Some(*second);
-                        }
-                        _ => {}
-                    }
-                    let iterable = self.expression(
-                        1,
-                        ExprContext {
-                            stop_at_as: true,
-                            allow_range: true,
-                            ..ExprContext::default()
-                        },
-                    )?;
-                    self.require("as")?;
-                    let pat = self.pattern(false)?;
-                    self.require("]")?;
-                    self.require(":")?;
-                    let elem = self.ty()?;
-                    self.skip_lines();
-                    self.close(")")?;
-                    return Ok(Type::MappedTuple {
-                        storage: mapped_storage,
-                        pattern: pat,
-                        iterable,
-                        elem,
-                    });
-                }
-            }
-            self.rollback(cp);
+        // Check for type-level tuple comprehension `(in(let pat, iter): Elem)` before `has_expr_op` prescan.
+        if !pattern && self.at_in_let_clause() {
+            let (_, _, pat, iterable) = self.parse_in_let_clause(false)?;
+            self.require(":")?;
+            self.skip_lines();
+            let mapped_storage = self.parse_mapped_field_storage()?;
+            let elem = self.ty()?;
+            self.skip_lines();
+            self.close(")")?;
+            return Ok(Type::MappedTuple {
+                storage: mapped_storage,
+                pattern: pat,
+                iterable,
+                elem,
+            });
         }
         // Depth-0 prescan inside `(...)` to distinguish:
         // - Tuple (contains depth-0 `,`)

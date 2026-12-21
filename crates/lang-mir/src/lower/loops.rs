@@ -430,4 +430,164 @@ impl Builder<'_, '_> {
         self.terminate(Terminator::Jump(target.header, jump_args));
         Ok(())
     }
+
+    pub(super) fn in_loop(
+        &mut self,
+        source: &TirInSource,
+        pattern: TirPatId,
+        body: TirExprId,
+        collect_f64: Option<bool>,
+    ) -> Result<Register> {
+        enum SourceKind {
+            Range { inclusive: bool },
+            Array(Register),
+            FloatArray(Register),
+            Bytes(Register),
+            Map(Register),
+            Set(Register),
+        }
+
+        let (start_reg, end_reg, kind) = match source {
+            TirInSource::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let lo = self.expr(*start)?;
+                let hi = self.expr(*end)?;
+                (
+                    lo,
+                    hi,
+                    SourceKind::Range {
+                        inclusive: *inclusive,
+                    },
+                )
+            }
+            TirInSource::Array(src) => {
+                let is_f64 = self.is_f64_array_expr(*src);
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (
+                    zero,
+                    len_reg,
+                    if is_f64 {
+                        SourceKind::FloatArray(coll)
+                    } else {
+                        SourceKind::Array(coll)
+                    },
+                )
+            }
+            TirInSource::FloatArray(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, SourceKind::FloatArray(coll))
+            }
+            TirInSource::Bytes(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, SourceKind::Bytes(coll))
+            }
+            TirInSource::Map(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, SourceKind::Map(coll))
+            }
+            TirInSource::Set(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, SourceKind::Set(coll))
+            }
+        };
+
+        let out_reg = collect_f64.map(|is_f64| {
+            self.runtime(
+                if is_f64 {
+                    RuntimeOp::F64ArrayNew
+                } else {
+                    RuntimeOp::ArrayNew
+                },
+                Vec::new(),
+            )
+        });
+
+        let before = self.locals.clone();
+        let names: Vec<_> = before.keys().copied().collect();
+        let header = self.block(1 + names.len());
+        self.terminate(Terminator::Jump(
+            header,
+            std::iter::once(start_reg)
+                .chain(before.values().copied())
+                .collect(),
+        ));
+        self.current = Some(header);
+        let mut incoming = self.params(header).into_iter();
+        let idx_reg = incoming
+            .next()
+            .unwrap_or_else(|| lang_source::ice!("missing loop index parameter"));
+        for (&name, value) in names.iter().zip(incoming) {
+            self.locals.insert(name, value);
+        }
+        let header_locals = self.locals.clone();
+
+        let cmp_op = match kind {
+            SourceKind::Range { inclusive: true } => IntBinOp::Le,
+            _ => IntBinOp::Lt,
+        };
+        let cond = self.instruction(Instruction::IntBinOp {
+            op: cmp_op,
+            left: idx_reg,
+            right: end_reg,
+        });
+        let body_block = self.block(0);
+        let exit_block = self.block(0);
+        self.terminate(Terminator::Branch {
+            condition: cond,
+            yes: body_block,
+            no: exit_block,
+        });
+
+        self.current = Some(body_block);
+        let elem_reg = match kind {
+            SourceKind::Range { .. } => idx_reg,
+            SourceKind::Array(coll) => self.runtime(RuntimeOp::ArrayGet, vec![coll, idx_reg]),
+            SourceKind::FloatArray(coll) => {
+                let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![coll, idx_reg]);
+                self.instruction(Instruction::BoxF64(raw))
+            }
+            SourceKind::Bytes(coll) => self.runtime(RuntimeOp::Load, vec![coll, idx_reg]),
+            SourceKind::Map(coll) => self.runtime(RuntimeOp::IterAt, vec![coll, idx_reg]),
+            SourceKind::Set(coll) => self.runtime(RuntimeOp::MapKeyAt, vec![coll, idx_reg]),
+        };
+        self.bind(pattern, elem_reg)?;
+        let val_reg = self.expr(body)?;
+        if self.current.is_some() {
+            if let Some(out) = out_reg {
+                if collect_f64 == Some(true) {
+                    let raw = self.instruction(Instruction::UnboxF64(val_reg));
+                    self.runtime(RuntimeOp::F64ArrayPush, vec![out, raw]);
+                } else {
+                    self.runtime(RuntimeOp::Append, vec![out, val_reg]);
+                }
+            }
+            let one = self.integer("1");
+            let next_idx = self.instruction(Instruction::IntBinOp {
+                op: IntBinOp::Add,
+                left: idx_reg,
+                right: one,
+            });
+            let jump_args: Vec<Register> = std::iter::once(next_idx)
+                .chain(names.iter().filter_map(|id| self.locals.get(id).copied()))
+                .collect();
+            self.terminate(Terminator::Jump(header, jump_args));
+        }
+
+        self.current = Some(exit_block);
+        self.locals = header_locals;
+        Ok(out_reg.unwrap_or_else(|| self.unit()))
+    }
 }

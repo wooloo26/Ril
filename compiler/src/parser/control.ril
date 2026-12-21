@@ -39,7 +39,7 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
 pkg fn parse_recur_expr() @Parser -> new !<Expr, Diagnostic> {
-    let _ = State::bump_span()
+    let start = State::bump_span()
     if State::tight_text("(") {
         let _ = State::open_delim("(", ")", Layout::List)?
         let args = State::parse_list(")", \-> {
@@ -87,6 +87,19 @@ pkg fn parse_recur_expr() @Parser -> new !<Expr, Diagnostic> {
         }
     }
     State::skip_lines()
+    if Lookahead::at_in_let_clause() {
+        if allow_diverge {
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "'@diverge' is not allowed on 'recur in(let ...)' because iteration is guaranteed to terminate",
+            ))
+        }
+        let (mode, mode_span, pat, source) = ParseExpr::parse_in_let_clause(true)?
+        let spec = parse_loop_spec()?
+        let body = parse_block()?
+        return Ok(Expr::RecurIn(mode, mode_span, pat, source, spec, body))
+    }
     let mut inits: []RecurInit = []
     if !State::is_text("{{") && !State::is_text("where") {
         recur @diverge {

@@ -301,6 +301,12 @@ fn hash_generic_arg(via ast: Ast, mut h: Hasher, arg: GenericArg) -> () {
             hash_paths(ast, mut h, paths)
             mix_span(mut h, sp)
         }
+        GenericArg::AngledArg(unq, quote, sp) -> {
+            mix(mut h, 5)
+            hash_ty(ast, mut h, unq)
+            hash_expr(ast, mut h, quote)
+            mix_span(mut h, sp)
+        }
     }
 }
 
@@ -1012,6 +1018,13 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix(mut h, 22)
             hash_exprs(ast, mut h, xs)
         }
+        Expr::ArrayComp(mode, _, pat, source, body) -> {
+            mix(mut h, 38)
+            mix_mode(mut h, mode)
+            hash_pat(ast, mut h, pat)
+            hash_expr(ast, mut h, source)
+            hash_expr(ast, mut h, body)
+        }
         Expr::TupleExpr(xs) -> {
             mix(mut h, 23)
             hash_exprs(ast, mut h, xs)
@@ -1071,6 +1084,15 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             hash_stmts(ast, mut h, spec.helpers)
             hash_expr(ast, mut h, body)
             hash_opt_expr(ast, mut h, exit)
+        }
+        Expr::RecurIn(mode, _, pat, source, spec, body) -> {
+            mix(mut h, 39)
+            mix_mode(mut h, mode)
+            hash_pat(ast, mut h, pat)
+            hash_expr(ast, mut h, source)
+            hash_where_proofs(ast, mut h, spec.invariants)
+            hash_stmts(ast, mut h, spec.helpers)
+            hash_expr(ast, mut h, body)
         }
         Expr::RecurJump(args) -> {
             mix(mut h, 31)

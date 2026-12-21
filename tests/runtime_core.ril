@@ -2771,3 +2771,123 @@ fn main() -> () {
     let lens = Array::map([[1, 2], [3, 4, 5]], len<[]int>)
     assert(lens == [2, 3])
 }
+
+-- @case in_generator_recur_in_and_array_comp_all_sources run-pass
+fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
+    [in(let x, xs): x * 2]
+}
+
+fn fixed_triple(xs: [3]int) -> new [3]int {
+    [in(let x, xs): x + 1]
+}
+
+fn unknown_sign_range(n: int) -> []int {
+    let ys = [in(let i, 0..n): i]
+    assert(len(ys) >= 0)
+    ys
+}
+
+fn check_elem_pos(xs: [](int |> Positive)) -> int {
+    var sum = 0
+    recur in(let x, xs) {
+        let p: int |> Positive = x
+        sum += p
+    }
+    sum
+}
+
+fn check_all_pos(xs: []int |> All<Positive>) -> int {
+    var sum = 0
+    recur in(let x, xs) {
+        let p: int |> Positive = x
+        sum += p
+    }
+    sum
+}
+
+meta fn meta_squares(n: int) -> []int {
+    [in(let i, 0..n): i * i]
+}
+
+meta fn meta_sum_bytes(b: bytes) -> int {
+    var s = 0
+    recur in(let x, b) {
+        s += x
+    }
+    s
+}
+
+meta let META_SQ = meta_squares(4)
+meta let META_BSUM = meta_sum_bytes(bytes"ABC")
+
+fn main() -> () {
+    assert(META_SQ == [0, 1, 4, 9])
+    assert(META_BSUM == 65 + 66 + 67)
+
+    -- Bounded ranges (exclusive, inclusive, negative/empty)
+    var rsum = 0
+    recur in(let i, 0..5) {
+        rsum += i
+    }
+    assert(rsum == 10)
+    var inc_sum = 0
+    recur in(let i, 1..=4) {
+        inc_sum += i
+    }
+    assert(inc_sum == 10)
+    var empty_sum = 0
+    recur in(let i, 5..2) {
+        empty_sum += i
+    }
+    assert(empty_sum == 0)
+    assert([in(let i, 5..2): i] == [])
+    assert(unknown_sign_range(-3) == [])
+    assert(unknown_sign_range(3) == [0, 1, 2])
+
+    -- Arrays (int, f64, SameLen, [3]int, All<Positive>)
+    let xs = [1, 2, 3]
+    let pos_xs: [](int |> Positive) = [1, 2, 3]
+    let empty_all: []int |> All<Positive> = []
+    assert(double_same_len(xs) == [2, 4, 6])
+    assert(fixed_triple(xs) == [2, 3, 4])
+    assert(check_elem_pos(pos_xs) == 6)
+    assert(check_all_pos(empty_all) == 0)
+
+    let fs: []f64 = [1.5, 2.5, 3.0]
+    var fsum = 0.0
+    recur in(let f, fs) {
+        fsum += f
+    }
+    assert(fsum == 7.0)
+    let f2: []f64 = [in(let f, fs): f * 2.0]
+    assert(f2 == [3.0, 5.0, 6.0])
+
+    -- Bytes (proving 0..=255)
+    let bs = bytes"hi"
+    let b_arr = [in(let b, bs): b]
+    assert(b_arr == [104, 105])
+
+    -- Map (proving KeyIn(k, m))
+    let m = ["a": 10, "b": 20]
+    var msum = 0
+    recur in(let (k, v), m) {
+        assert(m[k] == v)
+        msum += v
+    }
+    assert(msum == 30)
+    assert([in(let (k, v), m): "{k}={v}"] == ["a=10", "b=20"])
+
+    -- Set (zero-tuple MapKeyAt + proving KeyIn(k, s))
+    let s = Set::from_array(["x", "y"])
+    let mut seen: []str = []
+    recur in(let k, s) {
+        assert(in(k, s))
+        Array::push(mut seen, k)
+    }
+    assert(seen == ["x", "y"])
+    assert([in(let k, s): "{k}!"] == ["x!", "y!"])
+
+    -- Ambiguity immunity: map literal with `in(v, target)` key vs comprehension
+    let map_with_in_key = [in(2, 0..10): 99]
+    assert(map_with_in_key?[true] == Some(99))
+}

@@ -288,6 +288,11 @@ pub enum TirExpr {
         body: TirExprId,
         exit: Option<TirExprId>,
     },
+    RecurIn {
+        source: TirInSource,
+        pattern: TirPatId,
+        body: TirExprId,
+    },
     RecurJump {
         args: Vec<TirRecurArg>,
     },
@@ -316,6 +321,12 @@ pub enum TirExpr {
     },
     Tuple(Vec<TirExprId>),
     Array(Vec<TirExprId>),
+    ArrayComp {
+        source: TirInSource,
+        pattern: TirPatId,
+        body: TirExprId,
+        elem_is_f64: bool,
+    },
     Map(Vec<(TirExprId, TirExprId)>),
     Range {
         start: Option<TirExprId>,
@@ -346,6 +357,20 @@ pub enum TirExpr {
     },
     Interpolated(Vec<TirStringPart>),
     Unsupported,
+}
+
+#[derive(Clone, Debug)]
+pub enum TirInSource {
+    Range {
+        start: TirExprId,
+        end: TirExprId,
+        inclusive: bool,
+    },
+    Array(TirExprId),
+    FloatArray(TirExprId),
+    Bytes(TirExprId),
+    Map(TirExprId),
+    Set(TirExprId),
 }
 
 #[derive(Clone, Debug)]
