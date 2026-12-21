@@ -56,9 +56,7 @@ pkg fn parse_path(
                 let after_nl = State::skip_newlines_from(Parser::pos())
                 let is_cc = State::is_token_kind_at(after_nl, Kind::ColonColon)
                 let stop_after = match State::token_at(after_nl + 1) {
-                    Some(t) ->
-                        t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
-                            t.kind == Kind::Ident(IdentKind::Wildcard)
+                    Some(t) -> t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket
                     None -> false
                 }
                 if is_cc && stop_after {
@@ -291,26 +289,24 @@ fn parse_mapped_mode_expr() @Parser -> new !<ExprId, Diagnostic> {
     recur @diverge {
         if State::at_kind(Kind::Dot) {
             let _ = State::bump_span()
-            let (first, second) = ParseExpr::parse_members(false)?
-            let first_end = ParseExpr::member_span(first, Parser::last())
-            node =
-                Parser::add_expr(
-                    Spans::join(start, first_end),
-                    Expr::MemberExpr(node, first, false),
-                )
-            if let Some(sec) = second {
+            if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                node = Parser::add_expr(State::join_last(start), Expr::Raw(node, false))
+            } else {
+                let (first, second) = ParseExpr::parse_members(false)?
+                let first_end = ParseExpr::member_span(first, Parser::last())
                 node =
                     Parser::add_expr(
-                        State::join_last(start),
-                        Expr::MemberExpr(node, sec, false),
+                        Spans::join(start, first_end),
+                        Expr::MemberExpr(node, first, false),
                     )
+                if let Some(sec) = second {
+                    node =
+                        Parser::add_expr(
+                            State::join_last(start),
+                            Expr::MemberExpr(node, sec, false),
+                        )
+                }
             }
-            recur()
-        }
-        if State::tight_kind(Kind::ColonColon) &&
-            State::at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard)) {
-            State::bump_tokens(2)
-            node = Parser::add_expr(State::join_last(start), Expr::Raw(node))
             recur()
         }
     }
@@ -382,13 +378,13 @@ fn parse_pattern_let_storage(
                 mode_path: second_path,
                 bind_slot: true,
                 bind_mode: true,
-                ..Nodes::plain_storage()::_,
+                ..Nodes::plain_storage()._,
             })
         }
         State::rollback(cp2)
     }
     State::commit(cp)
-    Storage::(.{ mode_path: first_path, bind_mode: true, ..Nodes::plain_storage()::_ })
+    Storage::(.{ mode_path: first_path, bind_mode: true, ..Nodes::plain_storage()._ })
 }
 
 pkg fn parse_type_storage(
@@ -448,7 +444,7 @@ pkg fn parse_type_storage(
         mode_path,
         keyword_span: None,
         mode_span,
-        ..Nodes::plain_storage()::_,
+        ..Nodes::plain_storage()._,
     }))
 }
 

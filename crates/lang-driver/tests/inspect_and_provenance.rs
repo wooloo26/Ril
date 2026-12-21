@@ -334,7 +334,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
 type HttpClass(int) |> Between<100, 599>
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
-    let base = match c::_ {
+    let base = match c._ {
         100..=399 -> 1
         400..=599 -> 2
     }
@@ -749,7 +749,7 @@ fn tree_sum(t: Tree) -> int {
 
 fn ack(m |> Nat, n |> Nat) -> |> Nat
 where
-    Rank<m, n>
+    recur(m, n)
 {
     match {
         m == 0 -> n + 1
@@ -795,7 +795,7 @@ fn main() -> () {
         let sym = find(terminating);
         assert!(
             sym.get("may_diverge").is_none(),
-            "{terminating} must be proved terminating by function-level SCT/Rank: {sym}"
+            "{terminating} must be proved terminating by function-level SCT/measure: {sym}"
         );
         assert_eq!(
             sym["may_abort"][0]["cause"], "stack_overflow",

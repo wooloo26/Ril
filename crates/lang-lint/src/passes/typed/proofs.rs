@@ -639,10 +639,10 @@ pub(super) fn check_proof_placement(
                 return;
             }
             for wp in &fun.signature.where_proofs {
-                if wp.is_exit {
-                    continue;
-                }
-                let lang_syntax::syntax::RefinementPred::Named(path) = &wp.pred else {
+                let lang_syntax::syntax::WhereProofKind::Entry(
+                    lang_syntax::syntax::RefinementPred::Named(path),
+                ) = &wp.kind
+                else {
                     continue;
                 };
                 let Some(last_seg) = path.segments.last() else {

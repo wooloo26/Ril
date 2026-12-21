@@ -718,8 +718,30 @@ impl Checker<'_> {
             Expr::Accessor(segments) => {
                 let mut input = input.into_iter();
                 let mut value = input.next().ok_or_else(|| nonstatic(span))?;
-                for (_, member) in segments {
-                    value = self.eval_member(env, slots, member, value, span, fuel)?;
+                let mut optional = false;
+                for (safe, step) in segments {
+                    optional |= *safe;
+                    if optional {
+                        let Some(payload) = super::optional_payload(value, span)? else {
+                            return Ok(super::none());
+                        };
+                        value = payload;
+                    }
+                    value = match step {
+                        syntax::AccessorStep::Member(member) => {
+                            self.eval_member(env, slots, member, value, span, fuel)?
+                        }
+                        syntax::AccessorStep::Raw => value,
+                    };
+                    if optional
+                        && !(*safe
+                            && matches!(
+                                value,
+                                Value::Tag(ref tag, _) if tag == "Some" || tag == "None"
+                            ))
+                    {
+                        value = Value::Tag("Some".into(), vec![value]);
+                    }
                 }
                 Ok(value)
             }

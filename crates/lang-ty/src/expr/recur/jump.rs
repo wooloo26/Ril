@@ -525,7 +525,7 @@ impl Checker<'_> {
             }
         }
 
-        // Re-verify explicit loop invariants and `where Rank<...>` termination measures for the next iteration state.
+        // Re-verify explicit loop invariants and `where recur(...)` termination measures for the next iteration state.
         let post_unsat = post_env.flow.refinements.dbm.unsat;
         let mut jump_rank_ok = true;
         if (!frame.invariants.is_empty() || !frame.rank_measures.is_empty())
@@ -627,25 +627,27 @@ impl Checker<'_> {
                 if !all_nonneg || !lex_dec {
                     jump_rank_ok = false;
                     let msg = if !all_nonneg {
-                        "recur(...) jump does not keep Rank termination measure non-negative"
+                        "recur(...) jump does not keep termination measure non-negative"
                     } else {
-                        "recur(...) jump does not strictly decrease Rank termination measure"
+                        "recur(...) jump does not strictly decrease termination measure"
                     };
                     let mut diag = lang_source::diag::Diagnostic::error(Code::E0323, span, msg);
                     if !self.hir.is_stdlib_file(rspan.file) {
-                        diag = diag.with_label(*rspan, "required by this Rank clause");
+                        diag =
+                            diag.with_label(*rspan, "required by this 'where recur(...)' clause");
                     }
                     if let Some(bad_a) = failing_nonneg {
                         let goal = crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(bad_a), 0);
                         self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
-                        diag = diag
-                            .with_help("ensure the updated Rank measure stays >= 0 before jumping");
+                        diag = diag.with_help(
+                            "ensure the updated termination measure stays >= 0 before jumping",
+                        );
                     } else if let (Some(na), Some(ca)) = (next_atoms.first(), cur_atoms.first()) {
                         let goal =
                             crate::dbm::ProofPred::diff_le(Some(na.clone()), Some(ca.clone()), -1);
                         self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
                         diag = diag.with_help(
-                            "ensure at least one Rank component strictly decreases while earlier components do not grow",
+                            "ensure at least one termination measure component strictly decreases while earlier components do not grow",
                         );
                     }
                     self.diagnostics.push(diag);

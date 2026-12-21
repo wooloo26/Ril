@@ -145,10 +145,16 @@ pub type ArrayLen {
     PatternWildcard
 }
 
--- Single `where` proof clause (`where (p)` or `where exit (p)`).
+-- Kind of `where` proof or termination clause.
+pub type WhereProofKind {
+    Entry(RefinementPred)
+    Exit(RefinementPred)
+    Recur([]ExprId)
+}
+
+-- Single `where` proof clause (`where (p)`, `where -> (p)`, or `where recur(e1, ...)`).
 pub type WhereProof = .{
-    is_exit: bool,
-    pred: RefinementPred,
+    kind: WhereProofKind,
     span: Span,
 }
 
@@ -418,7 +424,7 @@ pub type Expr {
     Pipeline(ExprId, Span, Mode, ?Span, ExprId, bool)
     InExpr(ExprId, InTarget, ?Span)
     MemberExpr(ExprId, Member, bool)
-    Raw(ExprId)
+    Raw(ExprId, bool)
     Index(ExprId, ExprId, bool)
     RangeExpr(?ExprId, ?ExprId, bool)
     Call(ExprId, []Argument)
@@ -440,11 +446,17 @@ pub type Expr {
     RecurIn(Mode, ?Span, PatternId, ExprId, LoopSpec, ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)
-    GuardMatch(bool, []GuardArm, []StmtId)
+    GuardMatch(bool, []GuardArm)
     Closure([]Parameter, Obligations, ExprId)
-    Accessor([](bool, Member))
+    Accessor([](bool, AccessorStep))
     TransferExpr(Transfer, ?ExprId)
     Hole
+}
+
+-- Step inside an accessor closure (`\.a`, `\._`, `\?._`).
+pub type AccessorStep {
+    MemberStep(Member)
+    RawStep
 }
 
 -- Field inside a record pattern `.{ a, b: pat }`.

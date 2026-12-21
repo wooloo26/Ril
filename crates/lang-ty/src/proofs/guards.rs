@@ -171,10 +171,13 @@ impl Checker<'_> {
     ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
         for wp in &sig.where_proofs {
-            if wp.is_exit == is_exit
-                && let syntax::RefinementPred::Named(path) = &wp.pred
+            let pred = match &wp.kind {
+                syntax::WhereProofKind::Entry(pred) if !is_exit => pred,
+                syntax::WhereProofKind::Exit(pred) if is_exit => pred,
+                _ => continue,
+            };
+            if let syntax::RefinementPred::Named(path) = pred
                 && let Some((tf_id, args)) = self.extract_where_proof(path)
-                && self.hir.intrinsic(tf_id) != Some(Intrinsic::Rank)
             {
                 out.push((tf_id, args, wp.span));
             }
@@ -188,43 +191,13 @@ impl Checker<'_> {
     ) -> Vec<(Vec<ExprId>, Span)> {
         let mut out = Vec::new();
         for wp in proofs {
-            if !wp.is_exit
-                && let syntax::RefinementPred::Named(path) = &wp.pred
-                && let Some(id) = self.hir.resolve_static_proof_guard(path)
-                && self.hir.intrinsic(id) == Some(Intrinsic::Rank)
+            if let syntax::WhereProofKind::Recur(measures) = &wp.kind
+                && !measures.is_empty()
             {
-                let measures: Vec<ExprId> = path
-                    .segments
-                    .last()
-                    .map(|s| {
-                        s.arguments
-                            .iter()
-                            .filter_map(|a| match a {
-                                syntax::GenericArg::Value(e)
-                                | syntax::GenericArg::Angled { quote: e, .. } => Some(*e),
-                                _ => None,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !measures.is_empty() {
-                    out.push((measures, wp.span));
-                }
+                out.push((measures.clone(), wp.span));
             }
         }
         out
-    }
-
-    pub(crate) fn is_rank_where_pred(&self, pred: &syntax::RefinementPred) -> bool {
-        matches!(
-            pred,
-            syntax::RefinementPred::Named(path)
-                if self
-                    .hir
-                    .resolve_static_proof_guard(path)
-                    .and_then(|id| self.hir.intrinsic(id))
-                    == Some(Intrinsic::Rank)
-        )
     }
 
     pub(super) fn where_expr_proofs_of(
@@ -234,10 +207,13 @@ impl Checker<'_> {
     ) -> Vec<(ExprId, Span)> {
         let mut out = Vec::new();
         for wp in &sig.where_proofs {
-            if wp.is_exit == is_exit
-                && let syntax::RefinementPred::Expr(expr) = wp.pred
-            {
-                out.push((expr, wp.span));
+            let pred = match &wp.kind {
+                syntax::WhereProofKind::Entry(pred) if !is_exit => pred,
+                syntax::WhereProofKind::Exit(pred) if is_exit => pred,
+                _ => continue,
+            };
+            if let syntax::RefinementPred::Expr(expr) = pred {
+                out.push((*expr, wp.span));
             }
         }
         out
@@ -368,7 +344,11 @@ impl Checker<'_> {
         // sub-places referenced by exit `where` specs) so postconditions can relate exit state to
         // call-entry state at zero runtime cost.
         if !fun.signature.guards.is_empty()
-            || fun.signature.where_proofs.iter().any(|wp| wp.is_exit)
+            || fun
+                .signature
+                .where_proofs
+                .iter()
+                .any(|wp| matches!(wp.kind, syntax::WhereProofKind::Exit(_)))
         {
             for param in &fun.signature.params {
                 if param.is_meta {
@@ -392,9 +372,7 @@ impl Checker<'_> {
             }
             let mut sub_places = Vec::new();
             for wp in &fun.signature.where_proofs {
-                if wp.is_exit
-                    && let syntax::RefinementPred::Expr(expr) = &wp.pred
-                {
+                if let syntax::WhereProofKind::Exit(syntax::RefinementPred::Expr(expr)) = &wp.kind {
                     self.collect_pre_places_in_expr(env, *expr, &mut sub_places);
                 }
             }
@@ -429,7 +407,7 @@ impl Checker<'_> {
                 self.collect_pre_places_in_expr(env, *left, out);
                 self.collect_pre_places_in_expr(env, *right, out);
             }
-            Expr::Unary { value, .. } | Expr::Raw(value) => {
+            Expr::Unary { value, .. } | Expr::Raw { base: value, .. } => {
                 self.collect_pre_places_in_expr(env, *value, out);
             }
             Expr::Call { callee, args } => {
@@ -744,7 +722,8 @@ impl Checker<'_> {
                     if let Some(p) = self.resolve_place(env, caller_expr) {
                         return Some(CallerArgRef::Place(p));
                     }
-                    if let Expr::Raw(base) = &self.ast(env.ctx.file).expr(caller_expr).value
+                    if let Expr::Raw { base, safe: false } =
+                        &self.ast(env.ctx.file).expr(caller_expr).value
                         && let Some(p) = self.resolve_place(env, *base)
                     {
                         return Some(CallerArgRef::Place(p));

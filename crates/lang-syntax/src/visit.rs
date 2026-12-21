@@ -5,10 +5,11 @@
 //! [`AstVisitor`] stays in sync automatically.
 
 use crate::syntax::{
-    Argument, ArrayLen, Ast, Binding, Condition, ConditionItem, Expr, ExprId, Function, GenericArg,
-    GenericParam, GuardArm, Handler, InTarget, LoopSpec, MatchArm, Member, Obligations, Parameter,
-    Path, Pattern, PatternId, RecurArg, RecurInit, RefinementPred, Signature, StateClause, StmtId,
-    StmtKind, Storage, StringPart, Type, TypeDecl, TypeDefinition, TypeId, Variant, WhereProof,
+    AccessorStep, Argument, ArrayLen, Ast, Binding, Condition, ConditionItem, Expr, ExprId,
+    Function, GenericArg, GenericParam, GuardArm, Handler, InTarget, LoopSpec, MatchArm, Member,
+    Obligations, Parameter, Path, Pattern, PatternId, RecurArg, RecurInit, RefinementPred,
+    Signature, StateClause, StmtId, StmtKind, Storage, StringPart, Type, TypeDecl, TypeDefinition,
+    TypeId, Variant, WhereProof, WhereProofKind,
 };
 
 /// Controls how [`walk_stmt`] and [`walk_stmt_list`] traverse [`StmtKind::WithExpr`].
@@ -405,7 +406,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             v.visit_expr(ast, *base);
             v.visit_member(ast, member);
         }
-        Expr::Raw(value) => v.visit_expr(ast, *value),
+        Expr::Raw { base, safe: _ } => v.visit_expr(ast, *base),
         Expr::Index {
             base,
             index,
@@ -585,15 +586,10 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_match_arm(ast, arm);
             }
         }
-        Expr::GuardMatch {
-            is_meta: _,
-            arms,
-            helpers,
-        } => {
+        Expr::GuardMatch { is_meta: _, arms } => {
             for arm in arms {
                 v.visit_guard_arm(ast, arm);
             }
-            v.visit_stmt_list(ast, helpers);
         }
         Expr::Closure {
             params,
@@ -607,8 +603,10 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             v.visit_expr(ast, *body);
         }
         Expr::Accessor(steps) => {
-            for (_, member) in steps {
-                v.visit_member(ast, member);
+            for (_, step) in steps {
+                if let AccessorStep::Member(member) = step {
+                    v.visit_member(ast, member);
+                }
             }
         }
         Expr::Transfer { kind: _, value } => {
@@ -990,7 +988,16 @@ pub fn walk_where_proof<'ast, V: AstVisitor<'ast> + ?Sized>(
     ast: &'ast Ast,
     proof: &'ast WhereProof,
 ) {
-    v.visit_refinement_pred(ast, &proof.pred);
+    match &proof.kind {
+        WhereProofKind::Entry(pred) | WhereProofKind::Exit(pred) => {
+            v.visit_refinement_pred(ast, pred);
+        }
+        WhereProofKind::Recur(measures) => {
+            for &expr in measures {
+                v.visit_expr(ast, expr);
+            }
+        }
+    }
 }
 
 pub fn walk_refinement_pred<'ast, V: AstVisitor<'ast> + ?Sized>(

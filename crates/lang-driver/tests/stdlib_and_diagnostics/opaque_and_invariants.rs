@@ -37,8 +37,8 @@ pub fn make_token(id: int) -> new Token {
 }
 
 pub fn read_token(t: Token) -> int {
-    let raw: .{ id: int, tag: str } = t::_
-    assert(raw.id == t::_.id && t.tag == "ok")
+    let raw: .{ id: int, tag: str } = t._
+    assert(raw.id == t._.id && t.tag == "ok")
     t.id
 }
 
@@ -47,7 +47,7 @@ pub fn make_port(n: int |> Between<1, 65535>) -> Port {
 }
 
 pub fn port_gt_zero(p: Port) -> |> Positive {
-    p::_
+    p._
 }
 
 pub fn score_mode(m: Mode) -> int {
@@ -155,12 +155,12 @@ pub fn make_token(id: int) -> new Token { Token::(.{ id }) }
 pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
 "#;
     for bad_main in [
-        "use dep/types\nfn main() -> () { let t = Types::make_token(1); let _ = t::_ }\n",
+        "use dep/types\nfn main() -> () { let t = Types::make_token(1); let _ = t._ }\n",
         "use dep/types::Token\nfn main() -> () { let _ = Token::(.{ id: 1 }) }\n",
         "use dep/types::Mode\nfn main() -> () { let _ = Mode::Fast }\n",
         "use dep/types::Token\nmeta let KEYS = Meta::field_keys(<Token>)\nfn main() -> () {}\n",
         "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c.pos }\n",
-        "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c::_ }\n",
+        "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c._ }\n",
         "use dep/types::Cursor\nfn main() -> () { let _ = Cursor::(.{ data: bytes\"hi\" }) }\n",
         "use dep/types::Cursor\nmeta let KEYS = Meta::field_keys(<Cursor>)\nfn main() -> () {}\n",
     ] {

@@ -249,7 +249,7 @@ impl Checker<'_> {
                 place.path.push(step);
                 Some(place)
             }
-            Expr::Raw(base) => {
+            Expr::Raw { base, safe: false } => {
                 let mut place = self.resolve_place_in(file, *base)?;
                 place.path.push(PathStep::Inner);
                 Some(place)

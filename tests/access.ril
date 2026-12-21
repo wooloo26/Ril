@@ -1482,8 +1482,8 @@ fn get() -> new !<int, str> { Ok(1) }
 fn packet() -> new Packet<!<int, str>> { Packet::(.{ payload: get() }) }
 fn parcel() -> new Parcel<!<int, str>> { Parcel::(get()) }
 fn run() -> () {
-    assert(packet()::_.payload == Ok(1))
-    assert(parcel()::_ == Ok(1))
+    assert(packet()._.payload == Ok(1))
+    assert(parcel()._ == Ok(1))
 }
 
 -- @case returned_option_can_be_inspected_in_both_variants compile-pass
@@ -3274,7 +3274,7 @@ type Bag([]int)
 fn bad(xs: []int) -> () {
     let mut b = Bag::(xs)
     -- ^ E0520
-    Array::push(mut b::_, 3)
+    Array::push(mut b._, 3)
 }
 
 -- @case wrap_with_ref_clamps_mut_access compile-fail E0520
@@ -3544,9 +3544,9 @@ sub Fs {
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
-    pub fn path(ref f: File) -> str { f::_.path }
+    pub fn path(ref f: File) -> str { f._.path }
     pub fn write(mut f: File, n: int) -> () {
-        f::_.written = f::_.written + n
+        f._.written = f._.written + n
     }
     pub fn close(f: File) -> int {
         let File::(.{ written, .. }) = f
@@ -3565,9 +3565,9 @@ sub Net {
         let Conn::(.{ id: conn_id, sent }) = c
         Conn::(.{ id: conn_id, sent })
     }
-    pub fn id(ref c: Conn<Connected>) -> int { c::_.id }
+    pub fn id(ref c: Conn<Connected>) -> int { c._.id }
     pub fn send(mut c: Conn<Connected>, n: int) -> () {
-        c::_.sent = c::_.sent + n
+        c._.sent = c._.sent + n
     }
     pub fn close_connected(c: Conn<Connected>) -> int {
         let Conn::(.{ sent, .. }) = c
@@ -3642,7 +3642,7 @@ fn bad() -> () {
 
 -- @case linear_value_backed_double_consume_rejected compile-fail E0549
 linear type Fd(sub int)
-fn close_fd(f: Fd) -> int { f::_ }
+fn close_fd(f: Fd) -> int { f._ }
 fn bad() -> int {
     let f = Fd::(7)
     let a = close_fd(f)
@@ -3653,8 +3653,8 @@ fn bad() -> int {
 
 -- @case linear_use_after_consume_rejected compile-fail E0549
 linear type Fd(sub int)
-fn raw_fd(ref f: Fd) -> int { f::_ }
-fn close_fd(f: Fd) -> int { f::_ }
+fn raw_fd(ref f: Fd) -> int { f._ }
+fn close_fd(f: Fd) -> int { f._ }
 fn bad() -> int {
     let f = Fd::(7)
     let a = close_fd(f)
@@ -3664,7 +3664,7 @@ fn bad() -> int {
 
 -- @case linear_return_after_defer_consume_rejected compile-fail E0549
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad() -> Ticket {
 -- ^ E0549
     let t = Ticket::(1)
@@ -3675,8 +3675,8 @@ fn bad() -> Ticket {
 -- @case linear_non_consuming_defer_does_not_arm_across_ctl compile-fail E0625
 eff Yield { ctl pause() -> () }
 linear type Fd(sub int)
-fn peek(ref f: Fd) -> int { f::_ }
-fn close_fd(f: Fd) -> int { f::_ }
+fn peek(ref f: Fd) -> int { f._ }
+fn close_fd(f: Fd) -> int { f._ }
 fn bad() @Yield -> int {
     let f = Fd::(1)
     defer { let _ = peek(ref f) }
@@ -3687,7 +3687,7 @@ fn bad() @Yield -> int {
 
 -- @case linear_consume_through_ref_param_rejected compile-fail E0528
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad(ref t: Ticket) -> int {
 -- ^ E0528
     spend(t)
@@ -3695,10 +3695,10 @@ fn bad(ref t: Ticket) -> int {
 
 -- @case linear_consume_through_mut_param_rejected compile-fail E0528
 linear type File(sub .{ var n: int })
-fn close(f: File) -> int { f::_.n }
+fn close(f: File) -> int { f._.n }
 fn bad(mut f: File) -> int {
 -- ^ E0528
-    f::_.n = 1
+    f._.n = 1
     close(f)
 }
 
@@ -3711,7 +3711,7 @@ fn bad(ref t: Ticket) -> Ticket {
 
 -- @case linear_var_slot_rejected compile-fail E0532
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     var t = Ticket::(1)
     -- ^ E0532
@@ -3720,7 +3720,7 @@ fn bad() -> int {
 
 -- @case linear_let_ref_rejected compile-fail E0402
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     let t = Ticket::(1)
     let ref r = t
@@ -3735,7 +3735,7 @@ fn bad(^mut t: Ticket) &^mut -> () { () }
 
 -- @case linear_new_param_rejected compile-fail E0411
 linear type Ticket(int)
-fn bad(new t: Ticket) -> int { t::_ }
+fn bad(new t: Ticket) -> int { t._ }
 -- ^ E0411
 
 -- @case linear_direct_new_return_rejected compile-fail E0546
@@ -3745,7 +3745,7 @@ fn bad() -> new Ticket { Ticket::(1) }
 
 -- @case linear_via_param_rejected compile-fail E0550
 linear type Ticket(int)
-fn bad(via t: Ticket) -> int { t::_ }
+fn bad(via t: Ticket) -> int { t._ }
 -- ^ E0550
 
 -- @case linear_member_mode_rejected compile-fail E0356
@@ -3776,7 +3776,7 @@ fn bad(ref a: Ticket, ref b: Ticket) -> bool {
 
 -- @case linear_plain_inspect_rejected compile-fail E0405
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad() -> str {
     let t = Ticket::(1)
     let s = String::repr(t)
@@ -3787,7 +3787,7 @@ fn bad() -> str {
 
 -- @case linear_named_up_capture_rejected compile-fail E0625
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     let t = Ticket::(1)
     let r = f()
@@ -3799,7 +3799,7 @@ fn bad() -> int {
 
 -- @case linear_plain_index_in_recur_rejected compile-fail E0548
 linear type Ticket(int)
-fn spend(t: Ticket) -> int { t::_ }
+fn spend(t: Ticket) -> int { t._ }
 fn bad() -> () {
     let mut xs: []Ticket = [Ticket::(1)]
     recur 0..len(ref xs) as i..end {
@@ -4077,7 +4077,7 @@ fn bad() -> int {
     let b = Box::(xs)
     --            ^ E0535
     Array::push(mut xs, 4)
-    len(b::_)
+    len(b._)
 }
 
 -- @case let_type_wrap_promotes_exiting_mut_local compile-pass

@@ -764,7 +764,17 @@ impl Checker<'_> {
     }
 
     pub(crate) fn representation(&mut self, _env: &Env, adt: &Adt) -> Option<Ty> {
-        if let Some(layout) = self.adts.nominal_layouts.get(&adt.definition) {
+        let is_dependent =
+            !adt.arguments.is_empty() && self.adts.dependent_adts.contains(&adt.definition);
+        if is_dependent {
+            let norm_args = self.finalize_generic_values(&adt.arguments);
+            if let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
+                && let Some((_, cached)) = entries.iter().find(|(args, _)| *args == norm_args)
+            {
+                let rep = cached.clone();
+                return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
+            }
+        } else if let Some(layout) = self.adts.nominal_layouts.get(&adt.definition) {
             if adt.arguments.is_empty() {
                 let rep = layout.clone();
                 return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
@@ -790,17 +800,25 @@ impl Checker<'_> {
                 return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
             }
         }
-        if !self.guards.rep_active.insert(adt.definition) {
+        if self
+            .guards
+            .rep_active
+            .iter()
+            .rev()
+            .find(|outer| outer.definition == adt.definition)
+            .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+        {
             return None;
         }
+        self.guards.rep_active.push(Arc::new(adt.clone()));
         let mut scope = self.instantiate_adt(adt);
         let def = self.hir.definition(adt.definition);
         let Some(stmt) = def.stmt else {
-            self.guards.rep_active.remove(&adt.definition);
+            self.guards.rep_active.pop();
             return None;
         };
         let StmtKind::Type(decl) = &self.ast(scope.ctx.file).stmt(stmt).value.kind else {
-            self.guards.rep_active.remove(&adt.definition);
+            self.guards.rep_active.pop();
             return None;
         };
         let out = match decl.definition {
@@ -813,7 +831,27 @@ impl Checker<'_> {
             TypeDefinition::Sealed => None,
             _ => None,
         };
-        self.guards.rep_active.remove(&adt.definition);
+        self.guards.rep_active.pop();
+        if is_dependent
+            && let Some(ref rep) = out
+            && crate::check::Checker::has_concrete_args(&adt.arguments)
+        {
+            let norm_args = self.finalize_generic_values(&adt.arguments);
+            let mut entries = self
+                .adts
+                .instantiated_nominal_layouts
+                .get(&adt.definition)
+                .cloned()
+                .unwrap_or_default();
+            if let Some((_, existing)) = entries.iter_mut().find(|(a, _)| *a == norm_args) {
+                *existing = rep.clone();
+            } else {
+                entries.push((norm_args, rep.clone()));
+            }
+            self.adts
+                .instantiated_nominal_layouts
+                .insert(adt.definition, entries);
+        }
         out
     }
 

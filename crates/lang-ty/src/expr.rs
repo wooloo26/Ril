@@ -173,7 +173,7 @@ impl Checker<'_> {
                     projected
                 }
             }
-            Expr::Raw(base) => {
+            Expr::Raw { base, .. } => {
                 let base_ty = self.expr(env, *base, None);
                 let norm = self.normalize(&base_ty);
                 if let Some(wrapped) = self.active_draft_ty(env, *base)
@@ -474,15 +474,11 @@ impl Checker<'_> {
                 }
                 self.check_match(env, *is_meta, arms, (*value, &input), ctx)
             }
-            Expr::GuardMatch {
-                is_meta,
-                arms,
-                helpers,
-            } => {
+            Expr::GuardMatch { is_meta, arms } => {
                 if check_tail {
                     ctx.tail_checked_inside = true;
                 }
-                self.check_guard_match(env, *is_meta, arms, helpers, ctx)
+                self.check_guard_match(env, *is_meta, arms, ctx)
             }
             Expr::Closure {
                 params,
@@ -509,19 +505,31 @@ impl Checker<'_> {
                 .unwrap_or(Ty::Unknown);
                 let mut base = self.normalize(&label);
                 let mut optional = false;
-                for (safe, coordinate) in segments {
+                let mut flattens = Vec::with_capacity(segments.len());
+                for (safe, step) in segments {
                     optional |= *safe;
+                    let mut step_flattens = false;
+                    let apply_step = |this: &mut Self, env: &mut Env, ty: &Ty| match step {
+                        syntax::AccessorStep::Member(coordinate) => {
+                            this.project(env, coordinate, ty, span, false)
+                        }
+                        syntax::AccessorStep::Raw => this.unwrap_raw_ty(env, ty, span),
+                    };
                     base = if optional && let Some(inner) = base.as_option(self.hir).cloned() {
-                        let next = self.project(env, coordinate, &inner, span, false);
-                        if *safe && next.is_option(self.hir) {
-                            next
+                        let next = apply_step(self, env, &inner);
+                        let next_norm = self.normalize(&next);
+                        if *safe && next_norm.is_option(self.hir) {
+                            step_flattens = true;
+                            next_norm
                         } else {
-                            self.make_option(next)
+                            self.make_option(next_norm)
                         }
                     } else {
-                        self.project(env, coordinate, &base, span, false)
+                        apply_step(self, env, &base)
                     };
+                    flattens.push(step_flattens);
                 }
+                self.accessor_flattens.insert(span, flattens);
                 Ty::Callable(Arc::new(Callable {
                     parameters: vec![Parameter {
                         label: None,

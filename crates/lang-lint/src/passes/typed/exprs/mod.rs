@@ -611,10 +611,7 @@ pub(in crate::passes::typed) fn walk_expr(
                 walk_expr(ctx, env, arm.body, clean_flags);
             }
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            for &h in helpers {
-                super::walk_stmt(ctx, env, h, clean_flags);
-            }
+        Expr::GuardMatch { arms, .. } => {
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
@@ -855,9 +852,10 @@ pub(in crate::passes::typed) fn walk_expr(
                 walk_expr(ctx, env, a.value, clean_flags);
             }
         }
-        Expr::Raw(base) => {
-            // `needless_nominal_roundtrip`: `T::(x)::_`
-            if ctx.may_fire(&registry::NEEDLESS_NOMINAL_ROUNDTRIP)
+        Expr::Raw { base, safe } => {
+            // `needless_nominal_roundtrip`: `T::(x)._`
+            if !*safe
+                && ctx.may_fire(&registry::NEEDLESS_NOMINAL_ROUNDTRIP)
                 && let Expr::Wrap {
                     path: wrap_p,
                     args: wargs,
@@ -887,7 +885,7 @@ pub(in crate::passes::typed) fn walk_expr(
                     ctx.report(
                         &registry::NEEDLESS_NOMINAL_ROUNDTRIP,
                         span,
-                        "unnecessary `T::(x)::_` wrap/unwrap round-trip",
+                        "unnecessary `T::(x)._` wrap/unwrap round-trip",
                     )
                     .with_fix(fix);
                 }
@@ -895,11 +893,14 @@ pub(in crate::passes::typed) fn walk_expr(
             walk_expr(ctx, env, *base, clean_flags);
         }
         Expr::Wrap { path, args } => {
-            // `needless_nominal_roundtrip`: `T::(w::_)` where `typeof(w) == T`
+            // `needless_nominal_roundtrip`: `T::(w._)` where `typeof(w) == T`
             if args.len() == 1
                 && ctx.may_fire(&registry::NEEDLESS_NOMINAL_ROUNDTRIP)
                 && let Some(arg0) = args.first()
-                && let Expr::Raw(inner_expr) = &ast.expr(arg0.value).value
+                && let Expr::Raw {
+                    base: inner_expr,
+                    safe: false,
+                } = &ast.expr(arg0.value).value
             {
                 let w_span = ast.expr(*inner_expr).span;
                 if typed.types.get(&span) == typed.types.get(&w_span)
@@ -919,7 +920,7 @@ pub(in crate::passes::typed) fn walk_expr(
                     ctx.report(
                         &registry::NEEDLESS_NOMINAL_ROUNDTRIP,
                         span,
-                        "unnecessary `T::(w::_)` unwrap/rewrap round-trip",
+                        "unnecessary `T::(w._)` unwrap/rewrap round-trip",
                     )
                     .with_fix(fix);
                 }

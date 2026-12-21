@@ -362,7 +362,7 @@ impl Checker<'_> {
             self.statement(&mut loop_env, helper, false);
         }
         for inv in &spec.invariants {
-            self.check_where_pred(&mut loop_env, &inv.pred);
+            self.check_where_proof_item(&mut loop_env, inv);
         }
 
         // Pack/Unpack: any unpacked mutable-invariant objects must be repacked before entering a recur loop.
@@ -416,10 +416,13 @@ impl Checker<'_> {
                             let mut diag = lang_source::diag::Diagnostic::error(
                                 Code::E0323,
                                 m_span,
-                                "recur Rank termination measure must be non-negative on entry",
+                                "recur termination measure must be non-negative on entry",
                             );
                             if !self.hir.is_stdlib_file(rspan.file) && *rspan != m_span {
-                                diag = diag.with_label(*rspan, "required by this Rank clause");
+                                diag = diag.with_label(
+                                    *rspan,
+                                    "required by this 'where recur(...)' clause",
+                                );
                             }
                             let goal =
                                 crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(atom), 0);
@@ -675,7 +678,7 @@ impl Checker<'_> {
                 let mut diag = lang_source::diag::Diagnostic::error(
                     Code::E0709,
                     span,
-                    "recur loop is not proved to terminate; use a bounded cursor, add 'where Rank<...>', or mark explicitly as 'recur @diverge'",
+                    "recur loop is not proved to terminate; use a bounded cursor, add 'where recur(...)', or mark explicitly as 'recur @diverge'",
                 );
                 if let Some(crate::sct::NonAdvancingHint::StalledCursor {
                     arg_span,
@@ -1001,7 +1004,15 @@ impl Checker<'_> {
             self.statement(&mut loop_env, helper, false);
         }
         for inv in &spec.invariants {
-            self.check_where_pred(&mut loop_env, &inv.pred);
+            if matches!(inv.kind, syntax::WhereProofKind::Recur(_)) {
+                self.error(
+                    Code::E0120,
+                    inv.span,
+                    "'where recur(...)' is not allowed on 'recur in' loops",
+                );
+            } else {
+                self.check_where_proof_item(&mut loop_env, inv);
+            }
         }
         self.repack_all_unpacked(
             env,

@@ -66,7 +66,16 @@ impl<'a> Checker<'a> {
     }
 
     pub(crate) fn sum_variants(&mut self, adt: &Adt) -> BTreeMap<String, Vec<Ty>> {
-        if let Some(cached) = self.adts.sum_variant_payloads.get(&adt.definition) {
+        let is_dependent =
+            !adt.arguments.is_empty() && self.adts.dependent_adts.contains(&adt.definition);
+        if is_dependent {
+            let norm_args = self.finalize_generic_values(&adt.arguments);
+            if let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
+                && let Some((_, cached)) = entries.iter().find(|(args, _)| *args == norm_args)
+            {
+                return cached.clone();
+            }
+        } else if let Some(cached) = self.adts.sum_variant_payloads.get(&adt.definition) {
             if adt.arguments.is_empty() {
                 return cached.clone();
             }
@@ -102,10 +111,29 @@ impl<'a> Checker<'a> {
             }
         }
         let span = self.hir.definition(adt.definition).name.span;
-        self.sum_variant_shapes(adt, &mut HashSet::new(), span)
+        let out: BTreeMap<String, Vec<Ty>> = self
+            .sum_variant_shapes(adt, &mut HashSet::new(), span)
             .into_iter()
             .map(|(name, payload)| (name, payload.unwrap_or_default()))
-            .collect()
+            .collect();
+        if is_dependent && crate::check::Checker::has_concrete_args(&adt.arguments) {
+            let norm_args = self.finalize_generic_values(&adt.arguments);
+            let mut entries = self
+                .adts
+                .instantiated_sum_variants
+                .get(&adt.definition)
+                .cloned()
+                .unwrap_or_default();
+            if let Some((_, existing)) = entries.iter_mut().find(|(a, _)| *a == norm_args) {
+                *existing = out.clone();
+            } else {
+                entries.push((norm_args, out.clone()));
+            }
+            self.adts
+                .instantiated_sum_variants
+                .insert(adt.definition, entries);
+        }
+        out
     }
 
     fn sum_variant_shapes(
@@ -118,7 +146,24 @@ impl<'a> Checker<'a> {
             self.error(Code::E0313, at, "cyclic sum spread");
             return BTreeMap::new();
         }
-        let mut local = self.instantiate_adt(adt);
+        let def = self.hir.definition(adt.definition);
+        let mut local = Env::new(def.name.span.file, def.scope);
+        if let Some(stmt) = def.stmt
+            && let StmtKind::Type(decl) = &self.ast(local.ctx.file).stmt(stmt).value.kind
+        {
+            if adt
+                .arguments
+                .iter()
+                .any(|a| matches!(a, crate::GenericValue::Type(Ty::Param(_))))
+            {
+                self.generic_env(&mut local, &decl.generics);
+            }
+            for (param, arg) in decl.generics.iter().zip(&adt.arguments) {
+                if let Some(id) = self.resolve(param.name.span) {
+                    local.generics_mut().values.insert(id, arg.clone());
+                }
+            }
+        }
         let variants = self.sum_declaration(adt).unwrap_or_default();
         let mut all = BTreeMap::new();
         for variant in variants {

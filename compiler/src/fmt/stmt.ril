@@ -14,6 +14,7 @@ use pkg/ast/nodes::(
     ResourceDecl,
     StmtKind,
     WhereProof,
+    WhereProofKind,
 )
 use pkg/fmt/context
 use pkg/fmt/context::(Fmt, SpannedDoc)
@@ -168,13 +169,23 @@ pkg fn append_where_clause(
         }
         let item_doc = match entry {
             WhereEntry::StmtEntry(h, _) -> print_stmt(h)
-            WhereEntry::ProofEntry(wp) -> {
-                let pred_doc = Ty::print_refinement_pred(wp.pred)
-                if wp.is_exit {
+            WhereEntry::ProofEntry(wp) -> match wp.kind {
+                WhereProofKind::Entry(pred) -> Ty::print_refinement_pred(pred)
+                WhereProofKind::Exit(pred) -> {
                     let arrow = Context::text("-> ")
+                    let pred_doc = Ty::print_refinement_pred(pred)
                     Context::concat([arrow, pred_doc])
-                } else {
-                    pred_doc
+                }
+                WhereProofKind::Recur(measures) -> {
+                    let mut docs: []SpannedDoc = []
+                    recur 0..len(measures) as i {
+                        let e = measures[i]
+                        let d = FmtExpr::print_expr(e)
+                        let esp = Arena::expr(Fmt::ast(), e).span
+                        Array::push(mut docs, SpannedDoc::(.{ span: esp, doc: d }))
+                        recur(i + 1)
+                    }
+                    Context::delimited_list("recur(", ")", ref docs, (wp.span.start, wp.span.end))
                 }
             }
         }

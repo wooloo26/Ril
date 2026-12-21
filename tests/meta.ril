@@ -319,10 +319,10 @@ meta let CHECK = Meta::assert(edit(State.{ items: [None, Some(Cell.{ count: 41 }
 type Bag([]int)
 meta fn append(base: Bag) -> Bag {
     derive(base, draft) {
-        draft::_ |> mut Array::push(42)
+        draft._ |> mut Array::push(42)
     }
 }
-meta let CHECK = Meta::assert(append(Bag::([1]))::_ == [1, 42])
+meta let CHECK = Meta::assert(append(Bag::([1]))._ == [1, 42])
 
 -- @case static_draft_later_pattern_reads_writes_from_failed_guard compile-pass
 type Cell = .{ count: int }
@@ -343,11 +343,11 @@ meta let CHECK = Meta::assert(edit(Item::Present(Cell.{ count: 41 })) == Item::P
 type Pair(int, int)
 meta fn edit(base: Pair) -> Pair {
     derive(base, draft) {
-        draft::_.0 = 41
-        draft::_.1 += 1
+        draft._.0 = 41
+        draft._.1 += 1
     }
 }
-meta let CHECK = Meta::assert(edit(Pair::(1, 2))::_ == (41, 3))
+meta let CHECK = Meta::assert(edit(Pair::(1, 2))._ == (41, 3))
 
 -- @case meta_if_in_meta_fn_is_allowed compile-pass
 meta fn choose(flag: bool) -> int {
@@ -468,7 +468,7 @@ meta fn check_all() -> bool {
         C(r) -> r
         Shape::Square(w) -> w
     }
-    a == b && b::_ + 1 == 2 && a::_ == 1 && n == 1 && matched == 5
+    a == b && b._ + 1 == 2 && a._ == 1 && n == 1 && matched == 5
 }
 meta let OK = check_all()
 fn main() -> () { assert(OK) }
@@ -801,7 +801,7 @@ type Tag(str)
 fn rewrap<T>(x: T) -> T {
     meta match <T> {
         <_::(let Inner)> -> {
-            let raw: Inner = x::_
+            let raw: Inner = x._
             T::(raw)
         }
         _ -> x
@@ -811,8 +811,8 @@ fn rewrap<T>(x: T) -> T {
 fn main() -> () {
     let uid = rewrap(UserId::(42))
     let tag = rewrap(Tag::("ok"))
-    assert(uid::_ == 42)
-    assert(tag::_ == "ok")
+    assert(uid._ == 42)
+    assert(tag._ == "ok")
 }
 
 -- @case generic_inverse_wrap_rejects_unverified_invariant_e0323 compile-fail E0323
@@ -1205,4 +1205,104 @@ fn main() -> () {
     let u = User.{ id: 7, name: "ada" }
     let r: Renamed<User> = .{ in(let f, Meta::fields(<User>)) -> ("raw_{f.key}"): u.(f.key) }
     assert(r.raw_id == 7 && r.raw_name == "ada")
+}
+
+-- @case dependent_type_fn_nominal_and_sum_payloads run-pass
+type Disconnected
+type Connected
+type ConnState = Disconnected | Connected
+
+type FdFor = \S: ConnState -> match <S> {
+    <Disconnected> -> <-1>
+    <Connected>    -> <Nat>
+}
+
+type NumFor = \S: ConnState -> match <S> {
+    <Disconnected> -> <f64>
+    <Connected>    -> <int>
+}
+
+linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+type FdWrap<State: ConnState>(FdFor<State>)
+type NumBox<State: ConnState>(.{ val: NumFor<State> })
+type ConnMsg<State: ConnState> {
+    Ready(FdFor<State>)
+    Empty
+}
+
+meta let _ = Meta::assert(<Conn<Disconnected>._.fd> == <-1>)
+meta let _ = Meta::assert(<Conn<Connected>._.fd> == <Nat>)
+meta let _ = Meta::assert(<FdWrap<Disconnected>._> == <-1>)
+meta let _ = Meta::assert(<FdWrap<Connected>._> == <Nat>)
+
+fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
+fn dial(c: Conn<Disconnected>, fd |> Nat) -> Conn<Connected> {
+    let Conn::(.{ fd: _ }) = c
+    Conn::(.{ fd })
+}
+fn read_fd(ref c: Conn<Connected>) -> Nat { c.fd }
+fn read_disc(ref c: Conn<Disconnected>) -> -1 { c.fd }
+fn close_conn(c: Conn<Connected>) -> () {
+    let Conn::(_) = c
+}
+
+fn main() -> () {
+    let c0 = open_raw()
+    let d0: -1 = read_disc(ref c0)
+    let c1 = dial(c0, 3)
+    let n |> Nat = read_fd(ref c1)
+    close_conn(c1)
+
+    let w0: FdWrap<Disconnected> = FdWrap::(-1)
+    let w1: FdWrap<Connected> = FdWrap::(7)
+    let m0: ConnMsg<Connected> = ConnMsg::Ready(9)
+    let mv |> Nat = match m0 {
+        ConnMsg::Ready(v) -> v
+        ConnMsg::Empty    -> 0
+    }
+    let b_f64: NumBox<Disconnected> = NumBox::(.{ val: 2.5 })
+    let b_int: NumBox<Connected> = NumBox::(.{ val: 10 })
+    assert(d0 == -1 && n == 3 && w0._ == -1 && w1._ == 7 && mv == 9)
+    assert(b_f64.val == 2.5 && b_int.val == 10)
+}
+
+-- @case dependent_type_fn_nominal_disconnected_bad_literal compile-fail E0323
+type Disconnected
+type Connected
+type ConnState = Disconnected | Connected
+type FdFor = \S: ConnState -> match <S> {
+    <Disconnected> -> <-1>
+    <Connected>    -> <Nat>
+}
+linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+fn bad_disc() -> Conn<Disconnected> { Conn::(.{ fd: 0 }) }
+fn main() -> () {
+    let Conn::(_) = bad_disc()
+}
+
+-- @case dependent_type_fn_nominal_connected_bad_nat compile-fail E0323
+type Disconnected
+type Connected
+type ConnState = Disconnected | Connected
+type FdFor = \S: ConnState -> match <S> {
+    <Disconnected> -> <-1>
+    <Connected>    -> <Nat>
+}
+linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+fn bad_conn() -> Conn<Connected> { Conn::(.{ fd: -1 }) }
+fn main() -> () {
+    let Conn::(_) = bad_conn()
+}
+
+-- @case dependent_type_fn_nominal_direct_invariant_bad compile-fail E0323
+type Disconnected
+type Connected
+type ConnState = Disconnected | Connected
+type FdFor = \S: ConnState -> match <S> {
+    <Disconnected> -> <-1>
+    <Connected>    -> <Nat>
+}
+type FdWrap<State: ConnState>(FdFor<State>)
+fn main() -> () {
+    let _: FdWrap<Disconnected> = FdWrap::(0)
 }

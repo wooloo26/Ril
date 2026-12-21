@@ -108,7 +108,7 @@ impl Checker<'_> {
                     self.constrain_len_expr(dctx, dbm, target, arg.value);
                 }
             }
-            Expr::Raw(base) => {
+            Expr::Raw { base, safe: false } => {
                 self.constrain_len_expr(dctx, dbm, target, *base);
             }
             Expr::Call { callee, args } => {

@@ -309,13 +309,9 @@ impl Builder<'_, '_> {
         &mut self,
         is_meta: bool,
         arms: &[TirGuardArm],
-        helpers: &[TirStmtId],
         span: Span,
     ) -> Result<Register> {
         let outer_keys: Vec<_> = self.locals.keys().copied().collect();
-        for &helper in helpers {
-            self.statement(helper)?;
-        }
         if is_meta
             && let Some(&chosen) = self.global.typed.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)

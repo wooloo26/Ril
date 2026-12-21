@@ -934,11 +934,8 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, arm.body, next_nesting);
             }
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
+        Expr::GuardMatch { arms, .. } => {
             let next_nesting = nesting + 1;
-            for &h in helpers {
-                walk_stmt(ctx, env, h, false, next_nesting);
-            }
             for arm in arms {
                 if ctx.may_fire(&registry::LARGE_MATCH_ARM) {
                     let body_id = match arm {

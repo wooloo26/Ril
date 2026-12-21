@@ -343,9 +343,9 @@ impl Checker<'_> {
                 }
                 Some(())
             }
-            Expr::Unary { value, .. } | Expr::Member { base: value, .. } | Expr::Raw(value) => {
-                self.widen_step_expr(wctx, cur, *value, st)
-            }
+            Expr::Unary { value, .. }
+            | Expr::Member { base: value, .. }
+            | Expr::Raw { base: value, .. } => self.widen_step_expr(wctx, cur, *value, st),
             Expr::Index { base, index, .. } => {
                 self.widen_step_expr(wctx, cur, *base, st)?;
                 self.widen_step_expr(wctx, cur, *index, st)

@@ -41,7 +41,7 @@ pub fn make_token(v: int) -> Token {
 }
 
 pub fn token_value(t: Token) -> int {
-    t::_
+    t._
 }
 "#,
     );
@@ -69,7 +69,7 @@ meta(Test, tag("fast"))
 fn whitebox_accesses_pkg_and_opaque_pkg() -> () {
     eq(Lib::secret_double(5), 10)
     let tok = Lib::make_token(7)
-    eq(tok::_, 14)
+    eq(tok._, 14)
 }
 
 meta(Test, GcStress, should_panic("expected boom"))
@@ -222,7 +222,7 @@ use std/testing::(Test, eq)
 meta(Test)
 fn tries_to_break_seal() -> () {
     let s = Lib::make()
-    eq(s::_, 99)
+    eq(s._, 99)
 }
 "#,
     );

@@ -132,7 +132,7 @@ pub fn wait(child: Child, timeout_ms: ?int = None) @io -> new !<Output, str> {
 -- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
 -- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
 pub fn try_wait(ref child: Child) @io -> new !<?Output, str> {
-    match try_wait_raw(child::_)? {
+    match try_wait_raw(child._)? {
         Some(raw) -> Ok(Some(decode_output(raw)))
         None -> Ok(None)
     }

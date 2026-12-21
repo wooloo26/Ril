@@ -713,20 +713,12 @@ impl Analyzer<'_> {
         let ast = self.ast(ctx.file);
         let node = ast.expr(id);
         let span = node.span;
-        let Expr::GuardMatch {
-            is_meta,
-            arms,
-            helpers,
-        } = &node.value
-        else {
+        let Expr::GuardMatch { is_meta, arms } = &node.value else {
             return Datum::default();
         };
         let is_meta = *is_meta;
         let mut inner = Box::new(ctx.clone());
         inner.scope = span;
-        for &helper in helpers {
-            self.statement(&mut inner, ledger, helper, false);
-        }
         if is_meta
             && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)

@@ -22,26 +22,26 @@ pub fn make_cursor(tokens: []Token) -> new TokenCursor {
 
 -- Returns the current token index of `c`.
 pub fn pos(via c: TokenCursor) -> |> Nat {
-    c::_.pos
+    c._.pos
 }
 
 -- Sets the token index of `c` (clamped to `0..=len`).
 pub fn set_pos(mut c: TokenCursor, target: int) -> () {
-    let n = len(ref c::_.tokens)
+    let n = len(ref c._.tokens)
     let clamped = match {
         target < 0 -> 0
         target > n -> n
         _ -> target
     }
-    c::_.pos = clamped
+    c._.pos = clamped
 }
 
 -- Advances `c` by 1 token if not at EOF.
 pub fn advance(mut c: TokenCursor) -> () {
-    let n = len(ref c::_.tokens)
-    let cur = c::_.pos
+    let n = len(ref c._.tokens)
+    let cur = c._.pos
     if cur < n {
-        c::_.pos = cur + 1
+        c._.pos = cur + 1
     }
 }
 
@@ -56,15 +56,15 @@ pub fn is_glue_at(via tokens: []Token, idx: int, a: Kind, b: Kind) -> bool {
 
 -- Reports whether cursor `c` at `pos + offset` has `a` followed tightly by `b`.
 pub fn cursor_glue_at(via c: TokenCursor, offset: int, a: Kind, b: Kind) -> bool {
-    is_glue_at(ref c::_.tokens, c::_.pos + offset, a, b)
+    is_glue_at(ref c._.tokens, c._.pos + offset, a, b)
 }
 
 -- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
 pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> |> Nat {
-    let n = len(ref c::_.tokens)
+    let n = len(ref c._.tokens)
     let start = if idx < 0 { 0 } else { idx }
     recur start..n as i {
-        if c::_.tokens[i].kind == Kind::Newline {
+        if c._.tokens[i].kind == Kind::Newline {
             recur(i + 1)
         }
         i

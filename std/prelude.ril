@@ -47,7 +47,6 @@ pub use std/core::(
     PositiveF,
     Pre,
     Range,
-    Rank,
     Result,
     SameLen,
     Some,

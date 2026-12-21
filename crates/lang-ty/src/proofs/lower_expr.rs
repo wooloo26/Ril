@@ -659,7 +659,7 @@ impl Checker<'_> {
                 }
                 None
             }
-            Expr::Raw(base) => {
+            Expr::Raw { base, safe: false } => {
                 let mut p = self.lower_tf_place(file, *base, locals)?;
                 p.path.push(PathStep::Inner);
                 Some(p)
@@ -758,7 +758,7 @@ impl Checker<'_> {
                     reason: "unsupported identifier in proof type function",
                 })
             }
-            Expr::Member { safe: false, .. } | Expr::Raw(_) => {
+            Expr::Member { safe: false, .. } | Expr::Raw { safe: false, .. } => {
                 let p = self.lower_tf_place(file, expr, locals).ok_or(LowerError {
                     span,
                     reason: "unsupported field access in proof type function",

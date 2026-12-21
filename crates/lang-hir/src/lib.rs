@@ -64,7 +64,6 @@ pub enum Intrinsic {
     KeyIn,
     IsTag,
     All,
-    Rank,
     Pre,
     ProofLen,
     Panic,
@@ -179,7 +178,6 @@ pub enum StdType {
     KeyIn,
     IsTag,
     All,
-    Rank,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -557,7 +555,6 @@ impl Program {
             StdType::KeyIn => Some(Intrinsic::KeyIn),
             StdType::IsTag => Some(Intrinsic::IsTag),
             StdType::All => Some(Intrinsic::All),
-            StdType::Rank => Some(Intrinsic::Rank),
             _ => None,
         }
     }
@@ -1093,16 +1090,17 @@ impl Program {
                     .any(|g| self.resolve_static_proof_guard(g).is_some())
                     || p.ty
                         .is_some_and(|ty| Self::ty_has_static_refinement(ast, ty)))
-        }) || fun.signature.where_proofs.iter().any(|wp| {
-            !wp.is_exit
-                && match &wp.pred {
-                    lang_syntax::syntax::RefinementPred::Named(p) => {
-                        self.resolve_static_proof_guard(p).is_some()
-                    }
-                    lang_syntax::syntax::RefinementPred::Expr(_)
-                    | lang_syntax::syntax::RefinementPred::Lambda { .. }
-                    | lang_syntax::syntax::RefinementPred::Range { .. } => true,
+        }) || fun.signature.where_proofs.iter().any(|wp| match &wp.kind {
+            lang_syntax::syntax::WhereProofKind::Entry(pred) => match pred {
+                lang_syntax::syntax::RefinementPred::Named(p) => {
+                    self.resolve_static_proof_guard(p).is_some()
                 }
+                lang_syntax::syntax::RefinementPred::Expr(_)
+                | lang_syntax::syntax::RefinementPred::Lambda { .. }
+                | lang_syntax::syntax::RefinementPred::Range { .. } => true,
+            },
+            lang_syntax::syntax::WhereProofKind::Exit(_)
+            | lang_syntax::syntax::WhereProofKind::Recur(_) => false,
         })
     }
 

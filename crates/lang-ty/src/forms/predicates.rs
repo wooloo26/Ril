@@ -10,6 +10,17 @@ use crate::{
 };
 
 impl Checker<'_> {
+    pub(crate) fn check_where_proof_item(&mut self, env: &mut Env, wp: &syntax::WhereProof) {
+        match &wp.kind {
+            syntax::WhereProofKind::Entry(pred) | syntax::WhereProofKind::Exit(pred) => {
+                self.check_where_pred(env, pred);
+            }
+            syntax::WhereProofKind::Recur(measures) => {
+                self.check_where_recur(env, measures);
+            }
+        }
+    }
+
     pub(crate) fn check_where_pred(&mut self, env: &mut Env, pred: &syntax::RefinementPred) {
         match pred {
             syntax::RefinementPred::Named(path) => self.check_where_proof(env, path),

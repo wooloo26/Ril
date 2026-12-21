@@ -184,7 +184,10 @@ impl<'a> Analyzer<'a> {
             self.error(Code::E0503, node.span, "invalid assignment target");
             return;
         };
-        if let Expr::Raw(raw_base) = self.ast(ctx.file).expr(base).value
+        if let Expr::Raw {
+            base: raw_base,
+            safe: false,
+        } = self.ast(ctx.file).expr(base).value
             && let Ty::Adt(adt) = self.ty(self.ast(ctx.file).expr(raw_base).span)
             && self.program.has_type_invariants(adt.definition)
             && !self.program.is_mutable_invariant_adt(adt.definition)

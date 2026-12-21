@@ -7,6 +7,7 @@ use pkg/ast/arena
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, PatternId, Transfer)
 use pkg/ast/nodes::(
+    AccessorStep,
     Argument,
     Expr,
     InTarget,
@@ -86,9 +87,9 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             let m = print_member(member)
             Context::concat([b, o, m])
         }
-        Expr::Raw(base) -> {
+        Expr::Raw(base, safe) -> {
             let b = print_expr(base)
-            let suffix = Context::text("::_")
+            let suffix = Context::text(if safe { "?._" } else { "._" })
             Context::concat([b, suffix])
         }
         Expr::Index(base, index, safe) -> {
@@ -266,11 +267,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             value,
             arms,
         ) -> Control::print_match(MatchSpec::(.{ is_meta, mode, value, arms, sp }))
-        Expr::GuardMatch(
-            is_meta,
-            arms,
-            helpers,
-        ) -> Control::print_guard_match(is_meta, arms, helpers, sp)
+        Expr::GuardMatch(is_meta, arms) -> Control::print_guard_match(is_meta, arms, sp)
         Expr::Closure(
             params,
             obligations,
@@ -279,9 +276,12 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         Expr::Accessor(steps) -> {
             let mut parts: []DocId = [Context::text("\\")]
             recur 0..len(steps) as i {
-                let (safe, mem) = steps[i]
+                let (safe, step) = steps[i]
                 Array::push(mut parts, Context::text(if safe { "?." } else { "." }))
-                Array::push(mut parts, print_member(mem))
+                match step {
+                    AccessorStep::MemberStep(mem) -> Array::push(mut parts, print_member(mem))
+                    AccessorStep::RawStep -> Array::push(mut parts, Context::text("_"))
+                }
                 recur(i + 1)
             }
             Context::concat(ref parts)

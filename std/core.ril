@@ -71,10 +71,6 @@ pub type IsSome = \x: Option<T>, T -> IsTag<x, "Some">
 -- Static predicate that a `Result<T, E>` value holds `Ok(...)`.
 pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
 
--- Erased static-layer termination rank clause (`where Rank<e1, e2, ...>`),
--- asserting each measure `e_i >= 0` and lexicographic strict decrease on recursion / `recur`.
-pub type Rank<measure: int> -> bool
-
 -- Static type function extracting the element or key type of an `In` target:
 -- unary predicate type function (`type(Elem) -> bool`), range, map, or `Set<T>`.
 pub type InElem = \Target -> match <Target> {

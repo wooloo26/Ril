@@ -411,7 +411,10 @@ impl Analyzer<'_> {
         match &ast.expr(id).value {
             Expr::Path(_) => true,
             Expr::Member { .. } | Expr::Index { .. } => ast.navigation_chain(id).is_none(),
-            Expr::Raw(inner) => self.mutable_argument_place(ctx, *inner),
+            Expr::Raw {
+                base: inner,
+                safe: false,
+            } => ast.navigation_chain(id).is_none() && self.mutable_argument_place(ctx, *inner),
             _ => false,
         }
     }

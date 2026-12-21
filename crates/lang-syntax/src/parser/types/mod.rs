@@ -645,7 +645,13 @@ impl Parser<'_> {
             }
             Type::Raw(base) => {
                 let base_expr = self.type_to_static_expr(base)?;
-                Ok(self.ast.add_expr(node.span, Expr::Raw(base_expr)))
+                Ok(self.ast.add_expr(
+                    node.span,
+                    Expr::Raw {
+                        base: base_expr,
+                        safe: false,
+                    },
+                ))
             }
             _ => Err(self.error(
                 Code::E0120,
@@ -661,30 +667,29 @@ impl Parser<'_> {
         let ty = self.type_atom(pattern)?;
         let mut node = self.ast.add_ty(start.join(self.last), ty);
         loop {
-            if self.tight_kind(Kind::ColonColon)
-                && self.at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard))
-            {
-                self.bump_tokens(2);
-                node = self.ast.add_ty(start.join(self.last), Type::Raw(node));
-            } else if self.tight_kind(Kind::Dot) {
+            if self.tight_kind(Kind::Dot) {
                 self.bump();
-                let (first, second) = self.members(true)?;
-                let first_end = member_span(&first, self.last);
-                node = self.ast.add_ty(
-                    start.join(first_end),
-                    Type::Project {
-                        base: node,
-                        field: first,
-                    },
-                );
-                if let Some(second) = second {
+                if self.eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                    node = self.ast.add_ty(start.join(self.last), Type::Raw(node));
+                } else {
+                    let (first, second) = self.members(true)?;
+                    let first_end = member_span(&first, self.last);
                     node = self.ast.add_ty(
-                        start.join(self.last),
+                        start.join(first_end),
                         Type::Project {
                             base: node,
-                            field: second,
+                            field: first,
                         },
                     );
+                    if let Some(second) = second {
+                        node = self.ast.add_ty(
+                            start.join(self.last),
+                            Type::Project {
+                                base: node,
+                                field: second,
+                            },
+                        );
+                    }
                 }
             } else {
                 break;

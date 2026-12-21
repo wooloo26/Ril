@@ -161,6 +161,19 @@ impl<K: Ord, V> CowBTreeMap<'_, K, V> {
     pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.local.insert(key, value)
     }
+
+    pub(crate) fn for_each_value(&self, mut f: impl FnMut(&V)) {
+        if let Some(base) = self.base {
+            for (k, v) in base {
+                if !self.local.contains_key(k) {
+                    f(v);
+                }
+            }
+        }
+        for v in self.local.values() {
+            f(v);
+        }
+    }
 }
 
 impl<K: Ord + Clone, V: Clone> CowBTreeMap<'_, K, V> {
@@ -207,6 +220,11 @@ impl<'a, K> CowSet<'a, K> {
 }
 
 impl<K: Eq + Hash> CowSet<'_, K> {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.local.is_empty() && self.base.is_none_or(HashSet::is_empty)
+    }
+
     #[inline]
     pub(crate) fn contains<Q>(&self, key: &Q) -> bool
     where

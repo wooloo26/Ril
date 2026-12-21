@@ -183,7 +183,7 @@ type Sup { ..PlainSub; Got(Handle) }
 fn ok(x: Sup) -> int {
     match x {
         PlainSub -> 0
-        Sup::Got(h) -> h::_
+        Sup::Got(h) -> h._
     }
 }
 

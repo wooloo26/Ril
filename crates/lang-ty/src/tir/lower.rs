@@ -401,6 +401,13 @@ impl<'a> TirLowerer<'a> {
                             ty: sty,
                         });
                     }
+                    Expr::Raw { safe, .. } => {
+                        steps.push(TirNavStep::Raw {
+                            safe: *safe,
+                            span: snode.span,
+                            ty: sty,
+                        });
+                    }
                     Expr::Index { index, safe, .. } => {
                         if let Expr::Range {
                             start,
@@ -458,11 +465,30 @@ impl<'a> TirLowerer<'a> {
                 params: self.lower_params(file, params),
                 body: self.lower_expr(file, *body),
             },
-            Expr::Accessor(path) => TirExpr::Accessor(
-                path.iter()
-                    .map(|(safe, member)| (*safe, self.lower_member(file, member)))
-                    .collect(),
-            ),
+            Expr::Accessor(path) => {
+                let flattens = self.typed.accessor_flattens.get(&span);
+                TirExpr::Accessor(
+                    path.iter()
+                        .enumerate()
+                        .map(|(idx, (safe, step))| {
+                            let lowered = match step {
+                                lang_syntax::syntax::AccessorStep::Member(member) => {
+                                    super::TirAccessorStep::Member(self.lower_member(file, member))
+                                }
+                                lang_syntax::syntax::AccessorStep::Raw => {
+                                    super::TirAccessorStep::Raw {
+                                        flattens_option: flattens
+                                            .and_then(|v| v.get(idx))
+                                            .copied()
+                                            .unwrap_or(false),
+                                    }
+                                }
+                            };
+                            (*safe, lowered)
+                        })
+                        .collect(),
+                )
+            }
             Expr::Derive {
                 base, draft, body, ..
             } => TirExpr::Derive {
@@ -644,6 +670,14 @@ impl<'a> TirLowerer<'a> {
                 {
                     let arg_span = ast.expr(single.value).span;
                     let arg_ty = self.typed.types.get(&arg_span).cloned();
+                    let rec_ty = match arg_ty {
+                        Some(ref a)
+                            if crate::subst::any_ty(a, &mut |t| matches!(t, Ty::Unknown)) =>
+                        {
+                            ty.or(arg_ty)
+                        }
+                        other => other.or(ty),
+                    };
                     let lowered_fields = self.lower_record_fields(file, fields);
                     let lowered_spread = spread.map(|s| self.lower_expr(file, s));
                     let rec_id = self.push_expr(TirExprNode {
@@ -652,7 +686,7 @@ impl<'a> TirLowerer<'a> {
                             fields: lowered_fields,
                             spread: lowered_spread,
                         },
-                        ty: arg_ty.or(ty),
+                        ty: rec_ty,
                         span: arg_span,
                         narrowing_depth,
                     });
@@ -712,7 +746,7 @@ impl<'a> TirLowerer<'a> {
                     }
                 }
             }
-            Expr::Cast { value, .. } | Expr::Raw(value) => {
+            Expr::Cast { value, .. } | Expr::Raw { base: value, .. } => {
                 let inner = self.lower_expr(file, *value);
                 if narrowing_depth == 0 {
                     self.lowered_exprs.insert((file, id), inner);
@@ -788,11 +822,7 @@ impl<'a> TirLowerer<'a> {
                     })
                     .collect(),
             },
-            Expr::GuardMatch {
-                is_meta,
-                arms,
-                helpers,
-            } => TirExpr::GuardMatch {
+            Expr::GuardMatch { is_meta, arms } => TirExpr::GuardMatch {
                 is_meta: *is_meta,
                 arms: arms
                     .iter()
@@ -807,7 +837,6 @@ impl<'a> TirLowerer<'a> {
                         },
                     })
                     .collect(),
-                helpers: self.lower_stmt_list(file, helpers),
             },
             Expr::Transfer {
                 kind: Transfer::Return,

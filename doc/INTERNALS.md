@@ -35,7 +35,7 @@ Failed obligations emit minimal zero-seeking counterexamples and relevant contex
 
 ## Termination Analysis (`lang-ty`)
 
-Automatic termination checking for `recur` loops and named recursive functions combines explicit `where Rank<...>` verification with multi-node **Tarjan SCC decomposition** and **Lee–Jones–Ben-Amram (LJBA)** rectangular size-change matrix closure:
+Automatic termination checking for `recur` loops and named recursive functions combines explicit `where recur(...)` verification with multi-node **Tarjan SCC decomposition** and **Lee–Jones–Ben-Amram (LJBA)** rectangular size-change matrix closure:
 
 - Automatically proves termination for direct and mutual recursion over bounded integer counters, collection lengths, range widths, and acyclic deeply immutable strictly positive algebraic substructures.
 - Never traverses sealed representations or mutable/shared GC-cyclic spines (preventing unsound termination claims on cyclic object graphs).
@@ -48,7 +48,7 @@ Automatic termination checking for `recur` loops and named recursive functions c
 The compiler implements Ril's unified static layer with two exits into runtime code:
 
 - **Materialization exit (`MetaValue`)**: `meta fn`, `meta let`, `meta expr`, `meta(...)` — produces deeply immutable runtime snapshots under a deterministic step budget (`E0811`).
-- **Erased verification exit (`TypeEval`)**: erased `type` functions, refinements, and contracts — produces zero-runtime-cost types or erased scalars over six irreducible built-in primitives in `std/core.ril` (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`, `Rank`). Standard prelude refinements (`Nat`, `Positive`, `Byte`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc.) and `Meta` helpers (`field_keys`, `sum_tags`, `has_default`, `assert`, `compile_error`, target predicates) are self-hosted in `std/`.
+- **Erased verification exit (`TypeEval`)**: erased `type` functions, refinements, and contracts — produces zero-runtime-cost types or erased scalars over five irreducible built-in primitives in `std/core.ril` (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`). Standard prelude refinements (`Nat`, `Positive`, `Byte`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc.) and `Meta` helpers (`field_keys`, `sum_tags`, `has_default`, `assert`, `compile_error`, target predicates) are self-hosted in `std/`.
 - **Representation accessibility tiers**: `T.(k)` field projection checks single-field accessibility (the nominal wrapper and the accessed field), while `Meta::fields` requires full structural accessibility of all fields.
 
 ---

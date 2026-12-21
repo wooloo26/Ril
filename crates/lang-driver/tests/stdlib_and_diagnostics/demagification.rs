@@ -19,7 +19,7 @@ use std/testing::assert
         type SecretTag(sub str)
 
         fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
-        fn read_secret(t: SecretTag) -> str { t::_ }
+        fn read_secret(t: SecretTag) -> str { t._ }
 
         meta fn static_stdlib_check() -> int {
             let s_snap: Set<int> = {
@@ -54,7 +54,7 @@ use std/testing::assert
             let uid = UserId::(7)
             let alias: AliasInt = 7
             let plain: int = alias
-            assert(uid::_ == plain && Marker::_ == ())
+            assert(uid._ == plain && Marker._ == ())
             let rec = BoxRec::(.{ count: 2 })
             assert(rec.label == "def" && rec.count == 2)
             assert(read_secret(make_secret("ok")) == "ok")
@@ -152,7 +152,7 @@ use std/testing::assert
             Code::E0305,
         ),
         (
-            "type BadRaw = int::_\nfn main() -> () {}\n",
+            "type BadRaw = int._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -207,7 +207,7 @@ use std/testing::assert
             Code::E0522,
         ),
         (
-            "type BadRawUnit = ()::_\nfn main() -> () {}\n",
+            "type BadRawUnit = ()._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -222,7 +222,7 @@ use std/testing::assert
             Code::E0306,
         ),
         (
-            "sub Secret { pub type Hidden(sub int) }\ntype U = Secret::Hidden::_\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden(sub int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
@@ -271,7 +271,7 @@ use std/testing::assert
         );
     }
 
-    // Positive self-hosted type-function, ::_, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
+    // Positive self-hosted type-function, ._, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
     let self_hosted_ok = r#"
 use std/testing::assert
         use std/io
@@ -289,7 +289,7 @@ use std/testing::assert
         }
         type Shape { Circle(f64); Rect(f64, f64); Origin }
 
-        fn unwrap_box<T>(b: Box<T>) -> Box<T>::_ { b::_ }
+        fn unwrap_box<T>(b: Box<T>) -> Box<T>._ { b._ }
         fn check_shared<T |> Meta::SharedObject>(x: T) -> T { x }
         fn check_len<T |> LenTarget>(via x: T) -> int { len(x) }
         fn generic_kind<T>(x: Option<T>) -> int {
@@ -382,17 +382,17 @@ use std/testing::assert
             pub type Queue<T>(sub []T)
             pub fn empty<T>() -> new Queue<T> { Queue::([]) }
             pub fn push<T>(mut q: Queue<T>, item: T) -> () {
-                Array::push(mut q::_, item)
+                Array::push(mut q._, item)
             }
             pub fn size<T>(via q: Queue<T>) -> int {
-                len(q::_)
+                len(q._)
             }
         }
 
         fn main() @io -> () {
             with Io::with_host
-            -- ::_ projection & Meta::FieldKey / LenTarget
-            let u: UserId::_ = 42
+            -- ._ projection & Meta::FieldKey / LenTarget
+            let u: UserId._ = 42
             assert(u == 42)
             assert(unwrap_box(Box::(7)) == 7)
             let k: Meta::FieldKey<LocalRec> = "host"
@@ -403,7 +403,7 @@ use std/testing::assert
 
             -- Meta::SharedObject accepts recursive nominals and shared-backed opaques
             let node = check_shared(Node::(.{ val: 1, next: None }))
-            assert(node::_.val == 1)
+            assert(node._.val == 1)
             let s = check_shared(Set::from_array([1, 2]))
             assert(check_len(s) == 2)
             let updated = [1, 2] |> derive(d) {
@@ -443,7 +443,7 @@ use std/testing::assert
 sub Custom {
     pub type Bag<T>(sub [mut]T)
     pub fn empty<T>() -> new Bag<T> { Bag::([]) }
-    pub fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b::_, mut x) }
+    pub fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b._, mut x) }
 }
 type Box = .{ var n: int }
 fn main() -> () {

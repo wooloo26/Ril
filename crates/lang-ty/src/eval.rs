@@ -415,7 +415,7 @@ impl Checker<'_> {
                 Expr::Unary { op, value } if op.value == "ref" => {
                     self.ast(env.ctx.file).expr(*value)
                 }
-                Expr::Raw(base) => self.ast(env.ctx.file).expr(*base),
+                Expr::Raw { base, safe: false } => self.ast(env.ctx.file).expr(*base),
                 _ => return false,
             };
         }
@@ -625,7 +625,10 @@ impl Checker<'_> {
                 place.span = node.span;
                 Ok(place)
             }
-            Expr::Raw(argument) => {
+            Expr::Raw {
+                base: argument,
+                safe: false,
+            } => {
                 let mut place = self.eval_place(env, slots, *argument, fuel)?;
                 place.span = node.span;
                 Ok(place)

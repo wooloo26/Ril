@@ -465,17 +465,19 @@ impl Checker<'_> {
                         );
                     }
                     for field in fields {
-                        let ty = known
-                            .get(&field.name.value)
-                            .map(|m| &m.ty)
-                            .unwrap_or(&Ty::Unknown);
-                        if ty == &Ty::Unknown && !open {
-                            self.error(
-                                Code::E0336,
-                                field.name.span,
-                                "unknown record field in pattern",
-                            );
-                        }
+                        let ty = match known.get(&field.name.value) {
+                            Some(m) => &m.ty,
+                            None => {
+                                if !open {
+                                    self.error(
+                                        Code::E0336,
+                                        field.name.span,
+                                        "unknown record field in pattern",
+                                    );
+                                }
+                                &Ty::Unknown
+                            }
+                        };
                         if let Some(pattern) = field.pattern {
                             self.pattern(env, pattern, ty);
                         } else {

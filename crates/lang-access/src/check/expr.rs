@@ -227,7 +227,7 @@ impl Analyzer<'_> {
                 ..
             } => self.check_map_comp(ctx, ledger, (*mode, *pattern, *source, *key, *value), span),
             Expr::Map(entries) => self.check_map_expr(ctx, ledger, entries, span),
-            Expr::Raw(base) => {
+            Expr::Raw { base, .. } => {
                 let value = self.expr(ctx, ledger, *base);
                 let base_span = ast.expr(*base).span;
                 if self.program.is_must_consume(self.ty(span))
@@ -498,7 +498,7 @@ impl Analyzer<'_> {
         if matches!(
             node.value,
             Expr::Member { .. }
-                | Expr::Raw(_)
+                | Expr::Raw { .. }
                 | Expr::Index { .. }
                 | Expr::Call { .. }
                 | Expr::Wrap { .. }

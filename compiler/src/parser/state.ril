@@ -35,7 +35,6 @@ pub type DeclContext {
     Snippet
     Block
     BlockWhere
-    GuardWhere
     SignatureWhere
     LoopWhere
 }
@@ -858,12 +857,10 @@ pub fn matching_angle() @Parser -> bool {
     false
 }
 
--- Reports whether `peek_token(offset)` is `(`, `[`, or `_` (terminating a `::` path chain).
+-- Reports whether `peek_token(offset)` is `(` or `[` (terminating a `::` path chain).
 pub fn is_colon_colon_stop(offset: int) @Parser -> bool {
     match peek_token(offset) {
-        Some(t) ->
-            t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket ||
-                t.kind == Kind::Ident(IdentKind::Wildcard)
+        Some(t) -> t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket
         None -> false
     }
 }

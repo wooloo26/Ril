@@ -710,8 +710,7 @@ impl Checker<'_> {
                     | StdType::Pre
                     | StdType::KeyIn
                     | StdType::IsTag
-                    | StdType::All
-                    | StdType::Rank => {
+                    | StdType::All => {
                         self.error(
                             Code::E0306,
                             path.span,
@@ -2300,7 +2299,10 @@ impl Checker<'_> {
             syntax::Expr::Path(path) => {
                 (self.resolve(path.span) == Some(param_id)).then_some(Vec::new())
             }
-            syntax::Expr::Raw(inner) => self.expr_to_refinement_self_path(env, param_id, *inner),
+            syntax::Expr::Raw {
+                base: inner,
+                safe: false,
+            } => self.expr_to_refinement_self_path(env, param_id, *inner),
             syntax::Expr::Member {
                 base,
                 member,

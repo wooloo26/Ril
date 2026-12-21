@@ -265,7 +265,7 @@ pub let hidden: Secret = Secret::(.{ value: 42 })
 use pkg/secret
 fn update() -> Secret::Secret {
     derive(Secret::hidden, d) {
-        let _ = d::_
+        let _ = d._
         --      ^ E0308
     }
 }
@@ -1025,7 +1025,7 @@ fn bad_set(mut s: Set<str>, x: str) -> bool {
 type HttpClass(int) |> Between<100, 599>
 
 fn classify_http(c: HttpClass) -> str {
-    match c::_ {
+    match c._ {
         100..=199 -> "info"
         200..=299 -> "ok"
         300..=399 -> "redirect"
@@ -1252,15 +1252,15 @@ fn make_nz(x: int) -> new ?NonZeroId {
 }
 
 fn use_invariants(p: Port, sp: Span, pr: Pair, xs: NonEmptyList<int>, nz: NonZeroId) -> int {
-    let a = 1000 / p::_
-    let b = 100 / nz::_
-    let c = xs::_[0]
+    let a = 1000 / p._
+    let b = 100 / nz._
+    let c = xs._[0]
     let d = if sp.lo <= sp.hi { sp.hi - sp.lo }
     let e = if pr.0 <= pr.1 { pr.1 - pr.0 }
     let p_const = Port::(8080)
     let sp_const = Span::(.{ lo: 1, hi: 5 })
     let pr_const = Pair::(2, 9)
-    a + b + c + d + e + p_const::_ + sp_const.lo + pr_const.0
+    a + b + c + d + e + p_const._ + sp_const.lo + pr_const.0
 }
 
 type Holder(.{ span: Span })
@@ -1346,7 +1346,7 @@ fn bad(h: Holder) -> Holder {
 -- @case type_invariant_forbids_raw_mut_is_e0406 compile-fail E0406
 type NonEmptyList([]int) |> NonEmpty
 fn bad(mut xs: NonEmptyList) -> () {
-    let _ = Array::pop(mut xs::_)
+    let _ = Array::pop(mut xs._)
     -- ^ E0406
 }
 
@@ -1730,9 +1730,9 @@ linear type AnyConn {
 }
 fn open(id: int) -> Conn<Disconnected> { Conn::(id) }
 fn step<From: ConnState, To: NextState<From>>(c: Conn<From>) -> Conn<To> {
-    Conn::(c::_)
+    Conn::(c._)
 }
-fn finish(c: Conn<Closed>) -> int { c::_ }
+fn finish(c: Conn<Closed>) -> int { c._ }
 fn close_any(a: AnyConn) -> int {
     match a {
         AnyConn::Pending(c) -> finish(step<Disconnected, Closed>(c))
@@ -2179,16 +2179,16 @@ fn nat_table(xs: [Nat]Nat) -> |> Nat {
 
 fn use_ranges(raw: int, xs: [3]int) -> int {
     let p = Port::(80)
-    let q = safe_div_pos(100, p::_)
+    let q = safe_div_pos(100, p._)
     let f = first_nonempty(xs)
     let n |> Nat = 0
     let cfg = ServerCfg::(.{ host: "localhost", port: 443, retries: 2, slot: 5 })
     let raw_cfg: RawCfg = .{ port: 80, retries: 1, slot: 2 }
     let t = nat_table([0, 1, 2])
     if raw >= 0 && raw < 3 {
-        q + f + xs[raw] + n + cfg::_.port + cfg::_.retries + cfg::_.slot + raw_cfg.port + t
+        q + f + xs[raw] + n + cfg._.port + cfg._.retries + cfg._.slot + raw_cfg.port + t
     } else {
-        q + f + n + cfg::_.port + raw_cfg.slot + t
+        q + f + n + cfg._.port + raw_cfg.slot + t
     }
 }
 
@@ -2286,7 +2286,7 @@ fn parse_port(raw: int) -> int {
         return 0
     }
     let p = Port::(raw)
-    100 / p::_
+    100 / p._
 }
 
 fn index_or_zero(xs: []int, raw: int) -> int {
@@ -2348,13 +2348,14 @@ fn bad_let_else_refinement(raw: int) -> int {
 -- @case phase3_recur_binary_search_and_k_recur_range_compile_pass compile-pass
 fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
     recur 0..len(xs) as lo..hi {
+        if lo >= hi {
+            return None
+        }
+        let mid = lo + (hi - lo) / 2
         match {
-            lo >= hi -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
             _ -> recur(lo..mid)
-        where
-            let mid = lo + (hi - lo) / 2
         }
     }
 }
@@ -2523,13 +2524,14 @@ fn bad_single_cursor_backward() -> () {
 -- @case recur_named_partial_and_wildcard_compile_pass compile-pass
 fn binary_named(xs: [n]int, target: int) -> new ?(0..n) {
     recur 0..len(xs) as lo..hi {
+        if lo >= hi {
+            return None
+        }
+        let mid = lo + (hi - lo) / 2
         match {
-            lo >= hi -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target -> recur(lo: mid + 1)
             _ -> recur(hi: mid)
-        where
-            let mid = lo + (hi - lo) / 2
         }
     }
 }
@@ -3046,7 +3048,7 @@ fn negated_range_pattern_proves_nonzero(x: int) -> int {
 fn port_in_guard(raw: int) -> int {
     if !in(raw, 1..=65535) { return 0 }
     let p = Port::(raw)
-    p::_
+    p._
 }
 
 -- @case nested_tuple_refinement_verified_at_call compile-fail E0323
@@ -3325,12 +3327,12 @@ fn bad() -> int {
     -- ^ E0323
 }
 
--- @case rank_recur_and_lexicographic_fn_pass compile-pass
+-- @case recur_measure_and_lexicographic_fn_pass compile-pass
 fn count_down(n |> Nat) -> int {
     recur n as k, 0 as acc
     where
         (k >= 0)
-        Rank<k>
+        recur(k)
     {
         if k > 0 {
             recur(k - 1, acc + k)
@@ -3342,7 +3344,7 @@ fn count_down(n |> Nat) -> int {
 
 fn ack(m |> Nat, n |> Nat) -> |> Nat
 where
-    Rank<m, n>
+    recur(m, n)
 {
     match {
         m == 0 -> n + 1
@@ -3353,42 +3355,42 @@ where
 
 fn is_even(n |> Nat) -> bool
 where
-    Rank<n>
+    recur(n)
 {
     if n == 0 { true } else { is_odd(n - 1) }
 }
 
 fn is_odd(n |> Nat) -> bool
 where
-    Rank<n>
+    recur(n)
 {
     if n == 0 { false } else { is_even(n - 1) }
 }
 
--- @case rank_non_decreasing_fn_rejected compile-fail E0323
+-- @case recur_measure_non_decreasing_fn_rejected compile-fail E0323
 fn bad_rec(n |> Nat) -> int
 where
-    Rank<n>
+    recur(n)
 {
     if n == 0 { 0 } else { bad_rec(n) }
     --                     ^ E0323
 }
 
--- @case rank_negative_entry_rejected compile-fail E0323
+-- @case recur_measure_negative_entry_rejected compile-fail E0323
 fn bad_entry(n: int) -> int
 where
-    Rank<n>
-    --   ^ E0323
+    recur(n)
+    --    ^ E0323
 {
     n
 }
 
--- @case rank_non_decreasing_recur_rejected compile-fail E0323
+-- @case recur_measure_non_decreasing_recur_rejected compile-fail E0323
 fn bad_loop(n |> Nat) -> int {
     recur n as k
     where
         (k >= 0)
-        Rank<k>
+        recur(k)
     {
         if k > 0 {
             recur(k)
@@ -3397,6 +3399,33 @@ fn bad_loop(n |> Nat) -> int {
             0
         }
     }
+}
+
+-- @case where_exit_recur_measure_rejected compile-fail E0120
+fn bad_exit_measure(n |> Nat) -> int
+where
+    -> recur(n)
+    -- ^ E0120
+{
+    n
+}
+
+-- @case where_empty_recur_measure_rejected compile-fail E0120
+fn bad_empty_measure(n |> Nat) -> int
+where
+    recur()
+    -- ^ E0120
+{
+    n
+}
+
+-- @case where_spaced_recur_measure_rejected compile-fail E0120
+fn bad_spaced_measure(n |> Nat) -> int
+where
+    recur (n)
+    --    ^ E0120
+{
+    n
 }
 
 -- @case stage2_tnum_parity_and_p95_indexing compile-pass
@@ -4027,4 +4056,18 @@ fn bad() -> () {
     with S::f = \-> ()
     --   ^ E0621
     ()
+}
+
+-- @case dependent_type_fn_linear_conn_unconsumed compile-fail E0625
+type Disconnected
+type Connected
+type ConnState = Disconnected | Connected
+type FdFor = \S: ConnState -> match <S> {
+    <Disconnected> -> <-1>
+    <Connected>    -> <Nat>
+}
+linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
+fn main() -> () {
+    let _c = open_raw()
 }

@@ -144,7 +144,7 @@ fn sized_const(xs: [Sizes::SIZE]int) -> int { xs[0] }
 fn map_val_refinements(
     a: [str: Nat |> (it > 0)],
     b: [str: MIN..MAX],
-    c: [str: Box::_],
+    c: [str: Box._],
 ) -> int {
     len(a) + len(b) + len(c)
 }
@@ -223,3 +223,21 @@ where
 {
     x
 }
+
+-- @case guard_match_where_rejected_e0120 compile-fail E0120
+fn bad_guard_where(x: int) -> int {
+    match {
+        x > 0 -> y
+        _ -> 0
+    where
+        let y = x + 1
+    }
+}
+
+-- @case colon_colon_underscore_expr_rejected_e0120 compile-fail E0120
+type Id(int)
+fn bad_raw_expr(x: Id) -> int { x::_ }
+
+-- @case colon_colon_underscore_type_rejected_e0101 compile-fail E0101
+type Id(int)
+type BadRaw = Id::_

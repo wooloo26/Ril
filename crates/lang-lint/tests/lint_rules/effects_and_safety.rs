@@ -383,7 +383,7 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
     // 3. `@abort` only (no `@panic`) in `main` -> does NOT trigger `unhandled_panic_in_main`.
     let abort_only = concat!(
         "-- lint: allow(may_abort) -- bounded recursion\n",
-        "fn rec(n |> Nat) -> int where Rank<n> {\n",
+        "fn rec(n |> Nat) -> int where recur(n) {\n",
         "    if n == 0 { 0 } else { rec(n - 1) }\n",
         "}\n",
         "fn main() -> () {\n",

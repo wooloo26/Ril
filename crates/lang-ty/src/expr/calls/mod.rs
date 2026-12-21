@@ -400,7 +400,7 @@ impl Checker<'_> {
                 });
         }
 
-        // Pack/Unpack: mutating a sub-field or `::_` inner of a mutable-invariant ADT unpacks its root.
+        // Pack/Unpack: mutating a sub-field or `._` inner of a mutable-invariant ADT unpacks its root.
         for arg in args {
             if matches!(arg.mode, Mode::Mut | Mode::Shared)
                 && let Some(place) = self.resolve_place(env, arg.value)

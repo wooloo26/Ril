@@ -61,6 +61,37 @@ impl Checker<'_> {
                     }
                     self.project(env, member, &ty, node.span, false)
                 }
+                Expr::Raw {
+                    base: step_base,
+                    safe,
+                } => {
+                    if *safe {
+                        had_option_unwrap = true;
+                        ty = if let Some(inner) = ty.as_option(self.hir) {
+                            inner.clone()
+                        } else if matches!(ty, Ty::Unknown | Ty::Never) {
+                            Ty::Unknown
+                        } else {
+                            self.error(
+                                Code::E0715,
+                                node.span,
+                                "safe unwrap '._' requires an option",
+                            );
+                            Ty::Unknown
+                        };
+                    } else if !had_option_unwrap
+                        && let Some(wrapped) = self.active_draft_ty(env, *step_base)
+                        && let Ty::Adt(adt) = self.normalize(&wrapped)
+                        && self.has_type_invariants(adt.definition)
+                    {
+                        self.error(
+                            Code::E0536,
+                            node.span,
+                            "cannot project into a draft of a type with a static invariant; replace the whole value instead",
+                        );
+                    }
+                    self.unwrap_raw_ty(env, &ty, node.span)
+                }
                 Expr::Index {
                     base: step_base,
                     index,
@@ -652,7 +683,7 @@ impl Checker<'_> {
         let mut cur = expr;
         loop {
             match &ast.expr(cur).value {
-                Expr::Index { base, .. } => cur = *base,
+                Expr::Index { base, .. } | Expr::Raw { base, safe: false } => cur = *base,
                 Expr::Member {
                     base,
                     member: syntax::Member::Name(fname),

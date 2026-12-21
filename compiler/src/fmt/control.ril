@@ -415,7 +415,6 @@ pkg fn print_match(spec: MatchSpec) @Fmt -> DocId {
 pkg fn print_guard_match(
     is_meta: bool,
     via arms: []GuardArm,
-    via helpers: []StmtId,
     sp: Span,
 ) @Fmt -> DocId {
     let mut parts: []DocId = []
@@ -423,22 +422,11 @@ pkg fn print_guard_match(
         Array::push(mut parts, Context::text("meta "))
     }
     let na = len(arms)
-    let nh = len(helpers)
-    if na == 0 && nh == 0 && !Fmt::has_comment_in(sp.start, sp.end) {
+    if na == 0 && !Fmt::has_comment_in(sp.start, sp.end) {
         Array::push(mut parts, Context::text("match {{}}"))
         return Context::concat(ref parts)
     }
     Array::push(mut parts, Context::text("match {{"))
-    let helpers_start = if nh > 0 {
-        Arena::stmt(Fmt::ast(), helpers[0]).span.start
-    } else {
-        sp.end
-    }
-    let arms_limit = if nh > 0 {
-        Tokens::prev_where_keyword_start(Fmt::tokens(), helpers_start) ?? helpers_start
-    } else {
-        helpers_start
-    }
     if na > 0 {
         let mut inner: []DocId = []
         var prev_end: ?int = None
@@ -448,7 +436,7 @@ pkg fn print_guard_match(
             let next_lim = if idx + 1 < na {
                 guard_arm_span(arms[idx + 1]).start
             } else {
-                arms_limit
+                sp.end
             }
             Context::push_braced_entry_prefix(mut inner, asp.start, prev_end)
             let adoc = match arm {
@@ -478,13 +466,12 @@ pkg fn print_guard_match(
         let inner_doc = Context::concat(ref inner)
         Array::push(mut parts, Context::indent(inner_doc))
     }
-    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
     let (dangling, had_d) = Fmt::emit_dangling(
         sp.end,
-        na > 0 || nh > 0,
+        na > 0,
     )
     if had_d {
-        let extra = if na == 0 && nh == 0 {
+        let extra = if na == 0 {
             let hl = Context::hard_line()
             Context::concat([hl, dangling])
         } else {

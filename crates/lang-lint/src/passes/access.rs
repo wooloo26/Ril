@@ -110,12 +110,12 @@ pub fn run(ctx: &mut LintContext<'_>) {
             let (msg, help) = match site.cause {
                 behavior::WitnessCause::Loop => (
                     "`recur` loop is not statically proved terminating (`@diverge`)".to_owned(),
-                    "use a bounded range/structural `recur` or `where Rank<...>`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                    "use a bounded range/structural `recur` or `where recur(...)`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
                 ),
                 behavior::WitnessCause::Recursion => (
                     "recursive call cycle is not statically proved terminating (`@diverge`)"
                         .to_owned(),
-                    "add a `where Rank<...>` measure or rewrite as bounded `recur`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                    "add a `where recur(...)` measure or rewrite as bounded `recur`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
                 ),
                 behavior::WitnessCause::IndirectCall => (
                     "opaque indirect call may not terminate (`@diverge`)".to_owned(),
@@ -489,10 +489,7 @@ fn walk_expr(
                 walk_expr(ctx, env, arm.body, in_loop, in_new_fn);
             }
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            for &h in helpers {
-                walk_stmt(ctx, env, h, in_loop, false);
-            }
+        Expr::GuardMatch { arms, .. } => {
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {

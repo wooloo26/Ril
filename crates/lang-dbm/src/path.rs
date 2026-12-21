@@ -39,7 +39,7 @@ impl PathStep {
             Self::Key(key) => {
                 let _ = write!(out, "[{:?}]", key.as_str());
             }
-            Self::Inner => out.push_str("::_"),
+            Self::Inner => out.push_str("._"),
             Self::TupleCall => {}
         }
     }

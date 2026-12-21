@@ -438,7 +438,10 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        let has_invariants = self.has_type_invariants(adt.definition);
+        let has_invariants = self.has_type_invariants(adt.definition)
+            || rep
+                .as_ref()
+                .is_some_and(|r| matches!(self.normalize(r), Ty::Refined(..) | Ty::Literal(_)));
         if has_invariants
             && !self.adts.mutable_invariant_adts.contains(&adt.definition)
             && let Some(ref rep_ty) = rep
@@ -451,7 +454,7 @@ impl Checker<'_> {
             );
         }
         let is_let_target = self.is_let_type_ty(env, &ty);
-        let rep_base = rep.as_ref().map(|r| self.normalize(r).erased_base());
+        let rep_base = rep.as_ref().map(|r| self.normalize(r).base_ty().clone());
         if let Some(Ty::Record(required, open)) = rep_base {
             if args.len() != 1 {
                 for arg in args {

@@ -424,11 +424,6 @@ impl Parser<'_> {
                     index,
                     safe,
                 }
-            } else if self.tight_kind(Kind::ColonColon)
-                && self.at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard))
-            {
-                self.bump_tokens(2);
-                Expr::Raw(value)
             } else if (!context.static_only
                 && (self.at_kind(Kind::Dot) || self.at_glue(Kind::Question, Kind::Dot)))
                 || (context.static_only && self.tight_kind(Kind::Dot))
@@ -440,27 +435,31 @@ impl Parser<'_> {
                 if !context.static_only {
                     self.skip_lines();
                 }
-                let (first, second) = self.members(false)?;
-                if let Some(second) = second {
-                    let first_end = member_span(&first, self.last);
-                    value = self.ast.add_expr(
-                        start.join(first_end),
+                if self.eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                    Expr::Raw { base: value, safe }
+                } else {
+                    let (first, second) = self.members(false)?;
+                    if let Some(second) = second {
+                        let first_end = member_span(&first, self.last);
+                        value = self.ast.add_expr(
+                            start.join(first_end),
+                            Expr::Member {
+                                base: value,
+                                member: first,
+                                safe,
+                            },
+                        );
+                        Expr::Member {
+                            base: value,
+                            member: second,
+                            safe: false,
+                        }
+                    } else {
                         Expr::Member {
                             base: value,
                             member: first,
                             safe,
-                        },
-                    );
-                    Expr::Member {
-                        base: value,
-                        member: second,
-                        safe: false,
-                    }
-                } else {
-                    Expr::Member {
-                        base: value,
-                        member: first,
-                        safe,
+                        }
                     }
                 }
             } else if !context.static_only && self.tight(".{") {

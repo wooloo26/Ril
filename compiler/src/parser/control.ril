@@ -21,6 +21,7 @@ use pkg/ast/nodes::(
     Stmt,
     StmtKind,
     WhereProof,
+    WhereProofKind,
 )
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
@@ -211,7 +212,7 @@ fn parse_guard_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::separators()
     let mut arms: []GuardArm = []
     recur @diverge {
-        if !State::is_text("}}") && !State::is_text("where") {
+        if !State::is_text("}}") {
             let arm = if State::eat_text("_") {
                 State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
                 State::require_text("->")?
@@ -230,20 +231,8 @@ fn parse_guard_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
             }
         }
     }
-    let helpers: []StmtId = if State::eat_text("where") {
-        if State::is_text("{{") {
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "'where' clauses do not use '{{ ... }}'",
-            ))
-        }
-        ParseStmt::parse_sequence(Some("}}"), DeclContext::GuardWhere)?
-    } else {
-        []
-    }
     State::close_delim("}}")?
-    Ok(Expr::GuardMatch(is_meta, arms, helpers))
+    Ok(Expr::GuardMatch(is_meta, arms))
 }
 
 pkg fn parse_with_expr() @Parser -> new !<Expr, Diagnostic> {
@@ -451,7 +440,7 @@ fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
             let sp = Spans::join(start, path.span)
             Array::push(
                 mut invariants,
-                WhereProof.{ is_exit: false, pred: RefinementPred::Named(path), span: sp },
+                WhereProof.{ kind: WhereProofKind::Entry(RefinementPred::Named(path)), span: sp },
             )
             recur()
         }
@@ -472,14 +461,17 @@ fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
         recur @diverge {
             if !State::at_kind(Kind::Eof) && !State::is_text("{{") {
                 match {
+                    State::is_text("recur") -> {
+                        let wp = parse_recur_measure()?
+                        Array::push(mut invariants, wp)
+                    }
                     State::at_kind(Kind::Ident(IdentKind::Pascal)) || State::is_text("(") -> {
                         let start = State::cur_span()
                         let pred = Ty::parse_refinement_pred()?
                         Array::push(
                             mut invariants,
                             WhereProof.{
-                                is_exit: false,
-                                pred,
+                                kind: WhereProofKind::Entry(pred),
                                 span: State::join_last(start),
                             },
                         )
@@ -503,4 +495,26 @@ fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
     }
     State::skip_lines()
     Ok(LoopSpec::(.{ invariants, helpers }))
+}
+
+pkg fn parse_recur_measure() @Parser -> new !<WhereProof, Diagnostic> {
+    let start = State::bump_span()
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "'where recur(...)' requires tightly attached '('",
+        ))
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    let measures = State::parse_list(")", ParseExpr::parse_type_static_expr)?
+    let span = State::join_last(start)
+    if len(ref measures) == 0 {
+        return Err(Diag::error(
+            Code::E0120,
+            span,
+            "'where recur(...)' requires at least one integer termination measure",
+        ))
+    }
+    Ok(WhereProof.{ kind: WhereProofKind::Recur(measures), span })
 }

@@ -6,7 +6,17 @@
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, Literal, LiteralKind, Mode, Name, PatternId, Transfer)
 use pkg/ast/nodes
-use pkg/ast/nodes::(Argument, Expr, InTarget, Member, Parameter, Path, StringPart, ValueField)
+use pkg/ast/nodes::(
+    AccessorStep,
+    Argument,
+    Expr,
+    InTarget,
+    Member,
+    Parameter,
+    Path,
+    StringPart,
+    ValueField,
+)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/control
@@ -353,11 +363,6 @@ fn parse_postfix(
                 State::close_delim("]")?
                 Some(Expr::Index(value, index, safe))
             }
-            State::tight_kind(Kind::ColonColon) &&
-                State::at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard)) -> {
-                State::bump_tokens(2)
-                Some(Expr::Raw(value))
-            }
             (!context.static_only &&
                 (State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot))) ||
                 (context.static_only && State::tight_kind(Kind::Dot)) -> {
@@ -371,18 +376,22 @@ fn parse_postfix(
                 if !context.static_only {
                     State::skip_lines()
                 }
-                let (first, second) = parse_members(false)?
-                match second {
-                    Some(sec) -> {
-                        let first_end = member_span(first, Parser::last())
-                        value =
-                            Parser::add_expr(
-                                Spans::join(start, first_end),
-                                Expr::MemberExpr(value, first, safe),
-                            )
-                        Some(Expr::MemberExpr(value, sec, false))
+                if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                    Some(Expr::Raw(value, safe))
+                } else {
+                    let (first, second) = parse_members(false)?
+                    match second {
+                        Some(sec) -> {
+                            let first_end = member_span(first, Parser::last())
+                            value =
+                                Parser::add_expr(
+                                    Spans::join(start, first_end),
+                                    Expr::MemberExpr(value, first, safe),
+                                )
+                            Some(Expr::MemberExpr(value, sec, false))
+                        }
+                        None -> Some(Expr::MemberExpr(value, first, safe))
                     }
-                    None -> Some(Expr::MemberExpr(value, first, safe))
                 }
             }
             !context.static_only && State::tight_text(".{{") -> {
@@ -1022,6 +1031,32 @@ fn parse_collection() @Parser -> new !<ExprId, Diagnostic> {
     Ok(Parser::add_expr(State::join_last(start), expr))
 }
 
+fn parse_accessor_steps() @Parser -> new !<[](bool, AccessorStep), Diagnostic> {
+    let mut path: [](bool, AccessorStep) = []
+    recur @diverge {
+        if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {
+            let safe = match State::eat_glue(Kind::Question, Kind::Dot) {
+                Some(_) -> true
+                None -> {
+                    let _ = State::bump_span()
+                    false
+                }
+            }
+            if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                Array::push(mut path, (safe, AccessorStep::RawStep))
+            } else {
+                let (first, second) = parse_members(false)?
+                Array::push(mut path, (safe, AccessorStep::MemberStep(first)))
+                if let Some(sec) = second {
+                    Array::push(mut path, (false, AccessorStep::MemberStep(sec)))
+                }
+            }
+            recur()
+        }
+    }
+    Ok(path)
+}
+
 fn parse_closure(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
@@ -1030,25 +1065,7 @@ fn parse_closure(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     let start = State::cur_span()
     State::require_text("\\")?
     let expr = if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {
-        let mut path: [](bool, Member) = []
-        recur @diverge {
-            if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {
-                let safe = match State::eat_glue(Kind::Question, Kind::Dot) {
-                    Some(_) -> true
-                    None -> {
-                        let _ = State::bump_span()
-                        false
-                    }
-                }
-                let (first, second) = parse_members(false)?
-                Array::push(mut path, (safe, first))
-                if let Some(sec) = second {
-                    Array::push(mut path, (false, sec))
-                }
-                recur()
-            }
-        }
-        Expr::Accessor(path)
+        Expr::Accessor(parse_accessor_steps()?)
     } else {
         let mut params: []Parameter = []
         if !is_closure_param_end(State::text()) {

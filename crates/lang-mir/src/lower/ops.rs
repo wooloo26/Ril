@@ -410,6 +410,14 @@ impl Builder<'_, '_> {
                     }
                     receiver = step_ty.as_ref();
                 }
+                TirNavStep::Raw {
+                    safe, ty: step_ty, ..
+                } => {
+                    if *safe {
+                        value = self.navigation_payload(value, join, &names);
+                    }
+                    receiver = step_ty.as_ref();
+                }
                 TirNavStep::Index {
                     safe,
                     index,
@@ -471,7 +479,7 @@ impl Builder<'_, '_> {
         Ok(self.join_result(join, &names))
     }
 
-    fn navigation_payload(
+    pub(super) fn navigation_payload(
         &mut self,
         option: Register,
         join: BlockId,

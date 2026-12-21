@@ -262,9 +262,7 @@ impl Checker<'_> {
                         });
                     }
                 }
-                if let Some((tf_id, args)) = self.extract_where_proof(path)
-                    && self.hir.intrinsic(tf_id) != Some(Intrinsic::Rank)
-                {
+                if let Some((tf_id, args)) = self.extract_where_proof(path) {
                     let arg_vals: Vec<super::ProofArgVal> =
                         args.into_iter().map(super::ast_arg_to_proof_val).collect();
                     if let Ok(Some(pred)) =
@@ -446,7 +444,7 @@ impl Checker<'_> {
                 }
                 None
             }
-            Expr::Raw(_) => {
+            Expr::Raw { safe: false, .. } => {
                 if self.is_int_expr_in(dctx.file, expr)
                     && let Some(p) = self.resolve_place_in(dctx.file, expr)
                 {
@@ -693,7 +691,10 @@ impl Checker<'_> {
                 }
                 Some(p)
             }
-            Expr::Raw(inner) => {
+            Expr::Raw {
+                base: inner,
+                safe: false,
+            } => {
                 let mut p = self.callee_place_to_caller(env, def_file, *inner, formal_to_caller)?;
                 p.path.push(crate::dbm::PathStep::Inner);
                 Some(p)

@@ -468,7 +468,7 @@ eff Scale {
 }
 
 fn sum_down(n: int |> Nat) @Counter -> int
-where Rank<n>
+where recur(n)
 {
     if n <= 0 {
         Counter::get()
@@ -575,7 +575,7 @@ fn run_wide_factory() -> int {
 }
 
 fn scaled_sum(n: int |> Nat) @Counter @Scale -> int
-where Rank<n>
+where recur(n)
 {
     if n <= 0 {
         Counter::get()

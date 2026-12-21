@@ -27,16 +27,16 @@ sub Ledger {
     }
 
     pub fn record(mut s: State, delta: int) -> () {
-        s::_.total += delta
-        Array::push(mut s::_.entries, delta)
+        s._.total += delta
+        Array::push(mut s._.entries, delta)
     }
 
     pub fn total(ref s: State) -> int {
-        s::_.total
+        s._.total
     }
 
     pub fn count(ref s: State) -> int {
-        len(ref s::_.entries)
+        len(ref s._.entries)
     }
 }
 
@@ -114,7 +114,7 @@ fn run_with_checkpoint(a: int, b: int) -> new (int, int) {
     let v0 = empty_ledger()
     let v1 = record_entry(v0, a)
     let v2 = record_entry(v1, b)
-    (v1::_.total, v2::_.total)
+    (v1._.total, v2._.total)
 }
 ```
 
@@ -217,7 +217,7 @@ sub FileHandle {
     }
 
     pub fn read_size(ref h: Handle) -> int {
-        h::_.id * 64
+        h._.id * 64
     }
 
     pub fn close(h: Handle) -> () {

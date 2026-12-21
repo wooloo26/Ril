@@ -18,7 +18,6 @@ pub(super) enum Context {
     Snippet,
     Block,
     BlockWhere,
-    GuardWhere,
     SignatureWhere,
     LoopWhere,
 }
@@ -126,11 +125,7 @@ impl Parser<'_> {
         let top = matches!(context, Context::Module | Context::Sub);
         if matches!(
             context,
-            Context::Block
-                | Context::BlockWhere
-                | Context::GuardWhere
-                | Context::SignatureWhere
-                | Context::LoopWhere
+            Context::Block | Context::BlockWhere | Context::SignatureWhere | Context::LoopWhere
         ) && visibility != Visibility::Private
         {
             return Err(self.error(
@@ -199,13 +194,6 @@ impl Parser<'_> {
                 Code::E0702,
                 start,
                 "invalid declaration in block where clause",
-            ));
-        }
-        if context == Context::GuardWhere && ((!declaration && !self.is("let")) || self.is("sub")) {
-            return Err(self.error(
-                Code::E0702,
-                start,
-                "guard match where clause only admits immutable let bindings and local declarations",
             ));
         }
         if context == Context::SignatureWhere
@@ -447,8 +435,9 @@ impl Parser<'_> {
             let path = self.path(Angle::Type, false)?;
             let span = start.join(path.span);
             spec.invariants.push(WhereProof {
-                is_exit: false,
-                pred: crate::syntax::RefinementPred::Named(path),
+                kind: crate::syntax::WhereProofKind::Entry(crate::syntax::RefinementPred::Named(
+                    path,
+                )),
                 span,
             });
         }
@@ -468,13 +457,25 @@ impl Parser<'_> {
             }
             self.separators();
             while self.current().kind != Kind::Eof && !self.is("{") {
-                if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) || self.is("(") {
+                if self.is("recur") {
+                    let start = self.current().span;
+                    let measures = self.recur_measure()?;
+                    let span = start.join(self.last);
+                    spec.invariants.push(WhereProof {
+                        kind: crate::syntax::WhereProofKind::Recur(measures),
+                        span,
+                    });
+                    if !self.separators() && !self.is("{") {
+                        return Err(self.unexpected("expected a newline or semicolon"));
+                    }
+                } else if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal))
+                    || self.is("(")
+                {
                     let start = self.current().span;
                     let pred = self.refinement_pred()?;
                     let span = start.join(self.last);
                     spec.invariants.push(WhereProof {
-                        is_exit: false,
-                        pred,
+                        kind: crate::syntax::WhereProofKind::Entry(pred),
                         span,
                     });
                     if !self.separators() && !self.is("{") {
@@ -499,6 +500,27 @@ impl Parser<'_> {
         Ok(spec)
     }
 
+    fn recur_measure(&mut self) -> Result<Vec<ExprId>> {
+        self.require("recur")?;
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "termination measure requires tight 'recur(...)'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        let measures = self.list(")", Self::type_static_expr)?;
+        if measures.is_empty() {
+            return Err(self.error(
+                Code::E0120,
+                self.last,
+                "'recur(...)' termination measure requires at least one integer expression",
+            ));
+        }
+        Ok(measures)
+    }
+
     fn signature_where(&mut self, operation: bool) -> Result<(Vec<StmtId>, Vec<WhereProof>)> {
         let mut helpers = Vec::new();
         let mut proofs = Vec::new();
@@ -506,6 +528,7 @@ impl Parser<'_> {
         while self.current().kind != Kind::Eof && !self.is("{") {
             let is_proof = self.is("->")
                 || self.is("(")
+                || self.is("recur")
                 || matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
             if operation && !is_proof {
                 break;
@@ -519,21 +542,41 @@ impl Parser<'_> {
             }
             if is_proof {
                 let start = self.current().span;
-                let is_exit = self.eat("->");
-                if is_exit {
-                    self.skip_lines();
-                }
-                let pred = self.refinement_pred()?;
+                let kind = if self.is("recur") {
+                    if operation {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "'where recur(...)' is not allowed on effect operations",
+                        ));
+                    }
+                    crate::syntax::WhereProofKind::Recur(self.recur_measure()?)
+                } else {
+                    let is_exit = self.eat("->");
+                    if is_exit {
+                        self.skip_lines();
+                        if self.is("recur") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "'recur(...)' is a termination measure, not an exit postcondition; write 'where recur(...)' without '->'",
+                            ));
+                        }
+                    }
+                    let pred = self.refinement_pred()?;
+                    if is_exit {
+                        crate::syntax::WhereProofKind::Exit(pred)
+                    } else {
+                        crate::syntax::WhereProofKind::Entry(pred)
+                    }
+                };
                 let span = start.join(self.last);
-                proofs.push(WhereProof {
-                    is_exit,
-                    pred,
-                    span,
-                });
+                proofs.push(WhereProof { kind, span });
                 let before_sep = self.pos;
                 let had_sep = self.separators();
                 let next_is_proof = self.is("->")
                     || self.is("(")
+                    || self.is("recur")
                     || matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
                 let stops_bodyless = if operation {
                     !next_is_proof

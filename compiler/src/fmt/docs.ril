@@ -46,8 +46,8 @@ pub fn new_arena() -> new DocArena {
 
 -- Appends a raw `Doc` node to `arena` and returns its `DocId`.
 pub fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
-    let id = len(ref arena::_.nodes)
-    Array::push(mut arena::_.nodes, doc)
+    let id = len(ref arena._.nodes)
+    Array::push(mut arena._.nodes, doc)
     DocId::(id)
 }
 
@@ -132,8 +132,8 @@ pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
         0 -> EMPTY
         1 -> non_empty[0]
         _ -> {
-            let start = len(ref arena::_.items)
-            Array::extend(mut arena::_.items, ref non_empty)
+            let start = len(ref arena._.items)
+            Array::extend(mut arena._.items, ref non_empty)
             push_node(mut arena, Doc::Concat(start, m))
         }
     }
@@ -158,9 +158,9 @@ pub fn indent_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
 }
 
 fn get_doc(ref arena: DocArena, id: DocId) -> Doc {
-    let idx = id::_
-    if in(idx, 0..len(ref arena::_.nodes)) {
-        arena::_.nodes[idx]
+    let idx = id._
+    if in(idx, 0..len(ref arena._.nodes)) {
+        arena._.nodes[idx]
     } else {
         Doc::Empty
     }
@@ -190,13 +190,13 @@ fn push_concat_rev(
     count: int,
     cmd: Cmd,
 ) -> () {
-    let total = len(ref arena::_.items)
+    let total = len(ref arena._.items)
     recur 0..count as offset {
         let idx = start + (count - 1 - offset)
         if in(idx, 0..total) {
             Array::push(
                 mut stack,
-                Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: arena::_.items[idx] },
+                Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: arena._.items[idx] },
             )
         }
         recur(offset + 1)
@@ -227,7 +227,7 @@ fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd,
 
 fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> bool {
     let mut stack: []Cmd = [extra]
-    let max_steps = len(ref arena::_.nodes) + len(ref arena::_.items) + len(ref initial) + 1
+    let max_steps = len(ref arena._.nodes) + len(ref arena._.items) + len(ref initial) + 1
     recur
         0..max_steps as step,
         start_rem as remaining,
@@ -386,7 +386,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
         pending_newlines: 0,
         pending_indent: 0,
     }
-    let max_steps = 2 * (len(ref arena::_.nodes) + len(ref arena::_.items)) + 2
+    let max_steps = 2 * (len(ref arena._.nodes) + len(ref arena._.items)) + 2
 
     recur 0..max_steps as step {
         if len(ref st.stack) == 0 && len(ref st.suffixes) > 0 {

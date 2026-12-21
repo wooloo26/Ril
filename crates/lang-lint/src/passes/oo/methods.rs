@@ -122,14 +122,6 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                     self.visit_expr(ast, *body);
                     self.in_closure_or_ctl = prev;
                 }
-                Expr::GuardMatch { arms, helpers, .. } => {
-                    for arm in arms {
-                        self.visit_guard_arm(ast, arm);
-                    }
-                    let prev = std::mem::replace(&mut self.in_closure_or_ctl, false);
-                    self.visit_stmt_list(ast, helpers);
-                    self.in_closure_or_ctl = prev;
-                }
                 _ => walk_expr(self, ast, id),
             }
         }

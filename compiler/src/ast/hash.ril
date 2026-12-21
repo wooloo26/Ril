@@ -23,6 +23,7 @@ use pkg/ast/ids::(
     Visibility,
 )
 use pkg/ast/nodes::(
+    AccessorStep,
     Argument,
     ArrayLen,
     Condition,
@@ -51,6 +52,7 @@ use pkg/ast/nodes::(
     TypeNode,
     Variant,
     WhereProof,
+    WhereProofKind,
 )
 use pkg/spans::Span
 
@@ -409,8 +411,20 @@ fn hash_where_proofs(via ast: Ast, mut h: Hasher, proofs: []WhereProof) -> () {
     mix(mut h, len(proofs))
     recur 0..len(proofs) as i {
         let wp = proofs[i]
-        mix_bool(mut h, wp.is_exit)
-        hash_refinement_pred(ast, mut h, wp.pred)
+        match wp.kind {
+            WhereProofKind::Entry(pred) -> {
+                mix(mut h, 0)
+                hash_refinement_pred(ast, mut h, pred)
+            }
+            WhereProofKind::Exit(pred) -> {
+                mix(mut h, 1)
+                hash_refinement_pred(ast, mut h, pred)
+            }
+            WhereProofKind::Recur(measures) -> {
+                mix(mut h, 2)
+                hash_exprs(ast, mut h, measures)
+            }
+        }
         mix_span(mut h, wp.span)
         recur(i + 1)
     }
@@ -956,9 +970,10 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             hash_member(ast, mut h, mem)
             mix_bool(mut h, safe)
         }
-        Expr::Raw(e) -> {
+        Expr::Raw(e, safe) -> {
             mix(mut h, 14)
             hash_expr(ast, mut h, e)
+            mix_bool(mut h, safe)
         }
         Expr::Index(base, idx, safe) -> {
             mix(mut h, 15)
@@ -1135,7 +1150,7 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                 recur(i + 1)
             }
         }
-        Expr::GuardMatch(is_meta, arms, helpers) -> {
+        Expr::GuardMatch(is_meta, arms) -> {
             mix(mut h, 33)
             mix_bool(mut h, is_meta)
             mix(mut h, len(arms))
@@ -1153,7 +1168,6 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                 }
                 recur(i + 1)
             }
-            hash_stmts(ast, mut h, helpers)
         }
         Expr::Closure(params, ob, body) -> {
             mix(mut h, 34)
@@ -1165,9 +1179,15 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix(mut h, 35)
             mix(mut h, len(steps))
             recur 0..len(steps) as i {
-                let (safe, mem) = steps[i]
+                let (safe, step) = steps[i]
                 mix_bool(mut h, safe)
-                hash_member(ast, mut h, mem)
+                match step {
+                    AccessorStep::MemberStep(mem) -> {
+                        mix(mut h, 0)
+                        hash_member(ast, mut h, mem)
+                    }
+                    AccessorStep::RawStep -> mix(mut h, 1)
+                }
                 recur(i + 1)
             }
         }

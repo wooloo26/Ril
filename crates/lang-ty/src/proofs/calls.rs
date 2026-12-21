@@ -569,8 +569,8 @@ impl Checker<'_> {
             }
             // 4. Verify `where (expr)` entry predicates!
             for wp in &fun.signature.where_proofs {
-                if !wp.is_exit
-                    && let syntax::RefinementPred::Expr(pred_expr) = &wp.pred
+                if let syntax::WhereProofKind::Entry(syntax::RefinementPred::Expr(pred_expr)) =
+                    &wp.kind
                 {
                     had_ref = true;
                     let mut scratch = env.flow.refinements.dbm.clone();
@@ -873,10 +873,11 @@ impl Checker<'_> {
                 let mut diag = Diagnostic::error(
                     Code::E0323,
                     call_span,
-                    "recursive call does not strictly decrease non-negative Rank termination measure",
+                    "recursive call does not strictly decrease non-negative termination measure",
                 );
                 if !self.hir.is_stdlib_file(caller_rspan.file) {
-                    diag = diag.with_label(*caller_rspan, "required by this Rank clause");
+                    diag = diag
+                        .with_label(*caller_rspan, "required by this 'where recur(...)' clause");
                 }
                 self.diagnostics.push(diag);
             } else if caller_id != callee_id && rank_rel == SctRel::None {
@@ -884,10 +885,11 @@ impl Checker<'_> {
                 let mut diag = Diagnostic::error(
                     Code::E0323,
                     call_span,
-                    "mutually recursive call does not preserve non-negative Rank termination measure",
+                    "mutually recursive call does not preserve non-negative termination measure",
                 );
                 if !self.hir.is_stdlib_file(caller_rspan.file) {
-                    diag = diag.with_label(*caller_rspan, "required by this Rank clause");
+                    diag = diag
+                        .with_label(*caller_rspan, "required by this 'where recur(...)' clause");
                 }
                 self.diagnostics.push(diag);
             }
@@ -926,9 +928,7 @@ impl Checker<'_> {
             .where_proofs
             .iter()
             .filter_map(|wp| {
-                if wp.is_exit
-                    && let syntax::RefinementPred::Expr(e) = &wp.pred
-                {
+                if let syntax::WhereProofKind::Exit(syntax::RefinementPred::Expr(e)) = &wp.kind {
                     Some(*e)
                 } else {
                     None

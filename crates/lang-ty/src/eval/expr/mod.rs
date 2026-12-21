@@ -41,6 +41,14 @@ impl Checker<'_> {
                         }
                         value = self.eval_member(env, slots, member, value, step.span, fuel)?;
                     }
+                    Expr::Raw { safe, .. } => {
+                        if *safe {
+                            let Some(payload) = optional_payload(value, step.span)? else {
+                                return Ok(none());
+                            };
+                            value = payload;
+                        }
+                    }
                     Expr::Index { index, safe, .. } => {
                         if *safe && matches!(value, Value::Tag(..)) {
                             let Some(payload) = optional_payload(value, step.span)? else {
@@ -73,7 +81,7 @@ impl Checker<'_> {
             }
             Expr::Unit => Ok(Value::Unit),
             Expr::Path(path) => self.eval_path(env, slots, path, fuel),
-            Expr::Raw(base) => self.evaluate(env, slots, *base, fuel),
+            Expr::Raw { base, .. } => self.evaluate(env, slots, *base, fuel),
             Expr::Meta(inner) | Expr::MetaBlock { body: inner, .. } => {
                 self.evaluate(env, slots, *inner, fuel)
             }
@@ -462,21 +470,7 @@ impl Checker<'_> {
                 }
                 Err(defect(span, "non-exhaustive static match"))
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
-                for &stmt in helpers {
-                    if let StmtKind::Binding(binding) = &ast.stmt(stmt).value.kind
-                        && let Some(value) = binding.value
-                    {
-                        let subject = self.pattern_subject(env, slots, value, fuel)?;
-                        let _ = self.bind_pattern_value(
-                            env,
-                            slots,
-                            binding.pattern,
-                            &subject,
-                            binding.storage.mode,
-                        )?;
-                    }
-                }
+            Expr::GuardMatch { arms, .. } => {
                 for arm in arms {
                     match arm {
                         lang_syntax::syntax::GuardArm::Wildcard(body) => {

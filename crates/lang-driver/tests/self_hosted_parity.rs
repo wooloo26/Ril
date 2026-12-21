@@ -11,12 +11,12 @@ use lang_syntax::{
     lexer,
     parser::{self, FileKind},
     syntax::{
-        Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail, GenericArg,
-        GenericParam, GuardArm, Handler, ImportTarget, InTarget, Literal, LiteralKind, Member,
-        Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId, RecordRest,
-        RefinementPred, RepVisibility, ResourceKind, Signature, StateKind, StmtId, StmtKind,
-        Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId, TypeKind, Variant,
-        Visibility, WhereProof,
+        AccessorStep, Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail,
+        GenericArg, GenericParam, GuardArm, Handler, ImportTarget, InTarget, Literal, LiteralKind,
+        Member, Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId,
+        RecordRest, RefinementPred, RepVisibility, ResourceKind, Signature, StateKind, StmtId,
+        StmtKind, Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId, TypeKind,
+        Variant, Visibility, WhereProof, WhereProofKind,
     },
 };
 
@@ -374,8 +374,20 @@ impl AstHasher {
     fn hash_where_proofs(&mut self, ast: &Ast, proofs: &[WhereProof]) {
         self.mix(proofs.len());
         for wp in proofs {
-            self.mix_bool(wp.is_exit);
-            self.hash_refinement_pred(ast, &wp.pred);
+            match &wp.kind {
+                WhereProofKind::Entry(pred) => {
+                    self.mix(0);
+                    self.hash_refinement_pred(ast, pred);
+                }
+                WhereProofKind::Exit(pred) => {
+                    self.mix(1);
+                    self.hash_refinement_pred(ast, pred);
+                }
+                WhereProofKind::Recur(measures) => {
+                    self.mix(2);
+                    self.hash_exprs(ast, measures);
+                }
+            }
             self.mix_span(wp.span);
         }
     }
@@ -970,9 +982,10 @@ impl AstHasher {
                 self.hash_member(ast, member);
                 self.mix_bool(*safe);
             }
-            Expr::Raw(e) => {
+            Expr::Raw { base, safe } => {
                 self.mix(14);
-                self.hash_expr(ast, *e);
+                self.hash_expr(ast, *base);
+                self.mix_bool(*safe);
             }
             Expr::Index { base, index, safe } => {
                 self.mix(15);
@@ -1149,11 +1162,7 @@ impl AstHasher {
                     self.hash_expr(ast, arm.body);
                 }
             }
-            Expr::GuardMatch {
-                is_meta,
-                arms,
-                helpers,
-            } => {
+            Expr::GuardMatch { is_meta, arms } => {
                 self.mix(33);
                 self.mix_bool(*is_meta);
                 self.mix(arms.len());
@@ -1170,7 +1179,6 @@ impl AstHasher {
                         }
                     }
                 }
-                self.hash_stmts(ast, helpers);
             }
             Expr::Closure {
                 params,
@@ -1185,9 +1193,15 @@ impl AstHasher {
             Expr::Accessor(steps) => {
                 self.mix(35);
                 self.mix(steps.len());
-                for (safe, mem) in steps {
+                for (safe, step) in steps {
                     self.mix_bool(*safe);
-                    self.hash_member(ast, mem);
+                    match step {
+                        AccessorStep::Member(mem) => {
+                            self.mix(0);
+                            self.hash_member(ast, mem);
+                        }
+                        AccessorStep::Raw => self.mix(1),
+                    }
                 }
             }
             Expr::Transfer { kind, value } => {

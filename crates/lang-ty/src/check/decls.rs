@@ -363,16 +363,16 @@ impl Checker<'_> {
             }
         }
         for wp in &fun.signature.where_proofs {
-            self.check_where_pred(&mut local, &wp.pred);
-            if wp.is_exit {
-                match &wp.pred {
+            self.check_where_proof_item(&mut local, wp);
+            if let syntax::WhereProofKind::Exit(pred) = &wp.kind {
+                match pred {
                     syntax::RefinementPred::Named(path)
                         if self.hir.resolve_static_proof_guard(path).is_some() =>
                     {
-                        local.fn_ctx_mut().exit_where_proofs.push(wp.pred.clone());
+                        local.fn_ctx_mut().exit_where_proofs.push(pred.clone());
                     }
                     syntax::RefinementPred::Expr(_) => {
-                        local.fn_ctx_mut().exit_where_proofs.push(wp.pred.clone());
+                        local.fn_ctx_mut().exit_where_proofs.push(pred.clone());
                     }
                     _ => {}
                 }
@@ -400,10 +400,13 @@ impl Checker<'_> {
                                 let mut diag = lang_source::diag::Diagnostic::error(
                                     Code::E0323,
                                     m_span,
-                                    "function Rank termination measure must be non-negative on entry",
+                                    "function termination measure must be non-negative on entry",
                                 );
                                 if !self.hir.is_stdlib_file(rspan.file) && *rspan != m_span {
-                                    diag = diag.with_label(*rspan, "required by this Rank clause");
+                                    diag = diag.with_label(
+                                        *rspan,
+                                        "required by this 'where recur(...)' clause",
+                                    );
                                 }
                                 let goal = crate::dbm::ProofPred::diff_le(
                                     Some(crate::dbm::Atom::Zero),
@@ -786,14 +789,30 @@ impl Checker<'_> {
                         if decl.kind == lang_syntax::syntax::TypeKind::Alias {
                             local.flags.allow_domain = true;
                         }
-                        let nominal_id = (decl.kind == lang_syntax::syntax::TypeKind::Nominal)
+                        let nominal_adt = (decl.kind == lang_syntax::syntax::TypeKind::Nominal)
                             .then(|| self.resolve(decl.name.span))
-                            .flatten();
-                        let inserted_rep =
-                            nominal_id.is_some_and(|id| self.guards.rep_active.insert(id));
+                            .flatten()
+                            .and_then(|id| {
+                                let self_args = decl
+                                    .generics
+                                    .iter()
+                                    .filter_map(|p| self.resolve(p.name.span))
+                                    .map(|pid| GenericValue::Type(Ty::Param(pid)))
+                                    .collect();
+                                match self.adt(id, decl, self_args) {
+                                    Ty::Adt(adt) => Some(adt),
+                                    _ => None,
+                                }
+                            });
+                        let pushed_rep = if let Some(ref adt) = nominal_adt {
+                            self.guards.rep_active.push(Arc::clone(adt));
+                            true
+                        } else {
+                            false
+                        };
                         let representation = self.type_expr(&mut local, *ty);
-                        if inserted_rep && let Some(id) = nominal_id {
-                            self.guards.rep_active.remove(&id);
+                        if pushed_rep {
+                            self.guards.rep_active.pop();
                         }
                         local.flags.allow_domain = prev_domain;
                         if !local.flags.shadow {
@@ -893,6 +912,15 @@ impl Checker<'_> {
                                 self.adts.record_adts.insert(id);
                             }
                             self.adts.nominal_layouts.insert(id, representation.clone());
+                            if !decl.generics.is_empty()
+                                && (self.ty_depends_on_static_eval(
+                                    local.ctx.file,
+                                    *ty,
+                                    &mut HashSet::new(),
+                                ) || any_ty(&representation, &mut |t| matches!(t, Ty::Unknown)))
+                            {
+                                self.adts.dependent_adts.insert(id);
+                            }
                             let rep_has_refinement = matches!(
                                 self.normalize(&representation),
                                 Ty::Refined(..) | Ty::Literal(_)
@@ -942,7 +970,7 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    TypeDefinition::Sum(_) => {
+                    TypeDefinition::Sum(decl_variants) => {
                         if let Some(id) = self.resolve(decl.name.span) {
                             let args = decl
                                 .generics
@@ -979,7 +1007,31 @@ impl Checker<'_> {
                                         );
                                     }
                                 }
+                                let is_dependent = !decl.generics.is_empty()
+                                    && (variants.values().flatten().any(|payload| {
+                                        any_ty(payload, &mut |t| matches!(t, Ty::Unknown))
+                                    }) || decl_variants.iter().any(|v| match v {
+                                        syntax::Variant::Constructor {
+                                            payload: Some(tys), ..
+                                        } => tys.iter().any(|&t| {
+                                            self.ty_depends_on_static_eval(
+                                                local.ctx.file,
+                                                t,
+                                                &mut HashSet::new(),
+                                            )
+                                        }),
+                                        syntax::Variant::Constructor { payload: None, .. } => false,
+                                        syntax::Variant::Spread(t) => self
+                                            .ty_depends_on_static_eval(
+                                                local.ctx.file,
+                                                *t,
+                                                &mut HashSet::new(),
+                                            ),
+                                    }));
                                 self.adts.sum_variant_payloads.insert(id, variants);
+                                if is_dependent {
+                                    self.adts.dependent_adts.insert(id);
+                                }
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
                                     self.adts.sum_must_consume.insert(id);
                                     if decl.rep_vis.is_sealed() && !decl.is_linear {
@@ -1443,7 +1495,7 @@ impl Checker<'_> {
                     Code::E0301,
                     rhs_span,
                     format!(
-                        "expected a handler record for effect '{}', found nominal '{}'; unwrap with '::_'",
+                        "expected a handler record for effect '{}', found nominal '{}'; unwrap with '._'",
                         eff_label,
                         norm.display(self.hir)
                     ),
@@ -1750,5 +1802,103 @@ impl Checker<'_> {
         def.stmt.is_some_and(|stmt| {
             matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_meta)
         })
+    }
+
+    pub(crate) fn ty_depends_on_static_eval(
+        &self,
+        file: lang_source::span::FileId,
+        ty_id: syntax::TypeId,
+        seen_aliases: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        let ast = self.ast(file);
+        match &ast.ty(ty_id).value {
+            syntax::Type::Unquote(_)
+            | syntax::Type::Project { .. }
+            | syntax::Type::Raw(_)
+            | syntax::Type::Mapped { .. }
+            | syntax::Type::MappedTuple { .. }
+            | syntax::Type::StaticExpr(_) => true,
+            syntax::Type::Named(path) => {
+                if let Some(id) = self.resolve(path.span) {
+                    if self.adts.dependent_adts.contains(&id) {
+                        return true;
+                    }
+                    let def = self.hir.definition(id);
+                    if let Some(stmt) = def.stmt
+                        && let StmtKind::Type(decl) =
+                            &self.ast(def.name.span.file).stmt(stmt).value.kind
+                    {
+                        match &decl.definition {
+                            TypeDefinition::Function(..) | TypeDefinition::BuiltinFunction(..) => {
+                                return true;
+                            }
+                            TypeDefinition::Data(alias_body)
+                                if decl.kind == syntax::TypeKind::Alias
+                                    && seen_aliases.insert(id) =>
+                            {
+                                let dep = self.ty_depends_on_static_eval(
+                                    def.name.span.file,
+                                    *alias_body,
+                                    seen_aliases,
+                                );
+                                seen_aliases.remove(&id);
+                                if dep {
+                                    return true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                path.segments.iter().any(|seg| {
+                    seg.arguments.iter().any(|arg| match arg {
+                        syntax::GenericArg::Type(t) => {
+                            self.ty_depends_on_static_eval(file, *t, seen_aliases)
+                        }
+                        _ => false,
+                    })
+                })
+            }
+            syntax::Type::Tuple(items) => items
+                .iter()
+                .any(|(_, t)| self.ty_depends_on_static_eval(file, *t, seen_aliases)),
+            syntax::Type::Array(_, elem) | syntax::Type::Option(elem) => {
+                self.ty_depends_on_static_eval(file, *elem, seen_aliases)
+            }
+            syntax::Type::SizedArray { elem, .. } => {
+                self.ty_depends_on_static_eval(file, *elem, seen_aliases)
+            }
+            syntax::Type::Map(k, _, v) | syntax::Type::Result(k, v) => {
+                self.ty_depends_on_static_eval(file, *k, seen_aliases)
+                    || self.ty_depends_on_static_eval(file, *v, seen_aliases)
+            }
+            syntax::Type::Record { fields, tail } => {
+                matches!(tail, Some(syntax::FieldTail::Named(_)))
+                    || fields
+                        .iter()
+                        .any(|f| self.ty_depends_on_static_eval(file, f.ty, seen_aliases))
+            }
+            syntax::Type::Callable(sig) => {
+                sig.params.iter().any(|p| {
+                    p.ty.is_some_and(|t| self.ty_depends_on_static_eval(file, t, seen_aliases))
+                }) || sig
+                    .result
+                    .is_some_and(|t| self.ty_depends_on_static_eval(file, t, seen_aliases))
+            }
+            syntax::Type::TypeFn { params, result, .. } => {
+                params
+                    .iter()
+                    .any(|&t| self.ty_depends_on_static_eval(file, t, seen_aliases))
+                    || self.ty_depends_on_static_eval(file, *result, seen_aliases)
+            }
+            syntax::Type::TypeSet(items) => items
+                .iter()
+                .any(|&t| self.ty_depends_on_static_eval(file, t, seen_aliases)),
+            syntax::Type::Refined(base, preds) => {
+                !preds.is_empty()
+                    || base.is_some_and(|t| self.ty_depends_on_static_eval(file, t, seen_aliases))
+            }
+            _ => false,
+        }
     }
 }

@@ -30,10 +30,10 @@ use std/testing::assert
             with Io::with_host
             -- Nominal wrap inside closure
             let ids = Array::map([1, 2, 3], \x -> UserId::(x))
-            assert(len(ids) == 3 && ids[0]::_ == 1 && ids[2]::_ == 3)
+            assert(len(ids) == 3 && ids[0]._ == 1 && ids[2]._ == 3)
 
             -- Prelude static checks & helpers
-            assert(UserId::(4)::_ == 4)
+            assert(UserId::(4)._ == 4)
             assert(shared_only([1, 2]) == [1, 2])
             assert(len("abc") == 3)
 
@@ -76,7 +76,7 @@ use std/testing::assert
             "fn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
             Code::E0301,
         ),
-        ("fn main() -> () { let _ = 1::_ }\n", Code::E0301),
+        ("fn main() -> () { let _ = 1._ }\n", Code::E0301),
         ("fn main() -> () { let _ = len(1) }\n", Code::E0301),
         (
             "fn f<T |> LenTarget>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",

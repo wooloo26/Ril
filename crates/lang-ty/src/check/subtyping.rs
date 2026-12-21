@@ -203,6 +203,10 @@ impl Checker<'_> {
             active.remove(&(def_id, param_idx));
             return false;
         };
+        if self.adts.dependent_adts.contains(&def_id) {
+            active.remove(&(def_id, param_idx));
+            return false;
+        }
         let result = match kind {
             AdtKind::Nominal => {
                 if let Some(layout) = self.adts.nominal_layouts.get(&def_id).cloned() {
@@ -350,6 +354,7 @@ impl Checker<'_> {
                     _ => true,
                 }),
             Ty::Projection(base, _) => !self.ty_mentions_param(base, param_id),
+            Ty::Unknown => false,
             _ => true,
         }
     }
@@ -668,6 +673,9 @@ impl Checker<'_> {
                     && xa.iter().zip(ya).all(|(a, b)| {
                         a.mode == b.mode && self.ast_exprs_equiv(xf, a.value, yf, b.value)
                     })
+            }
+            (Expr::Raw { base: xb, safe: xs }, Expr::Raw { base: yb, safe: ys }) => {
+                xs == ys && self.ast_exprs_equiv(xf, *xb, yf, *yb)
             }
             (
                 Expr::Member {

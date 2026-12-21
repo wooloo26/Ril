@@ -1146,6 +1146,7 @@ fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
                 }
                 res
             }
+            Ty::Unknown => false,
             _ => true,
         }
     }
@@ -1182,6 +1183,7 @@ fn compute_equatable(program: &TypedProgram, ty: &Ty) -> bool {
                 }
                 res
             }
+            Ty::Unknown => false,
             _ => true,
         }
     }
@@ -1221,6 +1223,7 @@ fn compute_clonable(program: &TypedProgram, ty: &Ty) -> bool {
                 }
                 res
             }
+            Ty::Unknown => false,
             _ => true,
         }
     }
@@ -1267,6 +1270,7 @@ fn compute_meta_exportable(program: &TypedProgram, ty: &Ty) -> bool {
                 }
                 res
             }
+            Ty::Unknown => false,
             _ => true,
         }
     }
@@ -1305,6 +1309,7 @@ fn compute_has_live_members(program: &TypedProgram, ty: &Ty) -> bool {
                 }
                 res
             }
+            Ty::Unknown => true,
             _ => false,
         }
     }

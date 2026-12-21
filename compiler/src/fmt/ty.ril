@@ -161,7 +161,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         }
         TypeNode::Raw(base) -> {
             let b = print_type(base)
-            let suffix = Context::text("::_")
+            let suffix = Context::text("._")
             Context::concat([b, suffix])
         }
         TypeNode::NominalPattern(outer, payload) -> print_nominal_pattern(outer, payload)

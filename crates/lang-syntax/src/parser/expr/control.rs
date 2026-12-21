@@ -1,8 +1,8 @@
 use crate::{
-    lexer::{Kind, Kw, Word},
+    lexer::{IdentKind, Kind, Kw, Word},
     syntax::{
-        Condition, ConditionItem, Expr, ExprId, Literal, LiteralKind, MatchArm, Mode, StringPart,
-        ValueField,
+        AccessorStep, Condition, ConditionItem, Expr, ExprId, Literal, LiteralKind, MatchArm, Mode,
+        StringPart, ValueField,
     },
 };
 use lang_source::diag::Code;
@@ -89,7 +89,7 @@ impl Parser<'_> {
         self.open("{", "}", Layout::Block)?;
         self.separators();
         let mut arms = Vec::new();
-        while !self.is("}") && !self.is("where") {
+        while !self.is("}") {
             let arm = if self.eat("_") {
                 self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
                 self.require("->")?;
@@ -108,24 +108,8 @@ impl Parser<'_> {
                 break;
             }
         }
-        let helpers = if self.eat("where") {
-            if self.is("{") {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'where' clauses do not use '{ ... }'",
-                ));
-            }
-            self.sequence(Some("}"), Context::GuardWhere)?
-        } else {
-            Vec::new()
-        };
         self.close("}")?;
-        Ok(Expr::GuardMatch {
-            is_meta,
-            arms,
-            helpers,
-        })
+        Ok(Expr::GuardMatch { is_meta, arms })
     }
 
     pub(super) fn with_expr(&mut self) -> Result<Expr> {
@@ -499,10 +483,14 @@ impl Parser<'_> {
                     if !safe {
                         p.bump();
                     }
-                    let (first, second) = p.members(false)?;
-                    path.push((safe, first));
-                    if let Some(second) = second {
-                        path.push((false, second));
+                    if p.eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                        path.push((safe, AccessorStep::Raw));
+                    } else {
+                        let (first, second) = p.members(false)?;
+                        path.push((safe, AccessorStep::Member(first)));
+                        if let Some(second) = second {
+                            path.push((false, AccessorStep::Member(second)));
+                        }
                     }
                 }
                 Expr::Accessor(path)

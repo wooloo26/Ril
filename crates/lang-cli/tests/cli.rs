@@ -680,7 +680,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     .unwrap();
     fs::write(
         c_dir.join("src/main.ril"),
-        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::with_host\n    let mut c = Lib::Counter.{ value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p::_\n    Io::println(\"{v}:{port_num}\")\n}\n",
+        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::with_host\n    let mut c = Lib::Counter.{ value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
     )
     .unwrap();
     let run_pub = Command::new(ril_bin())

@@ -108,10 +108,21 @@ pub enum TirMember {
 }
 
 #[derive(Clone, Debug)]
+pub enum TirAccessorStep {
+    Member(TirMember),
+    Raw { flattens_option: bool },
+}
+
+#[derive(Clone, Debug)]
 pub enum TirNavStep {
     Member {
         safe: bool,
         member: TirMember,
+        span: Span,
+        ty: Option<Ty>,
+    },
+    Raw {
+        safe: bool,
         span: Span,
         ty: Option<Ty>,
     },
@@ -233,7 +244,7 @@ pub enum TirExpr {
         params: Vec<TirParam>,
         body: TirExprId,
     },
-    Accessor(Vec<(bool, TirMember)>),
+    Accessor(Vec<(bool, TirAccessorStep)>),
     Derive {
         base: TirExprId,
         draft_def: Option<DefinitionId>,
@@ -304,7 +315,6 @@ pub enum TirExpr {
     GuardMatch {
         is_meta: bool,
         arms: Vec<TirGuardArm>,
-        helpers: Vec<TirStmtId>,
     },
     Return(Option<TirExprId>),
     Record {

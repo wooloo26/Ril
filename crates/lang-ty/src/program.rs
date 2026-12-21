@@ -174,11 +174,18 @@ pub struct EffectTables {
     pub effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
 }
 
+pub(crate) type SumVariantMap = BTreeMap<String, Vec<Ty>>;
+pub(crate) type InstantiatedNominalLayouts = Vec<(Vec<GenericValue>, Ty)>;
+pub(crate) type InstantiatedSumVariants = Vec<(Vec<GenericValue>, SumVariantMap)>;
+
 /// Nominal/sum/record ADT layout tables.
 #[derive(Default)]
 pub struct AdtTables {
     pub(crate) nominal_layouts: HashMap<DefinitionId, Ty>,
-    pub(crate) sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
+    pub(crate) sum_variant_payloads: HashMap<DefinitionId, SumVariantMap>,
+    pub(crate) dependent_adts: HashSet<DefinitionId>,
+    pub(crate) instantiated_nominal_layouts: HashMap<DefinitionId, InstantiatedNominalLayouts>,
+    pub(crate) instantiated_sum_variants: HashMap<DefinitionId, InstantiatedSumVariants>,
     pub sum_must_consume: HashSet<DefinitionId>,
     pub(crate) record_adts: HashSet<DefinitionId>,
     pub field_visibilities: HashMap<DefinitionId, BTreeMap<String, RepVisibility>>,
@@ -204,6 +211,7 @@ pub struct TypedProgram {
     pub bindings: HashMap<DefinitionId, Ty>,
     pub callables: BTreeMap<DefinitionId, Arc<Callable>>,
     pub navigation_values: HashMap<Span, Ty>,
+    pub accessor_flattens: HashMap<Span, Vec<bool>>,
     pub propagation_inputs: HashMap<Span, Ty>,
     pub subset_tags: HashMap<Span, Vec<String>>,
     pub subset_types: HashMap<Span, Ty>,
@@ -238,6 +246,7 @@ impl TypedProgram {
             bindings: HashMap::new(),
             callables: BTreeMap::new(),
             navigation_values: HashMap::new(),
+            accessor_flattens: HashMap::new(),
             propagation_inputs: HashMap::new(),
             subset_tags: HashMap::new(),
             subset_types: HashMap::new(),
@@ -273,6 +282,15 @@ impl TypedProgram {
                 .nominal_layouts
                 .get(&def_id)
                 .is_some_and(|rep| matches!(rep, Ty::Refined(..) | Ty::Literal(_)))
+            || self
+                .adts
+                .instantiated_nominal_layouts
+                .get(&def_id)
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|(_, rep)| matches!(rep, Ty::Refined(..) | Ty::Literal(_)))
+                })
     }
 
     pub fn is_mutable_invariant_adt(&self, def_id: DefinitionId) -> bool {
@@ -890,6 +908,12 @@ impl TypedProgram {
     }
 
     pub fn sum_variants_ref(&self, adt: &Adt) -> Option<Cow<'_, BTreeMap<String, Vec<Ty>>>> {
+        if !adt.arguments.is_empty()
+            && let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
+            && let Some((_, variants)) = entries.iter().find(|(args, _)| *args == adt.arguments)
+        {
+            return Some(Cow::Borrowed(variants));
+        }
         let variants = self.adts.sum_variant_payloads.get(&adt.definition)?;
         if adt.arguments.is_empty() {
             return Some(Cow::Borrowed(variants));
@@ -898,6 +922,12 @@ impl TypedProgram {
     }
 
     pub fn sum_variants_instantiated(&self, adt: &Adt) -> Option<BTreeMap<String, Vec<Ty>>> {
+        if !adt.arguments.is_empty()
+            && let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
+            && let Some((_, variants)) = entries.iter().find(|(args, _)| *args == adt.arguments)
+        {
+            return Some(variants.clone());
+        }
         let variants = self.adts.sum_variant_payloads.get(&adt.definition)?;
         if adt.arguments.is_empty() {
             return Some(variants.clone());
@@ -961,6 +991,12 @@ impl TypedProgram {
     }
 
     pub fn nominal_layout_ref(&self, adt: &Adt) -> Option<Cow<'_, Ty>> {
+        if !adt.arguments.is_empty()
+            && let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
+            && let Some((_, rep)) = entries.iter().find(|(args, _)| *args == adt.arguments)
+        {
+            return Some(Cow::Borrowed(rep));
+        }
         let layout = self.adts.nominal_layouts.get(&adt.definition)?;
         if adt.arguments.is_empty() {
             return Some(Cow::Borrowed(layout));
@@ -969,6 +1005,12 @@ impl TypedProgram {
     }
 
     pub fn nominal_layout(&self, adt: &Adt) -> Option<Ty> {
+        if !adt.arguments.is_empty()
+            && let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
+            && let Some((_, rep)) = entries.iter().find(|(args, _)| *args == adt.arguments)
+        {
+            return Some(rep.clone());
+        }
         let layout = self.adts.nominal_layouts.get(&adt.definition)?;
         if adt.arguments.is_empty() {
             return Some(layout.clone());

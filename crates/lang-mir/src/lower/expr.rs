@@ -160,11 +160,7 @@ impl<'a> Builder<'_, 'a> {
                 value,
                 arms,
             } => self.match_expr(*is_meta, *value, arms, span),
-            TirExpr::GuardMatch {
-                is_meta,
-                arms,
-                helpers,
-            } => self.guard_match(*is_meta, arms, helpers, span),
+            TirExpr::GuardMatch { is_meta, arms } => self.guard_match(*is_meta, arms, span),
             TirExpr::Return(value) => {
                 let value = if let Some(value) = value {
                     self.expr(*value)?
@@ -713,6 +709,9 @@ impl<'a> Builder<'_, 'a> {
             .iter()
             .enumerate()
             .find(|(_, (k, _))| k.as_str() == field)?;
+        if member.ty.erased_base() == Ty::Unknown {
+            return None;
+        }
         Some((idx, member.ty.erased_base() == Ty::F64))
     }
 
@@ -897,21 +896,34 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn project_path(
         &mut self,
-        path: &[(bool, TirMember)],
+        path: &[(bool, lang_ty::tir::TirAccessorStep)],
         mut value: Register,
     ) -> Result<Register> {
         let mut optional = false;
-        for (safe, member) in path {
+        for (safe, step) in path {
             optional |= *safe;
-            let key = self.member_key(member)?;
-            value = self.runtime(
-                if optional {
-                    RuntimeOp::SafeMember
-                } else {
-                    RuntimeOp::Load
-                },
-                vec![value, key],
-            );
+            match step {
+                lang_ty::tir::TirAccessorStep::Member(member) => {
+                    let key = self.member_key(member)?;
+                    value = self.runtime(
+                        if optional {
+                            RuntimeOp::SafeMember
+                        } else {
+                            RuntimeOp::Load
+                        },
+                        vec![value, key],
+                    );
+                }
+                lang_ty::tir::TirAccessorStep::Raw { flattens_option } => {
+                    if optional && *flattens_option {
+                        let names: Vec<_> = self.locals.keys().copied().collect();
+                        let join = self.block(1 + names.len());
+                        let unwrapped = self.navigation_payload(value, join, &names);
+                        self.join_with(join, &names, unwrapped);
+                        value = self.join_result(join, &names);
+                    }
+                }
+            }
         }
         Ok(value)
     }

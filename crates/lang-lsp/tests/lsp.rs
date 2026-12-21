@@ -1364,7 +1364,7 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
         "        if v == 0 { 0 } else { recur(v + 1) }\n",
         "    }\n",
         "}\n",
-        "pub fn may_overflow(n |> Nat) -> int where Rank<n> {\n",
+        "pub fn may_overflow(n |> Nat) -> int where recur(n) {\n",
         "    if n == 0 { 0 } else { may_overflow(n - 1) }\n",
         "}\n",
         "pub fn recovered(x: int) -> int {\n",

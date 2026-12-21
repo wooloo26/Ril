@@ -114,7 +114,7 @@ impl Walk<'_> {
                 self.expr(*base);
                 self.member(member);
             }
-            Expr::Raw(base) => self.expr(*base),
+            Expr::Raw { base, .. } => self.expr(*base),
             Expr::Index { base, index, .. } => {
                 self.expr(*base);
                 self.expr(*index);
@@ -332,7 +332,17 @@ impl Walk<'_> {
                     self.statement(helper);
                 }
                 for inv in &spec.invariants {
-                    self.refinement_pred(&inv.pred, false);
+                    match &inv.kind {
+                        lang_syntax::syntax::WhereProofKind::Entry(pred)
+                        | lang_syntax::syntax::WhereProofKind::Exit(pred) => {
+                            self.refinement_pred(pred, false);
+                        }
+                        lang_syntax::syntax::WhereProofKind::Recur(measures) => {
+                            for &m in measures {
+                                self.expr(m);
+                            }
+                        }
+                    }
                 }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.recurs.push(slot_names);
@@ -359,7 +369,17 @@ impl Walk<'_> {
                     self.statement(helper);
                 }
                 for inv in &spec.invariants {
-                    self.refinement_pred(&inv.pred, false);
+                    match &inv.kind {
+                        lang_syntax::syntax::WhereProofKind::Entry(pred)
+                        | lang_syntax::syntax::WhereProofKind::Exit(pred) => {
+                            self.refinement_pred(pred, false);
+                        }
+                        lang_syntax::syntax::WhereProofKind::Recur(measures) => {
+                            for &m in measures {
+                                self.expr(m);
+                            }
+                        }
+                    }
                 }
                 self.frames.push(Frame::default());
                 self.bind_pattern(*pattern, false);
@@ -420,12 +440,7 @@ impl Walk<'_> {
                     self.frames.pop();
                 }
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
-                self.frames.push(Frame::default());
-                self.hoist(helpers);
-                for &helper in helpers {
-                    self.statement(helper);
-                }
+            Expr::GuardMatch { arms, .. } => {
                 for arm in arms {
                     match arm {
                         lang_syntax::syntax::GuardArm::Wildcard(body) => self.expr(*body),
@@ -434,7 +449,6 @@ impl Walk<'_> {
                         }
                     }
                 }
-                self.frames.pop();
             }
             Expr::Closure {
                 params,
@@ -459,8 +473,10 @@ impl Walk<'_> {
                 self.recurs = recurs;
             }
             Expr::Accessor(path) => {
-                for (_, member) in path {
-                    self.member(member);
+                for (_, step) in path {
+                    if let lang_syntax::syntax::AccessorStep::Member(member) = step {
+                        self.member(member);
+                    }
                 }
             }
             Expr::Transfer {
@@ -618,8 +634,7 @@ impl Walk<'_> {
                             self.visit_with_tail(ast, arm.body, tail);
                         }
                     }
-                    Expr::GuardMatch { arms, helpers, .. } => {
-                        self.visit_helpers_non_tail(ast, helpers);
+                    Expr::GuardMatch { arms, .. } => {
                         for arm in arms {
                             match arm {
                                 lang_syntax::syntax::GuardArm::Wildcard(body) => {

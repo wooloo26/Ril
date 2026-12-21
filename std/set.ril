@@ -21,33 +21,33 @@ pub fn from_array<T>(via items: []T) -> new Set<T> {
 
 -- Inserts `value` into `set` in place (no-op if already present).
 pub fn insert<T>(mut set: Set<T>, value: T) -> () {
-    set::_[value] = ()
+    set._[value] = ()
 }
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
 pub fn remove<T>(mut set: Set<T>, value: T) -> bool {
-    Map::remove(mut set::_, value) != None
+    Map::remove(mut set._, value) != None
 }
 
 -- Removes every element from `set` in place.
 pub fn clear<T>(mut set: Set<T>) -> () {
-    Map::clear(mut set::_)
+    Map::clear(mut set._)
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
 pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
-    Map::keys(set::_)
+    Map::keys(set._)
 }
 
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
 pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a::_)
+    let ka = Map::keys(a._)
     recur 0..len(ka) as i {
         m[ka[i]] = ()
         recur(i + 1)
     }
-    let kb = Map::keys(b::_)
+    let kb = Map::keys(b._)
     recur 0..len(kb) as i {
         m[kb[i]] = ()
         recur(i + 1)
@@ -58,10 +58,10 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
 pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a::_)
+    let ka = Map::keys(a._)
     recur 0..len(ka) as i {
         let k = ka[i]
-        if b::_?[k] != None {
+        if b._?[k] != None {
             m[k] = ()
         }
         recur(i + 1)
@@ -72,10 +72,10 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
 pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a::_)
+    let ka = Map::keys(a._)
     recur 0..len(ka) as i {
         let k = ka[i]
-        if b::_?[k] == None {
+        if b._?[k] == None {
             m[k] = ()
         }
         recur(i + 1)
@@ -86,18 +86,18 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
 pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a::_)
+    let ka = Map::keys(a._)
     recur 0..len(ka) as i {
         let k = ka[i]
-        if b::_?[k] == None {
+        if b._?[k] == None {
             m[k] = ()
         }
         recur(i + 1)
     }
-    let kb = Map::keys(b::_)
+    let kb = Map::keys(b._)
     recur 0..len(kb) as i {
         let k = kb[i]
-        if a::_?[k] == None {
+        if a._?[k] == None {
             m[k] = ()
         }
         recur(i + 1)
@@ -110,9 +110,9 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) > len(b) {
         return false
     }
-    let ka = Map::keys(a::_)
+    let ka = Map::keys(a._)
     recur 0..len(ka) as i {
-        if b::_?[ka[i]] == None {
+        if b._?[ka[i]] == None {
             false
         } else {
             recur(i + 1)
@@ -123,9 +123,9 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
 }
 
 fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
-    let ks = Map::keys(small::_)
+    let ks = Map::keys(small._)
     recur 0..len(ks) as i {
-        if big::_?[ks[i]] != None {
+        if big._?[ks[i]] != None {
             false
         } else {
             recur(i + 1)

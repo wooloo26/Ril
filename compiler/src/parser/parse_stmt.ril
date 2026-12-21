@@ -144,7 +144,6 @@ fn is_local_decl_context(context: DeclContext) -> bool {
     match context {
         | DeclContext::Block
         | DeclContext::BlockWhere
-        | DeclContext::GuardWhere
         | DeclContext::SignatureWhere
         | DeclContext::LoopWhere -> true
         _ -> false
@@ -228,13 +227,6 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     }
     if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub") {
         return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
-    }
-    if context == DeclContext::GuardWhere && ((!is_decl && cur_t != "let") || cur_t == "sub") {
-        return Err(Diag::error(
-            Code::E0702,
-            start,
-            "guard match where clause only admits immutable let bindings and local declarations",
-        ))
     }
     if context == DeclContext::SignatureWhere && (!is_decl || cur_t == "sub" || cur_t == "eff") {
         return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
@@ -511,7 +503,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         mode,
         keyword_span,
         mode_span,
-        ..Nodes::plain_storage()::_,
+        ..Nodes::plain_storage()._,
     })
     Ok(StmtKind::Binding(Binding.{ storage, pattern: pat, ty, guards, value, fallback, is_meta }))
 }

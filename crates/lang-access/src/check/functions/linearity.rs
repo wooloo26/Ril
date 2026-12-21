@@ -411,18 +411,7 @@ impl GenericLinearityWalker<'_> {
                 }
                 merge_read_sum(&mut reads, arm_reads);
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
-                for &h in helpers {
-                    if let StmtKind::Binding(binding) = &self.ast.stmt(h).value.kind {
-                        self.walk_pattern(binding.pattern);
-                        if let Some(v) = binding.value {
-                            merge_read_sum(&mut reads, self.walk_expr(v));
-                        }
-                        if let Some(fb) = binding.fallback {
-                            merge_read_sum(&mut reads, self.walk_expr(fb));
-                        }
-                    }
-                }
+            Expr::GuardMatch { arms, .. } => {
                 let mut arm_reads = BTreeMap::new();
                 for arm in arms {
                     let mut one = BTreeMap::new();

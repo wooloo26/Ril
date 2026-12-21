@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{diag::Code, span::Span};
-use lang_syntax::syntax::{self, Condition, Expr, ExprId, Mode, StmtKind};
+use lang_syntax::syntax::{self, Condition, Expr, ExprId};
 
 use crate::{
     Ty, Value,
@@ -444,7 +444,6 @@ impl Checker<'_> {
         env: &mut Env,
         is_meta: bool,
         arms: &[syntax::GuardArm],
-        helpers: &[syntax::StmtId],
         ctx: ExprCheckCtx<'_>,
     ) -> Ty {
         let ExprCheckCtx {
@@ -453,12 +452,8 @@ impl Checker<'_> {
             check_tail,
             ..
         } = ctx;
-        let mut inner = env.clone();
-        for &helper in helpers {
-            self.statement(&mut inner, helper, false);
-        }
         if is_meta {
-            let mut remaining = inner.clone();
+            let mut remaining = env.clone();
             let mut dependent = false;
             for (idx, arm) in arms.iter().enumerate() {
                 match arm {
@@ -535,7 +530,7 @@ impl Checker<'_> {
                 return Ty::Unit;
             }
         }
-        let mut remaining = inner.clone();
+        let mut remaining = env.clone();
         let mut exhausted = false;
         let mut result_ty: Option<Ty> = None;
         let mut exit_refinements: Option<crate::narrowing::Refinements> = None;
@@ -576,7 +571,7 @@ impl Checker<'_> {
                 }
                 syntax::GuardArm::Cond { condition, body } => {
                     let mut arm_env = remaining.clone();
-                    let mut next_remaining =
+                    let next_remaining =
                         self.check_condition_chain(&remaining, &mut arm_env, condition, true);
                     self.record_drained_containers(
                         &arm_env.flow.refinements.dbm,
@@ -607,22 +602,6 @@ impl Checker<'_> {
                     });
                     env.merge_effects_from(&next_remaining);
                     env.merge_effects_from(&arm_env);
-                    for &helper in helpers {
-                        if let StmtKind::Binding(binding) =
-                            &self.ast(env.ctx.file).stmt(helper).value.kind
-                            && let Some(val_expr) = binding.value
-                            && !binding.storage.variable
-                            && binding.storage.mode == Mode::Plain
-                            && let syntax::Pattern::Binding(_, name) =
-                                &self.ast(env.ctx.file).pattern(binding.pattern).value
-                            && let Some(def_id) = self.resolve(name.span)
-                        {
-                            let atom = crate::dbm::Atom::Val(crate::dbm::Place::local(def_id));
-                            let mut d = next_remaining.flow.refinements.dbm.clone();
-                            self.constrain_expr(next_remaining.dbm_ctx(), &mut d, &atom, val_expr);
-                            next_remaining.flow.refinements.dbm = d;
-                        }
-                    }
                     remaining = next_remaining;
                 }
             }

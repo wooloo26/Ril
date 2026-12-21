@@ -308,7 +308,7 @@ impl Analyzer<'_> {
         for &step in steps {
             let step = ast.expr(step);
             let (safe, index) = match &step.value {
-                Expr::Member { safe, .. } => (*safe, None),
+                Expr::Member { safe, .. } | Expr::Raw { safe, .. } => (*safe, None),
                 Expr::Index { safe, index, .. } => (*safe, Some(*index)),
                 _ => lang_source::ice!("unexpected navigation step"),
             };
@@ -320,6 +320,11 @@ impl Analyzer<'_> {
                 value = ledger.project(&value, payload.clone(), Access::Immutable);
                 ty = inner;
             }
+            let step_out_ty = self
+                .program
+                .navigation_values
+                .get(&step.span)
+                .unwrap_or(&Ty::Unknown);
             value = if let Some(index) = index {
                 self.expr(&mut present_ctx, ledger, index);
                 if safe {
@@ -330,14 +335,24 @@ impl Analyzer<'_> {
                 let coordinate = self.coordinate(&mut present_ctx, ledger, member);
                 let mode = self.schema_mode(ty, &coordinate).0;
                 self.project_observed(&present_ctx, ledger, &value, (coordinate, mode, step.span))
+            } else if matches!(step.value, Expr::Raw { .. }) {
+                if self.program.is_must_consume(step_out_ty)
+                    && value
+                        .roots
+                        .iter()
+                        .any(|r| r.mode == Access::Ref || r.call_scoped_access)
+                {
+                    self.error(
+                        Code::E0548,
+                        step.span,
+                        "cannot unwrap a must-consume payload through ref or mut access",
+                    );
+                }
+                self.finalize_let_type_projection(&value, value.clone(), step_out_ty, step.span)
             } else {
                 lang_source::ice!("unexpected navigation coordinate");
             };
-            ty = self
-                .program
-                .navigation_values
-                .get(&step.span)
-                .unwrap_or(&Ty::Unknown);
+            ty = step_out_ty;
         }
         ctx.return_values = present_ctx.return_values;
         missing.push(ledger.clone());

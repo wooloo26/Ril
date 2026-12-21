@@ -133,6 +133,7 @@ fn check_impl(
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
         .collect();
+    let accessor_flattens = ck.accessor_flattens.take_owned();
     let propagation_inputs = std::mem::take(&mut ck.propagation_inputs)
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
@@ -183,6 +184,51 @@ fn check_impl(
             (span, arguments)
         })
         .collect::<HashMap<_, _>>();
+    if !ck.adts.dependent_adts.is_empty() {
+        ck.populate_dependent_adt_instantiations(&types, &bindings, &static_generic_arguments);
+    }
+    let instantiated_nominal_layouts = ck
+        .adts
+        .instantiated_nominal_layouts
+        .take_owned()
+        .into_iter()
+        .map(|(id, entries)| {
+            let mut out = Vec::with_capacity(entries.len());
+            for (args, rep) in entries {
+                let norm_args = ck.finalize_generic_values(&args);
+                let norm_rep = ck.finalize(&rep);
+                if let Some((_, existing)) = out.iter_mut().find(|(a, _)| *a == norm_args) {
+                    *existing = norm_rep;
+                } else {
+                    out.push((norm_args, norm_rep));
+                }
+            }
+            (id, out)
+        })
+        .collect();
+    let instantiated_sum_variants = ck
+        .adts
+        .instantiated_sum_variants
+        .take_owned()
+        .into_iter()
+        .map(|(id, entries)| {
+            let mut out: super::program::InstantiatedSumVariants =
+                Vec::with_capacity(entries.len());
+            for (args, variants) in entries {
+                let norm_args = ck.finalize_generic_values(&args);
+                let norm_variants: BTreeMap<String, Vec<Ty>> = variants
+                    .into_iter()
+                    .map(|(name, tys)| (name, tys.into_iter().map(|ty| ck.finalize(&ty)).collect()))
+                    .collect();
+                if let Some((_, existing)) = out.iter_mut().find(|(a, _)| *a == norm_args) {
+                    *existing = norm_variants;
+                } else {
+                    out.push((norm_args, norm_variants));
+                }
+            }
+            (id, out)
+        })
+        .collect();
     let type_arguments = static_generic_arguments
         .iter()
         .map(|(&span, args)| {
@@ -231,6 +277,8 @@ fn check_impl(
     staging.static_budget = budget;
     adts.nominal_layouts = nominal_layouts;
     adts.sum_variant_payloads = sum_variant_payloads;
+    adts.instantiated_nominal_layouts = instantiated_nominal_layouts;
+    adts.instantiated_sum_variants = instantiated_sum_variants;
     let mut program = TypedProgram {
         hir,
         types,
@@ -238,6 +286,7 @@ fn check_impl(
         bindings,
         callables,
         navigation_values,
+        accessor_flattens,
         propagation_inputs,
         subset_tags,
         subset_types,
@@ -286,7 +335,7 @@ pub(super) struct LocalAuthoritySets {
 #[derive(Default)]
 pub(super) struct RecursionGuards<'a> {
     pub(super) resolving: HashSet<DefinitionId>,
-    pub(super) rep_active: HashSet<DefinitionId>,
+    pub(super) rep_active: Vec<Arc<super::Adt>>,
     pub(super) must_consume_active: Vec<Arc<super::Adt>>,
     checked: HashSet<DefinitionId>,
     checked_base: Option<&'a BTreeMap<DefinitionId, Arc<Callable>>>,
@@ -423,6 +472,11 @@ impl<'a> CheckerProofTables<'a> {
 pub(super) struct CheckerAdtTables<'a> {
     pub(super) nominal_layouts: CowMap<'a, DefinitionId, Ty>,
     pub(super) sum_variant_payloads: CowMap<'a, DefinitionId, BTreeMap<String, Vec<Ty>>>,
+    pub(super) dependent_adts: CowSet<'a, DefinitionId>,
+    pub(super) instantiated_nominal_layouts:
+        CowMap<'a, DefinitionId, super::program::InstantiatedNominalLayouts>,
+    pub(super) instantiated_sum_variants:
+        CowMap<'a, DefinitionId, super::program::InstantiatedSumVariants>,
     pub(super) sum_must_consume: HashSet<DefinitionId>,
     pub(super) record_adts: CowSet<'a, DefinitionId>,
     pub(super) field_visibilities:
@@ -435,6 +489,9 @@ impl<'a> CheckerAdtTables<'a> {
         Self {
             nominal_layouts: CowMap::borrowed(&src.nominal_layouts),
             sum_variant_payloads: CowMap::borrowed(&src.sum_variant_payloads),
+            dependent_adts: CowSet::borrowed(&src.dependent_adts),
+            instantiated_nominal_layouts: CowMap::borrowed(&src.instantiated_nominal_layouts),
+            instantiated_sum_variants: CowMap::borrowed(&src.instantiated_sum_variants),
             record_adts: CowSet::borrowed(&src.record_adts),
             field_visibilities: CowMap::borrowed(&src.field_visibilities),
             ..Self::default()
@@ -445,6 +502,9 @@ impl<'a> CheckerAdtTables<'a> {
         AdtTables {
             nominal_layouts: self.nominal_layouts.into_owned(),
             sum_variant_payloads: self.sum_variant_payloads.into_owned(),
+            dependent_adts: self.dependent_adts.into_owned(),
+            instantiated_nominal_layouts: self.instantiated_nominal_layouts.into_owned(),
+            instantiated_sum_variants: self.instantiated_sum_variants.into_owned(),
             sum_must_consume: self.sum_must_consume,
             record_adts: self.record_adts.into_owned(),
             field_visibilities: self.field_visibilities.into_owned(),
@@ -485,6 +545,7 @@ pub(super) struct Checker<'a> {
     pub(super) bindings: CowMap<'a, DefinitionId, Ty>,
     pub(super) callables: CowBTreeMap<'a, DefinitionId, Arc<Callable>>,
     pub(super) navigation_values: CowMap<'a, Span, Ty>,
+    pub(super) accessor_flattens: CowMap<'a, Span, Vec<bool>>,
     pub(super) propagation_inputs: HashMap<Span, Ty>,
     pub(super) subset_tags: HashMap<Span, Vec<String>>,
     pub(super) subset_types: HashMap<Span, Ty>,
@@ -527,6 +588,7 @@ impl<'a> Checker<'a> {
             bindings: CowMap::new(),
             callables: CowBTreeMap::new(),
             navigation_values: CowMap::new(),
+            accessor_flattens: CowMap::new(),
             propagation_inputs: HashMap::new(),
             subset_tags: HashMap::new(),
             subset_types: HashMap::new(),
@@ -718,6 +780,7 @@ impl<'a> Checker<'a> {
             bindings: CowMap::borrowed(&program.bindings),
             callables: CowBTreeMap::borrowed(&program.callables),
             navigation_values: CowMap::borrowed(&program.navigation_values),
+            accessor_flattens: CowMap::borrowed(&program.accessor_flattens),
             propagation_inputs: HashMap::new(),
             subset_tags: HashMap::new(),
             subset_types: HashMap::new(),
@@ -1104,7 +1167,7 @@ impl<'a> Checker<'a> {
                 self.error(
                     Code::E0301,
                     span,
-                    "'::_' requires an accessible nominal wrapper type",
+                    "'._' requires an accessible nominal wrapper type",
                 );
                 Ty::Unknown
             }
@@ -1117,6 +1180,85 @@ impl<'a> Checker<'a> {
             self.infer.substitutions.insert(id, ty.clone());
         }
         !occurs
+    }
+
+    pub(super) fn finalize_generic_values(&self, args: &[GenericValue]) -> Vec<GenericValue> {
+        args.iter()
+            .map(|arg| match arg {
+                GenericValue::Type(ty) => GenericValue::Type(self.finalize(ty)),
+                GenericValue::Effects(row) => GenericValue::Effects(self.normalize_effect_row(row)),
+                other => other.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn has_concrete_args(args: &[GenericValue]) -> bool {
+        !args.is_empty()
+            && args.iter().all(|arg| match arg {
+                GenericValue::Type(ty) => !any_ty(ty, &mut |t| {
+                    matches!(t, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+                }),
+                _ => true,
+            })
+    }
+
+    fn populate_dependent_adt_instantiations(
+        &mut self,
+        types: &HashMap<Span, Ty>,
+        bindings: &HashMap<DefinitionId, Ty>,
+        static_generic_arguments: &HashMap<Span, HashMap<DefinitionId, GenericValue>>,
+    ) {
+        let mut worklist: Vec<Ty> = Vec::new();
+        worklist.extend(types.values().cloned());
+        worklist.extend(bindings.values().cloned());
+        self.callables.for_each_value(|sig| {
+            for p in &sig.parameters {
+                worklist.push(p.ty.clone());
+            }
+            worklist.push(sig.result.clone());
+        });
+        for args in static_generic_arguments.values() {
+            for arg in args.values() {
+                if let GenericValue::Type(ty) = arg {
+                    worklist.push(ty.clone());
+                }
+            }
+        }
+        let mut seen: Vec<(DefinitionId, Vec<GenericValue>)> = Vec::new();
+        while let Some(ty) = worklist.pop() {
+            let mut found = Vec::new();
+            any_ty(&ty, &mut |t| {
+                if let Ty::Adt(adt) = t
+                    && self.adts.dependent_adts.contains(&adt.definition)
+                    && Self::has_concrete_args(&adt.arguments)
+                {
+                    found.push(Arc::clone(adt));
+                }
+                false
+            });
+            for adt in found {
+                let norm_args = self.finalize_generic_values(&adt.arguments);
+                if seen
+                    .iter()
+                    .any(|(d, a)| *d == adt.definition && *a == norm_args)
+                {
+                    continue;
+                }
+                seen.push((adt.definition, norm_args));
+                if adt.kind == AdtKind::Nominal {
+                    let def = self.hir.definition(adt.definition);
+                    let env = Env::new(def.name.span.file, def.scope);
+                    if let Some(rep) = self.representation(&env, &adt) {
+                        worklist.push(self.finalize(&rep));
+                    }
+                } else {
+                    let variants = self.sum_variants(&adt);
+                    for payload in variants.into_values().flatten() {
+                        worklist.push(self.finalize(&payload));
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn has_type_invariants(&self, def_id: DefinitionId) -> bool {
@@ -1134,6 +1276,15 @@ impl<'a> Checker<'a> {
                 .nominal_layouts
                 .get(&def_id)
                 .is_some_and(|rep| matches!(self.normalize(rep), Ty::Refined(..) | Ty::Literal(_)))
+            || self
+                .adts
+                .instantiated_nominal_layouts
+                .get(&def_id)
+                .is_some_and(|entries| {
+                    entries.iter().any(|(_, rep)| {
+                        matches!(self.normalize(rep), Ty::Refined(..) | Ty::Literal(_))
+                    })
+                })
     }
 
     pub(super) fn contains_live_member_schema_deep(
@@ -1391,7 +1542,7 @@ impl<'a> Checker<'a> {
                 }
                 false
             }
-            syntax::Expr::Member { base, .. } | syntax::Expr::Raw(base) => {
+            syntax::Expr::Member { base, .. } | syntax::Expr::Raw { base, .. } => {
                 if let syntax::Expr::Path(p) = &ast.expr(*base).value
                     && self.resolve(p.span) == Some(ancestor)
                 {

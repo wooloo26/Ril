@@ -178,9 +178,9 @@ where
 
 -- Peeks at the next unconsumed comment without advancing the cursor.
 pub fn peek(ref store: CommentStore) -> new ?Comment {
-    let idx = store::_.cursor
-    if in(idx, 0..len(ref store::_.comments)) {
-        Some(store::_.comments[idx])
+    let idx = store._.cursor
+    if in(idx, 0..len(ref store._.comments)) {
+        Some(store._.comments[idx])
     } else {
         None
     }
@@ -188,10 +188,10 @@ pub fn peek(ref store: CommentStore) -> new ?Comment {
 
 -- Returns true if any unconsumed comment starts in `[start_byte, end_byte)`.
 pub fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
-    let n = len(ref store::_.comments)
-    let cur = if store::_.cursor < 0 { 0 } else { store::_.cursor }
+    let n = len(ref store._.comments)
+    let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
     recur cur..n as i {
-        let c = store::_.comments[i]
+        let c = store._.comments[i]
         match {
             c.span.start >= end_byte -> false
             c.span.start >= start_byte -> true
@@ -213,15 +213,15 @@ pub fn emit_leading(
     let mut parts: []DocId = []
     var count = 0
     var last_blank_after = false
-    let n = len(ref store::_.comments)
-    let start_cur = if store::_.cursor < 0 { 0 } else { store::_.cursor }
+    let n = len(ref store._.comments)
+    let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
     recur start_cur..n as i {
-        let c = store::_.comments[i]
+        let c = store._.comments[i]
         if c.span.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
         }
-        store::_.cursor = i + 1
+        store._.cursor = i + 1
         match {
             count > 0 -> {
                 let sep = if c.blank_before {
@@ -279,7 +279,7 @@ pub fn emit_trailing_on_line(
     if !c.is_trailing || c.line != node_end_line || c.span.start >= limit_byte {
         return None
     }
-    store::_.cursor += 1
+    store._.cursor += 1
     let sp = Docs::text(mut arena, " ")
     let body = Docs::text(mut arena, c.text)
     let merged = Docs::concat(mut arena, [sp, body])
@@ -298,7 +298,7 @@ pub fn take_trailing_directive_on_line(
     }
     if c.is_trailing && c.is_lint_directive && c.line == node_end_line &&
         c.span.start < limit_byte {
-        store::_.cursor += 1
+        store._.cursor += 1
         return Some(c)
     }
     None
@@ -313,18 +313,18 @@ pub fn emit_dangling(
 ) -> new (DocId, bool) {
     let mut parts: []DocId = []
     var count = 0
-    let n = len(ref store::_.comments)
-    let start_cur = if store::_.cursor < 0 { 0 } else { store::_.cursor }
+    let n = len(ref store._.comments)
+    let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
     recur start_cur..n as i {
-        let c = store::_.comments[i]
+        let c = store._.comments[i]
         if c.span.start >= before_byte {
             if count == 0 {
                 return (Docs::EMPTY, false)
             }
             return (Docs::concat(mut arena, ref parts), true)
         }
-        store::_.cursor = i + 1
+        store._.cursor = i + 1
         if count > 0 || has_preceding_items {
             let sep = if c.blank_before {
                 Docs::blank_line(mut arena)
@@ -346,5 +346,5 @@ pub fn emit_dangling(
 
 -- Returns true if every comment in the input stream has been emitted.
 pub fn is_exhausted(ref store: CommentStore) -> bool {
-    store::_.cursor == len(ref store::_.comments)
+    store._.cursor == len(ref store._.comments)
 }

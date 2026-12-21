@@ -637,7 +637,7 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            Expr::Raw(base) => self.walk_expr(ctx, *base, all_fns),
+            Expr::Raw { base, .. } => self.walk_expr(ctx, *base, all_fns),
             Expr::Member { base, member, .. } => {
                 self.walk_expr(ctx, *base, all_fns);
                 if let lang_syntax::syntax::Member::Computed(idx) = member {
@@ -805,12 +805,7 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, arm.body, all_fns);
                 }
             }
-            Expr::GuardMatch {
-                is_meta,
-                arms,
-                helpers,
-            } => {
-                self.walk_block(ctx, &[], helpers, span, all_fns);
+            Expr::GuardMatch { is_meta, arms } => {
                 if *is_meta
                     && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
                     && let Some(arm) = arms.get(chosen)
@@ -1321,7 +1316,7 @@ fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         Expr::Derive { base, body, .. } => {
             expr_contains_transfer(ast, *base) || expr_contains_transfer(ast, *body)
         }
-        Expr::Unary { value, .. } | Expr::Cast { value, .. } | Expr::Raw(value) => {
+        Expr::Unary { value, .. } | Expr::Cast { value, .. } | Expr::Raw { base: value, .. } => {
             expr_contains_transfer(ast, *value)
         }
         Expr::Binary { left, right, .. } => {

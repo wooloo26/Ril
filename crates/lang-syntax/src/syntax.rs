@@ -120,6 +120,7 @@ impl Ast {
                 Expr::Member {
                     base, safe: step, ..
                 }
+                | Expr::Raw { base, safe: step }
                 | Expr::Index {
                     base, safe: step, ..
                 } => {
@@ -397,9 +398,15 @@ pub enum ArrayLen {
 }
 
 #[derive(Clone, Debug)]
+pub enum WhereProofKind {
+    Entry(RefinementPred),
+    Exit(RefinementPred),
+    Recur(Vec<ExprId>),
+}
+
+#[derive(Clone, Debug)]
 pub struct WhereProof {
-    pub is_exit: bool,
-    pub pred: RefinementPred,
+    pub kind: WhereProofKind,
     pub span: Span,
 }
 
@@ -822,7 +829,10 @@ pub enum Expr {
         member: Member,
         safe: bool,
     },
-    Raw(ExprId),
+    Raw {
+        base: ExprId,
+        safe: bool,
+    },
     Index {
         base: ExprId,
         index: ExprId,
@@ -921,19 +931,24 @@ pub enum Expr {
     GuardMatch {
         is_meta: bool,
         arms: Vec<GuardArm>,
-        helpers: Vec<StmtId>,
     },
     Closure {
         params: Vec<Parameter>,
         obligations: Obligations,
         body: ExprId,
     },
-    Accessor(Vec<(bool, Member)>),
+    Accessor(Vec<(bool, AccessorStep)>),
     Transfer {
         kind: Transfer,
         value: Option<ExprId>,
     },
     Hole,
+}
+
+#[derive(Clone, Debug)]
+pub enum AccessorStep {
+    Member(Member),
+    Raw,
 }
 
 #[derive(Clone, Debug)]

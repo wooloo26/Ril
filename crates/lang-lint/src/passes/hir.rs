@@ -1059,15 +1059,11 @@ fn walk_expr(
                 walk_expr(ctx, env, arm.body, referenced_defs, &arm_live);
             }
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            let mut local_live = outer_live.clone();
-            for &h in helpers {
-                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut local_live);
-            }
+        Expr::GuardMatch { arms, .. } => {
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        let mut arm_live = local_live.clone();
+                        let mut arm_live = outer_live.clone();
                         for item in &condition.items {
                             match item {
                                 lang_syntax::syntax::ConditionItem::Expr(c) => {
@@ -1097,7 +1093,7 @@ fn walk_expr(
                         walk_expr(ctx, env, *body, referenced_defs, &arm_live);
                     }
                     lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                        walk_expr(ctx, env, *body, referenced_defs, &local_live);
+                        walk_expr(ctx, env, *body, referenced_defs, outer_live);
                     }
                 }
             }

@@ -1003,7 +1003,7 @@ impl Checker<'_> {
                 .refinements
                 .dbm
                 .copy_container_membership(&Atom::Val(prefix.clone()), &Atom::Val(src_place));
-        } else if let Expr::Raw(base) = &ast.expr(expr).value
+        } else if let Expr::Raw { base, safe: false } = &ast.expr(expr).value
             && let Some(src_place) = self.resolve_place(env, *base)
         {
             env.flow
@@ -1354,19 +1354,15 @@ impl Checker<'_> {
                             && self.var_only_nonneg_literal_adds(env, arm.body, target)
                     })
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
-                arms.iter().all(|arm| match arm {
-                    lang_syntax::syntax::GuardArm::Wildcard(b) => {
-                        self.var_only_nonneg_literal_adds(env, *b, target)
-                    }
-                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        self.cond_only_nonneg_literal_adds(env, condition, target)
-                            && self.var_only_nonneg_literal_adds(env, *body, target)
-                    }
-                }) && helpers
-                    .iter()
-                    .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
-            }
+            Expr::GuardMatch { arms, .. } => arms.iter().all(|arm| match arm {
+                lang_syntax::syntax::GuardArm::Wildcard(b) => {
+                    self.var_only_nonneg_literal_adds(env, *b, target)
+                }
+                lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                    self.cond_only_nonneg_literal_adds(env, condition, target)
+                        && self.var_only_nonneg_literal_adds(env, *body, target)
+                }
+            }),
             Expr::RecurLoop {
                 inits, body, exit, ..
             } => {

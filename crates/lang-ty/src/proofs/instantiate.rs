@@ -305,7 +305,8 @@ impl Checker<'_> {
                     }
                     ProofArgVal::Expr(e) => {
                         if pp.path.is_empty()
-                            && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(*e).value
+                            && let Expr::Raw { base, safe: false } =
+                                &self.ast(env.ctx.file).expr(*e).value
                             && let Some(p) = self.resolve_place(env, *base)
                         {
                             return Some(Atom::Val(p));
@@ -525,7 +526,7 @@ impl Checker<'_> {
                     return Some(Atom::EntryLen(p));
                 }
                 if pp.path.is_empty()
-                    && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Raw { base, safe: false } = &self.ast(env.ctx.file).expr(*e).value
                     && let Some(p) = self.resolve_place(env, *base)
                 {
                     let atom = if pp.is_entry {

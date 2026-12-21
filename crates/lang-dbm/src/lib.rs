@@ -60,7 +60,7 @@ mod tests {
         dbm.ensure_atom(Atom::Len(m_inner_key.clone()));
         dbm.ensure_atom(Atom::Len(m_wrapper_inner.clone()));
 
-        // Real nominal wrapper `m::_` inherits `len(m::_) == len(m)`.
+        // Real nominal wrapper `m._` inherits `len(m._) == len(m)`.
         assert_eq!(dbm.exact(&Atom::Len(m_wrapper_inner)), Some(5));
         // Map entry `m["#inner"]` MUST NOT inherit `len(m)`!
         assert_eq!(dbm.exact(&Atom::Len(m_inner_key.clone())), None);
@@ -115,7 +115,7 @@ mod tests {
         dbm.add_le(Atom::Zero, y.clone(), -1); // y >= 1
         assert!(!dbm.unsat);
 
-        // Wrapper `m::_` membership must also be cleared on `forget(&Val(m))`.
+        // Wrapper `m._` membership must also be cleared on `forget(&Val(m))`.
         let m = Place::local(3);
         let m_inner = Place {
             root: 3,

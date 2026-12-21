@@ -113,11 +113,10 @@ impl Checker<'_> {
         }
 
         for wp in &signature.where_proofs {
-            if !wp.is_exit {
-                match &wp.pred {
+            if let syntax::WhereProofKind::Entry(pred) = &wp.kind {
+                match pred {
                     syntax::RefinementPred::Named(path)
-                        if self.hir.resolve_static_proof_guard(path).is_some()
-                            && !self.is_rank_where_pred(&wp.pred) =>
+                        if self.hir.resolve_static_proof_guard(path).is_some() =>
                     {
                         param_proofs.push(self.export_where_proof(file, path, &param_locals));
                     }
@@ -178,11 +177,10 @@ impl Checker<'_> {
             &mut return_proofs,
         );
         for wp in &signature.where_proofs {
-            if wp.is_exit {
-                match &wp.pred {
+            if let syntax::WhereProofKind::Exit(pred) = &wp.kind {
+                match pred {
                     syntax::RefinementPred::Named(path)
-                        if self.hir.resolve_static_proof_guard(path).is_some()
-                            && !self.is_rank_where_pred(&wp.pred) =>
+                        if self.hir.resolve_static_proof_guard(path).is_some() =>
                     {
                         return_proofs.push(self.export_where_proof(file, path, &return_locals));
                     }
@@ -1269,11 +1267,13 @@ impl Checker<'_> {
             return;
         }
         for wp in invariants {
-            match &wp.pred {
+            let (syntax::WhereProofKind::Entry(pred) | syntax::WhereProofKind::Exit(pred)) =
+                &wp.kind
+            else {
+                continue;
+            };
+            match pred {
                 syntax::RefinementPred::Named(path) => {
-                    if self.is_rank_where_pred(&wp.pred) {
-                        continue;
-                    }
                     let Some((tf_id, args)) = self.extract_where_proof(path) else {
                         continue;
                     };
@@ -1307,11 +1307,13 @@ impl Checker<'_> {
             return;
         }
         for wp in invariants {
-            match &wp.pred {
+            let (syntax::WhereProofKind::Entry(pred) | syntax::WhereProofKind::Exit(pred)) =
+                &wp.kind
+            else {
+                continue;
+            };
+            match pred {
                 syntax::RefinementPred::Named(path) => {
-                    if self.is_rank_where_pred(&wp.pred) {
-                        continue;
-                    }
                     let Some((tf_id, args)) = self.extract_where_proof(path) else {
                         continue;
                     };

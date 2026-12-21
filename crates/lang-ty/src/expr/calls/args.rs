@@ -62,7 +62,8 @@ impl Checker<'_> {
                 .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
             let param_ty = substitute(&parameter.ty, generics);
             if matches!(arg.mode, Mode::Mut | Mode::Shared)
-                && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(arg.value).value
+                && let Expr::Raw { base, safe: false } =
+                    &self.ast(env.ctx.file).expr(arg.value).value
             {
                 let base_ty = self.expr(env, *base, None);
                 let inner_base = self.normalize(&base_ty);

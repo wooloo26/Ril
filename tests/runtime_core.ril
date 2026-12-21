@@ -408,8 +408,8 @@ fn get() -> new !<int, str> { Ok(42) }
 fn packet() -> new Packet<!<int, str>> { Packet::(.{ payload: get() }) }
 fn parcel() -> new Parcel<!<int, str>> { Parcel::(get()) }
 fn main() -> () {
-    assert(packet()::_.payload == Ok(42))
-    assert(parcel()::_ == Ok(42))
+    assert(packet()._.payload == Ok(42))
+    assert(parcel()._ == Ok(42))
 }
 
 -- @case loop_allocations_are_fresh_and_promote_at_block_exit_each_iteration run-pass backend=both
@@ -1091,7 +1091,7 @@ meta(Role::("admin"))
 type Request(.{ email: str })
 fn main() -> () {
     let roles = meta Meta::type_attrs(<Request>, <Role>)
-    assert(len(roles) == 1 && roles[0]::_ == "admin")
+    assert(len(roles) == 1 && roles[0]._ == "admin")
 }
 
 -- @case tuple_payload_accepts_tuple_or_separate_arguments run-pass backend=both
@@ -1103,8 +1103,8 @@ fn main() -> () {
     let pair = (9, 2)
     assert(Shape::Rect(pair) == STATIC_RECT)
     assert(Shape::Rect(9, 2) == STATIC_RECT)
-    assert(Size::(pair)::_ == pair)
-    assert(Empty::_ == ())
+    assert(Size::(pair)._ == pair)
+    assert(Empty._ == ())
 }
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
@@ -1118,9 +1118,9 @@ type Bag([]int)
 fn main() -> () {
     let base = Bag::([1, 2])
     let next = base |> derive(draft) {
-        draft::_ |> mut Array::push(3)
+        draft._ |> mut Array::push(3)
     }
-    assert(base::_ == [1, 2] && next::_ == [1, 2, 3])
+    assert(base._ == [1, 2] && next._ == [1, 2, 3])
 }
 
 -- @case map_update_replaces_structurally_equal_key run-pass backend=both
@@ -1411,7 +1411,7 @@ fn main() -> () {
         User::(.{ id: 2, name }) -> name
         _ -> ""
     }
-    assert(Marker::_ == () && id1 == 1 && name1 == "anon" && id2 == 2 && name2 == "ada")
+    assert(Marker._ == () && id1 == 1 && name1 == "anon" && id2 == 2 && name2 == "ada")
     assert(len(mapped) == 2 && mapped[0].id == 3 && mapped[1].name == "cat")
     assert(p1 == p2 && px == 3 && py == 4 && raw_id == 7)
     assert(tag == "ok" && count == 5 && tok.code == 9 && matched == "ada")
@@ -1448,7 +1448,7 @@ type Point(int, int)
 type Bag([]int)
 type Weight(sub int)
 type Shape { Circle(int); Square(int) }
-fn next_id(id: UserId) -> UserId { UserId::(id::_ + 1) }
+fn next_id(id: UserId) -> UserId { UserId::(id._ + 1) }
 fn weight_a() -> Weight { Weight::(1) }
 fn weight_b() -> Weight { Weight::(1) }
 fn main() -> () {
@@ -1459,15 +1459,15 @@ fn main() -> () {
     let a = weight_a()
     let b = weight_b()
     let Weight::(wn) = a
-    assert(a == b && b::_ + 1 == 2 && a::_ == 1 && wn == 1)
+    assert(a == b && b._ + 1 == 2 && a._ == 1 && wn == 1)
 
     let p = Point::(1, 2)
-    assert(p::_ == (1, 2))
-    let p_updated = derive(p, d) { d::_.0 = 9 }
-    assert(p_updated::_ == (9, 2))
+    assert(p._ == (1, 2))
+    let p_updated = derive(p, d) { d._.0 = 9 }
+    assert(p_updated._ == (9, 2))
     let mut bag = Bag::([1])
-    Array::push(mut bag::_, 3)
-    assert(bag::_ == [1, 3])
+    Array::push(mut bag._, 3)
+    assert(bag._ == [1, 3])
 
     let opt = 42 |> Some
     let circ = 5 |> Shape::Circle
@@ -1491,9 +1491,9 @@ sub Resources {
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
-    pub fn path(ref f: File) -> str { f::_.path }
+    pub fn path(ref f: File) -> str { f._.path }
     pub fn write(mut f: File, n: int) -> () {
-        f::_.written = f::_.written + n
+        f._.written = f._.written + n
     }
     pub fn close(f: File) -> int {
         let File::(.{ written, .. }) = f
@@ -1502,9 +1502,9 @@ sub Resources {
 
     pub linear type Fd(sub int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
-    pub fn raw_fd(ref f: Fd) -> int { f::_ }
-    pub fn touch_fd(mut f: Fd) -> int { f::_ + 1 }
-    pub fn close_fd(f: Fd) -> int { f::_ }
+    pub fn raw_fd(ref f: Fd) -> int { f._ }
+    pub fn touch_fd(mut f: Fd) -> int { f._ + 1 }
+    pub fn close_fd(f: Fd) -> int { f._ }
 }
 
 sub Net {
@@ -1516,9 +1516,9 @@ sub Net {
         let Conn::(.{ id: conn_id, sent }) = c
         Conn::(.{ id: conn_id, sent })
     }
-    pub fn id(ref c: Conn<Connected>) -> int { c::_.id }
+    pub fn id(ref c: Conn<Connected>) -> int { c._.id }
     pub fn send(mut c: Conn<Connected>, n: int) -> () {
-        c::_.sent = c::_.sent + n
+        c._.sent = c._.sent + n
     }
     pub fn close(c: Conn<Connected>) -> int {
         let Conn::(.{ sent, .. }) = c
@@ -1890,7 +1890,7 @@ fn validate_port(raw: int) -> int {
         return -1
     }
     let p = Port::(raw)
-    p::_
+    p._
 }
 
 fn safe_lookup(xs: []int, raw: int) -> int {
@@ -1931,13 +1931,14 @@ meta fn meta_sum(n: int) -> int {
 
 fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
     recur 0..len(xs) as lo..hi {
+        if lo >= hi {
+            return None
+        }
+        let mid = lo + (hi - lo) / 2
         match {
-            lo >= hi -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
             _ -> recur(lo..mid)
-        where
-            let mid = lo + (hi - lo) / 2
         }
     }
 }
@@ -2321,7 +2322,7 @@ fn div_or_zero(x: int) -> int {
 fn parse_port(raw: int) -> int {
     if !in(raw, 1..=65535) { return -1 }
     let p = Port::(raw)
-    p::_
+    p._
 }
 fn band_check(x: int, limit: int) -> int {
     match x {
@@ -2908,4 +2909,64 @@ fn main() -> () {
     -- Ambiguity immunity: map literal with `in(v, target)` key vs comprehension
     let map_with_in_key = [in(2, 0..10): 99]
     assert(map_with_in_key?[true] == Some(99))
+}
+
+-- @case nominal_dot_underscore_optional_and_accessor_runtime run-pass backend=both
+type UserId(int)
+type MaybeInt(?int)
+type User(.{ id: UserId, name: str })
+type Holder = .{ uid: UserId, opt_uid: ?UserId, opt_maybe: ?MaybeInt }
+
+meta fn static_unwrap_opt(x: ?UserId) -> ?int { x?._ }
+meta fn static_unwrap_maybe(x: ?MaybeInt) -> ?int { x?._ }
+
+fn main() -> () {
+    let some_id: ?UserId = Some(UserId::(7))
+    let none_id: ?UserId = None
+    assert(some_id?._ == Some(7))
+    assert(none_id?._ == None)
+
+    let some_user: ?User = Some(User::(.{ id: UserId::(42), name: "ada" }))
+    let none_user: ?User = None
+    assert(some_user?._.name == Some("ada"))
+    assert(some_user?._.id._ == Some(42))
+    assert(none_user?._.name == None)
+
+    -- Option-flattening `?._` and `\?._` when nominal payload is itself `?T`
+    let m_some: ?MaybeInt = Some(MaybeInt::(Some(99)))
+    let m_inner_none: ?MaybeInt = Some(MaybeInt::(None))
+    let m_outer_none: ?MaybeInt = None
+    assert(m_some?._ == Some(99))
+    assert(m_inner_none?._ == None)
+    assert(m_outer_none?._ == None)
+
+    let ids = [UserId::(1), UserId::(2), UserId::(3)]
+    assert((ids |> Array::map \._) == [1, 2, 3])
+
+    let opt_ids: []?UserId = [Some(UserId::(10)), None, Some(UserId::(30))]
+    assert((opt_ids |> Array::map \?._) == [Some(10), None, Some(30)])
+
+    let opt_maybes: []?MaybeInt = [Some(MaybeInt::(Some(5))), Some(MaybeInt::(None)), None]
+    assert((opt_maybes |> Array::map \?._) == [Some(5), None, None])
+
+    let holders = [
+        Holder.{ uid: UserId::(11), opt_uid: Some(UserId::(22)), opt_maybe: Some(MaybeInt::(Some(33))) },
+        Holder.{ uid: UserId::(44), opt_uid: None, opt_maybe: Some(MaybeInt::(None)) },
+    ]
+    assert((holders |> Array::map \.uid._) == [11, 44])
+    assert((holders |> Array::map \.opt_uid?._) == [Some(22), None])
+    assert((holders |> Array::map \.opt_maybe?._) == [Some(33), None])
+
+    let users = [User::(.{ id: UserId::(1), name: "a" }), User::(.{ id: UserId::(2), name: "b" })]
+    assert((users |> Array::map \._.name) == ["a", "b"])
+    assert((users |> Array::map \._.id._) == [1, 2])
+
+    let opt_users: []?User = [Some(User::(.{ id: UserId::(8), name: "ok" })), None]
+    assert((opt_users |> Array::map \?._.name) == [Some("ok"), None])
+
+    assert((meta static_unwrap_opt(Some(UserId::(12)))) == Some(12))
+    assert((meta static_unwrap_opt(None)) == None)
+    assert((meta static_unwrap_maybe(Some(MaybeInt::(Some(13))))) == Some(13))
+    assert((meta static_unwrap_maybe(Some(MaybeInt::(None)))) == None)
+    assert((meta static_unwrap_maybe(None)) == None)
 }

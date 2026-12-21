@@ -546,7 +546,7 @@ fn collect_ast_roles(
             }
             Expr::Accessor(steps) => {
                 for step in steps {
-                    if let (_, Member::Name(name)) = step
+                    if let (_, lang_syntax::syntax::AccessorStep::Member(Member::Name(name))) = step
                         && name.span.file == file_id
                     {
                         insert_token(tokens_by_start, text, name.span, TT_PROPERTY, 0);

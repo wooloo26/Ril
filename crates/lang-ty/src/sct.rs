@@ -141,7 +141,7 @@ impl Default for RecurTerminationTrack {
 }
 
 impl RecurTerminationTrack {
-    /// Lee-Jones-Ben-Amram Size-Change Termination (SCT) + explicit `where Rank<...>` check:
+    /// Lee-Jones-Ben-Amram Size-Change Termination (SCT) + explicit `where recur(...)` check:
     /// Close the set of jump matrices under matrix multiplication and verify that
     /// every idempotent matrix `M` (`M * M == M`) has a strict decrease on its diagonal.
     pub(super) fn is_terminating(&self) -> bool {
@@ -254,7 +254,7 @@ pub(super) struct FnSctEdge {
 }
 
 /// Multi-node Lee-Jones-Ben-Amram Size-Change Termination over direct/mutual recursion SCCs,
-/// augmented with explicit `where Rank<...>` lexicographic decrease proofs.
+/// augmented with explicit `where recur(...)` lexicographic decrease proofs.
 pub(super) fn solve_fn_sct(
     edges: &[FnSctEdge],
     fn_has_rank: &HashSet<DefinitionId>,
@@ -342,8 +342,8 @@ pub(super) fn solve_fn_sct(
         if internal.is_empty() {
             continue;
         }
-        // Fast path: every function in the SCC has a valid explicit `where Rank<...>` and
-        // every closed cycle in the SCC strictly decreases the lexicographic rank (`SctRel::Lt`).
+        // Fast path: every function in the SCC has a valid explicit `where recur(...)` and
+        // every closed cycle in the SCC strictly decreases the lexicographic measure (`SctRel::Lt`).
         let all_rank_ok = scc
             .iter()
             .all(|f| fn_has_rank.contains(f) && !fn_rank_invalid.contains(f))

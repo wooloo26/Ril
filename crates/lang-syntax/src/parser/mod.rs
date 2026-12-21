@@ -803,7 +803,7 @@ impl<'a> Parser<'a> {
             if self.at_kind(Kind::ColonColon)
                 && matches!(
                     self.peek_token(1).map(|t| t.kind),
-                    Some(Kind::LParen | Kind::LBracket | Kind::Ident(IdentKind::Wildcard))
+                    Some(Kind::LParen | Kind::LBracket)
                 )
             {
                 break;
@@ -812,10 +812,7 @@ impl<'a> Parser<'a> {
                 let mut look = self.lookahead();
                 look.skip_newlines();
                 if look.kind() == Some(Kind::ColonColon)
-                    && matches!(
-                        look.peek_kind(1),
-                        Some(Kind::LParen | Kind::LBracket | Kind::Ident(IdentKind::Wildcard))
-                    )
+                    && matches!(look.peek_kind(1), Some(Kind::LParen | Kind::LBracket))
                 {
                     break;
                 }
@@ -824,7 +821,7 @@ impl<'a> Parser<'a> {
             if self.at_kind(Kind::ColonColon)
                 && matches!(
                     self.peek_token(1).map(|t| t.kind),
-                    Some(Kind::LParen | Kind::LBracket | Kind::Ident(IdentKind::Wildcard))
+                    Some(Kind::LParen | Kind::LBracket)
                 )
             {
                 break;
@@ -1217,8 +1214,24 @@ mod tests {
             FileKind::Module,
         );
 
-        // Tight `::_` and tight postfix `?` enforced.
-        must_fail_parse("fn f(x: Id) -> int { x ::_ }\n", FileKind::Module);
+        // Nominal unwrap `._`, optional `?._`, accessor `\._`/`\?._`, and tight postfix `?`.
+        must_parse("fn f(x: Id) -> int { x._ }\n", FileKind::Module);
+        must_parse("fn f(x: ?Id) -> ?int { x?._ }\n", FileKind::Module);
+        must_parse(
+            "fn f(xs: []Id) -> []int { xs |> map(\\._) }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "fn f(xs: []?Id) -> []?int { xs |> map(\\?._) }\n",
+            FileKind::Module,
+        );
+        must_parse("type Raw = Id._\n", FileKind::Module);
+        must_parse(
+            "fn f(n: LenWrap, xs: [n._]int) -> int { len(xs) }\n",
+            FileKind::Module,
+        );
+        must_fail_parse("fn f(x: Id) -> int { x::_ }\n", FileKind::Module);
+        must_fail_parse("type Bad = Id::_\n", FileKind::Module);
         must_fail_parse("fn f(x: ?int) -> ?int { x ? }\n", FileKind::Module);
         // Leading `&&` rejected uniformly in `if` condition and expressions (SPEC.md:322).
         must_fail_parse(

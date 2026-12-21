@@ -216,7 +216,7 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
                 || args.iter().any(|a| contains_control_transfer(ast, a.value))
         }
         Expr::Wrap { args, .. } => args.iter().any(|a| contains_control_transfer(ast, a.value)),
-        Expr::Raw(e) | Expr::Cast { value: e, .. } | Expr::Member { base: e, .. } => {
+        Expr::Raw { base: e, .. } | Expr::Cast { value: e, .. } | Expr::Member { base: e, .. } => {
             contains_control_transfer(ast, *e)
         }
         Expr::Index { base, index, .. } => {
@@ -464,7 +464,7 @@ pub(super) fn expr_references_any_name(
             .segments
             .first()
             .is_some_and(|s| p.segments.len() == 1 && names.contains(&s.name.value)),
-        Expr::Member { base, .. } | Expr::Raw(base) | Expr::Unary { value: base, .. } => {
+        Expr::Member { base, .. } | Expr::Raw { base, .. } | Expr::Unary { value: base, .. } => {
             expr_references_any_name(ast, *base, names)
         }
         Expr::Index { base, index, .. } => {

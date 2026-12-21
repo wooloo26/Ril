@@ -160,8 +160,8 @@ impl<'a> Builder<'_, 'a> {
                         && self.expr_is_strictly_tail_resumptive(arm.body, k_id)
                 })
             }
-            TirExpr::GuardMatch { arms, helpers, .. } => {
-                if !helpers.is_empty() || arms.is_empty() {
+            TirExpr::GuardMatch { arms, .. } => {
+                if arms.is_empty() {
                     return false;
                 }
                 arms.iter().all(|arm| match arm {

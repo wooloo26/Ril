@@ -136,10 +136,7 @@ fn collect_where_helper_groups_expr(
             collect_where_helper_groups(index, ast, statements, visible_locals, out);
             collect_where_helper_groups(index, ast, helpers, &block_locals, out);
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            if !helpers.is_empty() {
-                out.push((node.span, helpers.clone(), visible_locals.clone()));
-            }
+        Expr::GuardMatch { arms, .. } => {
             for arm in arms {
                 match arm {
                     GuardArm::Cond { condition, body } => {
@@ -158,7 +155,6 @@ fn collect_where_helper_groups_expr(
                     }
                 }
             }
-            collect_where_helper_groups(index, ast, helpers, visible_locals, out);
         }
         Expr::If {
             condition, yes, no, ..
@@ -236,7 +232,7 @@ fn collect_where_helper_groups_expr(
             collect_where_helper_groups_expr(index, ast, *target, visible_locals, out);
         }
         Expr::Unary { value, .. }
-        | Expr::Raw(value)
+        | Expr::Raw { base: value, .. }
         | Expr::Cast { value, .. }
         | Expr::Member { base: value, .. }
         | Expr::Meta(value)

@@ -241,31 +241,36 @@ impl Parser<'_> {
         loop {
             if self.at_kind(Kind::Dot) {
                 self.bump();
-                let (first, second) = self.members(false)?;
-                let first_end = member_span(&first, self.last);
-                node = self.ast.add_expr(
-                    start.join(first_end),
-                    Expr::Member {
-                        base: node,
-                        member: first,
-                        safe: false,
-                    },
-                );
-                if let Some(second) = second {
+                if self.eat_kind(Kind::Ident(IdentKind::Wildcard)) {
                     node = self.ast.add_expr(
                         start.join(self.last),
-                        Expr::Member {
+                        Expr::Raw {
                             base: node,
-                            member: second,
                             safe: false,
                         },
                     );
+                } else {
+                    let (first, second) = self.members(false)?;
+                    let first_end = member_span(&first, self.last);
+                    node = self.ast.add_expr(
+                        start.join(first_end),
+                        Expr::Member {
+                            base: node,
+                            member: first,
+                            safe: false,
+                        },
+                    );
+                    if let Some(second) = second {
+                        node = self.ast.add_expr(
+                            start.join(self.last),
+                            Expr::Member {
+                                base: node,
+                                member: second,
+                                safe: false,
+                            },
+                        );
+                    }
                 }
-            } else if self.tight_kind(Kind::ColonColon)
-                && self.at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard))
-            {
-                self.bump_tokens(2);
-                node = self.ast.add_expr(start.join(self.last), Expr::Raw(node));
             } else {
                 break;
             }
@@ -592,7 +597,7 @@ impl Parser<'_> {
                     return Ok(arg);
                 }
                 (None, None) => {
-                    // Trailing continuation after `>` (e.g. `<tv>.x`, `<tv>::_`, `<tv> |> P`, `<tv> | str`, `<int> == <str>`).
+                    // Trailing continuation after `>` (e.g. `<tv>.x`, `<tv>._`, `<tv> |> P`, `<tv> | str`, `<int> == <str>`).
                     self.rollback(cp);
                     let ty_cp = self.checkpoint();
                     if let Ok(ty) = self.ty() {

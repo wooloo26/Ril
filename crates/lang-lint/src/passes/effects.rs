@@ -214,10 +214,7 @@ fn walk_expr_for_nested_decls(
                 walk_expr_for_nested_decls(ctx, env, arm.body, inherited_tag, ctl_handlers);
             }
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            for &h in helpers {
-                walk_stmt(ctx, env, h, false, inherited_tag, ctl_handlers);
-            }
+        Expr::GuardMatch { arms, .. } => {
             for arm in arms {
                 let body = match arm {
                     GuardArm::Wildcard(b) | GuardArm::Cond { body: b, .. } => *b,
@@ -678,10 +675,7 @@ fn collect_ctl_handlers_expr(
                 collect_ctl_handlers_expr(typed, ast, arm.body, out);
             }
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            for &h in helpers {
-                collect_ctl_handlers_stmt(typed, ast, h, out);
-            }
+        Expr::GuardMatch { arms, .. } => {
             for arm in arms {
                 match arm {
                     GuardArm::Wildcard(b) => collect_ctl_handlers_expr(typed, ast, *b, out),
@@ -740,7 +734,7 @@ fn collect_ctl_handlers_expr(
         }
         Expr::Unary { value, .. }
         | Expr::Cast { value, .. }
-        | Expr::Raw(value)
+        | Expr::Raw { base: value, .. }
         | Expr::Meta(value)
         | Expr::MetaBlock { body: value, .. }
         | Expr::Member { base: value, .. } => collect_ctl_handlers_expr(typed, ast, *value, out),
@@ -879,9 +873,8 @@ fn expr_is_strictly_tail_resumptive(
                         && expr_is_strictly_tail_resumptive(typed, ast, arm.body, k_id)
                 })
         }
-        Expr::GuardMatch { arms, helpers, .. } => {
-            helpers.is_empty()
-                && !arms.is_empty()
+        Expr::GuardMatch { arms, .. } => {
+            !arms.is_empty()
                 && arms.iter().all(|arm| match arm {
                     GuardArm::Wildcard(b) => expr_is_strictly_tail_resumptive(typed, ast, *b, k_id),
                     GuardArm::Cond { condition, body } => {

@@ -439,7 +439,7 @@ pub const NEEDLESS_NOMINAL_ROUNDTRIP: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Immediate wrap/unwrap round-trip (`T::(x)::_` or `T::(w::_)`)",
+    summary: "Immediate wrap/unwrap round-trip (`T::(x)._` or `T::(w._)`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,

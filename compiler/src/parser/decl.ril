@@ -38,6 +38,7 @@ use pkg/ast/nodes::(
     TypeNode,
     Variant,
     WhereProof,
+    WhereProofKind,
 )
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
@@ -92,12 +93,45 @@ pkg fn parse_function(
 }
 
 fn is_where_proof_start() @Parser -> bool {
-    State::is_text("->") || State::is_text("(") || State::at_kind(Kind::Ident(IdentKind::Pascal))
+    State::is_text("->") || State::is_text("(") || State::is_text("recur") ||
+        State::at_kind(Kind::Ident(IdentKind::Pascal))
 }
 
 fn is_bodyless_stop_tok() @Parser -> bool {
     let t = State::text()
     t == "pub" || t == "pkg" || t == "}}"
+}
+
+fn parse_signature_where_proof(operation: bool) @Parser -> new !<WhereProof, Diagnostic> {
+    if State::is_text("recur") {
+        if operation {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'where recur(...)' is not allowed on effect operations",
+            ))
+        }
+        return Control::parse_recur_measure()
+    }
+    let start = State::cur_span()
+    let is_exit = State::eat_text("->")
+    if is_exit {
+        State::skip_lines()
+        if State::is_text("recur") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'where recur(...)' is a termination measure, not an exit postcondition",
+            ))
+        }
+    }
+    let pred = Ty::parse_refinement_pred()?
+    let kind = if is_exit {
+        WhereProofKind::Exit(pred)
+    } else {
+        WhereProofKind::Entry(pred)
+    }
+    Ok(WhereProof.{ kind, span: State::join_last(start) })
 }
 
 fn parse_signature_where(operation: bool) @Parser -> new !<([]StmtId, []WhereProof), Diagnostic> {
@@ -116,16 +150,7 @@ fn parse_signature_where(operation: bool) @Parser -> new !<([]StmtId, []WherePro
             return Ok(helpers, proofs)
         }
         if is_proof {
-            let start = State::cur_span()
-            let is_exit = State::eat_text("->")
-            if is_exit {
-                State::skip_lines()
-            }
-            let pred = Ty::parse_refinement_pred()?
-            Array::push(
-                mut proofs,
-                WhereProof.{ is_exit, pred, span: State::join_last(start) },
-            )
+            Array::push(mut proofs, parse_signature_where_proof(operation)?)
             let before_sep = Parser::pos()
             let had_sep = State::separators()
             let next_is_proof = is_where_proof_start()

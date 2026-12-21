@@ -46,7 +46,7 @@ enum NativeBody<'a> {
         abort_k_first: bool,
         omit_k: bool,
     },
-    Accessor(&'a [(bool, TirMember)]),
+    Accessor(&'a [(bool, lang_ty::tir::TirAccessorStep)]),
     Constructor(&'a str, usize),
     Primitive(RuntimeOp, usize),
     EffectOp(DefinitionId, String, usize),

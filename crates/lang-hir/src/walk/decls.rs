@@ -313,7 +313,17 @@ impl Walk<'_> {
         }
         self.in_type_expr = false;
         for wp in &signature.where_proofs {
-            self.refinement_pred(&wp.pred, false);
+            match &wp.kind {
+                lang_syntax::syntax::WhereProofKind::Entry(pred)
+                | lang_syntax::syntax::WhereProofKind::Exit(pred) => {
+                    self.refinement_pred(pred, false);
+                }
+                lang_syntax::syntax::WhereProofKind::Recur(measures) => {
+                    for &m in measures {
+                        self.expr(m);
+                    }
+                }
+            }
         }
         for source in &signature.result_sources {
             self.resolve_name(source);

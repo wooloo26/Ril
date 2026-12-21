@@ -86,7 +86,7 @@ fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
 fn rewrap_nominal<T>(x: T) -> T {
     meta match <T> {
         <_::(let Inner)> -> {
-            let inner: Inner = x::_
+            let inner: Inner = x._
             T::(inner)
         }
         _ -> x

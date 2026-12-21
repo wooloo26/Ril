@@ -214,11 +214,24 @@ impl Checker<'_> {
                 let res = adt.arguments.iter().any(|arg| match arg {
                     crate::GenericValue::Type(t) => self.ty_contains_f64_rec(generics, t, seen),
                     _ => false,
-                }) || self
-                    .adts
-                    .nominal_layouts
-                    .get(&adt.definition)
-                    .is_some_and(|rep| self.ty_contains_f64_rec(generics, rep, seen));
+                }) || if !adt.arguments.is_empty()
+                    && self.adts.dependent_adts.contains(&adt.definition)
+                {
+                    let norm_args = self.finalize_generic_values(&adt.arguments);
+                    if let Some(entries) =
+                        self.adts.instantiated_nominal_layouts.get(&adt.definition)
+                        && let Some((_, rep)) = entries.iter().find(|(a, _)| *a == norm_args)
+                    {
+                        self.ty_contains_f64_rec(generics, rep, seen)
+                    } else {
+                        true
+                    }
+                } else {
+                    self.adts
+                        .nominal_layouts
+                        .get(&adt.definition)
+                        .is_some_and(|rep| self.ty_contains_f64_rec(generics, rep, seen))
+                };
                 seen.remove(&adt.definition);
                 res
             }

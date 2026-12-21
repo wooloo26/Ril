@@ -384,7 +384,7 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
         let _ = State::bump_span()
         State::skip_lines()
         State::close_delim("]")?
-        let st = Storage::(.{ bind_mode: true, ..Nodes::plain_storage()::_ })
+        let st = Storage::(.{ bind_mode: true, ..Nodes::plain_storage()._ })
         return Ok(TypeNode::ArrayTy(st, parse_type_prefix(pattern)?))
     }
     if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
@@ -415,7 +415,7 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                             elem,
                         ))
                     }
-                    let st = Storage::(.{ mode_path: Some(path), ..Nodes::plain_storage()::_ })
+                    let st = Storage::(.{ mode_path: Some(path), ..Nodes::plain_storage()._ })
                     return Ok(TypeNode::ArrayTy(st, elem))
                 }
                 State::rollback(cp)
@@ -566,7 +566,7 @@ fn type_to_static_expr(ty_id: TypeId) @Parser -> new !<ExprId, Diagnostic> {
         }
         TypeNode::Raw(base) -> {
             let base_expr = type_to_static_expr(base)?
-            Ok(Parser::add_expr(sp, Expr::Raw(base_expr)))
+            Ok(Parser::add_expr(sp, Expr::Raw(base_expr, false)))
         }
         _ ->
             Err(Diag::error(
@@ -583,27 +583,25 @@ fn parse_type_postfix(pattern: bool) @Parser -> new !<TypeId, Diagnostic> {
     let ty = parse_type_atom(pattern)?
     var node = Parser::add_ty(State::join_last(start), ty)
     recur @diverge {
-        if State::tight_kind(Kind::ColonColon) &&
-            State::at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard)) {
-            State::bump_tokens(2)
-            node = Parser::add_ty(State::join_last(start), TypeNode::Raw(node))
-            recur()
-        }
         if State::tight_kind(Kind::Dot) {
             let _ = State::bump_span()
-            let (first, second) = ParseExpr::parse_members(true)?
-            let first_end = ParseExpr::member_span(first, Parser::last())
-            node =
-                Parser::add_ty(
-                    Spans::join(start, first_end),
-                    TypeNode::Project(node, first),
-                )
-            if let Some(sec) = second {
+            if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
+                node = Parser::add_ty(State::join_last(start), TypeNode::Raw(node))
+            } else {
+                let (first, second) = ParseExpr::parse_members(true)?
+                let first_end = ParseExpr::member_span(first, Parser::last())
                 node =
                     Parser::add_ty(
-                        State::join_last(start),
-                        TypeNode::Project(node, sec),
+                        Spans::join(start, first_end),
+                        TypeNode::Project(node, first),
                     )
+                if let Some(sec) = second {
+                    node =
+                        Parser::add_ty(
+                            State::join_last(start),
+                            TypeNode::Project(node, sec),
+                        )
+                }
             }
             recur()
         }
@@ -1090,9 +1088,9 @@ fn parse_record_method_field(
     let field_storage = Storage::(.{
         mode: field_mode,
         mode_span: field_mode_span,
-        ..storage::_,
+        ..storage._,
     })
-    let new_obs = Obligations::(.{ state: new_state, ..sig.obligations::_ })
+    let new_obs = Obligations::(.{ state: new_state, ..sig.obligations._ })
     let new_sig = Signature.{ obligations: new_obs, ..sig }
     let ty = Parser::add_ty(Spans::join(fn_span, ty_end), TypeNode::Callable(new_sig))
     Ok(TypeField.{

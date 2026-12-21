@@ -6,7 +6,7 @@ use std/testing::assert
 
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type Token(int)
-fn drop_tok(t: Token) -> int { t::_ }
+fn drop_tok(t: Token) -> int { t._ }
 fn div_shift(a: int, d |> NonZero, k |> 0..=65536) -> int { (a / d) << k }
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
     recur 0..len(xs) as lo..hi WithinLen<lo, xs> {
@@ -564,10 +564,10 @@ type Pair(int, int)
 fn main() -> () {
     let base = Pair::(1, 2)
     let updated = derive(base, draft) {
-        draft::_.0 = 41
-        draft::_.1 += 1
+        draft._.0 = 41
+        draft._.1 += 1
     }
-    assert(base::_ == (1, 2) && updated::_ == (41, 3))
+    assert(base._ == (1, 2) && updated._ == (41, 3))
 }
 
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
@@ -605,7 +605,7 @@ fn main() -> () {
     let span_len = if sp.lo <= sp.hi { sp.hi - sp.lo }
     let xs = [10, 20, 30, 40, 50]
     let win = slice_window(xs, sp.lo, sp.hi)
-    assert(p::_ == 8080 && span_len == 3 && len(win) == 3 && win[0] == 30 && win[2] == 50)
+    assert(p._ == 8080 && span_len == 3 && len(win) == 3 && win[0] == 30 && win[2] == 50)
 }
 
 -- @case zero_stack_tail_resumptive_and_abort_ctl_with_defer_lifo run-pass backend=both
@@ -1098,10 +1098,10 @@ fn main() -> () {
     }
     assert(gen_out == (42, "ab"))
 
-    -- 5. Nominal wrapper explicitly unwrapped via `::_` + refined return proof + mixed with `ctl`
+    -- 5. Nominal wrapper explicitly unwrapped via `._` + refined return proof + mixed with `ctl`
     let wrapped = ClockWrap::(.{ now_ms: \-> 100 })
     let mixed = with {
-        Clock = wrapped::_
+        Clock = wrapped._
         ctl Abort::stop = \v -> v
         let t = Clock::now_ms()
         if t > 50 {
