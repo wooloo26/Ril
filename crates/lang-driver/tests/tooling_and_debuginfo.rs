@@ -38,7 +38,7 @@ let x = p.a+p.b   -- trailing\n\
 
 #[test]
 fn mir_source_locations_clif_srcloc_and_object_unwind_tables() -> Result<(), String> {
-    let src = "fn helper(x: int) -> int {\n    x + 1\n}\n\nfn main() -> () {\n    assert(helper(41) == 42)\n}\n";
+    let src = "fn helper(x: int) -> int {\n    x + 1\n}\n\nfn main() -> () {\n    if helper(41) != 42 { panic(\"mismatch\") }\n}\n";
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.insert("pkg/main.ril".into(), src.as_bytes().to_vec());
 

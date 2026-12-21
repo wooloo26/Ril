@@ -674,7 +674,7 @@ fn main() -> () {
     let base = 41
     let res = inc(base)
     let opt = Some(res)
-    assert(opt == Some(42))
+    if opt != Some(42) { panic(\"unexpected\") }
 }
 ";
 
@@ -872,7 +872,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "    if n == 0 { 0 } else { 1 + strict_rec(n + 1) }\n",
         "}\n",
         "fn flush_batch(mut buf: []int, idx: int) -> int {\n",
-        "    defer assert(len(ref buf) == 0, \"unflushed\")\n",
+        "    defer if len(ref buf) != 0 { panic(\"unflushed\") }\n",
         "    let head = buf?[idx] ?? 0\n",
         "    Array::clear(mut buf)\n",
         "    head\n",
@@ -954,7 +954,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     lang_lsp::handle_session(Cursor::new(input), &mut output)?;
     let frames = parse_lsp_frames(&output)?;
 
-    // Hard error E0627 published for `defer assert(...)` in `flush_batch`
+    // Hard error E0627 published for panicking `defer` in `flush_batch`
     let diags = frames
         .get(1)
         .and_then(|v| v.pointer("/params/diagnostics"))

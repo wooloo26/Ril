@@ -7,5 +7,7 @@ fn main() -> () {
             acc
         }
     }
-    assert(total > 0)
+    if !(total > 0) {
+        panic("benchmark check failed")
+    }
 }

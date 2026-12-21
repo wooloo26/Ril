@@ -192,6 +192,7 @@ fn main() @io -> () {
 fn b6_ctl_continuations_abort_cleanly_and_run_lifo_defers() -> Result<(), String> {
     let source = r#"
 use std/io
+use std/testing::assert
 eff Stop {
     ctl halt(v: int) -> never
 }

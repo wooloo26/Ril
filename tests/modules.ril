@@ -3,6 +3,7 @@
 
 -- @case imports_and_reexports compile-pass unit=bin
 -- @file pkg/main.ril
+use std/testing::assert
 use pkg/math/circle
 use pkg/utility::answer
 fn main() -> () {

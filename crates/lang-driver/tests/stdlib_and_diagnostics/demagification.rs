@@ -8,6 +8,7 @@ use super::run_aot;
 fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_syntax()
 -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         eff Ask { ctl value() -> int }
 
@@ -272,6 +273,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
 
     // Positive self-hosted type-function, ::_, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
     let self_hosted_ok = r#"
+use std/testing::assert
         use std/io
 
         type UserId(int)
@@ -314,14 +316,14 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             <.{ let _ host: str, .. }> -> <str>
             _ -> <never>
         }
-        meta let _ = assert(<AnyRecMode<.{ var host: str, port: int }>> == <str>)
-        meta let _ = assert(<AnyRecMode<.{ host: str }>> == <str>)
+        meta let _ = Meta::assert(<AnyRecMode<.{ var host: str, port: int }>> == <str>)
+        meta let _ = Meta::assert(<AnyRecMode<.{ host: str }>> == <str>)
         type IsNonEmptyTuple = \T -> match <T> {
             <(..)> -> <int>
             _ -> <never>
         }
-        meta let _ = assert(<IsNonEmptyTuple<(int, str)>> == <int>)
-        meta let _ = assert(<IsNonEmptyTuple<()>> == <never>)
+        meta let _ = Meta::assert(<IsNonEmptyTuple<(int, str)>> == <int>)
+        meta let _ = Meta::assert(<IsNonEmptyTuple<()>> == <never>)
 
         type InspectNominal = \T -> match <T> {
             <let N::(let Payload)> -> <(N, Payload)>
@@ -329,10 +331,10 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         }
 
         -- <let N::(let P)> captures both outer & payload and respects scope transparency
-        meta let _ = assert(<InspectNominal<UserId>> == <(UserId, int)>)
-        meta let _ = assert(<InspectNominal<Marker>> == <(Marker, ())>)
-        meta let _ = assert(<InspectNominal<LocalRec>> == <(LocalRec, .{ host: str })>)
-        meta let _ = assert(<InspectNominal<Secret::HiddenShared>> == <never>)
+        meta let _ = Meta::assert(<InspectNominal<UserId>> == <(UserId, int)>)
+        meta let _ = Meta::assert(<InspectNominal<Marker>> == <(Marker, ())>)
+        meta let _ = Meta::assert(<InspectNominal<LocalRec>> == <(LocalRec, .{ host: str })>)
+        meta let _ = Meta::assert(<InspectNominal<Secret::HiddenShared>> == <never>)
 
         -- Sum type patterns: <_::{ .. }>, <let S::{ ... }>, exact & partial
         type IsSum = \T -> match <T> {
@@ -347,33 +349,33 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             <let S::{ Circle(let R), .. }> -> <(S, R)>
             _ -> <never>
         }
-        meta let _ = assert(<IsSum<Shape>> == <bool>)
-        meta let _ = assert(<IsSum<UserId>> == <never>)
-        meta let _ = assert(<ExactResult<Result<int, str>>> == <(Result<int, str>, int, str)>)
-        meta let _ = assert(<ExactResult<Shape>> == <never>)
-        meta let _ = assert(<HasCircle<Shape>> == <(Shape, f64)>)
-        meta let _ = assert(<HasCircle<Option<int>>> == <never>)
+        meta let _ = Meta::assert(<IsSum<Shape>> == <bool>)
+        meta let _ = Meta::assert(<IsSum<UserId>> == <never>)
+        meta let _ = Meta::assert(<ExactResult<Result<int, str>>> == <(Result<int, str>, int, str)>)
+        meta let _ = Meta::assert(<ExactResult<Shape>> == <never>)
+        meta let _ = Meta::assert(<HasCircle<Shape>> == <(Shape, f64)>)
+        meta let _ = Meta::assert(<HasCircle<Option<int>>> == <never>)
 
         -- 100% self-hosted TypeKind + 4 irreducible primitives
-        meta let _ = assert(Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
-        meta let _ = assert(Meta::type_kind(<()>) == Meta::TypeKind::Unit)
-        meta let _ = assert(Meta::type_kind(<never>) == Meta::TypeKind::Never)
-        meta let _ = assert(Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
-        meta let _ = assert(Meta::type_kind(<.{ a: int }>) == Meta::TypeKind::Record)
-        meta let _ = assert(Meta::type_kind(<[]int>) == Meta::TypeKind::Array)
-        meta let _ = assert(Meta::type_kind(<[str: int]>) == Meta::TypeKind::Map)
-        meta let _ = assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
-        meta let _ = assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
-        meta let _ = assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Nominal)
-        meta let _ = assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Nominal)
-        meta let _ = assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Nominal)
-        meta let _ = assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Nominal)
-        meta let _ = assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
-        meta let _ = assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
+        meta let _ = Meta::assert(Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
+        meta let _ = Meta::assert(Meta::type_kind(<()>) == Meta::TypeKind::Unit)
+        meta let _ = Meta::assert(Meta::type_kind(<never>) == Meta::TypeKind::Never)
+        meta let _ = Meta::assert(Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
+        meta let _ = Meta::assert(Meta::type_kind(<.{ a: int }>) == Meta::TypeKind::Record)
+        meta let _ = Meta::assert(Meta::type_kind(<[]int>) == Meta::TypeKind::Array)
+        meta let _ = Meta::assert(Meta::type_kind(<[str: int]>) == Meta::TypeKind::Map)
+        meta let _ = Meta::assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
+        meta let _ = Meta::assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
+        meta let _ = Meta::assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
 
-        meta let _ = assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
-        meta let _ = assert(!Meta::is_shared_object(<Secret::Hook>))
-        meta let _ = assert(Meta::is_linear(<Secret::Ticket>) && !Meta::is_linear(<UserId>))
+        meta let _ = Meta::assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
+        meta let _ = Meta::assert(!Meta::is_shared_object(<Secret::Hook>))
+        meta let _ = Meta::assert(Meta::is_linear(<Secret::Ticket>) && !Meta::is_linear(<UserId>))
 
         -- Generalized Derived<T> receiver for third-party sealed container
         sub Custom {

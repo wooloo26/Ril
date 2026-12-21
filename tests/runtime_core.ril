@@ -1,6 +1,9 @@
 -- @suite runtime_core
 -- @default_stage run
 
+-- @prelude
+use std/testing::assert
+
 -- @case appended_callbacks_keep_their_positions_in_arrays_and_drafts run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
@@ -1317,6 +1320,7 @@ fn main() -> () {
 }
 
 -- @case freezing_the_selected_entry_graph_preserves_unrelated_aliases run-pass backend=both no-prelude
+use std/testing::assert
 type Cell = .{ var count: int }
 type Holder = .{ var ^mut item: Cell }
 type Out { Frozen(Holder) }
@@ -1340,6 +1344,7 @@ fn main() -> () {
 }
 
 -- @case recursively_wrapping_a_complete_new_graph_preserves_snapshot_reception run-pass backend=both no-prelude
+use std/testing::assert
 type Cell = .{ var count: int }
 type Node(.{ ^mut value: Cell, mut next: ?Node })
 type Out { Frozen(Node) }
@@ -1360,6 +1365,7 @@ fn main() -> () {
 }
 
 -- @case returned_snapshot_callbacks_call_their_runtime_targets run-pass backend=both no-prelude
+use std/testing::assert
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf) }

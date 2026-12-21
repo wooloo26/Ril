@@ -7,6 +7,7 @@ use super::run_aot;
 #[test]
 fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         type UserId(int)
         type Config(.{ host: str = "localhost", port: int = 8080 })
@@ -134,6 +135,7 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
 #[test]
 fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         type Box = .{ var v: int }
         eff Tag { fn mark() -> int }
@@ -246,6 +248,7 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
 #[test]
 fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         use std/panic
         type Pair(int, str)

@@ -42,9 +42,8 @@ sub Ledger {
 
 fn run_batch(deltas: []int) -> int {
     let mut ledger = Ledger::create()
-    recur 0..len(deltas) as i {
-        Ledger::record(mut ledger, deltas[i])
-        recur(i + 1)
+    recur in(let d, deltas) {
+        Ledger::record(mut ledger, d)
     }
     Ledger::total(ref ledger) + Ledger::count(ref ledger)
 }
@@ -82,9 +81,8 @@ where
 
 fn run_batch(deltas: []int) -> int {
     let mut ledger = new_ledger()
-    recur 0..len(deltas) as i {
-        ledger.record(deltas[i])
-        recur(i + 1)
+    recur in(let d, deltas) {
+        ledger.record(d)
     }
     ledger.total() + ledger.count()
 }
@@ -156,9 +154,8 @@ where
 }
 
 fn record_all<T>(items: []T, to_delta: fn(T) @Ledger -> int) @Ledger -> () {
-    recur 0..len(items) as i {
-        Ledger::record(to_delta(items[i]))
-        recur(i + 1)
+    recur in(let item, items) {
+        Ledger::record(to_delta(item))
     }
 }
 

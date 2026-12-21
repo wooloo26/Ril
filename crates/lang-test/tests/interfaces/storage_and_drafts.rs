@@ -367,6 +367,7 @@ pub fn make() &capture -> new fn() &up -> int {
         client.insert(
             client.entry.clone(),
             br#"
+use std/testing::assert
 use library/clock as Provider
 fn run() -> () {
     var counter = 0

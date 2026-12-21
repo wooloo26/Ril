@@ -18,5 +18,7 @@ fn main() -> () {
             acc
         }
     }
-    assert(total == 149995000)
+    if !(total == 149995000) {
+        panic("benchmark check failed")
+    }
 }

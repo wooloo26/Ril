@@ -418,9 +418,10 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
 
     // 5. Bare allow without `-- <reason>` is rejected; allow with `-- <reason>` suppresses cleanly.
     let bare = concat!(
+        "use std/testing\n",
         "-- lint: allow(unhandled_panic_in_main)\n",
         "fn main() -> () {\n",
-        "    assert(1 == 1)\n",
+        "    Testing::assert(1 == 1)\n",
         "}\n",
     );
     let bare_report = run_exec(bare, &LintConfig::default())?;
@@ -443,9 +444,10 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
     );
 
     let justified = concat!(
+        "use std/testing\n",
         "-- lint: allow(unhandled_panic_in_main) -- CLI assertions\n",
         "fn main() -> () {\n",
-        "    assert(1 == 1)\n",
+        "    Testing::assert(1 == 1)\n",
         "}\n",
     );
     let just_report = run_exec(justified, &LintConfig::default())?;

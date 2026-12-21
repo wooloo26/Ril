@@ -1,6 +1,9 @@
 -- @suite concurrency_deterministic
 -- @default_stage run
 
+-- @prelude
+use std/testing::assert
+
 -- @case fifo_scheduler_runs_spawned_tasks_in_deterministic_order run-pass backend=both
 -- @expect-stdout a1
 -- @expect-stdout b1

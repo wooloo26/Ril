@@ -5,7 +5,7 @@ use std/regex
 
 fn main() -> () {
     let Ok(email_re) = Regex::compile("^[a-zA-Z0-9._-]+@[a-zA-Z0-9-]+\\.[a-zA-Z]+$") else {
-        assert(false)
+        panic("benchmark failed")
         return ()
     }
     let samples = [
@@ -26,5 +26,7 @@ fn main() -> () {
     } else {
         acc
     }
-    assert(hits == 3000)
+    if !(hits == 3000) {
+        panic("benchmark check failed")
+    }
 }

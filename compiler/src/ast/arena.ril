@@ -139,35 +139,45 @@ pub fn set_stmt(mut ast: Ast, id: StmtId, node: Spanned<Stmt>) -> () {
 -- Looks up an expression node by `id`.
 pub fn expr(via ast: Ast, id: ExprId) -> Spanned<Expr> {
     let idx = id::_
-    assert(in(idx, 0..len(ref ast::_.exprs)))
+    if !in(idx, 0..len(ref ast::_.exprs)) {
+        panic("invalid expr id")
+    }
     ast::_.exprs[idx]
 }
 
 -- Looks up a type node by `id`.
 pub fn ty(via ast: Ast, id: TypeId) -> Spanned<TypeNode> {
     let idx = id::_
-    assert(in(idx, 0..len(ref ast::_.types)))
+    if !in(idx, 0..len(ref ast::_.types)) {
+        panic("invalid type id")
+    }
     ast::_.types[idx]
 }
 
 -- Looks up a pattern node by `id`.
 pub fn pattern(via ast: Ast, id: PatternId) -> Spanned<Pattern> {
     let idx = id::_
-    assert(in(idx, 0..len(ref ast::_.patterns)))
+    if !in(idx, 0..len(ref ast::_.patterns)) {
+        panic("invalid pattern id")
+    }
     ast::_.patterns[idx]
 }
 
 -- Looks up a statement node by `id`.
 pub fn stmt(via ast: Ast, id: StmtId) -> Spanned<Stmt> {
     let idx = id::_
-    assert(in(idx, 0..len(ref ast::_.statements)))
+    if !in(idx, 0..len(ref ast::_.statements)) {
+        panic("invalid stmt id")
+    }
     ast::_.statements[idx]
 }
 
 -- Updates `inner`'s span to cover its enclosing parentheses and marks it grouped.
 pub fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
     let idx = inner::_
-    assert(in(idx, 0..len(ref ast::_.exprs)))
+    if !in(idx, 0..len(ref ast::_.exprs)) {
+        panic("invalid expr id")
+    }
     let old = ast::_.exprs[idx]
     ast::_.exprs[idx] = Ids::spanned(old.value, span)
     Array::push(mut ast::_.grouped, idx)

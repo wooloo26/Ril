@@ -369,21 +369,6 @@ impl Checker<'_> {
                     }
                 }
                 DefinitionKind::Function => {
-                    if self.hir.is_stdlib_file(def.name.span.file)
-                        && self.hir.primitive_module(id) == Some("Core")
-                        && name == "assert"
-                    {
-                        fuel.step(span)?;
-                        let raw_args = self.eval_args(env, slots, args, fuel)?;
-                        let ordered = self.order_primitive_args(id, raw_args, span)?;
-                        return match ordered.as_slice() {
-                            [Value::Bool(true), ..] => Ok(Value::Unit),
-                            [Value::Bool(false), ..] => {
-                                Err(Signal::Error(Code::E0830, span, "static assertion failed"))
-                            }
-                            _ => Err(nonstatic(span)),
-                        };
-                    }
                     let mut evaluated = Vec::with_capacity(args.len());
                     for arg in args {
                         let place = if arg.mode == syntax::Mode::Mut {

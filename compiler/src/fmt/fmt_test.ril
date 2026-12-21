@@ -115,10 +115,10 @@ fn dependent_types_let_chains_in_and_higher_order_type_fns() -> () {
         "}}",
     ])
     let dep_out = fmt_idempotent(dep_src)
-    assert(String::contains(dep_out, "type Nat = 0.."))
-    assert(String::contains(dep_out, "type Method = \"GET\" | \"POST\""))
-    assert(String::contains(dep_out, "[mut; n]int, i: 0..n) -> (n + 1)"))
-    assert(String::contains(dep_out, "-> (Len<xs> == n)"))
+    Testing::assert(String::contains(dep_out, "type Nat = 0.."))
+    Testing::assert(String::contains(dep_out, "type Method = \"GET\" | \"POST\""))
+    Testing::assert(String::contains(dep_out, "[mut; n]int, i: 0..n) -> (n + 1)"))
+    Testing::assert(String::contains(dep_out, "-> (Len<xs> == n)"))
 
     let let_chains = lines([
         "fn demo(opt: ?int, pair: (int, ?int)) -> int {{",
@@ -193,8 +193,8 @@ fn loop_spec_where_comments_and_unified_diff() -> () {
     Testing::eq(fmt_idempotent(loop_src), loop_src)
 
     let diff = Fmt::unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n")
-    assert(String::contains(diff, "--- a/pkg/a.ril"))
-    assert(String::contains(diff, "-b\n+B\n"))
+    Testing::assert(String::contains(diff, "--- a/pkg/a.ril"))
+    Testing::assert(String::contains(diff, "-b\n+B\n"))
 
     let diverge_src = lines([
         "fn spin(n: int) -> int {{",
@@ -333,9 +333,9 @@ fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
     }
     let root = Docs::concat(mut arena, ref parts)
     let rendered = Docs::render(ref arena, root)
-    assert(String::contains(rendered, "let x_0 =\n    item_0 -- note 0\n"))
-    assert(String::contains(rendered, "let x_15 =\n    item_15 -- note 15\n"))
-    assert(String::ends_with(rendered, "\n"))
+    Testing::assert(String::contains(rendered, "let x_0 =\n    item_0 -- note 0\n"))
+    Testing::assert(String::contains(rendered, "let x_15 =\n    item_15 -- note 15\n"))
+    Testing::assert(String::ends_with(rendered, "\n"))
 }
 
 meta(Testing::Test)
@@ -351,7 +351,7 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
     let lexed = Lexer::lex_with_recovery(source)
     let store = Comments::build(source, lexed.tokens, lexed.trivia)
     let first = Comments::peek(ref store)
-    assert(first != None)
+    Testing::assert(first != None)
     Testing::eq(fmt_idempotent(multiline_src), multiline_src)
 
     let interleaved_where = lines([
@@ -372,8 +372,8 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
     let old_text = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
     let new_text = "L1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nL12\n"
     let diff = Fmt::unified_diff("pkg/multi.ril", old_text, new_text)
-    assert(String::contains(diff, "-l1\n+L1\n"))
-    assert(String::contains(diff, "-l12\n+L12\n"))
+    Testing::assert(String::contains(diff, "-l1\n+L1\n"))
+    Testing::assert(String::contains(diff, "-l12\n+L12\n"))
     Testing::eq(Fmt::unified_diff("pkg/same.ril", old_text, old_text), "")
 }
 

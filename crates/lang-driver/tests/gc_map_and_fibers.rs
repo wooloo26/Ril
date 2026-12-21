@@ -8,6 +8,7 @@ use lang_test::{Unit, VirtualPackage, run_worker};
 #[test]
 fn large_indexmap_and_utf8_str_metadata_under_gc_stress() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         fn main() @io -> () {
             with Io::with_host
@@ -73,6 +74,7 @@ fn large_indexmap_and_utf8_str_metadata_under_gc_stress() -> Result<(), String> 
 #[test]
 fn ctl_stack_pool_reuses_stacks_across_many_prompts_under_gc_stress() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         eff Yield {
             ctl emit(v: int) -> ()

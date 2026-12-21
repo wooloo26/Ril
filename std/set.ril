@@ -143,3 +143,50 @@ pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
         none_in(b, a)
     }
 }
+
+-- Returns a new `Set<T>` containing only elements for which `pred` returns `true`.
+pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> new Set<T> {
+    let mut m: [T: ()] = [:]
+    recur in(let x, set) {
+        if pred(x) {
+            m[x] = ()
+        }
+    }
+    Set::(m)
+}
+
+-- Returns a new `Set<U>` formed by applying `f` to each element of `set`.
+pub fn map<T, U>(via set: Set<T>, via f: fn(T) @& -> U) -> new Set<U> {
+    let mut m: [U: ()] = [:]
+    recur in(let x, set) {
+        m[f(x)] = ()
+    }
+    Set::(m)
+}
+
+-- Reports whether `pred` returns `true` for at least one element of `set`.
+pub fn any<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> bool {
+    recur in(let x, set) {
+        if pred(x) {
+            return true
+        }
+    }
+    false
+}
+
+-- Reports whether `pred` returns `true` for every element of `set`.
+pub fn all<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> bool {
+    recur in(let x, set) {
+        if !pred(x) {
+            return false
+        }
+    }
+    true
+}
+
+-- Calls `f` for each element of `set` in insertion order.
+pub fn each<T>(via set: Set<T>, via f: fn(T) @& -> ()) -> () {
+    recur in(let x, set) {
+        f(x)
+    }
+}

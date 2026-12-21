@@ -29,7 +29,9 @@ fn main() -> () {
     let stretch_depth = max_depth + 1
 
     let stretch_check = check_tree(make_tree(stretch_depth))
-    assert(stretch_check == 65535)
+    if !(stretch_check == 65535) {
+        panic("benchmark check failed")
+    }
 
     let long_lived = make_tree(max_depth)
 
@@ -45,6 +47,10 @@ fn main() -> () {
         grand_total
     }
 
-    assert(check_tree(long_lived) == 32767)
-    assert(total_checks > 0)
+    if !(check_tree(long_lived) == 32767) {
+        panic("benchmark check failed")
+    }
+    if !(total_checks > 0) {
+        panic("benchmark check failed")
+    }
 }

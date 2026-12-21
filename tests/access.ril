@@ -2,6 +2,7 @@
 -- @default_stage access
 
 -- @prelude
+use std/testing::assert
 type Cell = .{ var count: int }
 
 -- @case immutable_record_can_be_read compile-pass
@@ -3057,6 +3058,7 @@ fn run() -> int {
 fn copy(values: []int) -> new []int { values[..] }
 
 -- @case clone_rejects_a_contained_live_closure compile-fail E0530 no-prelude
+use std/testing::assert
 type Cell = .{ var count: int }
 fn run() -> () {
     let mut cell = Cell.{ count: 1 }
@@ -3079,6 +3081,7 @@ fn run() -> int {
 }
 
 -- @case clone_rejects_a_live_closure_installed_by_replacement compile-fail E0530 no-prelude
+use std/testing::assert
 type Cell = .{ var count: int }
 type Step = fn() &up -> int
 type Holder = .{ var ^mut step: Step }

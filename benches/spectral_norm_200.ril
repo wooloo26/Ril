@@ -70,5 +70,7 @@ fn main() -> () {
         (a, b)
     }
     let ans = Math::sqrt(vbv / vv)
-    assert(ans > 1.27422 && ans < 1.27423)
+    if !(ans > 1.27422 && ans < 1.27423) {
+        panic("benchmark check failed")
+    }
 }

@@ -27,6 +27,7 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 ### Ril at a Glance
 
 ```ril
+use std/testing::assert
 type Cell = .{ var count: int }
 eff Clock { fn now_ms() -> int }
 
@@ -138,6 +139,7 @@ Specific diagnostics take precedence over general syntax (`E0120`) or type misma
 Operands and call arguments evaluate strictly left-to-right; short-circuit operators (`&&`, `||`, `??`, `?.`, `?[`) and control transfers (`return`, `recur(...)`, `?`) skip unevaluated operands.
 
 ```ril
+use std/testing::assert
 let mut trace: []int = []
 let ^mut log = \n: int -> { Array::push(mut trace, n); n }
 let total = log(1) + log(2) * log(3)
@@ -165,7 +167,7 @@ fn connect_port(raw: str) -> new !<int, str> {
 ```
 
 1. **Fallible results (`!<T, E>` / `Result<T, E>` and `?T` / `Option<T>`)**: Expected domain failures are values. Every `Result` must be inspected, matched, or propagated via `?` (`E0720`).
-2. **Defects (`panic` / `assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
+2. **Defects (`panic` / `Testing::assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
 3. **Observational purity**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable `&return(x)` clauses add no state effect; `never` denotes computations that never complete normally.
 4. **Implicit behavioral analysis (`@panic`, `@abort`, `@diverge`)**: Interprocedural analysis infers three behavioral properties rather than spelling them in source signatures:
    - `@panic`: reachable runtime panics.
@@ -179,7 +181,7 @@ fn connect_port(raw: str) -> new !<int, str> {
 | Integer `/` or `%` without static `b != 0` proof, `<<` without static `0 <= k <= 65536` proof, or `>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `0..=65536` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
 | Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, `m[k]` (read or `m[k] += v`), `Array::{swap,insert,remove}`, or `String::scalar_at` without static bounds/membership proof | Compile-time error `E0362` (prove via `0..n`/`[n]T`/`InBounds`/`Between`/`LenEq`/`NonEmpty`/`In`, `if`/`recur`/`match` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`) |
 | `if` without `else`, or `match` / guard `match` not statically exhaustive | Compile-time error `E0351`/`E0303`; solver-proved `unsat` implicit `else`, residual `match` fallthrough, block tail, and irrefutable `let` patterns introduce no `@panic`/`@abort`/`@diverge` |
-| `panic(msg)` or false `assert(cond)` | LIFO panic unwinding (`E0830`/`E0831` in static evaluation) |
+| `panic(msg)`, false `Testing::assert(cond)`, or false `Meta::assert(cond)` | LIFO panic unwinding at runtime (`E0830` for `Meta::assert`, `E0831` for `panic` in static evaluation) |
 | Panicking operation or callee inside `defer` | Compile-time error `E0627` (statically eliminates `defer` double-panic abort) |
 | Unrecoverable runtime abort (unbounded recursive call depth or internal double-panic during unwinding) | Uncatchable process **abort** (tracked as implicit `@abort`) |
 
@@ -374,6 +376,7 @@ BinaryDigit    ::= [0-1]
 `str` holds valid UTF-8 scalar sequences; `bytes` holds immutable byte sequences (`0..=255`).
 
 ```ril
+use std/testing::assert
 let host      = "ril.dev"
 let port      = 443
 let url       = "https://{host}:{port}/v1"
@@ -496,6 +499,7 @@ Records (`.{...}`), nonempty tuples `(A, B)`, arrays `[M]T`, maps `[K: M V]`, `S
 Record types, values, patterns, and mapped types uniformly use `.{...}`. Record fields may carry orthogonal `Slot` (`var`) and `Access` (`mut`, `^mut`, `ref`) modifiers (`var`, `mut`, `^mut`, `ref`, `var mut`, `var ^mut`, `var ref`), inferred `via` modes, or static `Slot`/`Access` expressions (`S A`, `S`, `A`, `E0356`).
 
 ```ril
+use std/testing::assert
 type WithId<R> = .{ id: int, ..R }
 type ServerCfg(.{ host: str, port |> Between<1, 65535> = 8080, var retries |> Nat = 3, slot |> 0..16 = 0 })
 
@@ -566,6 +570,7 @@ MemberMode          ::= "var" [ "mut" | "^mut" | "ref" ]
 Arrays `[M]T` / `[n]T` / `[M; n]T`, maps `[K: M V]`, and `Set<T>` are shared-object collections with automatically reclaimed identity; tuples `()` and `(A, B, ...)` are fixed-arity immutable aggregates.
 
 ```ril
+use std/testing::assert
 let xs: [3]int = [10, 20, 30]
 let mut table: [str: int] = ["ok": 200]
 table["not_found"] = 404
@@ -604,6 +609,7 @@ TupleType             ::= "(" ")"
 Each sum variant declares either a unit tag or **one** payload type (multiple items inside `(...)` form a tuple payload; empty `()` is unit payload `()`).
 
 ```ril
+use std/testing::assert
 pub type Shape {
     Origin
     Circle(f64)
@@ -676,6 +682,7 @@ fn widen_demo(e: DbErr) -> ApiErr { e as ApiErr } -- OK: DbErr <= ApiErr
 Ril defines three data type declaration forms (`type A = ...`, `type A(...)`, `type A { ... }`) plus orthogonal `sub` / `pkg` representation visibility and contextual `linear` / `let` modifiers:
 
 ```ril
+use std/testing::assert
 pub type Disconnected
 pub type Connected
 pub type UserId(int)
@@ -767,6 +774,7 @@ LocalTypeDecl      ::= TypeDecl | NominalTypeDecl | SumTypeDecl
 All first-class refinement, range, sized-array, literal-union, and value-singleton types normalize to an erased refinement `Ref(Base, v. pred(v))` with zero runtime layout overhead:
 
 ```ril
+use std/testing::assert
 pub type Method = "GET" | "POST" | "PUT" | "DELETE"
 pub type ValidSlice = \n |> Nat, lo: int, hi: int -> 0 <= lo && lo <= hi && hi <= n
 
@@ -857,6 +865,7 @@ Subtyping $S <: T$ holds **only** for:
 Declarations admit abstract type parameters (`T`), compile-time value parameters (`cap: int`), storage/access mode parameters (`S: Meta::Slot`, `A: Meta::Access`), and effect row parameters (`@E`, `@E: fn`). Type declarations (`type`, `TypeFunctionExpr`) admit trailing generic defaults (`E0316` non-trailing, `E0320` forward reference; prohibited on `fn`/`meta fn`, `E0317`).
 
 ```ril
+use std/testing::assert
 fn add<T: int | f64>(a: T, b: T) -> T { a + b }
 fn min_ord<T: Orderable>(a: T, b: T) -> T { if a < b { a } else { b } }
 assert(add(2, 3) == 5 && add(1.5, 0.5) == 2.0 && min_ord("b", "a") == "a")
@@ -887,7 +896,7 @@ type Checked<n: int |> WrongCheck> = int
 - **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive. Heterogeneous closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using them in runtime storage, parameter, return, or compound-type positions fails `E0318` (homogeneous value literal unions such as `"GET" | "POST"` are first-class runtime types).
 - **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$) (`E0301`, `E0306`).
 - **Static value checks (`cap: int |> NonZero`, `cap |> Positive |> MinCap<1>`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `Meta::KeyOf<T>` (`val |> Meta::KeyOf<T>` $\equiv$ `Meta::KeyOf<val, T>`) validates field keys of `T`.
-- **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; pass explicit types or infer them via generic type parameters). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
+- **Strict parameter kinds & type-directed `<...>` bridge (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; pass explicit types or infer them via generic type parameters). Type syntax adapts one-way to a declared `Type<T>` static value parameter. Inside `<...>` generic argument lists, the parser preserves ambiguous `<...>` arguments for type-directed resolution against the callee's parameter kind (type expression vs. value expression, including adapting bare type syntax to `Type<T>`). `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
 
 ```ebnf
 GenericParams         ::= "<" GenericParamDecl { "," GenericParamDecl } [ "," ] ">"
@@ -967,6 +976,7 @@ ModePreservingBinding ::= "let" "via" UnmodifiedPattern [ ":" TypeExpression ] "
 
 ```ril
 -- 1. Pinned immutable, writable ('mut'), shared ('^mut'), and live read-only ('ref') bindings:
+use std/testing::assert
 type Doc = .{ var title: str }
 let fixed_doc  = Doc.{ title: "v0" }
 let mut draft  = Doc.{ title: "v1" }
@@ -1113,12 +1123,14 @@ AtomExpr                 ::= Literal
                            | RecordExpr
                            | MappedTupleExpr
                            | TupleExpr
+                           | ArrayCompExpr
                            | ArrayExpr
                            | MapExpr
                            | TypeQuoteExpr
-                           | IfExpr | MatchExpr | RecurLoopExpr | RecurJumpExpr | WithExpression
+                           | IfExpr | MatchExpr | RecurInExpr | RecurLoopExpr | RecurJumpExpr | WithExpression
                            | "(" Expression ")"
 InExpr                   ::= "in" "(" Expression "," ( RangeExpr | Expression ) ")"
+InLetClause              ::= "in" "(" "let" [ "ref" ] Pattern "," ( RangeExpr | Expression ) ")"
 DeriveExpr               ::= "derive" ( ValueName | "(" Expression "," ( ValueName | Wildcard ) [ "," ] ")" ) Block
 WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
@@ -1127,6 +1139,7 @@ RecordExpr               ::= [ TypeReference ] ".{" [ RecordSpread | RecordValue
 RecordSpread             ::= ".." Expression
 RecordValueField         ::= [ MemberMode ] FieldLabel [ ":" Expression ]
 TupleExpr                ::= "(" Expression "," Expression { "," Expression } [ "," ] ")"
+ArrayCompExpr            ::= "[" InLetClause ":" Expression "]"
 ArrayExpr                ::= "[" [ Expression { "," Expression } [ "," ] ] "]"
 MapExpr                  ::= "[" ":" "]"
                            | "[" MapEntry { "," MapEntry } [ "," ] "]"
@@ -1138,6 +1151,7 @@ MapEntry                 ::= Expression ":" Expression
 Ril operators are strictly typed with no implicit numeric or string coercions:
 
 ```ril
+use std/testing::assert
 assert(7 / 3 == 2 && -7 / 3 == -2 && -7 % 3 == -1)
 assert((~0 == -1) && ((-8 >> 2) == -2) && ((1 << 100) > 0))
 fn safe_div_shift(a: int, d |> NonZero, k |> Nat) -> int { (a / d) >> k }
@@ -1172,6 +1186,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
 ### Indexing, Slicing, and Static Field Projection
 
 ```ril
+use std/testing::assert
 let xs = [10, 20, 30, 40]
 let part = xs[1..3]
 let text = "hello, 世界"
@@ -1208,6 +1223,7 @@ cells |> mut Array::push(Cell.{ v: 2 }) -- OK: 'elem' last use has ended
 Strings combine via interpolation `"{left}{right}"` or `String::join`. Prelude modules `String` and `Bytes` provide dual-phase text, diagnostic formatting, and byte operations:
 
 ```ril
+use std/testing::assert
 type Pair = .{ var id: int, label: str }
 let mut p = Pair.{ id: 6, label: "ok" }
 p.id = 7
@@ -1226,6 +1242,7 @@ assert(String::decode_utf8(bytes"\xC0\xAF") == None)
 ### Pipeline and Fallible Operators
 
 ```ril
+use std/testing::assert
 type Config = .{ host: ?str }
 type Route  = .{ pair: (str, int) }
 fn resolve_host(cfg: ?Config) -> str { cfg?.host ?? "localhost" }
@@ -1277,6 +1294,7 @@ assert(load_port("80") == Ok(80) && load_port("x") == Err("bad"))
 ### Record Construction and Assignments
 
 ```ril
+use std/testing::assert
 var a = 1
 var b = 2
 a += b
@@ -1298,6 +1316,7 @@ assert(a == 3 && b == 3)
 A block evaluates its statements top-to-bottom and yields its trailing expression (or `()` if empty, terminated by `;`, or ending in a declaration/statement such as `let`, `var`, `use`, `with` statement, `defer`, or `let ... else`). Local `fn`, `meta fn`, `type`, and `eff` declarations are hoisted into a trailing `where` clause:
 
 ```ril
+use std/testing::assert
 fn compute_tree() -> int {
     let base = 10
     sum(Tree::Node(Tree::Leaf(1), Tree::Leaf(2))) -- Returning 'Tree::Leaf(1)' from 'compute_tree' would fail E0315
@@ -1348,6 +1367,7 @@ Separator         ::= ";" | Newline
 ### Conditional and Loop Expressions
 
 ```ril
+use std/testing::assert
 fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
     recur 0..len(xs) as lo..hi {
         match {
@@ -1399,7 +1419,10 @@ assert(find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1))
   - **Strict tail position (`E0707`)**: Tight `recur(...)` has type `never`, must match the types and modes of the innermost enclosing `recur` initializers, and must occur in strict tail position of that innermost `recur`. Tail position passes through `if`/`match`/blocks, non-`ctl` `with`, statement-level `if cond { recur(...) }`, and diverging `let Pat = expr else { recur(...) }`. Non-tail expression positions, jumps outside any `recur`, and jumps crossing a closure, `defer`, `with ctl`, or targeting an outer `recur` fail `E0707`. Non-`recur(...)` exit branches (plus any `else` block) determine the `recur` expression's value type via `K-JOIN` (a `recur` whose every path jumps or diverges has type `never`).
   - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0625`, `E0720`)**: Every `recur(...)` jump evaluates next-iteration arguments first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), then binds the next state and jumps in constant stack space (never incurring `@abort` stack overflow). Must-consume linear values / `ctl(...)` may be threaded 1:1 as `recur` state parameters (including unchanged carry-through); consuming an outer linear value inside `recur` fails `E0549`, draining a linear container until the solver proves `Len<xs> == 0` on loop exit satisfies `E0625`, and uninspected `Result`s cannot be discarded across a jump (`E0720`).
   - **Loop invariants, termination gate (`E0709`), & `recur @diverge`**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `Rank<e1, ...>`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Every `recur` loop must be proved terminating by explicit `where Rank<...>` or automatic GC-cycle-safe Lee–Jones–Ben-Amram size-change termination (covering bounded/doubling cursors with `w >= 1`, composite linear upper bounds, invariant lower bounds, `Array::pop`/`Array::pop_front`/`Map::pop_entry`/`Map::remove` draining, and deeply immutable strictly positive algebraic substructures); otherwise the loop fails `E0709` unless explicitly opted out via tight `recur @diverge` (forbidden inside erased `type` functions, `E0810`, and still tracked as `@diverge` in behavioral inspection). See [Static Refinements, Termination, and the Layered Proof Solver](#static-refinements-termination-and-the-layered-proof-solver).
-  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, try_each, each_indexed, build, map, filter, fold, ...}` (`std/array`), and `Map::{entries, each, ...}` (`std/map`) are implemented directly via `recur`.
+  - **Generator `recur in(let [ref] pat, source) [LoopSpec] { ... }` & array comprehensions `[in(let [ref] pat, source): expr]`**:
+    - Unified `in(let [ref] pat, source)` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. Both forms are always terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `recur in` returns `()`, forbids explicit `recur(...)` jumps targeting it (`E0707`), and seeds element facts (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver.
+    - Single-layer shape-preserving array comprehension `[in(let [ref] pat, source): expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
+  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, try_each, each_indexed, build, map, filter, partition, fold, ...}` (`std/array`), `Map::{entries, map_entries, each, ...}` (`std/map`), and `Set::{filter, map, any, all, each, ...}` (`std/set`) build directly on `recur` and `in(let ...)`.
 - **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
 ```ebnf
@@ -1408,6 +1431,7 @@ IfExpr          ::= [ "meta" ] "if" ConditionChain Block
 ConditionChain  ::= ConditionItem { "&&" ConditionItem }
 ConditionItem   ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression
                   | Expression
+RecurInExpr     ::= "recur" InLetClause [ LoopSpec ] Block
 RecurLoopExpr   ::= "recur" [ "@diverge" ] [ RecurInitList ] [ LoopSpec ] Block [ "else" Block ]
 RecurInitList   ::= RecurInit { "," RecurInit } [ "," ]
 RecurInit       ::= [ "mut" | "ref" | "^mut" ] RecurArgExpr "as" RecurPattern
@@ -1455,6 +1479,7 @@ LetElseStmt ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" E
 Patterns mirror construction syntax across records, tuples, sum variants, nominal types (`::(...)`), arrays, `int`/`f64` ranges, `str[...]` slices, and range-bind pairs (`lo..hi`), alongside scrutineeless guard `match { ... }`:
 
 ```ril
+use std/testing::assert
 type UserId(int)
 type Step { Resume(ctl() -> int); Empty }
 
@@ -1718,6 +1743,7 @@ Parameters forbid `var` (`E0403`; copy into a local `var` if slot replacement is
 | `via x: T` | Mode-dependent | Instantiates static mode template from caller's supplied mode |
 
 ```ril
+use std/testing::assert
 type Node = .{ var val: int }
 fn bump_node(mut n: Node) -> () { n.val += 1 }
 fn take_node(new n: Node) -> int { n.val }
@@ -1748,6 +1774,7 @@ test_params()
 #### Default Parameters and Named Arguments
 
 ```ril
+use std/testing::assert
 fn connect(host: str, port: int = 8080, tls: bool = true) -> str {
     "{host}:{port} (tls={tls})"
 }
@@ -1790,6 +1817,7 @@ test_defaults()
 **1. Root returns (`ref(...)` and `-> new`)**:
 
 ```ril
+use std/testing::assert
 type Node = .{ var val: int }
 
 fn pick_ref(cond: bool, ref a: Node, ref b: Node) -> ref(a | b) Node {
@@ -1821,6 +1849,7 @@ test_returns()
 **2. Contained existing sources (`&return(...)`)**:
 
 ```ril
+use std/testing::assert
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
 type HasRows = \s: Shelf -> Len<s.rows> > 0
@@ -1892,6 +1921,7 @@ When multiple callbacks, stored types, first-class higher-order values, or `eff`
 Access modes remain orthogonal to `@`/`@fn`/`&`/`@&`: immutable fields/bindings forbid `&up` (`E0535`) while admitting any `@Eff`; mutable `&up` closures require `mut`/`^mut`/`M`/`via` storage; linear `ctl(...)` continuations are mode-free (`E0402`/`E0532`) and live in plain mode-free bindings, records, sums, arrays, and maps (`[]ctl(...)`, `[K: ctl(...)]`, `.{ k: ctl(...) }`).
 
 ```ril
+use std/testing::assert
 type PureFn   = fn(int) -> int             -- Closed empty effects, closed pure state
 type IoFn     = fn(str) @io -> ()          -- Closed {io}, closed pure state
 type ReadObs  = fn() &up(ref) -> int       -- Pure effects, read-only closure env (invocable via ref)
@@ -1983,6 +2013,7 @@ CallableStateClause ::= "&up" | "&up(" "ref" ")" | "&^mut" | "&capture" | Return
 Anonymous closures (`\... -> ...`) and shorthand projection accessors (`\.field`, `\?.field`) attach cleanly as trailing arguments after `(...)` or directly after a callee:
 
 ```ril
+use std/testing::assert
 type Dept = .{ name: str, code: (str, int) }
 type Org  = .{ title: str, dept: ?Dept }
 
@@ -2033,6 +2064,7 @@ AccessorField ::= FieldLabel | TupleIndex
 Closures infer captures from body uses while preserving each retained source's concrete mode and provenance:
 
 ```ril
+use std/testing::assert
 type CounterCell = .{ var value: int }
 type Step = fn() &up -> int
 
@@ -2071,6 +2103,7 @@ Access modes, sources, state clauses, captures, and effects are static judgments
 Plain `let`, `var`, plain parameters, and plain collection elements hold **deeply immutable snapshots**: no surviving writable alias (`mut` / `^mut`) or live `ref` view may reach the stored graph (`E0535`). On a frozen snapshot, declared `var`/`mut`/`ref` member modes stay inactive (`E0520` on write).
 
 ```ril
+use std/testing::assert
 type Cell = .{ var count: int }
 let mut live = Cell.{ count: 1 }
 -- let bad_snap = live                 -- Error [E0535]: 'live' has surviving write authority
@@ -2092,6 +2125,7 @@ assert((holder.cb)() == 2)
 ### New-Qualified Locals and Mode-Preserving Reception
 
 ```ril
+use std/testing::assert
 type Buffer = .{ mut items: []int }
 type Cell = .{ var v: int }
 
@@ -2153,6 +2187,7 @@ Every declared mutable slot, writable binding, shared-authority marker, and muta
 Declared record/collection member schemas (`type Box = .{ var count: int }`) carry no independent `E0527` obligation.
 
 ```ril
+use std/testing::assert
 type Cell = .{ var count: int }
 
 fn run_hook(mut cell: Cell, hook: fn(mut Cell) -> ()) -> () { hook(mut cell) }
@@ -2174,6 +2209,7 @@ assert(c.count == 6)
 ### Local State Containment, Parameter Mutation, and Sharing
 
 ```ril
+use std/testing::assert
 type Node = .{ var val: int }
 fn reset_node(new c: Node) -> int {
     c.val = 0                              -- OK: write to 'new' subgraph stays local
@@ -2198,6 +2234,7 @@ assert(reset_node(Node.{ val: 9 }) == 0)
 Block-local named `fn` declarations in `BlockWhereClause` spell `&up(...)` for captured outer **live** bindings (`var`, `ref`, `mut`, `^mut`, `via`, or bindings containing live authority). Reading outer pure immutable `let` bindings and module/`sub` constants requires no `&up(...)` annotation (declaring `&up` on a pure immutable `let` fails `E0529`):
 
 ```ril
+use std/testing::assert
 let global_factor = 3                  -- Pure module constant
 
 fn scale_all(xs: []int, offset: int) -> new []int {
@@ -2250,6 +2287,7 @@ ReturnDependency      ::= [ "ref" | "^mut" ] QualifiedName
 At every call and assignment, Ril checks potentially overlapping mutable/live source sets (immutable snapshots carry zero live sources). Concrete access modes match exactly (`^mut` arguments and elements require `^mut` targets); source-overlap checks do not relax mode matching.
 
 ```ril
+use std/testing::assert
 type Box = .{ var n: int }
 eff Tick { fn step() -> () }
 
@@ -2313,6 +2351,7 @@ test_exclusivity()
 `via` binds static access-mode parameters over parameter or member schemas; `-> infer T` derives the return mode (`plain`, `ref(...)`, `^mut(...)`, `new`) and `&return(...)` provenance while keeping `T` explicit.
 
 ```ril
+use std/testing::assert
 type Cell = .{ var count: int }
 
 fn relay<T>(via item: T) -> infer T {
@@ -2340,6 +2379,7 @@ assert(plain.count == 1 && live.count == 3 && fresh.count == 13)
 `via` in composite parameter schemas (`[via]T`, `[K: via V]`, `.{ via item: T }`) binds an implicit member-mode parameter from the caller's schema:
 
 ```ril
+use std/testing::assert
 type Cell = .{ var v: int }
 fn first_val(via xs: [via]Cell) -> int {
     if len(xs) > 0 { xs[0].v } else { 0 }
@@ -2364,6 +2404,7 @@ assert(editable[0].v == 15)
 A `via` axis ranges over `{plain, ref, mut, ^mut, new}` compatible with `T` and all body uses. With multiple `via` parameters, the inferred domain consists of valid **joint** mode assignments:
 
 ```ril
+use std/testing::assert
 type Cell = .{ var v: int }
 fn bump_and_read(mut a: Cell, ref b: Cell) -> int {
     a.v += 1
@@ -2392,6 +2433,7 @@ assert(step_pair(mut c1, c2) == 12)
 Within a `via` template, `let via` (and `if let via` / `let ... else via` / `match via`) preserves the instantiated mode and `new`/existing provenance of a `via`-dependent expression (`E0550` on fixed-mode expressions or zero-binder patterns like `let via _ = ...`):
 
 ```ril
+use std/testing::assert
 type Box = .{ var v: int }
 fn forward_box(via b: Box) -> infer Box {
     let via copy = b
@@ -2411,6 +2453,7 @@ assert(live.v == 7)
 Closures inside a `via` function specialize their captured schemas and `-> infer` returns per outer mode instantiation while enforcing standard capture, confinement, and exiting-scope `new` promotion rules:
 
 ```ril
+use std/testing::assert
 type Box = .{ var v: int }
 fn run_with<R>(via b: Box, f: fn(via Box) @& -> infer R) -> infer R {
     let via local = b
@@ -2438,6 +2481,7 @@ In higher-order parameter types, `fn(via T) @& -> infer R` opens mode polymorphi
 - **Piped form**: `expr |> derive(draft) { ... }` updates piped snapshot `expr` under draft name `draft` (or `_`).
 
 ```ril
+use std/testing::assert
 type Profile = .{ email: str, tags: []str }
 type Account = .{ id: int, profile: Profile }
 
@@ -2485,6 +2529,7 @@ assert((h0.f)(3) == 4 && (h1.f)(3) == 30 && h1.tag == "v2")
 | Fixed shape (`E0336`, `E0312`) | The `derive` block must evaluate to `()` (or `never`), preserves record fields, tuple arity, and active sum tags of `T`, and forwards the block's direct effects and outer state obligations |
 
 ```ril
+use std/testing::assert
 type Bag([]int)
 let t2 = (1, "a") |> derive(draft) { draft.0 = 2 }
 let b2 = Bag::([1, 2]) |> derive(draft) { draft::_ |> mut Array::push(3) }
@@ -2502,6 +2547,7 @@ Effects declare two explicit operation kinds dispatched dynamically along the ac
 - **`ctl` operations (one-shot algebraic)**: Capture a single-use, linear must-consume delimited continuation (`ctl(...)`) up to the nearest enclosing matching `with` boundary (deep handler semantics).
 
 ```ril
+use std/testing::assert
 eff Clock { fn now_ms() -> int }
 eff Log {
     fn info(msg: str) -> ()
@@ -2626,6 +2672,7 @@ fn run_fifo(entry: fn() @Scheduler -> ()) -> () {
 
 ```ril
 -- Parent-stack arm dispatch (no self-reentrancy), effect spreading '..SubEff', and generic separation:
+use std/testing::assert
 eff Base     { fn get() -> int }
 eff Extended { ..Base; fn label() -> str }
 eff Emit<T>  { fn send(v: T) -> () }
@@ -2750,6 +2797,7 @@ fn run_query() @Io::Console -> new !<int, str> {
 
 ```ril
 -- Unified LIFO stack with 'with', and '@fn' direct-only open-effect callback check:
+use std/testing::assert
 eff Trace { fn log(msg: str) -> () }
 
 fn run_with_cleanup(cb: fn() @fn -> ()) -> new []str {
@@ -2793,6 +2841,7 @@ DeferStatement ::= "defer" ( Block | Expression )
 Every `!<T, E>` (`Result<T, E>`)—including `!<T, E>` parameters—must be inspected before normal scope exit (`E0720`):
 
 ```ril
+use std/testing::assert
 use std/io
 
 fn write_entry(line: str) @Io::Console -> new !<(), str> {
@@ -2888,6 +2937,7 @@ pub fn message(report: Report) -> str { report::_ }
 ```
 
 ```ril
+use std/testing::assert
 use std/panic
 
 fn parse_header(parts: []str) -> str {
@@ -2920,6 +2970,7 @@ test_recover_panic()
 ### Disjoint Call Families and Branch Pruning
 
 ```ril
+use std/testing::assert
 use std/platform
 
 fn line_ending() -> str {
@@ -2937,7 +2988,7 @@ assert(describe(7) == "int:7" && describe(true) == "true")
 | Evaluation context | Permitted calls (`E0810` otherwise) |
 | :--- | :--- |
 | `TypeEval` (Exit B: erased `type` functions, refinements, contracts) | `type` functions, `std/core` erased built-ins (`Len`, `Pre`, `pkg KeyIn` / `In`, `IsTag`, `All`, `Rank`), `meta fn` (with compile-time constant arguments in symbolic mode, `E0814`), confined closures, `Meta::*` introspection, and dual-phase core ops in ground mode (runtime `fn` prohibited, `E0810`) |
-| `MetaValue` (Exit A: `meta fn`, `meta let`, `meta(...)`) | `meta fn`, pure static `type` functions (for compile-time constants/predicates; returning `Type<T>` remains forbidden, `E0812`), confined closures, `Meta::*` introspection, and dual-phase core operations (`len`, `clone`, `derive`, `assert`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
+| `MetaValue` (Exit A: `meta fn`, `meta let`, `meta(...)`) | `meta fn`, pure static `type` functions (for compile-time constants/predicates; returning `Type<T>` remains forbidden, `E0812`), confined closures, `Meta::*` introspection (`Meta::assert`, `Meta::compile_error`, reflection), and dual-phase core operations (`len`, `clone`, `derive`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
 | `RunTime` (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters `MetaValue` (Exit A) explicitly via `meta expr` / `meta(deps...) { ... }` / `meta if` / `meta match` (yielding immutable snapshots); cannot call erased `type` functions directly (`E0810`) and bridges to Exit B solely via return types and `where ->` postconditions |
 
 - **Explicit runtime-only `meta` expressions, stage-capture blocks, `meta if`, and `meta match` (`E0810`, `E0814`, `E0816`)**:
@@ -2958,11 +3009,11 @@ Ril's unified static layer runs pure, deterministic compile-time computation bou
 
 ```ril
 meta fn align_up(n: int, align: int = 4096) -> int {
-    assert(n >= 0 && align > 0)
+    Meta::assert(n >= 0 && align > 0)
     ((n + align - 1) / align) * align
 }
 meta let PAGE = align_up(3000)
-meta let _ = assert(PAGE == 4096)
+meta let _ = Meta::assert(PAGE == 4096)
 
 type PaddedBuf = \T, xs: []int -> {
     let a = Len<xs> + 1
@@ -2972,7 +3023,7 @@ type PaddedBuf = \T, xs: []int -> {
 
 ```ril
 -- Rejected compile-time functions, values, and budget overflows:
--- meta let _ = assert(PAGE == 0)         -- Error [E0830]: static assertion failed
+-- meta let _ = Meta::assert(PAGE == 0)         -- Error [E0830]: static assertion failed
 -- meta let _ = panic("boom")             -- Error [E0831]: static evaluation panicked
 -- meta fn bad_tv() -> Type<int> { <int> } -- Error [E0812]: 'meta fn' cannot return 'Type<T>'
 -- meta fn bad_io() @io -> int { 1 }      -- Error [E0813]: 'meta fn' must be pure
@@ -2985,7 +3036,7 @@ type PaddedBuf = \T, xs: []int -> {
 - **Static Value & Storage Boundaries (`E0812`, `E0816`)**: `meta fn` returns and `meta(...)` attributes cannot expose `Type<T>` (`E0812`). `meta fn` returns, `meta let` constants, and `meta(...)` attributes cannot export callables, `ctl(...)` continuations, erased symbols, or must-consume resources, and runtime values, parameters, storage, and closures cannot hold `Type<T>` (`E0816`). `ctl` declarations, `ctl` operations, `ctl` handlers, and `Ctl::unwind` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
 - **Compiler Root Evaluation Budget (`E0811`)**: Every compile-time root (`type` application, refinement check, `meta let`, `meta(...)`, static value argument, compile-time `meta fn` call) runs under a deterministic step budget (1 unit per call entry and `recur` jump).
   - Exhausting the budget hard-aborts compilation with uncatchable `E0811` (never folding to `false`/`unsat`; partial type previews in diagnostics are informational only).
-- **Static Defects (`E0830`, `E0831`)**: Failed static `assert` hard-aborts compilation with `E0830`; static `panic` or arithmetic defects hard-abort compilation with `E0831`.
+- **Static Defects (`E0830`, `E0831`)**: Failed `Meta::assert` hard-aborts compilation with `E0830`; static `panic` or arithmetic defects hard-abort compilation with `E0831`.
 
 ```ebnf
 MetaLetDecl ::= [ Visibility ] "meta" "let" ( ScreamingSnakeCase | Wildcard ) [ ":" TypeExpression ] "=" Expression
@@ -2998,6 +3049,7 @@ MetaFnDecl  ::= { MetaAttr } [ Visibility ] "meta" "fn" ValueName [ GenericParam
 `StaticProof` (`|> RefinementPred`) and first-class refinement/range/sized-array/singleton types attach zero-cost compile-time verification obligations backed by erased `type` functions (returning `bool`), integer/`f64` ranges, and parenthesized static boolean expressions `(expr)` (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Verification metadata is completely erased in MIR/codegen and applies in type expressions, record fields (`.{ port |> Between<1, 65535> = 8080, retries |> Nat = 3, slot |> 0..16 = 0 }`), generic parameters, `RegularParam` / `CallableType` parameters, named `FunctionDecl`/`MetaFnDecl` `ReturnSpec`s, immutable `let` bindings (`let x |> NonZero = 5`), `recur` loop state annotations and invariants, and non-linear nominal type invariants (`type Port(1..=65535)` and `sub`-sealed mutable invariants verified via Pack/Unpack).
 
 ```ril
+use std/testing::assert
 pub type Span = .{ lo: int, hi: int }
 pub type NonEmptySpan = \s: Span -> s.lo < s.hi
 pub type Below = \x: int, hi: int -> 0 <= x && x < hi
@@ -3088,8 +3140,8 @@ type Unpack = \T -> {
     <.{ item: <tv> }>
 }
 type OptInt = Nullable<>
-meta let _ = assert(<OptInt> == <?int> && <?int> == <Option<int>> && <!<int, str>> == <Result<int, str>>)
-meta let _ = assert(<int> != <f64>)
+meta let _ = Meta::assert(<OptInt> == <?int> && <?int> == <Option<int>> && <!<int, str>> == <Result<int, str>>)
+meta let _ = Meta::assert(<int> != <f64>)
 -- let bad_bare = int                  -- Error [E0319]: bare type in value expression; write '<int>'
 ```
 
@@ -3118,11 +3170,11 @@ type UnwrapAny = \T -> match <T> {
     <.{ id: int, ..let R }>      -> <R>        -- Captures remaining structural record tail
     _                            -> <T>
 }
-meta let _ = assert(<UnwrapAny<!<int, str>>> == <int> && <UnwrapAny<Result<int, str>>> == <int>)
-meta let _ = assert(<UnwrapAny<?str>> == <str> && <UnwrapAny<UserId>> == <int>)
-meta let _ = assert(<UnwrapAny<Shape>> == <f64>)
-meta let _ = assert(<UnwrapAny<fn(int) @io -> bool>> == <bool>)
-meta let _ = assert(<UnwrapAny<.{ id: int, name: str }>> == <.{ name: str }>)
+meta let _ = Meta::assert(<UnwrapAny<!<int, str>>> == <int> && <UnwrapAny<Result<int, str>>> == <int>)
+meta let _ = Meta::assert(<UnwrapAny<?str>> == <str> && <UnwrapAny<UserId>> == <int>)
+meta let _ = Meta::assert(<UnwrapAny<Shape>> == <f64>)
+meta let _ = Meta::assert(<UnwrapAny<fn(int) @io -> bool>> == <bool>)
+meta let _ = Meta::assert(<UnwrapAny<.{ id: int, name: str }>> == <.{ name: str }>)
 ```
 
 - `let U` binds an exact type variable (or `Slot`/`Access` in `let S let A field: ...` / `let A field: ...`; `let _` ignores the mode when paired with a non-`_` type). In array (`<[]_>`), map value (`<[let K: _]>`, `<[_: _]>`), and record field (`<.{ id: _ }>`) type patterns, an unmodified bare `_` wildcards both member storage mode and type. `<(..)>` matches nonempty tuples (`Meta::TypeKind::Tuple`, distinct from `()`). `<fn(..) [CallableAnnot] -> let R>` and `<ctl(..) [CallableAnnot] -> let R>` match callable types structurally using the same effect and state annotations as `CallableType` (`(..)` matches any parameter list; omitting `@`/`&` matches closed pure effects/state; `@` / `@fn` / `&` / `@&` match open effect/state sets; explicit `@Eff` and `&up` / `&up(ref)` / `&^mut` / `&capture` require matching clauses; named `&up(x)` and `&return(...)` fail `E0538`). Bare `PascalCase` heads match concrete nominal or sum constructors (`E0306` on type-constructor pattern variables).
@@ -3179,6 +3231,7 @@ PrimitivePattern      ::= PrimitiveType
 ### Static Introspection
 
 ```ril
+use std/testing::assert
 meta fn has_key(keys: []str, target: str) -> bool {
     recur 0..len(keys) as i..n {
         if i < n {
@@ -3208,15 +3261,15 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ f.slot f.access [chosen as f]: T.(f.key) }>
+    <.{ in(let f, chosen): f.slot f.access T.(f.key) }>
 }
 
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]> -- .{ var title: str, mut rows: []int }
 type Args(.{ query: str, limit: int = 10 })
-meta let _ = assert(Meta::has_default(<Args>, "limit") && !Meta::has_default(<Args>, "query"))
-meta let _ = assert(Meta::default_value(<Args>, "limit") == Some(10) && Meta::default_value(<Args>, "query") == None)
-meta let _ = assert(Meta::field_keys(<Args>) == ["limit", "query"] && Meta::tuple_len(<(int, str)>) == 2)
+meta let _ = Meta::assert(Meta::has_default(<Args>, "limit") && !Meta::has_default(<Args>, "query"))
+meta let _ = Meta::assert(Meta::default_value(<Args>, "limit") == Some(10) && Meta::default_value(<Args>, "query") == None)
+meta let _ = Meta::assert(Meta::field_keys(<Args>) == ["limit", "query"] && Meta::tuple_len(<(int, str)>) == 2)
 
 fn read_field<T: .{ .. }>(via rec: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
     rec.(key)
@@ -3238,15 +3291,15 @@ type Args(.{
 })
 type Color { Red; Green; Blue }
 
-meta let _ = assert(Meta::type_kind(<Args>) == Meta::TypeKind::Nominal && Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
-meta let _ = assert(Meta::sum_tags(<Color>) == ["Blue", "Green", "Red"])
-meta let _ = assert(len(Meta::type_attrs(<Args>, <Doc>)) == 1)
-meta let _ = assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
+meta let _ = Meta::assert(Meta::type_kind(<Args>) == Meta::TypeKind::Nominal && Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
+meta let _ = Meta::assert(Meta::sum_tags(<Color>) == ["Blue", "Green", "Red"])
+meta let _ = Meta::assert(len(Meta::type_attrs(<Args>, <Doc>)) == 1)
+meta let _ = Meta::assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 
 -- Rejected introspection and mapped-record forms:
 -- meta let _ = Meta::fields(<int>)   -- Error [E0358]: 'Meta::fields' requires an accessible record type
--- type BadMap = .{ [[1, 2] as k]: int } -- Error [E0341]: mapped record key must have type 'str'
--- type BadKey = .{ [["fn"] as k]: int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
+-- type BadMap = .{ in(let k, [1, 2]): int } -- Error [E0341]: mapped record key must have type 'str'
+-- type BadKey = .{ in(let k, ["fn"]): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
 -- type BadIdx = (int, str).(-1)         -- Error [E0815]: negative static tuple index '-1'
 ```
 
@@ -3259,8 +3312,8 @@ meta let _ = assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
     - `Meta::tuple_len<T |> Meta::TupleTarget>(<T>) -> int` returns tuple arity (`0` for `()`).
     - `Meta::sum_tags<T |> Meta::SumTarget>(<T>) -> []str` (pure-Ril self-hosted over `Meta::sum_cases`) lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::SumTarget>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` sealed sum).
 - **Mapped records & tuples (types and values)**:
-  - Record types (`.{ [ModeModifier] [expr as pat]: Type }`) and value-level mapped record literals (`.{ [expr as pat]: expr }` / `Alias.{ [expr as pat]: expr }`) iterate static `[]str` or `[]Meta::Field` collections. Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`; `E0341` on invalid element/key types).
-  - Mapped tuple types (`([expr as pat]: Type)`) and values (`([expr as pat]: expr)`) iterate static collections to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`).
+  - Record types (`.{ in(let pat, expr): [ModeModifier] Type }`) and value-level mapped record literals (`.{ in(let pat, expr): [ModeModifier] expr }` / `Alias.{ in(let pat, expr): [ModeModifier] expr }`) iterate static `[]str` or `[]Meta::Field` collections. Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`; `E0341` on invalid element/key types).
+  - Mapped tuple types (`(in(let pat, expr): Type)`) and values (`(in(let pat, expr): expr)`) iterate static collections to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
 - **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `Meta::dispatch`)**:
   - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on sealed types and `E0323` on unverified nominal invariants per concrete instantiation).
   - `S::[tag](args)` constructs a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
@@ -3269,11 +3322,11 @@ meta let _ = assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 - **Metadata, defaults & declaration reflection (`Meta`)**: `Meta::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Meta::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Meta::sum_attrs<T |> SumTarget, A>(<T>, tag |> SumTagOf<T>, <A>)`, `Meta::fn_attrs(fn_ref, <A>)`, `Meta::eff_ops(Eff)`, `Meta::eff_op_attrs(Eff, op_name, <A>)`, `Meta::sub_fn_names(Sub)`, `Meta::sub_fn_attrs(Sub, fn_name, <A>)`, self-hosted `Meta::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Meta::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
 
 ```ebnf
-MappedRecordType          ::= ".{" [ ModeModifier ] MappedComprehensionClause ":" TypeExpression "}"
-MappedRecordExpr          ::= [ QualifiedName ] ".{" [ ModeModifier ] MappedComprehensionClause ":" Expression "}"
+MappedRecordType          ::= ".{" MappedComprehensionClause ":" [ ModeModifier ] TypeExpression "}"
+MappedRecordExpr          ::= [ QualifiedName ] ".{" MappedComprehensionClause ":" [ ModeModifier ] Expression "}"
 MappedTupleType           ::= "(" MappedComprehensionClause ":" TypeExpression ")"
 MappedTupleExpr           ::= "(" MappedComprehensionClause ":" Expression ")"
-MappedComprehensionClause ::= "[" Expression "as" Pattern "]"
+MappedComprehensionClause ::= "in" "(" "let" Pattern "," Expression ")"
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." FieldLabel | "::_" }
 DynamicMemberExpr         ::= QualifiedName "::" "[" Expression "]" [ "(" [ ArgumentList ] ")" ]
@@ -3422,7 +3475,7 @@ fn main() @io -> new !<(), str> {
 
 The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. This specification defines only the language-coupled bindings below; full standard-library APIs are documented directly in `std/*.ril`:
 - **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`), and `@io`.
-- **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `assert`, `Ctl::unwind`, the six irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`, `Rank`), polymorphic `In`, and the `Meta` static-introspection namespace.
+- **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::unwind`, the six irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`, `Rank`), polymorphic `In`, and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Core`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Ctl` and `Range` from `std/core`).
 - **Opt-in standard library (`std/*`)**: Host/capability modules (`panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `process`, `os` — bridging capability effects to `@io` via `with_host` or test doubles) and pure utility/testing modules (`fmt`, `cli`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
 
@@ -3446,9 +3499,10 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 | `Meta::type_attrs` / `field_attrs` / `sum_attrs` | `pub meta fn type_attrs<T \|> Meta::DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A`<br>`pub meta fn field_attrs<T \|> Meta::NominalRecordTarget, A>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>, attr: Type<A>) -> []A`<br>`pub meta fn sum_attrs<T \|> Meta::SumTarget, A>(target: Type<T>, meta tag \|> Meta::SumTagOf<T>, attr: Type<A>) -> []A` | Static only: type-, nominal-field-, and sum-case-level attribute reflection in source order |
 | `Meta::fn_attrs` / `eff_ops` / `eff_op_attrs` / `sub_fn_names` / `sub_fn_attrs` | `pub meta fn fn_attrs<F, A>(target: F, attr: Type<A>) -> []A`<br>`pub meta fn eff_ops<E>(target: E) -> []str`<br>`pub meta fn eff_op_attrs<E, A>(target: E, op: str, attr: Type<A>) -> []A`<br>`pub meta fn sub_fn_names<S>(target: S) -> []str`<br>`pub meta fn sub_fn_attrs<S, A>(target: S, name: str, attr: Type<A>) -> []A` | Static only: declaration-level attribute and member reflection over functions, effects, and `sub`/module namespaces |
 | `Meta::default_value` | `pub meta fn default_value<T \|> Meta::NominalRecordTarget>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>) -> ?T.(key)` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
-| `compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
+| `Meta::compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
+| `Meta::assert` | `pub meta fn Meta::assert(condition: bool, message: str = "static assertion failed") -> () where -> (condition)` | Static only (`std/meta`): emits compile-time diagnostic `E0830` with `message` when `false` and injects `condition` as a postcondition fact |
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |
-| `assert` | `pub fn assert(condition: bool, message: str = "assertion failed") -> () where -> (condition)` | Dual-phase: panics with `message` when `false` at runtime; `E0830` when `false` in static eval; injects `condition` as a postcondition fact after normal return |
+| `Testing::assert` (`std/testing`) | `pub fn Testing::assert(condition: bool, msg: str = "") -> () where -> (condition)` | Runtime test assertion (`use std/testing`): panics with `msg` when `false` and injects `condition` as a postcondition fact |
 
 - **Static `In<x, target>` & higher-order `type(...) -> ...`**: `In` is self-hosted in `std/core.ril` over `pkg KeyIn` and static-only higher-order type functions (`type(...) -> ...`, `E0810` in runtime/`meta` positions). Static ranges lower as unary `type(int | f64) -> bool` predicates (implying `Finite` on `f64`), so `In<x, target>` accepts ranges, unary predicates (`Nat`, `Positive`), and `Map`/`Set` containers.
 - **Keyword membership form `in(x, target)` (`x |> in(target)`)**: The sole $O(1)$ runtime/`meta` membership form for `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set` (seeding `In<k, c>` into the solver), and `meta` closed type sets (`in(<T>, <Orderable>)`). Runtime `in(x, PredicateTypeFn)` fails `E0810`; `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden.
@@ -3492,12 +3546,12 @@ C |- e <= TypeResult ; J              type-producing result checking
 
 ```ril
 type Pair = .{ a: int, b: str }
-meta let _ = assert(<Pair> == <.{ b: str, a: int }> && <?int> == <Option<int>>)
+meta let _ = Meta::assert(<Pair> == <.{ b: str, a: int }> && <?int> == <Option<int>>)
 
 sub TokenMod {
     pub type Tok(sub str)
     pub fn make(s: str) -> Tok { Tok::(s) }   -- OK: Tok::(...) inside defining 'sub'
-    meta let _ = assert(<Tok> != <str>)       -- Distinct identity in Type<Tok>
+    meta let _ = Meta::assert(<Tok> != <str>)       -- Distinct identity in Type<Tok>
 }
 let _t: TokenMod::Tok = TokenMod::make("abc")
 -- let _bad = TokenMod::Tok::("abc")          -- Error [E0308]: sealed outside 'TokenMod'
@@ -3521,6 +3575,7 @@ let _t: TokenMod::Tok = TokenMod::make("abc")
 | `new` target | Unbound `new`-qualified `SharedObject` expression (or exiting-scope promotion of a pinned `let mut` local or `new` parameter); chooses modes only for `new` subgraphs while preserving existing sources | `E0548`, `E0549` |
 
 ```ril
+use std/testing::assert
 type Cell = .{ var v: int }
 fn hold_view(ref c: Cell) &return(ref c) -> new .{ ref target: Cell } {
     .{ ref target: c }                        -- OK: new wrapper records '&return(ref c)'
@@ -3543,6 +3598,7 @@ assert(cell.v == 2)
 #### Anonymous Generalization and Fixed Storage
 
 ```ril
+use std/testing::assert
 let identity = \x -> x
 let read_id  = \r -> r.id
 assert(identity(42) == 42 && identity("ril") == "ril")
@@ -3584,6 +3640,7 @@ assert(read_id(.{ id: 1, name: "a" }) + read_id(.{ id: 2, ok: true }) == 3)
   - Runtime code enters compile-time evaluation (Exit A) explicitly via `meta expr` / `meta { ... }` (`E0810` on unprefixed runtime calls to `meta fn` or nested `meta` inside static layers; `E0814` on outer runtime locals or non-static arguments). A `meta` expression evaluates at compile time to a deeply immutable snapshot with `new` stripped (`E0520` on `let mut`; use `clone(...)` for a mutable copy), forbids escaping `Type<T>`, callables, must-consume resources, or live-mode containers (`E0816`), and acts as a control-transfer barrier (`E0707`). First-class runtime references to a `meta fn` fail `E0810`.
 
 ```ril
+use std/testing::assert
 meta fn build_lookup(scale: int) -> []int {
     [1 * scale, 2 * scale, 3 * scale]
 }
@@ -3602,6 +3659,7 @@ assert(sample(1) == Some(20))
 ### Semantic Interfaces and Diagnostic Boundaries
 
 ```ril
+use std/testing::assert
 type Cell = .{ var v: int }
 type Pair = .{ var mut first: [^mut]Cell, second: Cell }
 

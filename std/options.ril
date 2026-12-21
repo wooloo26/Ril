@@ -5,8 +5,9 @@ use std/core::(Err, None, Ok, Some)
 -- Applies `f` to the inner value of `opt`, returning `None` if `opt` is `None`.
 --
 -- ```ril
+-- use std/testing
 -- let x = Some(21) |> Options::map(\n -> n * 2)
--- assert(x == Some(42))
+-- Testing::assert(x == Some(42))
 -- ```
 pub fn map<T, U>(via opt: ?T, via f: fn(T) @& -> U) -> new ?U {
     match opt {

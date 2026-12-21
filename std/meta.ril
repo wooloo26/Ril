@@ -11,6 +11,17 @@ pub meta fn compile_error(message: str) -> never {
     compile_error_code("E0832", message)
 }
 
+-- Compile-time static assertion that aborts compilation with `E0830` and `message`
+-- when `condition` is `false`.
+pub meta fn assert(condition: bool, message: str = "static assertion failed") -> ()
+where
+    -> (condition)
+{
+    if !condition {
+        compile_error_code("E0830", message)
+    }
+}
+
 meta fn str_contains(xs: []str, target: str) -> bool {
     recur 0..len(xs) as i {
         if xs[i] == target {

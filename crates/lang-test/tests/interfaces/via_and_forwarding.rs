@@ -39,7 +39,7 @@ pub fn relay(action: fn(via Cell, via Cell) -> (), via left: Cell, via right: Ce
     else { forward(action, left, right) }
 }
 pub type Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
-pub fn observe(via left: Cell, via right: Cell) -> () { assert(left.count == right.count) }
+pub fn observe(via left: Cell, via right: Cell) -> () { if left.count != right.count { panic("mismatch") } }
 pub fn visit(node: Node) -> int {
     let mut cell = Cell.{ count: 1 }
     let ^mut alias = cell
@@ -396,7 +396,9 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
             ),
         ] {
             let mut client = VirtualPackage::new(Unit::Lib);
-            let source = format!("use library/fallible\nfn run(flag: bool) -> () {{ {body} }}");
+            let source = format!(
+                "use std/testing::assert\nuse library/fallible\nfn run(flag: bool) -> () {{ {body} }}"
+            );
             client.insert(client.entry.clone(), source.into_bytes());
             client.insert(mount.into(), bytes.to_vec());
             let diagnostics = Driver.check_stage(&client, Stage::Access).diagnostics;
@@ -711,7 +713,7 @@ pub fn change_member(mut shelf: .{ via item: Cell }) -> () { shelf.item.count +=
 fn replace_and_read(mut shelf: Store::Shelf, ^mut next: Store::Cell) &^mut -> ref(next) Store::Cell {
     let replace = Store::replace
     let ref previous = replace(mut shelf, ^mut next)
-    assert(previous.count >= 0)
+    if previous.count < 0 { panic("neg") }
     ref shelf.item
 }
 fn check_new() -> int {
@@ -807,7 +809,7 @@ fn run() -> int {
     let mut cell = Store::Cell.{ count: 40 }
     let ref view = relay(identity, ref cell)
     cell.count += 1
-    assert(view.count == 41)
+    if view.count != 41 { panic("mismatch") }
     let mut handed = Store::apply(identity, Store::Cell.{ count: 41 })
     handed.count += 1
     let mut again = Store::apply(Store::identity, Store::Cell.{ count: handed.count })

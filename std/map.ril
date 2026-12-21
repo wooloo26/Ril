@@ -49,6 +49,21 @@ pub fn map_values<K, V, U>(via map: [K: V], via f: fn(V) @& -> U) -> new [K: U] 
     out
 }
 
+-- Returns a new map formed by transforming each `(key, value)` entry with `f` (later duplicate keys overwrite earlier ones).
+pub fn map_entries<
+    K,
+    V,
+    K2,
+    V2,
+>(via map: [K: V], via f: fn(K, V) @& -> (K2, V2)) -> new [K2: V2] {
+    let mut out: [K2: V2] = [:]
+    recur in(let (k, v), map) {
+        let (k2, v2) = f(k, v)
+        out[k2] = v2
+    }
+    out
+}
+
 -- Returns a new map containing only entries for which `pred(k, v)` returns `true`.
 pub fn filter<K, V>(via map: [K: V], via pred: fn(K, V) @& -> bool) &return(map) -> new [K: V] {
     let mut out: [K: V] = [:]

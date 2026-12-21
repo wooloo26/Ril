@@ -212,17 +212,6 @@ pub fn panic(message: str) -> never
 -- shared by `std/bytes` and `std/string` without introducing a module cycle.
 pkg fn bytes_from_array(via values: []int) -> new ?bytes |> SameLen<values>
 
--- Dual-phase assertion that calls `panic(message)` (or fails static evaluation with `E0830`)
--- when `condition` is `false`.
-pub fn assert(condition: bool, message: str = "assertion failed") -> ()
-where
-    -> (condition)
-{
-    if !condition {
-        panic(message)
-    }
-}
-
 -- Integer range traversal combinators implemented via tail-recursive `recur`.
 pub sub Range {
     -- Calls `f(i)` for each integer `i` in `lo..hi` (`lo <= i < hi`) in ascending order.

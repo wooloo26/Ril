@@ -7,6 +7,7 @@ use super::run_aot;
 #[test]
 fn self_hosted_stdlib_combinators_execute_under_gc_stress() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         fn main() @io -> () {
             with Io::with_host
@@ -81,6 +82,7 @@ fn private_stdlib_intrinsics_are_hidden_and_array_get_is_removed() {
 #[test]
 fn top_level_monomorphization_projects_out_unrelated_caller_type_params() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         fn helper(x: int) -> int { x + 1 }
         fn identity<U>(x: U) -> U { x }
@@ -176,6 +178,7 @@ fn access_diagnostics_attach_secondary_labels_and_help() -> Result<(), String> {
 #[test]
 fn prelude_real_sums_platform_math_and_removed_aliases() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         use std/bytes
         use std/math
@@ -244,6 +247,7 @@ fn prelude_real_sums_platform_math_and_removed_aliases() -> Result<(), String> {
 #[test]
 fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), String> {
     let source = r#"
+use std/testing::assert
         use std/io
         fn sub_named(left: int, right: int) -> int { left - right }
 

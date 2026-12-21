@@ -23,7 +23,7 @@ fn lex_with_recovery_collects_multiple_errors_and_preserves_trivia() -> () {
         "-- header comment\nlet a = 1.0e+\n-- middle comment\nlet b = 2.0e+\n",
     )
     let out = Lexer::lex_with_recovery(src)
-    assert(len(out.diagnostics) == 2)
+    Testing::assert(len(out.diagnostics) == 2)
     Testing::eq(out.diagnostics[0].code, Code::E0111)
     Testing::eq(out.diagnostics[1].code, Code::E0111)
     let comment_count = recur 0..len(out.trivia) as i, 0 as c {
@@ -42,7 +42,7 @@ fn lex_with_recovery_collects_multiple_errors_and_preserves_trivia() -> () {
     } else {
         false
     }
-    assert(has_ws)
+    Testing::assert(has_ws)
 }
 
 meta(Testing::Test)
@@ -66,16 +66,16 @@ fn word_kind_and_canonical_casing_classify_pascal_and_constants() -> () {
     recur 0..len(pascals) as i {
         let w = pascals[i]
         Testing::eq(Token::word_kind(w), Some(Word::Pascal))
-        assert(Token::is_canonical_word(w, Word::Pascal))
-        assert(!Token::is_canonical_word(w, Word::Constant))
+        Testing::assert(Token::is_canonical_word(w, Word::Pascal))
+        Testing::assert(!Token::is_canonical_word(w, Word::Constant))
         recur(i + 1)
     }
     let constants = ["PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"]
     recur 0..len(constants) as i {
         let w = constants[i]
         Testing::eq(Token::word_kind(w), Some(Word::Constant))
-        assert(Token::is_canonical_word(w, Word::Constant))
-        assert(!Token::is_canonical_word(w, Word::Pascal))
+        Testing::assert(Token::is_canonical_word(w, Word::Constant))
+        Testing::assert(!Token::is_canonical_word(w, Word::Pascal))
         recur(i + 1)
     }
 }
@@ -197,7 +197,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
         } else {
             false
         }
-        assert(found)
+        Testing::assert(found)
         recur(i + 1)
     }
 
@@ -213,11 +213,11 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
 
 meta(Testing::Test)
 fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
-    assert(Cst::is_lint_directive_comment("-- lint: allow(unused_binding)"))
-    assert(Cst::is_lint_directive_comment("--! lint: allow(missing_doc_comment)"))
-    assert(!Cst::is_lint_directive_comment("-- lint is a tool"))
-    assert(Cst::is_suite_file("\n  -- @suite syntax\n"))
-    assert(!Cst::is_suite_file("-- normal doc\nfn main() -> () {{}}\n"))
+    Testing::assert(Cst::is_lint_directive_comment("-- lint: allow(unused_binding)"))
+    Testing::assert(Cst::is_lint_directive_comment("--! lint: allow(missing_doc_comment)"))
+    Testing::assert(!Cst::is_lint_directive_comment("-- lint is a tool"))
+    Testing::assert(Cst::is_suite_file("\n  -- @suite syntax\n"))
+    Testing::assert(!Cst::is_suite_file("-- normal doc\nfn main() -> () {{}}\n"))
 
     let pieces = [
         " ",
@@ -277,7 +277,7 @@ fn bounded_lexer_recovers_unterminated_strings_raw_literals_and_escapes() -> () 
         "let a = \"unterminated\nlet b = #\"raw\nline2\"#\nlet c = bytes\"\\x41\\n\"\nlet d = 'ab'\n",
     )
     let out = Lexer::lex_with_recovery(src)
-    assert(len(out.diagnostics) >= 2)
+    Testing::assert(len(out.diagnostics) >= 2)
     Testing::eq(out.diagnostics[0].code, Code::E0107)
     let cst = Cst::lex_cst(src)
     Testing::str_eq(Cst::reconstruct(cst, src), src.text)

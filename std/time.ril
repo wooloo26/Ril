@@ -69,10 +69,11 @@ pub fn elapsed_ns(since_ns |> Nat) @Clock -> |> Nat {
 -- Executes `action` and returns `(result, elapsed_ms)` (`@Time::Clock`).
 --
 -- ```ril
+-- use std/testing
 -- use std/time
 -- fn bench() @Time::Clock -> () {
 --     let (value, dt) = Time::measure_ms(\-> 20 + 22)
---     assert(value == 42 && dt >= 0)
+--     Testing::assert(value == 42 && dt >= 0)
 -- }
 -- ```
 pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {

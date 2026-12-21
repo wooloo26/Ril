@@ -26,7 +26,7 @@ fn main() -> () {
     let payload = build_payload(60)
     let total_len = recur 0..20 as round, 0 as acc {
         let Ok(parsed) = Json::parse(payload) else {
-            assert(false)
+            panic("benchmark failed")
             return ()
         }
         let out = Json::stringify(parsed)
@@ -34,5 +34,7 @@ fn main() -> () {
     } else {
         acc
     }
-    assert(total_len > 100000)
+    if !(total_len > 100000) {
+        panic("benchmark check failed")
+    }
 }

@@ -6,8 +6,9 @@ use std/core::(Err, None, Ok, Some, len)
 -- Applies `f` to the `Ok` payload of `res`, leaving `Err` unchanged.
 --
 -- ```ril
+-- use std/testing
 -- let r: !<int, str> = Ok(21) |> Results::map(\n -> n * 2)
--- assert(r == Ok(42))
+-- Testing::assert(r == Ok(42))
 -- ```
 pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) &return(res) -> new !<U, E> {
     match res {
@@ -65,10 +66,11 @@ pub fn err<T, E>(via res: !<T, E>) &return(res) -> new ?E {
 -- Returns the `Ok` payload of `res`, or `fallback` when `res` is `Err(_)`.
 --
 -- ```ril
+-- use std/testing
 -- let good: !<int, str> = Ok(42)
 -- let bad: !<int, str> = Err("nope")
--- assert((good |> Results::unwrap_or(0)) == 42)
--- assert((bad |> Results::unwrap_or(99)) == 99)
+-- Testing::assert((good |> Results::unwrap_or(0)) == 42)
+-- Testing::assert((bad |> Results::unwrap_or(99)) == 99)
 -- ```
 pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) &return(res, fallback) -> infer T {
     match res {

@@ -37,7 +37,7 @@ let opened = 1 ..= 3
 -- @case recur_initializer_uses_as_for_binding compile-pass
 fn recur_loop(xs: []int) -> () {
     recur xs |> filter as items {
-        assert(len(items) > 0)
+        Testing::assert(len(items) > 0)
     }
 }
 

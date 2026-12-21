@@ -29,5 +29,7 @@ fn main() -> () {
     } else {
         acc
     }
-    assert(count == 17984)
+    if !(count == 17984) {
+        panic("benchmark check failed")
+    }
 }

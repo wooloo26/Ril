@@ -1,6 +1,19 @@
 -- Native unit tests for `Array`, `Map`, `Set`, `Numeric`, `Math`, `Options`, and `Results`.
 
-use std/testing::(GcStress, Test, approx_eq, check_eq, collect_checks, eq, err, ne, none, ok, some)
+use std/testing::(
+    GcStress,
+    Test,
+    approx_eq,
+    assert,
+    check_eq,
+    collect_checks,
+    eq,
+    err,
+    ne,
+    none,
+    ok,
+    some,
+)
 
 meta(Test)
 fn array_combinators_and_mutations() -> () {
@@ -115,4 +128,26 @@ fn array_pipeline_combinators() -> () {
     eq([1, 2, 3, 4, 5, 6] |> Array::count(\x -> x % 2 == 0), 3)
     eq([10, 25, 30] |> Array::find_index(\x -> x > 20), Some(1))
     none([10, 20] |> Array::find_index(\x -> x > 50))
+}
+
+meta(Test)
+fn set_map_and_array_gap_fill_combinators() -> () {
+    let (evens, odds) = [1, 2, 3, 4, 5] |> Array::partition(\x -> x % 2 == 0)
+    eq(evens, [2, 4])
+    eq(odds, [1, 3, 5])
+
+    let s = Set::from_array([1, 2, 3, 4, 5])
+    eq(s |> Set::filter(\x -> x > 2) |> Set::to_array(), [3, 4, 5])
+    eq(s |> Set::map(\x -> x * 10) |> Set::to_array(), [10, 20, 30, 40, 50])
+    assert(s |> Set::any(\x -> x == 4))
+    assert(!(s |> Set::any(\x -> x == 9)))
+    assert(s |> Set::all(\x -> x > 0))
+    assert(!(s |> Set::all(\x -> x < 5)))
+    var sum = 0
+    s |> Set::each \x -> { sum += x }
+    eq(sum, 15)
+
+    let m = ["a": 1, "b": 2]
+    let m2 = m |> Map::map_entries(\k, v -> ("{k}!", v * 10))
+    eq(m2, ["a!": 10, "b!": 20])
 }

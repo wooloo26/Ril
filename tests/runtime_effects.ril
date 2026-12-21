@@ -1,6 +1,9 @@
 -- @suite runtime_effects
 -- @default_stage run
 
+-- @prelude
+use std/testing::assert
+
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type Token(int)
 fn drop_tok(t: Token) -> int { t::_ }

@@ -1,6 +1,9 @@
 -- @suite obligations
 -- @default_stage access
 
+-- @prelude
+use std/testing::assert
+
 -- @case exact_io_asserted compile-pass
 use std/io
 fn emit() @Io::Console -> () { Io::println("message") }

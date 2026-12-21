@@ -139,7 +139,7 @@ fn status_nested(res: !<int, Failure>) -> int {
         Err(Failure::Other) -> -3
     }
 }
-meta let _ = assert(match Account::Invalid as Failure { Account -> true; _ -> false })
+meta let _ = Meta::assert(match Account::Invalid as Failure { Account -> true; _ -> false })
 
 -- @case dotdot_subset_pattern_is_syntax_error compile-fail E0120
 type Account { Invalid }
@@ -276,6 +276,7 @@ fn area(s: Shape) -> int {
 }
 
 -- @case record_spread_and_named_rest_runtime run-pass
+use std/testing::assert
 type Cfg = .{ host: str, port: int, tls: bool }
 fn main() -> () {
     let base = .{ host: "localhost", port: 80, tls: false, tag: 7 }

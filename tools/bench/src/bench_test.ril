@@ -159,9 +159,9 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     let captured = cap.finish()
     Testing::eq(code, 0)
     Testing::contains(captured.stdout, "sieve")
-    assert(!Array::contains(ref invoked, "gcc"))
-    assert(!Array::contains(ref invoked, "rustc"))
-    assert(!Array::contains(ref invoked, "python3"))
+    Testing::assert(!Array::contains(ref invoked, "gcc"))
+    Testing::assert(!Array::contains(ref invoked, "rustc"))
+    Testing::assert(!Array::contains(ref invoked, "python3"))
 where
     fn fake_run(cmd: Process::Command) &up(mut invoked) -> new !<Process::Output, str> {
         Array::push(mut invoked, cmd.program)

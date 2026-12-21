@@ -29,6 +29,7 @@ pub sub StrictSub {
     same_pkg.insert(
         PathBuf::from("pkg/ops.ril"),
         br#"
+use std/testing::assert
 use pkg/types::(Token, Port, Mode, Handle, StrictSub)
 
 pub fn make_token(id: int) -> new Token {
@@ -76,6 +77,7 @@ pub meta fn checks() -> bool {
     same_pkg.insert(
         same_pkg.entry.clone(),
         br#"
+use std/testing::assert
 use pkg/types::Mode
 use pkg/ops
 
@@ -184,6 +186,7 @@ pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
     cross_meta.insert(
         cross_meta.entry.clone(),
         br#"
+use std/testing::assert
 use dep/types
 use dep/types::(Token, Mode, Cursor)
 fn main() -> () {

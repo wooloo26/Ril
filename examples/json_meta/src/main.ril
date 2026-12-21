@@ -3,6 +3,7 @@
 
 use std/io
 use std/json
+use std/testing
 
 type Schema(str)
 
@@ -99,17 +100,17 @@ fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
 -- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
 fn main() @io -> () {
     with Io::with_host
-    assert(String::contains(TYPE_NAME, "ServiceConfig"))
-    assert(len(FIELD_KEYS) == 4)
-    assert(HAS_PORT_DEFAULT)
-    assert(DEFAULT_PORT == Some(8080))
-    assert(SCHEMAS?[0] == Some(Schema::("service.config.v1")))
+    Testing::assert(String::contains(TYPE_NAME, "ServiceConfig"))
+    Testing::assert(len(FIELD_KEYS) == 4)
+    Testing::assert(HAS_PORT_DEFAULT)
+    Testing::assert(DEFAULT_PORT == Some(8080))
+    Testing::assert(SCHEMAS?[0] == Some(Schema::("service.config.v1")))
 
     let base = ServiceConfig::(.{
         name: "gateway",
         tags: ["edge", "ril"],
     })
-    assert(base.port == 8080 && base.tls)
+    Testing::assert(base.port == 8080 && base.tls)
 
     -- Functional snapshot update via `derive` leaves `base` untouched.
     let canary = base
@@ -117,8 +118,8 @@ fn main() @io -> () {
             draft.port = 9090
             Array::push(mut draft.tags, "canary")
         }
-    assert(base.port == 8080 && len(base.tags) == 2)
-    assert(canary.port == 9090 && len(canary.tags) == 3)
+    Testing::assert(base.port == 8080 && len(base.tags) == 2)
+    Testing::assert(canary.port == 9090 && len(canary.tags) == 3)
 
     let encoded = Json::stringify(config_to_json(canary))
     let decoded = match Json::parse(encoded) {
@@ -129,18 +130,18 @@ fn main() @io -> () {
         Err(e) -> panic("json parse failed: {e}")
     }
     let wrapped = rewrap_nominal(decoded)
-    assert(wrapped.name == "gateway")
-    assert(wrapped.port == 9090)
-    assert(wrapped.tls)
-    assert(len(wrapped.tags) == 3 && wrapped.tags[2] == "canary")
+    Testing::assert(wrapped.name == "gateway")
+    Testing::assert(wrapped.port == 9090)
+    Testing::assert(wrapped.tls)
+    Testing::assert(len(wrapped.tags) == 3 && wrapped.tags[2] == "canary")
 
     -- Sum dynamic variant construction and `meta [...]` match expansion.
     let m0 = Mode::["Standby"]
     let m1 = Mode::["Active"](42)
     let m2 = Mode::["Canary"]("v2", 10)
-    assert(describe_mode(m0) == "Standby/0")
-    assert(describe_mode(m1) == "Active/1")
-    assert(describe_mode(m2) == "Canary/2")
+    Testing::assert(describe_mode(m0) == "Standby/0")
+    Testing::assert(describe_mode(m1) == "Active/1")
+    Testing::assert(describe_mode(m2) == "Canary/2")
 
     Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
 }

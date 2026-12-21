@@ -64,8 +64,9 @@ pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
 -- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
 --
 -- ```ril
--- assert(Numeric::parse_int("-42") == Some(-42))
--- assert(Numeric::parse_int("abc") == None)
+-- use std/testing
+-- Testing::assert(Numeric::parse_int("-42") == Some(-42))
+-- Testing::assert(Numeric::parse_int("abc") == None)
 -- ```
 pub fn parse_int(text: str) -> new ?int {
     parse_int_radix(text, 10)

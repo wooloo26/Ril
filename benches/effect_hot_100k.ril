@@ -60,6 +60,10 @@ fn main() -> () {
         }
     }
 
-    assert(fn_total == tail_total && fn_total > 0)
-    assert(yield_sum == 3998000)
+    if !(fn_total == tail_total && fn_total > 0) {
+        panic("benchmark check failed")
+    }
+    if !(yield_sum == 3998000) {
+        panic("benchmark check failed")
+    }
 }

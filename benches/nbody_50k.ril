@@ -145,11 +145,15 @@ fn energy(ref bodies: [mut]Body) -> f64 {
 fn main() -> () {
     let mut bodies = make_bodies()
     let e0 = energy(ref bodies)
-    assert(e0 > -0.169076 && e0 < -0.169074)
+    if !(e0 > -0.169076 && e0 < -0.169074) {
+        panic("benchmark check failed")
+    }
     recur 0..50000 as step {
         advance(mut bodies, 0.01)
         recur(step + 1)
     }
     let e1 = energy(ref bodies)
-    assert(e1 > -0.169079 && e1 < -0.169077)
+    if !(e1 > -0.169079 && e1 < -0.169077) {
+        panic("benchmark check failed")
+    }
 }

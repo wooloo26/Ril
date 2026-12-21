@@ -60,6 +60,16 @@ pub fn fail(msg: str) -> never {
     panic(msg)
 }
 
+-- Fails the current test with `msg` when `condition` is `false`.
+pub fn assert(condition: bool, msg: str = "") -> ()
+where
+    -> (condition)
+{
+    if !condition {
+        panic(fail_header("assert", msg))
+    }
+}
+
 fn fail_header(op: str, msg: str) -> str {
     if msg == "" { "Testing::{op} failed" } else { "Testing::{op} failed ({msg})" }
 }

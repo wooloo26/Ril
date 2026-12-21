@@ -149,6 +149,7 @@ fn main() -> () {
 
     // Hard error E0627 statically prevents panic inside `defer` (eliminating double-panic abort)
     let bad_defer_src = r#"
+use std/testing::assert
 fn dangerous_defer(mut buf: []int) -> () {
     defer assert(len(ref buf) == 0, "not empty")
     Array::clear(mut buf)

@@ -2,6 +2,7 @@
 -- @default_stage access
 
 -- @prelude
+use std/testing::assert
 pub type Cell = .{ var count: int }
 
 -- @case changing_published_result_array_length_breaks_compatibility compat-fail E0552

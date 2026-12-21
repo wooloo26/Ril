@@ -203,7 +203,7 @@ fn in_process_jit_reentrant_execution() -> Result<(), String> {
     let compiler = Compiler::incremental(CompileOptions::default());
     for n in [10, 20, 30] {
         let pkg = bin_package(&format!(
-            "fn main() -> () {{\n    let x = {n} + {n}\n    assert(x == {})\n}}\n",
+            "use std/testing::assert\nfn main() -> () {{\n    let x = {n} + {n}\n    assert(x == {})\n}}\n",
             n * 2
         ));
         let status = compiler
@@ -234,7 +234,7 @@ fn ril_toml_manifest_dependency_resolution() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     fs::write(
         app_dir.join("src/main.ril"),
-        "use mathlib/calc\nfn main() -> () {\n    assert(Calc::triple(14) == 42)\n}\n",
+        "use std/testing::assert\nuse mathlib/calc\nfn main() -> () {\n    assert(Calc::triple(14) == 42)\n}\n",
     )
     .map_err(|e| e.to_string())?;
 
@@ -733,6 +733,7 @@ pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
     let bin = iface_v2.encode().map_err(|e| e.to_string())?;
     let mut consumer = bin_package(
         r#"
+use std/testing::assert
 use dep/lib
 meta let TOTAL_LEN = Lib::factor() + len(Lib::GREETING)
 fn main() -> () {
