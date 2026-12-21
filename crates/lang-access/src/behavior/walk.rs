@@ -771,6 +771,13 @@ impl<'a> Collector<'a> {
                 self.walk_expr(ctx, *source, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
             }
+            Expr::MapComp {
+                source, key, value, ..
+            } => {
+                self.walk_expr(ctx, *source, all_fns);
+                self.walk_expr(ctx, *key, all_fns);
+                self.walk_expr(ctx, *value, all_fns);
+            }
             Expr::RecurJump { args } => {
                 for arg in args {
                     self.walk_expr(ctx, arg.value, all_fns);
@@ -1363,6 +1370,13 @@ fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         }
         Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
             expr_contains_transfer(ast, *source) || expr_contains_transfer(ast, *body)
+        }
+        Expr::MapComp {
+            source, key, value, ..
+        } => {
+            expr_contains_transfer(ast, *source)
+                || expr_contains_transfer(ast, *key)
+                || expr_contains_transfer(ast, *value)
         }
         Expr::Map(entries) => entries
             .iter()

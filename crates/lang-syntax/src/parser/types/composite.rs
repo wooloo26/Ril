@@ -39,9 +39,19 @@ impl Parser<'_> {
             let attrs = self.attributes()?;
             if !pattern && attrs.is_empty() && fields.is_empty() && self.at_in_let_clause() {
                 let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+                self.skip_lines();
+                self.require("->")?;
+                self.skip_lines();
+                let mapped_storage = self.parse_mapped_record_storage()?;
+                self.skip_lines();
+                self.open("(", ")", Layout::List)?;
+                self.skip_lines();
+                let key = self.expr()?;
+                self.skip_lines();
+                self.close(")")?;
+                self.skip_lines();
                 self.require(":")?;
                 self.skip_lines();
-                let mapped_storage = self.parse_mapped_field_storage()?;
                 let field = self.ty()?;
                 self.skip_lines();
                 self.close("}")?;
@@ -49,6 +59,7 @@ impl Parser<'_> {
                     storage: mapped_storage,
                     pattern,
                     iterable,
+                    key,
                     field,
                 });
             }
@@ -661,8 +672,74 @@ impl Parser<'_> {
         }
     }
 
-    /// Parses optional storage/mode modifiers right of `:` in `.{ in(let pat, iter): [modifiers] Ty }`
-    /// or `(in(let pat, iter): [modifiers] Ty)`, stopping before the actual field/element type.
+    /// Parses optional storage/mode modifiers between `->` and `(key):` in mapped records
+    /// `.{ in(let pat, iter) -> [modifiers] (key): Type_or_Expr }`.
+    /// `(` is an exact LL(1) delimiter after `ModeModifier`, so no backtracking is required.
+    pub(in crate::parser) fn parse_mapped_record_storage(&mut self) -> Result<Storage> {
+        let mut storage = Storage::default();
+        let has_slot_kw = if self.eat("var") {
+            storage.variable = true;
+            storage.keyword_span = Some(self.last);
+            true
+        } else if self.eat("let") {
+            storage.keyword_span = Some(self.last);
+            true
+        } else {
+            false
+        };
+        let (m, ms) = self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+        storage.mode = m;
+        storage.mode_span = ms;
+        if storage.mode != Mode::Plain {
+            return Ok(storage);
+        }
+        if !matches!(
+            self.current().kind,
+            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+        ) {
+            return Ok(storage);
+        }
+        let e1_span = self.current().span;
+        let e1 = self.mapped_mode_expr()?;
+        if self.is(":") {
+            return Err(self.error(
+                Code::E0120,
+                e1_span.join(self.last),
+                "mapped record key must be parenthesized as '(key): ...'",
+            ));
+        }
+        if has_slot_kw {
+            storage.access_expr = Some(e1);
+            return Ok(storage);
+        }
+        let (m2, ms2) = self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+        if m2 != Mode::Plain {
+            storage.slot_expr = Some(e1);
+            storage.mode = m2;
+            storage.mode_span = ms2;
+        } else if matches!(
+            self.current().kind,
+            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+        ) {
+            let e2_span = self.current().span;
+            let e2 = self.mapped_mode_expr()?;
+            if self.is(":") {
+                return Err(self.error(
+                    Code::E0120,
+                    e2_span.join(self.last),
+                    "mapped record key must be parenthesized as '(key): ...'",
+                ));
+            }
+            storage.slot_expr = Some(e1);
+            storage.access_expr = Some(e2);
+        } else {
+            storage.access_expr = Some(e1);
+        }
+        Ok(storage)
+    }
+
+    /// Parses optional storage/mode modifiers right of `->` in `(in(let pat, iter) -> [modifiers] Ty)`,
+    /// stopping before the actual element type so invalid tuple storage modifiers reach `E0356`.
     pub(in crate::parser) fn parse_mapped_field_storage(&mut self) -> Result<Storage> {
         let mut storage = Storage::default();
         let let_span = if self.eat("let") {

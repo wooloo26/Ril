@@ -234,7 +234,7 @@ pub meta fn type_name<T>(target: Type<T>) -> str
 -- meta let KEYS = Meta::field_keys(<Point>) -- ["x", "y"]
 -- ```
 pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str {
-    [in(let f, fields(target)): f.key]
+    [in(let f, fields(target)) -> f.key]
 }
 
 -- Enumerates `Field` descriptors (`key`, `slot`, `access`, `has_default`) for an accessible
@@ -261,7 +261,7 @@ pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
 -- meta let TAGS = Meta::sum_tags(<Shape>) -- ["Circle", "Origin", "Rect"]
 -- ```
 pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str {
-    [in(let c, sum_cases(target)): c.tag]
+    [in(let c, sum_cases(target)) -> c.tag]
 }
 
 -- Enumerates the structural descriptors of all cases of an accessible sum type in UTF-8 byte order.

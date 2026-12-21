@@ -301,6 +301,97 @@ impl GenericLinearityWalker<'_> {
                     merge_read_sum(&mut reads, self.walk_expr(*exit));
                 }
             }
+            Expr::RecurIn {
+                pattern,
+                source,
+                body,
+                ..
+            }
+            | Expr::ArrayComp {
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                merge_read_sum(&mut reads, self.walk_expr(*source));
+                let src_ty = self.analyzer.ty(self.ast.expr(*source).span);
+                match src_ty {
+                    Ty::Array(item) => self.mark_dup(&item.ty),
+                    Ty::Map(k, v) => {
+                        self.mark_dup(k);
+                        self.mark_dup(&v.ty);
+                    }
+                    _ => {
+                        if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
+                            self.mark_dup(elem);
+                        }
+                    }
+                }
+                self.walk_pattern(*pattern);
+                let loop_reads = self.walk_expr(*body);
+                for &def_id in loop_reads.keys() {
+                    if !self.is_defined_inside(def_id, node.span)
+                        && self.local_generics.contains_key(&def_id)
+                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+                    {
+                        self.mark_drop(ty);
+                        self.mark_dup(ty);
+                    }
+                }
+                merge_read_sum(&mut reads, loop_reads);
+            }
+            Expr::MapComp {
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => {
+                merge_read_sum(&mut reads, self.walk_expr(*source));
+                let src_ty = self.analyzer.ty(self.ast.expr(*source).span);
+                match src_ty {
+                    Ty::Array(item) => self.mark_dup(&item.ty),
+                    Ty::Map(k, v) => {
+                        self.mark_dup(k);
+                        self.mark_dup(&v.ty);
+                    }
+                    _ => {
+                        if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
+                            self.mark_dup(elem);
+                        }
+                    }
+                }
+                self.mark_drop(self.analyzer.ty(self.ast.expr(*key).span));
+                self.mark_drop(self.analyzer.ty(self.ast.expr(*value).span));
+                self.walk_pattern(*pattern);
+                let mut loop_reads = self.walk_expr(*key);
+                merge_read_sum(&mut loop_reads, self.walk_expr(*value));
+                for &def_id in loop_reads.keys() {
+                    if !self.is_defined_inside(def_id, node.span)
+                        && self.local_generics.contains_key(&def_id)
+                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+                    {
+                        self.mark_drop(ty);
+                        self.mark_dup(ty);
+                    }
+                }
+                merge_read_sum(&mut reads, loop_reads);
+            }
+            Expr::MappedRecord { pattern, value, .. }
+            | Expr::MappedTuple { pattern, value, .. } => {
+                self.walk_pattern(*pattern);
+                let loop_reads = self.walk_expr(*value);
+                for &def_id in loop_reads.keys() {
+                    if !self.is_defined_inside(def_id, node.span)
+                        && self.local_generics.contains_key(&def_id)
+                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+                    {
+                        self.mark_drop(ty);
+                        self.mark_dup(ty);
+                    }
+                }
+                merge_read_sum(&mut reads, loop_reads);
+            }
             Expr::RecurJump { args } => {
                 for arg in args {
                     merge_read_sum(&mut reads, self.walk_expr(arg.value));

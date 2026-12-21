@@ -408,8 +408,9 @@ impl Checker<'_> {
                 storage,
                 pattern,
                 iterable,
+                key,
                 field,
-            } => self.mapped_record(env, storage, *pattern, *iterable, *field, node.span),
+            } => self.mapped_record(env, storage, *pattern, *iterable, *key, *field, node.span),
             Type::MappedTuple {
                 storage,
                 pattern,
@@ -538,68 +539,63 @@ impl Checker<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mapped_record(
         &mut self,
         env: &Env,
         storage: &syntax::Storage,
         pattern: syntax::PatternId,
         iterable: syntax::ExprId,
+        key_expr: syntax::ExprId,
         field: TypeId,
         span: Span,
     ) -> Ty {
-        let mut meta_env = env.clone();
-        meta_env.ctx.phase = Phase::MetaValue;
-        let Some(iterable) = self.eval_root(&meta_env, iterable, !env.flags.checking_type_template)
-        else {
-            return Ty::Unknown;
-        };
-        let items: Vec<_> = match iterable {
-            Value::Array(items) => items,
-            Value::Str(text) => text.chars().map(|ch| Value::Str(ch.to_string())).collect(),
-            Value::Map(entries) => entries
-                .into_iter()
-                .map(|(key, value)| Value::Tuple(vec![key, value]))
-                .collect(),
-            _ => {
-                self.error(
-                    Code::E0341,
-                    span,
-                    "mapped record requires an iterable of coordinates",
-                );
+        let items = match self.eval_static_iterable_raw(env, iterable, span) {
+            Ok(items) => items,
+            Err(crate::eval::Signal::Dependent(_)) => return Ty::Unknown,
+            Err(failure) => {
+                if !env.flags.checking_type_template {
+                    self.diagnostics.push(failure.diagnostic(span));
+                }
                 return Ty::Unknown;
             }
         };
+        let key_span = self.ast(env.ctx.file).expr(key_expr).span;
         let mut fields = BTreeMap::new();
         for item in items {
-            let key = match &item {
-                Value::Str(key) => Some(key),
-                Value::Record(record) => match record.get("key") {
-                    Some(Value::Str(key)) => Some(key),
-                    _ => None,
-                },
-                _ => None,
+            let mut local = env.clone();
+            self.map_static_bindings(&mut local, pattern, &item);
+            let mut key_env = local.clone();
+            key_env.ctx.phase = Phase::MetaValue;
+            let key_val = match self.evaluate_static(&key_env, key_expr) {
+                Ok(val) => val,
+                Err(crate::eval::Signal::Dependent(_)) => return Ty::Unknown,
+                Err(failure) => {
+                    if !env.flags.checking_type_template {
+                        self.diagnostics.push(failure.diagnostic(key_span));
+                    }
+                    continue;
+                }
             };
-            let Some(key) = key else {
+            let Value::Str(key) = key_val else {
                 self.error(
                     Code::E0341,
-                    span,
-                    "mapped record coordinate has the wrong shape",
+                    key_span,
+                    "mapped record key must evaluate to 'str'",
                 );
                 continue;
             };
-            if word_kind(key) != Some(Word::Value) {
+            if word_kind(&key) != Some(Word::Value) {
                 self.error(
                     Code::E0815,
-                    span,
+                    key_span,
                     "mapped record key is not a valid field label",
                 );
                 continue;
             }
-            let mut local = env.clone();
-            self.map_static_bindings(&mut local, pattern, &item);
             let member = self.member(&mut local, storage, field);
-            if fields.insert(key.clone(), member).is_some() {
-                self.error(Code::E0210, span, "duplicate mapped record field");
+            if fields.insert(key, member).is_some() {
+                self.error(Code::E0210, key_span, "duplicate mapped record field");
             }
         }
         Ty::Record(fields, false)

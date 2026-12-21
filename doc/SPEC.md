@@ -458,6 +458,7 @@ ValueLiteralType      ::= [ "-" ] IntLiteral
                         | CharLiteral | StringLiteral | RawStringLiteral | ByteStringLiteral
                         | "true" | "false"
 ParenTypeOrStaticExpr ::= TupleType
+                        | MappedTupleType
                         | "(" TypeStaticExpr ")"
                         | "(" TypeExpression ")"
 TypeStaticExpr        ::= StaticLogicalOr
@@ -1124,6 +1125,7 @@ AtomExpr                 ::= Literal
                            | MappedTupleExpr
                            | TupleExpr
                            | ArrayCompExpr
+                           | MapCompExpr
                            | ArrayExpr
                            | MapExpr
                            | TypeQuoteExpr
@@ -1139,7 +1141,8 @@ RecordExpr               ::= [ TypeReference ] ".{" [ RecordSpread | RecordValue
 RecordSpread             ::= ".." Expression
 RecordValueField         ::= [ MemberMode ] FieldLabel [ ":" Expression ]
 TupleExpr                ::= "(" Expression "," Expression { "," Expression } [ "," ] ")"
-ArrayCompExpr            ::= "[" InLetClause ":" Expression "]"
+ArrayCompExpr            ::= "[" InLetClause "->" Expression "]"
+MapCompExpr              ::= "[" InLetClause "->" Expression ":" Expression "]"
 ArrayExpr                ::= "[" [ Expression { "," Expression } [ "," ] ] "]"
 MapExpr                  ::= "[" ":" "]"
                            | "[" MapEntry { "," MapEntry } [ "," ] "]"
@@ -1419,9 +1422,11 @@ assert(find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1))
   - **Strict tail position (`E0707`)**: Tight `recur(...)` has type `never`, must match the types and modes of the innermost enclosing `recur` initializers, and must occur in strict tail position of that innermost `recur`. Tail position passes through `if`/`match`/blocks, non-`ctl` `with`, statement-level `if cond { recur(...) }`, and diverging `let Pat = expr else { recur(...) }`. Non-tail expression positions, jumps outside any `recur`, and jumps crossing a closure, `defer`, `with ctl`, or targeting an outer `recur` fail `E0707`. Non-`recur(...)` exit branches (plus any `else` block) determine the `recur` expression's value type via `K-JOIN` (a `recur` whose every path jumps or diverges has type `never`).
   - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0625`, `E0720`)**: Every `recur(...)` jump evaluates next-iteration arguments first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), then binds the next state and jumps in constant stack space (never incurring `@abort` stack overflow). Must-consume linear values / `ctl(...)` may be threaded 1:1 as `recur` state parameters (including unchanged carry-through); consuming an outer linear value inside `recur` fails `E0549`, draining a linear container until the solver proves `Len<xs> == 0` on loop exit satisfies `E0625`, and uninspected `Result`s cannot be discarded across a jump (`E0720`).
   - **Loop invariants, termination gate (`E0709`), & `recur @diverge`**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `Rank<e1, ...>`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Every `recur` loop must be proved terminating by explicit `where Rank<...>` or automatic GC-cycle-safe Lee–Jones–Ben-Amram size-change termination (covering bounded/doubling cursors with `w >= 1`, composite linear upper bounds, invariant lower bounds, `Array::pop`/`Array::pop_front`/`Map::pop_entry`/`Map::remove` draining, and deeply immutable strictly positive algebraic substructures); otherwise the loop fails `E0709` unless explicitly opted out via tight `recur @diverge` (forbidden inside erased `type` functions, `E0810`, and still tracked as `@diverge` in behavioral inspection). See [Static Refinements, Termination, and the Layered Proof Solver](#static-refinements-termination-and-the-layered-proof-solver).
-  - **Generator `recur in(let [ref] pat, source) [LoopSpec] { ... }` & array comprehensions `[in(let [ref] pat, source): expr]`**:
-    - Unified `in(let [ref] pat, source)` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. Both forms are always terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `recur in` returns `()`, forbids explicit `recur(...)` jumps targeting it (`E0707`), and seeds element facts (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver.
-    - Single-layer shape-preserving array comprehension `[in(let [ref] pat, source): expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
+  - **Generator `recur in(let [ref] pat, source) [LoopSpec] { ... }` & container comprehensions (`[in(...) -> elem]`, `[in(...) -> k: v]`)**:
+    - Unified `in(let [ref] pat, source)` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `recur in` returns `()`, forbids explicit `recur(...)` jumps targeting it (`E0707`), and seeds element facts (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver.
+    - Single-layer container comprehensions uniformly replace a literal's element with `in(let [ref] pat, source) -> <Elem>`:
+      - Array comprehension `[in(let [ref] pat, source) -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
+      - Map comprehension `[in(let [ref] pat, source) -> key: value]` allocates a fresh `new [K: V]` (with `0 <= Len<out> <= Len<source>`, last-write-wins on duplicate keys, `E0328` key eligibility, `E0625` rejecting must-consume keys or values, and `E0720` forbidding uninspected fallible entries).
   - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, try_each, each_indexed, build, map, filter, partition, fold, ...}` (`std/array`), `Map::{entries, map_entries, each, ...}` (`std/map`), and `Set::{filter, map, any, all, each, ...}` (`std/set`) build directly on `recur` and `in(let ...)`.
 - **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
@@ -3261,7 +3266,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(let f, chosen): f.slot f.access T.(f.key) }>
+    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.(f.key) }>
 }
 
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -3298,8 +3303,8 @@ meta let _ = Meta::assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 
 -- Rejected introspection and mapped-record forms:
 -- meta let _ = Meta::fields(<int>)   -- Error [E0358]: 'Meta::fields' requires an accessible record type
--- type BadMap = .{ in(let k, [1, 2]): int } -- Error [E0341]: mapped record key must have type 'str'
--- type BadKey = .{ in(let k, ["fn"]): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
+-- type BadMap = .{ in(let k, [1, 2]) -> (k): int } -- Error [E0341]: mapped record key must evaluate to 'str'
+-- type BadKey = .{ in(let k, ["fn"]) -> (k): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
 -- type BadIdx = (int, str).(-1)         -- Error [E0815]: negative static tuple index '-1'
 ```
 
@@ -3312,8 +3317,8 @@ meta let _ = Meta::assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
     - `Meta::tuple_len<T |> Meta::TupleTarget>(<T>) -> int` returns tuple arity (`0` for `()`).
     - `Meta::sum_tags<T |> Meta::SumTarget>(<T>) -> []str` (pure-Ril self-hosted over `Meta::sum_cases`) lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::SumTarget>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` sealed sum).
 - **Mapped records & tuples (types and values)**:
-  - Record types (`.{ in(let pat, expr): [ModeModifier] Type }`) and value-level mapped record literals (`.{ in(let pat, expr): [ModeModifier] expr }` / `Alias.{ in(let pat, expr): [ModeModifier] expr }`) iterate static `[]str` or `[]Meta::Field` collections. Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`; `E0341` on invalid element/key types).
-  - Mapped tuple types (`(in(let pat, expr): Type)`) and values (`(in(let pat, expr): expr)`) iterate static collections to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
+  - Record types (`.{ in(let pat, expr) -> [ModeModifier] (key): Type }`) and value-level mapped record literals (`.{ in(let pat, expr) -> [ModeModifier] (key): expr }` / `Alias.{ in(let pat, expr) -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
+  - Mapped tuple types (`(in(let pat, expr) -> Type)`) and values (`(in(let pat, expr) -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
 - **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `Meta::dispatch`)**:
   - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on sealed types and `E0323` on unverified nominal invariants per concrete instantiation).
   - `S::[tag](args)` constructs a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
@@ -3322,11 +3327,11 @@ meta let _ = Meta::assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 - **Metadata, defaults & declaration reflection (`Meta`)**: `Meta::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Meta::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Meta::sum_attrs<T |> SumTarget, A>(<T>, tag |> SumTagOf<T>, <A>)`, `Meta::fn_attrs(fn_ref, <A>)`, `Meta::eff_ops(Eff)`, `Meta::eff_op_attrs(Eff, op_name, <A>)`, `Meta::sub_fn_names(Sub)`, `Meta::sub_fn_attrs(Sub, fn_name, <A>)`, self-hosted `Meta::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Meta::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
 
 ```ebnf
-MappedRecordType          ::= ".{" MappedComprehensionClause ":" [ ModeModifier ] TypeExpression "}"
-MappedRecordExpr          ::= [ QualifiedName ] ".{" MappedComprehensionClause ":" [ ModeModifier ] Expression "}"
-MappedTupleType           ::= "(" MappedComprehensionClause ":" TypeExpression ")"
-MappedTupleExpr           ::= "(" MappedComprehensionClause ":" Expression ")"
-MappedComprehensionClause ::= "in" "(" "let" Pattern "," Expression ")"
+MappedRecordType          ::= ".{" MappedComprehensionClause "->" [ ModeModifier ] "(" Expression ")" ":" TypeExpression "}"
+MappedRecordExpr          ::= [ TypeReference ] ".{" MappedComprehensionClause "->" [ ModeModifier ] "(" Expression ")" ":" Expression "}"
+MappedTupleType           ::= "(" MappedComprehensionClause "->" TypeExpression ")"
+MappedTupleExpr           ::= "(" MappedComprehensionClause "->" Expression ")"
+MappedComprehensionClause ::= "in" "(" "let" Pattern "," ( RangeExpr | Expression ) ")"
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." FieldLabel | "::_" }
 DynamicMemberExpr         ::= QualifiedName "::" "[" Expression "]" [ "(" [ ArgumentList ] ")" ]

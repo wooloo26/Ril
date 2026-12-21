@@ -876,6 +876,18 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *body, nesting + 1);
         }
+        Expr::MapComp {
+            pattern,
+            source,
+            key,
+            value,
+            ..
+        } => {
+            walk_expr(ctx, env, *source, nesting);
+            walk_pattern(ctx, file_id, ast, src, *pattern);
+            walk_expr(ctx, env, *key, nesting + 1);
+            walk_expr(ctx, env, *value, nesting + 1);
+        }
         Expr::RecurJump { args } => {
             for arg in args {
                 walk_expr(ctx, env, arg.value, nesting);

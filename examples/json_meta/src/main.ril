@@ -68,7 +68,7 @@ fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
 }
 
 fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
-    let raw = .{ in(let f, Meta::fields(<ServiceConfig>)): match Json::get(val, f.key) {
+    let raw = .{ in(let f, Meta::fields(<ServiceConfig>)) -> (f.key): match Json::get(val, f.key) {
         Some(field_val) -> decode_field<ServiceConfig.(f.key)>(field_val, f.key)?
         None ->
             meta if f.has_default {

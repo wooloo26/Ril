@@ -327,11 +327,21 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "fn ok_after_seps() -> int {{",
         "    1;;;2",
         "}}",
-        "type Mapped<K> = .{{ in(let k, K): mut int }}",
+        "type Mapped<K> = .{{ in(let k, K) -> mut (k): int }}",
+        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.(f.key) }}",
+        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.(f.key) }}",
+        "type Tup<K> = (in(let k, K) -> int)",
+        "fn comps(xs: []int) -> () {{",
+        "    let a = [in(let x, xs) -> x + 1]",
+        "    let m = [in(let x, xs) -> x: x * 2]",
+        "    let r = .{{ in(let k, [\"a\", \"b\"]) -> (k): 1 }}",
+        "    let t = (in(let x, [1, 2]) -> x)",
+        "    let _ = (a, m, r, t)",
+        "}}",
         "",
     ])
     let ast = parse_ok(37, text, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 2)
+    Testing::eq(len(Arena::items(ast)), 6)
 }
 
 meta(Testing::Test)

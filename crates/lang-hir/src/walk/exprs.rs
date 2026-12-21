@@ -172,6 +172,7 @@ impl Walk<'_> {
                 storage,
                 pattern,
                 iterable,
+                key,
                 value,
             } => {
                 if let Some(name) = name {
@@ -181,6 +182,7 @@ impl Walk<'_> {
                 self.frames.push(Frame::default());
                 self.bind_pattern(*pattern, false);
                 self.storage(storage);
+                self.expr(*key);
                 self.expr(*value);
                 self.frames.pop();
             }
@@ -212,6 +214,24 @@ impl Walk<'_> {
                 let prev_recurs = std::mem::take(&mut self.recurs);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.expr(*body);
+                self.fn_top_block = prev_top;
+                self.recurs = prev_recurs;
+                self.frames.pop();
+            }
+            Expr::MapComp {
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => {
+                self.expr(*source);
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                let prev_recurs = std::mem::take(&mut self.recurs);
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.expr(*key);
+                self.expr(*value);
                 self.fn_top_block = prev_top;
                 self.recurs = prev_recurs;
                 self.frames.pop();

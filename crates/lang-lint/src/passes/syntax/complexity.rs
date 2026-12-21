@@ -185,6 +185,17 @@ pub(super) fn check_deep_nesting_expr(
                 check_deep_nesting_expr(ctx, ast, v, depth, stack);
             }
         }
+        Expr::ArrayComp { source, body, .. } => {
+            check_deep_nesting_expr(ctx, ast, *source, depth, stack);
+            check_deep_nesting_expr(ctx, ast, *body, depth, stack);
+        }
+        Expr::MapComp {
+            source, key, value, ..
+        } => {
+            check_deep_nesting_expr(ctx, ast, *source, depth, stack);
+            check_deep_nesting_expr(ctx, ast, *key, depth, stack);
+            check_deep_nesting_expr(ctx, ast, *value, depth, stack);
+        }
         Expr::In { value, target, .. } => {
             check_deep_nesting_expr(ctx, ast, *value, depth, stack);
             match target {

@@ -28,16 +28,12 @@ pub fn entries<K, V>(via map: [K: V]) &return(map) -> new [](K, V) |> SameLen<ma
 
 -- Returns a new array of all values in `map` in insertion order.
 pub fn values<K, V>(via map: [K: V]) &return(map) -> new []V |> SameLen<map> {
-    [in(let (_, v), map): v]
+    [in(let (_, v), map) -> v]
 }
 
 -- Builds a new map from an array of `(key, value)` pairs (later duplicates overwrite earlier ones).
 pub fn from_entries<K, V>(via pairs: [](K, V)) &return(pairs) -> new [K: V] {
-    let mut out: [K: V] = [:]
-    recur in(let (k, v), pairs) {
-        out[k] = v
-    }
-    out
+    [in(let (k, v), pairs) -> k: v]
 }
 
 -- Returns a new map with the same keys and each value transformed by `f`.

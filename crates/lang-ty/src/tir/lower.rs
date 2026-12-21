@@ -858,6 +858,18 @@ impl<'a> TirLowerer<'a> {
                     elem_is_f64,
                 }
             }
+            Expr::MapComp {
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => TirExpr::MapComp {
+                source: self.lower_in_source(file, *source),
+                pattern: self.lower_pat(file, *pattern),
+                key: self.lower_expr(file, *key),
+                value: self.lower_expr(file, *value),
+            },
             Expr::Tuple(items) => {
                 TirExpr::Tuple(items.iter().map(|&e| self.lower_expr(file, e)).collect())
             }

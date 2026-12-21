@@ -435,8 +435,7 @@ impl Builder<'_, '_> {
         &mut self,
         source: &TirInSource,
         pattern: TirPatId,
-        body: TirExprId,
-        collect_f64: Option<bool>,
+        loop_kind: InLoopKind,
     ) -> Result<Register> {
         enum SourceKind {
             Range { inclusive: bool },
@@ -504,16 +503,18 @@ impl Builder<'_, '_> {
             }
         };
 
-        let out_reg = collect_f64.map(|is_f64| {
-            self.runtime(
+        let out_reg = match loop_kind {
+            InLoopKind::Unit(_) => None,
+            InLoopKind::Array { is_f64, .. } => Some(self.runtime(
                 if is_f64 {
                     RuntimeOp::F64ArrayNew
                 } else {
                     RuntimeOp::ArrayNew
                 },
                 Vec::new(),
-            )
-        });
+            )),
+            InLoopKind::Map { .. } => Some(self.runtime(RuntimeOp::MapNew, Vec::new())),
+        };
 
         let before = self.locals.clone();
         let names: Vec<_> = before.keys().copied().collect();
@@ -564,16 +565,36 @@ impl Builder<'_, '_> {
             SourceKind::Set(coll) => self.runtime(RuntimeOp::MapKeyAt, vec![coll, idx_reg]),
         };
         self.bind(pattern, elem_reg)?;
-        let val_reg = self.expr(body)?;
-        if self.current.is_some() {
-            if let Some(out) = out_reg {
-                if collect_f64 == Some(true) {
-                    let raw = self.instruction(Instruction::UnboxF64(val_reg));
-                    self.runtime(RuntimeOp::F64ArrayPush, vec![out, raw]);
-                } else {
-                    self.runtime(RuntimeOp::Append, vec![out, val_reg]);
+        match loop_kind {
+            InLoopKind::Unit(body) => {
+                let _ = self.expr(body)?;
+            }
+            InLoopKind::Array { body, is_f64 } => {
+                let val_reg = self.expr(body)?;
+                if self.current.is_some()
+                    && let Some(out) = out_reg
+                {
+                    if is_f64 {
+                        let raw = self.instruction(Instruction::UnboxF64(val_reg));
+                        self.runtime(RuntimeOp::F64ArrayPush, vec![out, raw]);
+                    } else {
+                        self.runtime(RuntimeOp::Append, vec![out, val_reg]);
+                    }
                 }
             }
+            InLoopKind::Map { key, value } => {
+                let key_reg = self.expr(key)?;
+                if self.current.is_some() {
+                    let val_reg = self.expr(value)?;
+                    if self.current.is_some()
+                        && let Some(out) = out_reg
+                    {
+                        self.runtime(RuntimeOp::Store, vec![out, key_reg, val_reg]);
+                    }
+                }
+            }
+        }
+        if self.current.is_some() {
             let one = self.integer("1");
             let next_idx = self.instruction(Instruction::IntBinOp {
                 op: IntBinOp::Add,
@@ -590,4 +611,11 @@ impl Builder<'_, '_> {
         self.locals = header_locals;
         Ok(out_reg.unwrap_or_else(|| self.unit()))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InLoopKind {
+    Unit(TirExprId),
+    Array { body: TirExprId, is_f64: bool },
+    Map { key: TirExprId, value: TirExprId },
 }

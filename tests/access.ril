@@ -4913,7 +4913,7 @@ fn bad(xs: []Handle) -> []Handle {
 linear type Token(int)
 fn make_tok(n: int) -> Token { Token::(n) }
 fn bad(flag: bool) -> new !<[]Token, str> {
-    let out = [in(let i, 0..3): {
+    let out = [in(let i, 0..3) -> {
     --        ^ E0625
         if flag && i == 1 {
             return Err("stop")
@@ -4932,5 +4932,39 @@ fn bad() -> () {
 }
 
 -- @case mapped_tuple_rejects_storage_mode_e0356 compile-fail E0356
-type BadTuple = (in(let _, 0..3): mut int)
---                                    ^ E0356
+type BadTuple = (in(let _, 0..3) -> mut int)
+--                                      ^ E0356
+
+-- @case map_comp_rejects_linear_value_e0625 compile-fail E0625
+linear type Token(int)
+fn bad() -> new [int: Token] {
+    [in(let i, 0..3) -> i % 2: Token::(i)]
+    -- ^ E0625
+}
+
+-- @case map_comp_rejects_generic_linear_value_e0548 compile-fail E0548
+linear type Token(int)
+fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
+    [in(let i, 0..n) -> i % 2: make(i)]
+}
+fn bad() -> new [int: Token] {
+    build_map(3, \i -> Token::(i))
+    -- ^ E0548
+}
+
+-- @case map_comp_forbids_mutation_during_iteration_e0537 compile-fail E0537
+fn bad() -> new [int: int] {
+    let mut xs = [1, 2, 3]
+    [in(let x, ref xs) -> x: {
+        Array::push(mut xs, x)
+        --          ^ E0537
+        x
+    }]
+}
+
+-- @case map_comp_rejects_uninspected_result_value_e0720 compile-fail E0720
+fn fallible(n: int) -> new !<int, str> { Ok(n) }
+fn bad() -> new [int: !<int, str>] {
+    [in(let i, 0..3) -> i % 2: fallible(i)]
+    --                         ^ E0720
+}

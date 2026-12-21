@@ -2780,15 +2780,15 @@ fn main() -> () {
 
 -- @case in_generator_recur_in_and_array_comp_all_sources run-pass
 fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
-    [in(let x, xs): x * 2]
+    [in(let x, xs) -> x * 2]
 }
 
 fn fixed_triple(xs: [3]int) -> new [3]int {
-    [in(let x, xs): x + 1]
+    [in(let x, xs) -> x + 1]
 }
 
 fn unknown_sign_range(n: int) -> []int {
-    let ys = [in(let i, 0..n): i]
+    let ys = [in(let i, 0..n) -> i]
     assert(len(ys) >= 0)
     ys
 }
@@ -2812,7 +2812,7 @@ fn check_all_pos(xs: []int |> All<Positive>) -> int {
 }
 
 meta fn meta_squares(n: int) -> []int {
-    [in(let i, 0..n): i * i]
+    [in(let i, 0..n) -> i * i]
 }
 
 meta fn meta_sum_bytes(b: bytes) -> int {
@@ -2846,7 +2846,7 @@ fn main() -> () {
         empty_sum += i
     }
     assert(empty_sum == 0)
-    assert([in(let i, 5..2): i] == [])
+    assert([in(let i, 5..2) -> i] == [])
     assert(unknown_sign_range(-3) == [])
     assert(unknown_sign_range(3) == [0, 1, 2])
 
@@ -2865,12 +2865,12 @@ fn main() -> () {
         fsum += f
     }
     assert(fsum == 7.0)
-    let f2: []f64 = [in(let f, fs): f * 2.0]
+    let f2: []f64 = [in(let f, fs) -> f * 2.0]
     assert(f2 == [3.0, 5.0, 6.0])
 
     -- Bytes (proving 0..=255)
     let bs = bytes"hi"
-    let b_arr = [in(let b, bs): b]
+    let b_arr = [in(let b, bs) -> b]
     assert(b_arr == [104, 105])
 
     -- Map (proving KeyIn(k, m))
@@ -2881,7 +2881,7 @@ fn main() -> () {
         msum += v
     }
     assert(msum == 30)
-    assert([in(let (k, v), m): "{k}={v}"] == ["a=10", "b=20"])
+    assert([in(let (k, v), m) -> "{k}={v}"] == ["a=10", "b=20"])
 
     -- Set (zero-tuple MapKeyAt + proving KeyIn(k, s))
     let s = Set::from_array(["x", "y"])
@@ -2891,7 +2891,19 @@ fn main() -> () {
         Array::push(mut seen, k)
     }
     assert(seen == ["x", "y"])
-    assert([in(let k, s): "{k}!"] == ["x!", "y!"])
+    assert([in(let k, s) -> "{k}!"] == ["x!", "y!"])
+
+    -- Map comprehension across ranges, arrays, maps, sets, and duplicate-key overwrite
+    let sq_map: [int: int] = [in(let i, 0..4) -> i: i * i]
+    assert(len(sq_map) == 4 && sq_map?[3] == Some(9))
+    let dup_map = [in(let i, 0..5) -> i % 2: i * 10]
+    assert(len(dup_map) == 2 && dup_map?[0] == Some(40) && dup_map?[1] == Some(30))
+    let m2 = [in(let (k, v), m) -> "{k}_2": v * 2]
+    assert(m2?["a_2"] == Some(20) && m2?["b_2"] == Some(40))
+    let s_map = [in(let k, s) -> k: len(k)]
+    assert(s_map?["x"] == Some(1) && s_map?["y"] == Some(1))
+    let empty_m: [int: int] = [in(let i, 5..2) -> i: i]
+    assert(len(empty_m) == 0)
 
     -- Ambiguity immunity: map literal with `in(v, target)` key vs comprehension
     let map_with_in_key = [in(2, 0..10): 99]

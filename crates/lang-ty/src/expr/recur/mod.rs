@@ -1101,6 +1101,109 @@ impl Checker<'_> {
         self.invalidate_loop_mutations(env, body);
         Ty::Array(Box::new(crate::Member::plain(out_ty)))
     }
+
+    pub(in crate::expr) fn check_map_comp(
+        &mut self,
+        env: &mut Env,
+        (mode, mode_span, pattern, source, key, value): (
+            Mode,
+            Option<Span>,
+            syntax::PatternId,
+            ExprId,
+            ExprId,
+            ExprId,
+        ),
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let mode = (mode, mode_span);
+        let (elem_ty, facts) = self.resolve_in_source(env, source);
+        let expected_map = expected.and_then(|t| {
+            let mut cur = self.normalize(t);
+            while let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+            }
+            if let Ty::Map(k, v) = cur {
+                Some((*k, *v))
+            } else {
+                None
+            }
+        });
+        self.repack_all_unpacked(
+            env,
+            span,
+            "mutable invariant must be restored before entering map comprehension",
+        );
+        let mut body_env = env.clone();
+        self.invalidate_loop_mutations(&mut body_env, key);
+        self.invalidate_loop_mutations(&mut body_env, value);
+        body_env.frame.recur_frame = None;
+        let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
+
+        let exp_k = expected_map.as_ref().map(|(k, _)| k);
+        let key_ty = self.expr(&mut body_env, key, exp_k);
+        if !env.flags.shadow
+            && let Some(ek) = exp_k
+            && matches!(self.normalize(ek), Ty::Refined(..) | Ty::Literal(_))
+        {
+            let key_span = self.ast(env.ctx.file).expr(key).span;
+            self.verify_ty_refinements(
+                &mut body_env,
+                key,
+                ek,
+                key_span,
+                "map comprehension key does not satisfy refined type",
+            );
+        }
+
+        let exp_v = expected_map.as_ref().map(|(_, v)| v);
+        let val_ty = self.expr(&mut body_env, value, exp_v.map(|v| &v.ty));
+        if !env.flags.shadow
+            && let Some(ev) = exp_v
+            && matches!(self.normalize(&ev.ty), Ty::Refined(..) | Ty::Literal(_))
+        {
+            let val_span = self.ast(env.ctx.file).expr(value).span;
+            self.verify_ty_refinements(
+                &mut body_env,
+                value,
+                &ev.ty,
+                val_span,
+                "map comprehension value does not satisfy refined type",
+            );
+        }
+
+        let val_mode = if let Some(ev) = exp_v {
+            self.literal_element(&body_env, Some(value), ev).mode
+        } else {
+            self.literal_element_mode(&body_env, Some(value))
+        };
+
+        let norm_key = self.normalize(&key_ty);
+        if self.contains_infer(&norm_key) {
+            if !env.flags.shadow {
+                self.pending_infer_checks
+                    .push(crate::check::PendingInferCheck::MapKey {
+                        env: Box::new(env.clone()),
+                        key: key_ty.clone(),
+                        span,
+                    });
+            }
+        } else if !self.eligible_key(env, &norm_key, &mut std::collections::HashSet::new()) {
+            self.error(Code::E0328, span, "invalid map key type");
+        }
+
+        env.merge_effects_from(&body_env);
+        self.proofs.proved_terminating_loops.insert(span);
+        self.invalidate_loop_mutations(env, key);
+        self.invalidate_loop_mutations(env, value);
+        Ty::Map(
+            Box::new(key_ty),
+            Box::new(crate::Member {
+                mode: val_mode,
+                ty: val_ty,
+            }),
+        )
+    }
 }
 
 enum InSourceFacts {

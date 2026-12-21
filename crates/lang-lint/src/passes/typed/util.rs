@@ -242,6 +242,16 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         Expr::Map(entries) => entries
             .iter()
             .any(|&(k, v)| contains_control_transfer(ast, k) || contains_control_transfer(ast, v)),
+        Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+            contains_control_transfer(ast, *source) || contains_control_transfer(ast, *body)
+        }
+        Expr::MapComp {
+            source, key, value, ..
+        } => {
+            contains_control_transfer(ast, *source)
+                || contains_control_transfer(ast, *key)
+                || contains_control_transfer(ast, *value)
+        }
         Expr::Record { fields, .. } => fields
             .iter()
             .any(|f| f.value.is_some_and(|v| contains_control_transfer(ast, v))),

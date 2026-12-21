@@ -10,6 +10,14 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
+pub(crate) struct MappedRecordSpec {
+    pub(crate) pattern: syntax::PatternId,
+    pub(crate) iterable: ExprId,
+    pub(crate) key: ExprId,
+    pub(crate) value: ExprId,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct MappedSpec {
     pub(crate) pattern: syntax::PatternId,
     pub(crate) iterable: ExprId,
@@ -780,13 +788,14 @@ impl Checker<'_> {
         env: &mut Env,
         name: Option<&syntax::Path>,
         storage: &syntax::Storage,
-        spec: MappedSpec,
+        spec: MappedRecordSpec,
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        let MappedSpec {
+        let MappedRecordSpec {
             pattern,
             iterable,
+            key: key_expr,
             value,
         } = spec;
         let data = if let Some(path) = name {
@@ -814,16 +823,20 @@ impl Checker<'_> {
                     iterable,
                     pattern,
                     body: value,
-                    kind: MappedKind::Record,
+                    kind: MappedKind::Record { key: key_expr },
                 },
             );
         }
         let elem_ty = self.infer_iterable_element_ty(env, iterable);
+        let key_span = self.ast(env.ctx.file).expr(key_expr).span;
         let items = match self.eval_static_iterable_raw(env, iterable, span) {
             Ok(items) => items,
             Err(crate::eval::Signal::Dependent(_)) => {
                 let mut local = env.clone();
                 self.pattern(&mut local, pattern, &elem_ty);
+                let mut key_env = local.clone();
+                key_env.ctx.phase = Phase::MetaValue;
+                let _ = self.expect(&mut key_env, key_expr, &Ty::Str);
                 let _ = self.expr(&mut local, value, None);
                 env.merge_effects_from(&local);
                 return data.or_else(|| expected.cloned()).unwrap_or(Ty::Unknown);
@@ -850,38 +863,41 @@ impl Checker<'_> {
         };
         let mut fields = BTreeMap::new();
         let mut seen = HashSet::new();
+        let mut concrete_entries = Vec::with_capacity(items.len());
         for item in items {
-            let key = match &item {
-                Value::Str(k) => Some(k.clone()),
-                Value::Record(rec) => match rec.get("key") {
-                    Some(Value::Str(k)) => Some(k.clone()),
-                    _ => None,
-                },
-                _ => None,
+            let mut local = env.clone();
+            self.pattern(&mut local, pattern, &elem_ty);
+            self.map_static_bindings(&mut local, pattern, &item);
+            let mut key_env = local.clone();
+            key_env.ctx.phase = Phase::MetaValue;
+            let key_val = match self.evaluate_static(&key_env, key_expr) {
+                Ok(v) => v,
+                Err(failure) => {
+                    self.diagnostics.push(failure.diagnostic(key_span));
+                    continue;
+                }
             };
-            let Some(key) = key else {
+            let Value::Str(key) = key_val else {
                 self.error(
                     Code::E0341,
-                    span,
-                    "mapped record coordinate has the wrong shape",
+                    key_span,
+                    "mapped record key must evaluate to 'str'",
                 );
                 continue;
             };
             if lang_syntax::lexer::word_kind(&key) != Some(lang_syntax::lexer::Word::Value) {
                 self.error(
                     Code::E0815,
-                    span,
+                    key_span,
                     "mapped record key is not a valid field label",
                 );
                 continue;
             }
             if !seen.insert(key.clone()) {
-                self.error(Code::E0210, span, "duplicate mapped record field");
+                self.error(Code::E0210, key_span, "duplicate mapped record field");
                 continue;
             }
-            let mut local = env.clone();
-            self.pattern(&mut local, pattern, &elem_ty);
-            self.map_static_bindings(&mut local, pattern, &item);
+            concrete_entries.push((key.clone(), item));
             let field_expected = if has_schema {
                 if let Some(m) = required.get(&key) {
                     Some(m.ty.clone())
@@ -910,6 +926,11 @@ impl Checker<'_> {
                 }
                 fields.insert(key, Member { mode, ty });
             }
+        }
+        if !env.flags.shadow {
+            self.staging
+                .concrete_mapped_records
+                .insert(span, concrete_entries);
         }
         if has_schema {
             for field in required.keys() {
@@ -999,7 +1020,7 @@ impl Checker<'_> {
         Ty::Tuple(members)
     }
 
-    fn literal_element_mode(&self, env: &Env, element: Option<ExprId>) -> MemberMode {
+    pub(super) fn literal_element_mode(&self, env: &Env, element: Option<ExprId>) -> MemberMode {
         let mode = match element.map(|id| &self.ast(env.ctx.file).expr(id).value) {
             Some(Expr::Unary { op, .. }) if op.value == "ref" => Mode::Ref,
             Some(Expr::Unary { op, .. }) if op.value == "^mut" => Mode::Shared,

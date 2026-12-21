@@ -769,7 +769,8 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> new !<TypeNode, Dia
     }
     if !pattern && Lookahead::at_in_let_clause() {
         let (.., pat, iterable) = ParseExpr::parse_in_let_clause(false)?
-        State::require_text(":")?
+        State::skip_lines()
+        State::require_text("->")?
         State::skip_lines()
         let mapped_storage = ParsePath::parse_mapped_field_storage()?
         let elem = parse_ty()?
@@ -937,13 +938,23 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 if !pattern && len(attrs) == 0 && len(ref fields) == 0 &&
                     Lookahead::at_in_let_clause() {
                     let (.., pat, iterable) = ParseExpr::parse_in_let_clause(false)?
+                    State::skip_lines()
+                    State::require_text("->")?
+                    State::skip_lines()
+                    let mapped_storage = ParsePath::parse_mapped_record_storage()?
+                    State::skip_lines()
+                    let _ = State::open_delim("(", ")", Layout::List)?
+                    State::skip_lines()
+                    let key = ParseExpr::parse_expr()?
+                    State::skip_lines()
+                    State::close_delim(")")?
+                    State::skip_lines()
                     State::require_text(":")?
                     State::skip_lines()
-                    let mapped_storage = ParsePath::parse_mapped_field_storage()?
                     let field = parse_ty()?
                     State::skip_lines()
                     State::close_delim("}}")?
-                    return Ok(TypeNode::Mapped(mapped_storage, pat, iterable, field))
+                    return Ok(TypeNode::Mapped(mapped_storage, pat, iterable, key, field))
                 }
                 let vis_span = State::cur_span()
                 if !pattern && State::is_text("pub") {

@@ -591,7 +591,8 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
             State::skip_lines()
             if Lookahead::at_in_let_clause() {
                 let (.., pat, iterable) = parse_in_let_clause(false)?
-                State::require_text(":")?
+                State::skip_lines()
+                State::require_text("->")?
                 State::skip_lines()
                 let val = parse_expr()?
                 State::skip_lines()
@@ -911,13 +912,23 @@ fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     State::skip_lines()
     if Lookahead::at_in_let_clause() {
         let (.., pat, iterable) = parse_in_let_clause(false)?
+        State::skip_lines()
+        State::require_text("->")?
+        State::skip_lines()
+        let storage = ParsePath::parse_mapped_record_storage()?
+        State::skip_lines()
+        let _ = State::open_delim("(", ")", Layout::List)?
+        State::skip_lines()
+        let key = parse_expr()?
+        State::skip_lines()
+        State::close_delim(")")?
+        State::skip_lines()
         State::require_text(":")?
         State::skip_lines()
-        let storage = ParsePath::parse_storage(false)?
         let val = parse_expr()?
         State::skip_lines()
         State::close_delim("}}")?
-        return Ok(Expr::MappedRecord(name, storage, pat, iterable, val))
+        return Ok(Expr::MappedRecord(name, storage, pat, iterable, key, val))
     }
     let mut fields: []ValueField = []
     var spread: ?ExprId = None
@@ -964,12 +975,21 @@ fn parse_collection() @Parser -> new !<ExprId, Diagnostic> {
         }
         Lookahead::at_in_let_clause() -> {
             let (mode, mode_span, pat, source) = parse_in_let_clause(true)?
-            State::require_text(":")?
             State::skip_lines()
-            let body = parse_expr()?
+            State::require_text("->")?
             State::skip_lines()
-            State::close_delim("]")?
-            Expr::ArrayComp(mode, mode_span, pat, source, body)
+            let first = parse_expr()?
+            State::skip_lines()
+            if State::eat_text(":") {
+                State::skip_lines()
+                let val = parse_expr()?
+                State::skip_lines()
+                State::close_delim("]")?
+                Expr::MapComp(mode, mode_span, pat, source, first, val)
+            } else {
+                State::close_delim("]")?
+                Expr::ArrayComp(mode, mode_span, pat, source, first)
+            }
         }
         _ -> {
             let first = parse_expr()?

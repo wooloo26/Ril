@@ -990,6 +990,27 @@ fn walk_expr(
             );
             walk_expr(ctx, env, *body, referenced_defs, &body_live);
         }
+        Expr::MapComp {
+            pattern,
+            source,
+            key,
+            value,
+            ..
+        } => {
+            walk_expr(ctx, env, *source, referenced_defs, outer_live);
+            let mut body_live = outer_live.clone();
+            check_pattern_binders(
+                ctx,
+                env,
+                *pattern,
+                true,
+                false,
+                referenced_defs,
+                &mut body_live,
+            );
+            walk_expr(ctx, env, *key, referenced_defs, &body_live);
+            walk_expr(ctx, env, *value, referenced_defs, &body_live);
+        }
         Expr::RecurJump { args } => {
             for arg in args {
                 walk_expr(ctx, env, arg.value, referenced_defs, outer_live);

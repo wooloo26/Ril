@@ -96,23 +96,26 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             Context::concat([q, t])
         }
         TypeNode::Record(fields, tail) -> print_record_type(fields, tail, sp)
-        TypeNode::Mapped(storage, pattern, iterable, field) -> {
+        TypeNode::Mapped(storage, pattern, iterable, key, field) -> {
             let o = Context::text(".{{ in(let ")
             let pat = Pat::print_pattern(pattern)
             let sep = Context::text(", ")
             let it = FmtExpr::print_expr(iterable)
-            let rb = Context::text("): ")
+            let rb = Context::text(") -> ")
             let st = print_storage(storage, true)
+            let lp = Context::text("(")
+            let k = FmtExpr::print_expr(key)
+            let rc = Context::text("): ")
             let f = print_type(field)
             let c = Context::text(" }}")
-            Context::concat([o, pat, sep, it, rb, st, f, c])
+            Context::concat([o, pat, sep, it, rb, st, lp, k, rc, f, c])
         }
         TypeNode::MappedTuple(storage, pattern, iterable, elem) -> {
             let o = Context::text("(in(let ")
             let pat = Pat::print_pattern(pattern)
             let sep = Context::text(", ")
             let it = FmtExpr::print_expr(iterable)
-            let rb = Context::text("): ")
+            let rb = Context::text(") -> ")
             let st = print_storage(storage, true)
             let e = print_type(elem)
             let c = Context::text(")")

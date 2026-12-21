@@ -27,6 +27,16 @@ impl<'a> Builder<'_, 'a> {
         let node = self.tir().expr(id);
         let span = node.span;
         if let Some(constant) = self
+            .overlays
+            .iter()
+            .rev()
+            .find_map(|ov| ov.static_values.get(&span))
+            .cloned()
+            && !matches!(constant, Value::Type(_))
+        {
+            return self.constant(&constant, span);
+        }
+        if let Some(constant) = self
             .global
             .typed
             .static_value(span, &self.statics, &self.types)?
@@ -140,7 +150,7 @@ impl<'a> Builder<'_, 'a> {
                 source,
                 pattern,
                 body,
-            } => self.in_loop(source, *pattern, *body, None),
+            } => self.in_loop(source, *pattern, super::loops::InLoopKind::Unit(*body)),
             TirExpr::RecurJump { args } => {
                 self.recur_jump(args, span)?;
                 Ok(self.register())
@@ -176,19 +186,9 @@ impl<'a> Builder<'_, 'a> {
                 let items =
                     self.global
                         .typed
-                        .eval_mapped_items(span, &self.statics, &self.types)?;
+                        .eval_mapped_record_items(span, &self.statics, &self.types)?;
                 let mut provided = BTreeMap::new();
-                for item in items {
-                    let key_str = match &item {
-                        Value::Str(k) => k.clone(),
-                        Value::Record(rec) => match rec.get("key") {
-                            Some(Value::Str(k)) => k.clone(),
-                            _ => {
-                                return Err(self.unsupported(span, "mapped record coordinate"));
-                            }
-                        },
-                        _ => return Err(self.unsupported(span, "mapped record coordinate")),
-                    };
+                for (key_str, item) in items {
                     let overlay = self.global.typed.specialize_mapped_iteration(
                         span,
                         &item,
@@ -308,8 +308,28 @@ impl<'a> Builder<'_, 'a> {
                 elem_is_f64,
             } => {
                 let is_f64 = *elem_is_f64 || self.is_f64_array_ty(node.ty.as_ref());
-                self.in_loop(source, *pattern, *body, Some(is_f64))
+                self.in_loop(
+                    source,
+                    *pattern,
+                    super::loops::InLoopKind::Array {
+                        body: *body,
+                        is_f64,
+                    },
+                )
             }
+            TirExpr::MapComp {
+                source,
+                pattern,
+                key,
+                value,
+            } => self.in_loop(
+                source,
+                *pattern,
+                super::loops::InLoopKind::Map {
+                    key: *key,
+                    value: *value,
+                },
+            ),
             TirExpr::Tuple(items) => {
                 let mut elems = Vec::with_capacity(items.len());
                 for &item in items {

@@ -228,40 +228,44 @@ impl Checker<'_> {
         &mut self,
         env: &Env,
         slots: &mut Frame,
-        spec: crate::expr::MappedSpec,
+        spec: crate::expr::MappedRecordSpec,
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
-        let crate::expr::MappedSpec {
+        let crate::expr::MappedRecordSpec {
             pattern,
             iterable,
+            key: key_expr,
             value,
         } = spec;
         let items = self.eval_static_iterable_raw(env, iterable, span)?;
+        let key_span = self.ast(env.ctx.file).expr(key_expr).span;
         let mut record = BTreeMap::new();
         for item in items {
-            let key = match &item {
-                Value::Str(k) => k.clone(),
-                Value::Record(rec) => match rec.get("key") {
-                    Some(Value::Str(k)) => k.clone(),
-                    _ => {
-                        return Err(Signal::Error(
-                            Code::E0341,
-                            span,
-                            "mapped record coordinate has the wrong shape",
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(Signal::Error(
-                        Code::E0341,
-                        span,
-                        "mapped record coordinate has the wrong shape",
-                    ));
-                }
-            };
             let mut local = env.clone();
             self.map_static_bindings(&mut local, pattern, &item);
+            let key_val = self.evaluate(&mut local, slots, key_expr, fuel)?;
+            let Value::Str(key) = key_val else {
+                return Err(Signal::Error(
+                    Code::E0341,
+                    key_span,
+                    "mapped record key must evaluate to 'str'",
+                ));
+            };
+            if lang_syntax::lexer::word_kind(&key) != Some(lang_syntax::lexer::Word::Value) {
+                return Err(Signal::Error(
+                    Code::E0815,
+                    key_span,
+                    "mapped record key is not a valid field label",
+                ));
+            }
+            if record.contains_key(&key) {
+                return Err(Signal::Error(
+                    Code::E0210,
+                    key_span,
+                    "duplicate mapped record field",
+                ));
+            }
             let val = self.evaluate(&mut local, slots, value, fuel)?;
             record.insert(key, val);
         }

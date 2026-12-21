@@ -554,6 +554,22 @@ pub(in crate::passes::typed) fn walk_expr(
             };
             walk_expr(ctx, env, *body, loop_flags);
         }
+        Expr::MapComp {
+            pattern,
+            source,
+            key,
+            value,
+            ..
+        } => {
+            walk_pattern(ctx, env, *pattern);
+            walk_expr(ctx, env, *source, clean_flags);
+            let loop_flags = WalkFlags {
+                in_loop: true,
+                ..clean_flags
+            };
+            walk_expr(ctx, env, *key, loop_flags);
+            walk_expr(ctx, env, *value, loop_flags);
+        }
         Expr::RecurJump { args } => {
             for arg in args {
                 walk_expr(ctx, env, arg.value, clean_flags);

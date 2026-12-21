@@ -681,12 +681,14 @@ impl AstHasher {
                 storage,
                 pattern,
                 iterable,
+                key,
                 field,
             } => {
                 self.mix(13);
                 self.hash_storage(ast, storage);
                 self.hash_pat(ast, *pattern);
                 self.hash_expr(ast, *iterable);
+                self.hash_expr(ast, *key);
                 self.hash_ty(ast, *field);
             }
             Type::MappedTuple {
@@ -1030,6 +1032,7 @@ impl AstHasher {
                 storage,
                 pattern,
                 iterable,
+                key,
                 value,
             } => {
                 self.mix(21);
@@ -1037,6 +1040,7 @@ impl AstHasher {
                 self.hash_storage(ast, storage);
                 self.hash_pat(ast, *pattern);
                 self.hash_expr(ast, *iterable);
+                self.hash_expr(ast, *key);
                 self.hash_expr(ast, *value);
             }
             Expr::Array(xs) => {
@@ -1206,6 +1210,21 @@ impl AstHasher {
                 self.hash_pat(ast, *pattern);
                 self.hash_expr(ast, *source);
                 self.hash_expr(ast, *body);
+            }
+            Expr::MapComp {
+                mode,
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => {
+                self.mix(40);
+                self.mix_mode(*mode);
+                self.hash_pat(ast, *pattern);
+                self.hash_expr(ast, *source);
+                self.hash_expr(ast, *key);
+                self.hash_expr(ast, *value);
             }
             Expr::RecurIn {
                 mode,

@@ -23,7 +23,7 @@ pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values> {
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
-    [in(let b, data): b]
+    [in(let b, data) -> b]
 }
 
 -- Lexicographic ordering on `bytes`.

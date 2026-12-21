@@ -118,6 +118,7 @@ pub struct StagingTables {
     pub(crate) static_matches: HashMap<Span, staging::StaticMatch>,
     pub(crate) static_mapped: HashMap<Span, staging::StaticMapped>,
     pub concrete_mapped: HashMap<Span, Vec<Value>>,
+    pub concrete_mapped_records: HashMap<Span, Vec<(String, Value)>>,
     pub(crate) static_dynamic_members: HashMap<Span, staging::StaticDynamicMember>,
     pub concrete_dynamic_tags: HashMap<Span, String>,
     pub concrete_dynamic_targets: HashMap<Span, DefinitionId>,

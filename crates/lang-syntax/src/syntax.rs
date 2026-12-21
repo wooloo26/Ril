@@ -594,6 +594,7 @@ pub enum Type {
         storage: Storage,
         pattern: PatternId,
         iterable: ExprId,
+        key: ExprId,
         field: TypeId,
     },
     MappedTuple {
@@ -855,6 +856,7 @@ pub enum Expr {
         storage: Storage,
         pattern: PatternId,
         iterable: ExprId,
+        key: ExprId,
         value: ExprId,
     },
     Array(Vec<ExprId>),
@@ -864,6 +866,14 @@ pub enum Expr {
         pattern: PatternId,
         source: ExprId,
         body: ExprId,
+    },
+    MapComp {
+        mode: Mode,
+        mode_span: Option<Span>,
+        pattern: PatternId,
+        source: ExprId,
+        key: ExprId,
+        value: ExprId,
     },
     Tuple(Vec<ExprId>),
     MappedTuple {

@@ -277,6 +277,17 @@ fn collect_where_helper_groups_expr(
                 collect_where_helper_groups_expr(index, ast, v, visible_locals, out);
             }
         }
+        Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+            collect_where_helper_groups_expr(index, ast, *source, visible_locals, out);
+            collect_where_helper_groups_expr(index, ast, *body, visible_locals, out);
+        }
+        Expr::MapComp {
+            source, key, value, ..
+        } => {
+            collect_where_helper_groups_expr(index, ast, *source, visible_locals, out);
+            collect_where_helper_groups_expr(index, ast, *key, visible_locals, out);
+            collect_where_helper_groups_expr(index, ast, *value, visible_locals, out);
+        }
         Expr::Transfer { value: Some(v), .. } => {
             collect_where_helper_groups_expr(index, ast, *v, visible_locals, out);
         }

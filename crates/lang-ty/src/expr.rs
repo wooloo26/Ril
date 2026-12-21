@@ -7,7 +7,7 @@ mod ops;
 mod recur;
 mod sums;
 
-pub(crate) use composites::MappedSpec;
+pub(crate) use composites::{MappedRecordSpec, MappedSpec};
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -254,14 +254,16 @@ impl Checker<'_> {
                 storage,
                 pattern,
                 iterable,
+                key,
                 value,
             } => self.mapped_record_expr(
                 env,
                 name.as_ref(),
                 storage,
-                composites::MappedSpec {
+                composites::MappedRecordSpec {
                     pattern: *pattern,
                     iterable: *iterable,
+                    key: *key,
                     value: *value,
                 },
                 expected,
@@ -306,6 +308,19 @@ impl Checker<'_> {
             } => self.check_array_comp(
                 env,
                 (*mode, *mode_span, *pattern, *source, *body),
+                expected,
+                span,
+            ),
+            Expr::MapComp {
+                mode,
+                mode_span,
+                pattern,
+                source,
+                key,
+                value,
+            } => self.check_map_comp(
+                env,
+                (*mode, *mode_span, *pattern, *source, *key, *value),
                 expected,
                 span,
             ),

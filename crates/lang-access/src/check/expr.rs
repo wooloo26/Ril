@@ -218,6 +218,14 @@ impl Analyzer<'_> {
                 body,
                 ..
             } => self.check_array_comp(ctx, ledger, (*mode, *pattern, *source, *body), span),
+            Expr::MapComp {
+                mode,
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => self.check_map_comp(ctx, ledger, (*mode, *pattern, *source, *key, *value), span),
             Expr::Map(entries) => self.check_map_expr(ctx, ledger, entries, span),
             Expr::Raw(base) => {
                 let value = self.expr(ctx, ledger, *base);

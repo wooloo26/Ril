@@ -270,6 +270,50 @@ impl Checker<'_> {
                     self.constrain_len_expr(dctx, dbm, target, *source);
                 }
             }
+            Expr::MapComp { source, .. } => {
+                // Duplicate keys collapse entries, so `0 <= len(out) <= len(source)`
+                // (plus `len(source) == 0 => len(out) == 0` and `len(source) >= 1 => len(out) >= 1`).
+                let src_len = dbm.fresh_temp();
+                dbm.add_le(Atom::Zero, src_len.clone(), 0);
+                if let Expr::Range {
+                    start: Some(lo_expr),
+                    end: Some(hi_expr),
+                    inclusive,
+                } = ast.expr(*source).value
+                {
+                    let lo_a = self.expr_to_atom(dctx, dbm, lo_expr);
+                    let hi_a = self.expr_to_atom(dctx, dbm, hi_expr);
+                    let bonus = i128::from(inclusive);
+                    if let (Some(lo_c), Some(hi_c)) = (dbm.exact(&lo_a), dbm.exact(&hi_a)) {
+                        let exact_len = (hi_c - lo_c + bonus).max(0);
+                        dbm.add_eq(src_len.clone(), Atom::Zero, exact_len);
+                    } else if dbm.entails_le(&hi_a, &lo_a, -bonus) {
+                        dbm.add_eq(src_len.clone(), Atom::Zero, 0);
+                    } else if dbm.entails_le(&lo_a, &hi_a, bonus) {
+                        if lo_a == Atom::Zero {
+                            dbm.add_eq(src_len.clone(), hi_a, bonus);
+                        } else {
+                            dbm.add_lin_le(
+                                &[(src_len.clone(), 1), (hi_a.clone(), -1), (lo_a.clone(), 1)],
+                                bonus,
+                            );
+                            dbm.add_lin_le(&[(src_len.clone(), -1), (hi_a, 1), (lo_a, -1)], -bonus);
+                        }
+                    } else if lo_a == Atom::Zero {
+                        dbm.add_le(hi_a, src_len.clone(), -bonus);
+                    } else {
+                        dbm.add_lin_le(&[(src_len.clone(), -1), (hi_a, 1), (lo_a, -1)], -bonus);
+                    }
+                } else {
+                    self.constrain_len_expr(dctx, dbm, &src_len, *source);
+                }
+                dbm.add_le(target.clone(), src_len.clone(), 0);
+                if dbm.entails_le(&src_len, &Atom::Zero, 0) {
+                    dbm.add_eq(target.clone(), Atom::Zero, 0);
+                } else if dbm.entails_le(&Atom::Zero, &src_len, -1) {
+                    dbm.add_le(Atom::Zero, target.clone(), -1);
+                }
+            }
             _ => {}
         }
     }

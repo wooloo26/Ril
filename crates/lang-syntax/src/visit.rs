@@ -470,6 +470,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             storage,
             pattern,
             iterable,
+            key,
             value,
         } => {
             if let Some(name) = name {
@@ -478,6 +479,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             v.visit_storage(ast, storage);
             v.visit_pattern(ast, *pattern);
             v.visit_expr(ast, *iterable);
+            v.visit_expr(ast, *key);
             v.visit_expr(ast, *value);
         }
         Expr::Array(items) | Expr::Tuple(items) => {
@@ -495,6 +497,19 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             v.visit_pattern(ast, *pattern);
             v.visit_expr(ast, *source);
             v.visit_expr(ast, *body);
+        }
+        Expr::MapComp {
+            mode: _,
+            mode_span: _,
+            pattern,
+            source,
+            key,
+            value,
+        } => {
+            v.visit_pattern(ast, *pattern);
+            v.visit_expr(ast, *source);
+            v.visit_expr(ast, *key);
+            v.visit_expr(ast, *value);
         }
         Expr::MappedTuple {
             pattern,
@@ -649,11 +664,13 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
             storage,
             pattern,
             iterable,
+            key,
             field,
         } => {
             v.visit_storage(ast, storage);
             v.visit_pattern(ast, *pattern);
             v.visit_expr(ast, *iterable);
+            v.visit_expr(ast, *key);
             v.visit_ty(ast, *field);
         }
         Type::MappedTuple {

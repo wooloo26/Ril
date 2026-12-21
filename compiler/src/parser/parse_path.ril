@@ -165,6 +165,68 @@ fn is_mapped_storage_stop(idx: int) @Parser -> bool {
     }
 }
 
+pkg fn parse_mapped_record_storage() @Parser -> new !<Storage, Diagnostic> {
+    let (has_slot_kw, variable, keyword_span) = match {
+        State::eat_kind(Kind::Keyword(Kw::Var)) -> (true, true, Some(State::last_span()))
+        State::eat_kind(Kind::Keyword(Kw::Let)) -> (true, false, Some(State::last_span()))
+        _ -> (false, false, None)
+    }
+    let modes = State::storage_modes()
+    let (mode, mode_span) = State::parse_mode_spanned(modes)
+    if mode != Mode::Plain || !is_mapped_mode_ident() {
+        return finish(mode, None, None, mode_span)
+    }
+    let e1_start = State::cur_span()
+    let e1 = parse_mapped_mode_expr()?
+    if State::is_text(":") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::join_last(e1_start),
+            "mapped record key must be parenthesized as '(key): ...'",
+        ))
+    }
+    if has_slot_kw {
+        return finish(mode, None, Some(e1), mode_span)
+    }
+    let (m2, ms2) = State::parse_mode_spanned(modes)
+    if m2 != Mode::Plain {
+        return finish(m2, Some(e1), None, ms2)
+    }
+    if is_mapped_mode_ident() {
+        let e2_start = State::cur_span()
+        let e2 = parse_mapped_mode_expr()?
+        if State::is_text(":") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::join_last(e2_start),
+                "mapped record key must be parenthesized as '(key): ...'",
+            ))
+        }
+        return finish(mode, Some(e1), Some(e2), mode_span)
+    }
+    finish(mode, None, Some(e1), mode_span)
+where
+    fn finish(
+        mode: Mode,
+        slot_expr: ?ExprId,
+        access_expr: ?ExprId,
+        mode_span: ?Span,
+    ) -> new !<Storage, Diagnostic> {
+        Ok(Storage::(.{
+            variable,
+            mode,
+            slot_path: None,
+            mode_path: None,
+            slot_expr,
+            access_expr,
+            bind_slot: false,
+            bind_mode: false,
+            keyword_span,
+            mode_span,
+        }))
+    }
+}
+
 pkg fn parse_mapped_field_storage() @Parser -> new !<Storage, Diagnostic> {
     let let_span = if State::eat_kind(Kind::Keyword(Kw::Let)) {
         Some(State::last_span())

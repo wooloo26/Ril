@@ -398,6 +398,13 @@ fn walk_expr(
             walk_expr(ctx, env, *source, in_loop, false);
             walk_expr(ctx, env, *body, true, false);
         }
+        Expr::MapComp {
+            source, key, value, ..
+        } => {
+            walk_expr(ctx, env, *source, in_loop, false);
+            walk_expr(ctx, env, *key, true, false);
+            walk_expr(ctx, env, *value, true, false);
+        }
         Expr::RecurJump { args } => {
             for arg in args {
                 walk_expr(ctx, env, arg.value, in_loop, false);

@@ -360,9 +360,19 @@ impl Parser<'_> {
         self.skip_lines();
         if self.at_in_let_clause() {
             let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+            self.skip_lines();
+            self.require("->")?;
+            self.skip_lines();
+            let storage = self.parse_mapped_record_storage()?;
+            self.skip_lines();
+            self.open("(", ")", Layout::List)?;
+            self.skip_lines();
+            let key = self.expr()?;
+            self.skip_lines();
+            self.close(")")?;
+            self.skip_lines();
             self.require(":")?;
             self.skip_lines();
-            let storage = self.storage(false)?;
             let value = self.expr()?;
             self.skip_lines();
             self.close("}")?;
@@ -371,6 +381,7 @@ impl Parser<'_> {
                 storage,
                 pattern,
                 iterable,
+                key,
                 value,
             });
         }
@@ -422,17 +433,33 @@ impl Parser<'_> {
             Expr::Array(Vec::new())
         } else if self.at_in_let_clause() {
             let (mode, mode_span, pattern, source) = self.parse_in_let_clause(true)?;
-            self.require(":")?;
             self.skip_lines();
-            let body = self.expr()?;
+            self.require("->")?;
             self.skip_lines();
-            self.close("]")?;
-            Expr::ArrayComp {
-                mode,
-                mode_span,
-                pattern,
-                source,
-                body,
+            let first = self.expr()?;
+            self.skip_lines();
+            if self.eat(":") {
+                self.skip_lines();
+                let value = self.expr()?;
+                self.skip_lines();
+                self.close("]")?;
+                Expr::MapComp {
+                    mode,
+                    mode_span,
+                    pattern,
+                    source,
+                    key: first,
+                    value,
+                }
+            } else {
+                self.close("]")?;
+                Expr::ArrayComp {
+                    mode,
+                    mode_span,
+                    pattern,
+                    source,
+                    body: first,
+                }
             }
         } else {
             let first = self.expr()?;

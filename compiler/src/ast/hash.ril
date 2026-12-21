@@ -719,11 +719,12 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
                 None -> mix(mut h, 0)
             }
         }
-        TypeNode::Mapped(st, pat, iter, field) -> {
+        TypeNode::Mapped(st, pat, iter, key, field) -> {
             mix(mut h, 13)
             hash_storage(ast, mut h, st)
             hash_pat(ast, mut h, pat)
             hash_expr(ast, mut h, iter)
+            hash_expr(ast, mut h, key)
             hash_ty(ast, mut h, field)
         }
         TypeNode::MappedTuple(st, pat, iter, elem) -> {
@@ -1006,12 +1007,13 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             }
             hash_opt_expr(ast, mut h, spread)
         }
-        Expr::MappedRecord(name, st, pat, iter, val) -> {
+        Expr::MappedRecord(name, st, pat, iter, key, val) -> {
             mix(mut h, 21)
             hash_opt_path(ast, mut h, name)
             hash_storage(ast, mut h, st)
             hash_pat(ast, mut h, pat)
             hash_expr(ast, mut h, iter)
+            hash_expr(ast, mut h, key)
             hash_expr(ast, mut h, val)
         }
         Expr::ArrayExpr(xs) -> {
@@ -1024,6 +1026,14 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             hash_pat(ast, mut h, pat)
             hash_expr(ast, mut h, source)
             hash_expr(ast, mut h, body)
+        }
+        Expr::MapComp(mode, _, pat, source, key, val) -> {
+            mix(mut h, 40)
+            mix_mode(mut h, mode)
+            hash_pat(ast, mut h, pat)
+            hash_expr(ast, mut h, source)
+            hash_expr(ast, mut h, key)
+            hash_expr(ast, mut h, val)
         }
         Expr::TupleExpr(xs) -> {
             mix(mut h, 23)

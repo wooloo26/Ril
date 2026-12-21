@@ -230,7 +230,8 @@ impl Parser<'_> {
                 self.skip_lines();
                 if self.at_in_let_clause() {
                     let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
-                    self.require(":")?;
+                    self.skip_lines();
+                    self.require("->")?;
                     self.skip_lines();
                     let value = self.expr()?;
                     self.skip_lines();

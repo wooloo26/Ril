@@ -192,18 +192,18 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(let f, chosen): f.slot f.access T.(f.key) }>
+    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.(f.key) }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]>
 meta let _ = Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
 
 -- @case invalid_mapped_record_field_label compile-fail E0815
-type Invalid = .{ in(let key, ["where"]): int }
+type Invalid = .{ in(let key, ["where"]) -> (key): int }
 -- ^ E0815
 
 -- @case duplicate_mapped_record_field_label compile-fail E0210
-type Invalid = .{ in(let key, ["key", "key"]): int }
+type Invalid = .{ in(let key, ["key", "key"]) -> (key): int }
 -- ^ E0210
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
@@ -392,7 +392,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(let f, chosen): f.slot f.access T.(f.key) }>
+    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.(f.key) }>
 }
 type Box = \T -> <.{ value: T }>
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -514,7 +514,7 @@ type IsDirectThunk = \F -> match <F> {
 
 type JoinOut = \T: .{ .. } -> {
     let keys = Meta::field_keys(<T>)
-    <.{ in(let k, keys): ReturnOf<T.(k)> }>
+    <.{ in(let k, keys) -> (k): ReturnOf<T.(k)> }>
 }
 
 type OkOf = \F -> match <F> {
@@ -524,7 +524,7 @@ type OkOf = \F -> match <F> {
 
 type TryJoinOut = \T: .{ .. } -> {
     let keys = Meta::field_keys(<T>)
-    <.{ in(let k, keys): OkOf<T.(k)> }>
+    <.{ in(let k, keys) -> (k): OkOf<T.(k)> }>
 }
 
 type Tasks = .{
@@ -745,11 +745,11 @@ fn main() -> () {
 type Point = .{ x: int, y: int }
 
 fn make_zero_point() -> new Point {
-    Point.{ in(let f, Meta::fields(<Point>)): if f.key == "x" { 10 } else { 20 } }
+    Point.{ in(let f, Meta::fields(<Point>)) -> (f.key): if f.key == "x" { 10 } else { 20 } }
 }
 
 fn make_anon_mapped() -> new .{ a: str, b: str } {
-    .{ in(let k, ["a", "b"]): "val:{k}" }
+    .{ in(let k, ["a", "b"]) -> (k): "val:{k}" }
 }
 
 fn main() -> () {
@@ -760,9 +760,9 @@ fn main() -> () {
 }
 
 -- @case mapped_tuple_type_and_value_synthesis run-pass
-type Triple = (in(let _, 0..3): int)
-type Empty = (in(let _, 0..0): int)
-type Mirrored<T |> Meta::TupleTarget> = (in(let i, 0..Meta::tuple_len(<T>)): T.(i))
+type Triple = (in(let _, 0..3) -> int)
+type Empty = (in(let _, 0..0) -> int)
+type Mirrored<T |> Meta::TupleTarget> = (in(let i, 0..Meta::tuple_len(<T>)) -> T.(i))
 
 meta let _ = Meta::assert(<Triple> == <(int, int, int)>)
 meta let _ = Meta::assert(<Empty> == <()>)
@@ -770,11 +770,11 @@ meta let _ = Meta::assert(<Mirrored<(int, str)>> == <(int, str)>)
 meta let _ = Meta::assert(<Mirrored<()>> == <()>)
 
 fn make_triple(base: int) -> new Triple {
-    (in(let i, 0..3): base + i)
+    (in(let i, 0..3) -> base + i)
 }
 
 fn make_empty() -> Empty {
-    (in(let i, 0..0): i)
+    (in(let i, 0..0) -> i)
 }
 
 fn main() -> () {
@@ -785,12 +785,12 @@ fn main() -> () {
 }
 
 -- @case mapped_tuple_single_element_type_rejected_e0312 compile-fail E0312
-type Bad = (in(let _, 0..1): int)
+type Bad = (in(let _, 0..1) -> int)
 --         ^ E0312
 
 -- @case mapped_tuple_single_element_value_rejected_e0312 compile-fail E0312
 fn bad() -> () {
-    let _ = (in(let i, 0..1): i)
+    let _ = (in(let i, 0..1) -> i)
     --      ^ E0312
 }
 
@@ -958,7 +958,7 @@ meta fn split_lines_nonempty(s: str) -> []str {
 }
 
 meta let ROUTE_KEYS = split_lines_nonempty(ROUTES)
-type RouteTable = .{ in(let k, ROUTE_KEYS): int }
+type RouteTable = .{ in(let k, ROUTE_KEYS) -> (k): int }
 
 fn main() -> () {
     -- Default type is `str`, not `Ty::Literal`, so array literal unifies cleanly:
@@ -1155,7 +1155,7 @@ fn bad_lit<T: "GET" | "POST">(s: str) -> T {
 
 -- @case mapped_record_requires_string_key_e0341 compile-fail E0341
 fn bad() -> () {
-    let _ = .{ in(let k, [1, 2]): k }
+    let _ = .{ in(let k, [1, 2]) -> (k): k }
 }
 
 -- @case meta_fn_forbids_effects_e0813 compile-fail E0813
@@ -1188,4 +1188,21 @@ fn main() -> () {
     assert(b == Some(Point.{ x: 1, y: 2 }))
     let p = check_guard(Point.{ x: 3, y: 4 })
     assert(p.x == 3 && p.y == 4)
+}
+
+-- @case explicit_key_mapped_record_renaming_ranges_and_meta_map_comp run-pass
+type User = .{ var id: int, name: str }
+type Renamed<T: .{ .. }> = .{ in(let f, Meta::fields(<T>)) -> f.slot ("raw_{f.key}"): T.(f.key) }
+type Indexed = .{ in(let i, 0..3) -> ("f{i}"): int }
+meta let _ = Meta::assert(<Renamed<User>> == <.{ var raw_id: int, raw_name: str }>)
+meta let _ = Meta::assert(<Indexed> == <.{ f0: int, f1: int, f2: int }>)
+meta let STATIC_MAP: [int: int] = [in(let i, 0..4) -> i % 2: i * 10]
+meta let _ = Meta::assert(len(STATIC_MAP) == 2 && STATIC_MAP?[0] == Some(20) && STATIC_MAP?[1] == Some(30))
+
+fn main() -> () {
+    let idx: Indexed = .{ in(let i, 0..3) -> ("f{i}"): i * 10 }
+    assert(idx.f0 == 0 && idx.f1 == 10 && idx.f2 == 20)
+    let u = User.{ id: 7, name: "ada" }
+    let r: Renamed<User> = .{ in(let f, Meta::fields(<User>)) -> ("raw_{f.key}"): u.(f.key) }
+    assert(r.raw_id == 7 && r.raw_name == "ada")
 }

@@ -65,7 +65,7 @@ pub(super) struct StaticFold {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MappedKind {
-    Record,
+    Record { key: ExprId },
     Tuple,
 }
 
@@ -109,6 +109,7 @@ pub struct MappedIterationOverlay {
     pub packed_tuple_patterns: HashSet<Span>,
     pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub bound_statics: BTreeMap<DefinitionId, Value>,
+    pub static_values: HashMap<Span, Value>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -250,6 +251,65 @@ impl TypedProgram {
         None
     }
 
+    pub fn eval_mapped_record_items(
+        &self,
+        span: Span,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<Vec<(String, Value)>, Diagnostic> {
+        if let Some(plan) = self.staging.static_mapped.get(&span)
+            && let MappedKind::Record { key: key_expr } = plan.kind
+        {
+            let caller = realize_override(&plan.caller, statics, types);
+            let mut checker = self.static_checker();
+            let items = checker
+                .eval_static_iterable_raw(&caller, plan.iterable, span)
+                .map_err(|failure| failure.diagnostic(span))?;
+            let key_span = checker.ast(caller.ctx.file).expr(key_expr).span;
+            let mut seen = HashSet::new();
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let mut local = caller.clone();
+                local.ctx.phase = Phase::MetaValue;
+                checker.map_static_bindings(&mut local, plan.pattern, &item);
+                let key_val = checker
+                    .evaluate_static(&local, key_expr)
+                    .map_err(|failure| failure.diagnostic(key_span))?;
+                let Value::Str(key) = key_val else {
+                    return Err(Diagnostic::error(
+                        Code::E0341,
+                        key_span,
+                        "mapped record key must evaluate to 'str'",
+                    ));
+                };
+                if lang_syntax::lexer::word_kind(&key) != Some(lang_syntax::lexer::Word::Value) {
+                    return Err(Diagnostic::error(
+                        Code::E0815,
+                        key_span,
+                        "mapped record key is not a valid field label",
+                    ));
+                }
+                if !seen.insert(key.clone()) {
+                    return Err(Diagnostic::error(
+                        Code::E0210,
+                        key_span,
+                        "duplicate mapped record field",
+                    ));
+                }
+                out.push((key, item));
+            }
+            return Ok(out);
+        }
+        if let Some(entries) = self.staging.concrete_mapped_records.get(&span) {
+            return Ok(entries.clone());
+        }
+        Err(Diagnostic::error(
+            Code::E0814,
+            span,
+            "unresolved mapped record expression",
+        ))
+    }
+
     pub fn eval_mapped_items(
         &self,
         span: Span,
@@ -257,49 +317,17 @@ impl TypedProgram {
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<Vec<Value>, Diagnostic> {
         if let Some(plan) = self.staging.static_mapped.get(&span) {
-            let caller = realize_override(&plan.caller, statics, types);
-            let mut checker = self.static_checker();
-            let items = checker
-                .eval_static_iterable_raw(&caller, plan.iterable, span)
-                .map_err(|failure| failure.diagnostic(span))?;
             match plan.kind {
-                MappedKind::Record => {
-                    let mut seen = HashSet::new();
-                    for item in &items {
-                        let key = match item {
-                            Value::Str(k) => Some(k.as_str()),
-                            Value::Record(rec) => match rec.get("key") {
-                                Some(Value::Str(k)) => Some(k.as_str()),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        let Some(key) = key else {
-                            return Err(Diagnostic::error(
-                                Code::E0341,
-                                span,
-                                "mapped record coordinate has the wrong shape",
-                            ));
-                        };
-                        if lang_syntax::lexer::word_kind(key)
-                            != Some(lang_syntax::lexer::Word::Value)
-                        {
-                            return Err(Diagnostic::error(
-                                Code::E0815,
-                                span,
-                                "mapped record key is not a valid field label",
-                            ));
-                        }
-                        if !seen.insert(key.to_owned()) {
-                            return Err(Diagnostic::error(
-                                Code::E0210,
-                                span,
-                                "duplicate mapped record field",
-                            ));
-                        }
-                    }
+                MappedKind::Record { .. } => {
+                    let entries = self.eval_mapped_record_items(span, statics, types)?;
+                    return Ok(entries.into_iter().map(|(_, item)| item).collect());
                 }
                 MappedKind::Tuple => {
+                    let caller = realize_override(&plan.caller, statics, types);
+                    let mut checker = self.static_checker();
+                    let items = checker
+                        .eval_static_iterable_raw(&caller, plan.iterable, span)
+                        .map_err(|failure| failure.diagnostic(span))?;
                     if items.len() == 1 {
                         return Err(Diagnostic::error(
                             Code::E0312,
@@ -307,9 +335,9 @@ impl TypedProgram {
                             "single-element tuple is not allowed; mapped tuple produced 1 element",
                         ));
                     }
+                    return Ok(items);
                 }
             }
-            return Ok(items);
         }
         if let Some(items) = self.staging.concrete_mapped.get(&span) {
             return Ok(items.clone());
@@ -473,7 +501,7 @@ impl TypedProgram {
         }
         // Clear per-span caches in the body before re-checking so this iteration's results win.
         match plan.kind {
-            MappedKind::Record | MappedKind::Tuple => {
+            MappedKind::Record { .. } | MappedKind::Tuple => {
                 let _ = checker.expr(&mut env, plan.body, None);
             }
         }
@@ -508,6 +536,7 @@ impl TypedProgram {
             packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
             rest_pattern_skipped,
             bound_statics: bound.into_iter().collect(),
+            static_values: checker.staging.static_values.into_local(),
         }
     }
 
@@ -668,6 +697,7 @@ impl TypedProgram {
             packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
             rest_pattern_skipped,
             bound_statics: bound,
+            static_values: checker.staging.static_values.into_local(),
         })
     }
 

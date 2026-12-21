@@ -193,10 +193,11 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(Type::Unit);
         }
-        // Check for type-level tuple comprehension `(in(let pat, iter): Elem)` before `has_expr_op` prescan.
+        // Check for type-level tuple comprehension `(in(let pat, iter) -> Elem)` before `has_expr_op` prescan.
         if !pattern && self.at_in_let_clause() {
             let (_, _, pat, iterable) = self.parse_in_let_clause(false)?;
-            self.require(":")?;
+            self.skip_lines();
+            self.require("->")?;
             self.skip_lines();
             let mapped_storage = self.parse_mapped_field_storage()?;
             let elem = self.ty()?;

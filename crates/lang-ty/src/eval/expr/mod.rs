@@ -500,14 +500,16 @@ impl Checker<'_> {
             Expr::MappedRecord {
                 pattern,
                 iterable,
+                key,
                 value,
                 ..
             } => self.eval_mapped_record(
                 env,
                 slots,
-                crate::expr::MappedSpec {
+                crate::expr::MappedRecordSpec {
                     pattern: *pattern,
                     iterable: *iterable,
+                    key: *key,
                     value: *value,
                 },
                 span,
@@ -654,6 +656,53 @@ impl Checker<'_> {
                     out.push(res?);
                 }
                 Ok(Value::Array(out))
+            }
+            Expr::MapComp {
+                mode,
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => {
+                let items = self.eval_in_source_items(env, slots, *source, fuel)?;
+                let outer_keys: std::collections::HashSet<_> =
+                    slots.locals.keys().copied().collect();
+                let mut map: Vec<(Value, Value)> = Vec::new();
+                for item in items {
+                    fuel.step(span)?;
+                    let mut local = env.clone();
+                    if !self.bind_pattern_value(
+                        &mut local,
+                        slots,
+                        *pattern,
+                        &(item, None),
+                        *mode,
+                    )? {
+                        slots.locals.retain(|k, _| outer_keys.contains(k));
+                        return Err(defect(span, "irrefutable 'in(let ...)' pattern failed"));
+                    }
+                    let k_res = self.evaluate(&mut local, slots, *key, fuel);
+                    let k_val = match k_res {
+                        Ok(v) => v,
+                        Err(e) => {
+                            slots.locals.retain(|k, _| outer_keys.contains(k));
+                            return Err(e);
+                        }
+                    };
+                    let v_res = self.evaluate(&mut local, slots, *value, fuel);
+                    slots.locals.retain(|k, _| outer_keys.contains(k));
+                    let v_val = v_res?;
+                    if let Some((_, slot)) = map
+                        .iter_mut()
+                        .find(|(stored, _)| ieee_equal(stored, &k_val))
+                    {
+                        *slot = v_val;
+                    } else {
+                        map.push((k_val, v_val));
+                    }
+                }
+                Ok(Value::Map(map))
             }
             Expr::Map(entries) => {
                 let mut map = Vec::new();

@@ -89,12 +89,18 @@ impl Walk<'_> {
                 storage,
                 pattern,
                 iterable,
+                key,
                 field,
             } => {
+                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
                 self.expr(*iterable);
+                self.in_type_expr = prev_in_ty;
                 self.frames.push(Frame::default());
                 self.bind_pattern(*pattern, false);
                 self.storage(storage);
+                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                self.expr(*key);
+                self.in_type_expr = prev_in_ty;
                 self.ty(*field);
                 self.frames.pop();
             }
@@ -104,7 +110,9 @@ impl Walk<'_> {
                 iterable,
                 elem,
             } => {
+                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
                 self.expr(*iterable);
+                self.in_type_expr = prev_in_ty;
                 self.frames.push(Frame::default());
                 self.bind_pattern(*pattern, false);
                 self.storage(storage);

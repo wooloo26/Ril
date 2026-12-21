@@ -442,4 +442,19 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
         "}}",
     ])
     Testing::eq(fmt_idempotent(long_recur), expected_long_recur)
+
+    let unified_comps = lines([
+        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.(f.key) }}",
+        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.(f.key) }}",
+        "type PlainMap<K> = .{{ in(let k, K) -> (k): int }}",
+        "type Tup<K> = (in(let k, K) -> int)",
+        "fn comps(xs: []int) -> () {{",
+        "    let a = [in(let x, xs) -> x + 1]",
+        "    let m = [in(let x, xs) -> x: x * 2]",
+        "    let r = .{{ in(let k, [\"a\", \"b\"]) -> (k): 1 }}",
+        "    let t = (in(let x, [1, 2]) -> x)",
+        "    let _ = (a, m, r, t)",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(unified_comps), unified_comps)
 }

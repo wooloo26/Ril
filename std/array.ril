@@ -605,7 +605,7 @@ pub fn each_indexed<T>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> ()) -> 
 
 -- Builds a new array of length `n` by calling `f(i)` for each `i` in `0..n`.
 pub fn build<T>(n |> Core::Nat, via f: fn(0..n) @& -> T) -> new [n]T {
-    [in(let i, 0..n): f(i)]
+    [in(let i, 0..n) -> f(i)]
 }
 
 -- Splits `xs` into `(matching, rest)` preserving element order in each partition.

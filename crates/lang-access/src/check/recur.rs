@@ -505,6 +505,13 @@ impl Analyzer<'_> {
                     expr_has_transfer_or_recur(ast, *source)
                         || expr_has_transfer_or_recur(ast, *body)
                 }
+                Expr::MapComp {
+                    source, key, value, ..
+                } => {
+                    expr_has_transfer_or_recur(ast, *source)
+                        || expr_has_transfer_or_recur(ast, *key)
+                        || expr_has_transfer_or_recur(ast, *value)
+                }
                 Expr::Map(entries) => entries.iter().any(|&(k, v)| {
                     expr_has_transfer_or_recur(ast, k) || expr_has_transfer_or_recur(ast, v)
                 }),
@@ -1396,7 +1403,14 @@ impl Analyzer<'_> {
         parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
         span: Span,
     ) -> Datum {
-        self.check_in_generator(ctx, ledger, parts, span, false)
+        let (mode, pattern, source, body) = parts;
+        self.check_in_generator(
+            ctx,
+            ledger,
+            (mode, pattern, source),
+            InGenKind::Unit(body),
+            span,
+        )
     }
 
     #[inline(never)]
@@ -1407,20 +1421,49 @@ impl Analyzer<'_> {
         parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
         span: Span,
     ) -> Datum {
-        self.check_in_generator(ctx, ledger, parts, span, true)
+        let (mode, pattern, source, body) = parts;
+        self.check_in_generator(
+            ctx,
+            ledger,
+            (mode, pattern, source),
+            InGenKind::Array(body),
+            span,
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn check_map_comp(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId, ExprId),
+        span: Span,
+    ) -> Datum {
+        let (mode, pattern, source, key, value) = parts;
+        self.check_in_generator(
+            ctx,
+            ledger,
+            (mode, pattern, source),
+            InGenKind::Map { key, value },
+            span,
+        )
     }
 
     fn check_in_generator(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
-        (mode, pattern, source, body): (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
+        (mode, pattern, source): (Mode, lang_syntax::syntax::PatternId, ExprId),
+        gen_kind: InGenKind,
         span: Span,
-        collect: bool,
     ) -> Datum {
         let ast = self.ast(ctx.file);
         let source_span = ast.expr(source).span;
-        let body_span = ast.expr(body).span;
+        let body_span = match gen_kind {
+            InGenKind::Unit(body) | InGenKind::Array(body) => ast.expr(body).span,
+            InGenKind::Map { key, value } => ast.expr(key).span.join(ast.expr(value).span),
+        };
+        let collect = !matches!(gen_kind, InGenKind::Unit(_));
         let (is_range, source_datum) =
             if let Expr::Range { start, end, .. } = ast.expr(source).value {
                 if let Some(s) = start {
@@ -1539,7 +1582,24 @@ impl Analyzer<'_> {
                 })
         };
 
-        let elem_is_linear = collect && self.program.is_must_consume(self.ty(body_span));
+        let elem_is_linear = match gen_kind {
+            InGenKind::Array(_) => self.program.is_must_consume(self.ty(body_span)),
+            InGenKind::Map { key, value } => {
+                let key_span = ast.expr(key).span;
+                let val_span = ast.expr(value).span;
+                if self.program.is_must_consume(self.ty(key_span))
+                    || self.program.is_must_consume(self.ty(val_span))
+                {
+                    self.error(
+                        Code::E0625,
+                        span,
+                        "map comprehension cannot produce must-consume keys or values; use Map::replace in a recur loop",
+                    );
+                }
+                false
+            }
+            InGenKind::Unit(_) => false,
+        };
         let elem_access = if collect {
             self.member_schema(span, &Coordinate::Dynamic).0
         } else {
@@ -1593,10 +1653,28 @@ impl Analyzer<'_> {
                 bound_elem,
                 BindingSite::Declaration,
             );
-            let mut iter_val = if local.reachable {
-                self.expr(&mut local, &mut inside, body)
-            } else {
-                Datum::default()
+            let (mut iter_val, mut map_key_val) = match gen_kind {
+                InGenKind::Unit(body) | InGenKind::Array(body) => {
+                    let v = if local.reachable {
+                        self.expr(&mut local, &mut inside, body)
+                    } else {
+                        Datum::default()
+                    };
+                    (v, Datum::default())
+                }
+                InGenKind::Map { key, value } => {
+                    let k = if local.reachable {
+                        self.expr(&mut local, &mut inside, key)
+                    } else {
+                        Datum::default()
+                    };
+                    let v = if local.reachable && !inside.no_continuation {
+                        self.expr(&mut local, &mut inside, value)
+                    } else {
+                        Datum::default()
+                    };
+                    (v, k)
+                }
             };
             let ret_start = ctx.return_values.len();
             ctx.return_values
@@ -1613,16 +1691,40 @@ impl Analyzer<'_> {
                     }
                     inside.forget_result_samples(&iter_samples);
                 }
-                if collect {
-                    if elem_is_linear {
-                        self.consume_linear(&local, &mut inside, &mut iter_val);
+                match gen_kind {
+                    InGenKind::Unit(_) => {}
+                    InGenKind::Array(_) => {
+                        if elem_is_linear {
+                            self.consume_linear(&local, &mut inside, &mut iter_val);
+                        }
+                        let received =
+                            self.receive_member(&local, &inside, iter_val, elem_access, body_span);
+                        let slot = acc_datum.members.entry(Coordinate::Dynamic).or_default();
+                        *slot = std::mem::take(slot).joined(received);
+                        if elem_is_linear && acc_datum.all_linear().is_empty() {
+                            inside.record_linear(&mut acc_datum, span, true);
+                        }
                     }
-                    let received =
-                        self.receive_member(&local, &inside, iter_val, elem_access, body_span);
-                    let slot = acc_datum.members.entry(Coordinate::Dynamic).or_default();
-                    *slot = std::mem::take(slot).joined(received);
-                    if elem_is_linear && acc_datum.all_linear().is_empty() {
-                        inside.record_linear(&mut acc_datum, span, true);
+                    InGenKind::Map { key, value } => {
+                        let key_span = ast.expr(key).span;
+                        let val_span = ast.expr(value).span;
+                        // Duplicate keys may overwrite earlier entries, so uninspected fallible
+                        // keys or values cannot hide inside the resulting map (`E0720`).
+                        map_key_val.forget_results();
+                        iter_val.forget_results();
+                        let received_k = self.receive_member(
+                            &local,
+                            &inside,
+                            map_key_val,
+                            Access::Immutable,
+                            key_span,
+                        );
+                        let kslot = acc_datum.members.entry(Coordinate::MapKey).or_default();
+                        *kslot = std::mem::take(kslot).joined(received_k);
+                        let received_v =
+                            self.receive_member(&local, &inside, iter_val, elem_access, val_span);
+                        let vslot = acc_datum.members.entry(Coordinate::Dynamic).or_default();
+                        *vslot = std::mem::take(vslot).joined(received_v);
                     }
                 }
                 last_body_exit = Some((*inside).clone());
@@ -1669,4 +1771,11 @@ impl Analyzer<'_> {
             Datum::default()
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum InGenKind {
+    Unit(ExprId),
+    Array(ExprId),
+    Map { key: ExprId, value: ExprId },
 }

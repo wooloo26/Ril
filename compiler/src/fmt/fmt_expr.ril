@@ -44,6 +44,7 @@ let type MappedRecSpec(.{
     storage: Storage,
     pattern: PatternId,
     iterable: ExprId,
+    key: ExprId,
     value: ExprId,
 })
 
@@ -153,8 +154,17 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             storage,
             pattern,
             iterable,
+            key,
             value,
-        ) -> print_mapped_record_expr(MappedRecSpec::(.{ name, storage, pattern, iterable, value }))
+        ) ->
+            print_mapped_record_expr(MappedRecSpec::(.{
+                name,
+                storage,
+                pattern,
+                iterable,
+                key,
+                value,
+            }))
         Expr::ArrayExpr(items) -> {
             let docs = print_expr_items(items)
             Context::delimited_list("[", "]", ref docs, (sp.start, sp.end))
@@ -168,8 +178,24 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Array::push(mut parts, Pat::print_pattern(pattern))
             Array::push(mut parts, Context::text(", "))
             Array::push(mut parts, print_expr(source))
-            Array::push(mut parts, Context::text("): "))
+            Array::push(mut parts, Context::text(") -> "))
             Array::push(mut parts, print_expr(body))
+            Array::push(mut parts, Context::text("]"))
+            Context::concat(ref parts)
+        }
+        Expr::MapComp(mode, _, pattern, source, key, value) -> {
+            let mut parts: []DocId = [Context::text("[in(let ")]
+            if let Some(m) = Ids::mode_as_str(mode) {
+                Array::push(mut parts, Context::text(m))
+                Array::push(mut parts, Context::text(" "))
+            }
+            Array::push(mut parts, Pat::print_pattern(pattern))
+            Array::push(mut parts, Context::text(", "))
+            Array::push(mut parts, print_expr(source))
+            Array::push(mut parts, Context::text(") -> "))
+            Array::push(mut parts, print_expr(key))
+            Array::push(mut parts, Context::text(": "))
+            Array::push(mut parts, print_expr(value))
             Array::push(mut parts, Context::text("]"))
             Context::concat(ref parts)
         }
@@ -182,7 +208,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             let pat = Pat::print_pattern(pattern)
             let sep = Context::text(", ")
             let it = print_expr(iterable)
-            let rb = Context::text("): ")
+            let rb = Context::text(") -> ")
             let v = print_expr(value)
             let c = Context::text(")")
             Context::concat([o, pat, sep, it, rb, v, c])
@@ -502,11 +528,14 @@ fn print_mapped_record_expr(spec: MappedRecSpec) @Fmt -> DocId {
     let pat = Pat::print_pattern(spec.pattern)
     let sep = Context::text(", ")
     let it = print_expr(spec.iterable)
-    let rb = Context::text("): ")
+    let rb = Context::text(") -> ")
     let st = Ty::print_storage(spec.storage, true)
+    let lp = Context::text("(")
+    let k = print_expr(spec.key)
+    let rc = Context::text("): ")
     let v = print_expr(spec.value)
     let c = Context::text(" }}")
-    Context::concat([prefix, o, pat, sep, it, rb, st, v, c])
+    Context::concat([prefix, o, pat, sep, it, rb, st, lp, k, rc, v, c])
 }
 
 fn print_expr_items(via items: []ExprId) @Fmt -> new []SpannedDoc {

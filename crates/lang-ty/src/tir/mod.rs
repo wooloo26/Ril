@@ -327,6 +327,12 @@ pub enum TirExpr {
         body: TirExprId,
         elem_is_f64: bool,
     },
+    MapComp {
+        source: TirInSource,
+        pattern: TirPatId,
+        key: TirExprId,
+        value: TirExprId,
+    },
     Map(Vec<(TirExprId, TirExprId)>),
     Range {
         start: Option<TirExprId>,
