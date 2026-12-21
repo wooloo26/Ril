@@ -217,14 +217,16 @@ where
     }
 }
 
--- Validates all `ebnf` code blocks across the document set (EBNF001-EBNF003).
+-- Validates all `ebnf` code blocks across the document set (EBNF001-EBNF004).
 pub fn check_grammar(
     blocks: []Diag::CodeBlock,
     externals: Set<str>,
     notation_sections: Set<str>,
+    roots: Set<str>,
 ) @Diag::Report -> () {
     let mut all_prods: []Production = []
     let mut defs: [str: (str, int)] = [:]
+    let mut edges: [str: []str] = [:]
 
     recur 0..len(blocks) as bi {
         let block = blocks[bi]
@@ -248,6 +250,7 @@ pub fn check_grammar(
                 )
             }
             defs[prod.name] = (block.path, prod.line)
+            edges[prod.name] = [in(let r, prod.refs) -> r.name]
             Array::push(mut all_prods, prod)
             recur(pi + 1)
         }
@@ -271,5 +274,40 @@ pub fn check_grammar(
             recur(ri + 1)
         }
         recur(pi + 1)
+    }
+
+    if len(roots) > 0 && len(ref all_prods) > 0 {
+        let mut reachable: Set<str> = Set::empty<str>()
+        let mut queue: []str = []
+        recur in(let root_name, roots) {
+            if defs?[root_name] != None && !in(root_name, ref reachable) {
+                Set::insert(mut reachable, root_name)
+                Array::push(mut queue, root_name)
+            }
+        }
+        recur @diverge {
+            if let Some(cur) = Array::pop(mut queue) {
+                if let Some(nexts) = edges?[cur] {
+                    recur in(let nxt, nexts) {
+                        if defs?[nxt] != None && !in(nxt, ref reachable) {
+                            Set::insert(mut reachable, nxt)
+                            Array::push(mut queue, nxt)
+                        }
+                    }
+                }
+                recur()
+            }
+        }
+        recur in(let prod, ref all_prods) {
+            if !in(prod.name, ref reachable) {
+                Diag::emit(
+                    prod.path,
+                    prod.line,
+                    1,
+                    "EBNF004",
+                    "unreachable grammar production {prod.name} (not reachable from configured roots)",
+                )
+            }
+        }
     }
 }

@@ -4,6 +4,9 @@
 # or resolve metavariables such as A and B against the language grammar.
 notation-sections = ["Grammar Notation"]
 
+# Entry productions from which every normative EBNF production must be reachable (EBNF004).
+roots = ["SourceFile", "LineComment"]
+
 [externals]
 SourceChar = "Source character category: SPEC Character Set and Encoding / Comments"
 Newline = "Line ending: SPEC Grammar Notation / Whitespace and Layout Rules"

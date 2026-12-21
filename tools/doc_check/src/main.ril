@@ -1,4 +1,4 @@
--- Pure-Ril Markdown and EBNF documentation validator (IO001, MD001-MD004, EBNF001-EBNF003).
+-- Pure-Ril Markdown and EBNF documentation validator (IO001, MD001-MD004, EBNF001-EBNF004).
 
 use std/cli
 use std/env
@@ -41,7 +41,7 @@ fn find_root(start: str) @Fs::Read -> str {
     }
 }
 
-fn load_doc_check_config(root: str) @Fs::Read -> new !<(Set<str>, Set<str>), str> {
+fn load_doc_check_config(root: str) @Fs::Read -> new !<(Set<str>, Set<str>, Set<str>), str> {
     let cfg_path = Path::join(root, "doc/doc_check.toml")
     let text = match Fs::read_text(cfg_path) {
         Ok(t) -> t
@@ -54,10 +54,12 @@ fn load_doc_check_config(root: str) @Fs::Read -> new !<(Set<str>, Set<str>), str
     let not_sec = Toml::get_str_array(tbl, "notation-sections")
         |> Options::map(\xs -> Set::from_array(xs))
         ?? Set::empty<str>()
+    let roots = Toml::get_str_array(tbl, "roots") |> Options::map(\xs -> Set::from_array(xs))
+        ?? Set::empty<str>()
     let ext = Toml::get_table(tbl, "externals")
         |> Options::map(\t -> Map::keys(t) |> Set::from_array)
         ?? Set::empty<str>()
-    Ok(ext, not_sec)
+    Ok(ext, not_sec, roots)
 }
 
 fn add_unique_path(path: str, mut seen: Set<str>, mut out: []str) @Fs::Read -> () {
@@ -151,8 +153,8 @@ fn main() @io -> () {
         Process::exit(2)
     }
 
-    let (externals, notation) = match load_doc_check_config(root) {
-        Ok(pair) -> pair
+    let (externals, notation, roots) = match load_doc_check_config(root) {
+        Ok(triple) -> triple
         Err(e) -> {
             Io::eprintln("doc_check: {e}")
             Process::exit(2)
@@ -181,7 +183,7 @@ fn main() @io -> () {
             }
 
             Markdown::check_links(docs, root)
-            Ebnf::check_grammar(blocks_snap, externals, notation)
+            Ebnf::check_grammar(blocks_snap, externals, notation, roots)
             blocks_snap |> Array::count(\b -> b.language == "ebnf")
         },
     )

@@ -47,8 +47,9 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
     let good_doc = Markdown::parse_document("good.md", good)
     let externals = Set::from_array(["Ident"])
     let notation = Set::empty<str>()
+    let roots = Set::from_array(["Program"])
     let (_, good_diags) = Diag::collect(
-        \-> Ebnf::check_grammar(good_doc.blocks, externals, notation),
+        \-> Ebnf::check_grammar(good_doc.blocks, externals, notation, roots),
     )
     eq(len(good_diags), 0)
 
@@ -57,11 +58,15 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
             "```ebnf",
             "Program ::= MissingRule",
             "Program ::= Ident",
+            "Orphan  ::= Ident",
             "```",
         ],
         "\n",
     )
     let bad_doc = Markdown::parse_document("bad.md", bad)
-    let (_, bad_diags) = Diag::collect(\-> Ebnf::check_grammar(bad_doc.blocks, externals, notation))
-    eq(len(bad_diags) >= 2, true)
+    let (_, bad_diags) = Diag::collect(
+        \-> Ebnf::check_grammar(bad_doc.blocks, externals, notation, roots),
+    )
+    eq(len(bad_diags) >= 3, true)
+    eq(Array::any(bad_diags, \d -> d.code == "EBNF004"), true)
 }
