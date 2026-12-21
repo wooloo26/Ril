@@ -975,3 +975,74 @@ fn type_quote_roundtrip_and_nested_angle_generic_arg_lints() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positives()
+-> Result<(), String> {
+    let src = concat!(
+        "pub fn demo(xs: []int, mut ys: []int, n: int) -> int {\n",
+        "    let mut out: []int = []\n",
+        "    -- 1. Container form candidate: only reads xs[i]\n",
+        "    recur 0..len(xs) as i {\n",
+        "        Array::push(mut out, xs[i] + 1)\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    -- 2. Range form candidate: mutates ys in place (must NOT suggest `in(let elem, ys)`)\n",
+        "    recur 0..len(ref ys) as i {\n",
+        "        ys[i] = ys[i] + 1\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    -- 3. Range form candidate: unused counter\n",
+        "    recur 0..n as k {\n",
+        "        Array::push(mut out, 0)\n",
+        "        recur(k + 1)\n",
+        "    }\n",
+        "    -- 4. Exempt: accumulator slot\n",
+        "    let sum = recur 0..len(xs) as i, 0 as acc {\n",
+        "        recur(i + 1, acc + xs[i])\n",
+        "    } else {\n",
+        "        acc\n",
+        "    }\n",
+        "    -- 5. Exempt: manual_array_extend already fires\n",
+        "    recur 0..len(xs) as i {\n",
+        "        Array::push(mut out, xs[i])\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    -- 6. Exempt: variable stride / multiple jumps\n",
+        "    recur 0..len(xs) as i {\n",
+        "        if xs[i] > 0 {\n",
+        "            recur(i + 2)\n",
+        "        }\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    sum + len(ref out)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_recur_in")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected exactly 3 prefer_recur_in hits, got: {hits:?}"
+    );
+    assert!(
+        hits[0].message.contains("recur in(let elem, xs)"),
+        "expected container suggestion, got: {:?}",
+        hits[0]
+    );
+    assert!(
+        hits[1].message.contains("recur in(let i, 0..len(ref ys))"),
+        "mutated array must suggest range form, got: {:?}",
+        hits[1]
+    );
+    assert!(
+        hits[2].message.contains("recur in(let _, 0..n)"),
+        "unused cursor should suggest wildcard, got: {:?}",
+        hits[2]
+    );
+    Ok(())
+}

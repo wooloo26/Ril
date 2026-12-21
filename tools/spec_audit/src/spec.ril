@@ -64,8 +64,8 @@ pub fn extract_rust_codes(src: str) -> new []str {
     let lines = String::lines(src)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    recur 0..len(lines) as i {
-        let line = String::trim(lines[i])
+    recur in(let raw_line, lines) {
+        let line = String::trim(raw_line)
         if String::starts_with(line, "(E0") {
             let data = String::encode_utf8(line)
             if let Some(code) = code_at(data, 1) && !in(code, seen) {
@@ -73,7 +73,6 @@ pub fn extract_rust_codes(src: str) -> new []str {
                 Array::push(mut out, code)
             }
         }
-        recur(i + 1)
     }
     out
 }
@@ -170,15 +169,20 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
 pub fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    recur 0..len(lines) as li, false as prev_is_doc {
+    recur 0..len(lines) as li, false as prev_is_doc, 0 as meta_depth {
         let raw = lines[li]
         let line_no = li + 1
         let trimmed = String::trim(raw)
+        if meta_depth > 0 {
+            let next_depth = paren_delta(trimmed, meta_depth)
+            recur(li + 1, prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+        }
         if String::starts_with(trimmed, "--") {
-            recur(li + 1, true)
+            recur(li + 1, true, 0)
         }
         if String::starts_with(trimmed, "meta(") {
-            recur(li: li + 1)
+            let next_depth = paren_delta(trimmed, 0)
+            recur(li + 1, prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
             String::starts_with(trimmed, "pub meta fn ") ||
@@ -193,7 +197,20 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
                 "{path}:{line_no}: public stdlib item missing leading '--' doc comment",
             )
         }
-        recur(li + 1, false)
+        recur(li + 1, false, 0)
     }
     errors
+where
+    fn paren_delta(line: str, init: int) -> int {
+        let bs = String::encode_utf8(line)
+        var d = init
+        recur in(let b, bs) {
+            match b {
+                40 -> d += 1
+                41 -> d -= 1
+                _ -> ()
+            }
+        }
+        d
+    }
 }

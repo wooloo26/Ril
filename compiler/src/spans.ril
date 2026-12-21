@@ -124,11 +124,10 @@ fn invalid_utf8_span(id: FileId, raw: bytes) -> Span {
 
 fn compute_line_starts(data: bytes) -> new []int {
     let mut lines: []int = [0]
-    recur 0..len(data) as i {
+    recur in(let i, 0..len(data)) {
         if data[i] == '\n' {
             Array::push(mut lines, i + 1)
         }
-        recur(i + 1)
     }
     lines
 }

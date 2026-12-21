@@ -109,7 +109,7 @@ pkg fn parse_sequence(
 pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
     let max_steps = len(Parser::tokens()) - Parser::pos() + 1
     var brace_depth = 0
-    recur 0..max_steps as step {
+    recur in(let _, 0..max_steps) {
         if State::at_kind(Kind::Eof) {
             return ()
         }
@@ -136,7 +136,6 @@ pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
             _ -> ()
         }
         let _ = State::bump_span()
-        recur(step + 1)
     }
 }
 
@@ -480,9 +479,8 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
             let end_sp = guards[ng - 1].span
             let preds = {
                 let mut preds: []RefinementPred = []
-                recur 0..ng as i {
-                    Array::push(mut preds, RefinementPred::Named(guards[i]))
-                    recur(i + 1)
+                recur in(let g, guards) {
+                    Array::push(mut preds, RefinementPred::Named(g))
                 }
                 preds
             }

@@ -78,13 +78,11 @@ pkg fn parse_guarded_type_slot(base: ?TypeId) @Parser -> new !<(?TypeId, []Path)
     }
     if all_named && !base_is_refined {
         let mut paths: []Path = []
-        let n = len(preds)
-        recur 0..n as i {
-            match preds[i] {
+        recur in(let pred, preds) {
+            match pred {
                 RefinementPred::Named(path) -> Array::push(mut paths, path)
                 _ -> ()
             }
-            recur(i + 1)
         }
         return Ok(base, paths)
     }
@@ -813,10 +811,8 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> new !<TypeNode, Dia
         }
         _ -> {
             let mut items: [](Storage, TypeId) = []
-            recur 0..count as i {
-                let (_, st, ty) = elements[i]
+            recur in(let (_, st, ty), elements) {
                 Array::push(mut items, (st, ty))
-                recur(i + 1)
             }
             Ok(TypeNode::Tuple(items))
         }
@@ -836,9 +832,8 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
             _ -> {
                 let elems = {
                     let mut elems: [](Storage, TypeId) = []
-                    recur 0..n as i {
-                        Array::push(mut elems, (Nodes::plain_storage(), items[i]))
-                        recur(i + 1)
+                    recur in(let item, items) {
+                        Array::push(mut elems, (Nodes::plain_storage(), item))
                     }
                     elems
                 }

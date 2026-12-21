@@ -7,7 +7,7 @@ use std/string
 fn build_payload(count: int) -> str {
     let mut b = String::builder()
     String::push(mut b, "{{\"service\":\"ril-bench\",\"version\":1,\"items\":[")
-    recur 0..count as i {
+    recur in(let i, 0..count) {
         if i > 0 {
             String::push(mut b, ",")
         }
@@ -16,7 +16,6 @@ fn build_payload(count: int) -> str {
             mut b,
             "{{\"id\":{i},\"name\":\"item_{i}_alpha\",\"score\":{i}.5,\"active\":{active},\"tags\":[\"fast\",\"gc\",\"ril_{i}\"]}}",
         )
-        recur(i + 1)
     }
     String::push(mut b, "]}}")
     String::finish(ref b)
@@ -29,7 +28,7 @@ fn main() -> () {
             panic("benchmark failed")
             return ()
         }
-        let out = Json::stringify(parsed)
+        let out = Json::encode(parsed)
         recur(round + 1, acc + len(out))
     } else {
         acc

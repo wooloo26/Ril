@@ -1,4 +1,5 @@
 mod array_and_accum;
+mod prefer_in;
 mod single_cursor;
 
 pub(in crate::passes::typed) use array_and_accum::{
@@ -128,6 +129,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let spanned = ast.expr(expr_id);
     let loop_span = spanned.span;
     let Expr::RecurLoop {
+        allow_diverge,
         inits,
         spec,
         body,
@@ -137,6 +139,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     else {
         return;
     };
+    let allow_diverge = *allow_diverge;
     let body = *body;
     let exit = *exit;
     let want_trivial = ctx.may_fire(&registry::TRIVIAL_NON_RECURRING_LOOP);
@@ -147,6 +150,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let want_named_partial = ctx.may_fire(&registry::RECUR_NAMED_PARTIAL_UPDATE);
     let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
     let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
+    let want_prefer_in = ctx.may_fire(&registry::PREFER_RECUR_IN);
     if !want_trivial
         && !want_invariant
         && !want_swap
@@ -155,6 +159,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
         && !want_named_partial
         && !want_array_extend
         && !want_array_slice
+        && !want_prefer_in
     {
         return;
     }
@@ -570,6 +575,9 @@ pub(in crate::passes::typed) fn check_recur_lints(
     );
     if want_single_cursor && !reported_array_copy_loop {
         single_cursor::check_recur_single_cursor(ctx, &loop_ctx);
+    }
+    if want_prefer_in && !reported_array_copy_loop {
+        prefer_in::check_prefer_recur_in(ctx, &loop_ctx, allow_diverge);
     }
 
     // 7. `recur_named_partial_update`

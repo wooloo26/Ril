@@ -31,18 +31,16 @@ pub fn build(via tokens: []Token) -> TokenIndex {
     let mut code_tokens = []
     let mut starts = []
     let mut matching_close = []
-    recur 0..len(tokens) as i {
-        let tok = tokens[i]
+    recur in(let tok, tokens) {
         if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
             Array::push(mut code_tokens, tok)
             Array::push(mut starts, tok.span.start)
             Array::push(mut matching_close, -1)
         }
-        recur(i + 1)
     }
 
     let mut stack = []
-    recur 0..len(ref code_tokens) as idx {
+    recur in(let idx, 0..len(ref code_tokens)) {
         let k = code_tokens[idx].kind
         match k {
             Kind::LeftParen ->
@@ -72,7 +70,6 @@ pub fn build(via tokens: []Token) -> TokenIndex {
             }
             _ -> ()
         }
-        recur(idx + 1)
     }
 
     TokenIndex::(.{ code_tokens, starts, matching_close })

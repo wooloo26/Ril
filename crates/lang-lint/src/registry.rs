@@ -1151,6 +1151,16 @@ pub const PREFER_RANGE_TYPE_OVER_BETWEEN: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
+    id: "prefer_recur_in",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Simple unit-typed range `recur lo..hi as i` with `+1` step can use `recur in(let ...)`",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1263,6 +1273,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &UNHANDLED_PANIC_IN_MAIN,
     &REDUNDANT_TYPE_QUOTE_ROUNDTRIP,
     &NESTED_ANGLE_GENERIC_ARG,
+    &PREFER_RECUR_IN,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

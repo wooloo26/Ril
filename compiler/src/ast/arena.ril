@@ -83,9 +83,8 @@ fn pop_to<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
         let count = cur - target
-        recur 0..count as i {
+        recur in(let _, 0..count) {
             let _ = Array::pop(mut xs)
-            recur(i + 1)
         }
     }
 }

@@ -153,12 +153,6 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/os.ril")),
     ),
     (
-        "Fmt",
-        "std/fmt",
-        "std/fmt.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/fmt.ril")),
-    ),
-    (
         "Cli",
         "std/cli",
         "std/cli.ril",

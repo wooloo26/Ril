@@ -69,6 +69,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Panic", "Report", PanicReport, None),
         ptype("Panic", "Error", PanicError, None),
         ptype("Meta", "KeyOf", KeyOf, None),
+        ptype("Meta", "SumTagOf", SumTagOf, None),
         ptype("Meta", "Access", Access, None),
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),

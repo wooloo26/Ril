@@ -1,8 +1,7 @@
--- Native unit tests for `String`, `Bytes`, `Fmt`, `Diff`, `Path`, and `Cli`.
+-- Native unit tests for `String`, `Bytes`, `Numeric`, `Diff`, `Path`, and `Cli`.
 
 use std/cli
 use std/diff
-use std/fmt
 use std/path
 use std/testing::(Test, contains, eq, err, ok, str_eq)
 
@@ -79,13 +78,14 @@ fn path_normalization_and_parts() -> () {
 }
 
 meta(Test)
-fn fmt_and_diff_formatting() -> () {
-    eq(Fmt::fixed(3.14159, 2), "3.14")
-    eq(Fmt::fixed(-0.5, 2), "-0.50")
-    eq(Fmt::pad_left("42", 5), "   42")
-    eq(Fmt::pad_right("hi", 5), "hi   ")
-    eq(Fmt::hex(255), "ff")
-    eq(Fmt::bin(10), "1010")
+fn string_numeric_and_diff_formatting() -> () {
+    eq(Numeric::format_fixed(3.14159, 2), "3.14")
+    eq(Numeric::format_fixed(-0.5, 2), "-0.50")
+    eq(String::pad_left("42", 5), "   42")
+    eq(String::pad_right("hi", 5), "hi   ")
+    eq(Numeric::format_hex(255), "ff")
+    eq(Numeric::format_bin(10), "1010")
+    eq(Numeric::format_int_radix(35, 36), "z")
 
     let patch = Diff::unified("a\nb\nc", "a\nB\nc\nd")
     contains(patch, "-b")

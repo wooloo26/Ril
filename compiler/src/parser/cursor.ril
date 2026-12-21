@@ -81,7 +81,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     let mut where_needs_body: []bool = []
     var saw_where_type_decl = false
     let n = len(tokens)
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         let tok = tokens[i]
         let at_top = brace_depth == 0 && paren_depth == 0
         match tok.kind {
@@ -168,7 +168,6 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
                 prev_was_meta = false
             }
         }
-        recur(i + 1)
     }
     FileKind::Module
 }

@@ -228,40 +228,31 @@ pub fn check_grammar(
     let mut defs: [str: (str, int)] = [:]
     let mut edges: [str: []str] = [:]
 
-    recur 0..len(blocks) as bi {
-        let block = blocks[bi]
-        if block.language != "ebnf" {
-            recur(bi + 1)
-        }
-        let mut parsed: []Production = []
-        parse_block(block, mut parsed)
-        if Array::any(block.sections, \s -> in(s, notation_sections)) {
-            recur(bi + 1)
-        }
-        recur 0..len(ref parsed) as pi {
-            let prod = parsed[pi]
-            if let Some(prev_path, prev_line) = defs?[prod.name] {
-                Diag::emit(
-                    block.path,
-                    prod.line,
-                    1,
-                    "EBNF002",
-                    "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
-                )
+    recur in(let block, blocks) {
+        if block.language == "ebnf" {
+            let mut parsed: []Production = []
+            parse_block(block, mut parsed)
+            if !Array::any(block.sections, \s -> in(s, notation_sections)) {
+                recur in(let prod, ref parsed) {
+                    if let Some(prev_path, prev_line) = defs?[prod.name] {
+                        Diag::emit(
+                            block.path,
+                            prod.line,
+                            1,
+                            "EBNF002",
+                            "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
+                        )
+                    }
+                    defs[prod.name] = (block.path, prod.line)
+                    edges[prod.name] = [in(let r, prod.refs) -> r.name]
+                    Array::push(mut all_prods, prod)
+                }
             }
-            defs[prod.name] = (block.path, prod.line)
-            edges[prod.name] = [in(let r, prod.refs) -> r.name]
-            Array::push(mut all_prods, prod)
-            recur(pi + 1)
         }
-        recur(bi + 1)
     }
 
-    recur 0..len(ref all_prods) as pi {
-        let prod = all_prods[pi]
-        let refs = prod.refs
-        recur 0..len(refs) as ri {
-            let r = refs[ri]
+    recur in(let prod, ref all_prods) {
+        recur in(let r, prod.refs) {
             if defs?[r.name] == None && !in(r.name, externals) {
                 Diag::emit(
                     prod.path,
@@ -271,9 +262,7 @@ pub fn check_grammar(
                     "undefined nonterminal {r.name} in {prod.name}",
                 )
             }
-            recur(ri + 1)
         }
-        recur(pi + 1)
     }
 
     if len(roots) > 0 && len(ref all_prods) > 0 {

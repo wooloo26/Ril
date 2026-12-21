@@ -5,21 +5,62 @@ use std/regex
 use std/testing::(Test, contains, eq, err, some, tag)
 use std/toml
 
+type JsonRole {
+    Admin
+    Member
+}
+
+type JsonMode {
+    Standby
+    Active(int)
+    Canary(str, int)
+}
+
+type JsonUserId(int)
+
+let type JsonUser(.{
+    id: JsonUserId,
+    meta(Json::Rename("display-name"), Json::Alias("name"))
+    display_name: str,
+    score: f64,
+    bio: ?str,
+    role: JsonRole = JsonRole::Member,
+    tags: []str = [],
+    meta(Json::Skip)
+    local_cache: str = "init",
+})
+
+let type JsonPatchDemo(.{
+    nickname: Json::Patch<str>,
+    bio: Json::Patch<str>,
+})
+
+let type JsonEnvelope(.{
+    kind: str,
+    payload: Json::Value,
+})
+
 -- Compile-time reflection check verifying all 7 `Json::Value` variants remain covered.
 meta(Test, tag("json"))
 fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
     eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
     let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
     let val = Json::parse(src)?
-    eq(Json::get(val, "name"), Some(Json::Value::Str("ril\nlang")))
-    eq(Json::as_float(some(Json::get(val, "pi"))), Some(3.5))
+    eq(Json::get(val, "name"), Some(Json::Str("ril\nlang")))
+    eq(Json::get_as<str>(val, "name"), Some("ril\nlang"))
+    eq(Json::get_as<f64>(val, "pi"), Some(3.5))
+    eq(Json::as_f64(some(Json::get(val, "pi"))), Some(3.5))
+    eq(Json::query<str>(val, "/nested/k"), Some("A"))
+    eq(Json::query<int>(val, "/nums/1"), Some(2))
+    eq(Json::index(some(Json::get(val, "nums")), 2), Some(Json::Int(3)))
+    eq(Json::is_null(some(Json::get(val, "nil"))), true)
     eq(Json::escape_str("a\"b"), "\"a\\\"b\"")
-    eq(Json::get(val, "ok"), Some(Json::Value::Bool(true)))
-    eq(Json::get(val, "nil"), Some(Json::Value::Null))
-    let compact = Json::stringify(val)
+    eq(Json::get(val, "ok"), Some(Json::Bool(true)))
+    eq(Json::get(val, "nil"), Some(Json::Null))
+    let compact = Json::encode(val)
     let reparsed = Json::parse(compact)?
     eq(reparsed, val)
-    let pretty = Json::stringify_pretty(val)
+    let pretty = Json::encode(val, pretty: true)
     contains(pretty, "\n  ")
 
     let e1 = err(Json::parse("{{\"unterminated\":"))
@@ -29,7 +70,88 @@ fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
 
     let deep_json = "{{\"a\":[[{{\"b\":{{\"c\":[1,true,null]}}}}]]}}"
     let deep_val = Json::parse(deep_json)?
-    eq(Json::stringify(deep_val), deep_json)
+    eq(Json::encode(deep_val), deep_json)
+
+    -- Functional snapshot updates via `set`, `remove`, `push`.
+    let updated = Json::from(.{ a: 1, b: Json::Null })
+        |> Json::set("c", "hi")
+        |> Json::remove("a")
+    eq(Json::get(updated, "a"), None)
+    eq(Json::get_as<str>(updated, "c"), Some("hi"))
+    eq(Json::is_null(some(Json::get(updated, "b"))), true)
+    let pushed = Json::from([1, 2]) |> Json::push(3)
+    eq(Json::query<int>(pushed, "/2"), Some(3))
+    Ok()
+}
+
+meta(Test, tag("json"))
+fn json_typed_encode_decode_records_sums_and_patch() -> new !<(), str> {
+    -- Nominal record with Rename, Alias, Skip, default values, ?T, newtype, f64 int promotion, and pure-tag sum.
+    let raw = "{{\"id\":7,\"name\":\"Ada\",\"score\":10,\"bio\":null}}"
+    let u = Json::decode<JsonUser>(raw)?
+    eq(u.id, JsonUserId::(7))
+    eq(u.display_name, "Ada")
+    eq(u.score, 10.0)
+    eq(u.bio, None)
+    eq(u.role, JsonRole::Member)
+    eq(u.tags, [])
+    eq(u.local_cache, "init")
+
+    -- Encoding uses Rename wire key ("display-name") and omits Skip ("local_cache").
+    let encoded_omit = Json::encode(u, omit_none: true)
+    let parsed_omit = Json::parse(encoded_omit)?
+    eq(Json::get_as<str>(parsed_omit, "display-name"), Some("Ada"))
+    eq(Json::get(parsed_omit, "bio"), None)
+    eq(Json::get(parsed_omit, "local_cache"), None)
+
+    let encoded_full = Json::encode(u)
+    let parsed_full = Json::parse(encoded_full)?
+    eq(Json::get(parsed_full, "bio"), Some(Json::Null))
+
+    -- Strict mode rejects unknown keys with JSONPath error.
+    let strict_err = err(Json::decode<JsonUser>(
+        "{{\"id\":1,\"display-name\":\"Ada\",\"score\":1.5,\"extra\":true}}",
+        strict: true,
+    ))
+    contains(strict_err, "$.extra")
+
+    -- Anonymous record decode + encode + tuples + hybrid Json::Value field.
+    let anon = Json::decode<.{ host: str, port: int, extra: ?int }>(
+        "{{\"host\":\"localhost\",\"port\":8080}}",
+    )?
+    eq(anon.host, "localhost")
+    eq(anon.port, 8080)
+    eq(anon.extra, None)
+
+    let tup_json = Json::encode((42, "ok", true))
+    eq(tup_json, "[42,\"ok\",true]")
+    let tup = Json::decode<(int, str, bool)>(tup_json)?
+    eq(tup, (42, "ok", true))
+
+    -- Payload-bearing sum roundtrip.
+    let modes = [JsonMode::Standby, JsonMode::Active(9), JsonMode::Canary("v2", 3)]
+    let modes_json = Json::encode(modes)
+    let decoded_modes = Json::decode<[]JsonMode>(modes_json)?
+    eq(decoded_modes, modes)
+
+    -- Hybrid typed envelope with dynamic Json::Value subtree.
+    let env = Json::decode<JsonEnvelope>("{{\"kind\":\"ping\",\"payload\":{{\"ms\":12}}}}")?
+    eq(env.kind, "ping")
+    eq(Json::get_as<int>(env.payload, "ms"), Some(12))
+
+    -- Tri-state Json::Patch<T> distinguishes missing vs explicit null vs value.
+    let patch = Json::decode<JsonPatchDemo>("{{\"bio\":null}}")?
+    eq(patch.nickname, Json::Patch::Absent)
+    eq(patch.bio, Json::Patch::Null)
+    let patch_out = Json::parse(Json::encode(patch))?
+    eq(Json::get(patch_out, "nickname"), None)
+    eq(Json::get(patch_out, "bio"), Some(Json::Null))
+
+    -- Path-prefixed type mismatch error.
+    let bad_err = err(Json::decode<[]JsonUser>(
+        "[{{\"id\":1,\"display-name\":\"a\",\"score\":\"oops\"}}]",
+    ))
+    contains(bad_err, "$[0].score")
     Ok()
 }
 

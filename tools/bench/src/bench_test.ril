@@ -99,10 +99,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     let raw_bytes = Testing::some(final_files?["/out/report.json"])
     let raw_json = Testing::some(String::decode_utf8(raw_bytes))
     let parsed = Testing::ok(Json::parse(raw_json))
-    let arr = Testing::some(Options::and_then(
-        Json::get(parsed, "benchmarks"),
-        Json::as_array,
-    ))
+    let arr = Testing::some(Json::get_as<[]Json::Value>(parsed, "benchmarks"))
     Testing::eq(len(arr), 1)
 where
     fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {

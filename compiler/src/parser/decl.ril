@@ -707,11 +707,9 @@ fn parse_nominal_type_payload(is_linear: bool)
         _ -> {
             let tuple = {
                 let mut tuple: [](Storage, TypeId) = []
-                recur 0..count as i {
-                    let (_, st, elem_ty) = elements[i]
+                recur in(let (_, st, elem_ty), elements) {
                     check_tuple_elem_record_vis(elem_ty)?
                     Array::push(mut tuple, (st, elem_ty))
-                    recur(i + 1)
                 }
                 tuple
             }
@@ -1000,8 +998,7 @@ fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> new !<(), Diagnostic>
     let TypeNode::Record(fields, _) = Parser::ty(elem_ty).value else {
         return Ok()
     }
-    recur 0..len(fields) as j {
-        let f = fields[j]
+    recur in(let f, fields) {
         if f.visibility != RepVisibility::Transparent {
             return Err(Diag::error(
                 Code::E0120,
@@ -1009,7 +1006,6 @@ fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> new !<(), Diagnostic>
                 "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
             ))
         }
-        recur(j + 1)
     }
     Ok()
 }

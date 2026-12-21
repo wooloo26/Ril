@@ -2,7 +2,6 @@
 
 use std/cli
 use std/env
-use std/fmt
 use std/fs
 use std/io
 use std/json
@@ -72,24 +71,21 @@ fn run_one(
     }))
 }
 
-fn result_to_json(r: BenchResult) -> new Json::Value {
-    let base: [str: Json::Value] = [
-        "name": Json::Value::Str(r.name),
-        "compile_ms": Json::Value::Float(r.compile_ms),
-        "run_ms": Json::Value::Float(r.median_ms),
-        "median_ms": Json::Value::Float(r.median_ms),
-        "min_ms": Json::Value::Float(r.min_ms),
-        "p95_ms": Json::Value::Float(r.p95_ms),
-    ]
-    let obj = match r.gc {
-        Some(g) -> base |> derive(m) { m["gc"] = Common::gc_to_json(g) }
-        None -> base
-    }
-    Json::Value::Object(obj)
-}
-
 fn results_to_json(results: []BenchResult) -> str {
-    results |> Array::map(result_to_json) |> Json::Value::Array |> Json::stringify_pretty
+    results
+        |> Array::map(
+            \r ->
+                .{
+                    name: r.name,
+                    compile_ms: r.compile_ms,
+                    run_ms: r.median_ms,
+                    median_ms: r.median_ms,
+                    min_ms: r.min_ms,
+                    p95_ms: r.p95_ms,
+                    gc: r.gc,
+                },
+        )
+        |> Json::encode(pretty: true, omit_none: true)
 }
 
 pkg fn run_bench_cli(
@@ -154,14 +150,13 @@ pkg fn run_bench_cli(
     let cfg = BenchCfg::(.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats })
     let results: []BenchResult = {
         let mut out: []BenchResult = []
-        recur 0..len(bench_files) as i {
-            let bf = bench_files[i]
+        recur in(let bf, bench_files) {
             match run_one(cfg, bf) {
                 Ok(res) -> {
-                    let c_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
-                    let m_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.median_ms, 2), 8)
-                    let min_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.min_ms, 2), 8)
-                    let name_col = Fmt::pad_right(res.name, 26)
+                    let c_txt = String::pad_left(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
+                    let m_txt = String::pad_left(Common::fmt_fixed_safe(res.median_ms, 2), 8)
+                    let min_txt = String::pad_left(Common::fmt_fixed_safe(res.min_ms, 2), 8)
+                    let name_col = String::pad_right(res.name, 26)
                     let delta = match baseline?[res.name] {
                         Some(_, base_run) -> format_delta(res.median_ms, base_run)
                         None -> ""
@@ -177,7 +172,6 @@ pkg fn run_bench_cli(
                     return 1
                 }
             }
-            recur(i + 1)
         }
         out
     }

@@ -209,7 +209,9 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn concrete(&self, ty: &Ty) -> Ty {
-        ty.specialize(&self.types)
+        self.global
+            .typed
+            .specialize_ty(ty, &self.statics, &self.types)
     }
 
     fn is_ctl_callable(&self, callee_span: Span) -> bool {

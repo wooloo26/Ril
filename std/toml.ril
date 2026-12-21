@@ -48,9 +48,8 @@ let type ArrElemEdge(.{
 fn pop_to<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
-        recur 0..(cur - target) as i {
+        recur in(let _, 0..(cur - target)) {
             let _ = Array::pop(mut xs)
-            recur(i + 1)
         }
     }
 }
@@ -372,12 +371,11 @@ where
         let mut obj: [str: Value] = [:]
         if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
             let count = nv - val_start
-            recur 0..count as i {
+            recur in(let i, 0..count) {
                 if let Some(k) = ps.key_stack?[key_start + i] &&
                     let Some(v) = ps.val_stack?[val_start + i] {
                     obj[k] = v
                 }
-                recur(i + 1)
             }
             pop_to(mut ps.val_stack, val_start)
             pop_to(mut ps.key_stack, key_start)
@@ -435,43 +433,33 @@ fn build_node_table(
     built: [][str: Value],
 ) -> new [str: Value] {
     let mut tbl: [str: Value] = [:]
-    recur 0..len(scalars) as si {
-        let e = scalars[si]
+    recur in(let e, scalars) {
         if e.node == id {
             tbl[e.key] = e.val
         }
-        recur(si + 1)
     }
-    recur 0..len(children) as ci {
-        let e = children[ci]
+    recur in(let e, children) {
         if e.parent == id && let Some(sub_t) = built?[e.child] {
             tbl[e.key] = Value::Table(sub_t)
         }
-        recur(ci + 1)
     }
     let mut arr_keys: []str = []
-    recur 0..len(arr_elems) as ai {
-        let e = arr_elems[ai]
+    recur in(let e, arr_elems) {
         if e.parent == id && !Array::contains(ref arr_keys, e.key) {
             Array::push(mut arr_keys, e.key)
         }
-        recur(ai + 1)
     }
-    recur 0..len(ref arr_keys) as ki {
-        let key = arr_keys[ki]
+    recur in(let key, ref arr_keys) {
         let arr = {
             let mut arr: []Value = []
-            recur 0..len(arr_elems) as ei {
-                let e = arr_elems[ei]
+            recur in(let e, arr_elems) {
                 if e.parent == id && e.key == key && let Some(t) = built?[e.elem] {
                     Array::push(mut arr, Value::Table(t))
                 }
-                recur(ei + 1)
             }
             arr
         }
         tbl[key] = Value::Array(arr)
-        recur(ki + 1)
     }
     tbl
 }
@@ -484,13 +472,12 @@ fn freeze_tables(
 ) -> [str: Value] {
     var built: [][str: Value] = {
         let mut init: [][str: Value] = []
-        recur 0..node_count as i {
+        recur in(let _, 0..node_count) {
             Array::push(mut init, [:])
-            recur(i + 1)
         }
         init
     }
-    recur 0..node_count as step {
+    recur in(let step, 0..node_count) {
         let id = node_count - 1 - step
         let tbl = build_node_table(id, scalars, children, arr_elems, built)
         built =
@@ -500,7 +487,6 @@ fn freeze_tables(
                         d[id] = tbl
                     }
                 }
-        recur(step + 1)
     }
     built?[0] ?? [:]
 }
@@ -655,12 +641,11 @@ pub fn get_str_array(via tbl: [str: Value], key: str) -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: []str = []
-            recur 0..len(items) as i {
-                match items[i] {
+            recur in(let item, items) {
+                match item {
                     Value::Str(s) -> Array::push(mut out, s)
                     _ -> return None
                 }
-                recur(i + 1)
             }
             Some(out)
         }
@@ -673,12 +658,11 @@ pub fn get_table_array(via tbl: [str: Value], key: str) &return(tbl) -> new ?[][
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []
-            recur 0..len(items) as i {
-                match items[i] {
+            recur in(let item, items) {
+                match item {
                     Value::Table(t) -> Array::push(mut out, t)
                     _ -> return None
                 }
-                recur(i + 1)
             }
             Some(out)
         }

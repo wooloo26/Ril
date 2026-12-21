@@ -149,13 +149,16 @@ impl Checker<'_> {
                         Ty::Unknown
                     })
             }
-            (Ty::Record(..) | Ty::Tuple(_), None) if env.flags.checking_type_template => {
+            (Ty::Record(..) | Ty::Tuple(_), None)
+                if env.flags.checking_type_template || env.flags.checking_mapped_dependent =>
+            {
                 Ty::Unknown
             }
             (Ty::Record(..) | Ty::Tuple(_), None) => {
                 self.error(Code::E0324, span, "projection coordinate must be static");
                 Ty::Unknown
             }
+            (Ty::Param(_), _) if env.flags.checking_mapped_dependent => Ty::Unknown,
             (Ty::Unknown | Ty::Never | Ty::Infer(_), _) => Ty::Unknown,
             _ => {
                 self.error(
@@ -192,8 +195,12 @@ impl Checker<'_> {
     }
 
     fn prelude_key(&self, path: &syntax::Path) -> bool {
-        self.resolve(path.span)
-            .is_some_and(|id| self.hir.std_type(id) == Some(lang_hir::StdType::KeyOf))
+        self.resolve(path.span).is_some_and(|id| {
+            matches!(
+                self.hir.std_type(id),
+                Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
+            )
+        })
     }
 
     fn has_key(&mut self, env: &Env, base: &Ty, key: &Value) -> bool {
@@ -209,6 +216,12 @@ impl Checker<'_> {
             {
                 self.representation(env, &adt)
                     .is_some_and(|ty| self.has_key(env, &ty, key))
+            }
+            (Ty::Adt(adt), Value::Str(key))
+                if adt.kind == AdtKind::Sum
+                    && adt.is_payload_accessible_in(self.hir, env.effective_scope()) =>
+            {
+                self.sum_variants(&adt).contains_key(key)
             }
             (Ty::Unknown | Ty::Infer(_), _) => true,
             _ => false,

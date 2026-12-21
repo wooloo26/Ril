@@ -118,14 +118,11 @@ pub fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
 
 -- Concatenates `parts`, skipping `EMPTY` entries.
 pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
-    let n = len(parts)
     let mut non_empty: []DocId = []
-    recur 0..n as i {
-        let part = parts[i]
+    recur in(let part, parts) {
         if part != EMPTY {
             Array::push(mut non_empty, part)
         }
-        recur(i + 1)
     }
     let m = len(ref non_empty)
     match m {
@@ -191,7 +188,7 @@ fn push_concat_rev(
     cmd: Cmd,
 ) -> () {
     let total = len(ref arena._.items)
-    recur 0..count as offset {
+    recur in(let offset, 0..count) {
         let idx = start + (count - 1 - offset)
         if in(idx, 0..total) {
             Array::push(
@@ -199,7 +196,6 @@ fn push_concat_rev(
                 Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: arena._.items[idx] },
             )
         }
-        recur(offset + 1)
     }
 }
 
@@ -388,7 +384,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
     }
     let max_steps = 2 * (len(ref arena._.nodes) + len(ref arena._.items)) + 2
 
-    recur 0..max_steps as step {
+    recur in(let _, 0..max_steps) {
         if len(ref st.stack) == 0 && len(ref st.suffixes) > 0 {
             requeue_suffixes()
         }
@@ -422,7 +418,6 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
                 Array::push(mut st.suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
             Doc::ForceFlat(inner) -> push_cmd(cmd.indent, Mode::ForceFlat, inner)
         }
-        recur(step + 1)
     }
     finalize_output(ref st.chunks)
 where
@@ -471,18 +466,16 @@ where
 
     fn requeue_suffixes() &up(mut st) -> () {
         let n = len(ref st.suffixes)
-        recur 0..n as offset {
+        recur in(let offset, 0..n) {
             let idx = n - 1 - offset
             let item = st.suffixes[idx]
             Array::push(
                 mut st.stack,
                 Cmd.{ indent: item.indent, mode: Mode::ForceFlat, doc: item.doc },
             )
-            recur(offset + 1)
         }
-        recur 0..n as step {
+        recur in(let _, 0..n) {
             let _ = Array::pop(mut st.suffixes)
-            recur(step + 1)
         }
     }
 

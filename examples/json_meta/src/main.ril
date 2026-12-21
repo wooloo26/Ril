@@ -58,12 +58,12 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
 }
 
 fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
-    let tag_vals = cfg.tags |> Array::map(\t -> Json::Value::Str(t))
-    Json::Value::Object([
-        "name": Json::Value::Str(cfg.name),
-        "port": Json::Value::Int(cfg.port),
-        "tls": Json::Value::Bool(cfg.tls),
-        "tags": Json::Value::Array(tag_vals),
+    let tag_vals = cfg.tags |> Array::map(\t -> Json::Str(t))
+    Json::Object([
+        "name": Json::Str(cfg.name),
+        "port": Json::Int(cfg.port),
+        "tls": Json::Bool(cfg.tls),
+        "tags": Json::Array(tag_vals),
     ])
 }
 
@@ -121,14 +121,23 @@ fn main() @io -> () {
     Testing::assert(base.port == 8080 && len(base.tags) == 2)
     Testing::assert(canary.port == 9090 && len(canary.tags) == 3)
 
-    let encoded = Json::stringify(config_to_json(canary))
-    let decoded = match Json::parse(encoded) {
-        Ok(v) -> match config_from_json(v) {
-            Ok(c) -> c
-            Err(e) -> panic("decode failed: {e}")
-        }
+    let encoded = Json::encode(canary)
+    let decoded = match Json::decode<ServiceConfig>(encoded) {
+        Ok(c) -> c
+        Err(e) -> panic("decode failed: {e}")
+    }
+    -- Manual `Meta::fields` mapped-record decode still works directly too.
+    let parsed_val = match Json::parse(encoded) {
+        Ok(v) -> v
         Err(e) -> panic("json parse failed: {e}")
     }
+    let manual = match config_from_json(parsed_val) {
+        Ok(c) -> c
+        Err(e) -> panic("manual decode failed: {e}")
+    }
+    Testing::assert(manual.name == decoded.name && manual.port == decoded.port)
+    let manual_encoded = Json::encode(config_to_json(canary))
+    Testing::assert(len(manual_encoded) > 0)
     let wrapped = rewrap_nominal(decoded)
     Testing::assert(wrapped.name == "gateway")
     Testing::assert(wrapped.port == 9090)

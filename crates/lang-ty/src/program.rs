@@ -127,6 +127,7 @@ pub struct StagingTables {
     pub concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
+    pub meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub unreachable_match_arms: Vec<Span>,
     pub(crate) static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
     pub(crate) static_budget: u64,
@@ -236,6 +237,61 @@ impl TypedProgram {
     /// lazily on first access and caching it for all downstream consumers (`lang-mir`, etc.).
     pub fn tir(&self) -> &crate::tir::TirProgram {
         self.tir.get_or_init(|| crate::tir::TirProgram::build(self))
+    }
+
+    /// Specializes `ty` under concrete `types` and static `statics`, reducing `Ty::Projection`.
+    pub fn specialize_ty(
+        &self,
+        ty: &Ty,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Ty {
+        fn project_concrete(program: &TypedProgram, base: &Ty, key: &Value) -> Option<Ty> {
+            let mut cur = base.clone();
+            while let Ty::Refined(inner, _) = cur {
+                cur = *inner;
+            }
+            match (&cur, key) {
+                (Ty::Record(fields, _), Value::Str(name)) => fields.get(name).map(|m| m.ty.clone()),
+                (Ty::Tuple(items), Value::Int(idx)) => {
+                    use num_traits::ToPrimitive as _;
+                    idx.to_usize()
+                        .and_then(|i| items.get(i))
+                        .map(|m| m.ty.clone())
+                }
+                (Ty::Adt(adt), _) if adt.kind == AdtKind::Nominal => program
+                    .nominal_layout_ref(adt)
+                    .and_then(|rep| project_concrete(program, &rep, key)),
+                (Ty::Adt(adt), Value::Str(tag)) if adt.kind == AdtKind::Sum => {
+                    program.sum_variants_ref(adt).and_then(|variants| {
+                        variants.get(tag).map(|payload| match payload.as_slice() {
+                            [] => Ty::Unit,
+                            [one] => one.clone(),
+                            many => {
+                                Ty::Tuple(many.iter().cloned().map(crate::Member::plain).collect())
+                            }
+                        })
+                    })
+                }
+                _ => None,
+            }
+        }
+        let substituted = ty.specialize(types);
+        if statics.is_empty() {
+            return substituted;
+        }
+        check::transform(&substituted, &mut |candidate| match candidate {
+            Ty::Projection(base, key_id) => {
+                let reduced_base = self.specialize_ty(base, statics, types);
+                if let Some(key_val) = statics.get(key_id)
+                    && let Some(projected) = project_concrete(self, &reduced_base, key_val)
+                {
+                    return Some(self.specialize_ty(&projected, statics, types));
+                }
+                Some(Ty::Projection(Box::new(reduced_base), *key_id))
+            }
+            _ => None,
+        })
     }
 
     pub(crate) fn empty(hir: Program) -> Self {

@@ -417,6 +417,9 @@ impl Checker<'_> {
                 iterable,
                 elem,
             } => self.mapped_tuple(env, storage, *pattern, *iterable, *elem, node.span),
+            Type::PatternBinding(name) if env.flags.reify_pattern_bindings => {
+                self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
+            }
             Type::TupleAny
             | Type::CallablePattern { .. }
             | Type::NominalPattern { .. }
@@ -706,6 +709,7 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError => {}
                     StdType::KeyOf
+                    | StdType::SumTagOf
                     | StdType::Len
                     | StdType::Pre
                     | StdType::KeyIn

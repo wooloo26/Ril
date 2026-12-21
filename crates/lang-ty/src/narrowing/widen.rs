@@ -419,6 +419,19 @@ impl Checker<'_> {
                 self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
                 Some(())
             }
+            Expr::RecurIn {
+                source,
+                body: inner,
+                ..
+            } => {
+                self.widen_step_expr(wctx, cur, *source, st)?;
+                let mut mv = HashSet::new();
+                let mut rc = HashSet::new();
+                let mut ho = false;
+                self.collect_loop_mutations_in(wctx.dctx.file, *inner, &mut mv, &mut rc, &mut ho);
+                self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
+                Some(())
+            }
             Expr::With { .. } => None,
             _ => Some(()),
         }

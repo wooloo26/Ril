@@ -1,7 +1,7 @@
 -- Standard Results module: pure `E0720`-native combinators for `Result<T, E>` (`!<T, E>`).
 
 use std/array
-use std/core::(Err, None, Ok, Some, len)
+use std/core::(Err, None, Ok, Some)
 
 -- Applies `f` to the `Ok` payload of `res`, leaving `Err` unchanged.
 --
@@ -100,8 +100,8 @@ pub fn ignore<E>(via res: !<(), E>) -> () {
 pub fn collect<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
     let mut out: []T = []
     var first_err: ?E = None
-    recur 0..len(xs) as i {
-        match xs[i] {
+    recur in(let res, xs) {
+        match res {
             Ok(v) ->
                 if first_err == None {
                     Array::push(mut out, v)
@@ -111,7 +111,6 @@ pub fn collect<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
                     first_err = Some(e)
                 }
         }
-        recur(i + 1)
     }
     if let Some(e) = first_err {
         return Err(e)

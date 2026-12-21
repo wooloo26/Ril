@@ -107,8 +107,7 @@ pub fn build(
     via trivia: []Trivia,
 ) -> new CommentStore {
     let mut code_lines: []int = []
-    recur 0..len(tokens) as i {
-        let tok = tokens[i]
+    recur in(let tok, tokens) {
         if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
             if let Some(loc) = Spans::location(source, tok.span.start) {
                 add_code_line(loc.line)
@@ -122,12 +121,10 @@ pub fn build(
                 add_code_line(end_loc.line)
             }
         }
-        recur(i + 1)
     }
 
     let mut comments: []Comment = []
-    recur 0..len(trivia) as i {
-        let triv = trivia[i]
+    recur in(let triv, trivia) {
         if triv.kind == TriviaKind::LineComment {
             let raw = trim_end_horiz_ws(Spans::slice_span(source, triv.span))
             let line = match Spans::location(source, triv.span.start) {
@@ -151,7 +148,6 @@ pub fn build(
                 }),
             )
         }
-        recur(i + 1)
     }
     CommentStore::(.{ comments, cursor: 0 })
 where
@@ -213,11 +209,12 @@ pub fn emit_leading(
     let mut parts: []DocId = []
     var count = 0
     var last_blank_after = false
-    let n = len(ref store._.comments)
+    let comments = store._.comments
+    let n = len(comments)
     let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    recur start_cur..n as i {
-        let c = store._.comments[i]
+    recur in(let i, start_cur..n) {
+        let c = comments[i]
         if c.span.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
         }
@@ -240,7 +237,6 @@ pub fn emit_leading(
         Array::push(mut parts, Docs::text(mut arena, c.text))
         last_blank_after = c.blank_after
         count += 1
-        recur(i + 1)
     }
     finish_leading(mut arena, ref parts, count, last_blank_after)
 }
@@ -313,11 +309,12 @@ pub fn emit_dangling(
 ) -> new (DocId, bool) {
     let mut parts: []DocId = []
     var count = 0
-    let n = len(ref store._.comments)
+    let comments = store._.comments
+    let n = len(comments)
     let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    recur start_cur..n as i {
-        let c = store._.comments[i]
+    recur in(let i, start_cur..n) {
+        let c = comments[i]
         if c.span.start >= before_byte {
             if count == 0 {
                 return (Docs::EMPTY, false)
@@ -335,7 +332,6 @@ pub fn emit_dangling(
         }
         Array::push(mut parts, Docs::text(mut arena, c.text))
         count += 1
-        recur(i + 1)
     }
     if count == 0 {
         (Docs::EMPTY, false)

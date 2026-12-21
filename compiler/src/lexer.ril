@@ -109,11 +109,10 @@ fn bytes_match_at(data: bytes, p: int, pat: bytes) -> bool {
     if p < 0 || p + m > len(data) {
         return false
     }
-    recur 0..m as i {
+    recur in(let i, 0..m) {
         if data[p + i] != pat[i] {
             return false
         }
-        recur(i + 1)
     }
     true
 }
@@ -353,7 +352,7 @@ where
 fn scan_raw(start: int, hashes |> Nat, is_bytes: bool) @Lexer -> new !<(), Diagnostic> {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = len(Lexer::source().data) - Lexer::pos() + 1
-    recur 0..max_steps as step {
+    recur in(let _, 0..max_steps) {
         if is_eof() {
             return Err(make_err(Code::E0107, start, "unterminated raw literal"))
         }
@@ -369,7 +368,6 @@ fn scan_raw(start: int, hashes |> Nat, is_bytes: bool) @Lexer -> new !<(), Diagn
         if is_bytes && !(cp == '\t' || cp == '\n' || in(cp, ' '..='~')) {
             return Err(make_err(Code::E0110, offset, "invalid raw byte character"))
         }
-        recur(step + 1)
     }
     Err(make_err(Code::E0107, start, "unterminated raw literal"))
 }

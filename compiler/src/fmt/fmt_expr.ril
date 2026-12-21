@@ -228,12 +228,11 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         }
         Expr::MetaBlock(deps, body) -> {
             let mut segs: []DocId = [Context::text("meta(")]
-            recur 0..len(deps) as i {
+            recur in(let i, 0..len(deps)) {
                 if i > 0 {
                     Array::push(mut segs, Context::text(", "))
                 }
                 Array::push(mut segs, Context::text(deps[i].value))
-                recur(i + 1)
             }
             Array::push(mut segs, Context::text(") "))
             Array::push(mut segs, print_expr(body))
@@ -275,14 +274,12 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         ) -> Control::print_closure(params, obligations, body)
         Expr::Accessor(steps) -> {
             let mut parts: []DocId = [Context::text("\\")]
-            recur 0..len(steps) as i {
-                let (safe, step) = steps[i]
+            recur in(let (safe, step), steps) {
                 Array::push(mut parts, Context::text(if safe { "?." } else { "." }))
                 match step {
                     AccessorStep::MemberStep(mem) -> Array::push(mut parts, print_member(mem))
                     AccessorStep::RawStep -> Array::push(mut parts, Context::text("_"))
                 }
-                recur(i + 1)
             }
             Context::concat(ref parts)
         }
@@ -346,8 +343,8 @@ fn print_expr_literal(lit: Literal, sp: Span) @Fmt -> DocId {
 
 fn print_interpolated(via parts: []StringPart) @Fmt -> DocId {
     let mut out: []DocId = [Context::text("\"")]
-    recur 0..len(parts) as i {
-        match parts[i] {
+    recur in(let part, parts) {
+        match part {
             StringPart::Text(s) -> Array::push(mut out, Context::text(s))
             StringPart::Interpolation(e) -> {
                 Array::push(mut out, Context::text("{{"))
@@ -356,7 +353,6 @@ fn print_interpolated(via parts: []StringPart) @Fmt -> DocId {
                 Array::push(mut out, Context::text("}}"))
             }
         }
-        recur(i + 1)
     }
     Array::push(mut out, Context::text("\""))
     Context::concat(ref out)
@@ -499,12 +495,10 @@ fn print_record_expr(
         None -> Docs::EMPTY
     }
     let mut items: []SpannedDoc = []
-    recur 0..len(fields) as i {
-        let f = fields[i]
+    recur in(let f, fields) {
         let fsp = f.name.span
         let fdoc = print_value_field(f)
         Array::push(mut items, SpannedDoc::(.{ span: fsp, doc: fdoc }))
-        recur(i + 1)
     }
     if let Some(spread_id) = spread {
         let dots = Context::text("..")
@@ -540,24 +534,20 @@ fn print_mapped_record_expr(spec: MappedRecSpec) @Fmt -> DocId {
 
 fn print_expr_items(via items: []ExprId) @Fmt -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
-    recur 0..len(items) as i {
-        let e = items[i]
+    recur in(let e, items) {
         let esp = Arena::expr(Fmt::ast(), e).span
         let doc = print_expr(e)
         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc }))
-        recur(i + 1)
     }
     docs
 }
 
 fn print_arg_items(via args: []Argument) @Fmt -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
-    recur 0..len(args) as i {
-        let a = args[i]
+    recur in(let a, args) {
         let asp = Arena::expr(Fmt::ast(), a.value).span
         let doc = print_argument(a)
         Array::push(mut docs, SpannedDoc::(.{ span: asp, doc }))
-        recur(i + 1)
     }
     docs
 }
@@ -567,8 +557,7 @@ fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
         return Context::text("[:]")
     }
     let mut docs: []SpannedDoc = []
-    recur 0..len(entries) as i {
-        let (k, v) = entries[i]
+    recur in(let (k, v), entries) {
         let kd = print_expr(k)
         let col = Context::text(": ")
         let vd = print_expr(v)
@@ -581,7 +570,6 @@ fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
                 doc: Context::concat([kd, col, vd]),
             }),
         )
-        recur(i + 1)
     }
     Context::delimited_list("[", "]", ref docs, (sp.start, sp.end))
 }
@@ -636,11 +624,12 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
     let root_span = Arena::expr(Fmt::ast(), root_id).span
     let root_doc = print_expr(root_id)
     let top_span = Arena::expr(Fmt::ast(), top).span
-    let force_break = (ns >= 2 && Tokens::has_newline_in_span(Fmt::source(), top_span)) ||
+    let force_break = ns >= 3 ||
+        (ns >= 2 && Tokens::has_newline_in_span(Fmt::source(), top_span)) ||
         Fmt::has_comment_in(root_span.end, top_span.end)
 
     let mut tail: []DocId = []
-    recur 0..ns as offset {
+    recur in(let offset, 0..ns) {
         let step = rev_steps[ns - 1 - offset]
         let (leading, had_l) = Fmt::emit_leading(
             step.pipe_span.start,
@@ -676,7 +665,6 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
                 Array::push(mut tail, Context::concat([head, b]))
             }
         }
-        recur(offset + 1)
     }
     let tail_doc = Context::indent_concat(ref tail)
     Context::group_concat_forced([root_doc, tail_doc], force_break)
@@ -720,12 +708,11 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
             match {
                 na > 1 -> {
                     let mut init_items: []SpannedDoc = []
-                    recur 0..(na - 1) as i {
+                    recur in(let i, 0..(na - 1)) {
                         let a = args[i]
                         let asp = Arena::expr(Fmt::ast(), a.value).span
                         let adoc = print_argument(a)
                         Array::push(mut init_items, SpannedDoc::(.{ span: asp, doc: adoc }))
-                        recur(i + 1)
                     }
                     Array::push(
                         mut parts,
@@ -756,12 +743,11 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
         let last_start = Arena::expr(Fmt::ast(), last.value).span.start
         if is_huggable_arg(last.value) && !Fmt::has_comment_in(callee_span.end, last_start) {
             let mut parts: []DocId = [callee_doc, Context::text("(")]
-            recur 0..na as idx {
+            recur in(let idx, 0..na) {
                 if idx > 0 {
                     Array::push(mut parts, Context::text(", "))
                 }
                 Array::push(mut parts, print_argument(args[idx]))
-                recur(idx + 1)
             }
             Array::push(mut parts, Context::text(")"))
             return Context::concat(ref parts)

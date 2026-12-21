@@ -191,12 +191,11 @@ pub fn cmp(a: str, b: str) -> Ordering {
 -- Concatenates `parts` into a single `str` separated by `separator`.
 pub fn join(via parts: []str, separator: str) -> str {
     let mut chunks: []str = []
-    recur 0..len(parts) as i {
+    recur in(let i, 0..len(parts)) {
         if i > 0 {
             Array::push(mut chunks, separator)
         }
         Array::push(mut chunks, parts[i])
-        recur(i + 1)
     }
     concat_all(ref chunks)
 }
@@ -296,9 +295,8 @@ pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
     if m == 0 {
         Array::push(mut out, "")
         let sc = scalars(text)
-        recur 0..len(sc) as i {
-            Array::push(mut out, from_scalar(sc[i]) ?? "")
-            recur(i + 1)
+        recur in(let ch, sc) {
+            Array::push(mut out, from_scalar(ch) ?? "")
         }
         Array::push(mut out, "")
         return out
@@ -579,13 +577,31 @@ pub fn repeat(text: str, count |> Nat) -> str {
     concat_all(Array::repeat(text, count))
 }
 
+-- Left-pads `text` with `pad` until `len(text) >= width`.
+pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {
+    let n = len(text)
+    if n >= width {
+        return text
+    }
+    let prefix = repeat(pad, width - n)
+    "{prefix}{text}"
+}
+
+-- Right-pads `text` with `pad` until `len(text) >= width`.
+pub fn pad_right(text: str, width |> Nat, pad: str = " ") -> str {
+    let n = len(text)
+    if n >= width {
+        return text
+    }
+    let suffix = repeat(pad, width - n)
+    "{text}{suffix}"
+}
+
 fn map_ascii_case(text: str, lo: int, hi: int, delta: int) -> str {
     let bs = encode_utf8(text)
     let mut out: []int = []
-    recur 0..len(bs) as i {
-        let b = bs[i]
+    recur in(let b, bs) {
         Array::push(mut out, if in(b, lo..=hi) { b + delta } else { b })
-        recur(i + 1)
     }
     match bytes_from_array(ref out) {
         Some(res) -> decode_utf8(res) ?? text

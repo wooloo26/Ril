@@ -62,10 +62,8 @@ fn decode_kind(tag: int) -> FileKind {
 fn read_dir_host(path: str) @io -> new !<[]DirEntry, str> {
     let raw = read_dir_raw(path)?
     let mut out: []DirEntry = []
-    recur 0..Core::len(raw) as i {
-        let (name, tag) = raw[i]
+    recur in(let (name, tag), raw) {
         Array::push(mut out, DirEntry.{ name, kind: decode_kind(tag) })
-        recur(i + 1)
     }
     Ok(out)
 }
@@ -205,8 +203,7 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem -> new !<(), str> {
         Write::create_dir_all(cur_dst)?
         let entries = Read::read_dir(cur_src)?
         let mut subdirs: [](str, str) = []
-        recur 0..Core::len(entries) as i {
-            let entry = entries[i]
+        recur in(let entry, entries) {
             let from = Path::join(cur_src, entry.name)
             let to = Path::join(cur_dst, entry.name)
             match entry.kind {
@@ -214,7 +211,6 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem -> new !<(), str> {
                 FileKind::File -> copy_file(from, to)?
                 _ -> ()
             }
-            recur(i + 1)
         }
         recur (Core::len(ref subdirs) - 1) as si {
             if in(si, 0..Core::len(ref subdirs)) {
@@ -240,8 +236,7 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[
         }
         let entries = Read::read_dir(dir)?
         let mut subdirs: []str = []
-        recur 0..Core::len(entries) as i {
-            let entry = entries[i]
+        recur in(let entry, entries) {
             let full = Path::join(dir, entry.name)
             match entry.kind {
                 FileKind::Dir -> {
@@ -252,7 +247,6 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[
                 FileKind::File -> Array::push(mut out, full)
                 _ -> ()
             }
-            recur(i + 1)
         }
         recur (Core::len(ref subdirs) - 1) as si {
             if in(si, 0..Core::len(ref subdirs)) {
@@ -345,11 +339,8 @@ pub type MemoryFs = .{
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
 pub fn memory_fs(initial: [str: bytes]) &capture -> new MemoryFs {
     let mut store: [str: bytes] = [:]
-    let init_entries = Map::entries(initial)
-    recur 0..Core::len(init_entries) as i {
-        let (k, v) = init_entries[i]
+    recur in(let (k, v), initial) {
         Map::insert(mut store, Path::normalize(k), v)
-        recur(i + 1)
     }
     MemoryFs.{
         read_bytes: ref mem_read_bytes,
@@ -366,11 +357,8 @@ pub fn memory_fs(initial: [str: bytes]) &capture -> new MemoryFs {
 where
     fn mem_snapshot() &up(ref store) -> new [str: bytes] {
         let mut final_files: [str: bytes] = [:]
-        let final_entries = Map::entries(ref store)
-        recur 0..Core::len(final_entries) as i {
-            let (k, v) = final_entries[i]
+        recur in(let (k, v), ref store) {
             Map::insert(mut final_files, k, v)
-            recur(i + 1)
         }
         final_files
     }
@@ -390,9 +378,7 @@ where
         }
         let mut seen: Set<str> = Set::empty<str>()
         let mut entries: []DirEntry = []
-        let ks = Map::keys(ref store)
-        recur 0..Core::len(ks) as i {
-            let k = ks[i]
+        recur in(let (k, _), ref store) {
             let rel = if prefix == "" {
                 Some(k)
             } else {
@@ -408,7 +394,6 @@ where
                     Array::push(mut entries, DirEntry.{ name, kind })
                 }
             }
-            recur(i + 1)
         }
         Ok(entries)
     }
@@ -457,12 +442,10 @@ where
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref store)
-        recur 0..Core::len(ks) as i {
-            let k = ks[i]
+        recur in(let k, ks) {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Map::remove(mut store, k)
             }
-            recur(i + 1)
         }
         Ok()
     }

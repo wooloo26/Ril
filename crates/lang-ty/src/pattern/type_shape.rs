@@ -88,6 +88,18 @@ impl Checker<'_> {
                         .get_or_insert_with(Box::default)
                         .insert(parameter, inner_ty);
                     Vec::new()
+                } else if self.is_reifiable_pattern_type(local, *ty_id) {
+                    let prev_reify =
+                        std::mem::replace(&mut local.flags.reify_pattern_bindings, true);
+                    let prev_domain = std::mem::replace(&mut local.flags.allow_domain, true);
+                    let reified = self.type_expr(local, *ty_id);
+                    local.flags.allow_domain = prev_domain;
+                    local.flags.reify_pattern_bindings = prev_reify;
+                    match self.normalize(&reified) {
+                        Ty::Domain(members) => members,
+                        Ty::Never => Vec::new(),
+                        other => vec![other],
+                    }
                 } else {
                     Vec::new()
                 }
@@ -184,7 +196,10 @@ impl Checker<'_> {
             }
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
-                    && self.hir.std_type(def_id) == Some(lang_hir::StdType::KeyOf)
+                    && matches!(
+                        self.hir.std_type(def_id),
+                        Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
+                    )
                 {
                     return true;
                 }
@@ -199,6 +214,64 @@ impl Checker<'_> {
                 })
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn is_reifiable_pattern_type(&self, env: &Env, id: TypeId) -> bool {
+        use lang_syntax::syntax::GenericArg;
+        match &self.ast(env.ctx.file).ty(id).value {
+            Type::PatternBinding(_) => true,
+            Type::TupleAny
+            | Type::CallablePattern { .. }
+            | Type::NominalPattern { .. }
+            | Type::SumPattern { .. }
+            | Type::PatternWildcard
+            | Type::PatternLiteral(_) => false,
+            Type::Option(inner) => self.is_reifiable_pattern_type(env, *inner),
+            Type::TypeSet(members) => members
+                .iter()
+                .all(|&m| self.is_reifiable_pattern_type(env, m)),
+            Type::Result(ok, err) => {
+                self.is_reifiable_pattern_type(env, *ok)
+                    && self.is_reifiable_pattern_type(env, *err)
+            }
+            Type::Array(storage, item) => {
+                !storage.bind_mode && self.is_reifiable_pattern_type(env, *item)
+            }
+            Type::Map(key, storage, val) => {
+                !storage.bind_mode
+                    && self.is_reifiable_pattern_type(env, *key)
+                    && self.is_reifiable_pattern_type(env, *val)
+            }
+            Type::Tuple(items) => items.iter().all(|(storage, item)| {
+                !storage.bind_mode && self.is_reifiable_pattern_type(env, *item)
+            }),
+            Type::Record { fields, tail } => {
+                tail.is_none()
+                    && fields.iter().all(|field| {
+                        !field.storage.bind_mode && self.is_reifiable_pattern_type(env, field.ty)
+                    })
+            }
+            Type::Named(path) => {
+                if let Some(def_id) = self.resolve(path.span)
+                    && matches!(
+                        self.hir.std_type(def_id),
+                        Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
+                    )
+                {
+                    return false;
+                }
+                path.segments.last().is_some_and(|seg| {
+                    seg.arguments.iter().all(|arg| match arg {
+                        GenericArg::Type(ty) => self.is_reifiable_pattern_type(env, *ty),
+                        GenericArg::Mode(storage) => !storage.bind_mode && !storage.bind_slot,
+                        GenericArg::Value(_)
+                        | GenericArg::Effect(..)
+                        | GenericArg::Angled { .. } => true,
+                    })
+                })
+            }
+            _ => !self.is_pattern_only_type(env, id),
         }
     }
 

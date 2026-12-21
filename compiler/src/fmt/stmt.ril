@@ -39,7 +39,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
     var prev_end: ?int = None
     let n = len(stmts)
 
-    recur 0..n as idx {
+    recur in(let idx, 0..n) {
         let stmt_id = stmts[idx]
         let sp = Arena::stmt(Fmt::ast(), stmt_id).span
         let next_limit = if idx + 1 < n {
@@ -87,7 +87,6 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
             }
         }
         prev_end = Some(sp.end)
-        recur(idx + 1)
     }
 
     Context::concat(ref parts)
@@ -118,15 +117,12 @@ pkg fn append_where_clause(
         return ()
     }
     let mut entries: []WhereEntry = []
-    recur 0..len(helpers) as i {
-        let h = helpers[i]
+    recur in(let h, helpers) {
         let sp = Arena::stmt(Fmt::ast(), h).span
         Array::push(mut entries, WhereEntry::StmtEntry(h, sp))
-        recur(i + 1)
     }
-    recur 0..len(proofs) as i {
-        Array::push(mut entries, WhereEntry::ProofEntry(proofs[i]))
-        recur(i + 1)
+    recur in(let proof, proofs) {
+        Array::push(mut entries, WhereEntry::ProofEntry(proof))
     }
     sort_where_entries(mut entries)
 
@@ -147,7 +143,7 @@ pkg fn append_where_clause(
     let mut body_parts: []DocId = []
     var prev_end: ?int = None
     let ne = len(ref entries)
-    recur 0..ne as idx {
+    recur in(let idx, 0..ne) {
         let entry = entries[idx]
         let sp = where_entry_span(entry)
         let next_lim = if idx + 1 < ne {
@@ -178,12 +174,10 @@ pkg fn append_where_clause(
                 }
                 WhereProofKind::Recur(measures) -> {
                     let mut docs: []SpannedDoc = []
-                    recur 0..len(measures) as i {
-                        let e = measures[i]
+                    recur in(let e, measures) {
                         let d = FmtExpr::print_expr(e)
                         let esp = Arena::expr(Fmt::ast(), e).span
                         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc: d }))
-                        recur(i + 1)
                     }
                     Context::delimited_list("recur(", ")", ref docs, (wp.span.start, wp.span.end))
                 }
@@ -195,7 +189,6 @@ pkg fn append_where_clause(
             Array::push(mut body_parts, trailing)
         }
         prev_end = Some(sp.end)
-        recur(idx + 1)
     }
 
     let (dangling, had_d) = Fmt::emit_dangling(end_limit, false)
@@ -240,7 +233,7 @@ fn where_entry_span(entry: WhereEntry) -> Span {
 
 fn sort_where_entries(mut entries: []WhereEntry) -> () {
     let n = len(ref entries)
-    recur 1..n as i {
+    recur in(let i, 1..n) {
         let key = entries[i]
         let key_start = where_entry_span(key).start
         let pos = recur 0..i as step {
@@ -256,7 +249,6 @@ fn sort_where_entries(mut entries: []WhereEntry) -> () {
         if in(pos, 0..len(ref entries)) {
             entries[pos] = key
         }
-        recur(i + 1)
     }
 }
 
@@ -342,22 +334,20 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
     let mut parts: []DocId = [vis, Context::text("use ")]
     var has_prefix = false
     if let Some(file) = imp.file {
-        recur 0..len(file) as i {
+        recur in(let i, 0..len(file)) {
             if i > 0 {
                 Array::push(mut parts, Context::text("/"))
             }
             Array::push(mut parts, Context::text(file[i].value))
-            recur(i + 1)
         }
         has_prefix = true
     }
-    recur 0..len(imp.modules) as i {
+    recur in(let m, imp.modules) {
         if has_prefix {
             Array::push(mut parts, Context::text("::"))
         }
-        Array::push(mut parts, Context::text(imp.modules[i].value))
+        Array::push(mut parts, Context::text(m.value))
         has_prefix = true
-        recur(i + 1)
     }
     match imp.target {
         ImportTarget::Module(alias) ->
@@ -377,8 +367,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
                 }
             } else {
                 let mut docs: []SpannedDoc = []
-                recur 0..len(items) as i {
-                    let (nm, alias) = items[i]
+                recur in(let (nm, alias), items) {
                     let mut p: []DocId = [Context::text(nm.value)]
                     if let Some(a) = alias {
                         Array::push(mut p, Context::text(" as "))
@@ -391,7 +380,6 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
                             doc: Context::concat(ref p),
                         }),
                     )
-                    recur(i + 1)
                 }
                 Array::push(
                     mut parts,
@@ -427,10 +415,9 @@ fn print_binding(vis: DocId, binding: Binding) @Fmt -> DocId {
         Array::push(mut parts, Context::text(sep))
         Array::push(mut parts, Ty::print_type(ty_id))
     }
-    recur 0..len(binding.guards) as i {
+    recur in(let guard, binding.guards) {
         Array::push(mut parts, Context::text(" |> "))
-        Array::push(mut parts, Ty::print_path(binding.guards[i]))
-        recur(i + 1)
+        Array::push(mut parts, Ty::print_path(guard))
     }
     if let Some(val_id) = binding.value {
         Array::push(mut parts, Context::text(" = "))

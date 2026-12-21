@@ -1,7 +1,6 @@
 -- Shared benchmark statistics, compiler resolution, timed execution, and JSON helpers.
 
 use std/env
-use std/fmt
 use std/fs
 use std/json
 use std/path
@@ -9,12 +8,12 @@ use std/process
 use std/time
 
 pkg let type GcReport(.{
-    allocs: int,
-    gc_cycles: int,
-    gc_pause_ms: f64,
-    gc_max_pause_ms: f64,
-    peak_live: int,
-    peak_slots: int,
+    allocs: int = 0,
+    gc_cycles: int = 0,
+    gc_pause_ms: f64 = 0.0,
+    gc_max_pause_ms: f64 = 0.0,
+    peak_live: int = 0,
+    peak_slots: int = 0,
 })
 
 pkg let type SampleStats(.{
@@ -30,55 +29,20 @@ pkg fn ns_to_ms(ns: int) -> f64 {
 
 pkg fn fmt_fixed_safe(v: f64, decimals |> 0..=12) -> str {
     if Math::is_finite(v) {
-        Fmt::fixed(v, decimals)
+        Numeric::format_fixed(v, decimals)
     } else {
         "NaN"
     }
 }
 
-pkg fn json_num(obj: Json::Value, key: str) -> f64 {
-    match Json::get(obj, key) {
-        Some(Json::Value::Float(f)) -> f
-        Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-        _ -> 0.0
-    }
-}
-
-pkg fn json_int(obj: Json::Value, key: str) -> int {
-    match Json::get(obj, key) {
-        Some(Json::Value::Int(i)) -> i
-        _ -> 0
-    }
-}
-
 pkg fn parse_gc_stats(stderr_text: str) -> new ?GcReport {
-    let ls = String::lines(stderr_text)
-    recur 0..len(ls) as i {
-        if let Some(rest) = String::strip_prefix(ls[i], "RIL_GC_STATS ") &&
-            let Ok(val) = Json::parse(rest) {
-            return Some(GcReport::(.{
-                allocs: json_int(val, "allocs"),
-                gc_cycles: json_int(val, "gc_cycles"),
-                gc_pause_ms: json_num(val, "gc_pause_ms"),
-                gc_max_pause_ms: json_num(val, "gc_max_pause_ms"),
-                peak_live: json_int(val, "peak_live"),
-                peak_slots: json_int(val, "peak_slots"),
-            }))
+    recur in(let line, String::lines(stderr_text)) {
+        if let Some(rest) = String::strip_prefix(line, "RIL_GC_STATS ") &&
+            let Ok(report) = Json::decode<GcReport>(rest) {
+            return Some(report)
         }
-        recur(i + 1)
     }
     None
-}
-
-pkg fn gc_to_json(g: GcReport) -> new Json::Value {
-    Json::Value::Object([
-        "allocs": Json::Value::Int(g.allocs),
-        "gc_cycles": Json::Value::Int(g.gc_cycles),
-        "gc_pause_ms": Json::Value::Float(g.gc_pause_ms),
-        "gc_max_pause_ms": Json::Value::Float(g.gc_max_pause_ms),
-        "peak_live": Json::Value::Int(g.peak_live),
-        "peak_slots": Json::Value::Int(g.peak_slots),
-    ])
 }
 
 pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
@@ -89,26 +53,19 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     let Ok(root) = Json::parse(text) else {
         return out
     }
-    let maybe_items: ?[]Json::Value = match Json::as_array(root) {
-        Some(xs) -> Some(xs)
-        None -> Options::and_then(Json::get(root, "benchmarks"), Json::as_array)
-    }
-    if let Some(items) = maybe_items {
-        recur 0..len(items) as idx {
-            let item = items[idx]
-            let name = Options::and_then(Json::get(item, "name"), Json::as_str) ?? ""
-            let c_ms = json_num(item, "compile_ms")
-            let r_med = json_num(item, "ril_median_ms")
-            let med = json_num(item, "median_ms")
-            let r_ms = match {
-                r_med > 0.0 -> r_med
-                med > 0.0 -> med
-                _ -> json_num(item, "run_ms")
-            }
-            if name != "" {
-                out[name] = (c_ms, r_ms)
-            }
-            recur(idx + 1)
+    let items = Json::as_array(root) ?? Json::get_as<[]Json::Value>(root, "benchmarks") ?? []
+    recur in(let item, items) {
+        let name = Json::get_as<str>(item, "name") ?? ""
+        let c_ms = Json::get_as<f64>(item, "compile_ms") ?? 0.0
+        let r_med = Json::get_as<f64>(item, "ril_median_ms") ?? 0.0
+        let med = Json::get_as<f64>(item, "median_ms") ?? 0.0
+        let r_ms = match {
+            r_med > 0.0 -> r_med
+            med > 0.0 -> med
+            _ -> Json::get_as<f64>(item, "run_ms") ?? 0.0
+        }
+        if name != "" {
+            out[name] = (c_ms, r_ms)
         }
     }
     out
@@ -142,18 +99,17 @@ pkg fn run_timed_cmd(
     label: str,
 ) @Time::Clock @Process::Runner -> new !<SampleStats, str> {
     let warmup_count = if warmup < 0 { 0 } else { warmup }
-    recur 0..warmup_count as w {
+    recur in(let _, 0..warmup_count) {
         let warm_out = Process::run_args(program, args)?
         if !Process::is_ok(ref warm_out) {
             let err_text = Process::stderr_text(ref warm_out)
             return Err("benchmark {label} failed in warmup (exit {warm_out.status}): {err_text}")
         }
-        recur(w + 1)
     }
 
     let iter_count = if runs < 1 { 1 } else { runs }
     let mut samples: []int = []
-    recur 0..iter_count as r {
+    recur in(let _, 0..iter_count) {
         let rt0 = Time::now_ns()
         let run_out = Process::run_args(program, args)?
         let rt1 = Time::now_ns()
@@ -162,7 +118,6 @@ pkg fn run_timed_cmd(
             return Err("benchmark {label} failed (exit {run_out.status}): {err_text}")
         }
         Array::push(mut samples, rt1 - rt0)
-        recur(r + 1)
     }
     let stats = summarize_samples(mut samples)
     Ok(stats)

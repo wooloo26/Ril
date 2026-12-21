@@ -2768,7 +2768,7 @@ use std/json
 fn main() -> () {
     let parsed = match Json::parse("[\"hi\", 42]") {
         Ok(v) -> v
-        Err(_) -> Json::Value::Null
+        Err(_) -> Json::Null
     }
     let arr = Options::and_then(Some(parsed), Json::as_array)
     let first = arr

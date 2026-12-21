@@ -119,7 +119,7 @@ pkg fn print_with_expr(
     }
 
     var prev_end: ?int = None
-    recur 0..nhand as idx {
+    recur in(let idx, 0..nhand) {
         let h = handlers[idx]
         let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)
         let next_lim = if idx + 1 < nhand {
@@ -138,7 +138,6 @@ pkg fn print_with_expr(
             Array::push(mut inner, trailing)
         }
         prev_end = Some(hsp.end)
-        recur(idx + 1)
     }
 
     let helpers_start = if nh > 0 {
@@ -247,7 +246,7 @@ pkg fn print_recur_loop(
         }
         len(inits) > 1 -> {
             let mut init_parts: []DocId = [Context::line()]
-            recur 0..len(inits) as idx {
+            recur in(let idx, 0..len(inits)) {
                 let init = inits[idx]
                 if let Some(m) = Ids::mode_as_str(init.mode) {
                     Array::push(mut init_parts, Context::text(m))
@@ -262,7 +261,6 @@ pkg fn print_recur_loop(
                 } else {
                     Array::push(mut init_parts, Context::if_break(Context::text(","), Docs::EMPTY))
                 }
-                recur(idx + 1)
             }
             let last_end = Arena::pattern(Fmt::ast(), inits[len(inits) - 1].pattern).span.end
             let has_body_comment = Fmt::has_comment_in(last_end, body_start)
@@ -331,8 +329,7 @@ pkg fn print_recur_in(
 pkg fn print_recur_jump(via args: []RecurArg, sp: Span) @Fmt -> DocId {
     let kw = Context::text("recur")
     let mut docs: []SpannedDoc = []
-    recur 0..len(args) as i {
-        let arg = args[i]
+    recur in(let arg, args) {
         let end_span = Arena::expr(Fmt::ast(), arg.value).span
         let start_span = match arg.name {
             Some(n) -> n.span
@@ -355,7 +352,6 @@ pkg fn print_recur_jump(via args: []RecurArg, sp: Span) @Fmt -> DocId {
                 doc: Context::concat(ref aparts),
             }),
         )
-        recur(i + 1)
     }
     let list = Context::delimited_list("(", ")", ref docs, (sp.start, sp.end))
     Context::concat([kw, list])
@@ -381,7 +377,7 @@ pkg fn print_match(spec: MatchSpec) @Fmt -> DocId {
     }
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    recur 0..na as idx {
+    recur in(let idx, 0..na) {
         let arm = spec.arms[idx]
         let arm_span = Spans::join(
             Arena::pattern(Fmt::ast(), arm.pattern).span,
@@ -406,7 +402,6 @@ pkg fn print_match(spec: MatchSpec) @Fmt -> DocId {
             Array::push(mut inner, trailing)
         }
         prev_end = Some(arm_span.end)
-        recur(idx + 1)
     }
     Array::push(mut parts, Context::finish_braced_block(mut inner, spec.sp.end, na > 0))
     Context::concat(ref parts)
@@ -430,7 +425,7 @@ pkg fn print_guard_match(
     if na > 0 {
         let mut inner: []DocId = []
         var prev_end: ?int = None
-        recur 0..na as idx {
+        recur in(let idx, 0..na) {
             let arm = arms[idx]
             let asp = guard_arm_span(arm)
             let next_lim = if idx + 1 < na {
@@ -461,7 +456,6 @@ pkg fn print_guard_match(
                 Array::push(mut inner, trailing)
             }
             prev_end = Some(asp.end)
-            recur(idx + 1)
         }
         let inner_doc = Context::concat(ref inner)
         Array::push(mut parts, Context::indent(inner_doc))
@@ -491,12 +485,11 @@ pkg fn print_closure(
 ) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("\\")]
     let np = len(params)
-    recur 0..np as i {
+    recur in(let i, 0..np) {
         if i > 0 {
             Array::push(mut parts, Context::text(", "))
         }
         Array::push(mut parts, Decl::print_parameter(params[i]))
-        recur(i + 1)
     }
     let ob_doc = Ty::print_obligations(obligations)
     if ob_doc != Docs::EMPTY {
@@ -549,7 +542,7 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
         return print_condition_item(cond.items[0])
     }
     let mut parts: []DocId = []
-    recur 0..n as idx {
+    recur in(let idx, 0..n) {
         let item = cond.items[idx]
         if idx == 0 {
             Array::push(mut parts, print_condition_item(item))
@@ -572,7 +565,6 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
             Array::push(mut tail, print_condition_item(item))
             Array::push(mut parts, Context::indent_concat(ref tail))
         }
-        recur(idx + 1)
     }
     Context::group_concat(ref parts)
 }

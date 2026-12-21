@@ -98,16 +98,18 @@ fn run_audit(
     }
 
     if json_mode {
-        let obj: [str: Json::Value] = [
-            "spec_codes": Json::Value::Int(trace.spec_code_count),
-            "rust_codes": Json::Value::Int(trace.rust_code_count),
-            "covered_codes": Json::Value::Int(trace.covered_code_count),
-            "code_fences": Json::Value::Int(spec_report.code_fences),
-            "ebnf_fences": Json::Value::Int(spec_report.ebnf_fences),
-            "std_files_checked": Json::Value::Int(std_files_checked),
-            "error_count": Json::Value::Int(len(ref all_errors)),
-        ]
-        Io::println(Json::stringify_pretty(Json::Value::Object(obj)))
+        Io::println(Json::encode(
+            .{
+                spec_codes: trace.spec_code_count,
+                rust_codes: trace.rust_code_count,
+                covered_codes: trace.covered_code_count,
+                code_fences: spec_report.code_fences,
+                ebnf_fences: spec_report.ebnf_fences,
+                std_files_checked,
+                error_count: len(ref all_errors),
+            },
+            pretty: true,
+        ))
     } else {
         Io::println(
             "spec_audit: {trace.spec_code_count} SPEC codes ({trace.rust_code_count} in codes.rs), {spec_report.code_fences} code fences, {spec_report.ebnf_fences} ebnf fences",

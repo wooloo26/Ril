@@ -210,7 +210,7 @@ impl Builder<'_, '_> {
         if is_meta {
             let chosen = self
                 .lookup_meta_match(span)
-                .map(|idx| (idx, std::collections::BTreeMap::new(), None))
+                .map(|(idx, bound)| (idx, bound, None))
                 .or_else(|| {
                     self.global
                         .typed

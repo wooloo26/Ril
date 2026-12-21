@@ -379,6 +379,7 @@ pub(super) struct CheckerStagingTables<'a> {
     pub(super) concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
     pub(super) meta_if_decisions: HashMap<Span, bool>,
     pub(super) meta_match_decisions: HashMap<Span, usize>,
+    pub(super) meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub(super) unreachable_match_arms: Vec<Span>,
     pub(super) meta_parameters: CowSet<'a, DefinitionId>,
 }
@@ -410,6 +411,7 @@ impl<'a> CheckerStagingTables<'a> {
             concrete_sum_dispatches: self.concrete_sum_dispatches,
             meta_if_decisions: self.meta_if_decisions,
             meta_match_decisions: self.meta_match_decisions,
+            meta_match_bindings: self.meta_match_bindings,
             unreachable_match_arms: self.unreachable_match_arms,
             static_generic_arguments: HashMap::new(),
             static_budget: 0,

@@ -315,7 +315,7 @@ meta(Testing::Test)
 fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
     let mut arena = Docs::new_arena()
     let mut parts: []Docs::DocId = []
-    recur 0..16 as i {
+    recur in(let i, 0..16) {
         let label = Docs::text(mut arena, "item_{i}")
         let suf = Docs::line_suffix(mut arena, Docs::text(mut arena, " -- note {i}"))
         let body = Docs::group_concat(
@@ -329,7 +329,6 @@ fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
         if i + 1 < 16 {
             Array::push(mut parts, Docs::hard_line(mut arena))
         }
-        recur(i + 1)
     }
     let root = Docs::concat(mut arena, ref parts)
     let rendered = Docs::render(ref arena, root)
@@ -457,4 +456,38 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
         "}}",
     ])
     Testing::eq(fmt_idempotent(unified_comps), unified_comps)
+}
+
+meta(Testing::Test)
+fn pipeline_three_or_more_steps_forces_multiline() -> () {
+    let two_steps = lines([
+        "fn two(x: int) -> int {{",
+        "    x |> f |> g",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(two_steps), two_steps)
+
+    let two_steps_broken = lines([
+        "fn two_broken(x: int) -> int {{",
+        "    x",
+        "        |> f",
+        "        |> g",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(two_steps_broken), two_steps_broken)
+
+    let three_steps = lines([
+        "fn three(x: int) -> int {{",
+        "    x |> f |> g |> h",
+        "}}",
+    ])
+    let expected_three = lines([
+        "fn three(x: int) -> int {{",
+        "    x",
+        "        |> f",
+        "        |> g",
+        "        |> h",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(three_steps), expected_three)
 }

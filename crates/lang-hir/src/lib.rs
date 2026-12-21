@@ -167,6 +167,7 @@ pub enum StdType {
     Result,
     Set,
     KeyOf,
+    SumTagOf,
     Access,
     Slot,
     Field,

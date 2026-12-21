@@ -236,9 +236,8 @@ pkg fn run_all(
     let output = audit_entrypoint(formal_dir, scratch_root, "Audit")?
     let _ = audit_entrypoint(formal_dir, scratch_root, "Main")?
     let probes = rejection_probes()
-    recur 0..len(probes) as i {
+    recur in(let i, 0..len(probes)) {
         audit_rejection(formal_dir, scratch_root, i, probes[i])?
-        recur(i + 1)
     }
     trailing_declaration_rejection(formal_dir, scratch_root)?
     orphan_rejection(output, scratch_root)?

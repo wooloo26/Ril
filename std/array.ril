@@ -90,12 +90,7 @@ pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
 
 -- Returns a new array containing `n` copies of `value`.
 pub fn repeat<T>(value: T, n |> Nat) &return(value) -> new []T |> LenEq<n> {
-    let mut out: []T = []
-    recur 0..n as i {
-        push(mut out, value)
-        recur(i + 1)
-    }
-    out
+    [in(let _, 0..n) -> value]
 }
 
 -- Removes every element from `xs` in place.
@@ -184,11 +179,10 @@ fn merge_order_run<T: Orderable>(
             _ -> recur(step: step + 1)
         }
     }
-    recur 0..Core::len(ref merged) as k {
+    recur in(let k, 0..Core::len(ref merged)) {
         if left + k < Core::len(ref order) {
             order[left + k] = merged[k]
         }
-        recur(k + 1)
     }
 }
 
@@ -199,9 +193,8 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
         return ()
     }
     let mut order: []int = []
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         push(mut order, i)
-        recur(i + 1)
     }
     recur 1 as width, 0 as left {
         if width < n {
@@ -226,9 +219,8 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
         return ()
     }
     let mut order: []int = []
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         push(mut order, i)
-        recur(i + 1)
     }
     recur 1 as width, 0 as left {
         if width < n {
@@ -280,11 +272,10 @@ where
                 _ -> recur(step: step + 1)
             }
         }
-        recur 0..Core::len(ref merged) as k {
+        recur in(let k, 0..Core::len(ref merged)) {
             if left + k < Core::len(ref order) {
                 order[left + k] = merged[k]
             }
-            recur(k + 1)
         }
     }
 }
@@ -337,13 +328,11 @@ pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
 -- Returns a new array containing all elements of `a` followed by all elements of `b`.
 pub fn concat<T>(via a: []T, via b: []T) &return(a, b) -> new []T {
     let mut out: []T = []
-    recur 0..Core::len(a) as i {
-        push(mut out, a[i])
-        recur(i + 1)
+    recur in(let x, a) {
+        push(mut out, x)
     }
-    recur 0..Core::len(b) as i {
-        push(mut out, b[i])
-        recur(i + 1)
+    recur in(let x, b) {
+        push(mut out, x)
     }
     out
 }
@@ -351,33 +340,24 @@ pub fn concat<T>(via a: []T, via b: []T) &return(a, b) -> new []T {
 -- Concatenates all sub-arrays in `parts` into a single new array.
 pub fn concat_all<T>(via parts: [][]T) &return(parts) -> new []T {
     let mut out: []T = []
-    recur 0..Core::len(parts) as p {
-        let chunk = parts[p]
-        recur 0..Core::len(chunk) as i {
-            push(mut out, chunk[i])
-            recur(i + 1)
+    recur in(let chunk, parts) {
+        recur in(let x, chunk) {
+            push(mut out, x)
         }
-        recur(p + 1)
     }
     out
 }
 
 -- Appends all elements of `src` to the end of `dst` in place.
 pub fn extend<T>(mut dst: []T, via src: []T) -> () {
-    recur 0..Core::len(src) as i {
-        push(mut dst, src[i])
-        recur(i + 1)
+    recur in(let x, src) {
+        push(mut dst, x)
     }
 }
 
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
 pub fn map<T, U>(via xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
-    let mut out: []U = []
-    recur 0..Core::len(xs) as i {
-        push(mut out, f(xs[i]))
-        recur(i + 1)
-    }
-    out
+    [in(let x, xs) -> f(x)]
 }
 
 -- Returns a new array formed by applying `f(i, xs[i])` for each index `i` in `0..Len<xs>`.
@@ -385,12 +365,7 @@ pub fn map_indexed<
     T,
     U,
 >(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> U) -> new []U |> SameLen<xs> {
-    let mut out: []U = []
-    recur 0..Core::len(xs) as i {
-        push(mut out, f(i, xs[i]))
-        recur(i + 1)
-    }
-    out
+    [in(let i, 0..Core::len(xs)) -> f(i, xs[i])]
 }
 
 -- Applies fallible `f` to each element of `xs` in order, stopping at the first `Err(e)`.
@@ -402,10 +377,9 @@ pub fn map_indexed<
 -- ```
 pub fn try_map<T, U, E>(via xs: []T, via f: fn(T) @& -> !<U, E>) -> new !<[]U, E> {
     let mut out: []U = []
-    recur 0..Core::len(xs) as i {
-        let v = f(xs[i])?
+    recur in(let x, xs) {
+        let v = f(x)?
         push(mut out, v)
-        recur(i + 1)
     }
     Ok(out)
 }
@@ -427,12 +401,11 @@ pub fn try_fold<
 -- Inserts `sep` between adjacent elements of `xs`, returning a new array.
 pub fn intersperse<T>(via xs: []T, sep: T) &return(xs) -> new []T {
     let mut out: []T = []
-    recur 0..Core::len(xs) as i {
+    recur in(let i, 0..Core::len(xs)) {
         if i > 0 {
             push(mut out, sep)
         }
         push(mut out, xs[i])
-        recur(i + 1)
     }
     out
 }
@@ -440,12 +413,11 @@ pub fn intersperse<T>(via xs: []T, sep: T) &return(xs) -> new []T {
 -- Inserts `sep()` between adjacent elements of `xs`, invoking `sep` lazily only between elements.
 pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) &return(xs) -> new []T {
     let mut out: []T = []
-    recur 0..Core::len(xs) as i {
+    recur in(let i, 0..Core::len(xs)) {
         if i > 0 {
             push(mut out, sep())
         }
         push(mut out, xs[i])
-        recur(i + 1)
     }
     out
 }
@@ -453,13 +425,11 @@ pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) &return(xs) -> ne
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
 pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
     let mut out: []U = []
-    recur 0..Core::len(xs) as i {
-        let ys = f(xs[i])
-        recur 0..Core::len(ys) as j {
-            push(mut out, ys[j])
-            recur(j + 1)
+    recur in(let x, xs) {
+        let ys = f(x)
+        recur in(let y, ys) {
+            push(mut out, y)
         }
-        recur(i + 1)
     }
     out
 }
@@ -467,11 +437,10 @@ pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
 -- Applies `f` to each element of `xs`, keeping only `Some(v)` results in order.
 pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
     let mut out: []U = []
-    recur 0..Core::len(xs) as i {
-        if let Some(y) = f(xs[i]) {
+    recur in(let x, xs) {
+        if let Some(y) = f(x) {
             push(mut out, y)
         }
-        recur(i + 1)
     }
     out
 }
@@ -480,9 +449,8 @@ pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
 pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
     let n = min_int(Core::len(a), Core::len(b))
     let mut out: [](A, B) = []
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         push(mut out, (a[i], b[i]))
-        recur(i + 1)
     }
     out
 }
@@ -490,12 +458,10 @@ pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
 -- Returns a new array containing only the elements of `xs` for which `pred` returns `true`.
 pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new []T {
     let mut out: []T = []
-    recur 0..Core::len(xs) as i {
-        let x = xs[i]
+    recur in(let x, xs) {
         if pred(x) {
             push(mut out, x)
         }
-        recur(i + 1)
     }
     out
 }
@@ -577,9 +543,8 @@ pub fn count<T>(via xs: []T, via pred: fn(T) @& -> bool) -> |> Nat {
 
 -- Calls `f(x)` for each element of `xs` in order.
 pub fn each<T>(via xs: []T, via f: fn(T) @& -> ()) -> () {
-    recur 0..Core::len(xs) as i {
-        f(xs[i])
-        recur(i + 1)
+    recur in(let x, xs) {
+        f(x)
     }
 }
 
@@ -597,9 +562,8 @@ pub fn try_each<T, E>(via xs: []T, via f: fn(T) @& -> !<(), E>) -> new !<(), E> 
 
 -- Calls `f(i, xs[i])` for each index `i` in `0..Len<xs>` and element of `xs` in order.
 pub fn each_indexed<T>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> ()) -> () {
-    recur 0..Core::len(xs) as i {
+    recur in(let i, 0..Core::len(xs)) {
         f(i, xs[i])
-        recur(i + 1)
     }
 }
 

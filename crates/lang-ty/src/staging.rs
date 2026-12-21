@@ -102,6 +102,7 @@ pub struct MappedIterationOverlay {
     pub type_arguments: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
+    pub meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub dynamic_tags: HashMap<Span, String>,
     pub dynamic_targets: HashMap<Span, DefinitionId>,
     pub tuple_payloads: HashMap<Span, usize>,
@@ -110,6 +111,7 @@ pub struct MappedIterationOverlay {
     pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub bound_statics: BTreeMap<DefinitionId, Value>,
     pub static_values: HashMap<Span, Value>,
+    pub body_ty: Option<Ty>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -242,7 +244,9 @@ impl TypedProgram {
                 .values
                 .iter()
                 .filter_map(|(&id, gv)| match gv {
-                    GenericValue::Type(ty) => Some((id, ty.clone())),
+                    GenericValue::Type(ty) if !env.generics.values.contains_key(&id) => {
+                        Some((id, ty.clone()))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -500,11 +504,12 @@ impl TypedProgram {
             }
         }
         // Clear per-span caches in the body before re-checking so this iteration's results win.
-        match plan.kind {
+        let body_ty = match plan.kind {
             MappedKind::Record { .. } | MappedKind::Tuple => {
-                let _ = checker.expr(&mut env, plan.body, None);
+                let raw = checker.expr(&mut env, plan.body, None);
+                checker.finalize(&raw)
             }
-        }
+        };
         let raw_generic_args = checker.generic_arguments.take_local();
         let type_arguments = raw_generic_args
             .into_iter()
@@ -529,6 +534,7 @@ impl TypedProgram {
             type_arguments,
             meta_if_decisions: checker.staging.meta_if_decisions,
             meta_match_decisions: checker.staging.meta_match_decisions,
+            meta_match_bindings: checker.staging.meta_match_bindings,
             dynamic_tags: checker.staging.concrete_dynamic_tags,
             dynamic_targets: checker.staging.concrete_dynamic_targets,
             tuple_payloads: checker.tuple_payloads.into_local(),
@@ -537,6 +543,7 @@ impl TypedProgram {
             rest_pattern_skipped,
             bound_statics: bound.into_iter().collect(),
             static_values: checker.staging.static_values.into_local(),
+            body_ty: Some(body_ty),
         }
     }
 
@@ -690,6 +697,7 @@ impl TypedProgram {
             type_arguments,
             meta_if_decisions: checker.staging.meta_if_decisions,
             meta_match_decisions: checker.staging.meta_match_decisions,
+            meta_match_bindings: checker.staging.meta_match_bindings,
             dynamic_tags: checker.staging.concrete_dynamic_tags,
             dynamic_targets: checker.staging.concrete_dynamic_targets,
             tuple_payloads: checker.tuple_payloads.into_local(),
@@ -698,6 +706,7 @@ impl TypedProgram {
             rest_pattern_skipped,
             bound_statics: bound,
             static_values: checker.staging.static_values.into_local(),
+            body_ty: None,
         })
     }
 
@@ -712,15 +721,63 @@ impl TypedProgram {
             .map(|(index, _, _)| index)
     }
 
-    fn gate_excludes(&self, gate: StaticGate, context: &StaticContext) -> bool {
-        match gate {
-            StaticGate::Condition { span, expected } => self
-                .static_condition(span, &context.values, &context.types)
-                .is_some_and(|actual| actual != expected),
-            StaticGate::Match { span, expected } => self
-                .static_selected_arm(span, &context.values, &context.types)
-                .is_some_and(|actual| actual != expected),
+    fn resolve_gates(
+        &self,
+        gates: &[StaticGate],
+        context: &StaticContext,
+    ) -> Option<StaticContext> {
+        let mut resolved = context.clone();
+        for &gate in gates {
+            match gate {
+                StaticGate::Condition { span, expected } => {
+                    if self
+                        .static_condition(span, &resolved.values, &resolved.types)
+                        .is_some_and(|actual| actual != expected)
+                    {
+                        return None;
+                    }
+                }
+                StaticGate::Match { span, expected } => {
+                    if let Some((actual, bound_types, _)) = self.static_selected_arm_with_bindings(
+                        span,
+                        &resolved.values,
+                        &resolved.types,
+                    ) {
+                        if actual != expected {
+                            return None;
+                        }
+                        resolved.types.extend(bound_types);
+                    }
+                }
+            }
         }
+        Some(resolved)
+    }
+
+    fn callee_context(
+        &self,
+        callee_scope: lang_hir::ScopeId,
+        caller: &StaticContext,
+    ) -> StaticContext {
+        let mut ancestors = Vec::new();
+        let mut cur = Some(callee_scope);
+        while let Some(scope) = cur {
+            ancestors.push(scope);
+            cur = self.hir.scope_parent(scope);
+        }
+        let values = caller
+            .values
+            .iter()
+            .filter(|&(&id, _)| ancestors.contains(&self.hir.definition(id).scope))
+            .map(|(&id, v)| (id, v.clone()))
+            .collect();
+        let types = caller
+            .types
+            .iter()
+            .filter(|&(&id, _)| ancestors.contains(&self.hir.definition(id).scope))
+            .map(|(&id, t)| (id, t.clone()))
+            .collect();
+        StaticContext { values, types }
     }
 
     pub(super) fn validate_specializations(&self) -> Result<(), Vec<Diagnostic>> {
@@ -788,20 +845,21 @@ impl TypedProgram {
         let mut diagnostics = Vec::new();
         while let Some((owner, context, depth)) = pending.pop_front() {
             for &(span, site) in sites.get(&owner).into_iter().flatten() {
-                if site
-                    .caller()
-                    .staging_gates
-                    .iter()
-                    .any(|&gate| self.gate_excludes(gate, &context))
-                {
+                let Some(site_context) = self.resolve_gates(&site.caller().staging_gates, &context)
+                else {
                     continue;
-                }
+                };
                 let result = match site {
-                    Site::Fold(_) => self
-                        .static_value(span, &context.values, &context.types)
-                        .map(|_| ()),
+                    Site::Fold(_) => {
+                        match self.static_value(span, &site_context.values, &site_context.types) {
+                            Ok(_) => Ok(()),
+                            Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
+                            Err(diag) => Err(diag),
+                        }
+                    }
                     Site::MetaCondition(plan) => {
-                        let caller = realize(&plan.caller, &context.values, &context.types);
+                        let caller =
+                            realize(&plan.caller, &site_context.values, &site_context.types);
                         match self
                             .static_checker()
                             .evaluate_static(&caller, plan.expression)
@@ -811,7 +869,8 @@ impl TypedProgram {
                         }
                     }
                     Site::MetaMatch(plan) => {
-                        let caller = realize(&plan.caller, &context.values, &context.types);
+                        let caller =
+                            realize(&plan.caller, &site_context.values, &site_context.types);
                         let mut checker = self.static_checker();
                         match checker.evaluate_static(&caller, plan.expression) {
                             Ok(val) => {
@@ -857,19 +916,27 @@ impl TypedProgram {
                         }
                     }
                     Site::Mapped(_) => {
-                        match self.eval_mapped_items(span, &context.values, &context.types) {
+                        match self.eval_mapped_items(
+                            span,
+                            &site_context.values,
+                            &site_context.types,
+                        ) {
                             Ok(_) => Ok(()),
                             Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
                             Err(diag) => Err(diag),
                         }
                     }
                     Site::DynamicMember(_) => {
-                        match self.eval_dynamic_target(span, &context.values, &context.types) {
+                        match self.eval_dynamic_target(
+                            span,
+                            &site_context.values,
+                            &site_context.types,
+                        ) {
                             Ok(Some(_)) => Ok(()),
                             Ok(None) => match self.eval_dynamic_variant_info(
                                 span,
-                                &context.values,
-                                &context.types,
+                                &site_context.values,
+                                &site_context.types,
                             ) {
                                 Ok(_) => Ok(()),
                                 Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
@@ -880,9 +947,12 @@ impl TypedProgram {
                         }
                     }
                     Site::GenericWrap(plan) => {
-                        if let Some(ty) = context.types.get(&plan.param_id) {
-                            let caller =
-                                realize_override(&plan.caller, &context.values, &context.types);
+                        if let Some(ty) = site_context.types.get(&plan.param_id) {
+                            let caller = realize_override(
+                                &plan.caller,
+                                &site_context.values,
+                                &site_context.types,
+                            );
                             let checker = self.static_checker();
                             let norm = checker.normalize(ty);
                             if let Ty::Adt(adt) = norm {
@@ -909,7 +979,11 @@ impl TypedProgram {
                         }
                     }
                     Site::SumDispatch(_) => {
-                        match self.eval_sum_dispatch_cases(span, &context.values, &context.types) {
+                        match self.eval_sum_dispatch_cases(
+                            span,
+                            &site_context.values,
+                            &site_context.types,
+                        ) {
                             Ok(cases) => {
                                 let mut outcome = Ok(());
                                 for (tag, arity) in cases {
@@ -917,8 +991,8 @@ impl TypedProgram {
                                         span,
                                         &tag,
                                         arity,
-                                        &context.values,
-                                        &context.types,
+                                        &site_context.values,
+                                        &site_context.types,
                                     ) && diag.code != Some(Code::E0814)
                                     {
                                         outcome = Err(diag);
@@ -931,35 +1005,58 @@ impl TypedProgram {
                             Err(diag) => Err(diag),
                         }
                     }
-                    Site::Bind(plan) => self
-                        .static_arguments(span, &context.values, &context.types)
-                        .and_then(|values| {
-                            let next_owner = Some(plan.target);
-                            if sites.contains_key(&next_owner) {
-                                let mut next = context.clone();
-                                next.values.extend(values);
-                                if let Some(types) = self.type_arguments.get(&span) {
-                                    next.types.extend(
-                                        types
-                                            .iter()
-                                            .map(|(&id, ty)| (id, ty.specialize(&context.types))),
-                                    );
-                                }
-                                let instances = visited.entry(next_owner).or_default();
-                                if !instances.contains(&next) {
-                                    if depth >= self.staging.static_budget {
-                                        return Err(Diagnostic::error(
-                                            Code::E0811,
-                                            span,
-                                            "static specialization exceeded the evaluation budget",
-                                        ));
+                    Site::Bind(plan) => {
+                        match self.static_arguments(span, &site_context.values, &site_context.types)
+                        {
+                            Ok(values) => {
+                                let next_owner = Some(plan.target);
+                                if sites.contains_key(&next_owner) {
+                                    let mut next =
+                                        self.callee_context(plan.callee.ctx.scope, &site_context);
+                                    next.values.extend(values);
+                                    if let Some(types) = self.type_arguments.get(&span) {
+                                        next.types.extend(types.iter().map(|(&id, ty)| {
+                                            (
+                                                id,
+                                                self.specialize_ty(
+                                                    ty,
+                                                    &site_context.values,
+                                                    &site_context.types,
+                                                ),
+                                            )
+                                        }));
                                     }
-                                    instances.push(next.clone());
-                                    pending.push_back((next_owner, next, depth + 1));
+                                    let has_unresolved = next.types.values().any(|ty| {
+                                        ty.has_unresolved_static_type() || matches!(ty, Ty::Unknown)
+                                    });
+                                    if !has_unresolved {
+                                        let instances = visited.entry(next_owner).or_default();
+                                        if !instances.contains(&next) {
+                                            if depth >= self.staging.static_budget {
+                                                Err(Diagnostic::error(
+                                                    Code::E0811,
+                                                    span,
+                                                    "static specialization exceeded the evaluation budget",
+                                                ))
+                                            } else {
+                                                instances.push(next.clone());
+                                                pending.push_back((next_owner, next, depth + 1));
+                                                Ok(())
+                                            }
+                                        } else {
+                                            Ok(())
+                                        }
+                                    } else {
+                                        Ok(())
+                                    }
+                                } else {
+                                    Ok(())
                                 }
                             }
-                            Ok(())
-                        }),
+                            Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
+                            Err(diag) => Err(diag),
+                        }
+                    }
                 };
                 if let Err(diagnostic) = result
                     && !diagnostics.iter().any(|existing: &Diagnostic| {

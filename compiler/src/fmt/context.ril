@@ -237,7 +237,7 @@ pkg fn delimited_list(
     let first_pad = if pad_flat { line() } else { soft_line() }
     Array::push(mut inner, first_pad)
 
-    recur 0..n as idx {
+    recur in(let idx, 0..n) {
         let item = items[idx]
         let (leading, had_leading) = Fmt::emit_leading(item.span.start, idx > 0)
         if had_leading {
@@ -252,7 +252,6 @@ pkg fn delimited_list(
             let trailing_comma = if_break(comma, Docs::EMPTY)
             Array::push(mut inner, trailing_comma)
         }
-        recur(idx + 1)
     }
 
     let (dangling, had_dangling) = Fmt::emit_dangling(close_limit, true)

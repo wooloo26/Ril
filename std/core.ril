@@ -212,17 +212,15 @@ pkg fn bytes_from_array(via values: []int) -> new ?bytes |> SameLen<values>
 pub sub Range {
     -- Calls `f(i)` for each integer `i` in `lo..hi` (`lo <= i < hi`) in ascending order.
     pub fn each(lo: int, hi: int, via f: fn(lo..hi) @& -> ()) -> () {
-        recur lo..hi as i {
+        recur in(let i, lo..hi) {
             f(i)
-            recur(i + 1)
         }
     }
 
     -- Calls `f(i)` for each integer `i` in `lo..=hi` (`lo <= i <= hi`) in ascending order.
     pub fn each_inclusive(lo: int, hi: int, via f: fn(lo..=hi) @& -> ()) -> () {
-        recur lo..=hi as i {
+        recur in(let i, lo..=hi) {
             f(i)
-            recur(i + 1)
         }
     }
 

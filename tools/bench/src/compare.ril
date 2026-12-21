@@ -3,7 +3,6 @@
 
 use std/cli
 use std/env
-use std/fmt
 use std/fs
 use std/io
 use std/json
@@ -198,26 +197,19 @@ fn opt_ms_txt(v: ?f64) -> str {
     }
 }
 
-fn opt_json_float(v: ?f64) -> new Json::Value {
-    match v {
-        Some(ms) -> Json::Value::Float(ms)
-        None -> Json::Value::Null
-    }
-}
-
 pkg fn format_compare_header(markdown: bool) -> str {
     if markdown {
         "| Benchmark | Ril(ms) | Base | C -O3 | Rust -O | Py3 | Ril/C | Allocs | GC(ms) |"
     } else {
-        let c0 = Fmt::pad_right("Benchmark", 24)
-        let c1 = Fmt::pad_left("Ril(ms)", 9)
-        let c2 = Fmt::pad_left("Base", 10)
-        let c3 = Fmt::pad_left("C -O3", 9)
-        let c4 = Fmt::pad_left("Rust -O", 9)
-        let c5 = Fmt::pad_left("Py3", 9)
-        let c6 = Fmt::pad_left("Ril/C", 8)
-        let c7 = Fmt::pad_left("Allocs", 10)
-        let c8 = Fmt::pad_left("GC(ms)", 10)
+        let c0 = String::pad_right("Benchmark", 24)
+        let c1 = String::pad_left("Ril(ms)", 9)
+        let c2 = String::pad_left("Base", 10)
+        let c3 = String::pad_left("C -O3", 9)
+        let c4 = String::pad_left("Rust -O", 9)
+        let c5 = String::pad_left("Py3", 9)
+        let c6 = String::pad_left("Ril/C", 8)
+        let c7 = String::pad_left("Allocs", 10)
+        let c8 = String::pad_left("GC(ms)", 10)
         "{c0} {c1} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
     }
 }
@@ -256,41 +248,21 @@ pkg fn format_compare_row(
     if markdown {
         "| `{rec.name}` | {ril_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
     } else {
-        let c0 = Fmt::pad_right(rec.name, 24)
-        let c1 = Fmt::pad_left(ril_txt, 9)
-        let c2 = Fmt::pad_left(base_txt, 10)
-        let c3 = Fmt::pad_left(c_txt, 9)
-        let c4 = Fmt::pad_left(rs_txt, 9)
-        let c5 = Fmt::pad_left(py_txt, 9)
-        let c6 = Fmt::pad_left(ratio_txt, 8)
-        let c7 = Fmt::pad_left(allocs_txt, 10)
-        let c8 = Fmt::pad_left(gc_ms_txt, 10)
+        let c0 = String::pad_right(rec.name, 24)
+        let c1 = String::pad_left(ril_txt, 9)
+        let c2 = String::pad_left(base_txt, 10)
+        let c3 = String::pad_left(c_txt, 9)
+        let c4 = String::pad_left(rs_txt, 9)
+        let c5 = String::pad_left(py_txt, 9)
+        let c6 = String::pad_left(ratio_txt, 8)
+        let c7 = String::pad_left(allocs_txt, 10)
+        let c8 = String::pad_left(gc_ms_txt, 10)
         "{c0} {c1} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
     }
 }
 
-fn record_to_json(r: CompareRecord) -> new Json::Value {
-    let gc_val = match r.gc {
-        Some(g) -> Common::gc_to_json(g)
-        None -> Json::Value::Null
-    }
-    Json::Value::Object([
-        "name": Json::Value::Str(r.name),
-        "compile_ms": Json::Value::Float(r.compile_ms),
-        "ril_median_ms": Json::Value::Float(r.ril_median_ms),
-        "ril_min_ms": Json::Value::Float(r.ril_min_ms),
-        "ril_p95_ms": Json::Value::Float(r.ril_p95_ms),
-        "ril_mean_ms": Json::Value::Float(r.ril_mean_ms),
-        "c_median_ms": opt_json_float(r.c_median_ms),
-        "rust_median_ms": opt_json_float(r.rust_median_ms),
-        "python_median_ms": opt_json_float(r.python_median_ms),
-        "gc": gc_val,
-    ])
-}
-
 pkg fn compare_records_to_json(records: []CompareRecord) -> str {
-    let items = records |> Array::map(record_to_json)
-    Json::Value::Object(["benchmarks": Json::Value::Array(items)]) |> Json::stringify_pretty
+    Json::encode(.{ benchmarks: records }, pretty: true)
 }
 
 pkg fn run_compare_cli(
@@ -397,8 +369,7 @@ pkg fn run_compare_cli(
 
     let records: []CompareRecord = {
         let mut out: []CompareRecord = []
-        recur 0..len(bench_files) as i {
-            let bf = bench_files[i]
+        recur in(let bf, bench_files) {
             match run_compare_one(cfg, bf) {
                 Ok(rec) -> {
                     let base_ms = match baseline?[rec.name] {
@@ -413,7 +384,6 @@ pkg fn run_compare_cli(
                     return 1
                 }
             }
-            recur(i + 1)
         }
         out
     }

@@ -72,11 +72,9 @@ fn mix_bool(mut h: Hasher, b: bool) -> () {
 
 fn mix_str(mut h: Hasher, s: str) -> () {
     let raw = String::encode_utf8(s)
-    let n = len(raw)
-    mix(mut h, n)
-    recur 0..n as i {
-        mix(mut h, raw[i])
-        recur(i + 1)
+    mix(mut h, len(raw))
+    recur in(let b, raw) {
+        mix(mut h, b)
     }
 }
 
@@ -180,24 +178,20 @@ fn hash_path(via ast: Ast, mut h: Hasher, p: Path) -> () {
     mix_span(mut h, p.span)
     let segs = p.segments
     mix(mut h, len(segs))
-    recur 0..len(segs) as i {
-        let seg = segs[i]
+    recur in(let seg, segs) {
         mix_name(mut h, seg.name)
         let args = seg.arguments
         mix(mut h, len(args))
-        recur 0..len(args) as j {
-            hash_generic_arg(ast, mut h, args[j])
-            recur(j + 1)
+        recur in(let arg, args) {
+            hash_generic_arg(ast, mut h, arg)
         }
-        recur(i + 1)
     }
 }
 
 fn hash_paths(via ast: Ast, mut h: Hasher, paths: []Path) -> () {
     mix(mut h, len(paths))
-    recur 0..len(paths) as i {
-        hash_path(ast, mut h, paths[i])
-        recur(i + 1)
+    recur in(let p, paths) {
+        hash_path(ast, mut h, p)
     }
 }
 
@@ -243,33 +237,29 @@ fn hash_opt_pat(via ast: Ast, mut h: Hasher, opt: ?PatternId) -> () {
 
 fn hash_exprs(via ast: Ast, mut h: Hasher, xs: []ExprId) -> () {
     mix(mut h, len(xs))
-    recur 0..len(xs) as i {
-        hash_expr(ast, mut h, xs[i])
-        recur(i + 1)
+    recur in(let x, xs) {
+        hash_expr(ast, mut h, x)
     }
 }
 
 fn hash_tys(via ast: Ast, mut h: Hasher, xs: []TypeId) -> () {
     mix(mut h, len(xs))
-    recur 0..len(xs) as i {
-        hash_ty(ast, mut h, xs[i])
-        recur(i + 1)
+    recur in(let x, xs) {
+        hash_ty(ast, mut h, x)
     }
 }
 
 fn hash_pats(via ast: Ast, mut h: Hasher, xs: []PatternId) -> () {
     mix(mut h, len(xs))
-    recur 0..len(xs) as i {
-        hash_pat(ast, mut h, xs[i])
-        recur(i + 1)
+    recur in(let x, xs) {
+        hash_pat(ast, mut h, x)
     }
 }
 
 fn hash_stmts(via ast: Ast, mut h: Hasher, xs: []StmtId) -> () {
     mix(mut h, len(xs))
-    recur 0..len(xs) as i {
-        hash_stmt(ast, mut h, xs[i])
-        recur(i + 1)
+    recur in(let x, xs) {
+        hash_stmt(ast, mut h, x)
     }
 }
 
@@ -314,8 +304,7 @@ fn hash_generic_arg(via ast: Ast, mut h: Hasher, arg: GenericArg) -> () {
 
 fn hash_generic_params(via ast: Ast, mut h: Hasher, params: []GenericParam) -> () {
     mix(mut h, len(params))
-    recur 0..len(params) as i {
-        let gp = params[i]
+    recur in(let gp, params) {
         mix_name(mut h, gp.name)
         mix_bool(mut h, gp.is_effect)
         mix_bool(mut h, gp.direct_only)
@@ -328,25 +317,21 @@ fn hash_generic_params(via ast: Ast, mut h: Hasher, params: []GenericParam) -> (
             }
             None -> mix(mut h, 0)
         }
-        recur(i + 1)
     }
 }
 
 fn hash_args(via ast: Ast, mut h: Hasher, args: []Argument) -> () {
     mix(mut h, len(args))
-    recur 0..len(args) as i {
-        let a = args[i]
+    recur in(let a, args) {
         mix_opt_name(mut h, a.name)
         mix_mode(mut h, a.mode)
         hash_expr(ast, mut h, a.value)
-        recur(i + 1)
     }
 }
 
 fn hash_params(via ast: Ast, mut h: Hasher, params: []Parameter) -> () {
     mix(mut h, len(params))
-    recur 0..len(params) as i {
-        let p = params[i]
+    recur in(let p, params) {
         mix_opt_name(mut h, p.name)
         hash_opt_pat(ast, mut h, p.pattern)
         mix_bool(mut h, p.is_meta)
@@ -354,7 +339,6 @@ fn hash_params(via ast: Ast, mut h: Hasher, params: []Parameter) -> () {
         hash_opt_ty(ast, mut h, p.ty)
         hash_paths(ast, mut h, p.guards)
         hash_opt_expr(ast, mut h, p.default)
-        recur(i + 1)
     }
 }
 
@@ -364,19 +348,15 @@ fn hash_obligations(via ast: Ast, mut h: Hasher, ob: Obligations) -> () {
     mix_bool(mut h, ob.direct_open_effects)
     let st = ob.state
     mix(mut h, len(st))
-    recur 0..len(st) as i {
-        let cl = st[i]
+    recur in(let cl, st) {
         mix_state_kind(mut h, cl.kind)
         mix_span(mut h, cl.span)
         let bs = cl.bindings
         mix(mut h, len(bs))
-        recur 0..len(bs) as j {
-            let (s, p) = bs[j]
+        recur in(let (s, p), bs) {
             hash_storage(ast, mut h, s)
             hash_path(ast, mut h, p)
-            recur(j + 1)
         }
-        recur(i + 1)
     }
     mix_bool(mut h, ob.open_state)
 }
@@ -409,8 +389,7 @@ fn hash_refinement_pred(via ast: Ast, mut h: Hasher, pred: RefinementPred) -> ()
 
 fn hash_where_proofs(via ast: Ast, mut h: Hasher, proofs: []WhereProof) -> () {
     mix(mut h, len(proofs))
-    recur 0..len(proofs) as i {
-        let wp = proofs[i]
+    recur in(let wp, proofs) {
         match wp.kind {
             WhereProofKind::Entry(pred) -> {
                 mix(mut h, 0)
@@ -426,7 +405,6 @@ fn hash_where_proofs(via ast: Ast, mut h: Hasher, proofs: []WhereProof) -> () {
             }
         }
         mix_span(mut h, wp.span)
-        recur(i + 1)
     }
 }
 
@@ -437,9 +415,8 @@ fn hash_signature(via ast: Ast, mut h: Hasher, sig: Signature) -> () {
     mix_mode(mut h, sig.result_mode)
     let srcs = sig.result_sources
     mix(mut h, len(srcs))
-    recur 0..len(srcs) as i {
-        mix_name(mut h, srcs[i])
-        recur(i + 1)
+    recur in(let src, srcs) {
+        mix_name(mut h, src)
     }
     hash_opt_ty(ast, mut h, sig.result)
     hash_paths(ast, mut h, sig.guards)
@@ -474,8 +451,8 @@ fn hash_condition(via ast: Ast, mut h: Hasher, cond: Condition) -> () {
     mix_span(mut h, cond.span)
     let items = cond.items
     mix(mut h, len(items))
-    recur 0..len(items) as i {
-        match items[i] {
+    recur in(let item, items) {
+        match item {
             ConditionItem::ExprCond(e) -> {
                 mix(mut h, 1)
                 hash_expr(ast, mut h, e)
@@ -488,7 +465,6 @@ fn hash_condition(via ast: Ast, mut h: Hasher, cond: Condition) -> () {
                 mix_span(mut h, sp)
             }
         }
-        recur(i + 1)
     }
 }
 
@@ -565,9 +541,8 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 TypeDefinition::Sum(vs) -> {
                     mix(mut h, 4)
                     mix(mut h, len(vs))
-                    recur 0..len(vs) as i {
-                        hash_variant(ast, mut h, vs[i])
-                        recur(i + 1)
+                    recur in(let v, vs) {
+                        hash_variant(ast, mut h, v)
                     }
                 }
                 TypeDefinition::Unit -> mix(mut h, 5)
@@ -593,18 +568,16 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 Some(fs) -> {
                     mix(mut h, 1)
                     mix(mut h, len(fs))
-                    recur 0..len(fs) as i {
-                        mix_name(mut h, fs[i])
-                        recur(i + 1)
+                    recur in(let f, fs) {
+                        mix_name(mut h, f)
                     }
                 }
                 None -> mix(mut h, 0)
             }
             let ms = imp.modules
             mix(mut h, len(ms))
-            recur 0..len(ms) as i {
-                mix_name(mut h, ms[i])
-                recur(i + 1)
+            recur in(let m, ms) {
+                mix_name(mut h, m)
             }
             match imp.target {
                 ImportTarget::Module(alias) -> {
@@ -614,11 +587,9 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 ImportTarget::Items(items) -> {
                     mix(mut h, 2)
                     mix(mut h, len(items))
-                    recur 0..len(items) as i {
-                        let (n, a) = items[i]
+                    recur in(let (n, a), items) {
                         mix_name(mut h, n)
                         mix_opt_name(mut h, a)
-                        recur(i + 1)
                     }
                 }
                 ImportTarget::Glob -> mix(mut h, 3)
@@ -689,11 +660,9 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
         TypeNode::Tuple(elems) -> {
             mix(mut h, 6)
             mix(mut h, len(elems))
-            recur 0..len(elems) as i {
-                let (st, t) = elems[i]
+            recur in(let (st, t), elems) {
                 hash_storage(ast, mut h, st)
                 hash_ty(ast, mut h, t)
-                recur(i + 1)
             }
         }
         TypeNode::TupleAny -> mix(mut h, 7)
@@ -720,9 +689,8 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
         TypeNode::Record(fields, tail) -> {
             mix(mut h, 12)
             mix(mut h, len(fields))
-            recur 0..len(fields) as i {
-                hash_type_field(ast, mut h, fields[i])
-                recur(i + 1)
+            recur in(let f, fields) {
+                hash_type_field(ast, mut h, f)
             }
             match tail {
                 Some(FieldTail::Open) -> mix(mut h, 1)
@@ -763,11 +731,9 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
             mix_bool(mut h, is_ctl)
             mix_bool(mut h, any_p)
             mix(mut h, len(ps))
-            recur 0..len(ps) as i {
-                let (m, t) = ps[i]
+            recur in(let (m, t), ps) {
                 mix_mode(mut h, m)
                 hash_ty(ast, mut h, t)
-                recur(i + 1)
             }
             hash_obligations(ast, mut h, ob)
             match rm {
@@ -801,8 +767,7 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
             mix(mut h, 22)
             mix_opt_name(mut h, outer)
             mix(mut h, len(vs))
-            recur 0..len(vs) as i {
-                let v = vs[i]
+            recur in(let v, vs) {
                 mix_name(mut h, v.name)
                 match v.payload {
                     Some(ts) -> {
@@ -811,7 +776,6 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
                     }
                     None -> mix(mut h, 0)
                 }
-                recur(i + 1)
             }
             mix_bool(mut h, rest)
         }
@@ -823,9 +787,8 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
             mix(mut h, 24)
             hash_opt_ty(ast, mut h, base)
             mix(mut h, len(preds))
-            recur 0..len(preds) as i {
-                hash_refinement_pred(ast, mut h, preds[i])
-                recur(i + 1)
+            recur in(let pred, preds) {
+                hash_refinement_pred(ast, mut h, pred)
             }
         }
         TypeNode::RangeTy(lo, hi, inc) -> {
@@ -885,8 +848,8 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::Interpolated(parts) -> {
             mix(mut h, 4)
             mix(mut h, len(parts))
-            recur 0..len(parts) as i {
-                match parts[i] {
+            recur in(let part, parts) {
+                match part {
                     StringPart::Text(s) -> {
                         mix(mut h, 1)
                         mix_str(mut h, s)
@@ -896,7 +859,6 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                         hash_expr(ast, mut h, e)
                     }
                 }
-                recur(i + 1)
             }
         }
         Expr::Block(stmts, helpers) -> {
@@ -907,9 +869,8 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::WithBlock(hds, stmts, helpers) -> {
             mix(mut h, 6)
             mix(mut h, len(hds))
-            recur 0..len(hds) as i {
-                hash_handler(ast, mut h, hds[i])
-                recur(i + 1)
+            recur in(let hd, hds) {
+                hash_handler(ast, mut h, hd)
             }
             hash_stmts(ast, mut h, stmts)
             hash_stmts(ast, mut h, helpers)
@@ -1013,12 +974,10 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix(mut h, 20)
             hash_opt_path(ast, mut h, name)
             mix(mut h, len(fields))
-            recur 0..len(fields) as i {
-                let f = fields[i]
+            recur in(let f, fields) {
                 mix_name(mut h, f.name)
                 hash_storage(ast, mut h, f.storage)
                 hash_opt_expr(ast, mut h, f.value)
-                recur(i + 1)
             }
             hash_opt_expr(ast, mut h, spread)
         }
@@ -1063,11 +1022,9 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::MapExpr(entries) -> {
             mix(mut h, 25)
             mix(mut h, len(entries))
-            recur 0..len(entries) as i {
-                let (k, v) = entries[i]
+            recur in(let (k, v), entries) {
                 hash_expr(ast, mut h, k)
                 hash_expr(ast, mut h, v)
-                recur(i + 1)
             }
         }
         Expr::Quote(t) -> {
@@ -1081,9 +1038,8 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::MetaBlock(deps, body) -> {
             mix(mut h, 28)
             mix(mut h, len(deps))
-            recur 0..len(deps) as i {
-                mix_name(mut h, deps[i])
-                recur(i + 1)
+            recur in(let dep, deps) {
+                mix_name(mut h, dep)
             }
             hash_expr(ast, mut h, body)
         }
@@ -1098,12 +1054,10 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix(mut h, 30)
             mix_bool(mut h, allow_div)
             mix(mut h, len(inits))
-            recur 0..len(inits) as i {
-                let init = inits[i]
+            recur in(let init, inits) {
                 hash_expr(ast, mut h, init.value)
                 mix_mode(mut h, init.mode)
                 hash_pat(ast, mut h, init.pattern)
-                recur(i + 1)
             }
             hash_where_proofs(ast, mut h, spec.invariants)
             hash_stmts(ast, mut h, spec.helpers)
@@ -1122,12 +1076,10 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::RecurJump(args) -> {
             mix(mut h, 31)
             mix(mut h, len(args))
-            recur 0..len(args) as i {
-                let a = args[i]
+            recur in(let a, args) {
                 mix_opt_name(mut h, a.name)
                 mix_mode(mut h, a.mode)
                 hash_expr(ast, mut h, a.value)
-                recur(i + 1)
             }
         }
         Expr::MatchExpr(is_meta, m, val, arms) -> {
@@ -1136,8 +1088,7 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix_mode(mut h, m)
             hash_expr(ast, mut h, val)
             mix(mut h, len(arms))
-            recur 0..len(arms) as i {
-                let arm = arms[i]
+            recur in(let arm, arms) {
                 hash_pat(ast, mut h, arm.pattern)
                 match arm.guard {
                     Some(c) -> {
@@ -1147,15 +1098,14 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                     None -> mix(mut h, 0)
                 }
                 hash_expr(ast, mut h, arm.body)
-                recur(i + 1)
             }
         }
         Expr::GuardMatch(is_meta, arms) -> {
             mix(mut h, 33)
             mix_bool(mut h, is_meta)
             mix(mut h, len(arms))
-            recur 0..len(arms) as i {
-                match arms[i] {
+            recur in(let arm, arms) {
+                match arm {
                     GuardArm::Wildcard(e) -> {
                         mix(mut h, 1)
                         hash_expr(ast, mut h, e)
@@ -1166,7 +1116,6 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                         hash_expr(ast, mut h, e)
                     }
                 }
-                recur(i + 1)
             }
         }
         Expr::Closure(params, ob, body) -> {
@@ -1178,8 +1127,7 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         Expr::Accessor(steps) -> {
             mix(mut h, 35)
             mix(mut h, len(steps))
-            recur 0..len(steps) as i {
-                let (safe, step) = steps[i]
+            recur in(let (safe, step), steps) {
                 mix_bool(mut h, safe)
                 match step {
                     AccessorStep::MemberStep(mem) -> {
@@ -1188,7 +1136,6 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                     }
                     AccessorStep::RawStep -> mix(mut h, 1)
                 }
-                recur(i + 1)
             }
         }
         Expr::TransferExpr(kind, val) -> {
@@ -1256,12 +1203,10 @@ fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
         Pattern::RecordPat(fields, rest) -> {
             mix(mut h, 11)
             mix(mut h, len(fields))
-            recur 0..len(fields) as i {
-                let f = fields[i]
+            recur in(let f, fields) {
                 mix_name(mut h, f.name)
                 hash_storage(ast, mut h, f.storage)
                 hash_opt_pat(ast, mut h, f.pattern)
-                recur(i + 1)
             }
             match rest {
                 RecordRest::Absent -> mix(mut h, 0)

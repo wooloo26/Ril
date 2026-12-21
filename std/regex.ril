@@ -543,8 +543,7 @@ where
 
     fn step_states(cur: []int, b: int, pos: int) -> new []int {
         let mut nxt: []int = []
-        recur 0..len(cur) as ci {
-            let pc = cur[ci]
+        recur in(let pc, cur) {
             if in(pc, 0..len(insts)) {
                 match insts[pc] {
                     Inst::Byte(expected) -> {
@@ -570,7 +569,6 @@ where
                     _ -> ()
                 }
             }
-            recur(ci + 1)
         }
         nxt
     }

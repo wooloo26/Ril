@@ -864,7 +864,11 @@ impl Checker<'_> {
             Ok(items) => items,
             Err(crate::eval::Signal::Dependent(_)) => {
                 let mut local = env.clone();
+                local.flags.checking_mapped_dependent = true;
                 self.pattern(&mut local, pattern, &elem_ty);
+                for def_id in self.pattern_binding_defs(env.ctx.file, pattern) {
+                    self.staging.meta_parameters.insert(def_id);
+                }
                 let mut key_env = local.clone();
                 key_env.ctx.phase = Phase::MetaValue;
                 let _ = self.expect(&mut key_env, key_expr, &Ty::Str);
@@ -1008,7 +1012,11 @@ impl Checker<'_> {
             Ok(items) => items,
             Err(crate::eval::Signal::Dependent(_)) => {
                 let mut local = env.clone();
+                local.flags.checking_mapped_dependent = true;
                 self.pattern(&mut local, pattern, &elem_ty);
+                for def_id in self.pattern_binding_defs(env.ctx.file, pattern) {
+                    self.staging.meta_parameters.insert(def_id);
+                }
                 let _ = self.expr(&mut local, value, None);
                 env.merge_effects_from(&local);
                 return expected.cloned().unwrap_or(Ty::Unknown);
@@ -1049,6 +1057,54 @@ impl Checker<'_> {
             members.push(Member { mode, ty });
         }
         Ty::Tuple(members)
+    }
+
+    fn pattern_binding_defs(
+        &self,
+        file: lang_source::span::FileId,
+        pat_id: syntax::PatternId,
+    ) -> Vec<lang_hir::DefinitionId> {
+        let mut out = Vec::new();
+        fn walk(
+            checker: &Checker<'_>,
+            file: lang_source::span::FileId,
+            pat_id: syntax::PatternId,
+            out: &mut Vec<lang_hir::DefinitionId>,
+        ) {
+            match &checker.ast(file).pattern(pat_id).value {
+                syntax::Pattern::Binding(_, name) => {
+                    if let Some(id) = checker.resolve(name.span) {
+                        out.push(id);
+                    }
+                }
+                syntax::Pattern::Typed { pattern, .. }
+                | syntax::Pattern::Subset {
+                    binding: pattern, ..
+                } => walk(checker, file, *pattern, out),
+                syntax::Pattern::Tuple(items) | syntax::Pattern::Or(items) => {
+                    for &p in items {
+                        walk(checker, file, p, out);
+                    }
+                }
+                syntax::Pattern::Record { fields, .. } => {
+                    for f in fields {
+                        if let Some(p) = f.pattern {
+                            walk(checker, file, p, out);
+                        } else if let Some(id) = checker.resolve(f.name.span) {
+                            out.push(id);
+                        }
+                    }
+                }
+                syntax::Pattern::Constructor(_, Some(args)) | syntax::Pattern::Wrap(_, args) => {
+                    for &p in args {
+                        walk(checker, file, p, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(self, file, pat_id, &mut out);
+        out
     }
 
     pub(super) fn literal_element_mode(&self, env: &Env, element: Option<ExprId>) -> MemberMode {

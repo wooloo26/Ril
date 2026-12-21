@@ -29,14 +29,13 @@ pub fn count_byte_run(data: bytes, start: int, target: int) -> new (int, int) {
 
 fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder) -> () {
     let n = len(data)
-    recur lo..hi as p {
+    recur in(let p, lo..hi) {
         if in(p, 0..n) {
             let lc = data[p]
             if lc != '`' && lc != '*' {
                 String::push(mut b, Bytes::slice_utf8(data, p, p + 1))
             }
         }
-        recur(p + 1)
     }
 }
 
@@ -74,7 +73,7 @@ pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let data = String::encode_utf8(plain)
     let n = len(data)
     let mut b = String::builder()
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         let c = data[i]
         match {
             c == ' ' -> String::push(mut b, "-")
@@ -82,7 +81,6 @@ pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
                 c >= 128 -> String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
             _ -> ()
         }
-        recur(i + 1)
     }
     let base = String::finish(mut b)
     let limit = len(ref used) + 1

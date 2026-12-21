@@ -190,11 +190,9 @@ fn parse_hex_nibble(b: int) -> new ?int {
 -- Encodes `data` into a lowercase hexadecimal `str` (`2 * len(data)` ASCII characters).
 pub fn to_hex(data: bytes) -> str {
     let mut out: []int = []
-    recur 0..len(data) as i {
-        let b = data[i]
+    recur in(let b, data) {
         Array::push(mut out, hex_nibble((b >> 4) & 0xF))
         Array::push(mut out, hex_nibble(b & 0xF))
-        recur(i + 1)
     }
     String::decode_utf8(from_array(ref out) ?? bytes"") ?? ""
 }

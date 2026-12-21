@@ -37,13 +37,12 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
         Pattern::LiteralPat(lit) -> Context::print_literal(lit)
         Pattern::Or(alts) -> {
             let mut parts: []DocId = []
-            recur 0..len(alts) as i {
+            recur in(let i, 0..len(alts)) {
                 if i > 0 {
                     Array::push(mut parts, Context::line())
                     Array::push(mut parts, Context::text("| "))
                 }
                 Array::push(mut parts, print_pattern(alts[i]))
-                recur(i + 1)
             }
             Context::group_concat(ref parts)
         }
@@ -145,13 +144,12 @@ pkg fn print_match_arm_pattern(id: PatternId) @Fmt -> DocId {
     let pdepth = Tokens::paren_depth(Fmt::tokens(), spanned.span, false)
     if pdepth == 0 && let Pattern::Or(alts) = spanned.value && len(alts) >= 2 {
         let mut parts: []DocId = [Context::if_break(Context::text("| "), Docs::EMPTY)]
-        recur 0..len(alts) as i {
+        recur in(let i, 0..len(alts)) {
             if i > 0 {
                 Array::push(mut parts, Context::line())
                 Array::push(mut parts, Context::text("| "))
             }
             Array::push(mut parts, print_pattern(alts[i]))
-            recur(i + 1)
         }
         return Context::group_concat(ref parts)
     }
@@ -171,12 +169,10 @@ fn is_huggable_pattern(id: PatternId) @Fmt -> bool {
 
 fn print_pattern_items(via pats: []PatternId) @Fmt -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
-    recur 0..len(pats) as i {
-        let p = pats[i]
+    recur in(let p, pats) {
         let psp = Arena::pattern(Fmt::ast(), p).span
         let doc = print_pattern(p)
         Array::push(mut docs, SpannedDoc::(.{ span: psp, doc }))
-        recur(i + 1)
     }
     docs
 }
@@ -187,12 +183,10 @@ fn print_record_pattern(
     sp: Span,
 ) @Fmt -> DocId {
     let mut items: []SpannedDoc = []
-    recur 0..len(fields) as i {
-        let f = fields[i]
+    recur in(let f, fields) {
         let fsp = f.name.span
         let fdoc = print_pattern_field(f)
         Array::push(mut items, SpannedDoc::(.{ span: fsp, doc: fdoc }))
-        recur(i + 1)
     }
     match rest {
         RecordRest::Absent -> ()

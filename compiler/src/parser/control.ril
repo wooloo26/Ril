@@ -381,7 +381,7 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
     if n == 0 {
         return ()
     }
-    recur 0..n as step {
+    recur in(let step, 0..n) {
         let idx = n - 1 - step
         let stmt_id = statements[idx]
         let stmt_node = Parser::stmt(stmt_id)
@@ -426,7 +426,6 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
             }
             _ -> ()
         }
-        recur(step + 1)
     }
 }
 

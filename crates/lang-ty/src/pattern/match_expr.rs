@@ -86,6 +86,22 @@ impl Checker<'_> {
                             }
                         }
                         self.staging.meta_match_decisions.insert(span, index);
+                        let bound_types: std::collections::BTreeMap<_, _> = local
+                            .generics
+                            .values
+                            .iter()
+                            .filter_map(|(&id, gv)| match gv {
+                                crate::GenericValue::Type(t)
+                                    if !env.generics.values.contains_key(&id) =>
+                                {
+                                    Some((id, self.finalize(t)))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        if !bound_types.is_empty() {
+                            self.staging.meta_match_bindings.insert(span, bound_types);
+                        }
                         self.pattern(&mut local, arm.pattern, input);
                         self.refine_type_arm(&mut local, arm.pattern, input, &HashSet::new());
                         if let Some(guard) = &arm.guard {

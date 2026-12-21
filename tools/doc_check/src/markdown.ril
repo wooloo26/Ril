@@ -213,8 +213,7 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
     let mut extra_anchors: [str: Set<str>] = [:]
 
     let doc_entries = Map::entries(docs)
-    recur 0..len(doc_entries) as di {
-        let (doc_path, doc) = doc_entries[di]
+    recur in(let (doc_path, doc), doc_entries) {
         let doc_dir = Path::parent(doc_path) ?? "."
         let doc_links = doc.links
         recur 0..len(doc_links) as li {
@@ -259,6 +258,5 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
             }
             recur(li + 1)
         }
-        recur(di + 1)
     }
 }

@@ -12,9 +12,8 @@ pub fn empty<T>() -> new Set<T> |> LenEq<0> {
 -- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
 pub fn from_array<T>(via items: []T) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    recur 0..len(items) as i {
-        m[items[i]] = ()
-        recur(i + 1)
+    recur in(let item, items) {
+        m[item] = ()
     }
     Set::(m)
 }
@@ -42,15 +41,11 @@ pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
 pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a._)
-    recur 0..len(ka) as i {
-        m[ka[i]] = ()
-        recur(i + 1)
+    recur in(let k, a) {
+        m[k] = ()
     }
-    let kb = Map::keys(b._)
-    recur 0..len(kb) as i {
-        m[kb[i]] = ()
-        recur(i + 1)
+    recur in(let k, b) {
+        m[k] = ()
     }
     Set::(m)
 }
@@ -58,13 +53,10 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
 pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a._)
-    recur 0..len(ka) as i {
-        let k = ka[i]
+    recur in(let k, a) {
         if b._?[k] != None {
             m[k] = ()
         }
-        recur(i + 1)
     }
     Set::(m)
 }
@@ -72,13 +64,10 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
 pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a._)
-    recur 0..len(ka) as i {
-        let k = ka[i]
+    recur in(let k, a) {
         if b._?[k] == None {
             m[k] = ()
         }
-        recur(i + 1)
     }
     Set::(m)
 }
@@ -86,21 +75,15 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
 pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    let ka = Map::keys(a._)
-    recur 0..len(ka) as i {
-        let k = ka[i]
+    recur in(let k, a) {
         if b._?[k] == None {
             m[k] = ()
         }
-        recur(i + 1)
     }
-    let kb = Map::keys(b._)
-    recur 0..len(kb) as i {
-        let k = kb[i]
+    recur in(let k, b) {
         if a._?[k] == None {
             m[k] = ()
         }
-        recur(i + 1)
     }
     Set::(m)
 }

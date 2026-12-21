@@ -184,6 +184,7 @@ impl<'a> Builder<'_, 'a> {
                         .typed
                         .eval_mapped_record_items(span, &self.statics, &self.types)?;
                 let mut provided = BTreeMap::new();
+                let mut f64_fields = self.record_f64_fields(node.ty.as_ref());
                 for (key_str, item) in items {
                     let overlay = self.global.typed.specialize_mapped_iteration(
                         span,
@@ -191,6 +192,13 @@ impl<'a> Builder<'_, 'a> {
                         &self.statics,
                         &self.types,
                     );
+                    if overlay
+                        .body_ty
+                        .as_ref()
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                    {
+                        f64_fields.insert(key_str.clone());
+                    }
                     let old_statics = self.statics.clone();
                     self.statics.extend(overlay.bound_statics.clone());
                     self.overlays.push(overlay);
@@ -203,7 +211,6 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(def) = *defaults_def {
                     self.defaults(def, &mut provided)?;
                 }
-                let f64_fields = self.record_f64_fields(node.ty.as_ref());
                 Ok(self.build_record(provided, &f64_fields))
             }
             TirExpr::MappedTuple { value } => {

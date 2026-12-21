@@ -311,11 +311,23 @@ impl<'a> Builder<'_, 'a> {
             })
     }
 
-    pub(super) fn lookup_meta_match(&self, span: Span) -> Option<usize> {
+    pub(super) fn lookup_meta_match(
+        &self,
+        span: Span,
+    ) -> Option<(usize, BTreeMap<DefinitionId, Ty>)> {
         self.overlays
             .iter()
             .rev()
-            .find_map(|o| o.meta_match_decisions.get(&span).copied())
+            .find_map(|o| {
+                o.meta_match_decisions.get(&span).copied().map(|idx| {
+                    let bound = o
+                        .meta_match_bindings
+                        .get(&span)
+                        .cloned()
+                        .unwrap_or_default();
+                    (idx, bound)
+                })
+            })
             .or_else(|| {
                 self.global
                     .typed
@@ -323,6 +335,17 @@ impl<'a> Builder<'_, 'a> {
                     .meta_match_decisions
                     .get(&span)
                     .copied()
+                    .map(|idx| {
+                        let bound = self
+                            .global
+                            .typed
+                            .staging
+                            .meta_match_bindings
+                            .get(&span)
+                            .cloned()
+                            .unwrap_or_default();
+                        (idx, bound)
+                    })
             })
     }
 

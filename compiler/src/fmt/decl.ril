@@ -64,7 +64,7 @@ pkg fn print_meta_attrs(
 ) @Fmt -> DocId {
     let groups = Tokens::meta_attr_groups(Fmt::tokens(), Fmt::ast(), stmt_start, limit_end, attrs)
     let mut parts: []DocId = []
-    recur 0..len(ref groups) as idx {
+    recur in(let idx, 0..len(ref groups)) {
         let g = groups[idx]
         if idx > 0 {
             Array::push(mut parts, Context::hard_line())
@@ -77,12 +77,10 @@ pkg fn print_meta_attrs(
             Array::push(mut parts, leading)
         }
         let mut items: []SpannedDoc = []
-        recur 0..len(g.attrs) as ai {
-            let e = g.attrs[ai]
+        recur in(let e, g.attrs) {
             let esp = Arena::expr(Fmt::ast(), e).span
             let edoc = FmtExpr::print_expr(e)
             Array::push(mut items, SpannedDoc::(.{ span: esp, doc: edoc }))
-            recur(ai + 1)
         }
         let list = Context::delimited_list(
             "meta(",
@@ -91,7 +89,6 @@ pkg fn print_meta_attrs(
             (g.group_start, g.group_end),
         )
         Array::push(mut parts, list)
-        recur(idx + 1)
     }
     Context::concat(ref parts)
 }
@@ -102,12 +99,10 @@ pkg fn print_signature_parts(
     method_up_mode: Mode = Mode::Plain,
 ) @Fmt -> DocId {
     let mut param_items: []SpannedDoc = []
-    recur 0..len(sig.params) as i {
-        let p = sig.params[i]
+    recur in(let p, sig.params) {
         let psp = param_span(p, sig.params_close_span)
         let pdoc = print_parameter(p)
         Array::push(mut param_items, SpannedDoc::(.{ span: psp, doc: pdoc }))
-        recur(i + 1)
     }
     let params_doc = Context::delimited_list(
         "(",
@@ -133,7 +128,7 @@ pkg fn print_signature_parts(
         Array::push(mut tail_parts, Ty::print_type(result))
     }
 
-    recur 0..len(sig.guards) as idx {
+    recur in(let idx, 0..len(sig.guards)) {
         let guard = sig.guards[idx]
         let g_start = guard.span.start
         let (leading, had) = Fmt::emit_leading(g_start, false)
@@ -147,7 +142,6 @@ pkg fn print_signature_parts(
         }
         Array::push(mut tail_parts, Context::text("|> "))
         Array::push(mut tail_parts, Ty::print_path(guard))
-        recur(idx + 1)
     }
 
     let tail_inner = Context::concat(ref tail_parts)
@@ -177,10 +171,9 @@ pkg fn print_parameter(p: Parameter) @Fmt -> DocId {
         }
         Array::push(mut parts, Ty::print_type(ty))
     }
-    recur 0..len(p.guards) as i {
+    recur in(let guard, p.guards) {
         Array::push(mut parts, Context::text(" |> "))
-        Array::push(mut parts, Ty::print_path(p.guards[i]))
-        recur(i + 1)
+        Array::push(mut parts, Ty::print_path(guard))
     }
     if let Some(def) = p.default {
         Array::push(mut parts, Context::text(" = "))
@@ -196,12 +189,11 @@ fn print_return_mode(mode: Mode, via sources: []Name) @Fmt -> DocId {
         Mode::Ref | Mode::Shared -> {
             let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }
             let mut parts: []DocId = [Context::text(kw)]
-            recur 0..len(sources) as i {
+            recur in(let i, 0..len(sources)) {
                 if i > 0 {
                     Array::push(mut parts, Context::text(" | "))
                 }
                 Array::push(mut parts, Context::text(sources[i].value))
-                recur(i + 1)
             }
             Array::push(mut parts, Context::text(")"))
             Context::concat(ref parts)
@@ -345,11 +337,10 @@ pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocI
 
     if len(decl.guards) > 0 {
         let mut guard_parts: []DocId = []
-        recur 0..len(decl.guards) as i {
+        recur in(let guard, decl.guards) {
             Array::push(mut guard_parts, Context::line())
             Array::push(mut guard_parts, Context::text("|> "))
-            Array::push(mut guard_parts, Ty::print_path(decl.guards[i]))
-            recur(i + 1)
+            Array::push(mut guard_parts, Ty::print_path(guard))
         }
         let g_concat = Context::concat(ref guard_parts)
         let g_indent = Context::indent(g_concat)
@@ -372,13 +363,12 @@ fn print_type_data_def(
                 Context::line(),
                 Context::if_break(Context::text("| "), Docs::EMPTY),
             ]
-            recur 0..len(members) as i {
+            recur in(let i, 0..len(members)) {
                 if i > 0 {
                     Array::push(mut union_parts, Context::line())
                     Array::push(mut union_parts, Context::text("| "))
                 }
                 Array::push(mut union_parts, Ty::print_type(members[i]))
-                recur(i + 1)
             }
             let rhs = Context::indent_concat(ref union_parts)
             Array::push(mut parts, Context::text(" ="))
@@ -400,7 +390,7 @@ fn print_type_data_def(
     if let TypeNode::Tuple(elems) = ty_val &&
         Tokens::nominal_tuple_is_unwrapped(Fmt::tokens(), payload_start) {
         let mut items: []SpannedDoc = []
-        recur 0..len(elems) as idx {
+        recur in(let idx, 0..len(elems)) {
             let (st, tid) = elems[idx]
             let s = Ty::print_storage(st, true)
             let t = Ty::print_type(tid)
@@ -417,7 +407,6 @@ fn print_type_data_def(
             }
             let tsp = Arena::ty(Fmt::ast(), tid).span
             Array::push(mut items, SpannedDoc::(.{ span: tsp, doc }))
-            recur(idx + 1)
         }
         Array::push(
             mut parts,
@@ -445,7 +434,7 @@ fn print_type_function_def(
     let mut parts: []DocId = []
     Array::extend(mut parts, ref prefix_parts)
     Array::push(mut parts, Context::text(" = \\"))
-    recur 0..len(params) as i {
+    recur in(let i, 0..len(params)) {
         if i > 0 {
             Array::push(mut parts, Context::text(", "))
         }
@@ -453,20 +442,17 @@ fn print_type_function_def(
         Array::push(mut parts, Context::text(g.name.value))
         if len(g.bound) > 0 {
             Array::push(mut parts, Context::text(": "))
-            recur 0..len(g.bound) as j {
+            recur in(let j, 0..len(g.bound)) {
                 if j > 0 {
                     Array::push(mut parts, Context::text(" | "))
                 }
                 Array::push(mut parts, Ty::print_type(g.bound[j]))
-                recur(j + 1)
             }
         }
-        recur 0..len(g.guards) as gi {
+        recur in(let guard, g.guards) {
             Array::push(mut parts, Context::text(" |> "))
-            Array::push(mut parts, Ty::print_path(g.guards[gi]))
-            recur(gi + 1)
+            Array::push(mut parts, Ty::print_path(guard))
         }
-        recur(i + 1)
     }
     let body_is_block_or_match = match Arena::expr(Fmt::ast(), body_id).value {
         Expr::Block(..) | Expr::MatchExpr(..) | Expr::WithBlock(..) | Expr::DeriveExpr(.., None) ->
@@ -535,12 +521,10 @@ fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
                     Array::push(mut parts, Context::text("()"))
                 } else {
                     let mut items: []SpannedDoc = []
-                    recur 0..len(types) as i {
-                        let t = types[i]
+                    recur in(let t, types) {
                         let tsp = Arena::ty(Fmt::ast(), t).span
                         let tdoc = Ty::print_type(t)
                         Array::push(mut items, SpannedDoc::(.{ span: tsp, doc: tdoc }))
-                        recur(i + 1)
                     }
                     Array::push(
                         mut parts,
@@ -574,7 +558,7 @@ fn print_sum_variants_block(
     }
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    recur 0..nv as idx {
+    recur in(let idx, 0..nv) {
         let v = variants[idx]
         let vsp = variant_span(v)
         let next_lim = if idx + 1 < nv {
@@ -592,7 +576,6 @@ fn print_sum_variants_block(
             Array::push(mut inner, trailing)
         }
         prev_end = Some(vsp.end)
-        recur(idx + 1)
     }
     Context::finish_braced_block(mut inner, close_byte, nv > 0)
 }
@@ -605,7 +588,7 @@ fn eff_member_span(m: EffMember) -> Span {
 
 fn sort_eff_members(mut members: []EffMember) -> () {
     let n = len(ref members)
-    recur 1..n as i {
+    recur in(let i, 1..n) {
         let key = members[i]
         let key_start = eff_member_span(key).start
         let pos = recur 0..i as step {
@@ -621,7 +604,6 @@ fn sort_eff_members(mut members: []EffMember) -> () {
         if in(pos, 0..len(ref members)) {
             members[pos] = key
         }
-        recur(i + 1)
     }
 }
 
@@ -642,17 +624,13 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
         )
     }
     let mut members: []EffMember = []
-    recur 0..len(spec.operations) as i {
-        let op = spec.operations[i]
+    recur in(let op, spec.operations) {
         let sp = Arena::stmt(Fmt::ast(), op).span
         Array::push(mut members, EffMember::OpMember(op, sp))
-        recur(i + 1)
     }
-    recur 0..len(spec.spreads) as i {
-        let sp_id = spec.spreads[i]
+    recur in(let sp_id, spec.spreads) {
         let sp = Arena::ty(Fmt::ast(), sp_id).span
         Array::push(mut members, EffMember::SpreadMember(sp_id, sp))
-        recur(i + 1)
     }
     sort_eff_members(mut members)
 
@@ -672,7 +650,7 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
     }
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    recur 0..nm as idx {
+    recur in(let idx, 0..nm) {
         let m = members[idx]
         let msp = eff_member_span(m)
         let next_lim = if idx + 1 < nm {
@@ -698,7 +676,6 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
             Array::push(mut inner, trailing)
         }
         prev_end = Some(msp.end)
-        recur(idx + 1)
     }
     Array::push(mut parts, Context::finish_braced_block(mut inner, close_byte, nm > 0))
     Context::concat(ref parts)

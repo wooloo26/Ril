@@ -415,6 +415,11 @@ impl Checker<'_> {
         let enclosing = env.flags.mode_scope.take();
         let mut resolved_tys: Vec<Option<Ty>> = vec![None; signature.params.len()];
         let mut saved_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
+        for param in &signature.params {
+            if param.is_meta {
+                self.declare_meta_key(env, param);
+            }
+        }
         for (idx, param) in signature.params.iter().enumerate() {
             if let Some(ty_id) = param.ty {
                 if param.name.is_some() {

@@ -25,6 +25,25 @@ impl Checker<'_> {
         let mut used = vec![false; call.parameters.len()];
         let mut arg_by_formal: Vec<Option<ExprId>> = vec![None; call.parameters.len()];
         let mut metadata = BTreeMap::new();
+        let mut meta_param_values: HashMap<DefinitionId, crate::GenericValue> = HashMap::new();
+        let formal_param_ids: Vec<Option<DefinitionId>> = def_id
+            .and_then(|id| {
+                let def = self.hir.definition(id);
+                let stmt = def.stmt?;
+                let lang_syntax::syntax::StmtKind::Function(fun) =
+                    &self.ast(def.name.span.file).stmt(stmt).value.kind
+                else {
+                    return None;
+                };
+                Some(
+                    fun.signature
+                        .params
+                        .iter()
+                        .map(|p| p.name.as_ref().and_then(|n| self.resolve(n.span)))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
         for arg in args {
             let location = if let Some(name) = &arg.name {
                 call.parameters
@@ -60,7 +79,19 @@ impl Checker<'_> {
                 .parameters
                 .get(index)
                 .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
-            let param_ty = substitute(&parameter.ty, generics);
+            let mut param_ty = substitute(&parameter.ty, generics);
+            if !meta_param_values.is_empty()
+                && crate::check::any_ty(&param_ty, &mut |t| matches!(t, Ty::Projection(..)))
+            {
+                let mut proj_env = env.clone();
+                proj_env.generics_mut().values.extend(
+                    generics
+                        .iter()
+                        .map(|(&k, v)| (k, v.clone()))
+                        .chain(meta_param_values.iter().map(|(&k, v)| (k, v.clone()))),
+                );
+                param_ty = self.specialize_projections(&mut proj_env, &param_ty, arg_span);
+            }
             if matches!(arg.mode, Mode::Mut | Mode::Shared)
                 && let Expr::Raw { base, safe: false } =
                     &self.ast(env.ctx.file).expr(arg.value).value
@@ -151,6 +182,11 @@ impl Checker<'_> {
                 && !env.flags.shadow
                 && let Some(value) = self.stage_static_argument(env, arg.value, true)
             {
+                if let crate::staging::StaticInput::Ready(ref ready) = value
+                    && let Some(Some(param_def)) = formal_param_ids.get(index)
+                {
+                    meta_param_values.insert(*param_def, crate::GenericValue::Data(ready.clone()));
+                }
                 metadata.insert(index, value);
             }
         }

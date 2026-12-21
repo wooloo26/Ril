@@ -1,6 +1,8 @@
--- Standard Numeric module: numeric conversions, parsing, and proved integer helpers.
+-- Standard Numeric module: numeric conversions, parsing, formatting, and proved integer helpers.
 
+use std/array
 use std/core::(AtLeast, AtMost, Between, Finite, Implies, Nat, NonZero, None, Ordering, Some, len)
+use std/math
 use std/string
 
 -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).
@@ -70,6 +72,63 @@ pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
 -- ```
 pub fn parse_int(text: str) -> new ?int {
     parse_int_radix(text, 10)
+}
+
+-- Formats integer `value` in base `radix` (`2..=36`, lowercase digits).
+pub fn format_int_radix(value: int, radix |> Between<2, 36>) -> str {
+    if value == 0 {
+        return "0"
+    }
+    let neg = value < 0
+    let mut digits: []int = []
+    recur abs(value) as n {
+        if n > 0 {
+            let rem = n % radix
+            let ch = if rem < 10 { '0' + rem } else { 'a' + (rem - 10) }
+            Array::push(mut digits, ch)
+            recur(n / radix)
+        }
+    }
+    Array::reverse(mut digits)
+    let body = String::from_scalars(ref digits) ?? "0"
+    if neg {
+        "-{body}"
+    } else {
+        body
+    }
+}
+
+-- Formats integer `value` in lowercase hexadecimal (without `0x` prefix).
+pub fn format_hex(value: int) -> str {
+    format_int_radix(value, 16)
+}
+
+-- Formats integer `value` in binary (without `0b` prefix).
+pub fn format_bin(value: int) -> str {
+    format_int_radix(value, 2)
+}
+
+-- Formats finite `value` with exactly `decimals` (`0..=12`) digits after the decimal point.
+pub fn format_fixed(value |> Finite, decimals |> Between<0, 12>) -> str {
+    let scale = pow(10, decimals)
+    if scale <= 0 {
+        return "0"
+    }
+    let scaled_f = Math::round(value * to_f64(scale))
+    let scaled = to_int_trunc(scaled_f) ?? 0
+    let neg = scaled < 0
+    let abs_scaled = abs(scaled)
+    let whole = abs_scaled / scale
+    if decimals == 0 {
+        return if neg { "-{whole}" } else { "{whole}" }
+    }
+    let frac = abs_scaled % scale
+    let frac_str = String::pad_left("{frac}", decimals, "0")
+    if neg {
+        "-{whole}.{frac_str}"
+    } else {
+        "{whole}.{frac_str}"
+    }
 }
 
 -- Total ordering on `int`.

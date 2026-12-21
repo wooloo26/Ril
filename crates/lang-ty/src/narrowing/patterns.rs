@@ -1372,6 +1372,10 @@ impl Checker<'_> {
                     && self.var_only_nonneg_literal_adds(env, *body, target)
                     && exit.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
             }
+            Expr::RecurIn { source, body, .. } => {
+                self.var_only_nonneg_literal_adds(env, *source, target)
+                    && self.var_only_nonneg_literal_adds(env, *body, target)
+            }
             Expr::RecurJump { args } => args
                 .iter()
                 .all(|a| self.var_only_nonneg_literal_adds(env, a.value, target)),
