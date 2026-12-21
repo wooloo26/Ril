@@ -191,7 +191,7 @@ Source files must be valid UTF-8 (`E0104` on ill-formed UTF-8 or BOM). CRLF (`\r
 
 ### Comments
 
-Ril uses single-line `--` comments exclusively (no `{- ... -}` block comments), avoiding delimiter ambiguity with `{` followed by unary `-` (e.g., `fn neg() -> int {-1}`). Consecutive `--` lines immediately preceding a declaration form its doc comment (supporting fenced ```` ```ril ```` examples).
+Ril uses single-line `--` comments. Consecutive `--` lines immediately preceding a declaration form its doc comment (supporting fenced ```` ```ril ```` examples).
 
 ```ebnf
 LineComment ::= "--" { SourceChar } Newline
@@ -2748,7 +2748,7 @@ let _: bool = ints == [1] && tags == ["a"]
 -- with Log::warn = step                                   -- Error [E0405]: '&up' variable requires 'mut'/'^mut'
 -- eff BadOpen { fn run(cb: fn() @ -> ()) -> () }          -- Error [E0547]: open '@', '&', '@&' prohibited in 'EffectOpDecl'
 -- fn bad_eff() @int -> () {}                              -- Error [E0620]: 'int' is not a declared effect label
--- fn bad_sys() @fiber -> () {}                            -- Error [E0620]: '@io' is the sole built-in system effect
+-- fn bad_sys() @unknown -> () {}                          -- Error [E0620]: '@io' is the sole built-in system effect
 -- fn bad_unused() @Clock -> () {}                         -- Error [E0626]: declared '@Clock' is never exercised
 ```
 
@@ -3571,7 +3571,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 
 | Code | Diagnostic and defining rule | Trigger |
 | :---: | :--- | :--- |
-| **`E0101`** | [`InvalidIdentifierCasingError`](#identifiers-and-casing-invariants) | Identifier violates required casing (`snake_case`, `UpperCamelCase`, or `ScreamingSnakeCase`). |
+| **`E0101`** | [`InvalidIdentifierCasingError`](#identifiers-and-casing-invariants) | Identifier violates required casing (`ValueName`, `PascalCase`, or `ScreamingSnakeCase`). |
 | **`E0102`** | [`MalformedIdentifierSyntaxError`](#identifiers-and-casing-invariants) | Identifier contains invalid character sequence or malformed underscore/digit form. |
 | **`E0103`** | [`PatternCasingCollisionError`](#identifiers-and-casing-invariants) | Pattern identifier casing collides with constructor or constant binding rules. |
 | **`E0104`** | [`InvalidSourceEncodingError`](#character-set-and-encoding) | Source file is not valid UTF-8. |
@@ -3579,9 +3579,9 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0107`** | [`UnterminatedStringLiteralError`](#text-and-byte-literals) | String or raw string literal reaches end of input without closing delimiter. |
 | **`E0108`** | [`InvalidEscapeSequenceError`](#text-and-byte-literals) | Unrecognized escape sequence inside string or byte literal. |
 | **`E0109`** | [`InvalidUnicodeScalarError`](#text-and-byte-literals) | Invalid or out-of-range Unicode scalar value in `\u{...}` escape. |
-| **`E0110`** | [`InvalidByteLiteralError`](#text-and-byte-literals) | Malformed byte literal or non-ASCII/invalid escape in `b"..."`. |
+| **`E0110`** | [`InvalidByteLiteralError`](#text-and-byte-literals) | Malformed byte literal or non-ASCII/invalid escape in `bytes"..."` or `bytes#"..."#`. |
 | **`E0111`** | [`MalformedNumericLiteralError`](#numeric-literals) | Invalid integer or floating-point literal prefix, digits, separators, or exponent. |
-| **`E0112`** | [`MalformedInterpolationError`](#text-and-byte-literals) | Malformed `${...}` string interpolation expression. |
+| **`E0112`** | [`MalformedInterpolationError`](#text-and-byte-literals) | Malformed `{...}` string interpolation expression. |
 | **`E0113`** | [`ReservedIdentifierError`](#keywords) | Reserved keyword used where an identifier is required. |
 | **`E0120`** | [`UnexpectedTokenError`](#syntactic-diagnostic-conditions) | Unexpected token encountered while parsing a grammar production. |
 | **`E0121`** | [`UnexpectedEndOfSourceError`](#syntactic-diagnostic-conditions) | Premature end of source file inside an incomplete construct. |
@@ -3653,7 +3653,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0347`** | [`DuplicatePatternBindingError`](#pattern-matching) | Same variable name bound more than once within one pattern. |
 | **`E0348`** | [`InvalidRangePatternError`](#pattern-matching) | Range pattern bounds are inverted, non-constant, or use an unsupported type. |
 | **`E0349`** | [`InvalidPatternExpressionError`](#pattern-matching) | Disallowed or non-constant expression used inside a pattern. |
-| **`E0350`** | [`NonBooleanConditionError`](#conditional-and-loop-expressions) | Condition of `if`, `while`, `match` guard, or logical operator does not have type `bool`. |
+| **`E0350`** | [`NonBooleanConditionError`](#conditional-and-loop-expressions) | Condition of `if`, `match` guard, or logical operator does not have type `bool`. |
 | **`E0351`** | [`IncompatibleBranchTypesError`](#type-identity-and-subtyping) | Branches of `if` or `match` produce incompatible types. |
 | **`E0352`** | [`InvalidIndexTargetError`](#indexing-slicing-and-static-field-projection) | Indexing or slicing applied to a type that does not support it. |
 | **`E0356`** | [`InvalidMemberModeError`](#array-map-set-and-tuple-types) | Invalid member access mode (`var`, `ref`, `mut`, `^mut`) on a field, element, or sealed invariant layout. |
@@ -3747,12 +3747,12 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0704`** | [`InvalidSignatureWhereItemError`](#dual-tier-where-invariants) | Disallowed item kind placed inside a function signature `where` clause. |
 | **`E0705`** | [`DownwardScopeReferenceError`](#dual-tier-where-invariants) | Signature `where` item references a body-local binding or downward scope. |
 | **`E0706`** | [`SignatureTypeNotInSignatureWhereError`](#dual-tier-where-invariants) | Type referenced in a function signature is declared in body `where` rather than signature `where`. |
-| **`E0707`** | [`InvalidControlTransferContextError`](#conditional-and-loop-expressions) | `break`, `continue`, `return`, or `recur` used outside a valid enclosing loop or function. |
-| **`E0708`** | [`InvalidMetadataPlacementError`](#declaration-metadata-attributes) | Metadata attribute (`#[...]`) placed on an unsupported declaration or syntax position. |
+| **`E0707`** | [`InvalidControlTransferContextError`](#conditional-and-loop-expressions) | `return` or `recur(...)` used outside a valid enclosing function or loop, in non-tail position, or across a `defer`/`derive`/`ctl` boundary. |
+| **`E0708`** | [`InvalidMetadataPlacementError`](#declaration-metadata-attributes) | Metadata attribute (`meta(...)`) placed on an unsupported declaration or syntax position. |
 | **`E0709`** | [`UnprovedLoopTerminationError`](#conditional-and-loop-expressions) | Loop or recursive call cannot be proved to terminate and omits explicit `@diverge`. |
 | **`E0712`** | [`InvalidPropagationOperandError`](#pipeline-and-fallible-operators) | `?` propagation applied to a value that is neither `Option<T>` nor `!<T, E>`. |
 | **`E0713`** | [`IncompatiblePropagationTargetError`](#pipeline-and-fallible-operators) | Propagated `?` error or `None` variant is incompatible with the enclosing function's return type. |
-| **`E0714`** | [`InvalidFallbackOperandError`](#pipeline-and-fallible-operators) | `??` fallback operator applied to a left-hand operand that is not `Option<T>` or `!<T, E>`. |
+| **`E0714`** | [`InvalidFallbackOperandError`](#pipeline-and-fallible-operators) | `??` fallback operator applied to a left-hand operand that is not `Option<T>` (`?T`). |
 | **`E0715`** | [`InvalidSafeAccessReceiverError`](#pipeline-and-fallible-operators) | `?.` safe access applied to a receiver that is not `Option<T>`. |
 | **`E0720`** | [`UnusedFallibleResultError`](#mandatory-inspection-of-fallible-results-and-must-consume-linear-values) | Fallible `!<T, E>` value discarded without inspection, matching, propagation, or return. |
 
@@ -3781,5 +3781,5 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0904`** | [`InvalidEntryPointError`](#program-entry-point) | `fn main` has invalid signature, visibility, generics, effects, or modes. |
 | **`E0905`** | [`RootUnitExportProhibitedError`](#modules-and-compilation-units) | Executable root compilation unit declares `pub` or `pkg` visibility modifiers. |
 | **`E0906`** | [`TopLevelMutableStateProhibitedError`](#modules-and-compilation-units) | Module top level declares `var` or mutable state (`let mut` / `^mut`). |
-| **`E0909`** | [`BuiltinSignatureMismatchError`](#named-function-declarations-and-contrast-matrix) | `builtin` declaration signature does not match the compiler's registered builtin contract. |
+| **`E0909`** | [`BuiltinSignatureMismatchError`](#named-function-declarations-and-contrast-matrix) | Bodyless `std/*` builtin declaration signature does not match the compiler's registered builtin contract. |
 | **`E0910`** | [`ExportedVisibilityLeakError`](#module-imports-and-visibility) | Exported (`pub` or `pkg`) item exposes a less-visible private or `pkg` type or item in its signature. |
