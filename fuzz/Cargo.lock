@@ -550,15 +550,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "lang-access"
 version = "0.1.0"
 dependencies = [
- "lang-dbm",
  "lang-hir",
  "lang-source",
  "lang-syntax",
  "lang-ty",
- "num-traits",
  "serde",
  "serde_json",
  "sha2",
@@ -574,6 +579,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
+ "lang-abi",
  "lang-mir",
  "lang-rt",
  "lang-source",
@@ -584,6 +590,7 @@ dependencies = [
 name = "lang-dbm"
 version = "0.1.0"
 dependencies = [
+ "lang-source",
  "serde",
 ]
 
@@ -596,9 +603,9 @@ dependencies = [
  "lang-hir",
  "lang-lint",
  "lang-mir",
+ "lang-pkg",
  "lang-source",
  "lang-syntax",
- "lang-test",
  "lang-ty",
  "serde",
  "serde_json",
@@ -628,6 +635,7 @@ name = "lang-hir"
 version = "0.1.0"
 dependencies = [
  "lang-source",
+ "lang-std-embed",
  "lang-syntax",
 ]
 
@@ -649,12 +657,19 @@ dependencies = [
 name = "lang-mir"
 version = "0.1.0"
 dependencies = [
+ "lang-abi",
  "lang-hir",
  "lang-source",
- "lang-syntax",
  "lang-ty",
  "serde",
  "sha2",
+]
+
+[[package]]
+name = "lang-pkg"
+version = "0.1.0"
+dependencies = [
+ "lang-source",
 ]
 
 [[package]]
@@ -662,6 +677,7 @@ name = "lang-rt"
 version = "0.1.0"
 dependencies = [
  "corosensei",
+ "lang-abi",
  "num-bigint",
  "num-traits",
 ]
@@ -672,8 +688,11 @@ version = "0.1.0"
 dependencies = [
  "ariadne",
  "serde",
- "serde_json",
 ]
+
+[[package]]
+name = "lang-std-embed"
+version = "0.1.0"
 
 [[package]]
 name = "lang-syntax"
@@ -686,6 +705,7 @@ dependencies = [
 name = "lang-test"
 version = "0.1.0"
 dependencies = [
+ "lang-pkg",
  "lang-source",
  "libtest-mimic",
  "tempfile",
