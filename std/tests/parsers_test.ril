@@ -152,6 +152,29 @@ fn json_typed_encode_decode_records_sums_and_patch() -> new !<(), str> {
         "[{{\"id\":1,\"display-name\":\"a\",\"score\":\"oops\"}}]",
     ))
     contains(bad_err, "$[0].score")
+
+    -- Typed `Json::object` on anonymous records (heterogeneous, nested, hybrid `Json::Value`, `omit_none`) and nominal records.
+    let maybe_bio: ?str = None
+    let dyn_obj = Json::object(
+        .{
+            ok: true,
+            code: 200,
+            tags: ["a", "b"],
+            info: .{ trace_id: "t-1" },
+            raw: Json::Null,
+            bio: maybe_bio,
+        },
+        omit_none: true,
+    )
+    eq(Json::get_as<bool>(dyn_obj, "ok"), Some(true))
+    eq(Json::get_as<int>(dyn_obj, "code"), Some(200))
+    eq(Json::query<str>(dyn_obj, "/info/trace_id"), Some("t-1"))
+    eq(Json::query<str>(dyn_obj, "/tags/1"), Some("b"))
+    eq(Json::get(dyn_obj, "raw"), Some(Json::Null))
+    eq(Json::get(dyn_obj, "bio"), None)
+    let nom_obj = Json::object(u, omit_none: true)
+    eq(Json::get_as<str>(nom_obj, "display-name"), Some("Ada"))
+    eq(Json::get(nom_obj, "local_cache"), None)
     Ok()
 }
 

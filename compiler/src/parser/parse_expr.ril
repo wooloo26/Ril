@@ -886,8 +886,8 @@ pkg fn parse_in_let_clause(allow_mode: bool)
     State::skip_lines()
     State::require_text("let")?
     let (mode, mode_span) = if allow_mode {
-        let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared])
-        if m == Mode::Mut || m == Mode::Shared {
+        let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via])
+        if m == Mode::Mut || m == Mode::Shared || m == Mode::Via {
             return Err(Diag::error(
                 Code::E0120,
                 ms ?? State::cur_span(),
@@ -898,12 +898,23 @@ pkg fn parse_in_let_clause(allow_mode: bool)
     } else {
         (Mode::Plain, None)
     }
-    let pat = Pat::parse_pattern(false)?
+    let pat = Pat::parse_pattern_for_in_let(allow_mode)?
     if let Some(var_sp) = Pat::pattern_var_span(pat) {
         return Err(Diag::error(
             Code::E0120,
             var_sp,
             "'var' is not allowed in 'in(let ...)' pattern",
+        ))
+    }
+    if let Some(bad_mode_sp) = Pat::pattern_forbidden_mode_span(pat, allow_mode) {
+        return Err(Diag::error(
+            Code::E0120,
+            bad_mode_sp,
+            if allow_mode {
+                "'in(let ...)' iteration is read-only; only 'let' or 'let ref' is allowed"
+            } else {
+                "access modes are not allowed in mapped 'in(let ...)' pattern"
+            },
         ))
     }
     State::require_text(",")?

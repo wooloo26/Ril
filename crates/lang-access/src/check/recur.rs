@@ -1526,7 +1526,15 @@ impl Analyzer<'_> {
                                 "cannot iterate over a container of must-consume values; use destructive extraction",
                             );
                         }
-                        let mut pair = Datum::source(source_span, Access::Mut, true);
+                        let pair_access = if source_datum.writers() {
+                            Access::Mut
+                        } else if source_datum.roots.iter().any(|r| r.mode == Access::Ref) {
+                            Access::Ref
+                        } else {
+                            Access::Immutable
+                        };
+                        let mut pair =
+                            Datum::source(source_span, pair_access, source_datum.requires_new);
                         let kd = self.project_observed_with_ty(
                             ctx,
                             ledger,
@@ -1651,7 +1659,7 @@ impl Analyzer<'_> {
                     ..Storage::default()
                 },
                 bound_elem,
-                BindingSite::Declaration,
+                BindingSite::ScopedPattern,
             );
             let (mut iter_val, mut map_key_val) = match gen_kind {
                 InGenKind::Unit(body) | InGenKind::Array(body) => {

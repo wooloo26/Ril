@@ -119,11 +119,13 @@ impl Analyzer<'_> {
                     name.span,
                     "value-type binding cannot carry live access",
                 );
-            } else if self.program.is_let_type(ty) && matches!(mode, Mode::Mut | Mode::Shared) {
+            } else if self.program.is_let_type(ty)
+                && matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref)
+            {
                 self.error(
                     Code::E0402,
                     name.span,
-                    "let type binding cannot carry mutable or shared ^mut access",
+                    "let type binding cannot carry ref, mut, or ^mut access",
                 );
             } else if self.program.is_let_type(ty) && mode == Mode::Via {
                 self.error(

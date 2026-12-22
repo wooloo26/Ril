@@ -491,3 +491,22 @@ fn pipeline_three_or_more_steps_forces_multiline() -> () {
     ])
     Testing::eq(fmt_idempotent(three_steps), expected_three)
 }
+
+meta(Testing::Test)
+fn in_let_typed_and_field_ref_roundtrip() -> () {
+    let src = lines([
+        "fn check(xs: []int, pairs: [](str, int), rows: []Row) -> []str {{",
+        "    recur in(let x: int, xs) {{",
+        "        let _ = x",
+        "    }}",
+        "    recur in(let n |> Positive, 1..5) {{",
+        "        let _ = n",
+        "    }}",
+        "    recur in(let .{{ id, ref items }}, rows) {{",
+        "        let _ = (id, len(ref items))",
+        "    }}",
+        "    [in(let (k, _): (str, int), pairs) -> k]",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(src), src)
+}

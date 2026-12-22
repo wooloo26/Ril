@@ -826,6 +826,11 @@ pub fn from<T>(val: T, omit_none: bool = false) -> new Value {
     }
 }
 
+-- Converts any nominal or anonymous record into a `Json::Object` value.
+pub fn object<T |> Meta::RecordTarget>(val: T, omit_none: bool = false) -> new Value {
+    from<T>(val, omit_none: omit_none)
+}
+
 -- Serializes any supported Ril value (including `Json::Value`) to JSON text.
 pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> str {
     meta match <T> {

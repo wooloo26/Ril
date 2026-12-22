@@ -1306,3 +1306,9 @@ type FdWrap<State: ConnState>(FdFor<State>)
 fn main() -> () {
     let _: FdWrap<Disconnected> = FdWrap::(0)
 }
+
+-- @case json_object_rejects_non_record_e0358 compile-fail E0358
+use std/json
+fn bad() -> new Json::Value {
+    Json::object([1, 2, 3])
+}

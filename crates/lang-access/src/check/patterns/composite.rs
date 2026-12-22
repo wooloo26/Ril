@@ -62,7 +62,7 @@ impl Analyzer<'_> {
             }
             let item_storage = if site == BindingSite::ScopedPattern
                 && matches!(storage.mode, Mode::Ref | Mode::Mut)
-                && self.program.is_value(item_ty)
+                && (self.program.is_value(item_ty) || self.program.is_let_type(item_ty))
                 && !self.program.is_must_consume(item_ty)
             {
                 Storage::default()
@@ -569,9 +569,16 @@ impl Analyzer<'_> {
                 self.ast(ctx.file).pattern(item).span
             });
             let mut child = self.project_observed(ctx, ledger, &value, (coordinate, mode, span));
+            let field_ty = self.ty(span);
             let mut received = field.storage.clone();
             if received.mode == Mode::Plain {
-                received.mode = storage.mode;
+                let downgrade_inherited_ref = site == BindingSite::ScopedPattern
+                    && matches!(storage.mode, Mode::Ref | Mode::Mut)
+                    && (self.program.is_value(field_ty) || self.program.is_let_type(field_ty))
+                    && !self.program.is_must_consume(field_ty);
+                if !downgrade_inherited_ref {
+                    received.mode = storage.mode;
+                }
             }
             let requested = field
                 .pattern
@@ -582,7 +589,6 @@ impl Analyzer<'_> {
                     _ => None,
                 })
                 .unwrap_or(received.mode);
-            let field_ty = self.ty(span);
             let linear_field_mut_ok = record_is_linear
                 && storage.mode == Mode::Plain
                 && requested == Mode::Mut
@@ -600,90 +606,48 @@ impl Analyzer<'_> {
                     "pattern field cannot receive writable authority",
                 );
             }
+            if record_is_linear && storage.mode == Mode::Plain {
+                for root in &mut child.roots {
+                    root.dependencies.clear();
+                }
+                let pat_ty = if field.pattern.is_some() {
+                    Some(self.ty(span))
+                } else {
+                    self.definition(field.name.span)
+                        .and_then(|id| self.program.bindings.get(&id))
+                };
+                if let Some(ty) = pat_ty
+                    && self.program.is_must_consume(ty)
+                    && child.all_linear().is_empty()
+                {
+                    ledger.record_linear(
+                        &mut child,
+                        span,
+                        matches!(ty, Ty::Array(_) | Ty::Map(..)),
+                    );
+                }
+            }
             if let Some(pattern) = field.pattern {
                 if field.storage.mode == Mode::Via {
                     self.check_via_pattern(ctx, pattern, Mode::Via);
                 }
-                if record_is_linear && storage.mode == Mode::Plain {
-                    for root in &mut child.roots {
-                        root.dependencies.clear();
-                    }
-                    let pat_ty = self.ty(span);
-                    if self.program.is_must_consume(pat_ty) && child.all_linear().is_empty() {
-                        ledger.record_linear(
-                            &mut child,
-                            span,
-                            matches!(pat_ty, Ty::Array(_) | Ty::Map(..)),
-                        );
-                    }
-                }
                 self.bind(ctx, ledger, pattern, &received, child, site);
             } else {
-                let decl = self.declaration(field.name.span).unwrap_or(field.name.span);
-                if requested == Mode::Via {
-                    if ctx.via.is_empty() && !ctx.member_via {
-                        self.error(
-                            Code::E0412,
-                            field.name.span,
-                            "let via requires a mode template",
-                        );
-                    } else if !child.origins().any(|origin| {
-                        origin.inherits_mode
-                            || origin
-                                .callback_result
-                                .is_some_and(|result| result.cap.is_none())
-                            || !origin.reception.is_empty()
-                    }) {
-                        self.error(
-                            Code::E0550,
-                            field.name.span,
-                            "let via requires mode-dependent provenance",
-                        );
+                let parent_storage = Storage {
+                    mode: if field.storage.mode == Mode::Plain {
+                        received.mode
                     } else {
-                        child.forget_collection_layout();
-                    }
-                }
-                if child.writers() {
-                    match requested {
-                        Mode::Mut if site == BindingSite::Declaration => {
-                            self.check_exclusive_reception(&child, decl);
-                        }
-                        Mode::Shared => self.require_shared_local(ctx, decl, &child),
-                        _ => {}
-                    }
-                }
-                if ctx.in_function {
-                    self.binding_scopes.insert(decl, ctx.scope);
-                }
-                if record_is_linear && storage.mode == Mode::Plain {
-                    for root in &mut child.roots {
-                        root.dependencies.clear();
-                    }
-                    if let Some(ty) = self
-                        .definition(field.name.span)
-                        .and_then(|id| self.program.bindings.get(&id))
-                        && self.program.is_must_consume(ty)
-                        && child.all_linear().is_empty()
-                    {
-                        ledger.record_linear(
-                            &mut child,
-                            field.name.span,
-                            matches!(ty, Ty::Array(_) | Ty::Map(..)),
-                        );
-                    }
-                }
-                child.transform(&mut |origin| {
-                    origin.dependencies.insert(decl.into());
-                });
-                ledger.slots.insert(
-                    decl,
-                    Slot {
-                        decl,
-                        variable: received.variable,
-                        mode: requested,
-                        value: child,
+                        storage.mode
                     },
-                );
+                    ..storage.clone()
+                };
+                let field_args = BindArgs {
+                    ctx,
+                    storage: &parent_storage,
+                    site,
+                    span: field.name.span,
+                };
+                self.bind_binding(&field_args, ledger, &field.storage, &field.name, child);
             }
         }
         if let Some(rest_name) = rest_binding {

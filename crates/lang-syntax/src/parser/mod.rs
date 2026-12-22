@@ -345,8 +345,12 @@ impl<'a> Parser<'a> {
                 crate::syntax::Mode::Ref,
                 crate::syntax::Mode::Mut,
                 crate::syntax::Mode::Shared,
+                crate::syntax::Mode::Via,
             ]);
-            if matches!(m, crate::syntax::Mode::Mut | crate::syntax::Mode::Shared) {
+            if matches!(
+                m,
+                crate::syntax::Mode::Mut | crate::syntax::Mode::Shared | crate::syntax::Mode::Via
+            ) {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
@@ -357,12 +361,25 @@ impl<'a> Parser<'a> {
         } else {
             (crate::syntax::Mode::Plain, None)
         };
-        let pattern = self.pattern(false)?;
+        let pattern = self.pattern_for_in_let(allow_mode)?;
         if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
             return Err(self.error(
                 Code::E0120,
                 var_span,
                 "'var' is not allowed in 'in(let ...)' pattern",
+            ));
+        }
+        if let Some(bad_mode_span) =
+            Self::pattern_forbidden_mode_span(&self.ast, pattern, allow_mode)
+        {
+            return Err(self.error(
+                Code::E0120,
+                bad_mode_span,
+                if allow_mode {
+                    "'in(let ...)' iteration is read-only; only 'let' or 'let ref' is allowed"
+                } else {
+                    "access modes are not allowed in mapped 'in(let ...)' pattern"
+                },
             ));
         }
         self.require(",")?;

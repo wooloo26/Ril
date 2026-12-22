@@ -58,13 +58,12 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
 }
 
 fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
-    let tag_vals = cfg.tags |> Array::map(\t -> Json::Str(t))
-    Json::Object([
-        "name": Json::Str(cfg.name),
-        "port": Json::Int(cfg.port),
-        "tls": Json::Bool(cfg.tls),
-        "tags": Json::Array(tag_vals),
-    ])
+    Json::object(.{
+        name: cfg.name,
+        port: cfg.port,
+        tls: cfg.tls,
+        tags: cfg.tags,
+    })
 }
 
 fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {

@@ -599,6 +599,11 @@ impl Checker<'_> {
             }
         }
         loop_env.flow.refinements.dbm = loop_dbm.into();
+        for &d in &all_state_defs {
+            if let Some(bound_ty) = self.bindings.get(&d).cloned() {
+                self.seed_type_invariants(&mut loop_env, &Place::local(d), &bound_ty);
+            }
+        }
         for slot in &slots {
             if let Some(d) = slot.simple_def {
                 self.seed_ty_refinements(&mut loop_env, &Place::local(d), &slot.ty);
@@ -853,6 +858,109 @@ impl Checker<'_> {
         }
     }
 
+    fn check_in_pattern_modes(&mut self, env: &Env, pattern: syntax::PatternId, inherited: Mode) {
+        let ast = self.ast(env.ctx.file);
+        let node = ast.pattern(pattern);
+        match &node.value {
+            syntax::Pattern::Binding(storage, name) => {
+                let explicit_ref = storage.mode == Mode::Ref;
+                let effective = if storage.mode == Mode::Plain {
+                    inherited
+                } else {
+                    storage.mode
+                };
+                if effective == Mode::Ref
+                    && let Some(def) = self.resolve(name.span)
+                    && let Some(bty) = self.bindings.get(&def).cloned()
+                {
+                    if self.is_value_ty(env, &bty) {
+                        if explicit_ref {
+                            self.error(
+                                Code::E0410,
+                                storage.mode_span.unwrap_or(name.span),
+                                "access modes require a shared object type",
+                            );
+                        }
+                    } else if self.is_let_type_ty(env, &bty) {
+                        if explicit_ref {
+                            self.error(
+                                Code::E0410,
+                                storage.mode_span.unwrap_or(name.span),
+                                "let type cannot carry ref access mode",
+                            );
+                        }
+                    } else {
+                        self.locals.live.insert(def);
+                    }
+                }
+            }
+            syntax::Pattern::Tuple(items)
+            | syntax::Pattern::Wrap(_, items)
+            | syntax::Pattern::Or(items) => {
+                let items = items.clone();
+                for item in items {
+                    self.check_in_pattern_modes(env, item, inherited);
+                }
+            }
+            syntax::Pattern::Slice { elements, .. } => {
+                let elements = elements.clone();
+                for item in elements {
+                    self.check_in_pattern_modes(env, item, inherited);
+                }
+            }
+            syntax::Pattern::Constructor(_, Some(items)) => {
+                let items = items.clone();
+                for item in items {
+                    self.check_in_pattern_modes(env, item, inherited);
+                }
+            }
+            syntax::Pattern::Record { fields, .. } => {
+                let fields = fields.clone();
+                for field in fields {
+                    let next_mode = if field.storage.mode == Mode::Plain {
+                        inherited
+                    } else {
+                        field.storage.mode
+                    };
+                    if let Some(sub) = field.pattern {
+                        self.check_in_pattern_modes(env, sub, next_mode);
+                    } else if next_mode == Mode::Ref
+                        && let Some(def) = self.resolve(field.name.span)
+                        && let Some(bty) = self.bindings.get(&def).cloned()
+                    {
+                        let explicit_ref = field.storage.mode == Mode::Ref;
+                        if self.is_value_ty(env, &bty) {
+                            if explicit_ref {
+                                self.error(
+                                    Code::E0410,
+                                    field.storage.mode_span.unwrap_or(field.name.span),
+                                    "access modes require a shared object type",
+                                );
+                            }
+                        } else if self.is_let_type_ty(env, &bty) {
+                            if explicit_ref {
+                                self.error(
+                                    Code::E0410,
+                                    field.storage.mode_span.unwrap_or(field.name.span),
+                                    "let type cannot carry ref access mode",
+                                );
+                            }
+                        } else {
+                            self.locals.live.insert(def);
+                        }
+                    }
+                }
+            }
+            syntax::Pattern::Subset { binding, .. }
+            | syntax::Pattern::Typed {
+                pattern: binding, ..
+            } => {
+                self.check_in_pattern_modes(env, *binding, inherited);
+            }
+            _ => {}
+        }
+    }
+
     fn bind_in_pattern(
         &mut self,
         env: &mut Env,
@@ -863,14 +971,37 @@ impl Checker<'_> {
     ) -> Vec<DefinitionId> {
         use crate::dbm::{Atom, Place};
         let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+        let (inner_pat, ann_ty_id) = match &self.ast(env.ctx.file).pattern(pattern).value {
+            syntax::Pattern::Typed { pattern: inner, ty } => (*inner, Some(*ty)),
+            _ => (pattern, None),
+        };
+        let norm_elem = self.normalize(elem_ty);
+        let ann_ty = ann_ty_id.map(|ty_id| {
+            let resolved = self.type_expr(env, ty_id);
+            let norm = self.normalize(&resolved);
+            let norm = match norm {
+                Ty::Refined(base, preds) if matches!(*base, Ty::Unknown) => {
+                    Ty::Refined(Box::new(norm_elem.erased_base()), preds)
+                }
+                other => other,
+            };
+            self.require(env, pat_span, &norm_elem, &norm);
+            (ty_id, norm)
+        });
+        let effective_ty = match &ann_ty {
+            Some((_, norm_ann)) if matches!(norm_elem, Ty::Unknown | Ty::Infer(_)) => {
+                norm_ann.clone()
+            }
+            _ => norm_elem.clone(),
+        };
         if mode == Mode::Ref {
-            if self.is_value_ty(env, elem_ty) {
+            if self.is_value_ty(env, &effective_ty) {
                 self.error(
                     Code::E0410,
                     mode_span.unwrap_or(pat_span),
                     "access modes require a shared object type",
                 );
-            } else if self.is_let_type_ty(env, elem_ty) {
+            } else if self.is_let_type_ty(env, &effective_ty) {
                 self.error(
                     Code::E0410,
                     mode_span.unwrap_or(pat_span),
@@ -878,41 +1009,30 @@ impl Checker<'_> {
                 );
             }
         }
-        let norm_elem = self.normalize(elem_ty);
-        if !matches!(norm_elem, Ty::Unknown | Ty::Never) {
-            let shape = self.pattern_shape(env, pattern, &norm_elem);
-            if self.useful(env, &[shape], crate::coverage::Shape::Any, &norm_elem) {
+        if !matches!(effective_ty, Ty::Unknown | Ty::Never) {
+            let shape = self.pattern_shape(env, inner_pat, &effective_ty);
+            if self.useful(env, &[shape], crate::coverage::Shape::Any, &effective_ty) {
                 self.error(
                     Code::E0345,
-                    pat_span,
+                    self.ast(env.ctx.file).pattern(inner_pat).span,
                     "'in(let ...)' iteration pattern must be irrefutable",
                 );
             }
         }
-        self.pattern(env, pattern, &norm_elem);
+        self.types.insert(pat_span, effective_ty.clone());
+        self.pattern(env, inner_pat, &effective_ty);
         let mut bound_defs = Vec::new();
-        self.collect_pattern_defs(env, pattern, &mut bound_defs);
-        if mode == Mode::Ref {
-            for &d in &bound_defs {
-                self.locals.live.insert(d);
+        self.collect_pattern_defs(env, inner_pat, &mut bound_defs);
+        self.check_in_pattern_modes(env, inner_pat, mode);
+        for &d in &bound_defs {
+            if let Some(bty) = self.bindings.get(&d).cloned() {
+                self.seed_type_invariants(env, &Place::local(d), &bty);
             }
         }
-        let simple_def = match &self.ast(env.ctx.file).pattern(pattern).value {
+        let simple_def = match &self.ast(env.ctx.file).pattern(inner_pat).value {
             syntax::Pattern::Binding(_, name) => self.resolve(name.span),
-            syntax::Pattern::Typed { pattern: inner, .. } => {
-                if let syntax::Pattern::Binding(_, name) =
-                    &self.ast(env.ctx.file).pattern(*inner).value
-                {
-                    self.resolve(name.span)
-                } else {
-                    None
-                }
-            }
             _ => None,
         };
-        if let Some(d) = simple_def {
-            self.seed_ty_refinements(env, &Place::local(d), &norm_elem);
-        }
         let mut d = env.flow.refinements.dbm.clone();
         match facts {
             InSourceFacts::Range {
@@ -943,6 +1063,7 @@ impl Checker<'_> {
                     d.add_le(Atom::Zero, idx.clone(), 0);
                     d.add_le(idx.clone(), Atom::Len(src_place.clone()), -1);
                     d.instantiate_foralls_at(src_place, &idx, &Atom::Val(Place::local(def)));
+                    d.project_out(|a| *a == idx);
                 }
             }
             InSourceFacts::Set {
@@ -955,7 +1076,7 @@ impl Checker<'_> {
             InSourceFacts::Map {
                 place: Some(src_place),
             } => {
-                let key_def = match &self.ast(env.ctx.file).pattern(pattern).value {
+                let key_def = match &self.ast(env.ctx.file).pattern(inner_pat).value {
                     syntax::Pattern::Tuple(items) => match items.as_slice() {
                         [first, _] => match &self.ast(env.ctx.file).pattern(*first).value {
                             syntax::Pattern::Binding(_, name) => self.resolve(name.span),
@@ -981,6 +1102,31 @@ impl Checker<'_> {
             _ => {}
         }
         env.flow.refinements.dbm = d;
+        if let Some((ty_id, norm_ann)) = ann_ty
+            && !env.flags.shadow
+            && matches!(norm_ann, Ty::Refined(..) | Ty::Literal(_))
+        {
+            let guard_span = self.ast(env.ctx.file).ty(ty_id).span;
+            let mut verify_dbm = env.flow.refinements.dbm.clone();
+            let target_atom = if let Some(def) = simple_def {
+                Atom::Val(Place::local(def))
+            } else {
+                verify_dbm.fresh_temp()
+            };
+            self.verify_ty_refinements_on_atom(
+                env,
+                &verify_dbm,
+                target_atom,
+                None,
+                &norm_ann,
+                crate::proofs::ProofReport {
+                    report_span: pat_span,
+                    guard_span,
+                    msg_prefix: "'in(let ...)' element does not satisfy annotated refinement",
+                    failure_code: Code::E0323,
+                },
+            );
+        }
         bound_defs
     }
 

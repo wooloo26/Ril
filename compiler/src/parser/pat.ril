@@ -3,7 +3,7 @@
 
 -- Pattern parsing for the self-hosted Ril parser.
 
-use pkg/ast/ids::(Literal, LiteralKind, PatternId)
+use pkg/ast/ids::(Literal, LiteralKind, Mode, PatternId)
 use pkg/ast/nodes
 use pkg/ast/nodes::(Binding, Expr, Pattern, PatternField, RecordRest, TypeNode)
 use pkg/diag
@@ -30,6 +30,10 @@ pkg fn parse_pattern(modified: bool) @Parser -> new !<PatternId, Diagnostic> {
 
 pkg fn parse_pattern_for_recur() @Parser -> new !<PatternId, Diagnostic> {
     parse_pattern_ctx(PatternCtx.{ modified: true, allow_typed: true, allow_range_bind: true })
+}
+
+pkg fn parse_pattern_for_in_let(allow_typed: bool) @Parser -> new !<PatternId, Diagnostic> {
+    parse_pattern_ctx(PatternCtx.{ modified: false, allow_typed, allow_range_bind: false })
 }
 
 fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> new !<PatternId, Diagnostic> {
@@ -413,6 +417,47 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> new ?Span {
             }
         }
         Pattern::Subset(_, binding) | Pattern::Typed(binding, _) -> pattern_var_span(binding)
+        _ -> None
+    }
+}
+
+fn mode_forbidden_in_let(mode: Mode, allow_ref: bool) -> bool {
+    mode == Mode::Mut || mode == Mode::Shared || mode == Mode::Via ||
+        (!allow_ref && mode == Mode::Ref)
+}
+
+fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser -> new ?Span {
+    recur in(let pid, items) {
+        if let Some(sp) = pattern_forbidden_mode_span(pid, allow_ref) {
+            return Some(sp)
+        }
+    }
+    None
+}
+
+pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> new ?Span {
+    let node = Parser::pattern(id)
+    match node.value {
+        Pattern::Binding(storage, _) if mode_forbidden_in_let(storage.mode, allow_ref) ->
+            Some(storage.mode_span ?? node.span)
+        Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
+            pattern_list_forbidden_mode_span(items, allow_ref)
+        Pattern::Slice(_, elems) -> pattern_list_forbidden_mode_span(elems, allow_ref)
+        Pattern::Constructor(_, Some(items)) -> pattern_list_forbidden_mode_span(items, allow_ref)
+        Pattern::RecordPat(fields, _) -> {
+            recur in(let f, fields) {
+                if mode_forbidden_in_let(f.storage.mode, allow_ref) {
+                    return Some(f.storage.mode_span ?? f.name.span)
+                }
+                if let Some(pid) = f.pattern &&
+                    let Some(sp) = pattern_forbidden_mode_span(pid, allow_ref) {
+                    return Some(sp)
+                }
+            }
+            None
+        }
+        Pattern::Subset(_, binding) | Pattern::Typed(binding, _) ->
+            pattern_forbidden_mode_span(binding, allow_ref)
         _ -> None
     }
 }

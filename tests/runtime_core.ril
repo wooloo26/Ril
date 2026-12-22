@@ -2970,3 +2970,78 @@ fn main() -> () {
     assert((meta static_unwrap_maybe(Some(MaybeInt::(None)))) == None)
     assert((meta static_unwrap_maybe(None)) == None)
 }
+
+-- @case in_let_destructured_refinements_typed_and_field_ref run-pass
+type Row = .{ id: int, items: []int }
+type ScoreRow = .{ idx: int |> 0..3, denom: int |> NonZero }
+
+fn sum_pairs(buf: [3]int, pairs: [](int |> 0..3, int |> NonZero)) -> int {
+    var acc = 0
+    recur in(let (idx, denom), pairs) {
+        acc += buf[idx] / denom
+    }
+    acc
+}
+
+fn sum_rows(buf: [3]int, rows: []ScoreRow) -> int {
+    var acc = 0
+    recur in(let .{ idx, denom }, rows) {
+        acc += buf[idx] / denom
+    }
+    acc
+}
+
+fn sum_map_nonzero(m: [str: int |> NonZero]) -> int {
+    var acc = 0
+    recur in(let (k, v): (str, int |> NonZero), m) {
+        acc += m[k] / v
+    }
+    acc
+}
+
+fn inspect_rows(rows: []Row) -> int {
+    var total = 0
+    recur in(let .{ id, ref items }, rows) {
+        total += id + len(ref items)
+    }
+    total
+}
+
+fn inspect_groups(groups: [str: []int]) -> int {
+    var total = 0
+    recur in(let (k, ref vals), groups) {
+        total += len(k) + len(ref vals)
+    }
+    recur in(let ref (_, vals), groups) {
+        total += len(ref vals)
+    }
+    recur in(let ref entry, groups) {
+        total += len(entry.0)
+    }
+    total
+}
+
+fn main() -> () {
+    let buf: [3]int = [10, 20, 30]
+    assert(sum_pairs(buf, [(0, 2), (2, 5)]) == 11)
+    assert(sum_rows(buf, [ScoreRow.{ idx: 1, denom: 4 }, ScoreRow.{ idx: 2, denom: 3 }]) == 15)
+    assert(sum_map_nonzero(["a": 2, "b": 5]) == 2)
+    assert(inspect_rows([Row.{ id: 1, items: [1, 2] }, Row.{ id: 3, items: [4] }]) == 7)
+    assert(inspect_groups(["hi": [1, 2], "x": [3]]) == 12)
+
+    var guard_sum = 0
+    recur in(let x |> Positive, 1..5) {
+        guard_sum += 100 / x
+    }
+    assert(guard_sum == 208)
+
+    let names = [in(let (k, _): (str, int), [("a", 1), ("b", 2)]) -> k]
+    assert(names == ["a", "b"])
+
+    let r = recur 0..3 as i, (2, 5) as (d, w): (int |> NonZero, int |> NonZero) {
+        recur(i + 1, (d, w))
+    } else {
+        (10 / d) + (20 / w)
+    }
+    assert(r == 9)
+}

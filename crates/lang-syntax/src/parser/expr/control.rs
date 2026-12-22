@@ -556,6 +556,46 @@ impl Parser<'_> {
         }
     }
 
+    pub(in crate::parser) fn pattern_forbidden_mode_span(
+        ast: &crate::syntax::Ast,
+        id: crate::syntax::PatternId,
+        allow_ref: bool,
+    ) -> Option<lang_source::span::Span> {
+        use crate::syntax::{Mode, Pattern};
+        let is_forbidden = |mode: Mode| {
+            matches!(mode, Mode::Mut | Mode::Shared | Mode::Via)
+                || (!allow_ref && mode == Mode::Ref)
+        };
+        let node = ast.pattern(id);
+        match &node.value {
+            Pattern::Binding(storage, _) if is_forbidden(storage.mode) => {
+                Some(storage.mode_span.unwrap_or(node.span))
+            }
+            Pattern::Tuple(items) | Pattern::Wrap(_, items) | Pattern::Or(items) => items
+                .iter()
+                .find_map(|&p| Self::pattern_forbidden_mode_span(ast, p, allow_ref)),
+            Pattern::Slice { elements, .. } => elements
+                .iter()
+                .find_map(|&p| Self::pattern_forbidden_mode_span(ast, p, allow_ref)),
+            Pattern::Constructor(_, Some(items)) => items
+                .iter()
+                .find_map(|&p| Self::pattern_forbidden_mode_span(ast, p, allow_ref)),
+            Pattern::Record { fields, .. } => fields.iter().find_map(|f| {
+                if is_forbidden(f.storage.mode) {
+                    Some(f.storage.mode_span.unwrap_or(f.name.span))
+                } else {
+                    f.pattern
+                        .and_then(|p| Self::pattern_forbidden_mode_span(ast, p, allow_ref))
+                }
+            }),
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => Self::pattern_forbidden_mode_span(ast, *binding, allow_ref),
+            _ => None,
+        }
+    }
+
     pub(in crate::parser) fn literal(&mut self) -> Result<Literal> {
         let kind = match self.current().kind {
             Kind::Int => LiteralKind::Int,

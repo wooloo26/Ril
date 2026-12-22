@@ -31,6 +31,14 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn pattern_for_in_let(&mut self, allow_typed: bool) -> Result<PatternId> {
+        self.pattern_ctx(PatternContext {
+            modified: false,
+            allow_typed,
+            allow_range_bind: false,
+        })
+    }
+
     pub(super) fn lookahead_is_range_pattern(&self) -> bool {
         let mut look = self.lookahead();
         look.skip_newlines();

@@ -4968,3 +4968,40 @@ fn bad() -> new [int: !<int, str>] {
     [in(let i, 0..3) -> i % 2: fallible(i)]
     --                         ^ E0720
 }
+
+-- @case in_let_nested_mut_rejected_e0120 compile-fail E0120
+fn bad(mut m: [str: mut []int]) -> () {
+    recur in(let (k, mut v), ref m) {
+        Array::push(mut v, len(k))
+    }
+}
+
+-- @case in_let_via_rejected_e0120 compile-fail E0120
+fn bad(via xs: []int) -> () {
+    recur in(let via x, xs) {
+        let _ = x
+    }
+}
+
+-- @case in_let_field_ref_on_value_rejected_e0410 compile-fail E0410
+type Row = .{ id: int, items: []int }
+fn bad(rows: []Row) -> () {
+    recur in(let .{ ref id, items }, rows) {
+        let _ = (id, items)
+    }
+}
+
+-- @case in_let_field_ref_escape_in_array_comp_e0535 compile-fail E0535
+type Row = .{ id: int, items: []int }
+fn bad(rows: []Row) -> new [][]int {
+    [in(let .{ id: _, ref items }, rows) -> items]
+}
+
+-- @case in_let_unproved_guard_rejected_e0323 compile-fail E0323
+fn bad() -> int {
+    var acc = 0
+    recur in(let x |> Positive, 0..5) {
+        acc += x
+    }
+    acc
+}
