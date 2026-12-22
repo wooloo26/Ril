@@ -79,13 +79,10 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathAtan2, [Value::F64(y), Value::F64(x)]) => Ok(Value::F64(
             f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
         )),
-        (PlatformTargetOs, []) => Ok(Value::Str(std::env::consts::OS.to_owned())),
-        (PlatformTargetArch, []) => Ok(Value::Str(std::env::consts::ARCH.to_owned())),
         (
             StringAt | StringConcatMany | BytesFromArray | StringEncodeUtf8 | StringDecodeUtf8
             | NumericParseF64 | MathFloor | MathCeil | MathRound | MathTrunc | MathSqrt | MathPow
-            | MathExp | MathLn | MathSin | MathCos | MathTan | MathAtan2 | PlatformTargetOs
-            | PlatformTargetArch,
+            | MathExp | MathLn | MathSin | MathCos | MathTan | MathAtan2,
             _,
         ) => Err(nonstatic(span)),
         _ => return None,
@@ -102,6 +99,10 @@ impl Checker<'_> {
     ) -> Eval {
         use Intrinsic::*;
         match (intrinsic, args.as_slice()) {
+            (PlatformTargetOs, []) => Ok(Value::Str(self.hir.target.platform_os().to_owned())),
+            (PlatformTargetArch, []) => Ok(Value::Str(self.hir.target.platform_arch().to_owned())),
+            (PlatformTargetName, []) => Ok(Value::Str(self.hir.target.as_str().to_owned())),
+            (PlatformTargetOs | PlatformTargetArch | PlatformTargetName, _) => Err(nonstatic(span)),
             (CompileErrorCode, [Value::Str(code), Value::Str(message)]) => {
                 Err(Signal::CompileError {
                     code: code.parse::<Code>().unwrap_or(Code::E0832),

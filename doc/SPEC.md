@@ -3471,9 +3471,13 @@ pub sub UnitCircle {
 ```ebnf
 SourceFile ::= ModuleFile
 ModuleFile ::= { ModuleItem Separator } [ ModuleItem ] EOF
-ModuleItem ::= UseDecl | SubDecl | FunctionDecl | MetaFnDecl | MetaLetDecl
+ModuleItem ::= UseDecl | SubDecl | DeclBlock | FunctionDecl | MetaFnDecl | MetaLetDecl
              | LetDecl | TypeDecl | NominalTypeDecl
              | SumTypeDecl | EffectDecl
+DeclBlock  ::= { MetaAttr } "decl" TargetPath "{" { DeclFnItem Separator } [ DeclFnItem ] "}"
+TargetPath ::= SnakeCase { "/" SnakeCase }
+DeclFnItem ::= { MetaAttr } [ Visibility ] "fn" ValueName "(" [ ParameterList ] ")" ReturnSpec
+               [ SignatureWhereClause ]
 SubDecl    ::= { MetaAttr } [ Visibility ] "sub" PascalCase "{" { SubItem Separator } [ SubItem ] "}"
 SubItem    ::= ModuleItem
 Visibility ::= "pub" | "pkg"
@@ -3541,8 +3545,16 @@ fn main() @io -> new !<(), str> {
 -- pub let root_export = 1                    -- Error [E0905]: 'pub' prohibited in executable root
 ```
 
-- **Signature (`E0903`, `E0904`, `E0612`)**: `main` must be a non-public, non-generic ordinary `fn` at the executable root taking `()` and returning `()`, `!<(), str>`, or `new !<(), str>` (`E0903` if missing, `E0904` if malformed or inside `sub`). It may declare `@io` (`E0612` on unhandled user-defined `eff`).
+- **Signature (`E0903`, `E0904`, `E0612`)**: `main` must be a non-public, non-generic ordinary `fn` at the executable root taking `()` and returning `()`, `!<(), str>`, or `new !<(), str>` (`E0903` if missing, `E0904` if malformed or inside `sub`). It may declare `@io` (`E0612` on unhandled user-defined `eff`), and may additionally declare `@Ffi::Async` on asynchronous host targets (`js/node`, `js/browser`).
 - **Exit status**: Returning `()` / `Ok()` exits `0`; returning `Err(msg)` prints `msg` + `\n` to stderr and exits `1`.
+
+### Target-Scoped Foreign Declarations (`decl`)
+
+Target-scoped `decl <TargetPath> { ... }` blocks declare foreign host functions directly inside regular `.ril` modules (at module or `sub` top level) using contextual keyword `decl` (not a reserved keyword):
+- **Target matching & capability gating (`E0911`)**: Active compilation targets (`native`, `js/node`, `js/browser`) match exact `TargetPath`s or parent prefixes (`decl js` matches both `js/node` and `js/browser`). Declaring a mismatched `decl <TargetPath>` block or referencing target-unavailable host bridges (such as `Fs::with_host`, `Env::with_host`, `Process::with_host`, `Os::with_host`, `Io::with_host`, or `Time::with_host` on `js/browser`) fails `E0911`; pure effects and browser-safe bridges (`Fs::with_memory`, `Io::with_output_host`, `Time::with_clock_host`) remain available on all targets.
+- **Foreign signatures (`E0120`, `E0401`, `E0612`, `E0702`, `E0703`)**: Each `DeclFnItem` is bodyless (`E0120` on bodies), non-generic (`E0702`), non-`main` (`E0904`), must declare explicit `@io`, and may additionally declare `@Ffi::Async` (which forbids call-scoped `ref` / `mut` parameters, `E0401`). `via`, `infer`, `&up(...)`, open effects (`@`, `@fn`), and `ctl(...)` continuations are prohibited across FFI boundaries.
+- **Failure & `std/ffi` contracts**: Functions returning normalized `!<T, Ffi::Error>` catch host exceptions (`Ffi::Error::HostThrow`) and runtime schema mismatches (`Ffi::Error::TypeMismatch`) as values with implicit `{@abort, @diverge}` (no `@panic`, legal inside `defer` under `E0627`). All other return types carry `{@panic, @abort, @diverge}` and panic on host throw or contract mismatch.
+- **Zero-compromise access modes**: `decl` preserves all Ril access modes (`let`, `ref`, `mut`, `^mut`) and stateful callbacks; target runtimes enforce immutability, post-return `ref`/`mut`/callback revocation, atomic `mut` rollback on throw/mismatch, persistent `^mut` validating proxies, and `Ffi::Handle` opacity (`E0301`/`E0327`/`E0356`/`E0536`).
 
 ### Prelude Scope
 
@@ -3550,7 +3562,7 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 - **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`), and `@io`.
 - **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::unwind`, the five irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), polymorphic `In`, and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Core`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Ctl` and `Range` from `std/core`).
-- **Opt-in standard library (`std/*`)**: Host/capability modules (`panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `process`, `os` — bridging capability effects to `@io` via `with_host` or test doubles) and pure utility/testing modules (`cli`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
+- **Opt-in standard library (`std/*`)**: Host/capability modules (`ffi`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or in-memory test doubles) and pure utility/testing modules (`cli`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
 
 #### Built-in Foundational Operations
 
@@ -3807,3 +3819,4 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0906`** | [`TopLevelMutableStateProhibitedError`](#modules-and-compilation-units) | Module top level declares `var` or mutable state (`let mut` / `^mut`). |
 | **`E0909`** | [`BuiltinSignatureMismatchError`](#named-function-declarations-and-contrast-matrix) | Bodyless `std/*` builtin declaration signature does not match the compiler's registered builtin contract. |
 | **`E0910`** | [`ExportedVisibilityLeakError`](#module-imports-and-visibility) | Exported (`pub` or `pkg`) item exposes a less-visible private or `pkg` type or item in its signature. |
+| **`E0911`** | [`TargetMismatchError`](#target-scoped-foreign-declarations-decl) | `decl` block target path or target-gated standard-library host capability is unavailable for the active compilation target. |

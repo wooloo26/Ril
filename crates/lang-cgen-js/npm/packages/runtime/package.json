@@ -1,0 +1,32 @@
+{
+  "name": "@ril/runtime",
+  "version": "0.1.0",
+  "description": "Ril JavaScript target runtime: Generator-Stack Trampoline VM, CoW derive drafts, and zero-compromise FFI validating proxies.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/host_node.d.ts",
+      "default": "./dist/host_node.js"
+    },
+    "./browser": {
+      "types": "./dist/host_browser.d.ts",
+      "default": "./dist/host_browser.js"
+    }
+  },
+  "files": [
+    "dist/**"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.json",
+    "typecheck": "tsc -b tsconfig.json --noEmit",
+    "test": "node --test test/runtime.test.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT"
+}

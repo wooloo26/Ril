@@ -158,6 +158,11 @@ impl Walk<'_> {
                     self.scope = previous;
                 }
             }
+            StmtKind::Decl { items, .. } => {
+                for &item in items {
+                    self.statement(item);
+                }
+            }
             StmtKind::Binding(binding) => {
                 if let Some(ty) = binding.ty {
                     self.ty(ty);

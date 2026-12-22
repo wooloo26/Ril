@@ -69,11 +69,11 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
         "missing import:\n{updated}"
     );
     assert!(
-        updated.contains("fn leaf(msg: str) @Io::Console -> ()"),
+        updated.contains("fn leaf(msg: str) @Io::Output -> ()"),
         "leaf:\n{updated}"
     );
     assert!(
-        updated.contains("fn mid(msg: str) @Io::Console -> ()"),
+        updated.contains("fn mid(msg: str) @Io::Output -> ()"),
         "mid:\n{updated}"
     );
     assert!(updated.contains("fn main() @io -> ()"), "main:\n{updated}");
@@ -170,7 +170,7 @@ fn fix_stops_at_pub_api_boundary_unless_allow_api_change() -> Result<(), String>
     );
     let mid_text = pkg_text(&pkg)?;
     assert!(
-        mid_text.contains("fn inner() @Io::Console -> ()"),
+        mid_text.contains("fn inner() @Io::Output -> ()"),
         "private inner should be fixed:\n{mid_text}"
     );
     assert!(
@@ -191,8 +191,8 @@ fn fix_stops_at_pub_api_boundary_unless_allow_api_change() -> Result<(), String>
     );
     let final_text = pkg_text(&pkg)?;
     assert!(
-        final_text.contains("pub fn greet() @Io::Console -> ()"),
-        "expected pub fn greet to receive @Io::Console:\n{final_text}"
+        final_text.contains("pub fn greet() @Io::Output -> ()"),
+        "expected pub fn greet to receive @Io::Output:\n{final_text}"
     );
     Ok(())
 }
@@ -289,10 +289,10 @@ fn fix_dry_run_does_not_mutate_package_and_inspect_fix_hints_works() -> Result<(
         inspect_report.fix_hints.iter().any(|h| {
             h.kind == FixKind::SignatureSync
                 && h.capability_delta.as_ref().is_some_and(|d| {
-                    d.symbol == "say" && d.added.contains(&"@Io::Console".to_owned())
+                    d.symbol == "say" && d.added.contains(&"@Io::Output".to_owned())
                 })
         }),
-        "expected fix_hint for `fn say` +@Io::Console, got: {:#?}",
+        "expected fix_hint for `fn say` +@Io::Output, got: {:#?}",
         inspect_report.fix_hints
     );
     Ok(())

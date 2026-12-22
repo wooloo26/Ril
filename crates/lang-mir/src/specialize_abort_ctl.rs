@@ -85,7 +85,7 @@ fn compute_transitive_ctl_performs(program: &Program) -> Vec<Option<BTreeSet<u64
                         adj.insert(*f);
                     }
                 }
-                Target::Runtime(_) | Target::Draft(_) => {}
+                Target::Runtime(_) | Target::Draft(_) | Target::Foreign(_) => {}
             }
         }
     }
@@ -378,7 +378,7 @@ fn body_is_specializable(
                     return false;
                 }
             }
-            Target::Runtime(_) | Target::Draft(_) => {}
+            Target::Runtime(_) | Target::Draft(_) | Target::Foreign(_) => {}
         }
     }
     true
@@ -448,6 +448,7 @@ fn apply_abort_ctl_specialization(
                 cleanup: site.cleanup,
                 keep_result: true,
             }),
+            source_loc: None,
         });
         caller.blocks.push(Block {
             params: vec![call_res],
@@ -457,6 +458,7 @@ fn apply_abort_ctl_specialization(
             } else {
                 Terminator::Jump(site.normal, Vec::new())
             }),
+            source_loc: None,
         });
         abort_blocks.insert(op_id, abort_bid);
     }
@@ -586,6 +588,7 @@ fn clone_cleanup_chain_to_abort(
         params: Vec::new(),
         instructions: vec![(loaded, Instruction::StackLoad(pack_slot))],
         terminator: Some(Terminator::Jump(abort_bid, vec![loaded])),
+        source_loc: None,
     });
 
     // Collect all registers defined inside `sub_blocks` and allocate fresh SSA registers for them.

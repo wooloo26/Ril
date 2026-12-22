@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod ffi;
 mod fmt;
 mod inline;
 mod lower;
@@ -14,6 +15,10 @@ use lang_source::diag::Diagnostic;
 use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 
+pub use ffi::{
+    ExportedFn, FfiField, FfiLiteral, FfiMode, FfiSchema, FfiVariant, ForeignFn, ForeignFnId,
+    ForeignParam,
+};
 pub use lang_abi::ops::RuntimeOp;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -37,6 +42,15 @@ pub fn lower_with_options(
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
     let mut lowered = lower::lower(program)?;
+    optimize_and_verify(&mut lowered, options)?;
+    Ok(lowered)
+}
+
+pub fn lower_library_with_options(
+    program: &TypedProgram,
+    options: LowerOptions,
+) -> Result<Program, Diagnostic> {
+    let mut lowered = lower::lower_library(program)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
@@ -332,12 +346,15 @@ impl ConstBlob {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Program {
+    pub target: lang_source::target::CompileTarget,
     pub functions: Vec<Function>,
     pub entry: FunctionId,
     pub source_locs: Vec<SourceLocEntry>,
     pub rodata: Vec<ConstBlob>,
     pub tag_names: Vec<String>,
     pub record_shapes: Vec<Vec<(String, bool)>>,
+    pub foreign_fns: Vec<ForeignFn>,
+    pub exports: Vec<ExportedFn>,
 }
 
 impl Program {
@@ -397,6 +414,8 @@ pub struct Block {
     pub params: Vec<Register>,
     pub instructions: Vec<(Register, Instruction)>,
     pub terminator: Option<Terminator>,
+    /// Optional index into `Program::source_locs` for line-level Source Map emission.
+    pub source_loc: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -543,6 +562,7 @@ pub enum Target {
     },
     Runtime(RuntimeOp),
     Draft(DraftOp),
+    Foreign(ForeignFnId),
     Indirect {
         address: Register,
         environment: Register,
@@ -601,7 +621,10 @@ impl Terminator {
                         visit(*address);
                         visit(*environment);
                     }
-                    Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
+                    Target::Function(_)
+                    | Target::Runtime(_)
+                    | Target::Draft(_)
+                    | Target::Foreign(_) => {}
                 }
                 for &arg in arguments {
                     visit(arg);
@@ -632,7 +655,10 @@ impl Terminator {
                         remap(address);
                         remap(environment);
                     }
-                    Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
+                    Target::Function(_)
+                    | Target::Runtime(_)
+                    | Target::Draft(_)
+                    | Target::Foreign(_) => {}
                 }
                 for arg in arguments {
                     remap(arg);

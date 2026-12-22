@@ -1025,7 +1025,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     );
 
     // Inlay hints show implicit `@panic @abort @diverge ` on `strict_rec`,
-    // and `@std/io.ril::Console &up(mut out)` on `log_push` closure
+    // and `@std/io.ril::Output &up(mut out)` on `log_push` closure
     let hints = frames
         .get(4)
         .and_then(|v| v.get("result"))
@@ -1044,7 +1044,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     assert!(
         labels
             .iter()
-            .any(|l| l.contains("@std/io.ril::Console") && l.contains("&up(mut out)")),
+            .any(|l| l.contains("@std/io.ril::Output") && l.contains("&up(mut out)")),
         "expected closure effect/capture tail hint, got: {labels:?}"
     );
 

@@ -32,6 +32,8 @@ pub mod fmt_tool;
 mod incremental;
 pub mod inspect;
 #[cfg(feature = "native")]
+pub mod js;
+#[cfg(feature = "native")]
 mod native;
 mod package;
 #[cfg(feature = "native")]
@@ -39,12 +41,16 @@ pub mod test_runner;
 
 pub use incremental::{IncrementalCache, QueryStats};
 #[cfg(feature = "native")]
+pub use js::JsBuildArtifacts;
+#[cfg(feature = "native")]
+pub use lang_cgen_js::{JsEmitOptions, JsOutput};
+#[cfg(feature = "native")]
 pub use native::worker_entry;
 pub use package::{
-    LintOptionsOverlay, LoadedTestTarget, PackageManifest, ProjectTargets, TestManifestConfig,
-    TestTarget, TestTargetKind, collect_ril_files_checked, detect_stdlib_file, discover_targets,
-    discover_test_targets, find_manifest_for, find_targets_manifest, infer_unit, is_stdlib_dir,
-    load_package, load_package_with_paths, load_test_target, parse_manifest,
+    JsTargetConfig, LintOptionsOverlay, LoadedTestTarget, PackageManifest, ProjectTargets,
+    TestManifestConfig, TestTarget, TestTargetKind, collect_ril_files_checked, detect_stdlib_file,
+    discover_targets, discover_test_targets, find_manifest_for, find_targets_manifest, infer_unit,
+    is_stdlib_dir, load_package, load_package_with_paths, load_test_target, parse_manifest,
     resolve_lint_config_for, scan_use_resources, validate_resource_path,
 };
 
@@ -79,11 +85,11 @@ pub enum OptLevel {
 
 #[cfg(feature = "native")]
 impl OptLevel {
-    pub const fn to_backend(self) -> lang_codegen::OptLevel {
+    pub const fn to_backend(self) -> lang_cgen::OptLevel {
         match self {
-            Self::None => lang_codegen::OptLevel::None,
-            Self::Speed => lang_codegen::OptLevel::Speed,
-            Self::SpeedAndSize => lang_codegen::OptLevel::SpeedAndSize,
+            Self::None => lang_cgen::OptLevel::None,
+            Self::Speed => lang_cgen::OptLevel::Speed,
+            Self::SpeedAndSize => lang_cgen::OptLevel::SpeedAndSize,
         }
     }
 }
@@ -479,7 +485,7 @@ impl Compiler {
         };
 
         let had_syntax_errors = !diagnostics.is_empty();
-        let (mut hir_prog, hir_diags) = hir::lower_partial(parsed, entry);
+        let (mut hir_prog, hir_diags) = hir::lower_partial_for_target(parsed, entry, pkg.target);
         let had_hir_errors = !hir_diags.is_empty();
         diagnostics.extend(hir_diags);
         diagnostics.extend(attach_resources_to_hir(
@@ -985,6 +991,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         diagnostics,
         package_key: PackageKey::new(
             pkg.unit,
+            pkg.target,
             pkg.entry.clone(),
             fingerprints,
             pkg.allow_resources,
@@ -1118,7 +1125,7 @@ fn run_frontend_full(
             format!("missing entry {}", pkg.entry.display()),
         )]);
     };
-    let mut program = hir::lower(parsed, entry)?;
+    let mut program = hir::lower_for_target(parsed, entry, pkg.target)?;
     let resource_diags = attach_resources_to_hir(pkg, &mut program, &interface_blobs);
     if !resource_diags.is_empty() {
         return Err(resource_diags);

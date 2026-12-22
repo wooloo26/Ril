@@ -159,7 +159,10 @@ impl RootLayout {
                                 live.insert(*address);
                                 live.insert(*environment);
                             }
-                            Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
+                            Target::Function(_)
+                            | Target::Runtime(_)
+                            | Target::Draft(_)
+                            | Target::Foreign(_) => {}
                         }
                         if target_safepoint_kind(target, arguments.len(), *cleanup, fn_may_alloc)
                             != SafepointKind::None
@@ -337,7 +340,7 @@ pub(super) fn compute_fn_may_alloc(program: &lang_mir::Program) -> Vec<bool> {
                             allocs = true;
                         }
                     }
-                    Target::Indirect { .. } | Target::Draft(_) => {
+                    Target::Indirect { .. } | Target::Draft(_) | Target::Foreign(_) => {
                         allocs = true;
                     }
                 }
@@ -378,7 +381,7 @@ pub(super) fn target_can_unwind(target: &Target, fn_nounwind: &[bool]) -> bool {
             !fn_nounwind.get(id.0).copied().unwrap_or(false)
         }
         Target::Runtime(op) => !op.is_nounwind(),
-        Target::Indirect { .. } | Target::Draft(_) => true,
+        Target::Indirect { .. } | Target::Draft(_) | Target::Foreign(_) => true,
     }
 }
 
@@ -405,7 +408,7 @@ fn target_safepoint_kind(
                 SafepointKind::None
             }
         }
-        Target::Indirect { .. } | Target::Draft(_) => SafepointKind::Hot,
+        Target::Indirect { .. } | Target::Draft(_) | Target::Foreign(_) => SafepointKind::Hot,
     }
 }
 
@@ -527,7 +530,10 @@ fn compute_safepoint_liveness(
                             live.insert(*address);
                             live.insert(*environment);
                         }
-                        Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
+                        Target::Function(_)
+                        | Target::Runtime(_)
+                        | Target::Draft(_)
+                        | Target::Foreign(_) => {}
                     }
                 }
                 Some(Terminator::Return(reg)) => {
@@ -608,7 +614,10 @@ fn compute_safepoint_liveness(
                         live.insert(*address);
                         live.insert(*environment);
                     }
-                    Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
+                    Target::Function(_)
+                    | Target::Runtime(_)
+                    | Target::Draft(_)
+                    | Target::Foreign(_) => {}
                 }
                 match target_safepoint_kind(target, arguments.len(), *cleanup, fn_may_alloc) {
                     SafepointKind::Hot => hot_at_safepoint.extend(live.iter().copied()),

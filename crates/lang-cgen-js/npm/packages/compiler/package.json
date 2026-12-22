@@ -1,0 +1,28 @@
+{
+  "name": "@ril/compiler",
+  "version": "0.1.0",
+  "description": "Ril compiler CLI (`rilc`) for JavaScript/TypeScript targets (js/node, js/browser) and native builds.",
+  "type": "module",
+  "bin": {
+    "rilc": "./dist/rilc.js"
+  },
+  "files": [
+    "dist/**"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/rilc.test.ts"
+  },
+  "optionalDependencies": {
+    "@ril/compiler-linux-x64": "0.1.0",
+    "@ril/compiler-linux-arm64": "0.1.0",
+    "@ril/compiler-darwin-arm64": "0.1.0",
+    "@ril/compiler-darwin-x64": "0.1.0",
+    "@ril/compiler-win32-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT"
+}

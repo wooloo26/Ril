@@ -421,6 +421,26 @@ impl Walk<'_> {
         }
         if let Some(target) = target {
             self.program.resolutions.insert(path.span, target.into());
+            if !self
+                .program
+                .is_stdlib_file(self.program.scope(self.scope).file)
+                && let Some(def_id) = Resolution::from(target).definition()
+            {
+                let def = self.program.definition(def_id);
+                if let Some(mod_name) = self.program.scope(def.scope).primitive_module {
+                    let cap =
+                        crate::builtins::public_std_target_capability(mod_name, &def.name.value);
+                    if !self.program.target.supports(cap) {
+                        let name = def.name.value.clone();
+                        let active = self.program.target;
+                        self.report(
+                            Code::E0911,
+                            path.span,
+                            format!("'{mod_name}::{name}' is unavailable on target '{active}'"),
+                        );
+                    }
+                }
+            }
         }
     }
     fn super_scope(&mut self, scope: ScopeId, name: &Name) -> Option<ScopeId> {

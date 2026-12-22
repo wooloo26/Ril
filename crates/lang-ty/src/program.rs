@@ -182,8 +182,8 @@ pub(crate) type InstantiatedSumVariants = Vec<(Vec<GenericValue>, SumVariantMap)
 /// Nominal/sum/record ADT layout tables.
 #[derive(Default)]
 pub struct AdtTables {
-    pub(crate) nominal_layouts: HashMap<DefinitionId, Ty>,
-    pub(crate) sum_variant_payloads: HashMap<DefinitionId, SumVariantMap>,
+    pub nominal_layouts: HashMap<DefinitionId, Ty>,
+    pub sum_variant_payloads: HashMap<DefinitionId, SumVariantMap>,
     pub(crate) dependent_adts: HashSet<DefinitionId>,
     pub(crate) instantiated_nominal_layouts: HashMap<DefinitionId, InstantiatedNominalLayouts>,
     pub(crate) instantiated_sum_variants: HashMap<DefinitionId, InstantiatedSumVariants>,

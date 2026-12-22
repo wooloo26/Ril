@@ -1,4 +1,7 @@
 /.local/
 /.ril-cache/
+/dist/
 /target/
 /fuzz/target/
+node_modules/
+*.tsbuildinfo

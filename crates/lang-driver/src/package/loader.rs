@@ -414,6 +414,11 @@ pub fn load_package_with_paths(
         .strip_prefix(&package_dir)
         .map_err(|err| err.to_string())?;
     let mut package = VirtualPackage::new(unit);
+    if let Some((_, m)) = &manifest_info
+        && let Some(target) = m.target
+    {
+        package.target = target;
+    }
     package.allow_resources = manifest_info.is_some();
     let entry_mount = if in_stdlib_internal { "std" } else { "pkg" };
     package.entry = if in_stdlib_internal {

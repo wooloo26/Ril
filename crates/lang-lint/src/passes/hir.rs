@@ -664,6 +664,19 @@ fn walk_stmt(
         StmtKind::Expr(e) => {
             walk_expr(ctx, env, *e, referenced_defs, outer_live);
         }
+        StmtKind::Decl { items, .. } => {
+            for &item in items {
+                walk_stmt(
+                    ctx,
+                    env,
+                    item,
+                    is_executable,
+                    inside_private_sub,
+                    referenced_defs,
+                    outer_live,
+                );
+            }
+        }
         StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
     }
 }

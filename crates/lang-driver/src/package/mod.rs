@@ -18,8 +18,8 @@ pub use loader::{
     load_package_with_paths,
 };
 pub use manifest::{
-    LintOptionsOverlay, PackageManifest, ProjectTargets, TestManifestConfig, find_manifest_for,
-    find_targets_manifest, parse_manifest, resolve_lint_config_for,
+    JsTargetConfig, LintOptionsOverlay, PackageManifest, ProjectTargets, TestManifestConfig,
+    find_manifest_for, find_targets_manifest, parse_manifest, resolve_lint_config_for,
 };
 pub use test_discovery::{
     LoadedTestTarget, TestTarget, TestTargetKind, discover_test_targets, load_test_target,

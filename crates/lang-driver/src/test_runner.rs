@@ -16,7 +16,7 @@ use std::{
 };
 
 use lang_access::tests::TestCaseDesc;
-use lang_codegen as cranelift;
+use lang_cgen as cranelift;
 use lang_mir as mir;
 use lang_source::{
     diag::Diagnostic,

@@ -377,6 +377,10 @@ pub fn cgu_fingerprint(
                             h.update([4]);
                             h.update(op.symbol().as_bytes());
                         }
+                        Target::Foreign(fid) => {
+                            h.update([6]);
+                            h.update((fid.0 as u64).to_le_bytes());
+                        }
                         Target::Indirect {
                             address,
                             environment,

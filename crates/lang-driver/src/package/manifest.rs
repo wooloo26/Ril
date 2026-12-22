@@ -64,6 +64,15 @@ pub struct TestManifestConfig {
     pub backend: Option<String>,
 }
 
+/// Optional `[target."js/node"]` or `[target."js/browser"]` build settings in `ril.toml`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct JsTargetConfig {
+    pub out_dir: Option<PathBuf>,
+    pub source_map: Option<bool>,
+    pub emit_dts: Option<bool>,
+    pub inline_runtime: Option<bool>,
+}
+
 /// Parsed subset of a `ril.toml` package or repository manifest.
 #[derive(Clone, Debug, Default)]
 pub struct PackageManifest {
@@ -71,6 +80,8 @@ pub struct PackageManifest {
     pub is_stdlib: bool,
     pub name: Option<String>,
     pub entry: Option<PathBuf>,
+    pub target: Option<lang_source::target::CompileTarget>,
+    pub js_targets: BTreeMap<String, JsTargetConfig>,
     pub dependencies: BTreeMap<String, PathBuf>,
     pub dev_dependencies: BTreeMap<String, PathBuf>,
     pub lint: lang_lint::LintConfig,
@@ -133,6 +144,15 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         Some(PathBuf::from(toml_lite::unquote_string(value).ok_or_else(
                             || format!("ril.toml:{line_no}: expected string for `entry`"),
                         )?));
+                }
+                "target" => {
+                    let raw = toml_lite::unquote_string(value).ok_or_else(|| {
+                        format!("ril.toml:{line_no}: expected string for `package.target`")
+                    })?;
+                    let parsed = raw
+                        .parse::<lang_source::target::CompileTarget>()
+                        .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
+                    manifest.target = Some(parsed);
                 }
                 "stdlib" => match value {
                     "true" => manifest.is_stdlib = true,
@@ -328,6 +348,48 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                     ));
                 }
             },
+            sec if sec.starts_with("target.") => {
+                let raw_target = sec.trim_start_matches("target.").trim();
+                let target_name =
+                    toml_lite::unquote_string(raw_target).unwrap_or_else(|| raw_target.to_owned());
+                let entry = manifest.js_targets.entry(target_name).or_default();
+                match key {
+                    "out_dir" | "outDir" => {
+                        entry.out_dir =
+                            Some(PathBuf::from(toml_lite::unquote_string(value).ok_or_else(
+                                || format!("ril.toml:{line_no}: expected string for `{key}`"),
+                            )?));
+                    }
+                    "source_map" | "sourceMap" => match value {
+                        "true" => entry.source_map = Some(true),
+                        "false" => entry.source_map = Some(false),
+                        _ => {
+                            return Err(format!(
+                                "ril.toml:{line_no}: expected boolean for `{key}`"
+                            ));
+                        }
+                    },
+                    "emit_dts" | "emitDts" => match value {
+                        "true" => entry.emit_dts = Some(true),
+                        "false" => entry.emit_dts = Some(false),
+                        _ => {
+                            return Err(format!(
+                                "ril.toml:{line_no}: expected boolean for `{key}`"
+                            ));
+                        }
+                    },
+                    "inline_runtime" | "inlineRuntime" => match value {
+                        "true" => entry.inline_runtime = Some(true),
+                        "false" => entry.inline_runtime = Some(false),
+                        _ => {
+                            return Err(format!(
+                                "ril.toml:{line_no}: expected boolean for `{key}`"
+                            ));
+                        }
+                    },
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }

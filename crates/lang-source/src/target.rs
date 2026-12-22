@@ -1,0 +1,133 @@
+use std::{fmt, str::FromStr};
+
+/// Compilation target identifying the target language and host runtime profile.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum CompileTarget {
+    /// Cranelift native executable/JIT target with full OS host capabilities.
+    #[default]
+    Native,
+    /// JavaScript ESM target for Node.js / Bun / Deno / Electron main process.
+    JsNode,
+    /// JavaScript ESM target for Browser / WebWorker / Electron renderer process.
+    JsBrowser,
+}
+
+/// Host capability requirement for target-gated standard library primitives.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TargetCapability {
+    /// Available on every compilation target.
+    All,
+    /// Requires OS host capabilities (filesystem, env, subprocesses).
+    OsHost,
+    /// Requires synchronous blocking sleep (`Time::Sleep` host bridge).
+    SyncSleep,
+    /// Requires synchronous standard input (`Io::Input` host bridge).
+    Stdin,
+}
+
+impl CompileTarget {
+    /// Canonical target path string (e.g. `"native"`, `"js/node"`, `"js/browser"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::JsNode => "js/node",
+            Self::JsBrowser => "js/browser",
+        }
+    }
+
+    /// Returns `true` when compiling to any JavaScript target (`js/node` or `js/browser`).
+    pub const fn is_js(self) -> bool {
+        matches!(self, Self::JsNode | Self::JsBrowser)
+    }
+
+    /// Returns `true` when this target provides OS host capabilities (`fs`, `env`, `process`, `os`).
+    pub const fn has_os_host(self) -> bool {
+        matches!(self, Self::Native | Self::JsNode)
+    }
+
+    /// Returns `true` when this target supports synchronous host sleep.
+    pub const fn has_sync_sleep(self) -> bool {
+        matches!(self, Self::Native | Self::JsNode)
+    }
+
+    /// Returns `true` when this target supports synchronous stdin reading.
+    pub const fn has_stdin(self) -> bool {
+        matches!(self, Self::Native | Self::JsNode)
+    }
+
+    /// Returns `true` when executable entrypoints (`fn main`) may declare `@Ffi::Async`.
+    pub const fn allows_async_entry(self) -> bool {
+        self.is_js()
+    }
+
+    /// Returns `true` when this target satisfies `capability`.
+    pub const fn supports(self, capability: TargetCapability) -> bool {
+        match capability {
+            TargetCapability::All => true,
+            TargetCapability::OsHost => self.has_os_host(),
+            TargetCapability::SyncSleep => self.has_sync_sleep(),
+            TargetCapability::Stdin => self.has_stdin(),
+        }
+    }
+
+    /// Returns `true` when a `decl <path> { ... }` block applies to this target.
+    ///
+    /// Parent prefixes match their child targets (`"js"` matches both `"js/node"` and `"js/browser"`).
+    pub fn matches_decl_target(self, decl_path: &str) -> bool {
+        let active = self.as_str();
+        active == decl_path
+            || active
+                .strip_prefix(decl_path)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// Value reported by `Platform::OS` during compile-time evaluation.
+    pub const fn platform_os(self) -> &'static str {
+        match self {
+            Self::Native => std::env::consts::OS,
+            Self::JsNode => "js/node",
+            Self::JsBrowser => "js/browser",
+        }
+    }
+
+    /// Value reported by `Platform::ARCH` during compile-time evaluation.
+    pub const fn platform_arch(self) -> &'static str {
+        match self {
+            Self::Native => std::env::consts::ARCH,
+            Self::JsNode | Self::JsBrowser => "js",
+        }
+    }
+}
+
+impl fmt::Display for CompileTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CompileTarget {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "native" => Ok(Self::Native),
+            "js/node" => Ok(Self::JsNode),
+            "js/browser" => Ok(Self::JsBrowser),
+            _ => Err(format!(
+                "unknown target {text:?} (expected 'native', 'js/node', or 'js/browser')"
+            )),
+        }
+    }
+}

@@ -516,7 +516,7 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                                 }
                             }
                         }
-                        Target::Draft(_) => {}
+                        Target::Draft(_) | Target::Foreign(_) => {}
                     }
                     let normal_block = function.blocks.get(normal.0).ok_or_else(|| {
                         err(function, format!("invalid normal block {:?}", normal))

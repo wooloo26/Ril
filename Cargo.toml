@@ -36,7 +36,8 @@ lang-ty = { path = "crates/lang-ty" }
 lang-access = { path = "crates/lang-access" }
 lang-lint = { path = "crates/lang-lint" }
 lang-mir = { path = "crates/lang-mir" }
-lang-codegen = { path = "crates/lang-codegen" }
+lang-cgen = { path = "crates/lang-cgen" }
+lang-cgen-js = { path = "crates/lang-cgen-js" }
 lang-rt = { path = "crates/lang-rt" }
 lang-driver = { path = "crates/lang-driver", default-features = false }
 lang-lsp = { path = "crates/lang-lsp" }

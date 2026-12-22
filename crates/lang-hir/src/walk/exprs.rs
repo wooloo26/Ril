@@ -563,6 +563,7 @@ impl Walk<'_> {
                         | StmtKind::Type(_)
                         | StmtKind::Effect { .. }
                         | StmtKind::Sub { .. }
+                        | StmtKind::Decl { .. }
                         | StmtKind::Import(_)
                         | StmtKind::Resource(_)
                         | StmtKind::Error => {}

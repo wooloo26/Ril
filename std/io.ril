@@ -13,45 +13,55 @@ fn read_stdin_line_raw() @io -> new !<?str, str>
 
 fn read_stdin_exact_raw(count: int) @io -> new !<bytes, str>
 
--- Console I/O capability effect for stdout, stderr, and stdin.
-pub eff Console {
+-- Console output capability effect for stdout and stderr (available on all targets).
+pub eff Output {
     fn print(text: str) -> ()
     fn eprint(text: str) -> ()
+}
+
+-- Console input capability effect for synchronous stdin reading.
+pub eff Input {
     fn read_stdin_bytes() -> new !<bytes, str>
     fn read_stdin_line() -> new !<?str, str>
     fn read_stdin_exact(count: int) -> new !<bytes, str>
 }
 
--- Writes `text` to standard output without a trailing newline (`@Io::Console`).
+-- Composite console I/O capability effect for stdout, stderr, and stdin.
+pub eff Console {
+    ..Output
+    ..Input
+}
+
+-- Writes `text` to standard output without a trailing newline (`@Io::Output`).
 -- Best-effort output: broken stdout pipes do not panic.
-pub fn print(text: str) @Console -> () {
-    Console::print(text)
+pub fn print(text: str) @Output -> () {
+    Output::print(text)
 }
 
--- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Console`).
-pub fn println(text: str) @Console -> () {
-    Console::print("{text}\n")
+-- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Output`).
+pub fn println(text: str) @Output -> () {
+    Output::print("{text}\n")
 }
 
--- Writes `text` to standard error without a trailing newline (`@Io::Console`).
+-- Writes `text` to standard error without a trailing newline (`@Io::Output`).
 -- Best-effort output: broken stderr pipes do not panic.
-pub fn eprint(text: str) @Console -> () {
-    Console::eprint(text)
+pub fn eprint(text: str) @Output -> () {
+    Output::eprint(text)
 }
 
--- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Console`).
-pub fn eprintln(text: str) @Console -> () {
-    Console::eprint("{text}\n")
+-- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Output`).
+pub fn eprintln(text: str) @Output -> () {
+    Output::eprint("{text}\n")
 }
 
--- Reads all remaining bytes from standard input until EOF (`@Io::Console`).
-pub fn read_stdin_bytes() @Console -> new !<bytes, str> {
-    Console::read_stdin_bytes()
+-- Reads all remaining bytes from standard input until EOF (`@Io::Input`).
+pub fn read_stdin_bytes() @Input -> new !<bytes, str> {
+    Input::read_stdin_bytes()
 }
 
--- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Console`).
-pub fn read_stdin() @Console -> new !<str, str> {
-    let raw = Console::read_stdin_bytes()?
+-- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Input`).
+pub fn read_stdin() @Input -> new !<str, str> {
+    let raw = Input::read_stdin_bytes()?
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
         None -> Err("stdin is not valid UTF-8")
@@ -59,14 +69,14 @@ pub fn read_stdin() @Console -> new !<str, str> {
 }
 
 -- Reads a single UTF-8 line (including trailing `\n` when present) from standard input,
--- returning `Ok(None)` at EOF (`@Io::Console`).
-pub fn read_stdin_line() @Console -> new !<?str, str> {
-    Console::read_stdin_line()
+-- returning `Ok(None)` at EOF (`@Io::Input`).
+pub fn read_stdin_line() @Input -> new !<?str, str> {
+    Input::read_stdin_line()
 }
 
--- Reads exactly `count` bytes from standard input, returning `Err` on negative count or EOF (`@Io::Console`).
-pub fn read_stdin_exact(count: int) @Console -> new !<bytes, str> {
-    Console::read_stdin_exact(count)
+-- Reads exactly `count` bytes from standard input, returning `Err` on negative count or EOF (`@Io::Input`).
+pub fn read_stdin_exact(count: int) @Input -> new !<bytes, str> {
+    Input::read_stdin_exact(count)
 }
 
 -- Captured output returned by `Io::capture`, `Io::with_capture`, and `Io::with_capture_stdin`.
@@ -153,13 +163,21 @@ where
     }
 }
 
+-- Executes `action` with `Io::Output` bridged to host stdout and stderr (`@io`).
+-- Available on all targets including `js/browser`.
+pub fn with_output_host<T, @E>(via action: fn() @Output @E & -> infer T) @io @E -> infer T {
+    with Output::print = print_raw
+    with Output::eprint = eprint_raw
+    action()
+}
+
 -- Executes `action` with `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> infer T {
-    with Console::print = print_raw
-    with Console::eprint = eprint_raw
-    with Console::read_stdin_bytes = read_stdin_bytes_raw
-    with Console::read_stdin_line = read_stdin_line_raw
-    with Console::read_stdin_exact = read_stdin_exact_raw
+    with Output::print = print_raw
+    with Output::eprint = eprint_raw
+    with Input::read_stdin_bytes = read_stdin_bytes_raw
+    with Input::read_stdin_line = read_stdin_line_raw
+    with Input::read_stdin_exact = read_stdin_exact_raw
     action()
 }
 

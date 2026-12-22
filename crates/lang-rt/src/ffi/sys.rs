@@ -51,4 +51,5 @@ crate::__define_runtime_functions! {
             .unwrap_or(0);
         rt.gc.int_i64(idx)
     }
+    fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value { Value::boolean(a == b) }
 }

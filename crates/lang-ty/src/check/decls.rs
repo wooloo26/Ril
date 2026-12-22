@@ -526,6 +526,7 @@ impl Checker<'_> {
                 StmtKind::Type(_) => Some("TypeDecl"),
                 StmtKind::Effect { .. } => Some("Effect"),
                 StmtKind::Sub { .. } => Some("Sub"),
+                StmtKind::Decl { .. } => Some("Decl"),
                 StmtKind::Function(fun) => {
                     let is_op = self
                         .resolve(fun.name.span)
@@ -898,6 +899,17 @@ impl Checker<'_> {
                                         "let type cannot contain var fields or live member access modes",
                                     );
                                 }
+                                if self.contains_ffi_handle(
+                                    &local,
+                                    &representation,
+                                    &mut HashSet::new(),
+                                ) {
+                                    self.error(
+                                        Code::E0356,
+                                        decl.name.span,
+                                        "let type cannot wrap or contain Ffi::Handle",
+                                    );
+                                }
                                 if self.is_shared_object_ty(&local, &representation) == Some(false)
                                     || self.is_value_only_ty(&local, &representation)
                                 {
@@ -1126,6 +1138,11 @@ impl Checker<'_> {
                     self.statement(env, operation, false);
                 }
             }
+            StmtKind::Decl { items, .. } => {
+                for &decl_item in items {
+                    self.check_decl_fn_item(env, decl_item);
+                }
+            }
             StmtKind::Defer(expr) => self.check_defer_stmt(env, *expr),
             StmtKind::With(handler) => {
                 let answer = env.fn_ctx.expected_return.clone();
@@ -1139,6 +1156,189 @@ impl Checker<'_> {
             StmtKind::Import(_) | StmtKind::Error => {}
         }
         Ty::Unit
+    }
+
+    fn check_decl_fn_item(&mut self, env: &mut Env, item: StmtId) {
+        let node = self.ast(env.ctx.file).stmt(item);
+        let StmtKind::Function(fun) = &node.value.kind else {
+            return;
+        };
+        let sig = &fun.signature;
+        let obl = &sig.obligations;
+
+        // 1. Every decl function must explicitly declare `@io`; only `@io` and `@Ffi::Async` are allowed.
+        let mut has_io = false;
+        let mut has_async = false;
+        for eff in &obl.effects {
+            if eff.segments.len() == 1 && eff.segments.first().is_some_and(|s| s.name.value == "io")
+            {
+                has_io = true;
+            } else if self
+                .resolve(eff.span)
+                .is_some_and(|id| self.hir.is_ffi_async_effect(id))
+            {
+                has_async = true;
+            } else {
+                self.error(
+                    Code::E0620,
+                    eff.span,
+                    "decl function only admits '@io' and '@Ffi::Async' effects",
+                );
+            }
+        }
+        if !has_io {
+            self.error(
+                Code::E0620,
+                fun.name.span,
+                "decl function must explicitly declare '@io'",
+            );
+        }
+        if obl.open_effects || obl.direct_open_effects || obl.open_state {
+            self.error(
+                Code::E0547,
+                fun.name.span,
+                "open effect or state annotations are prohibited on decl functions",
+            );
+        }
+
+        // 2. Forbid `via`, `infer`, `&up(...)`, and `ref`/`mut` on `@Ffi::Async` decl fns.
+        for clause in &obl.state {
+            if matches!(
+                clause.kind,
+                syntax::StateKind::Environment | syntax::StateKind::Capture
+            ) {
+                self.error(
+                    Code::E0538,
+                    clause.span,
+                    "capture and '&up' clauses are prohibited on decl functions",
+                );
+            }
+        }
+        if sig.result_mode == Mode::Infer {
+            self.error(
+                Code::E0412,
+                sig.result_mode_span.unwrap_or(sig.arrow_span),
+                "'infer' return mode is prohibited on decl functions",
+            );
+        }
+        if has_async && matches!(sig.result_mode, Mode::Ref | Mode::Shared) {
+            self.error(
+                Code::E0546,
+                sig.result_mode_span.unwrap_or(sig.arrow_span),
+                "async decl function cannot return a 'ref(...)' or '^mut(...)' root view",
+            );
+        }
+        for param in &sig.params {
+            if param.mode == Mode::Via {
+                self.error(
+                    Code::E0412,
+                    param.mode_span.unwrap_or(fun.name.span),
+                    "'via' parameter mode is prohibited on decl functions",
+                );
+            }
+            if has_async && matches!(param.mode, Mode::Ref | Mode::Mut) {
+                self.error(
+                    Code::E0401,
+                    param.mode_span.unwrap_or(fun.name.span),
+                    "async decl function forbids call-scoped 'ref' and 'mut' parameters",
+                );
+            }
+        }
+
+        // 3. Run standard signature declaration, attribute spec, and type checks.
+        self.statement(env, item, false);
+
+        // 4. Post-declaration type checks: forbid `ctl(...)` continuations and `ctl`-bearing callbacks across FFI.
+        if let Some(def_id) = self.resolve(fun.name.span) {
+            let callable = self.declare_function(def_id);
+            let has_ctl_ty =
+                |ty: &Ty| any_ty(ty, &mut |part| matches!(part, Ty::Callable(c) if c.is_ctl));
+            for (idx, param) in callable.parameters.iter().enumerate() {
+                let param_span = sig
+                    .params
+                    .get(idx)
+                    .and_then(|p| p.name.as_ref().map(|n| n.span))
+                    .unwrap_or(fun.name.span);
+                if has_ctl_ty(&param.ty) {
+                    self.error(
+                        Code::E0301,
+                        param_span,
+                        "ctl(...) continuations cannot cross a decl FFI boundary",
+                    );
+                }
+                if let Ty::Callable(cb) = self.normalize(&param.ty) {
+                    if cb.open_effects && !cb.direct_open_effects {
+                        self.error(
+                            Code::E0547,
+                            param_span,
+                            "decl callback parameters must not carry open ctl effects (use '@fn' or closed direct effects)",
+                        );
+                    }
+                    if cb.effects.iter().any(|eff| {
+                        self.hir.effect_by_label(eff).is_some_and(|eid| {
+                            self.hir.effect_has_ctl(eid) && !self.hir.is_ffi_async_effect(eid)
+                        })
+                    }) {
+                        self.error(
+                            Code::E0616,
+                            param_span,
+                            "decl callback parameters cannot carry user ctl effects across a foreign stack frame",
+                        );
+                    }
+                }
+            }
+            if has_ctl_ty(&callable.result) {
+                self.error(
+                    Code::E0301,
+                    sig.arrow_span,
+                    "ctl(...) continuations cannot be returned from a decl FFI boundary",
+                );
+            }
+        }
+    }
+
+    pub(crate) fn contains_ffi_handle(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        seen: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        let ty = self.normalize(ty);
+        match ty {
+            Ty::Refined(base, _) => self.contains_ffi_handle(env, &base, seen),
+            Ty::Array(item) => self.contains_ffi_handle(env, &item.ty, seen),
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|item| self.contains_ffi_handle(env, &item.ty, seen)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .any(|f| self.contains_ffi_handle(env, &f.ty, seen)),
+            Ty::Map(k, v) => {
+                self.contains_ffi_handle(env, &k, seen)
+                    || self.contains_ffi_handle(env, &v.ty, seen)
+            }
+            Ty::Adt(adt) => {
+                if self.hir.is_ffi_handle(adt.definition) {
+                    return true;
+                }
+                if !seen.insert(adt.definition) {
+                    return false;
+                }
+                let result = match adt.kind {
+                    AdtKind::Sum => self
+                        .sum_variants(&adt)
+                        .values()
+                        .flatten()
+                        .any(|p| self.contains_ffi_handle(env, p, seen)),
+                    AdtKind::Nominal => self
+                        .representation(env, &adt)
+                        .is_some_and(|rep| self.contains_ffi_handle(env, &rep, seen)),
+                };
+                seen.remove(&adt.definition);
+                result
+            }
+            _ => false,
+        }
     }
 
     #[inline(never)]

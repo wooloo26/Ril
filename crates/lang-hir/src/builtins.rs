@@ -3,6 +3,7 @@ use std::{path::Path, sync::OnceLock};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, Span},
+    target::TargetCapability,
 };
 
 use lang_syntax::{
@@ -80,6 +81,9 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Core", "KeyIn", KeyIn, None),
         ptype("Core", "IsTag", IsTag, None),
         ptype("Core", "All", All, None),
+        ptype("Ffi", "Handle", FfiHandle, None),
+        ptype("Ffi", "Error", FfiError, None),
+        ptype("Ffi", "Async", FfiAsync, None),
     ]
 };
 
@@ -122,6 +126,20 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(PlatformTargetArch),
+        ),
+        prim(
+            "Platform",
+            "target_name",
+            Static,
+            None,
+            Some(PlatformTargetName),
+        ),
+        prim(
+            "Ffi",
+            "same_handle",
+            Runtime,
+            Some("lrt_ffi_same_handle"),
+            Some(FfiSameHandle),
         ),
         prim("Core", "panic", Both, Some("lrt_panic"), Some(Panic)),
         prim(
@@ -501,6 +519,24 @@ pub(crate) fn lookup_primitive(module_name: &str, name: &str) -> Option<&'static
     PRIMITIVE_FNS
         .iter()
         .find(|spec| spec.module == module_name && spec.name == name)
+}
+
+/// Returns the target host capability required by a public standard library item
+/// (e.g. `Fs::with_host` requires `OsHost`, `Io::with_host` requires `Stdin`,
+/// `Time::with_host` requires `SyncSleep`).
+pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapability {
+    match (module_name, name) {
+        (
+            "Fs",
+            "with_host" | "with_read_host" | "temp_dir" | "remove_temp_dir" | "cleanup_temp_dir",
+        )
+        | ("Env", "with_host")
+        | ("Process", "with_host" | "exit" | "spawn" | "wait" | "try_wait" | "kill" | "cleanup")
+        | ("Os", "with_host") => TargetCapability::OsHost,
+        ("Io", "with_host") => TargetCapability::Stdin,
+        ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
+        _ => TargetCapability::All,
+    }
 }
 
 pub(super) enum TypeRegistration {

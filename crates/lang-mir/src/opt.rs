@@ -100,7 +100,9 @@ pub(crate) fn compute_nounwind(program: &mut Program) {
                         ok = false;
                         break;
                     }
-                    crate::Target::Indirect { .. } | crate::Target::Draft(_) => {
+                    crate::Target::Indirect { .. }
+                    | crate::Target::Draft(_)
+                    | crate::Target::Foreign(_) => {
                         ok = false;
                         break;
                     }
@@ -199,7 +201,7 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
             if matches!(
                 term,
                 Terminator::Invoke {
-                    target: crate::Target::Draft(_),
+                    target: crate::Target::Draft(_) | crate::Target::Foreign(_),
                     ..
                 }
             ) {

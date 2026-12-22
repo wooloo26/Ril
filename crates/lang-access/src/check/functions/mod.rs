@@ -22,6 +22,32 @@ impl Analyzer<'_> {
             return;
         };
         let Some(body) = fun.body else {
+            if self.program.hir.is_decl_fn(id) {
+                self.done.insert(id);
+                let has_shared_param = fun.signature.params.iter().any(|p| p.mode == Mode::Shared);
+                let has_share_clause = fun
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .any(|c| c.kind == StateKind::Share);
+                if has_shared_param
+                    && !has_share_clause
+                    && fun.signature.result_mode != Mode::Shared
+                {
+                    self.error(
+                        Code::E0510,
+                        fun.name.span,
+                        "decl function taking a '^mut' parameter must declare '&^mut'",
+                    );
+                } else if !has_shared_param && has_share_clause {
+                    self.error(
+                        Code::E0529,
+                        fun.name.span,
+                        "decl function declares '&^mut' without any '^mut' parameter",
+                    );
+                }
+            }
             return;
         };
         let mut ctx = ContextInner::new(fun.name.span);

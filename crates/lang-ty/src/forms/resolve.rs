@@ -707,7 +707,17 @@ impl Checker<'_> {
                     | StdType::Field
                     | StdType::AttrSpec
                     | StdType::PanicReport
-                    | StdType::PanicError => {}
+                    | StdType::PanicError
+                    | StdType::FfiHandle
+                    | StdType::FfiError => {}
+                    StdType::FfiAsync => {
+                        self.error(
+                            Code::E0306,
+                            path.span,
+                            format!("{} is an effect, not a data type", last.name.value),
+                        );
+                        return Ty::Unknown;
+                    }
                     StdType::KeyOf
                     | StdType::SumTagOf
                     | StdType::Len

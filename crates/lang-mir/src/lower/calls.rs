@@ -131,6 +131,9 @@ impl Builder<'_, '_> {
                 }
             });
             Ok(self.invoke(target, values, false))
+        } else if self.global.typed.hir.is_decl_fn(id) {
+            let fid = self.global.register_foreign_fn(id);
+            Ok(self.invoke(Target::Foreign(fid), values, false))
         } else {
             Err(self.unsupported(
                 span,

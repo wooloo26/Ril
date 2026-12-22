@@ -123,6 +123,14 @@ impl Checker<'_> {
 
     fn check_derive_root(&mut self, env: &Env, ty: &Ty, span: Span) {
         let mut ty = self.normalize(ty);
+        if self.contains_ffi_handle(env, &ty, &mut HashSet::new()) {
+            self.error(
+                Code::E0536,
+                span,
+                "derive cannot operate on a type containing Ffi::Handle",
+            );
+            return;
+        }
         if self.is_must_consume_ty(env, &ty) {
             self.error(
                 Code::E0536,
@@ -229,7 +237,7 @@ impl Checker<'_> {
                 false
             }
             Ty::Adt(adt) => {
-                if adt.is_linear {
+                if adt.is_linear || self.hir.is_ffi_handle(adt.definition) {
                     return true;
                 }
                 if !root && adt.arguments.is_empty() && !proof.visited.insert(adt.definition) {

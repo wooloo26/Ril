@@ -1,0 +1,519 @@
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use lang_cgen_js::{JsEmitOptions, JsOutput, emit};
+use lang_driver::{CompileOptions, Compiler};
+use lang_pkg::{Unit, VirtualPackage};
+use lang_source::diag::Code;
+use lang_source::target::CompileTarget;
+
+fn find_node() -> Option<(String, bool)> {
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Some(("node".to_owned(), false));
+    }
+    let wsl_node = "/mnt/c/nvm4w/nodejs/node.exe";
+    if Path::new(wsl_node).exists() {
+        return Some((wsl_node.to_owned(), true));
+    }
+    None
+}
+
+fn to_node_path(path: &Path, use_wslpath: bool) -> String {
+    if !use_wslpath {
+        return path.to_string_lossy().into_owned();
+    }
+    let out = Command::new("wslpath")
+        .arg("-w")
+        .arg(path)
+        .output()
+        .expect("wslpath should run in WSL");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn compile_ril_to_js(
+    source: &str,
+    target: CompileTarget,
+    unit: Unit,
+    file_name: &str,
+) -> Result<JsOutput, Vec<lang_source::diag::Diagnostic>> {
+    let mut pkg = VirtualPackage::new(unit);
+    pkg.entry = PathBuf::from(file_name);
+    pkg.insert(PathBuf::from(file_name), source.as_bytes().to_vec());
+    pkg.target = target;
+    let compiler = Compiler::new(CompileOptions::default());
+    let (typed, _analysis) = compiler.analyze_cached(&pkg)?;
+    let mir = match unit {
+        Unit::Lib => {
+            lang_mir::lower_library_with_options(&typed, lang_mir::LowerOptions::default())
+                .map_err(|d| vec![d])?
+        }
+        Unit::Bin | Unit::Snippet => lang_mir::lower(&typed).map_err(|d| vec![d])?,
+    };
+    emit(
+        &mir,
+        &JsEmitOptions {
+            emit_source_map: true,
+            emit_dts: unit == Unit::Lib,
+            inline_runtime: true,
+            is_executable: unit == Unit::Bin,
+            output_file_name: "out.mjs".to_owned(),
+            ffi_module_base: None,
+        },
+    )
+    .map_err(|d| vec![d])
+}
+
+fn run_js_in_node(js: &str, extra_files: &[(&str, &str)]) -> (i32, String, String) {
+    let Some((node_bin, use_wslpath)) = find_node() else {
+        panic!("Node.js not found (checked `node` and `/mnt/c/nvm4w/nodejs/node.exe`)");
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main_path = dir.path().join("out.mjs");
+    std::fs::write(&main_path, js).expect("write out.mjs");
+    for (name, content) in extra_files {
+        std::fs::write(dir.path().join(name), content).expect("write extra file");
+    }
+    let arg_path = to_node_path(&main_path, use_wslpath);
+    let output = Command::new(node_bin)
+        .arg(arg_path)
+        .output()
+        .expect("spawn node");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn js_e2e_core_semantics_arithmetic_strings_maps_derive_and_ctl() {
+    let src = r#"
+use std/io
+use std/panic
+use std/platform
+
+type Leaf = .{ var x: int }
+
+eff Yield {
+    ctl yield_val(x: int) -> int
+}
+
+eff Log {
+    fn emit(msg: str) -> ()
+}
+
+fn main() @io -> () {
+    Io::with_host(\ -> {
+        -- 1. Arbitrary-precision BigInt, Unicode scalars, Platform::TARGET
+        let big = 1000000000000000000000000000000 + 42
+        Io::println("big={big}")
+        let emoji = "😀a"
+        Io::println("len={len(emoji)}")
+        let target = Platform::TARGET
+        Io::println("target={target}")
+
+        -- 2. Structural Map keys
+        let mut m: [(int, int): str] = [:]
+        Map::insert(mut m, (1, 2), "pair")
+        let hit = m?[(1, 2)]
+        match hit {
+            Some(v) -> Io::println("map={v}")
+            None -> Io::println("map=missing")
+        }
+
+        -- 3. Edge-independent CoW `derive` on diamond-shared object
+        let shared_leaf = Leaf.{ x: 10 }
+        let root = .{ a: shared_leaf, b: shared_leaf }
+        let updated = derive(root, d) {
+            d.a.x = 99
+        }
+        Io::println("derive={root.a.x},{root.b.x},{updated.a.x},{updated.b.x}")
+
+        -- 4. `defer` LIFO + `Panic::recover`
+        let mut log: []str = []
+        {
+            defer Array::push(mut log, "first")
+            defer Array::push(mut log, "second")
+        }
+        let rec_res = Panic::recover(\ -> {
+            panic("boom")
+        })
+        let defers_str = String::join(ref log, ",")
+        match rec_res {
+            Err(Panic::Error::Panicked(report)) -> Io::println("recovered={Panic::message(report)} defers={defers_str}")
+            Ok(_) -> Io::println("unexpected ok")
+        }
+
+        -- 5. Dynamic `fn` effect handler
+        with Log::emit = \s -> Io::println("log:{s}")
+        Log::emit("hello_eff")
+
+        -- 6. One-shot `ctl` effect + `Ctl::unwind`
+        var sum = 0
+        let _ = with {
+            ctl Yield::yield_val = \v, k -> {
+                sum = sum + v
+                if v < 3 {
+                    k(v * 10)
+                } else {
+                    Ctl::unwind(k)
+                    sum
+                }
+            }
+            defer Array::push(mut log, "coro_cleanup")
+            let a = Yield::yield_val(1)
+            let b = Yield::yield_val(2)
+            let _ = Yield::yield_val(3)
+            a + b
+        }
+        let all_logs = String::join(ref log, ",")
+        Io::println("ctl={sum} logs={all_logs}")
+    })
+}
+"#;
+
+    let out = compile_ril_to_js(src, CompileTarget::JsNode, Unit::Bin, "main.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    assert!(
+        out.source_map
+            .as_ref()
+            .is_some_and(|m| m.contains("x_google_ignoreList"))
+    );
+
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "big=1000000000000000000000000000042",
+            "len=2",
+            "target=js/node",
+            "map=pair",
+            "derive=10,10,99,10",
+            "recovered=boom defers=second,first",
+            "log:hello_eff",
+            "ctl=6 logs=second,first,coro_cleanup",
+        ]
+    );
+}
+
+#[test]
+fn js_browser_target_gating_rejects_os_host_and_allows_memory_and_output_host() {
+    let bad_fs = r#"
+use std/fs
+fn main() @io -> () {
+    let _ = Fs::with_host(\ -> Fs::read_text("a.txt"))
+}
+"#;
+    let err = compile_ril_to_js(bad_fs, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
+        .expect_err("Fs::with_host must fail E0911 on js/browser");
+    assert!(
+        err.iter().any(|d| d.code == Some(Code::E0911)),
+        "expected E0911, got: {err:#?}"
+    );
+
+    let bad_decl = r#"
+decl js/node {
+    fn host_only() @io -> ()
+}
+fn main() @io -> () {
+    host_only()
+}
+"#;
+    let err2 = compile_ril_to_js(bad_decl, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
+        .expect_err("decl js/node must fail E0911 on js/browser");
+    assert!(
+        err2.iter().any(|d| d.code == Some(Code::E0911)),
+        "expected E0911, got: {err2:#?}"
+    );
+
+    let good_browser = r#"
+use std/fs
+use std/io
+use std/time
+use std/platform
+
+fn main() @io -> () {
+    Io::with_output_host(\ -> {
+        Time::with_clock_host(\ -> {
+            let (res, _) = Fs::with_memory([:], \ -> {
+                match Fs::write_text("hello.txt", "from_browser_mem") {
+                    Ok() -> Fs::read_text("hello.txt")
+                    Err(e) -> Err(e)
+                }
+            })
+            match res {
+                Ok(s) -> Io::println("{Platform::TARGET}:{s}")
+                Err(_) -> Io::println("err")
+            }
+        })
+    })
+}
+"#;
+    let ok_out = compile_ril_to_js(good_browser, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
+        .unwrap_or_else(|diags| panic!("browser safe code should compile: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&ok_out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout.trim(), "js/browser:from_browser_mem");
+}
+
+#[test]
+fn js_e2e_ffi_proxy_soundness_mut_rollback_shared_validation_callbacks_and_async() {
+    let ril_src = r#"
+use std/ffi
+use std/io
+use std/panic
+
+type Config = .{ var score: int |> 0..=100, name: str }
+type Counter = .{ var n: int }
+
+decl js/node {
+    fn try_mutate_let(cfg: Config) @io -> bool
+    fn escape_ref(ref cfg: Config) @io -> ()
+    fn probe_escaped_ref() @io -> bool
+    fn mut_ok(mut cfg: Config) @io -> ()
+    fn mut_throw(mut cfg: Config) @io -> new !<(), Ffi::Error>
+    fn register_shared(^mut cfg: Config) @io &^mut -> ()
+    fn write_shared(val: int) @io -> bool
+    fn bad_return() @io -> new !<int, Ffi::Error>
+    fn escape_cb(cb: fn() &up -> ()) @io -> ()
+    fn call_escaped_cb() @io -> bool
+    fn async_add(a: int |> 0..=1000, b: int |> 0..=1000) @io @Ffi::Async -> int
+}
+
+fn main() @io @Ffi::Async -> () {
+    Io::with_host(\ -> {
+        -- 1. `let` frozen immutable argument rejects host mutation
+        let c1 = Config.{ score: 50, name: "ro" }
+        let let_blocked = try_mutate_let(c1)
+        Io::println("let_blocked={let_blocked} score={c1.score}")
+
+        -- 2. `ref` is revoked immediately when host call returns
+        let mut c2 = Config.{ score: 10, name: "ref" }
+        escape_ref(ref c2)
+        let ref_revoked = probe_escaped_ref()
+        Io::println("ref_revoked={ref_revoked}")
+
+        -- 3. `mut` applies live update on success AND rolls back atomically on host throw
+        mut_ok(mut c2)
+        Io::println("mut_ok={c2.score}")
+        let throw_res = mut_throw(mut c2)
+        match throw_res {
+            Err(Ffi::Error::HostThrow(e)) -> Io::println("mut_rollback={c2.score} err={e.name}:{e.message}")
+            _ -> Io::println("unexpected mut_throw")
+        }
+
+        -- 4. `^mut` persistent live validating proxy enforces 0..=100 across calls!
+        let mut c3 = Config.{ score: 20, name: "shared" }
+        register_shared(^mut c3)
+        let ok_write = write_shared(77)
+        let bad_write = write_shared(999)
+        Io::println("shared_ok={ok_write} shared_bad_rejected={bad_write} score={c3.score}")
+
+        -- 5. Return type mismatch caught as `Ffi::Error::TypeMismatch`
+        match bad_return() {
+            Err(Ffi::Error::TypeMismatch(m)) -> Io::println("mismatch={m.path}:{m.expected}")
+            _ -> Io::println("unexpected bad_return")
+        }
+
+        -- 6. Escaped call-scoped callback rejected after call returns
+        let mut counter = Counter.{ n: 0 }
+        escape_cb(\ -> { counter.n = counter.n + 1 })
+        let cb_escaped_blocked = call_escaped_cb()
+        Io::println("cb_escaped={cb_escaped_blocked} counter={counter.n}")
+
+        -- 7. `@Ffi::Async` Promise suspension + return validation
+        let async_sum = async_add(12, 30)
+        Io::println("async={async_sum}")
+    })
+}
+"#;
+
+    let host_ffi_js = r#"
+let leakedRef = null;
+let retainedShared = null;
+let leakedCb = null;
+
+export function try_mutate_let(cfg) {
+  try {
+    cfg.score = 99;
+    return false;
+  } catch (e) {
+    return e instanceof TypeError;
+  }
+}
+
+export function escape_ref(cfg) {
+  leakedRef = cfg;
+}
+
+export function probe_escaped_ref() {
+  try {
+    void leakedRef.score;
+    return false;
+  } catch (e) {
+    return e instanceof TypeError;
+  }
+}
+
+export function mut_ok(cfg) {
+  cfg.score = 42;
+}
+
+export function mut_throw(cfg) {
+  cfg.score = 88;
+  throw new RangeError("abort_after_write");
+}
+
+export function register_shared(cfg) {
+  retainedShared = cfg;
+}
+
+export function write_shared(val) {
+  try {
+    retainedShared.score = Number(val);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+export function bad_return() {
+  return "not_an_int";
+}
+
+export function escape_cb(cb) {
+  cb();
+  leakedCb = cb;
+}
+
+export function call_escaped_cb() {
+  try {
+    leakedCb();
+    return false;
+  } catch (e) {
+    return String(e.message).includes("escaped");
+  }
+}
+
+export function run_cb_and_swallow(cb) {
+  try {
+    cb(1n);
+  } catch (_ignored) {
+    // Host tries to swallow Ril panic!
+  }
+}
+
+export async function async_add(a, b) {
+  await new Promise((r) => setTimeout(r, 5));
+  return a + b;
+}
+"#;
+
+    let out = compile_ril_to_js(ril_src, CompileTarget::JsNode, Unit::Bin, "ffi_test.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+
+    // Also verify companion `*.ffi.contract.d.ts` was generated
+    assert_eq!(out.ffi_contracts.len(), 1);
+    let (contract_name, contract_ts) = &out.ffi_contracts[0];
+    assert_eq!(contract_name, "ffi_test.ffi.contract.d.ts");
+    assert!(
+        contract_ts.contains("async_add(a: number, b: number): Promise<bigint>;"),
+        "contract_ts:\n{contract_ts}"
+    );
+
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[("ffi_test.ffi.js", host_ffi_js)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "let_blocked=true score=50",
+            "ref_revoked=true",
+            "mut_ok=42",
+            "mut_rollback=42 err=RangeError:abort_after_write",
+            "shared_ok=true shared_bad_rejected=false score=77",
+            "mismatch=$:int",
+            "cb_escaped=true counter=1",
+            "async=42",
+        ]
+    );
+}
+
+#[test]
+fn js_e2e_ffi_callback_pending_unwind_cannot_be_swallowed() {
+    let ril_src = r#"
+use std/io
+
+decl js/node {
+    fn run_cb_and_swallow(cb: fn(int) -> int) @io -> ()
+}
+
+fn main() @io -> () {
+    Io::with_host(\ -> {
+        defer Io::println("defer_ran_on_pending_unwind")
+        run_cb_and_swallow(\x -> {
+            if x > 0 { panic("cb_boom") }
+            0
+        })
+        Io::println("SHOULD_NOT_REACH")
+    })
+}
+"#;
+    let host_js = r#"
+export function run_cb_and_swallow(cb) {
+  try {
+    cb(1n);
+  } catch (_ignored) {
+    // Host attempts to swallow Ril panic!
+  }
+}
+"#;
+    let out = compile_ril_to_js(ril_src, CompileTarget::JsNode, Unit::Bin, "swallow.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[("swallow.ffi.js", host_js)]);
+    assert_eq!(
+        code, 1,
+        "expected exit code 1, stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout.trim(), "defer_ran_on_pending_unwind");
+    assert!(stderr.contains("[RT_PANIC] cb_boom"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn js_e2e_library_exports_dts_and_inbound_boundary_guard() {
+    let lib_src = r#"
+pub fn add_bounded(a: int |> 0..=100, b: int |> 0..=100) -> int {
+    a + b
+}
+"#;
+    let out = compile_ril_to_js(lib_src, CompileTarget::JsNode, Unit::Lib, "math_lib.ril")
+        .unwrap_or_else(|diags| panic!("lib compile failed: {diags:#?}"));
+    let dts = out.dts.expect("library should emit .d.ts");
+    assert!(
+        dts.contains("export declare function add_bounded(a: number, b: number): bigint;"),
+        "dts:\n{dts}"
+    );
+
+    let harness = r#"
+import { add_bounded } from "./math_lib.mjs";
+const ok = add_bounded(15, 27);
+let blocked = false;
+try {
+  add_bounded(999, 1);
+} catch (e) {
+  blocked = e.name === "RilBoundaryError";
+}
+console.log(`ok=${ok} blocked=${blocked}`);
+"#;
+    let (code, stdout, stderr) = run_js_in_node(harness, &[("math_lib.mjs", &out.js)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "ok=42 blocked=true");
+}

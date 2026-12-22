@@ -594,6 +594,7 @@ pub(crate) fn clone_function(func: &Function) -> Function {
                     .map(|(r, i)| (*r, clone_instruction(i)))
                     .collect(),
                 terminator: b.terminator.as_ref().map(clone_terminator),
+                source_loc: b.source_loc,
             })
             .collect(),
     }

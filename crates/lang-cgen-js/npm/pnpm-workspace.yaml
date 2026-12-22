@@ -1,0 +1,10 @@
+packages:
+  - "packages/*"
+
+nodeLinker: hoisted
+verifyDepsBeforeRun: false
+
+catalog:
+  typescript: "^7.0.2"
+  "@types/node": "^22.0.0"
+  "@biomejs/biome": "^2.0.0"

@@ -17,6 +17,8 @@ pub(crate) struct CheckArgs {
     pub(crate) stage: Stage,
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
+    #[arg(long, value_name = "native|js/node|js/browser")]
+    pub(crate) target: Option<String>,
     #[arg(long)]
     pub(crate) emit_interface: Option<PathBuf>,
     #[arg(long)]
@@ -36,14 +38,21 @@ pub(crate) struct CheckArgs {
 }
 
 pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
+    let target_override = match args.target.as_deref() {
+        Some(raw) => Some(raw.parse::<lang_source::target::CompileTarget>()?),
+        None => None,
+    };
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(args.opt_stack_promote, OptLevel::None, cache_dir);
     let run_once = || -> Result<ExitCode, String> {
         let t0 = Instant::now();
-        let package = load_package(
+        let mut package = load_package(
             &args.path,
             args.unit.unwrap_or_else(|| infer_unit(&args.path)),
         )?;
+        if let Some(t) = target_override {
+            package.target = t;
+        }
         let t_load = t0.elapsed();
         let t1 = Instant::now();
         let checked = compiler.check(&package, args.stage);

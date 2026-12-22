@@ -15,7 +15,7 @@ The toolchain compiles Ril packages through a linear crate pipeline:
 5. **`lang-ty`**: bidirectional type checker, compile-time `meta` evaluator, symbolic erased `type` evaluator, refinement and Pack/Unpack verification, Tarjan SCC + LJBA size-change termination analysis, and Typed IR (TIR) lowering.
 6. **`lang-access`**: static access-mode and provenance Horn solver (paired with Lean 4 proofs in `formal/`), must-consume `linear` and `!<T, E>` obligation checking, effect/state checking, implicit `@panic`/`@abort`/`@diverge` behavioral inference, and `.rili` interface encoding/compatibility checking.
 7. **`lang-mir`**: MIR lowering, LIFO `with`/`defer` scope lowering, and stack promotion.
-8. **`lang-codegen` & `lang-rt`**: Cranelift JIT/AOT code generation paired with the generational Immix GC, arbitrary-precision integer runtime, `corosensei` one-shot `ctl` fiber runtime, and panic unwinding.
+8. **`lang-cgen`, `lang-cgen-js` & `lang-rt`**: Cranelift JIT/AOT native code generation (`lang-cgen`) paired with the generational Immix GC, arbitrary-precision integer runtime, `corosensei` one-shot `ctl` fiber runtime, and panic unwinding, alongside the MIR-to-JS ESM backend (`lang-cgen-js`).
 
 ---
 

@@ -1,5 +1,5 @@
 [package]
-name = "lang-codegen"
+name = "lang-cgen"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

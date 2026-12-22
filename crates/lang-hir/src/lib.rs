@@ -8,9 +8,11 @@ mod imports;
 mod prelude;
 mod walk;
 
-pub use builtins::{PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec, PrimitiveTypeSpec};
+pub use builtins::{
+    PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec, PrimitiveTypeSpec, public_std_target_capability,
+};
 pub use builtins::{stdlib_module_specs, stdlib_source};
-pub use collect::{lower, lower_partial, module_key};
+pub use collect::{lower, lower_for_target, lower_partial, lower_partial_for_target, module_key};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -21,6 +23,7 @@ use std::{
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, Span},
+    target::{CompileTarget, TargetCapability},
 };
 
 use lang_syntax::{
@@ -136,12 +139,27 @@ pub enum Intrinsic {
     ReflectIsLinear,
     PlatformTargetOs,
     PlatformTargetArch,
+    PlatformTargetName,
+    FfiSameHandle,
     TimeNowMs,
     TimeNowNs,
     TimeSleepMs,
 }
 
 impl Intrinsic {
+    /// Target host capability required to execute this runtime intrinsic.
+    pub const fn target_capability(self) -> TargetCapability {
+        use Intrinsic::*;
+        match self {
+            ReadStdinBytes | ReadStdinLine | ReadStdinExact => TargetCapability::Stdin,
+            EnvArgs | EnvVar | EnvVars | EnvCurrentDir | FsReadBytes | FsWriteBytes | FsReadDir
+            | FsMetadata | FsCanonicalize | FsCreateDirAll | FsRemoveFile | FsRemoveDirAll
+            | FsRename | FsMakeTempDir | ProcRun | ProcExit | ProcSpawn | ProcWait
+            | ProcTryWait | ProcKill => TargetCapability::OsHost,
+            TimeSleepMs => TargetCapability::SyncSleep,
+            _ => TargetCapability::All,
+        }
+    }
     /// Ordinary bodyless stdlib intrinsics whose `.ril` signatures in `std/*.ril`
     /// are typechecked directly via `declare_function()`.
     pub const fn uses_declared_signature(self) -> bool {
@@ -179,6 +197,17 @@ pub enum StdType {
     KeyIn,
     IsTag,
     All,
+    FfiHandle,
+    FfiError,
+    FfiAsync,
+}
+
+/// Metadata recorded for each bodyless foreign function declared inside a `decl <target> { ... }` block.
+#[derive(Clone, Debug)]
+pub struct DeclFnInfo {
+    pub target: String,
+    pub target_span: Span,
+    pub decl_stmt: StmtId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -356,6 +385,8 @@ pub struct Program {
     erased_indices: BTreeSet<DefinitionId>,
     signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
     type_where_owner: HashMap<DefinitionId, DefinitionId>,
+    decl_fns: HashMap<DefinitionId, DeclFnInfo>,
+    pub target: CompileTarget,
     pub entry: FileId,
     prelude: ScopeId,
     resources: HashMap<Span, Arc<[u8]>>,
@@ -411,6 +442,30 @@ impl Program {
     }
     pub fn is_stdlib_file(&self, file: FileId) -> bool {
         self.stdlib_files.contains(&file)
+    }
+
+    pub fn decl_info(&self, id: DefinitionId) -> Option<&DeclFnInfo> {
+        self.decl_fns.get(&id)
+    }
+
+    pub fn is_decl_fn(&self, id: DefinitionId) -> bool {
+        self.decl_fns.contains_key(&id)
+    }
+
+    pub fn decl_fn_ids(&self) -> impl Iterator<Item = (DefinitionId, &DeclFnInfo)> {
+        self.decl_fns.iter().map(|(&id, info)| (id, info))
+    }
+
+    pub fn is_ffi_async_effect(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::FfiAsync)
+    }
+
+    pub fn is_ffi_handle(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::FfiHandle)
+    }
+
+    pub fn is_ffi_error(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::FfiError)
     }
 
     pub fn is_embedded_stdlib_file(&self, file: FileId) -> bool {

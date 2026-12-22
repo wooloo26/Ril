@@ -621,6 +621,7 @@ fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64,
                 params: orig_entry_params.clone(),
                 instructions: orig_entry_insts,
                 terminator: orig_entry_term,
+                source_loc: None,
             },
         );
         // Redirect any existing branch/jump/invoke targeting BlockId(0) to `body_block`.
@@ -646,6 +647,7 @@ fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64,
                 params: Vec::new(),
                 instructions: Vec::new(),
                 terminator: Some(Terminator::Unreachable),
+                source_loc: None,
             },
         );
 
@@ -666,6 +668,7 @@ fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64,
                     params: vec![val_reg],
                     instructions: Vec::new(),
                     terminator: None,
+                    source_loc: None,
                 },
             );
             if let Some(b) = spec.blocks.get_mut(cur_block.0) {
@@ -753,6 +756,7 @@ fn emit_packed_ev_call(
                 params: vec![rec_reg],
                 instructions: Vec::new(),
                 terminator: None,
+                source_loc: None,
             },
         );
         let mut rec_args = Vec::with_capacity(slot_regs.len() + 1);
@@ -779,6 +783,7 @@ fn emit_packed_ev_call(
                 params: vec![rec_reg],
                 instructions: Vec::new(),
                 terminator: None,
+                source_loc: None,
             },
         );
         if let Some(b) = func.blocks.get_mut(call_block.0) {
@@ -804,6 +809,7 @@ fn emit_packed_ev_call(
                     params: Vec::new(),
                     instructions: Vec::new(),
                     terminator: None,
+                    source_loc: None,
                 },
             );
             if let Some(b) = func.blocks.get_mut(cur.0) {

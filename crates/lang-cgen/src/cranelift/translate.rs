@@ -438,6 +438,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             let args = std::iter::once(rt).chain(args).collect::<Vec<_>>();
                             self.handle(&mut builder, operation.symbol(), &args)?
                         }
+                        Target::Foreign(fid) => {
+                            return Err(diagnostic(format!(
+                                "foreign decl #{} cannot be lowered by the native Cranelift backend",
+                                fid.0
+                            )));
+                        }
                         Target::Indirect {
                             address,
                             environment,

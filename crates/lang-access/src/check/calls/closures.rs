@@ -19,6 +19,14 @@ impl Analyzer<'_> {
                     DefinitionKind::Effect(_)
                 )
             {
+                if self.program.hir.is_ffi_async_effect(eff_def) {
+                    self.error(
+                        Code::E0621,
+                        span,
+                        "Ffi::Async is a host-serviced effect and cannot be intercepted by 'with'",
+                    );
+                    continue;
+                }
                 self.whole_effect_handler_arm(
                     ctx,
                     ledger,
@@ -34,6 +42,20 @@ impl Analyzer<'_> {
             let operation = self
                 .definition(span)
                 .and_then(|id| self.operation(id, span));
+            if let Some(op_def) = self.definition(span)
+                && self
+                    .program
+                    .hir
+                    .operation_effect(op_def)
+                    .is_some_and(|eff| self.program.hir.is_ffi_async_effect(eff))
+            {
+                self.error(
+                    Code::E0621,
+                    span,
+                    "Ffi::Async is a host-serviced effect and cannot be intercepted by 'with'",
+                );
+                continue;
+            }
             if let Some(operation) = &operation {
                 if !operations.insert(operation.clone()) {
                     self.error(Code::E0622, span, "duplicate operation in handler group");

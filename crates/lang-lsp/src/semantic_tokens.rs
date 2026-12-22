@@ -6,7 +6,7 @@ use lang_source::span::{FileId, SourceFile, Span};
 use lang_syntax::{
     lexer::{
         self, ContextualTypeModifier, IdentKind, Kind, KwSemanticRole, SigilModifier, Token,
-        Trivia, TriviaKind, contextual_type_modifier_at, sigil_modifier_at,
+        Trivia, TriviaKind, contextual_decl_at, contextual_type_modifier_at, sigil_modifier_at,
     },
     syntax::{Expr, Member, Pattern, StmtKind, Type},
 };
@@ -265,12 +265,14 @@ fn collect_lexical_tokens(
                 insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
             }
             Kind::Ident(IdentKind::Value) => {
-                // Contextual `opaque` / `linear` modifiers before `type` (e.g. `opaque(pkg) linear type`).
+                // Contextual `linear` modifier before `type` and `decl` block introducer.
                 if matches!(
                     contextual_type_modifier_at(tokens, text, i),
                     Some(ContextualTypeModifier::Linear)
                 ) {
                     insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
+                } else if contextual_decl_at(tokens, text, i) {
+                    insert_token(tokens_by_start, text, tok.span, TT_KEYWORD, MOD_DECLARATION);
                 }
             }
             Kind::Ident(IdentKind::Pascal) => {

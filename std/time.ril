@@ -89,6 +89,22 @@ pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {
     (out, elapsed_ns(start))
 }
 
+-- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
+-- Available on all targets including `js/browser`.
+pub fn with_clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
+    with Clock = .{
+        now_ms: \-> now_ms_raw(),
+        now_ns: \-> now_ns_raw(),
+    }
+    action()
+}
+
+-- Executes `action` with `Time::Sleep` bridged to host thread sleep (`@io`).
+pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infer T {
+    with Sleep::sleep_ms = sleep_ms_raw
+    action()
+}
+
 -- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
     with Timer = .{

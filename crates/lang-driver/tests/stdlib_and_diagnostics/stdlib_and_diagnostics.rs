@@ -378,7 +378,7 @@ use std/testing::assert
 #[test]
 fn primitive_manifest_runtime_symbols_exist_in_ril_rt() {
     let rt_symbols: std::collections::HashSet<&str> =
-        lang_codegen::runtime_symbol_names().into_iter().collect();
+        lang_cgen::runtime_symbol_names().into_iter().collect();
     for spec in lang_hir::PRIMITIVE_FNS {
         if let Some(symbol) = spec.runtime_symbol {
             assert!(

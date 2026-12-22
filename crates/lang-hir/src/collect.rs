@@ -6,6 +6,7 @@ use std::{
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
+    target::CompileTarget,
 };
 use lang_syntax::{
     lexer::{Word, word_kind},
@@ -13,10 +14,20 @@ use lang_syntax::{
     syntax::{Name, Pattern, StmtId, StmtKind, Type, TypeDefinition, Variant, Visibility},
 };
 
-use crate::{DefinitionId, DefinitionKind, Entry, File, Program, ScopeId, Target, builtins, walk};
+use crate::{
+    DeclFnInfo, DefinitionId, DefinitionKind, Entry, File, Program, ScopeId, Target, builtins, walk,
+};
 
 pub fn lower(files: Vec<File>, entry: FileId) -> Result<Program, Vec<Diagnostic>> {
-    let (program, errors) = lower_impl(files, entry, false);
+    lower_for_target(files, entry, CompileTarget::Native)
+}
+
+pub fn lower_for_target(
+    files: Vec<File>,
+    entry: FileId,
+    target: CompileTarget,
+) -> Result<Program, Vec<Diagnostic>> {
+    let (program, errors) = lower_impl(files, entry, target, false);
     if errors.is_empty() {
         Ok(program)
     } else {
@@ -27,10 +38,23 @@ pub fn lower(files: Vec<File>, entry: FileId) -> Result<Program, Vec<Diagnostic>
 /// Lowering variant for IDE/LSP use that always returns the partially resolved
 /// `Program` alongside any HIR diagnostics.
 pub fn lower_partial(files: Vec<File>, entry: FileId) -> (Program, Vec<Diagnostic>) {
-    lower_impl(files, entry, true)
+    lower_partial_for_target(files, entry, CompileTarget::Native)
 }
 
-fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<Diagnostic>) {
+pub fn lower_partial_for_target(
+    files: Vec<File>,
+    entry: FileId,
+    target: CompileTarget,
+) -> (Program, Vec<Diagnostic>) {
+    lower_impl(files, entry, target, true)
+}
+
+fn lower_impl(
+    files: Vec<File>,
+    entry: FileId,
+    target: CompileTarget,
+    partial: bool,
+) -> (Program, Vec<Diagnostic>) {
     let mut program = Program {
         files: files.into_iter().map(|file| (file.id.0, file)).collect(),
         modules: BTreeMap::new(),
@@ -56,6 +80,8 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         erased_indices: BTreeSet::new(),
         signature_implicit_indices: HashMap::new(),
         type_where_owner: HashMap::new(),
+        decl_fns: HashMap::new(),
+        target,
         entry,
         prelude: ScopeId(0),
         resources: HashMap::new(),
@@ -329,8 +355,16 @@ impl Program {
                     name, operations, ..
                 } => {
                     let namespace = self.child(scope, vis, false);
+                    let eff_name = name.value.clone();
                     let effect =
                         self.register(scope, name, DefinitionKind::Effect(namespace), id, vis);
+                    if let Ok(def_id) = effect
+                        && let Some(module_name) = self.scope(scope).primitive_module
+                        && let Some(std_type) = builtins::std_type_for(module_name, &eff_name)
+                    {
+                        self.std_types.entry(std_type).or_insert(def_id);
+                        self.std_type_ids.insert(def_id, std_type);
+                    }
                     for operation in operations {
                         if let StmtKind::Function(function) =
                             &self.file(file).ast.stmt(operation).value.kind
@@ -359,6 +393,53 @@ impl Program {
                         self.register(scope, name, DefinitionKind::Namespace(namespace), id, vis);
                     self.collect(namespace, &items, imports, errors);
                     result
+                }
+                StmtKind::Decl {
+                    target,
+                    target_span,
+                    items,
+                } => {
+                    let target_path = target
+                        .iter()
+                        .map(|seg| seg.value.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !self.target.matches_decl_target(&target_path) {
+                        errors.push(Diagnostic::error(
+                            Code::E0911,
+                            target_span,
+                            format!(
+                                "decl target '{target_path}' is incompatible with active target '{}'",
+                                self.target
+                            ),
+                        ));
+                    }
+                    for item_id in items {
+                        let item_stmt = self.file(file).ast.stmt(item_id).clone();
+                        let item_vis = item_stmt.value.visibility;
+                        if let StmtKind::Function(function) = item_stmt.value.kind {
+                            match self.register(
+                                scope,
+                                function.name,
+                                DefinitionKind::Function,
+                                item_id,
+                                item_vis,
+                            ) {
+                                Ok(def_id) => {
+                                    self.decl_fns.insert(
+                                        def_id,
+                                        DeclFnInfo {
+                                            target: target_path.clone(),
+                                            target_span,
+                                            decl_stmt: id,
+                                        },
+                                    );
+                                }
+                                Err(err) => errors.push(err),
+                            }
+                        }
+                    }
+                    continue;
                 }
                 StmtKind::Binding(binding) => {
                     let pattern = binding.pattern;
@@ -514,7 +595,12 @@ impl Program {
                 for eff in &signature.obligations.effects {
                     let is_io = eff.segments.len() == 1
                         && eff.segments.first().is_some_and(|s| s.name.value == "io");
-                    if !is_io {
+                    let is_allowed_async = self.target.allows_async_entry()
+                        && self
+                            .resolve(eff.span)
+                            .and_then(crate::Resolution::definition)
+                            .is_some_and(|d| self.is_ffi_async_effect(d));
+                    if !is_io && !is_allowed_async {
                         errors.push(Diagnostic::error(
                             Code::E0612,
                             eff.span,

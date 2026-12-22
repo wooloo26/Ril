@@ -24,8 +24,8 @@ fuzz_target!(|data: &[u8]| {
         "MIR lowering Ok/Err mismatch between None/unpromoted and Speed/promoted"
     );
     if let (Ok(m0), Ok(m1)) = (base_mir, opt_mir) {
-        let obj0 = lang_codegen::object_with_opt(&m0, lang_codegen::OptLevel::None);
-        let obj1 = lang_codegen::object_with_opt(&m1, lang_codegen::OptLevel::Speed);
+        let obj0 = lang_cgen::object_with_opt(&m0, lang_cgen::OptLevel::None);
+        let obj1 = lang_cgen::object_with_opt(&m1, lang_cgen::OptLevel::Speed);
         assert_eq!(
             obj0.is_ok(),
             obj1.is_ok(),
@@ -44,8 +44,8 @@ fuzz_target!(|data: &[u8]| {
             && !text.contains("Panic::abort")
         {
             if let (Ok(r0), Ok(r1)) = (
-                lang_codegen::jit_captured_with_opt(&m0, lang_codegen::OptLevel::None, false),
-                lang_codegen::jit_captured_with_opt(&m1, lang_codegen::OptLevel::Speed, false),
+                lang_cgen::jit_captured_with_opt(&m0, lang_cgen::OptLevel::None, false),
+                lang_cgen::jit_captured_with_opt(&m1, lang_cgen::OptLevel::Speed, false),
             ) {
                 assert_eq!(
                     r0, r1,

@@ -275,6 +275,13 @@ fn fmt_function(out: &mut String, program: &Program, idx: usize, func: &Function
                     }
                     Target::Runtime(op) => format!("rt::{}", op.symbol()),
                     Target::Draft(op) => format!("draft::{}", op.symbol()),
+                    Target::Foreign(fid) => {
+                        let name = program
+                            .foreign_fns
+                            .get(fid.0)
+                            .map_or("?", |f| f.ril_name.as_str());
+                        format!("foreign::{}({name})", fid.0)
+                    }
                     Target::Indirect {
                         address,
                         environment,

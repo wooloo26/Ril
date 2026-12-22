@@ -181,7 +181,24 @@ impl Parser<'_> {
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_let_type = type_modifier == Some(ContextualTypeModifier::Let);
         let is_type_decl = self.is("type") || is_linear_type || is_let_type;
-        let declaration = matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl;
+        let is_decl_block =
+            crate::lexer::contextual_decl_at(self.tokens, self.file.text(), self.pos);
+        let declaration =
+            matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl || is_decl_block;
+        if is_decl_block && visibility != Visibility::Private {
+            return Err(self.error(
+                Code::E0120,
+                start,
+                "visibility modifier belongs on functions inside a 'decl' block, not on 'decl' itself",
+            ));
+        }
+        if is_decl_block && meta {
+            return Err(self.error(
+                Code::E0120,
+                start,
+                "meta modifier cannot be applied to a 'decl' block",
+            ));
+        }
         if context == Context::Block && declaration {
             return Err(self.error(
                 Code::E0703,
@@ -189,7 +206,7 @@ impl Parser<'_> {
                 "local declaration belongs in a trailing where clause",
             ));
         }
-        if context == Context::BlockWhere && (!declaration || self.is("sub")) {
+        if context == Context::BlockWhere && (!declaration || self.is("sub") || is_decl_block) {
             return Err(self.error(
                 Code::E0702,
                 start,
@@ -197,7 +214,7 @@ impl Parser<'_> {
             ));
         }
         if context == Context::SignatureWhere
-            && (!declaration || matches!(self.text(), "sub" | "eff"))
+            && (!declaration || matches!(self.text(), "sub" | "eff") || is_decl_block)
         {
             return Err(self.error(
                 Code::E0704,
@@ -245,6 +262,7 @@ impl Parser<'_> {
                 StmtKind::Sub { name, items }
             }
             "eff" => self.effect()?,
+            "decl" if is_decl_block => self.decl_block(context)?,
             "use" => {
                 let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
                 if matches!(
@@ -1302,6 +1320,142 @@ impl Parser<'_> {
             generics,
             operations,
             spreads,
+        })
+    }
+
+    fn decl_block(&mut self, context: Context) -> Result<StmtKind> {
+        self.bump(); // contextual "decl"
+        let first = self.decl_target_segment()?;
+        let mut target_span = first.span;
+        let mut target = vec![first];
+        while self.is("/") && self.current().tight_left {
+            self.bump();
+            if !self.current().tight_left {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "target path segments after '/' must be tightly attached",
+                ));
+            }
+            let seg = self.decl_target_segment()?;
+            target_span = target_span.join(seg.span);
+            target.push(seg);
+        }
+        self.open("{", "}", Layout::Block)?;
+        let mut items = Vec::new();
+        self.separators();
+        while !self.is("}") {
+            let start = self.current().span;
+            let attrs = self.attributes()?;
+            let visibility = if self.eat("pub") {
+                Visibility::Public
+            } else if self.eat("pkg") {
+                Visibility::Package
+            } else {
+                Visibility::Private
+            };
+            if context == Context::Module
+                && self.kind == FileKind::Executable
+                && visibility != Visibility::Private
+            {
+                return Err(self.error(
+                    Code::E0905,
+                    start,
+                    "executable root declarations are private",
+                ));
+            }
+            if self.is("meta") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'meta fn' is not allowed inside a 'decl' block",
+                ));
+            }
+            if self.is("ctl") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'ctl' is not allowed inside a 'decl' block; declare '@Ffi::Async' on 'fn'",
+                ));
+            }
+            let function = self.decl_function()?;
+            items.push(self.ast.add_stmt(
+                start.join(self.last),
+                Stmt {
+                    visibility,
+                    attrs,
+                    kind: StmtKind::Function(Box::new(function)),
+                },
+            ));
+            if !self.separators() {
+                break;
+            }
+        }
+        self.close("}")?;
+        Ok(StmtKind::Decl {
+            target,
+            target_span,
+            items,
+        })
+    }
+
+    fn decl_target_segment(&mut self) -> Result<crate::syntax::Name> {
+        let name = self.name(Some(Word::Value), false)?;
+        if name.value.starts_with('_') {
+            return Err(self.error(
+                Code::E0101,
+                name.span,
+                "target path segment must be snake_case without a leading underscore",
+            ));
+        }
+        Ok(name)
+    }
+
+    fn decl_function(&mut self) -> Result<Function> {
+        let fn_span = self.require("fn")?.span;
+        let name = self.name(Some(Word::Value), false)?;
+        if name.value == "main" {
+            return Err(self.error(
+                Code::E0904,
+                fn_span,
+                "main cannot be declared inside a 'decl' block",
+            ));
+        }
+        let generics = self.generics()?;
+        if !generics.is_empty() {
+            return Err(self.error(
+                Code::E0120,
+                name.span,
+                "generic parameters are not allowed on 'decl' functions",
+            ));
+        }
+        let mut signature = self.signature(true, false, false)?;
+        self.continue_lines(|rest| {
+            matches!(
+                rest.first().map(|t| t.kind),
+                Some(Kind::Keyword(Kw::Where) | Kind::LBrace)
+            )
+        });
+        let (helpers, where_proofs) = if self.eat("where") {
+            self.signature_where(true)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        signature.where_proofs.extend(where_proofs);
+        if self.is("{") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "'decl' functions cannot have a body",
+            ));
+        }
+        Ok(Function {
+            name,
+            is_meta: false,
+            generics,
+            signature,
+            helpers,
+            body: None,
         })
     }
 

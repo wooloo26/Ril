@@ -550,6 +550,11 @@ pub enum StmtKind {
         name: Name,
         items: Vec<StmtId>,
     },
+    Decl {
+        target: Vec<Name>,
+        target_span: Span,
+        items: Vec<StmtId>,
+    },
     Import(Import),
     Resource(ResourceDecl),
     Binding(Box<Binding>),

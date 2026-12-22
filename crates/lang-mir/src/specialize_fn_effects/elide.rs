@@ -261,7 +261,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                                 queue.push_back(*unwind);
                             }
                         }
-                        Target::Draft(_) => {
+                        Target::Draft(_) | Target::Foreign(_) => {
                             queue.push_back(*normal);
                             queue.push_back(*unwind);
                         }

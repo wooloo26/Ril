@@ -18,6 +18,7 @@ use std::{
     sync::Arc,
 };
 
+pub use lang_source::target::CompileTarget;
 use lang_source::{diag::Diagnostic, span::FileId};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -116,6 +117,7 @@ pub struct VirtualPackage {
     pub resource_roots: BTreeMap<String, Vec<String>>,
     pub resource_errors: BTreeMap<(String, String), String>,
     pub allow_resources: bool,
+    pub target: CompileTarget,
 }
 
 impl VirtualPackage {
@@ -132,6 +134,7 @@ impl VirtualPackage {
             )]),
             resource_errors: BTreeMap::new(),
             allow_resources: true,
+            target: CompileTarget::Native,
         }
     }
 

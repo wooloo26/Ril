@@ -4,6 +4,7 @@ mod closures;
 mod control;
 mod effects;
 mod expr;
+mod ffi_schema;
 mod loops;
 mod ops;
 mod pattern;
@@ -76,12 +77,71 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         functions.push(lowering.function(work)?);
     }
     Ok(Program {
+        target: typed.hir.target,
         entry,
         functions,
         source_locs: lowering.source_locs,
         rodata: lowering.rodata,
         tag_names: lowering.tag_names,
         record_shapes: lowering.record_shapes,
+        foreign_fns: lowering.foreign_fns,
+        exports: lowering.exports,
+    })
+}
+
+/// Lowers a library package (no `fn main`) by queuing all root `pub fn` items as exports.
+pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
+    let mut lowering = Lowering::new(typed);
+    let mut pub_defs: Vec<DefinitionId> = typed
+        .hir
+        .definitions()
+        .filter_map(|(id, def)| {
+            if def.kind == DefinitionKind::Function
+                && def.visibility == lang_syntax::syntax::Visibility::Public
+                && !typed.hir.is_stdlib_file(def.name.span.file)
+                && !typed.hir.is_decl_fn(id)
+                && def.name.span.file != FileId::BUILTIN
+                && typed.hir.operation_effect(id).is_none()
+            {
+                let is_generic = def.stmt.is_some_and(|s| {
+                    matches!(
+                        &typed.hir.file(def.name.span.file).ast.stmt(s).value.kind,
+                        lang_syntax::syntax::StmtKind::Function(f) if !f.generics.is_empty() || f.is_meta
+                    )
+                });
+                (!is_generic).then_some(id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    pub_defs.sort();
+    for def_id in pub_defs {
+        let fn_id = lowering.queue(Work::Named(
+            def_id,
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeMap::new(),
+        ));
+        if let Some(exp) = lowering.build_exported_fn(def_id, fn_id) {
+            lowering.exports.push(exp);
+        }
+    }
+    let mut functions = Vec::new();
+    while let Some(work) = lowering.queued.get(functions.len()).cloned() {
+        functions.push(lowering.function(work)?);
+    }
+    let entry = FunctionId(0);
+    Ok(Program {
+        target: typed.hir.target,
+        entry,
+        functions,
+        source_locs: lowering.source_locs,
+        rodata: lowering.rodata,
+        tag_names: lowering.tag_names,
+        record_shapes: lowering.record_shapes,
+        foreign_fns: lowering.foreign_fns,
+        exports: lowering.exports,
     })
 }
 
@@ -108,12 +168,15 @@ pub(super) fn lower_tests(
     functions.push(build_test_dispatch(&test_fns));
     Ok(super::LoweredTestSuite {
         program: Program {
+            target: typed.hir.target,
             entry,
             functions,
             source_locs: lowering.source_locs,
             rodata: lowering.rodata,
             tag_names: lowering.tag_names,
             record_shapes: lowering.record_shapes,
+            foreign_fns: lowering.foreign_fns,
+            exports: lowering.exports,
         },
         test_fns,
     })
@@ -140,6 +203,9 @@ struct Lowering<'a> {
     record_shapes: Vec<Vec<(String, bool)>>,
     record_shape_index: HashMap<Vec<(String, bool)>, u32>,
     effect_ops: HashMap<String, u64>,
+    foreign_fns: Vec<crate::ForeignFn>,
+    foreign_index: HashMap<DefinitionId, crate::ForeignFnId>,
+    exports: Vec<crate::ExportedFn>,
 }
 
 impl<'a> Lowering<'a> {
@@ -175,6 +241,9 @@ impl<'a> Lowering<'a> {
             record_shapes: Vec::new(),
             record_shape_index: HashMap::new(),
             effect_ops: HashMap::new(),
+            foreign_fns: Vec::new(),
+            foreign_index: HashMap::new(),
+            exports: Vec::new(),
         }
     }
 

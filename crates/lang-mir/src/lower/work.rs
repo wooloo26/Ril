@@ -15,6 +15,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
             params,
             instructions: Vec::new(),
             terminator: None,
+            source_loc: None,
         });
         id
     };

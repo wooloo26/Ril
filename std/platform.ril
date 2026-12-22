@@ -2,11 +2,15 @@
 
 pkg meta fn target_os() -> str
 pkg meta fn target_arch() -> str
+pkg meta fn target_name() -> str
 
--- Operating system identifier of the compilation target (for example, "linux", "macos", or "windows").
+-- Canonical compilation target path (for example, "native", "js/node", or "js/browser").
+pub meta let TARGET: str = target_name()
+
+-- Operating system identifier of the compilation target (for example, "linux", "macos", "windows", "js/node", or "js/browser").
 pub meta let OS: str = target_os()
 
--- CPU architecture identifier of the compilation target (for example, "x86_64" or "aarch64").
+-- CPU architecture identifier of the compilation target (for example, "x86_64", "aarch64", or "js").
 pub meta let ARCH: str = target_arch()
 
 -- Whether the target platform supports POSIX `openat` directory-relative file operations.

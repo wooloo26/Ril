@@ -71,6 +71,7 @@ pub type AttrTarget {
     Effect
     EffectOp
     Sub
+    Decl
 }
 
 -- Passive attribute specification declaring allowed attachment targets and uniqueness.

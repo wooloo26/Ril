@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use lang_codegen as cranelift;
+use lang_cgen as cranelift;
 use lang_mir as mir;
 use lang_pkg::{ExecOutput, VirtualPackage, run_worker};
 use lang_source::diag::Diagnostic;

@@ -6,8 +6,9 @@ use std::{
 };
 
 use clap::Args;
-use lang_driver::{infer_unit, load_package};
+use lang_driver::{JsEmitOptions, find_manifest_for, infer_unit, load_package};
 use lang_pkg::Unit;
+use lang_source::target::CompileTarget;
 
 use crate::common::{
     Backend, IrFormat, MessageFormat, compiler_for, exit, parse_opt_level, render_compile_errors,
@@ -19,6 +20,20 @@ pub(crate) struct BuildArgs {
     pub(crate) path: PathBuf,
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
+    #[arg(long, value_name = "native|js/node|js/browser")]
+    pub(crate) target: Option<String>,
+    #[arg(long)]
+    pub(crate) unit: Option<Unit>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) out_dir: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) no_source_map: bool,
+    #[arg(long)]
+    pub(crate) no_emit_dts: bool,
+    #[arg(long)]
+    pub(crate) inline_runtime: bool,
+    #[arg(long)]
+    pub(crate) no_emit: bool,
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
     pub(crate) link: Vec<PathBuf>,
     #[arg(long)]
@@ -42,6 +57,8 @@ pub(crate) struct BuildArgs {
 #[derive(Args)]
 pub(crate) struct RunArgs {
     pub(crate) path: PathBuf,
+    #[arg(long, value_name = "native|js/node|js/browser")]
+    pub(crate) target: Option<String>,
     #[arg(long, value_enum, default_value = "jit")]
     pub(crate) backend: Backend,
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
@@ -79,7 +96,12 @@ pub(crate) struct EmitIrArgs {
     pub(crate) no_incremental: bool,
 }
 
+fn parse_target_flag(raw: Option<&str>) -> Result<Option<CompileTarget>, String> {
+    raw.map(str::parse::<CompileTarget>).transpose()
+}
+
 pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
+    let target_override = parse_target_flag(args.target.as_deref())?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
@@ -87,17 +109,103 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         opt_level,
         cache_dir,
     );
-    let output = args
-        .output
-        .unwrap_or_else(|| args.path.with_extension(std::env::consts::EXE_EXTENSION));
-    if same_file(&args.path, &output) {
-        return Err("output would overwrite the source file".into());
-    }
     let run_once = || -> Result<ExitCode, String> {
         let t0 = Instant::now();
-        let package = load_package(&args.path, Unit::Bin)?;
+        let unit = args.unit.unwrap_or_else(|| infer_unit(&args.path));
+        let mut package = load_package(&args.path, unit)?;
+        if let Some(t) = target_override {
+            package.target = t;
+        }
         let t_load = t0.elapsed();
         let t1 = Instant::now();
+
+        if package.target.is_js() {
+            if args.no_emit {
+                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                if !checked.result.diagnostics.is_empty() {
+                    return render_compile_errors(
+                        &checked.result.diagnostics,
+                        &compiler,
+                        &package,
+                        MessageFormat::Human,
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let manifest_cfg = find_manifest_for(&args.path)
+                .and_then(|(_, m)| m.js_targets.get(package.target.as_str()).cloned())
+                .unwrap_or_default();
+            let out_dir = args
+                .out_dir
+                .clone()
+                .or(manifest_cfg.out_dir)
+                .or_else(|| {
+                    args.output
+                        .as_ref()
+                        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                })
+                .unwrap_or_else(|| PathBuf::from("dist"));
+            let output_file_name = args
+                .output
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    let stem = args
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("index");
+                    format!("{stem}.mjs")
+                });
+            let opts = JsEmitOptions {
+                emit_source_map: !args.no_source_map && manifest_cfg.source_map.unwrap_or(true),
+                emit_dts: !args.no_emit_dts && manifest_cfg.emit_dts.unwrap_or(true),
+                inline_runtime: args.inline_runtime || manifest_cfg.inline_runtime.unwrap_or(false),
+                is_executable: package.unit != Unit::Lib,
+                output_file_name,
+                ffi_module_base: None,
+            };
+            let source_dir = if args.path.is_file() {
+                args.path.parent()
+            } else {
+                Some(args.path.as_path())
+            };
+            if let Err(diags) = compiler.build_js_to_dir(&package, &out_dir, source_dir, &opts) {
+                return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
+            }
+            if args.timings {
+                eprintln!(
+                    "timings: load={:.2}ms build_js={:.2}ms total={:.2}ms (target={})",
+                    t_load.as_secs_f64() * 1000.0,
+                    t1.elapsed().as_secs_f64() * 1000.0,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    package.target.as_str(),
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        let output = args
+            .output
+            .clone()
+            .unwrap_or_else(|| args.path.with_extension(std::env::consts::EXE_EXTENSION));
+        if same_file(&args.path, &output) {
+            return Err("output would overwrite the source file".into());
+        }
+        if args.no_emit {
+            let checked = compiler.check(&package, lang_pkg::Stage::Access);
+            if !checked.result.diagnostics.is_empty() {
+                return render_compile_errors(
+                    &checked.result.diagnostics,
+                    &compiler,
+                    &package,
+                    MessageFormat::Human,
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         if let Err(diags) = compiler.compile_aot_with_cgus(&package, &output, &args.link, args.cgus)
         {
             return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
@@ -122,9 +230,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 }
 
 pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
-    if matches!(args.backend, Backend::Jit) && !args.link.is_empty() {
-        return Err("select --backend aot to use --link".into());
-    }
+    let target_override = parse_target_flag(args.target.as_deref())?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
@@ -132,7 +238,33 @@ pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
         opt_level,
         cache_dir,
     );
-    let package = load_package(&args.path, Unit::Bin)?;
+    let mut package = load_package(&args.path, Unit::Bin)?;
+    if let Some(t) = target_override {
+        package.target = t;
+    }
+    if package.target.is_js() {
+        let source_dir = if args.path.is_file() {
+            args.path.parent()
+        } else {
+            Some(args.path.as_path())
+        };
+        let output = match compiler.execute_js(&package, source_dir, &args.args) {
+            Ok(out) => out,
+            Err(diags) => {
+                return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
+            }
+        };
+        std::io::stdout()
+            .write_all(&output.stdout)
+            .map_err(|err| err.to_string())?;
+        std::io::stderr()
+            .write_all(&output.stderr)
+            .map_err(|err| err.to_string())?;
+        return Ok(exit(output.status));
+    }
+    if matches!(args.backend, Backend::Jit) && !args.link.is_empty() {
+        return Err("select --backend aot to use --link".into());
+    }
     match args.backend {
         Backend::Jit => {
             let argv = (!args.args.is_empty()).then_some(args.args.as_slice());

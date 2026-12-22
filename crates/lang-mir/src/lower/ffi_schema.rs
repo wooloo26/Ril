@@ -1,0 +1,597 @@
+//! Lowers `lang_ty::Ty` + `lang_hir::DeclFnInfo` into serializable MIR `ForeignFn` & `FfiSchema`.
+
+use std::collections::HashSet;
+
+use lang_hir::{DefinitionId, StdType};
+use lang_syntax::syntax::{Mode, StmtKind};
+use lang_ty::{
+    AdtKind, BoundExpr, FloatBound, GenericValue, Ty, TypeRefinement, Value, ValueUnionMember,
+};
+use num_traits::ToPrimitive as _;
+
+use super::Lowering;
+use crate::ffi::{
+    ExportedFn, FfiField, FfiLiteral, FfiMode, FfiSchema, FfiVariant, ForeignFn, ForeignFnId,
+    ForeignParam,
+};
+
+const JS_SAFE_INT_MIN: i128 = -(1i128 << 53) + 1;
+const JS_SAFE_INT_MAX: i128 = (1i128 << 53) - 1;
+
+pub(super) const fn ffi_mode(mode: Mode) -> FfiMode {
+    match mode {
+        Mode::Ref => FfiMode::Ref,
+        Mode::Mut => FfiMode::Mut,
+        Mode::Shared => FfiMode::Shared,
+        Mode::Plain | Mode::New | Mode::Via | Mode::Infer => FfiMode::Plain,
+    }
+}
+
+impl Lowering<'_> {
+    pub(super) fn register_foreign_fn(&mut self, def_id: DefinitionId) -> ForeignFnId {
+        if let Some(&fid) = self.foreign_index.get(&def_id) {
+            return fid;
+        }
+        let fid = ForeignFnId(self.foreign_fns.len());
+        self.foreign_index.insert(def_id, fid);
+
+        let hir = &self.typed.hir;
+        let def = hir.definition(def_id);
+        let ril_name = hir.export_name(def_id);
+        let source_file = hir
+            .file(def.name.span.file)
+            .path
+            .to_string_lossy()
+            .into_owned();
+        let decl_info = hir.decl_info(def_id);
+        let decl_target = decl_info
+            .map(|d| d.target.clone())
+            .unwrap_or_else(|| hir.target.as_str().to_owned());
+
+        let symbol = self
+            .extract_str_attr(def.name.span.file, def.stmt, "Symbol")
+            .unwrap_or_else(|| def.name.value.clone());
+        let module_override = decl_info
+            .and_then(|d| self.extract_str_attr(def.name.span.file, Some(d.decl_stmt), "Module"));
+
+        let callable = self.typed.callables.get(&def_id);
+        let mut params = Vec::new();
+        let mut is_async = false;
+        let mut retains_shared = false;
+        let mut returns_ffi_error = false;
+        let mut result = FfiSchema::Unit;
+
+        if let Some(call) = callable {
+            is_async = call.effects.iter().any(|eff| {
+                hir.effect_by_label(eff)
+                    .is_some_and(|eid| hir.is_ffi_async_effect(eid))
+            });
+            retains_shared = def.stmt.is_some_and(|stmt_id| {
+                matches!(
+                    &hir.file(def.name.span.file).ast.stmt(stmt_id).value.kind,
+                    StmtKind::Function(f) if f.signature.obligations.state.iter().any(|c| c.kind == lang_syntax::syntax::StateKind::Share)
+                )
+            });
+            let param_names: Vec<String> = def
+                .stmt
+                .and_then(|stmt_id| {
+                    if let StmtKind::Function(fun) =
+                        &hir.file(def.name.span.file).ast.stmt(stmt_id).value.kind
+                    {
+                        Some(
+                            fun.signature
+                                .params
+                                .iter()
+                                .filter(|p| !p.is_meta)
+                                .enumerate()
+                                .map(|(i, p)| {
+                                    p.name
+                                        .as_ref()
+                                        .map_or_else(|| format!("arg{i}"), |n| n.value.clone())
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+
+            let retains_capture = def.stmt.is_some_and(|stmt_id| {
+                matches!(
+                    &hir.file(def.name.span.file).ast.stmt(stmt_id).value.kind,
+                    StmtKind::Function(f) if f.signature.obligations.state.iter().any(|c| c.kind == lang_syntax::syntax::StateKind::Capture)
+                )
+            });
+            for (idx, param) in call.parameters.iter().enumerate() {
+                if param.is_meta {
+                    continue;
+                }
+                let name = param_names
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("arg{idx}"));
+                let mode = ffi_mode(param.mode);
+                let schema = self.lower_ffi_schema(
+                    &param.ty,
+                    mode == FfiMode::Shared || retains_capture,
+                    &mut HashSet::new(),
+                );
+                params.push(ForeignParam { name, mode, schema });
+            }
+
+            result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+            if let FfiSchema::Result {
+                is_ffi_error: true, ..
+            } = &result
+            {
+                returns_ffi_error = true;
+            }
+        }
+
+        self.foreign_fns.push(ForeignFn {
+            id: fid,
+            ril_name,
+            symbol,
+            module_override,
+            source_file,
+            decl_target,
+            params,
+            result,
+            is_async,
+            returns_ffi_error,
+            retains_shared,
+        });
+        fid
+    }
+
+    pub(super) fn build_exported_fn(
+        &mut self,
+        def_id: DefinitionId,
+        fn_id: crate::FunctionId,
+    ) -> Option<ExportedFn> {
+        let hir = &self.typed.hir;
+        let def = hir.definition(def_id);
+        let call = self.typed.callables.get(&def_id)?;
+        let is_async = call.effects.iter().any(|eff| {
+            hir.effect_by_label(eff)
+                .is_some_and(|eid| hir.is_ffi_async_effect(eid))
+        });
+        let param_names: Vec<String> = def
+            .stmt
+            .and_then(|stmt_id| {
+                if let StmtKind::Function(fun) =
+                    &hir.file(def.name.span.file).ast.stmt(stmt_id).value.kind
+                {
+                    Some(
+                        fun.signature
+                            .params
+                            .iter()
+                            .filter(|p| !p.is_meta)
+                            .enumerate()
+                            .map(|(i, p)| {
+                                p.name
+                                    .as_ref()
+                                    .map_or_else(|| format!("arg{i}"), |n| n.value.clone())
+                            })
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        let mut params = Vec::new();
+        for (idx, param) in call.parameters.iter().enumerate() {
+            if param.is_meta {
+                continue;
+            }
+            let name = param_names
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| format!("arg{idx}"));
+            let mode = ffi_mode(param.mode);
+            let schema =
+                self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut HashSet::new());
+            params.push(ForeignParam { name, mode, schema });
+        }
+        let result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+        Some(ExportedFn {
+            name: def.name.value.clone(),
+            function: fn_id,
+            params,
+            result,
+            is_async,
+        })
+    }
+
+    fn extract_str_attr(
+        &self,
+        file: lang_source::span::FileId,
+        stmt: Option<lang_syntax::syntax::StmtId>,
+        attr_name: &str,
+    ) -> Option<String> {
+        let stmt_id = stmt?;
+        let ast = &self.typed.hir.file(file).ast;
+        let attrs = &ast.stmt(stmt_id).value.attrs;
+        for &attr_expr in attrs {
+            if let lang_syntax::syntax::Expr::Wrap { path, args } = &ast.expr(attr_expr).value
+                && path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.name.value == attr_name)
+                && let [arg] = args.as_slice()
+                && let lang_syntax::syntax::Expr::Literal(lit) = &ast.expr(arg.value).value
+            {
+                let raw = lit.text.as_str();
+                let inner = raw
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(raw);
+                return Some(inner.to_owned());
+            }
+        }
+        None
+    }
+
+    pub(super) fn lower_ffi_schema(
+        &mut self,
+        ty: &Ty,
+        shared_cb: bool,
+        active: &mut HashSet<DefinitionId>,
+    ) -> FfiSchema {
+        match ty {
+            Ty::Unit => FfiSchema::Unit,
+            Ty::Bool => FfiSchema::Bool,
+            Ty::Int => FfiSchema::Int {
+                min: None,
+                max: None,
+                safe_js_number: false,
+            },
+            Ty::F64 => FfiSchema::F64 {
+                finite: false,
+                non_nan: false,
+                min: None,
+                max: None,
+            },
+            Ty::Str => FfiSchema::Str,
+            Ty::Bytes => FfiSchema::Bytes,
+            Ty::Literal(val) => match value_to_ffi_literal(val) {
+                Some(lit) => FfiSchema::LiteralUnion(vec![lit]),
+                None => FfiSchema::Any,
+            },
+            Ty::Refined(base, refs) => self.lower_refined_schema(base, refs, shared_cb, active),
+            Ty::Array(member) => FfiSchema::Array {
+                elem: Box::new(self.lower_ffi_schema(&member.ty, false, active)),
+                elem_mode: ffi_mode(member.mode.mode),
+                fixed_len: None,
+            },
+            Ty::Tuple(members) => FfiSchema::Tuple(
+                members
+                    .iter()
+                    .map(|m| self.lower_ffi_schema(&m.ty, false, active))
+                    .collect(),
+            ),
+            Ty::Map(k, v) => FfiSchema::Map {
+                key: Box::new(self.lower_ffi_schema(k, false, active)),
+                val: Box::new(self.lower_ffi_schema(&v.ty, false, active)),
+                val_mode: ffi_mode(v.mode.mode),
+            },
+            Ty::Record(fields, _) => {
+                let shape_fields: Vec<(String, bool)> = fields
+                    .iter()
+                    .map(|(k, m)| (k.clone(), m.ty.erased_base() == Ty::F64))
+                    .collect();
+                let shape_id = self.intern_record_shape(shape_fields);
+                let mut ffi_fields = Vec::with_capacity(fields.len());
+                let mut acyclic = true;
+                for (name, member) in fields {
+                    let slot_var = member.mode.variable;
+                    let mode = ffi_mode(member.mode.mode);
+                    if slot_var || mode != FfiMode::Plain {
+                        acyclic = false;
+                    }
+                    ffi_fields.push(FfiField {
+                        name: name.clone(),
+                        slot_var,
+                        mode,
+                        schema: self.lower_ffi_schema(&member.ty, false, active),
+                    });
+                }
+                FfiSchema::Record {
+                    shape_id,
+                    name: None,
+                    fields: ffi_fields,
+                    acyclic,
+                }
+            }
+            Ty::Callable(sig) => {
+                let is_async = sig.effects.iter().any(|eff| {
+                    self.typed
+                        .hir
+                        .effect_by_label(eff)
+                        .is_some_and(|eid| self.typed.hir.is_ffi_async_effect(eid))
+                });
+                let params = sig
+                    .parameters
+                    .iter()
+                    .filter(|p| !p.is_meta)
+                    .map(|p| {
+                        let m = ffi_mode(p.mode);
+                        (
+                            m,
+                            self.lower_ffi_schema(&p.ty, m == FfiMode::Shared, active),
+                        )
+                    })
+                    .collect();
+                let result = Box::new(self.lower_ffi_schema(&sig.result, false, active));
+                FfiSchema::Callable {
+                    params,
+                    result,
+                    is_async,
+                    shared: shared_cb,
+                }
+            }
+            Ty::Adt(adt) => {
+                let def_id = adt.definition;
+                let name = self.typed.hir.definition(def_id).name.value.clone();
+                if self.typed.hir.is_ffi_handle(def_id) {
+                    return FfiSchema::Handle { name };
+                }
+                match self.typed.hir.std_type(def_id) {
+                    Some(StdType::Option) => {
+                        let inner_ty = adt
+                            .arguments
+                            .first()
+                            .and_then(|a| match a {
+                                GenericValue::Type(t) => Some(t),
+                                _ => None,
+                            })
+                            .unwrap_or(&Ty::Unknown);
+                        let inner = self.lower_ffi_schema(inner_ty, false, active);
+                        let flatten_null =
+                            !matches!(inner, FfiSchema::Option { .. } | FfiSchema::Unit);
+                        return FfiSchema::Option {
+                            inner: Box::new(inner),
+                            flatten_null,
+                        };
+                    }
+                    Some(StdType::Result) => {
+                        let ok_ty = adt
+                            .arguments
+                            .first()
+                            .and_then(|a| match a {
+                                GenericValue::Type(t) => Some(t),
+                                _ => None,
+                            })
+                            .unwrap_or(&Ty::Unknown);
+                        let err_ty = adt
+                            .arguments
+                            .get(1)
+                            .and_then(|a| match a {
+                                GenericValue::Type(t) => Some(t),
+                                _ => None,
+                            })
+                            .unwrap_or(&Ty::Unknown);
+                        let is_ffi_error = matches!(
+                            err_ty.base_ty(),
+                            Ty::Adt(e_adt) if self.typed.hir.is_ffi_error(e_adt.definition)
+                        );
+                        return FfiSchema::Result {
+                            ok: Box::new(self.lower_ffi_schema(ok_ty, false, active)),
+                            err: Box::new(self.lower_ffi_schema(err_ty, false, active)),
+                            is_ffi_error,
+                        };
+                    }
+                    _ => {}
+                }
+                if !active.insert(def_id) {
+                    return FfiSchema::Opaque { name };
+                }
+                let res = match adt.kind {
+                    AdtKind::Nominal => {
+                        if let Some(layout) = self.typed.adts.nominal_layouts.get(&def_id).cloned()
+                        {
+                            if self.layout_is_ffi_handle(&layout, &mut HashSet::new()) {
+                                FfiSchema::Handle { name }
+                            } else {
+                                let mut inner = self.lower_ffi_schema(&layout, false, active);
+                                if let FfiSchema::Record { name: rec_name, .. } = &mut inner {
+                                    *rec_name = Some(name);
+                                }
+                                inner
+                            }
+                        } else {
+                            FfiSchema::Opaque { name }
+                        }
+                    }
+                    AdtKind::Sum => {
+                        if let Some(variants) =
+                            self.typed.adts.sum_variant_payloads.get(&def_id).cloned()
+                        {
+                            let mut ffi_variants = Vec::with_capacity(variants.len());
+                            for (vname, payloads) in variants {
+                                let tag_id = self.intern_tag(&vname);
+                                let lowered_payloads = payloads
+                                    .iter()
+                                    .map(|p| self.lower_ffi_schema(p, false, active))
+                                    .collect();
+                                ffi_variants.push(FfiVariant {
+                                    tag: vname,
+                                    tag_id,
+                                    payloads: lowered_payloads,
+                                });
+                            }
+                            FfiSchema::Sum {
+                                name,
+                                variants: ffi_variants,
+                                acyclic: true,
+                            }
+                        } else {
+                            FfiSchema::Opaque { name }
+                        }
+                    }
+                };
+                active.remove(&def_id);
+                res
+            }
+            _ => FfiSchema::Any,
+        }
+    }
+
+    fn layout_is_ffi_handle(&self, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
+        match ty.base_ty() {
+            Ty::Adt(adt) => {
+                if self.typed.hir.is_ffi_handle(adt.definition) {
+                    return true;
+                }
+                if adt.kind == AdtKind::Nominal
+                    && seen.insert(adt.definition)
+                    && let Some(inner) = self.typed.adts.nominal_layouts.get(&adt.definition)
+                {
+                    return self.layout_is_ffi_handle(inner, seen);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn lower_refined_schema(
+        &mut self,
+        base: &Ty,
+        refs: &[TypeRefinement],
+        shared_cb: bool,
+        active: &mut HashSet<DefinitionId>,
+    ) -> FfiSchema {
+        for r in refs {
+            if let TypeRefinement::ValueUnion(members) = r {
+                let mut lits = Vec::new();
+                let mut all_lits = true;
+                for m in members {
+                    match m {
+                        ValueUnionMember::Literal(v) => {
+                            if let Some(lit) = value_to_ffi_literal(v) {
+                                lits.push(lit);
+                            } else {
+                                all_lits = false;
+                            }
+                        }
+                        ValueUnionMember::IntRange { .. } => all_lits = false,
+                    }
+                }
+                if all_lits && !lits.is_empty() {
+                    return FfiSchema::LiteralUnion(lits);
+                }
+            }
+        }
+        let mut schema = self.lower_ffi_schema(base, shared_cb, active);
+        for r in refs {
+            match r {
+                TypeRefinement::IntRange { lo, hi, inclusive } => {
+                    if let FfiSchema::Int {
+                        min,
+                        max,
+                        safe_js_number,
+                    } = &mut schema
+                    {
+                        if let Some(BoundExpr::Const(v)) = lo
+                            && let Ok(v64) = i64::try_from(*v)
+                        {
+                            *min = Some(min.map_or(v64, |cur| cur.max(v64)));
+                        }
+                        if let Some(BoundExpr::Const(v)) = hi {
+                            let eff = if *inclusive { *v } else { *v - 1 };
+                            if let Ok(v64) = i64::try_from(eff) {
+                                *max = Some(max.map_or(v64, |cur| cur.min(v64)));
+                            }
+                        }
+                        if let (Some(lo_v), Some(hi_v)) = (*min, *max)
+                            && i128::from(lo_v) >= JS_SAFE_INT_MIN
+                            && i128::from(hi_v) <= JS_SAFE_INT_MAX
+                        {
+                            *safe_js_number = true;
+                        }
+                    }
+                }
+                TypeRefinement::FloatRange { lo, hi, .. } => {
+                    if let FfiSchema::F64 {
+                        finite,
+                        non_nan,
+                        min,
+                        max,
+                    } = &mut schema
+                    {
+                        *finite = true;
+                        *non_nan = true;
+                        if let Some(FloatBound::Const(bits)) = lo {
+                            *min = Some(f64::from_bits(*bits));
+                        }
+                        if let Some(FloatBound::Const(bits)) = hi {
+                            *max = Some(f64::from_bits(*bits));
+                        }
+                    }
+                }
+                TypeRefinement::ArrayLen {
+                    lo: Some(BoundExpr::Const(a)),
+                    hi: Some(BoundExpr::Const(b)),
+                    inclusive: true,
+                } if a == b => {
+                    if let FfiSchema::Array { fixed_len, .. } = &mut schema
+                        && let Ok(n) = usize::try_from(*a)
+                    {
+                        *fixed_len = Some(n);
+                    }
+                }
+                TypeRefinement::NamedGuard { tf_id, .. } => {
+                    let gname = self.typed.hir.definition(*tf_id).name.value.as_str();
+                    match (&mut schema, gname) {
+                        (
+                            FfiSchema::F64 {
+                                finite, non_nan, ..
+                            },
+                            "Finite",
+                        ) => {
+                            *finite = true;
+                            *non_nan = true;
+                        }
+                        (FfiSchema::F64 { non_nan, .. }, "NonNaN") => {
+                            *non_nan = true;
+                        }
+                        (
+                            FfiSchema::F64 {
+                                finite,
+                                non_nan,
+                                min,
+                                ..
+                            },
+                            "NonNegF",
+                        ) => {
+                            *finite = true;
+                            *non_nan = true;
+                            *min = Some(0.0);
+                        }
+                        (FfiSchema::Int { min, .. }, "Nat") => {
+                            *min = Some(min.map_or(0, |cur| cur.max(0)));
+                        }
+                        (FfiSchema::Int { min, .. }, "Positive") => {
+                            *min = Some(min.map_or(1, |cur| cur.max(1)));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        schema
+    }
+}
+
+fn value_to_ffi_literal(val: &Value) -> Option<FfiLiteral> {
+    match val {
+        Value::Bool(b) => Some(FfiLiteral::Bool(*b)),
+        Value::Int(n) => n.to_i64().map(FfiLiteral::Int),
+        Value::Str(s) => Some(FfiLiteral::Str(s.clone())),
+        _ => None,
+    }
+}

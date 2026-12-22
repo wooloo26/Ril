@@ -619,7 +619,32 @@ impl<'program> Analyzer<'program> {
                         }
                     } else if matches!(mode, Mode::Mut | Mode::Shared) {
                         self.seed(ctx, Obligation::Write(source));
+                        let is_decl = self
+                            .definition(fun.name.span)
+                            .is_some_and(|def_id| self.program.hir.is_decl_fn(def_id));
+                        if *mode == Mode::Shared && is_decl {
+                            self.seed(ctx, Obligation::Retain(source));
+                            self.seed(ctx, Obligation::Share(source));
+                            if let Some(slot) = ledger.slots.get_mut(&source) {
+                                for root in &mut slot.value.roots {
+                                    if root.mode.writes() {
+                                        root.mode = Access::Shared;
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+            }
+            let is_decl = self
+                .definition(fun.name.span)
+                .is_some_and(|def_id| self.program.hir.is_decl_fn(def_id));
+            if !has_body && is_decl && ctx.reachable && !ctx.probing_defer {
+                let is_cb = sig
+                    .and_then(|s| s.parameters.get(*index))
+                    .is_some_and(|p| matches!(p.ty, Ty::Callable(_)));
+                if is_cb {
+                    self.link_invocation_if(ctx, value, None);
                 }
             }
         }

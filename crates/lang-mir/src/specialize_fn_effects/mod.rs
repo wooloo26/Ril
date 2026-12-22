@@ -144,7 +144,7 @@ impl EffectSummary {
                             adj.insert(*callee);
                         }
                     }
-                    Target::Runtime(_) | Target::Draft(_) => {}
+                    Target::Runtime(_) | Target::Draft(_) | Target::Foreign(_) => {}
                 }
             }
         }

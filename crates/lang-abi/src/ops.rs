@@ -367,6 +367,9 @@ define_runtime_ops! {
 
     // Native test runner support
     TestIndex => { sym: "lrt_test_index", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None },
+
+    // FFI handle identity comparison
+    FfiSameHandle => { sym: "lrt_ffi_same_handle", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
 }
 
 #[cfg(test)]

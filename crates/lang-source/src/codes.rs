@@ -172,4 +172,5 @@ diagnostic_codes! {
     (E0906, TopLevelMutableStateProhibitedError),
     (E0909, BuiltinSignatureMismatchError),
     (E0910, ExportedVisibilityLeakError),
+    (E0911, TargetMismatchError),
 }

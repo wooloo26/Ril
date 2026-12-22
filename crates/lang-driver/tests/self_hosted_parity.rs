@@ -623,6 +623,22 @@ impl AstHasher {
                 self.mix(11);
                 self.hash_expr(ast, *e);
             }
+            StmtKind::Decl {
+                target,
+                target_span,
+                items,
+            } => {
+                self.mix(13);
+                self.mix_span(*target_span);
+                self.mix(target.len());
+                for seg in target {
+                    self.mix_name(seg);
+                }
+                self.mix(items.len());
+                for &item in items {
+                    self.hash_stmt(ast, item);
+                }
+            }
             StmtKind::Error => self.mix(12),
         }
     }

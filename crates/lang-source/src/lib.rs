@@ -5,6 +5,7 @@ pub mod diag;
 pub mod fix;
 pub mod span;
 pub mod symbol;
+pub mod target;
 
 /// Directory names skipped during recursive repository / source discovery.
 pub fn is_ignored_dir_name(name: &str) -> bool {

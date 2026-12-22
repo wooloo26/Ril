@@ -36,7 +36,7 @@ _ensure-compiler:
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
             if [ -n "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ]; then
@@ -46,7 +46,7 @@ _ensure-compiler:
         fi
     fi
     if [ ! -x "$bin" ] \
-        || [ -n "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer "$bin" -print -quit)" ] \
+        || [ -n "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer "$bin" -print -quit)" ] \
         || [ -n "$(find std -maxdepth 1 -name '*.ril' -newer "$bin" -print -quit)" ] \
         || [ Cargo.toml -nt "$bin" ] \
         || [ Cargo.lock -nt "$bin" ]; then
@@ -63,7 +63,7 @@ _run-ril *args: _ensure-compiler
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
@@ -79,7 +79,7 @@ _build-tool name: _ensure-compiler
     mkdir -p "{{tools_dir}}"
     ril_bin="{{compiler}}"
     if [ "$ril_bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates -path crates/lang-lsp/editors -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
@@ -239,6 +239,18 @@ formal-verify: formal-check
         exec cargo nextest run -p lang-test --test interfaces --locked --run-ignored all
     else
         exec cargo test -p lang-test --test interfaces --locked -- --include-ignored
+    fi
+
+# Typecheck, lint, build, and test the TypeScript @ril/runtime and @ril/compiler packages
+js-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v pnpm >/dev/null 2>&1 && [ -d crates/lang-cgen-js/npm/node_modules ]; then
+        cd crates/lang-cgen-js/npm && pnpm run check
+    elif command -v pnpm.cmd >/dev/null 2>&1 && [ -d crates/lang-cgen-js/npm/node_modules ]; then
+        cd crates/lang-cgen-js/npm && pnpm.cmd run check
+    else
+        echo "[skip] js-check (pnpm or node_modules not found)"
     fi
 
 # Typecheck the VS Code LSP extension

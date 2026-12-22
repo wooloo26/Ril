@@ -105,7 +105,7 @@ impl<'a> Collector<'a> {
                         self.walk_function(file, def_id, function, user_file, all_fns);
                     }
                 }
-                StmtKind::Sub { items, .. } => {
+                StmtKind::Sub { items, .. } | StmtKind::Decl { items, .. } => {
                     self.walk_items(file, items, user_file, reachable_stdlib, all_fns);
                 }
                 _ => {}
@@ -131,8 +131,43 @@ impl<'a> Collector<'a> {
         // Walk `where` helpers attached to the function first so helper functions are registered.
         self.walk_items(file, &function.helpers, user_file, None, all_fns);
 
-        // Bodyless stdlib primitives: seed exact runtime failure/termination traits.
+        // Bodyless stdlib primitives & `decl` FFI functions: seed exact runtime failure/termination traits.
         if function.body.is_none() {
+            if self.program.hir.is_decl_fn(def_id) {
+                let name = display_def_name(&self.program.hir, def_id);
+                let returns_ffi_error = self.program.callables.get(&def_id).is_some_and(|call| {
+                    let mut res = &call.result;
+                    while let lang_ty::Ty::Refined(base, _) = res {
+                        res = base;
+                    }
+                    if let lang_ty::Ty::Adt(adt) = res
+                        && self.program.hir.std_type(adt.definition)
+                            == Some(lang_hir::StdType::Result)
+                        && let Some(lang_ty::GenericValue::Type(err_ty)) = adt.arguments.get(1)
+                    {
+                        let mut err = err_ty;
+                        while let lang_ty::Ty::Refined(base, _) = err {
+                            err = base;
+                        }
+                        matches!(err, lang_ty::Ty::Adt(err_adt) if self.program.hir.is_ffi_error(err_adt.definition))
+                    } else {
+                        false
+                    }
+                });
+                let mk_origin = || RuleOrigin {
+                    at: None,
+                    call: Some(name.clone()),
+                    cause: Some(WitnessCause::Ffi),
+                    detail: None,
+                    follow_premise: None,
+                };
+                self.seed(owner, BKind::Abort, mk_origin());
+                self.seed(owner, BKind::Diverge, mk_origin());
+                if !returns_ffi_error {
+                    self.seed(owner, BKind::Panic, mk_origin());
+                }
+                return;
+            }
             if let Some(intrinsic) = self.program.hir.intrinsic(def_id) {
                 let name = display_def_name(&self.program.hir, def_id);
                 match intrinsic {
@@ -230,7 +265,7 @@ impl<'a> Collector<'a> {
                         self.walk_function(ctx.file, def_id, function, ctx.user_file, all_fns);
                     }
                 }
-                StmtKind::Sub { items, .. } => {
+                StmtKind::Sub { items, .. } | StmtKind::Decl { items, .. } => {
                     self.walk_items(ctx.file, items, ctx.user_file, None, all_fns);
                 }
                 StmtKind::Binding(binding) => {
@@ -1256,6 +1291,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
     match &ast.stmt(stmt_id).value.kind {
         StmtKind::Function(_)
         | StmtKind::Sub { .. }
+        | StmtKind::Decl { .. }
         | StmtKind::Type(_)
         | StmtKind::Effect { .. }
         | StmtKind::Import(_)

@@ -1,0 +1,40 @@
+-- Standard Ffi module: target-scoped foreign function boundary handles, structured
+-- runtime validation errors, async host suspension effect, and symbol/module metadata.
+
+use std/meta
+
+-- Sealed opaque host object reference (`SharedObject`, non-clonable, non-derivable,
+-- non-equatable). Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
+pub type Handle(sub .{ opaque: int })
+
+-- Reports whether `a` and `b` reference the same underlying host object identity.
+pub fn same_handle(ref a: Handle, ref b: Handle) -> bool
+
+-- Structured boundary validation mismatch reported when a host value violates a `decl` contract.
+pub type Mismatch = .{
+    path: str,
+    expected: str,
+    actual: str,
+}
+
+-- Structured error returned by fallible `decl` functions (`-> new !<T, Ffi::Error>`).
+-- Declaring `Ffi::Error` as the error channel catches host exceptions and contract mismatches
+-- as values without introducing implicit `@panic` (safe inside `defer`).
+pub type Error {
+    HostThrow(.{ name: str, message: str })
+    TypeMismatch(Mismatch)
+}
+
+-- System one-shot control effect marking asynchronous host `decl` calls (for example, JS Promises).
+-- Handled by the host target runtime; cannot be intercepted by user `with` handlers.
+pub eff Async {
+    ctl suspend() -> ()
+}
+
+-- Overrides the external symbol name bound by a `decl` function declaration.
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+pub type Symbol(str)
+
+-- Overrides the external module specifier bound by a `decl` block.
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Decl], unique: true }))
+pub type Module(str)

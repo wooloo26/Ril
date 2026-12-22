@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "types": [],
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [
+    "src/index.ts",
+    "src/values.ts",
+    "src/vm.ts",
+    "src/ffi.ts",
+    "src/devtools.ts",
+    "src/host_browser.ts"
+  ]
+}
