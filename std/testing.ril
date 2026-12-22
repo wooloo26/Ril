@@ -194,7 +194,7 @@ pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check -> ()
 }
 
 -- Runs `body`, collecting all `Testing::Check` failures and panicking once with a summary.
-pub fn collect_checks<@E>(body: fn() @Check @E & -> ()) @E -> () {
+pub fn collect_checks<@E>(via body: fn() @Check @E & -> ()) @E -> () {
     let mut failures: []str = []
     with {
         Check::record = \passed, msg -> {

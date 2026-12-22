@@ -1,9 +1,7 @@
--- Standard String module: minimal UTF-8/scalar primitives plus O(N) self-hosted Ril helpers.
+-- Standard String module: native UTF-8/scalar primitives plus self-hosted Ril helpers.
 
 use std/array
 use std/core::(
-    AtLeast,
-    Between,
     ImpliesAtLeastLen,
     InBounds,
     Len,
@@ -12,7 +10,6 @@ use std/core::(
     None,
     Ordering,
     Some,
-    bytes_from_array,
     len,
 )
 
@@ -27,88 +24,14 @@ pub fn repr<T>(via value: T) -> str
 pub meta let MAX_SCALAR: int = 0x10FFFF
 
 -- Returns the Unicode scalar code point (`int`) at 0-based scalar `index` of `text`.
-pub fn scalar_at(text: str, index |> InBounds<text>) -> int |> Between<0, MAX_SCALAR>
+pub fn scalar_at(text: str, index |> InBounds<text>) -> int |> 0..=MAX_SCALAR
 
 -- Returns all Unicode scalar code points of `text` as a new `[]int`.
--- Purely self-hosted over UTF-8 byte decoding (`encode_utf8`).
-pub fn scalars(text: str) -> new []int {
-    let bs = encode_utf8(text)
-    let n = len(bs)
-    let mut out: []int = []
-    recur 0..n as i {
-        let b0 = bs[i]
-        match {
-            b0 < 0x80 -> {
-                Array::push(mut out, b0)
-                recur(i + 1)
-            }
-            b0 < 0xE0 && i + 1 < n -> {
-                let cp = ((b0 & 0x1F) << 6) | (bs[i + 1] & 0x3F)
-                Array::push(mut out, cp)
-                recur(i + 2)
-            }
-            b0 < 0xF0 && i + 2 < n -> {
-                let cp = ((b0 & 0x0F) << 12) | ((bs[i + 1] & 0x3F) << 6) | (bs[i + 2] & 0x3F)
-                Array::push(mut out, cp)
-                recur(i + 3)
-            }
-            i + 3 < n -> {
-                let cp = ((b0 & 0x07) << 18) | ((bs[i + 1] & 0x3F) << 12) |
-                    ((bs[i + 2] & 0x3F) << 6) |
-                    (bs[i + 3] & 0x3F)
-                Array::push(mut out, cp)
-                recur(i + 4)
-            }
-            _ -> recur(n)
-        }
-    }
-    out
-}
+pub fn scalars(text: str) -> new []int
 
 -- Builds a `str` from an array of Unicode scalar code points, returning `None` if any
 -- entry is not a valid Unicode scalar value (`0..=0x10FFFF` excluding surrogates).
--- Purely self-hosted over UTF-8 byte encoding (`bytes_from_array` + `decode_utf8`).
-pub fn from_scalars(via values: []int) -> new ?str {
-    let n = len(values)
-    let mut buf: []int = []
-    let ok = recur 0..n as i {
-        let cp = values[i]
-        match {
-            !in(cp, 0..=MAX_SCALAR) || in(cp, 0xD800..=0xDFFF) -> false
-            cp <= 0x7F -> {
-                Array::push(mut buf, cp)
-                recur(i + 1)
-            }
-            cp <= 0x7FF -> {
-                Array::push(mut buf, 0xC0 | (cp >> 6))
-                Array::push(mut buf, 0x80 | (cp & 0x3F))
-                recur(i + 1)
-            }
-            cp <= 0xFFFF -> {
-                Array::push(mut buf, 0xE0 | (cp >> 12))
-                Array::push(mut buf, 0x80 | ((cp >> 6) & 0x3F))
-                Array::push(mut buf, 0x80 | (cp & 0x3F))
-                recur(i + 1)
-            }
-            _ -> {
-                Array::push(mut buf, 0xF0 | (cp >> 18))
-                Array::push(mut buf, 0x80 | ((cp >> 12) & 0x3F))
-                Array::push(mut buf, 0x80 | ((cp >> 6) & 0x3F))
-                Array::push(mut buf, 0x80 | (cp & 0x3F))
-                recur(i + 1)
-            }
-        }
-    } else {
-        true
-    }
-    if !ok {
-        return None
-    }
-    match bytes_from_array(ref buf) {
-        Some(bs) -> decode_utf8(bs)
-        None -> None
-    }
-}
+pub fn from_scalars(via values: []int) -> new ?str
 
 -- Encodes `text` into its UTF-8 `bytes` representation.
 pub fn encode_utf8(text: str) -> bytes
@@ -124,9 +47,8 @@ pub fn concat(a: str, b: str) -> str {
     "{a}{b}"
 }
 
--- Mutable incremental string builder backed by a chunk list (`pkg`-sealed so stdlib
--- formatters and codecs can append efficiently without exposing internals).
-pub type Builder(pkg .{ mut chunks: []str })
+-- Mutable incremental string builder backed by a chunk list.
+pub type Builder(sub .{ mut chunks: []str })
 
 -- Creates an empty `String::Builder`.
 pub fn builder() -> new Builder {
@@ -189,152 +111,23 @@ pub fn cmp(a: str, b: str) -> Ordering {
 }
 
 -- Concatenates `parts` into a single `str` separated by `separator`.
-pub fn join(via parts: []str, separator: str) -> str {
-    let mut chunks: []str = []
-    recur in(let i, 0..len(parts)) {
-        if i > 0 {
-            Array::push(mut chunks, separator)
-        }
-        Array::push(mut chunks, parts[i])
-    }
-    concat_all(ref chunks)
-}
-
-fn bytes_match_at(hay: bytes, pos: int, needle: bytes) -> bool {
-    let m = len(needle)
-    let n = len(hay)
-    if pos < 0 || pos + m > n {
-        return false
-    }
-    recur 0..m as k {
-        if hay[pos + k] != needle[k] {
-            false
-        } else {
-            recur(k + 1)
-        }
-    } else {
-        true
-    }
-}
-
-fn byte_index_of(hay: bytes, needle: bytes, from: int) -> new ?int {
-    let n = len(hay)
-    let m = len(needle)
-    if m == 0 {
-        if in(from, 0..=n) {
-            return Some(from)
-        }
-        return None
-    }
-    if m > n || from < 0 {
-        return None
-    }
-    recur from as i {
-        if i >= 0 && i + m <= n {
-            if bytes_match_at(hay, i, needle) {
-                Some(i)
-            } else {
-                recur(i + 1)
-            }
-        } else {
-            None
-        }
-    }
-}
-
-fn byte_last_index_of(hay: bytes, needle: bytes) -> new ?int {
-    let n = len(hay)
-    let m = len(needle)
-    if m > n {
-        return None
-    }
-    if m == 0 {
-        return Some(n)
-    }
-    recur (n - m) as i {
-        if i >= 0 && i + m <= n {
-            if bytes_match_at(hay, i, needle) {
-                Some(i)
-            } else {
-                recur(i - 1)
-            }
-        } else {
-            None
-        }
-    }
-}
-
-fn scalar_offset_for_byte(data: bytes, byte_pos: int) -> int {
-    let n = len(data)
-    recur 0 as i, 0 as count {
-        if in(i, 0..byte_pos) && i < n {
-            let next_count = if (data[i] & 0xC0) != 0x80 { count + 1 } else { count }
-            recur(i + 1, next_count)
-        } else {
-            count
-        }
-    }
-}
-
-fn slice_utf8_bytes(data: bytes, start: int, end: int) -> str {
-    let n = len(data)
-    if in(start, 0..=end) && end <= n {
-        decode_utf8(data[start..end]) ?? ""
-    } else {
-        ""
-    }
-}
+pub fn join(via parts: []str, separator: str) -> str
 
 -- Splits `text` on every non-overlapping occurrence of `separator`.
-pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
-    let mut out: []str = []
-    let tb = encode_utf8(text)
-    let sb = encode_utf8(separator)
-    let n = len(tb)
-    let m = len(sb)
-    if m == 0 {
-        Array::push(mut out, "")
-        let sc = scalars(text)
-        recur in(let ch, sc) {
-            Array::push(mut out, from_scalar(ch) ?? "")
-        }
-        Array::push(mut out, "")
-        return out
-    }
-    let final_start = recur 0 as start, 0 as i {
-        if i >= 0 && i + m <= n {
-            if bytes_match_at(tb, i, sb) {
-                Array::push(mut out, slice_utf8_bytes(tb, start, i))
-                recur(i + m, i + m)
-            }
-            recur(start, i + 1)
-        }
-        start
-    }
-    Array::push(mut out, slice_utf8_bytes(tb, final_start, n))
-    out
-}
-
-fn split_at_byte(tb: bytes, pos: int, sep_len: int) -> new (str, str) {
-    (slice_utf8_bytes(tb, 0, pos), slice_utf8_bytes(tb, pos + sep_len, len(tb)))
-}
+pub fn split(text: str, separator: str) -> new []str |> NonEmpty
 
 -- Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `None`.
 pub fn split_once(text: str, separator: str) -> new ?(str, str) {
-    let tb = encode_utf8(text)
-    let sb = encode_utf8(separator)
-    match byte_index_of(tb, sb, 0) {
-        Some(pos) -> Some(split_at_byte(tb, pos, len(sb)))
+    match index_of(text, separator) {
+        Some(pos) -> Some(text[..pos], text[pos + len(separator)..])
         None -> None
     }
 }
 
 -- Splits `text` on the last occurrence of `separator`, returning `(before, after)` or `None`.
 pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
-    let tb = encode_utf8(text)
-    let sb = encode_utf8(separator)
-    match byte_last_index_of(tb, sb) {
-        Some(pos) -> Some(split_at_byte(tb, pos, len(sb)))
+    match last_index_of(text, separator) {
+        Some(pos) -> Some(text[..pos], text[pos + len(separator)..])
         None -> None
     }
 }
@@ -350,13 +143,13 @@ pub fn split_whitespace(text: str) -> new []str {
                 recur(i + 1)
             }
             let end = scan_non_ws(i + 1)
-            Array::push(mut out, slice_scalar_range(sc, i, end))
+            Array::push(mut out, from_scalars(sc[i..end]) ?? "")
             recur(end)
         }
     }
     out
 where
-    fn scan_non_ws(start |> Nat) -> int |> AtLeast<start> {
+    fn scan_non_ws(start |> 0..=n) -> int |> start..=n {
         recur start..n as j {
             if !is_whitespace_scalar(sc[j]) {
                 recur(j + 1)
@@ -370,95 +163,42 @@ where
 }
 
 -- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> bool |> ImpliesAtLeastLen<text, prefix> {
-    if len(prefix) > len(text) {
-        return false
-    }
-    bytes_match_at(encode_utf8(text), 0, encode_utf8(prefix))
-}
+pub fn starts_with(text: str, prefix: str) -> bool |> ImpliesAtLeastLen<text, prefix>
 
 -- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> bool |> ImpliesAtLeastLen<text, suffix> {
-    if len(suffix) > len(text) {
-        return false
-    }
-    let tb = encode_utf8(text)
-    let sb = encode_utf8(suffix)
-    bytes_match_at(tb, len(tb) - len(sb), sb)
-}
+pub fn ends_with(text: str, suffix: str) -> bool |> ImpliesAtLeastLen<text, suffix>
 
 -- Static postcondition asserting `idx` is a valid scalar index where `needle` fits in `text`.
 pub type SliceFitAt = \idx: int, text: str, needle: str ->
     0 <= idx && idx + Len<needle> <= Len<text>
 
-fn byte_pos_to_fit_scalar(
-    text: str,
-    needle: str,
-    tb: bytes,
-    bpos: ?int,
-) -> new ?int |> SliceFitAt<text, needle> {
-    let Some(pos) = bpos else {
-        return None
-    }
-    let sidx = scalar_offset_for_byte(tb, pos)
-    if in(sidx, 0..=(len(text) - len(needle))) {
-        Some(sidx)
-    } else {
-        None
-    }
-}
-
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle> {
-    if len(needle) > len(text) {
-        return None
-    }
-    let tb = encode_utf8(text)
-    byte_pos_to_fit_scalar(text, needle, tb, byte_index_of(tb, encode_utf8(needle), 0))
-}
+pub fn index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle>
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle> {
-    if len(needle) > len(text) {
-        return None
-    }
-    let tb = encode_utf8(text)
-    byte_pos_to_fit_scalar(text, needle, tb, byte_last_index_of(tb, encode_utf8(needle)))
-}
+pub fn last_index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle>
 
 -- Reports whether `needle` occurs anywhere inside `text`.
-pub fn contains(text: str, needle: str) -> bool |> ImpliesAtLeastLen<text, needle> {
-    if len(needle) > len(text) {
-        return false
-    }
-    byte_index_of(encode_utf8(text), encode_utf8(needle), 0) != None
-}
+pub fn contains(text: str, needle: str) -> bool |> ImpliesAtLeastLen<text, needle>
 
 -- Returns `Some(rest)` if `text` starts with `prefix`, otherwise `None`.
 pub fn strip_prefix(text: str, prefix: str) -> new ?str {
-    let tb = encode_utf8(text)
-    let pb = encode_utf8(prefix)
-    if !bytes_match_at(tb, 0, pb) {
+    if !starts_with(text, prefix) {
         return None
     }
-    Some(slice_utf8_bytes(tb, len(pb), len(tb)))
+    Some(text[len(prefix)..])
 }
 
 -- Returns `Some(rest)` if `text` ends with `suffix`, otherwise `None`.
 pub fn strip_suffix(text: str, suffix: str) -> new ?str {
-    let tb = encode_utf8(text)
-    let sb = encode_utf8(suffix)
-    let cut = len(tb) - len(sb)
-    if !bytes_match_at(tb, cut, sb) {
+    if !ends_with(text, suffix) {
         return None
     }
-    Some(slice_utf8_bytes(tb, 0, cut))
+    Some(text[..len(text) - len(suffix)])
 }
 
 -- Replaces every non-overlapping occurrence of `from` in `text` with `to`.
-pub fn replace(text: str, from: str, to: str) -> str {
-    join(split(text, from), to)
-}
+pub fn replace(text: str, from: str, to: str) -> str
 
 fn is_whitespace_scalar(ch: int) -> bool {
     match ch {
@@ -477,72 +217,14 @@ fn is_whitespace_scalar(ch: int) -> bool {
     }
 }
 
-fn slice_scalar_range(sc: []int, start: int, end: int) -> str {
-    let n = len(sc)
-    let mut buf: []int = []
-    recur start as i {
-        if in(i, 0..end) && i < n {
-            Array::push(mut buf, sc[i])
-            recur(i + 1)
-        }
-    }
-    from_scalars(ref buf) ?? ""
-}
-
-fn leading_ws_end(sc: []int) -> int {
-    let n = len(sc)
-    recur 0 as i {
-        if in(i, 0..n) && is_whitespace_scalar(sc[i]) {
-            recur(i + 1)
-        } else {
-            i
-        }
-    }
-}
-
-fn trailing_ws_start(sc: []int, floor: int) -> int {
-    let n = len(sc)
-    recur n as j {
-        if j > floor && in(j - 1, 0..n) && is_whitespace_scalar(sc[j - 1]) {
-            recur(j - 1)
-        } else {
-            j
-        }
-    }
-}
-
 -- Removes leading Unicode `White_Space` scalars from `text`.
-pub fn trim_start(text: str) -> str {
-    let sc = scalars(text)
-    let start = leading_ws_end(sc)
-    if start == 0 {
-        return text
-    }
-    slice_scalar_range(sc, start, len(sc))
-}
+pub fn trim_start(text: str) -> str
 
 -- Removes trailing Unicode `White_Space` scalars from `text`.
-pub fn trim_end(text: str) -> str {
-    let sc = scalars(text)
-    let n = len(sc)
-    let end = trailing_ws_start(sc, 0)
-    if end == n {
-        return text
-    }
-    slice_scalar_range(sc, 0, end)
-}
+pub fn trim_end(text: str) -> str
 
 -- Removes leading and trailing Unicode `White_Space` scalars from `text`.
-pub fn trim(text: str) -> str {
-    let sc = scalars(text)
-    let n = len(sc)
-    let start = leading_ws_end(sc)
-    let end = trailing_ws_start(sc, start)
-    if start == 0 && end == n {
-        return text
-    }
-    slice_scalar_range(sc, start, end)
-}
+pub fn trim(text: str) -> str
 
 -- Splits `text` into lines separated by `\n` or `\r\n`, omitting a single trailing empty line.
 pub fn lines(text: str) -> new []str {
@@ -559,7 +241,7 @@ pub fn lines(text: str) -> new []str {
             } else {
                 i
             }
-            Array::push(mut out, slice_utf8_bytes(tb, start, line_end))
+            Array::push(mut out, decode_utf8(tb[start..line_end]) ?? "")
             recur(i + 1, i + 1)
         }
         recur(i: i + 1)
@@ -567,15 +249,13 @@ pub fn lines(text: str) -> new []str {
         start
     }
     if in(final_start, 0..n) {
-        Array::push(mut out, slice_utf8_bytes(tb, final_start, n))
+        Array::push(mut out, decode_utf8(tb[final_start..n]) ?? "")
     }
     out
 }
 
 -- Returns `text` repeated `count` times.
-pub fn repeat(text: str, count |> Nat) -> str {
-    concat_all(Array::repeat(text, count))
-}
+pub fn repeat(text: str, count |> Nat) -> str
 
 -- Left-pads `text` with `pad` until `len(text) >= width`.
 pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {
@@ -597,24 +277,8 @@ pub fn pad_right(text: str, width |> Nat, pad: str = " ") -> str {
     "{text}{suffix}"
 }
 
-fn map_ascii_case(text: str, lo: int, hi: int, delta: int) -> str {
-    let bs = encode_utf8(text)
-    let mut out: []int = []
-    recur in(let b, bs) {
-        Array::push(mut out, if in(b, lo..=hi) { b + delta } else { b })
-    }
-    match bytes_from_array(ref out) {
-        Some(res) -> decode_utf8(res) ?? text
-        None -> text
-    }
-}
-
 -- Returns a copy of `text` with ASCII uppercase letters (`'A'`..=`'Z'`) converted to lowercase.
-pub fn to_ascii_lower(text: str) -> str {
-    map_ascii_case(text, 'A', 'Z', 'a' - 'A')
-}
+pub fn to_ascii_lower(text: str) -> str
 
 -- Returns a copy of `text` with ASCII lowercase letters (`'a'`..=`'z'`) converted to uppercase.
-pub fn to_ascii_upper(text: str) -> str {
-    map_ascii_case(text, 'a', 'z', 'A' - 'a')
-}
+pub fn to_ascii_upper(text: str) -> str

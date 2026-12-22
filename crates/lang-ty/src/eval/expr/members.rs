@@ -81,6 +81,11 @@ impl Checker<'_> {
                     id,
                 ))))
             }
+            DefinitionKind::Primitive(
+                lang_hir::PrimitivePhase::Both | lang_hir::PrimitivePhase::Static,
+            ) => Ok(Value::Closure(Box::new(crate::value::StaticCallable::Fn(
+                id,
+            )))),
             DefinitionKind::Local
                 if env.ctx.phase != crate::check::Phase::Runtime
                     && env.flags.static_boundary.is_none() =>

@@ -386,6 +386,35 @@ crate::__define_runtime_functions! {
         }
         Value::UNIT
     }
+    fn lrt_array_reverse(rt, target: Value) -> Value {
+        let target = rt.gc.draft_read(target).unwrap_or(target);
+        match rt.gc.object_mut(target) {
+            Some(ObjMut::Array(values)) => values.as_mut_slice().reverse(),
+            Some(ObjMut::FloatArray(values)) => values.as_mut_slice().reverse(),
+            _ => rt.raise("Array::reverse requires an array"),
+        }
+        Value::UNIT
+    }
+    fn lrt_array_sort(rt, target: Value) -> Value {
+        let target = rt.gc.draft_read(target).unwrap_or(target);
+        match rt.gc.object_mut(target) {
+            Some(ObjMut::FloatArray(values)) => {
+                values.as_mut_slice().sort_by(|&a, &b| cmp_f64_nan_last(a, b));
+            }
+            Some(ObjMut::Array(values)) => {
+                if values.len() <= 1 {
+                    return Value::UNIT;
+                }
+                let mut vec = values.with_vec(std::mem::take);
+                vec.sort_by(|&a, &b| cmp_orderable(&rt.gc, a, b));
+                if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
+                    values.with_vec(|slot| *slot = vec);
+                }
+            }
+            _ => rt.raise("Array::sort requires an array"),
+        }
+        Value::UNIT
+    }
     fn lrt_map_replace(rt, target: Value, key: Value, value: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let hash = rt.gc.bisim_hash(key);
@@ -536,5 +565,31 @@ crate::__define_runtime_functions! {
                     | ObjRef::TagN { tag, .. }
             ) if tag == expected
         ))
+    }
+}
+
+fn cmp_f64_nan_last(a: f64, b: f64) -> std::cmp::Ordering {
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal),
+    }
+}
+
+fn cmp_orderable(gc: &crate::GcRuntime, a: Value, b: Value) -> std::cmp::Ordering {
+    if let (Some(x), Some(y)) = (a.small_int(), b.small_int()) {
+        return x.cmp(&y);
+    }
+    if let (Some(x), Some(y)) = (gc.integer(a), gc.integer(b)) {
+        return x.compare(y);
+    }
+    match (gc.object(a), gc.object(b)) {
+        (Some(ObjRef::F64(ab)), Some(ObjRef::F64(bb))) => {
+            cmp_f64_nan_last(f64::from_bits(ab), f64::from_bits(bb))
+        }
+        (Some(ObjRef::Str(x)), Some(ObjRef::Str(y))) => x.as_str().cmp(y.as_str()),
+        (Some(ObjRef::Bytes(x)), Some(ObjRef::Bytes(y))) => x.cmp(y),
+        _ => std::cmp::Ordering::Equal,
     }
 }

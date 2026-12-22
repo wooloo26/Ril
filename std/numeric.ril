@@ -1,7 +1,6 @@
 -- Standard Numeric module: numeric conversions, parsing, formatting, and proved integer helpers.
 
-use std/array
-use std/core::(AtLeast, AtMost, Between, Finite, Implies, Nat, NonZero, None, Ordering, Some, len)
+use std/core::(AtLeast, AtMost, Between, Finite, Implies, Nat, NonZero, None, Ordering, Some)
 use std/math
 use std/string
 
@@ -29,39 +28,8 @@ pub fn to_int_exact(x: f64) -> new ?int {
     }
 }
 
-fn digit_value(b: int) -> int {
-    match b {
-        '0'..='9' -> b - '0'
-        'A'..='Z' -> b - 'A' + 10
-        'a'..='z' -> b - 'a' + 10
-        _ -> -1
-    }
-}
-
 -- Parses a signed arbitrary-precision `int` in base `radix` (`2..=36`) without surrounding whitespace.
-pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
-    let data = String::encode_utf8(text)
-    let n = len(data)
-    if n == 0 {
-        return None
-    }
-    let first = data[0]
-    let idx = if first == '-' || first == '+' { 1 } else { 0 }
-    let neg = first == '-'
-    if !in(idx, 0..n) {
-        return None
-    }
-    recur idx..n as i, 0 as acc {
-        let d = digit_value(data[i])
-        if !in(d, 0..radix) {
-            None
-        } else {
-            recur(i + 1, acc * radix + d)
-        }
-    } else {
-        if neg { Some(-acc) } else { Some(acc) }
-    }
-}
+pub fn parse_int_radix(text: str, radix |> 2..=36) -> new ?int
 
 -- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
 --
@@ -75,28 +43,7 @@ pub fn parse_int(text: str) -> new ?int {
 }
 
 -- Formats integer `value` in base `radix` (`2..=36`, lowercase digits).
-pub fn format_int_radix(value: int, radix |> Between<2, 36>) -> str {
-    if value == 0 {
-        return "0"
-    }
-    let neg = value < 0
-    let mut digits: []int = []
-    recur abs(value) as n {
-        if n > 0 {
-            let rem = n % radix
-            let ch = if rem < 10 { '0' + rem } else { 'a' + (rem - 10) }
-            Array::push(mut digits, ch)
-            recur(n / radix)
-        }
-    }
-    Array::reverse(mut digits)
-    let body = String::from_scalars(ref digits) ?? "0"
-    if neg {
-        "-{body}"
-    } else {
-        body
-    }
-}
+pub fn format_int_radix(value: int, radix |> 2..=36) -> str
 
 -- Formats integer `value` in lowercase hexadecimal (without `0x` prefix).
 pub fn format_hex(value: int) -> str {
@@ -109,7 +56,7 @@ pub fn format_bin(value: int) -> str {
 }
 
 -- Formats finite `value` with exactly `decimals` (`0..=12`) digits after the decimal point.
-pub fn format_fixed(value |> Finite, decimals |> Between<0, 12>) -> str {
+pub fn format_fixed(value |> Finite, decimals |> 0..=12) -> str {
     let scale = pow(10, decimals)
     if scale <= 0 {
         return "0"

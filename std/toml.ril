@@ -3,6 +3,7 @@
 use std/array
 use std/bytes
 use std/core::(AtLeast, Err, None, Ok, Some, WithinLen, len)
+use std/map
 use std/numeric
 use std/string
 
@@ -44,15 +45,6 @@ let type ArrElemEdge(.{
     key: str,
     elem: int,
 })
-
-fn pop_to<T>(mut xs: []T, target: int) -> () {
-    let cur = len(ref xs)
-    if cur > target {
-        recur in(let _, 0..(cur - target)) {
-            let _ = Array::pop(mut xs)
-        }
-    }
-}
 
 fn is_inline_ws(b: int) -> bool {
     b == ' ' || b == '\t'
@@ -360,7 +352,7 @@ where
         let n = len(ref ps.val_stack)
         if in(val_start, 0..=n) {
             let items = ps.val_stack[val_start..n]
-            pop_to(mut ps.val_stack, val_start)
+            Array::truncate(mut ps.val_stack, val_start)
             return Value::Array(items)
         }
         Value::Array([])
@@ -378,8 +370,8 @@ where
                     obj[k] = v
                 }
             }
-            pop_to(mut ps.val_stack, val_start)
-            pop_to(mut ps.key_stack, key_start)
+            Array::truncate(mut ps.val_stack, val_start)
+            Array::truncate(mut ps.key_stack, key_start)
         }
         Value::Table(obj)
     }
@@ -431,7 +423,7 @@ fn build_node_table(
     scalars: []ScalarEdge,
     children: []ChildEdge,
     arr_elems: []ArrElemEdge,
-    built: [][str: Value],
+    mut built: [int: [str: Value]],
 ) -> new [str: Value] {
     let mut tbl: [str: Value] = [:]
     recur in(let e, scalars) {
@@ -440,7 +432,7 @@ fn build_node_table(
         }
     }
     recur in(let e, children) {
-        if e.parent == id && let Some(sub_t) = built?[e.child] {
+        if e.parent == id && let Some(sub_t) = Map::remove(mut built, e.child) {
             tbl[e.key] = Value::Table(sub_t)
         }
     }
@@ -454,7 +446,7 @@ fn build_node_table(
         let arr = {
             let mut arr: []Value = []
             recur in(let e, arr_elems) {
-                if e.parent == id && e.key == key && let Some(t) = built?[e.elem] {
+                if e.parent == id && e.key == key && let Some(t) = Map::remove(mut built, e.elem) {
                     Array::push(mut arr, Value::Table(t))
                 }
             }
@@ -471,25 +463,13 @@ fn freeze_tables(
     children: []ChildEdge,
     arr_elems: []ArrElemEdge,
 ) -> [str: Value] {
-    var built: [][str: Value] = {
-        let mut init: [][str: Value] = []
-        recur in(let _, 0..node_count) {
-            Array::push(mut init, [:])
-        }
-        init
-    }
+    let mut built: [int: [str: Value]] = [:]
     recur in(let step, 0..node_count) {
         let id = node_count - 1 - step
-        let tbl = build_node_table(id, scalars, children, arr_elems, built)
-        built =
-            built
-                |> derive(d) {
-                    if in(id, 0..len(ref d)) {
-                        d[id] = tbl
-                    }
-                }
+        let tbl = build_node_table(id, scalars, children, arr_elems, mut built)
+        built[id] = tbl
     }
-    built?[0] ?? [:]
+    Map::remove(mut built, 0) ?? [:]
 }
 
 -- Parses TOML source text into a root `[str: Toml::Value]` table.

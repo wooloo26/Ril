@@ -28,6 +28,25 @@ fn string_builder_and_utf8_operations() -> () {
     eq(String::from_scalar('A'), Some("A"))
     eq(String::is_ascii_digit('5'), true)
     eq(String::is_ascii_hex('f'), true)
+
+    -- Non-BMP Unicode scalar indexing, empty-sep split/replace, Unicode White_Space trim, ASCII-only case
+    eq(String::index_of("😀a😀b", "b"), Some(3))
+    eq(String::last_index_of("😀a😀b", "😀"), Some(2))
+    eq(String::last_index_of("😀a", ""), Some(2))
+    eq(String::split("😀a", ""), ["", "😀", "a", ""])
+    eq(String::replace("😀a", "", "-"), "-😀-a-")
+    eq(String::trim("\u{0085} \t hi \u{3000}"), "hi")
+    eq(String::trim("\u{FEFF}hi\u{FEFF}"), "\u{FEFF}hi\u{FEFF}")
+    eq(String::to_ascii_lower("AbC-İ"), "abc-İ")
+    eq(String::to_ascii_upper("aBc-ß"), "ABC-ß")
+    eq(String::repeat("ab", 3), "ababab")
+    eq(String::from_scalars(String::scalars("A😀中")), Some("A😀中"))
+
+    -- Static meta evaluation of native String/Numeric primitives
+    let meta_trimmed = meta String::trim("\u{0085} ok ")
+    let meta_parsed = meta Numeric::parse_int_radix("ff", 16)
+    eq(meta_trimmed, "ok")
+    eq(meta_parsed, Some(255))
 }
 
 meta(Test)
@@ -62,6 +81,18 @@ fn bytes_search_and_hex() -> () {
     eq(Bytes::next(mut cur), Some('t'))
     eq(Bytes::is_eof(ref cur), true)
     eq(Bytes::next(mut cur), None)
+
+    let mut bb = Bytes::builder()
+    Bytes::push(mut bb, bytes"ri")
+    Bytes::push_byte(mut bb, 'l')
+    Bytes::push(mut bb, bytes"!")
+    eq(Bytes::finish(ref bb), bytes"ril!")
+
+    let mut cur2 = Bytes::cursor(bytes"abcdef")
+    eq(Bytes::take_exact(mut cur2, 2), Some(bytes"ab"))
+    eq(Bytes::take_exact(mut cur2, 10), None)
+    eq(Bytes::take_rest(mut cur2), bytes"cdef")
+    eq(Bytes::is_eof(ref cur2), true)
 }
 
 meta(Test)
@@ -104,9 +135,9 @@ fn cli_flag_option_and_error_parsing() -> () {
         ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
         spec,
     ))
-    eq(Cli::has_flag(ref parsed, "verbose"), true)
-    eq(Cli::get_opt(ref parsed, "out"), Some("a.txt"))
-    eq(Cli::get_multi(ref parsed, "tag"), ["x", "y"])
+    eq(Cli::has_flag(parsed, "verbose"), true)
+    eq(Cli::get_opt(parsed, "out"), Some("a.txt"))
+    eq(Cli::get_multi(parsed, "tag"), ["x", "y"])
     eq(parsed.positionals, ["-pos"])
 
     let bad = err(Cli::parse(["--unknown-flag"], spec))

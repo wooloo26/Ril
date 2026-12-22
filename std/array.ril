@@ -102,17 +102,18 @@ pub fn clear<T>(mut xs: [via]T) -> () {
     }
 }
 
--- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
-pub fn reverse<T>(mut xs: [via]T) -> () {
-    let n = Core::len(ref xs)
-    recur 0..n as i..end {
-        let j = end - 1
-        if i < j {
-            swap(mut xs, i, j)
-            recur((i + 1)..j)
+-- Shortens `xs` in place so its length is at most `new_len`.
+pub fn truncate<T>(mut xs: [via]T, new_len |> Nat) -> () {
+    let cur = Core::len(ref xs)
+    if new_len < cur {
+        recur in(let _, 0..(cur - new_len)) {
+            let _ = pop(mut xs)
         }
     }
 }
+
+-- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
+pub fn reverse<T>(mut xs: [via]T) -> ()
 
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     let n = Core::len(ref xs)
@@ -138,79 +139,8 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     }
 }
 
-fn merge_order_run<T: Orderable>(
-    ref xs: []T,
-    mut order: []int,
-    left |> Nat,
-    mid |> Nat,
-    right |> Nat,
-) -> () {
-    if mid <= left || right <= mid || right > Core::len(ref order) {
-        return ()
-    }
-    let mut merged: []int = []
-    recur 0..(right - left) as step, left as i, mid as j {
-        let take_right = if i < mid && j < right {
-            let ia = order[i]
-            let ib = order[j]
-            if in(ia, 0..Core::len(ref xs)) && in(ib, 0..Core::len(ref xs)) {
-                let a = xs[ia]
-                let b = xs[ib]
-                meta if <T> == <f64> {
-                    a > b || (b == b && !(a == a))
-                } else {
-                    a > b
-                }
-            } else {
-                false
-            }
-        } else {
-            i >= mid
-        }
-        match {
-            take_right && j < right -> {
-                push(mut merged, order[j])
-                recur(step: step + 1, j: j + 1)
-            }
-            i < mid -> {
-                push(mut merged, order[i])
-                recur(step: step + 1, i: i + 1)
-            }
-            _ -> recur(step: step + 1)
-        }
-    }
-    recur in(let k, 0..Core::len(ref merged)) {
-        if left + k < Core::len(ref order) {
-            order[left + k] = merged[k]
-        }
-    }
-}
-
--- Sorts `xs` in ascending order in place (stable O(n log n) merge sort; `f64` `NaN` sorts last).
-pub fn sort<T: Orderable>(mut xs: []T) -> () {
-    let n = Core::len(ref xs)
-    if n <= 1 {
-        return ()
-    }
-    let mut order: []int = []
-    recur in(let i, 0..n) {
-        push(mut order, i)
-    }
-    recur 1 as width, 0 as left {
-        if width < n {
-            if in(left, 0..n) {
-                let mid = min_int(left + width, n)
-                let right = min_int(left + width * 2, n)
-                if mid >= 0 && right >= 0 {
-                    merge_order_run(ref xs, mut order, left, mid, right)
-                }
-                recur(width, left + width * 2)
-            }
-            recur(width * 2, 0)
-        }
-    }
-    apply_permutation(mut xs, ref order)
-}
+-- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
+pub fn sort<T: Orderable>(mut xs: []T) -> ()
 
 -- Sorts `xs` in place using comparator `cmp` (stable O(n log n) merge sort).
 pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {

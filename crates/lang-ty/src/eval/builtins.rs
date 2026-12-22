@@ -57,11 +57,225 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                 .ok()
                 .map(|text| Value::Str(text.to_owned())),
         )),
+        (StringStartsWith, [Value::Str(text), Value::Str(prefix)]) => {
+            Ok(Value::Bool(text.starts_with(prefix.as_str())))
+        }
+        (StringEndsWith, [Value::Str(text), Value::Str(suffix)]) => {
+            Ok(Value::Bool(text.ends_with(suffix.as_str())))
+        }
+        (StringContains, [Value::Str(text), Value::Str(needle)]) => {
+            Ok(Value::Bool(text.contains(needle.as_str())))
+        }
+        (StringIndexOf, [Value::Str(text), Value::Str(needle)]) => {
+            let found = text.find(needle.as_str()).map(|byte_idx| {
+                let idx = if text.is_ascii() {
+                    byte_idx
+                } else {
+                    text.get(..byte_idx)
+                        .map_or(0, |prefix| prefix.chars().count())
+                };
+                integer(idx)
+            });
+            Ok(option(found))
+        }
+        (StringLastIndexOf, [Value::Str(text), Value::Str(needle)]) => {
+            let found = text.rfind(needle.as_str()).map(|byte_idx| {
+                let idx = if text.is_ascii() {
+                    byte_idx
+                } else {
+                    text.get(..byte_idx)
+                        .map_or(0, |prefix| prefix.chars().count())
+                };
+                integer(idx)
+            });
+            Ok(option(found))
+        }
+        (StringTrim, [Value::Str(text)]) => Ok(Value::Str(text.trim().to_owned())),
+        (StringTrimStart, [Value::Str(text)]) => Ok(Value::Str(text.trim_start().to_owned())),
+        (StringTrimEnd, [Value::Str(text)]) => Ok(Value::Str(text.trim_end().to_owned())),
+        (StringSplit, [Value::Str(text), Value::Str(sep)]) => Ok(Value::Array(
+            text.split(sep.as_str())
+                .map(|part| Value::Str(part.to_owned()))
+                .collect(),
+        )),
+        (StringReplace, [Value::Str(text), Value::Str(from), Value::Str(to)]) => {
+            Ok(Value::Str(text.replace(from.as_str(), to.as_str())))
+        }
+        (StringJoin, [Value::Array(items), Value::Str(sep)]) => {
+            let mut out = String::new();
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(sep);
+                }
+                let Value::Str(part) = item else {
+                    return Some(Err(defect(span, "static String::join requires []str")));
+                };
+                out.push_str(part);
+            }
+            Ok(Value::Str(out))
+        }
+        (StringRepeat, [Value::Str(text), Value::Int(count)]) => {
+            let Some(n) = count.to_usize() else {
+                return Some(Err(defect(
+                    span,
+                    "static String::repeat count out of range",
+                )));
+            };
+            if text.len().checked_mul(n).is_none_or(|sz| sz > 1 << 24) {
+                return Some(Err(defect(span, "static String::repeat size overflow")));
+            }
+            Ok(Value::Str(text.repeat(n)))
+        }
+        (StringToAsciiLower, [Value::Str(text)]) => Ok(Value::Str(text.to_ascii_lowercase())),
+        (StringToAsciiUpper, [Value::Str(text)]) => Ok(Value::Str(text.to_ascii_uppercase())),
+        (StringScalars, [Value::Str(text)]) => Ok(Value::Array(
+            text.chars()
+                .map(|ch| Value::Int(u32::from(ch).into()))
+                .collect(),
+        )),
+        (StringFromScalars, [Value::Array(items)]) => {
+            let mut out = String::with_capacity(items.len());
+            for item in items {
+                let Value::Int(n) = item else {
+                    return Some(Ok(none()));
+                };
+                let Some(ch) = n.to_u32().and_then(char::from_u32) else {
+                    return Some(Ok(none()));
+                };
+                out.push(ch);
+            }
+            Ok(option(Some(Value::Str(out))))
+        }
+        (BytesConcatAll, [Value::Array(items)]) => {
+            let mut out = Vec::new();
+            for item in items {
+                let Value::Bytes(part) = item else {
+                    return Some(Err(defect(
+                        span,
+                        "static Bytes::concat_all requires []bytes",
+                    )));
+                };
+                out.extend_from_slice(part);
+            }
+            Ok(Value::Bytes(out))
+        }
+        (BytesMatchesAt, [Value::Bytes(data), Value::Int(offset), Value::Bytes(needle)]) => {
+            let matched = offset
+                .to_usize()
+                .and_then(|off| {
+                    off.checked_add(needle.len())
+                        .and_then(|end| data.get(off..end))
+                })
+                .is_some_and(|slice| slice == needle.as_slice());
+            Ok(Value::Bool(matched))
+        }
+        (BytesIndexOf, [Value::Bytes(data), Value::Bytes(needle)]) => {
+            let found = if needle.is_empty() {
+                Some(0)
+            } else {
+                data.windows(needle.len())
+                    .position(|w| w == needle.as_slice())
+            };
+            Ok(option(found.map(integer)))
+        }
+        (BytesLastIndexOf, [Value::Bytes(data), Value::Bytes(needle)]) => {
+            let found = if needle.is_empty() {
+                Some(data.len())
+            } else {
+                data.windows(needle.len())
+                    .rposition(|w| w == needle.as_slice())
+            };
+            Ok(option(found.map(integer)))
+        }
+        (BytesSliceUtf8, [Value::Bytes(data), Value::Int(lo), Value::Int(hi)]) => {
+            let s = lo
+                .to_usize()
+                .zip(hi.to_usize())
+                .and_then(|(s, e)| data.get(s..e))
+                .and_then(|slice| std::str::from_utf8(slice).ok())
+                .unwrap_or("");
+            Ok(Value::Str(s.to_owned()))
+        }
+        (BytesToHex, [Value::Bytes(data)]) => {
+            let hex_nibble = |n: u8| char::from(if n < 10 { b'0' + n } else { b'a' + (n - 10) });
+            let mut out = String::with_capacity(data.len() * 2);
+            for &b in data {
+                out.push(hex_nibble(b >> 4));
+                out.push(hex_nibble(b & 0x0F));
+            }
+            Ok(Value::Str(out))
+        }
+        (BytesFromHex, [Value::Str(hex)]) => {
+            let mut out = Vec::with_capacity(hex.len() / 2);
+            let mut hi: Option<u8> = None;
+            let mut valid = true;
+            for b in hex.bytes() {
+                if b == b' ' || matches!(b, b'\t'..=b'\r') {
+                    continue;
+                }
+                let v = match b {
+                    b'0'..=b'9' => b - b'0',
+                    b'A'..=b'F' => b - b'A' + 10,
+                    b'a'..=b'f' => b - b'a' + 10,
+                    _ => {
+                        valid = false;
+                        break;
+                    }
+                };
+                match hi.take() {
+                    None => hi = Some(v),
+                    Some(prev) => out.push((prev << 4) | v),
+                }
+            }
+            Ok(option((valid && hi.is_none()).then_some(Value::Bytes(out))))
+        }
         (NumericParseF64, [Value::Str(text)]) => {
             let parsed = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
                 .then(|| text.parse::<f64>().ok().filter(|v| v.is_finite()))
                 .flatten();
             Ok(option(parsed.map(|v| Value::F64(v.to_bits()))))
+        }
+        (NumericParseIntRadix, [Value::Str(text), Value::Int(radix)]) => {
+            let Some(r) = radix.to_u32().filter(|r| (2..=36).contains(r)) else {
+                return Some(Err(defect(
+                    span,
+                    "static Numeric::parse_int_radix invalid radix",
+                )));
+            };
+            let parsed = (|| {
+                let (&first, rest) = text.as_bytes().split_first()?;
+                let (neg, digits) = match first {
+                    b'-' => (true, rest),
+                    b'+' => (false, rest),
+                    _ => (false, text.as_bytes()),
+                };
+                if digits.is_empty() {
+                    return None;
+                }
+                for &b in digits {
+                    let d = match b {
+                        b'0'..=b'9' => u32::from(b - b'0'),
+                        b'A'..=b'Z' => u32::from(b - b'A' + 10),
+                        b'a'..=b'z' => u32::from(b - b'a' + 10),
+                        _ => return None,
+                    };
+                    if d >= r {
+                        return None;
+                    }
+                }
+                let big = BigInt::parse_bytes(digits, r)?;
+                Some(Value::Int(if neg { -big } else { big }))
+            })();
+            Ok(option(parsed))
+        }
+        (NumericFormatIntRadix, [Value::Int(value), Value::Int(radix)]) => {
+            let Some(r) = radix.to_u32().filter(|r| (2..=36).contains(r)) else {
+                return Some(Err(defect(
+                    span,
+                    "static Numeric::format_int_radix invalid radix",
+                )));
+            };
+            Ok(Value::Str(value.to_str_radix(r)))
         }
         (MathFloor, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).floor().to_bits())),
         (MathCeil, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).ceil().to_bits())),
@@ -80,9 +294,49 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
         )),
         (
-            StringAt | StringConcatMany | BytesFromArray | StringEncodeUtf8 | StringDecodeUtf8
-            | NumericParseF64 | MathFloor | MathCeil | MathRound | MathTrunc | MathSqrt | MathPow
-            | MathExp | MathLn | MathSin | MathCos | MathTan | MathAtan2,
+            StringAt
+            | StringConcatMany
+            | BytesFromArray
+            | StringEncodeUtf8
+            | StringDecodeUtf8
+            | StringStartsWith
+            | StringEndsWith
+            | StringContains
+            | StringIndexOf
+            | StringLastIndexOf
+            | StringTrim
+            | StringTrimStart
+            | StringTrimEnd
+            | StringSplit
+            | StringReplace
+            | StringJoin
+            | StringRepeat
+            | StringToAsciiLower
+            | StringToAsciiUpper
+            | StringScalars
+            | StringFromScalars
+            | BytesConcatAll
+            | BytesMatchesAt
+            | BytesIndexOf
+            | BytesLastIndexOf
+            | BytesSliceUtf8
+            | BytesToHex
+            | BytesFromHex
+            | NumericParseF64
+            | NumericParseIntRadix
+            | NumericFormatIntRadix
+            | MathFloor
+            | MathCeil
+            | MathRound
+            | MathTrunc
+            | MathSqrt
+            | MathPow
+            | MathExp
+            | MathLn
+            | MathSin
+            | MathCos
+            | MathTan
+            | MathAtan2,
             _,
         ) => Err(nonstatic(span)),
         _ => return None,

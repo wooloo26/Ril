@@ -44,7 +44,7 @@ pkg let type CompareRecord(.{
 
 fn probe_tool(tool: str) @Process::Runner -> bool {
     match Process::run_args(tool, ["--version"]) {
-        Ok(out) -> Process::is_ok(ref out)
+        Ok(out) -> Process::is_ok(out)
         Err(_) -> false
     }
 }
@@ -78,8 +78,8 @@ fn run_compiled_ref(
         return Ok(None)
     }
     let out = Process::run_args(spec.compiler, spec.compile_args)?
-    if !Process::is_ok(ref out) {
-        let err = Process::stderr_text(ref out)
+    if !Process::is_ok(out) {
+        let err = Process::stderr_text(out)
         return Err("failed compiling {spec.lang} reference {spec.src}: {err}")
     }
     let stats = Common::run_timed_cmd(spec.exe, [], cfg.warmup, cfg.runs, "{name} ({spec.lang})")?
@@ -290,7 +290,7 @@ pkg fn run_compare_cli(
             return 2
         }
     }
-    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println(
             "Usage: bench compare [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]",
         )
@@ -301,7 +301,7 @@ pkg fn run_compare_cli(
         return 2
     }
 
-    let fmt_opt = Cli::get_opt(ref parsed, "format") ?? "table"
+    let fmt_opt = Cli::get_opt(parsed, "format") ?? "table"
     let markdown = match fmt_opt {
         "table" -> false
         "markdown" -> true
@@ -311,22 +311,21 @@ pkg fn run_compare_cli(
         }
     }
 
-    let root = Cli::get_opt(ref parsed, "root") ?? "."
-    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(ref parsed, "compiler"))
+    let root = Cli::get_opt(parsed, "root") ?? "."
+    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(parsed, "compiler"))
     if !Fs::exists(compiler_bin) {
         Io::eprintln("bench compare: ril binary not found at {compiler_bin}")
         return 2
     }
 
-    let flags_str = Cli::get_opt(ref parsed, "flags")
-        ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
+    let flags_str = Cli::get_opt(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = Options::and_then(Cli::get_opt(ref parsed, "warmup"), Numeric::parse_int) ?? 2
-    let runs = Options::and_then(Cli::get_opt(ref parsed, "runs"), Numeric::parse_int) ?? 7
-    let filter_substr = Cli::get_opt(ref parsed, "filter") ?? ""
-    let ril_only = Cli::has_flag(ref parsed, "ril-only")
-    let gc_stats = !Cli::has_flag(ref parsed, "no-gc-stats")
-    let baseline: [str: (f64, f64)] = match Cli::get_opt(ref parsed, "compare") {
+    let warmup = Options::and_then(Cli::get_opt(parsed, "warmup"), Numeric::parse_int) ?? 2
+    let runs = Options::and_then(Cli::get_opt(parsed, "runs"), Numeric::parse_int) ?? 7
+    let filter_substr = Cli::get_opt(parsed, "filter") ?? ""
+    let ril_only = Cli::has_flag(parsed, "ril-only")
+    let gc_stats = !Cli::has_flag(parsed, "no-gc-stats")
+    let baseline: [str: (f64, f64)] = match Cli::get_opt(parsed, "compare") {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
@@ -388,7 +387,7 @@ pkg fn run_compare_cli(
         out
     }
 
-    if let Some(json_out) = Cli::get_opt(ref parsed, "json") {
+    if let Some(json_out) = Cli::get_opt(parsed, "json") {
         let payload = compare_records_to_json(records)
         match Common::write_json_file(json_out, payload) {
             Ok() -> Io::println("Saved JSON report to {json_out}")

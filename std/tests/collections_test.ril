@@ -62,8 +62,20 @@ fn numeric_and_math_helpers() -> () {
         check_eq(Numeric::parse_int("42"), Some(42), "pos")
         check_eq(Numeric::parse_int("-98765432101234567890"), Some(-98765432101234567890), "bigint")
         check_eq(Numeric::parse_int("not-a-num"), None, "invalid")
+        check_eq(Numeric::parse_int("1_000"), None, "reject-underscore")
+        check_eq(Numeric::parse_int("+42"), Some(42), "plus-sign")
         check_eq(Numeric::parse_int_radix("deadbeef", 16), Some(0xdeadbeef), "hex")
         check_eq(Numeric::parse_int_radix("-1011", 2), Some(-11), "bin")
+        check_eq(
+            Numeric::format_int_radix(-98765432101234567890, 16),
+            "-55aa54d36e20c6ad2",
+            "bigint-hex",
+        )
+        check_eq(
+            Numeric::parse_int_radix("-55aa54d36e20c6ad2", 16),
+            Some(-98765432101234567890),
+            "bigint-hex-roundtrip",
+        )
         check_eq(Numeric::clamp(15, 0, 10), 10, "clamp-hi")
         check_eq(Numeric::clamp(-3, 0, 10), 0, "clamp-lo")
     }
@@ -138,6 +150,26 @@ fn set_map_and_array_gap_fill_combinators() -> () {
     assert(!(s |> Set::any(\x -> x == 9)))
     assert(s |> Set::all(\x -> x > 0))
     assert(!(s |> Set::all(\x -> x < 5)))
+
+    let mut trunc_xs = [1, 2, 3, 4, 5]
+    Array::truncate(mut trunc_xs, 3)
+    eq(ref trunc_xs, [1, 2, 3])
+    Array::truncate(mut trunc_xs, 10)
+    eq(ref trunc_xs, [1, 2, 3])
+
+    let mut floats: []f64 = [3.0, 0.0 / 0.0, -1.5, 0.0, 2.0]
+    Array::sort(mut floats)
+    eq(floats[0], -1.5)
+    eq(floats[1], 0.0)
+    eq(floats[2], 2.0)
+    eq(floats[3], 3.0)
+    assert(Math::is_nan(floats[4]))
+
+    let mut bigs = [1000000000000000000000002, -5, 1000000000000000000000001, 42]
+    Array::sort(mut bigs)
+    eq(ref bigs, [-5, 42, 1000000000000000000000001, 1000000000000000000000002])
+    Array::reverse(mut bigs)
+    eq(ref bigs, [1000000000000000000000002, 1000000000000000000000001, 42, -5])
     var sum = 0
     s |> Set::each \x -> { sum += x }
     eq(sum, 15)

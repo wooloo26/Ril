@@ -54,7 +54,7 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
-        if b._?[k] != None {
+        if in(k, b) {
             m[k] = ()
         }
     }
@@ -65,7 +65,7 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
-        if b._?[k] == None {
+        if !in(k, b) {
             m[k] = ()
         }
     }
@@ -76,12 +76,12 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
-        if b._?[k] == None {
+        if !in(k, b) {
             m[k] = ()
         }
     }
     recur in(let k, b) {
-        if a._?[k] == None {
+        if !in(k, a) {
             m[k] = ()
         }
     }
@@ -93,29 +93,21 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) > len(b) {
         return false
     }
-    let ka = Map::keys(a._)
-    recur 0..len(ka) as i {
-        if b._?[ka[i]] == None {
-            false
-        } else {
-            recur(i + 1)
+    recur in(let k, a) {
+        if !in(k, b) {
+            return false
         }
-    } else {
-        true
     }
+    true
 }
 
 fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
-    let ks = Map::keys(small._)
-    recur 0..len(ks) as i {
-        if big._?[ks[i]] != None {
-            false
-        } else {
-            recur(i + 1)
+    recur in(let k, small) {
+        if in(k, big) {
+            return false
         }
-    } else {
-        true
     }
+    true
 }
 
 -- Reports whether `a` and `b` share no elements.

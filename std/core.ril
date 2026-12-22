@@ -204,10 +204,6 @@ pub sub Ctl {
 -- with `E0831`) and never completes normally.
 pub fn panic(message: str) -> never
 
--- Package-internal primitive building `bytes` from byte integers (`0..=255`),
--- shared by `std/bytes` and `std/string` without introducing a module cycle.
-pkg fn bytes_from_array(via values: []int) -> new ?bytes |> SameLen<values>
-
 -- Integer range traversal combinators implemented via tail-recursive `recur`.
 pub sub Range {
     -- Calls `f(i)` for each integer `i` in `lo..hi` (`lo <= i < hi`) in ascending order.

@@ -17,13 +17,13 @@ pub let type Command(.{
 })
 
 -- Captured result of a completed subprocess.
-pub type Output = .{
+pub let type Output(.{
     status: int,
     signal: ?int,
     timed_out: bool,
     stdout: bytes,
     stderr: bytes,
-}
+})
 
 fn run_raw(
     program: str,
@@ -53,13 +53,9 @@ fn try_wait_raw(handle: int) @io -> new !<?(int, ?int, bool, bytes, bytes), str>
 
 fn kill_raw(handle: int) @io -> new !<(), str>
 
-fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> new Output {
-    let (status, raw_sig, timed_out, stdout, stderr) = raw
-    let signal = match raw_sig {
-        Some(s) -> Some(s)
-        None -> None
-    }
-    Output.{ status, signal, timed_out, stdout, stderr }
+fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
+    let (status, signal, timed_out, stdout, stderr) = raw
+    Output::(.{ status, signal, timed_out, stdout, stderr })
 }
 
 fn run_host(cmd: Command) @io -> new !<Output, str> {
@@ -91,17 +87,17 @@ pub fn run_args(program: str, args: []str) @Runner -> new !<Output, str> {
 }
 
 -- Reports whether `out` completed normally with exit code `0`.
-pub fn is_ok(via out: Output) -> bool {
+pub fn is_ok(out: Output) -> bool {
     !out.timed_out && out.signal == None && out.status == 0
 }
 
 -- Decodes `out.stdout` as UTF-8, returning `""` on invalid UTF-8.
-pub fn stdout_text(via out: Output) -> str {
+pub fn stdout_text(out: Output) -> str {
     String::decode_utf8(out.stdout) ?? ""
 }
 
 -- Decodes `out.stderr` as UTF-8, returning `""` on invalid UTF-8.
-pub fn stderr_text(via out: Output) -> str {
+pub fn stderr_text(out: Output) -> str {
     String::decode_utf8(out.stderr) ?? ""
 }
 

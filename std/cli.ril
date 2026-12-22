@@ -2,6 +2,7 @@
 
 use std/array
 use std/core::(Err, Nat, None, Ok, Some, len)
+use std/prelude::clone
 use std/set
 use std/string
 
@@ -13,33 +14,29 @@ pub let type Spec(.{
 })
 
 -- Parsed command-line arguments returned by `Cli::parse`.
-pub type Parsed = .{
+pub let type Parsed(.{
     flags: Set<str>,
     options: [str: str],
     multi: [str: []str],
     positionals: []str,
-}
+})
 
 -- Reports whether boolean flag `name` (without leading `--`) was present in `p`.
-pub fn has_flag(via p: Parsed, name: str) -> bool {
+pub fn has_flag(p: Parsed, name: str) -> bool {
     in(name, p.flags)
 }
 
 -- Returns the single value for option `name`, or `None`.
-pub fn get_opt(via p: Parsed, name: str) -> new ?str {
-    match p.options?[name] {
-        Some(v) -> Some(v)
-        None -> None
-    }
+pub fn get_opt(p: Parsed, name: str) -> new ?str {
+    p.options?[name]
 }
 
 -- Returns all values recorded for repeatable option `name`.
-pub fn get_multi(via p: Parsed, name: str) -> new []str {
-    let mut out: []str = []
-    if let Some(xs) = p.multi?[name] {
-        Array::extend(mut out, xs)
+pub fn get_multi(p: Parsed, name: str) -> new []str {
+    match p.multi?[name] {
+        Some(xs) -> clone(xs)
+        None -> []
     }
-    out
 }
 
 type ParseState = .{
@@ -55,7 +52,7 @@ pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
     let opt_set = Set::from_array(spec.options)
     let multi_set = Set::from_array(spec.multi_options)
 
-    let frozen: Parsed = {
+    let frozen: Parsed._ = {
         let mut state = ParseState.{
             flags: Set::empty<str>(),
             options: [:],
@@ -156,5 +153,5 @@ pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
             Err("unknown option '-{short}'")
         }
     }
-    Ok(frozen)
+    Ok(Parsed::(frozen))
 }

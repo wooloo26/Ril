@@ -6,6 +6,7 @@ use std/core
 use std/core::(Err, None, Ok, Some)
 use std/map
 use std/path
+use std/prelude::clone
 use std/results
 use std/set
 use std/set::Set
@@ -20,15 +21,15 @@ pub type FileKind {
 }
 
 -- Directory entry returned by `Fs::read_dir`.
-pub type DirEntry = .{ name: str, kind: FileKind }
+pub let type DirEntry(.{ name: str, kind: FileKind })
 
 -- File metadata returned by `Fs::metadata`.
-pub type Metadata = .{
+pub let type Metadata(.{
     kind: FileKind,
     size: int,
     readonly: bool,
     modified_ms: int,
-}
+})
 
 fn read_bytes_raw(path: str) @io -> new !<bytes, str>
 
@@ -63,19 +64,19 @@ fn read_dir_host(path: str) @io -> new !<[]DirEntry, str> {
     let raw = read_dir_raw(path)?
     let mut out: []DirEntry = []
     recur in(let (name, tag), raw) {
-        Array::push(mut out, DirEntry.{ name, kind: decode_kind(tag) })
+        Array::push(mut out, DirEntry::(.{ name, kind: decode_kind(tag) }))
     }
     Ok(out)
 }
 
 fn metadata_host(path: str) @io -> new !<Metadata, str> {
     let (tag, size, readonly, modified_ms) = metadata_raw(path)?
-    Ok(Metadata.{
+    Ok(Metadata::(.{
         kind: decode_kind(tag),
         size,
         readonly,
         modified_ms,
-    })
+    }))
 }
 
 -- Read-only filesystem capability effect.
@@ -356,11 +357,7 @@ pub fn memory_fs(initial: [str: bytes]) &capture -> new MemoryFs {
     }
 where
     fn mem_snapshot() &up(ref store) -> new [str: bytes] {
-        let mut final_files: [str: bytes] = [:]
-        recur in(let (k, v), ref store) {
-            Map::insert(mut final_files, k, v)
-        }
-        final_files
+        clone(ref store)
     }
 
     fn mem_read_bytes(p: str) &up(ref store) -> new !<bytes, str> {
@@ -391,7 +388,7 @@ where
                 }
                 if !in(name, seen) {
                     Set::insert(mut seen, name)
-                    Array::push(mut entries, DirEntry.{ name, kind })
+                    Array::push(mut entries, DirEntry::(.{ name, kind }))
                 }
             }
         }
@@ -402,26 +399,25 @@ where
         let norm = Path::normalize(p)
         match store?[norm] {
             Some(data) ->
-                Ok(Metadata.{
+                Ok(Metadata::(.{
                     kind: FileKind::File,
                     size: Core::len(data),
                     readonly: false,
                     modified_ms: 0,
-                })
+                }))
             None -> {
                 let prefix = dir_prefix(norm)
-                let ks = Map::keys(ref store)
-                let has_child = Array::any(ks, \k -> String::starts_with(k, prefix))
-                if has_child {
-                    Ok(Metadata.{
-                        kind: FileKind::Dir,
-                        size: 0,
-                        readonly: false,
-                        modified_ms: 0,
-                    })
-                } else {
-                    Err("not found: {p}")
+                recur in(let (k, _), ref store) {
+                    if String::starts_with(k, prefix) {
+                        return Ok(Metadata::(.{
+                            kind: FileKind::Dir,
+                            size: 0,
+                            readonly: false,
+                            modified_ms: 0,
+                        }))
+                    }
                 }
+                Err("not found: {p}")
             }
         }
     }

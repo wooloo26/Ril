@@ -533,7 +533,11 @@ impl<'a> Builder<'_, 'a> {
             Instruction::IntBinOp { op, .. } => op.result_ty(),
             Instruction::IntUnaryOp { .. } | Instruction::StackLoad(_) => MirTy::Any,
             Instruction::RuntimeCall { op, .. } => match op {
-                RuntimeOp::IsTagId => MirTy::Bool,
+                RuntimeOp::IsTagId
+                | RuntimeOp::StrStartsWith
+                | RuntimeOp::StrEndsWith
+                | RuntimeOp::StrContains
+                | RuntimeOp::BytesMatchesAt => MirTy::Bool,
                 RuntimeOp::F64Literal => MirTy::F64,
                 RuntimeOp::F64RemRaw => MirTy::RawF64,
                 RuntimeOp::ArrayNew | RuntimeOp::F64ArrayNew => MirTy::Array,

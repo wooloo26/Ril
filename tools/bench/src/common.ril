@@ -101,8 +101,8 @@ pkg fn run_timed_cmd(
     let warmup_count = if warmup < 0 { 0 } else { warmup }
     recur in(let _, 0..warmup_count) {
         let warm_out = Process::run_args(program, args)?
-        if !Process::is_ok(ref warm_out) {
-            let err_text = Process::stderr_text(ref warm_out)
+        if !Process::is_ok(warm_out) {
+            let err_text = Process::stderr_text(warm_out)
             return Err("benchmark {label} failed in warmup (exit {warm_out.status}): {err_text}")
         }
     }
@@ -113,8 +113,8 @@ pkg fn run_timed_cmd(
         let rt0 = Time::now_ns()
         let run_out = Process::run_args(program, args)?
         let rt1 = Time::now_ns()
-        if !Process::is_ok(ref run_out) {
-            let err_text = Process::stderr_text(ref run_out)
+        if !Process::is_ok(run_out) {
+            let err_text = Process::stderr_text(run_out)
             return Err("benchmark {label} failed (exit {run_out.status}): {err_text}")
         }
         Array::push(mut samples, rt1 - rt0)
@@ -126,11 +126,11 @@ pkg fn run_timed_cmd(
 pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> new !<?GcReport, str> {
     let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
     let stats_out = Process::run(stats_cmd)?
-    if !Process::is_ok(ref stats_out) {
-        let err_text = Process::stderr_text(ref stats_out)
+    if !Process::is_ok(stats_out) {
+        let err_text = Process::stderr_text(stats_out)
         return Err("benchmark {label} failed in gc-stats run: {err_text}")
     }
-    Ok(parse_gc_stats(Process::stderr_text(ref stats_out)))
+    Ok(parse_gc_stats(Process::stderr_text(stats_out)))
 }
 
 pkg fn build_ril_bench(
@@ -150,8 +150,8 @@ pkg fn build_ril_bench(
     let t0 = Time::now_ns()
     let build_out = Process::run_args(ril_bin, frozen_args)?
     let t1 = Time::now_ns()
-    if !Process::is_ok(ref build_out) {
-        let err_text = Process::stderr_text(ref build_out)
+    if !Process::is_ok(build_out) {
+        let err_text = Process::stderr_text(build_out)
         return Err("failed to compile {bench_file}: {err_text}")
     }
     Ok(ns_to_ms(t1 - t0))

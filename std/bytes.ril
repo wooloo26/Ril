@@ -1,4 +1,4 @@
--- Standard Bytes module: minimal byte primitives plus self-hosted Ril helpers.
+-- Standard Bytes module: native byte primitives, incremental builder, and cursor helpers.
 
 use std/array
 use std/core::(
@@ -11,15 +11,12 @@ use std/core::(
     SameLen,
     Some,
     WithinLen,
-    bytes_from_array,
     len,
 )
 use std/string
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
-pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values> {
-    bytes_from_array(values)
-}
+pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values>
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
@@ -41,15 +38,7 @@ pub fn concat(a: bytes, b: bytes) -> bytes {
 }
 
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
-pub fn concat_all(via parts: []bytes) -> bytes {
-    let mut out: []int = []
-    recur in(let chunk, parts) {
-        recur in(let b, chunk) {
-            Array::push(mut out, b)
-        }
-    }
-    from_array(ref out) ?? bytes""
-}
+pub fn concat_all(via parts: []bytes) -> bytes
 
 -- Static postcondition on a `bool` result asserting `needle` fits in `data` starting at `offset`.
 pub type ImpliesSliceFit = \ok: bool, data: bytes, offset: int, needle: bytes ->
@@ -60,30 +49,10 @@ pub fn matches_at(
     data: bytes,
     offset: int,
     needle: bytes,
-) -> bool |> ImpliesSliceFit<data, offset, needle> {
-    let n = len(data)
-    let m = len(needle)
-    if offset < 0 || offset + m > n {
-        return false
-    }
-    recur 0..m as k {
-        if data[offset + k] != needle[k] {
-            false
-        } else {
-            recur(k + 1)
-        }
-    } else {
-        true
-    }
-}
+) -> bool |> ImpliesSliceFit<data, offset, needle>
 
 -- Decodes the byte slice `data?[lo..hi]` as UTF-8, returning `""` if out of bounds or invalid UTF-8.
-pub fn slice_utf8(data: bytes, lo: int, hi: int) -> str {
-    match data?[lo..hi] {
-        Some(chunk) -> String::decode_utf8(chunk) ?? ""
-        None -> ""
-    }
-}
+pub fn slice_utf8(data: bytes, lo: int, hi: int) -> str
 
 -- Reports whether `data` begins with `prefix`.
 pub fn starts_with(data: bytes, prefix: bytes) -> bool |> ImpliesAtLeastLen<data, prefix> {
@@ -125,42 +94,10 @@ pub type SliceFitAt = \idx: int, data: bytes, needle: bytes ->
     0 <= idx && idx + Len<needle> <= Len<data>
 
 -- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
-pub fn index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle> {
-    let n = len(data)
-    let m = len(needle)
-    if m > n {
-        return None
-    }
-    recur 0..=(n - m) as i {
-        if matches_at(data, i, needle) {
-            Some(i)
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        None
-    }
-}
+pub fn index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle>
 
 -- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
-pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle> {
-    let n = len(data)
-    let m = len(needle)
-    if m > n {
-        return None
-    }
-    recur (n - m) as i {
-        if i >= 0 && i + m <= n {
-            if matches_at(data, i, needle) {
-                Some(i)
-            } else {
-                recur(i - 1)
-            }
-        } else {
-            None
-        }
-    }
-}
+pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle>
 
 -- Reports whether `needle` occurs anywhere inside `data`.
 pub fn contains(data: bytes, needle: bytes) -> bool |> ImpliesAtLeastLen<data, needle> {
@@ -170,57 +107,35 @@ pub fn contains(data: bytes, needle: bytes) -> bool |> ImpliesAtLeastLen<data, n
     index_of(data, needle) != None
 }
 
-fn hex_nibble(n: int) -> int {
-    if n < 10 {
-        '0' + n
-    } else {
-        'a' + (n - 10)
-    }
-}
-
-fn parse_hex_nibble(b: int) -> new ?int {
-    match b {
-        '0'..='9' -> Some(b - '0')
-        'A'..='F' -> Some(b - 'A' + 10)
-        'a'..='f' -> Some(b - 'a' + 10)
-        _ -> None
-    }
-}
-
 -- Encodes `data` into a lowercase hexadecimal `str` (`2 * len(data)` ASCII characters).
-pub fn to_hex(data: bytes) -> str {
-    let mut out: []int = []
-    recur in(let b, data) {
-        Array::push(mut out, hex_nibble((b >> 4) & 0xF))
-        Array::push(mut out, hex_nibble(b & 0xF))
-    }
-    String::decode_utf8(from_array(ref out) ?? bytes"") ?? ""
-}
+pub fn to_hex(data: bytes) -> str
 
 -- Decodes an even-length hexadecimal string into raw `bytes`, ignoring ASCII whitespace.
-pub fn from_hex(hex: str) -> new ?bytes {
-    let raw = String::encode_utf8(hex)
-    let mut out: []int = []
-    let pending = recur 0..len(raw) as i, -1 as hi {
-        let b = raw[i]
-        if b == ' ' || in(b, '\t'..='\r') {
-            recur(i + 1, hi)
-        }
-        let Some(v) = parse_hex_nibble(b) else {
-            return None
-        }
-        if hi < 0 {
-            recur(i + 1, v)
-        }
-        Array::push(mut out, (hi << 4) | v)
-        recur(i + 1, -1)
-    } else {
-        hi
+pub fn from_hex(hex: str) -> new ?bytes
+
+-- Mutable incremental byte buffer backed by a chunk list (`sub`-sealed).
+pub type Builder(sub .{ mut chunks: []bytes })
+
+-- Creates an empty `Bytes::Builder`.
+pub fn builder() -> new Builder {
+    Builder::(.{ chunks: [] })
+}
+
+-- Appends `chunk` to `b`.
+pub fn push(mut b: Builder, chunk: bytes) -> () {
+    Array::push(mut b.chunks, chunk)
+}
+
+-- Appends a single byte (`0..=255`) to `b`.
+pub fn push_byte(mut b: Builder, byte |> 0..=255) -> () {
+    if let Some(chunk) = from_array([byte]) {
+        Array::push(mut b.chunks, chunk)
     }
-    if pending >= 0 {
-        return None
-    }
-    from_array(ref out)
+}
+
+-- Materializes all pushed chunks in `b` into a single `bytes` value.
+pub fn finish(via b: Builder) -> bytes {
+    concat_all(ref b.chunks)
 }
 
 -- Mutable byte-stream cursor (`SharedObject`) with a `sub`-sealed mutable offset
@@ -383,4 +298,23 @@ pub fn take_until_utf8(mut c: Cursor, target: int) -> str {
     let start = c.pos
     skip_until_byte(mut c, target)
     slice_utf8(c.data, start, c.pos)
+}
+
+-- Consumes and returns all remaining bytes from `c.pos` to EOF.
+pub fn take_rest(mut c: Cursor) -> bytes {
+    let start = c.pos
+    let total = len(c.data)
+    c.pos = total
+    c.data[start..total]
+}
+
+-- Consumes and returns exactly `count` bytes from `c`, or `None` if fewer bytes remain.
+pub fn take_exact(mut c: Cursor, count: int) -> new ?bytes {
+    let start = c.pos
+    if count < 0 || start + count > len(c.data) {
+        return None
+    }
+    let end = start + count
+    c.pos = end
+    Some(c.data[start..end])
 }

@@ -148,13 +148,13 @@ fn main() @io -> () {
             Process::exit(2)
         }
     }
-    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println("Usage: spec_audit [--root DIR] [--json] [--no-std-docs]")
         return ()
     }
-    let root = Cli::get_opt(ref parsed, "root") ?? "."
-    let json_mode = Cli::has_flag(ref parsed, "json")
-    let check_std_docs = !Cli::has_flag(ref parsed, "no-std-docs")
+    let root = Cli::get_opt(parsed, "root") ?? "."
+    let json_mode = Cli::has_flag(parsed, "json")
+    let check_std_docs = !Cli::has_flag(parsed, "no-std-docs")
 
     match run_audit(root, json_mode, check_std_docs) {
         Ok(ok) -> {

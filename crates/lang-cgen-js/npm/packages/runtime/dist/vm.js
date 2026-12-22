@@ -494,6 +494,22 @@ export function runAsync(rt, fn, env, args) {
         pump({ u: false, v: undefined });
     });
 }
+// --- Helpers for String & Bytes runtime ops ---
+const UNICODE_WS_START = /^[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/;
+const UNICODE_WS_END = /[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/;
+const HEX_DIGITS = "0123456789abcdef";
+function utf16ToScalarOffset(rs, utf16Idx) {
+    const cps = $codePoints(rs);
+    if (cps.length === rs.s.length)
+        return utf16Idx;
+    let scalars = 0;
+    for (let i = 0; i < utf16Idx;) {
+        const code = rs.s.codePointAt(i);
+        i += code > 0xffff ? 2 : 1;
+        scalars++;
+    }
+    return scalars;
+}
 export const $ops = {
     $UNIT,
     $NONE,
@@ -574,6 +590,105 @@ export const $ops = {
     strEndsWith(_rt, s, p) {
         return $unwrapDraft(s).s.endsWith($unwrapDraft(p).s);
     },
+    strContains(_rt, s, n) {
+        return $unwrapDraft(s).s.includes($unwrapDraft(n).s);
+    },
+    strIndexOf(_rt, s, n) {
+        const rs = $unwrapDraft(s);
+        const ns = $unwrapDraft(n).s;
+        const u = rs.s.indexOf(ns);
+        if (u < 0)
+            return $NONE;
+        return $some(BigInt(utf16ToScalarOffset(rs, u)));
+    },
+    strLastIndexOf(_rt, s, n) {
+        const rs = $unwrapDraft(s);
+        const ns = $unwrapDraft(n).s;
+        if (ns.length === 0)
+            return $some(BigInt($codePoints(rs).length));
+        const u = rs.s.lastIndexOf(ns);
+        if (u < 0)
+            return $NONE;
+        return $some(BigInt(utf16ToScalarOffset(rs, u)));
+    },
+    strTrim(_rt, s) {
+        const raw = $unwrapDraft(s).s;
+        const t = raw.replace(UNICODE_WS_START, "").replace(UNICODE_WS_END, "");
+        return t.length === raw.length ? $unwrapDraft(s) : $mkStr(t);
+    },
+    strTrimStart(_rt, s) {
+        const raw = $unwrapDraft(s).s;
+        const t = raw.replace(UNICODE_WS_START, "");
+        return t.length === raw.length ? $unwrapDraft(s) : $mkStr(t);
+    },
+    strTrimEnd(_rt, s) {
+        const raw = $unwrapDraft(s).s;
+        const t = raw.replace(UNICODE_WS_END, "");
+        return t.length === raw.length ? $unwrapDraft(s) : $mkStr(t);
+    },
+    strSplit(_rt, s, sep) {
+        const raw = $unwrapDraft(s).s;
+        const delim = $unwrapDraft(sep).s;
+        if (delim.length === 0) {
+            const out = [$mkStr("")];
+            for (const ch of raw)
+                out.push($mkStr(ch));
+            out.push($mkStr(""));
+            return $mkArr(out);
+        }
+        return $mkArr(raw.split(delim).map($mkStr));
+    },
+    strReplace(_rt, s, from, to) {
+        const raw = $unwrapDraft(s).s;
+        const needle = $unwrapDraft(from).s;
+        const repl = $unwrapDraft(to).s;
+        if (needle.length === 0) {
+            return $mkStr(["", ...Array.from(raw), ""].join(repl));
+        }
+        return $mkStr(raw.split(needle).join(repl));
+    },
+    strJoin(_rt, arr, sep) {
+        const a = $unwrapDraft(arr);
+        const delim = $unwrapDraft(sep).s;
+        return $mkStr(a.e.map((x) => $unwrapDraft(x).s).join(delim));
+    },
+    strRepeat(rt, s, count) {
+        const rs = $unwrapDraft(s);
+        const n = Number(count);
+        if (!Number.isSafeInteger(n) || n < 0) {
+            rt.raise("String::repeat count out of range");
+            return $mkStr("");
+        }
+        if (n === 0 || rs.s.length === 0)
+            return $mkStr("");
+        if (n === 1)
+            return rs;
+        return $mkStr(rs.s.repeat(n));
+    },
+    strToAsciiLower(_rt, s) {
+        const raw = $unwrapDraft(s).s;
+        return $mkStr(raw.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+    },
+    strToAsciiUpper(_rt, s) {
+        const raw = $unwrapDraft(s).s;
+        return $mkStr(raw.replace(/[a-z]/g, (c) => c.toUpperCase()));
+    },
+    strScalars(_rt, s) {
+        const cps = $codePoints($unwrapDraft(s));
+        return $mkArr(cps.map((cp) => BigInt(cp)));
+    },
+    strFromScalars(_rt, arr) {
+        const a = $unwrapDraft(arr);
+        const parts = [];
+        for (let i = 0; i < a.e.length; i++) {
+            const cp = a.e[i];
+            if (typeof cp !== "bigint" || cp < 0n || cp > 0x10ffffn || (cp >= 0xd800n && cp <= 0xdfffn)) {
+                return $NONE;
+            }
+            parts.push(String.fromCodePoint(Number(cp)));
+        }
+        return $some($mkStr(parts.join("")));
+    },
     strAt(rt, s, i) {
         const cps = $codePoints($unwrapDraft(s));
         const idx = Number(i);
@@ -593,6 +708,187 @@ export const $ops = {
             out[i] = Number(b);
         }
         return $some($mkBytes(out));
+    },
+    bytesConcatAll(_rt, arr) {
+        const a = $unwrapDraft(arr);
+        let total = 0;
+        for (let i = 0; i < a.e.length; i++) {
+            total += $unwrapDraft(a.e[i]).b.length;
+        }
+        const out = new Uint8Array(total);
+        let pos = 0;
+        for (let i = 0; i < a.e.length; i++) {
+            const chunk = $unwrapDraft(a.e[i]).b;
+            out.set(chunk, pos);
+            pos += chunk.length;
+        }
+        return $mkBytes(out);
+    },
+    bytesMatchesAt(_rt, data, offset, needle) {
+        const hay = $unwrapDraft(data).b;
+        const pat = $unwrapDraft(needle).b;
+        const off = Number(offset);
+        if (!Number.isSafeInteger(off) || off < 0 || off + pat.length > hay.length)
+            return false;
+        for (let i = 0; i < pat.length; i++) {
+            if (hay[off + i] !== pat[i])
+                return false;
+        }
+        return true;
+    },
+    bytesIndexOf(_rt, data, needle) {
+        const hay = $unwrapDraft(data).b;
+        const pat = $unwrapDraft(needle).b;
+        if (pat.length === 0)
+            return $some(0n);
+        if (pat.length > hay.length)
+            return $NONE;
+        const first = pat[0];
+        const limit = hay.length - pat.length;
+        for (let i = 0; i <= limit;) {
+            const hit = hay.indexOf(first, i);
+            if (hit < 0 || hit > limit)
+                return $NONE;
+            let ok = true;
+            for (let j = 1; j < pat.length; j++) {
+                if (hay[hit + j] !== pat[j]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+                return $some(BigInt(hit));
+            i = hit + 1;
+        }
+        return $NONE;
+    },
+    bytesLastIndexOf(_rt, data, needle) {
+        const hay = $unwrapDraft(data).b;
+        const pat = $unwrapDraft(needle).b;
+        if (pat.length === 0)
+            return $some(BigInt(hay.length));
+        if (pat.length > hay.length)
+            return $NONE;
+        const first = pat[0];
+        for (let i = hay.length - pat.length; i >= 0;) {
+            const hit = hay.lastIndexOf(first, i);
+            if (hit < 0)
+                return $NONE;
+            let ok = true;
+            for (let j = 1; j < pat.length; j++) {
+                if (hay[hit + j] !== pat[j]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+                return $some(BigInt(hit));
+            i = hit - 1;
+        }
+        return $NONE;
+    },
+    bytesSliceUtf8(_rt, data, lo, hi) {
+        const hay = $unwrapDraft(data).b;
+        const start = Number(lo);
+        const end = Number(hi);
+        if (!Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start < 0 ||
+            start > end ||
+            end > hay.length) {
+            return $mkStr("");
+        }
+        const decoded = $decodeUtf8($mkBytes(hay.subarray(start, end)));
+        return decoded.f.length === 1 ? decoded.f[0] : $mkStr("");
+    },
+    bytesToHex(_rt, data) {
+        const raw = $unwrapDraft(data).b;
+        let out = "";
+        for (let i = 0; i < raw.length; i++) {
+            const b = raw[i];
+            out += HEX_DIGITS[b >> 4] + HEX_DIGITS[b & 0xf];
+        }
+        return $mkStr(out);
+    },
+    bytesFromHex(_rt, hex) {
+        const raw = $unwrapDraft(hex).s;
+        const out = [];
+        let hi = -1;
+        for (let i = 0; i < raw.length; i++) {
+            const c = raw.charCodeAt(i);
+            if (c === 0x20 || (c >= 0x09 && c <= 0x0d))
+                continue;
+            let v = -1;
+            if (c >= 0x30 && c <= 0x39)
+                v = c - 0x30;
+            else if (c >= 0x41 && c <= 0x46)
+                v = c - 0x41 + 10;
+            else if (c >= 0x61 && c <= 0x66)
+                v = c - 0x61 + 10;
+            else
+                return $NONE;
+            if (hi < 0)
+                hi = v;
+            else {
+                out.push((hi << 4) | v);
+                hi = -1;
+            }
+        }
+        if (hi >= 0)
+            return $NONE;
+        return $some($mkBytes(new Uint8Array(out)));
+    },
+    parseIntRadix(rt, text, radix) {
+        const r = Number(radix);
+        if (!Number.isSafeInteger(r) || r < 2 || r > 36) {
+            rt.raise("Numeric::parse_int_radix invalid radix");
+            return $NONE;
+        }
+        const raw = $unwrapDraft(text).s;
+        if (raw.length === 0)
+            return $NONE;
+        let idx = 0;
+        let neg = false;
+        const first = raw.charCodeAt(0);
+        if (first === 0x2d) {
+            neg = true;
+            idx = 1;
+        }
+        else if (first === 0x2b) {
+            idx = 1;
+        }
+        if (idx >= raw.length)
+            return $NONE;
+        let acc = 0n;
+        while (idx < raw.length) {
+            let chunk = 0;
+            let mult = 1;
+            const end = Math.min(raw.length, idx + 9);
+            for (; idx < end; idx++) {
+                const c = raw.charCodeAt(idx);
+                let d = -1;
+                if (c >= 0x30 && c <= 0x39)
+                    d = c - 0x30;
+                else if (c >= 0x41 && c <= 0x5a)
+                    d = c - 0x41 + 10;
+                else if (c >= 0x61 && c <= 0x7a)
+                    d = c - 0x61 + 10;
+                if (d < 0 || d >= r)
+                    return $NONE;
+                chunk = chunk * r + d;
+                mult *= r;
+            }
+            acc = acc * BigInt(mult) + BigInt(chunk);
+        }
+        return $some(neg ? -acc : acc);
+    },
+    formatIntRadix(rt, value, radix) {
+        const r = Number(radix);
+        if (!Number.isSafeInteger(r) || r < 2 || r > 36) {
+            rt.raise("Numeric::format_int_radix invalid radix");
+            return $mkStr("");
+        }
+        return $mkStr(value.toString(r));
     },
     arrayGet(rt, arr, idx) {
         const a = $unwrapDraft(arr);
@@ -633,6 +929,32 @@ export const $ops = {
         const tmp = a.e[ia];
         a.e[ia] = a.e[ib];
         a.e[ib] = tmp;
+        return $UNIT;
+    },
+    arrayReverse(_rt, arr) {
+        const a = $unwrapDraft(arr);
+        a.e.reverse();
+        return $UNIT;
+    },
+    arraySort(rt, arr) {
+        const a = $unwrapDraft(arr);
+        if (a.e.length <= 1)
+            return $UNIT;
+        a.e.sort((x, y) => {
+            if (typeof x === "number" && typeof y === "number") {
+                const xn = Number.isNaN(x);
+                const yn = Number.isNaN(y);
+                if (xn && yn)
+                    return 0;
+                if (xn)
+                    return 1;
+                if (yn)
+                    return -1;
+                return x < y ? -1 : x > y ? 1 : 0;
+            }
+            const c = $cmp(rt, x, y);
+            return Number.isNaN(c) ? 0 : c;
+        });
         return $UNIT;
     },
     recordGet(rt, rec, idx) {

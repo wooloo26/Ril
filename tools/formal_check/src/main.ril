@@ -25,12 +25,12 @@ fn main() @io -> () {
             Process::exit(2)
         }
     }
-    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println("Usage: formal_check [--formal-dir DIR]")
         return ()
     }
     let cwd = Env::current_dir() |> Results::unwrap_or(".")
-    let formal_dir = Cli::get_opt(ref parsed, "formal-dir") ?? Audit::find_formal_dir(cwd)
+    let formal_dir = Cli::get_opt(parsed, "formal-dir") ?? Audit::find_formal_dir(cwd)
 
     let td = match Fs::temp_dir("formal_check_") {
         Ok(d) -> d

@@ -119,6 +119,39 @@ crate::__define_runtime_functions! {
         let item = parsed.map(|v| rt.gc.alloc_f64(v.to_bits()));
         text::option(&mut rt.gc, item)
     }
+    fn lrt_parse_int_radix(rt, text: Value, radix: Value) -> Value {
+        let Some(r) = rt.gc.integer(radix).and_then(|v| v.to_u32()) else {
+            return rt.checked(Err("Numeric::parse_int_radix invalid radix"));
+        };
+        if !(2..=36).contains(&r) {
+            return rt.checked(Err("Numeric::parse_int_radix radix out of range"));
+        }
+        let parsed = match borrow_str(rt, text) {
+            Some(s) => parse_int_radix_str(s, r),
+            None => return rt.checked(Err("Numeric::parse_int_radix requires str")),
+        };
+        let item = parsed.map(|num| match num {
+            ParsedInt::Small(n) => rt.gc.int_i64(n),
+            ParsedInt::Big(b) => rt.gc.int(b).into(),
+        });
+        text::option(&mut rt.gc, item)
+    }
+    fn lrt_format_int_radix(rt, value: Value, radix: Value) -> Value {
+        let Some(r) = rt.gc.integer(radix).and_then(|v| v.to_u32()) else {
+            return rt.checked(Err("Numeric::format_int_radix invalid radix"));
+        };
+        if !(2..=36).contains(&r) {
+            return rt.checked(Err("Numeric::format_int_radix radix out of range"));
+        }
+        let formatted = if let Some(n) = value.small_int() {
+            format_i64_radix(n, r)
+        } else if let Some(ObjRef::Int(big)) = rt.gc.object(value) {
+            big.to_str_radix(r)
+        } else {
+            return rt.checked(Err("Numeric::format_int_radix requires int"));
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(formatted)))
+    }
     fn lrt_math_floor(rt, value: Value) -> Value { math_unary(rt, value, f64::floor) }
     fn lrt_math_ceil(rt, value: Value) -> Value { math_unary(rt, value, f64::ceil) }
     fn lrt_math_round(rt, value: Value) -> Value { math_unary(rt, value, f64::round) }
@@ -188,6 +221,7 @@ crate::__define_runtime_functions! {
         }
     }
     fn lrt_concat_many(rt, parts: Value) -> Value {
+        let parts = rt.gc.draft_read(parts).unwrap_or(parts);
         let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {
             rt.raise("lrt_concat_many requires an array");
             return Value::UNIT;
@@ -224,6 +258,197 @@ crate::__define_runtime_functions! {
         };
         rt.checked(test)
     }
+    fn lrt_str_contains(rt, value: Value, needle: Value) -> Value {
+        let test = match (borrow_str(rt, value), borrow_str(rt, needle)) {
+            (Some(text), Some(needle)) => Ok(Value::boolean(text.contains(needle))),
+            _ => Err("expected str"),
+        };
+        rt.checked(test)
+    }
+    fn lrt_str_index_of(rt, value: Value, needle: Value) -> Value {
+        let found = match (rt.gc.object(value), borrow_str(rt, needle)) {
+            (Some(ObjRef::Str(text)), Some(needle)) => text.as_str().find(needle).map(|byte_idx| {
+                if text.is_ascii() {
+                    byte_idx
+                } else {
+                    text.as_str()
+                        .get(..byte_idx)
+                        .map_or(0, |prefix| prefix.chars().count())
+                }
+            }),
+            _ => return rt.checked(Err("expected str")),
+        };
+        let item = found.map(|idx| rt.gc.int_i64(idx as i64));
+        text::option(&mut rt.gc, item)
+    }
+    fn lrt_str_last_index_of(rt, value: Value, needle: Value) -> Value {
+        let found = match (rt.gc.object(value), borrow_str(rt, needle)) {
+            (Some(ObjRef::Str(text)), Some(needle)) => text.as_str().rfind(needle).map(|byte_idx| {
+                if text.is_ascii() {
+                    byte_idx
+                } else {
+                    text.as_str()
+                        .get(..byte_idx)
+                        .map_or(0, |prefix| prefix.chars().count())
+                }
+            }),
+            _ => return rt.checked(Err("expected str")),
+        };
+        let item = found.map(|idx| rt.gc.int_i64(idx as i64));
+        text::option(&mut rt.gc, item)
+    }
+    fn lrt_str_trim(rt, value: Value) -> Value {
+        let trimmed = match borrow_str(rt, value) {
+            Some(text) => {
+                let t = text.trim();
+                if t.len() == text.len() {
+                    return value;
+                }
+                t.to_owned()
+            }
+            None => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(trimmed)))
+    }
+    fn lrt_str_trim_start(rt, value: Value) -> Value {
+        let trimmed = match borrow_str(rt, value) {
+            Some(text) => {
+                let t = text.trim_start();
+                if t.len() == text.len() {
+                    return value;
+                }
+                t.to_owned()
+            }
+            None => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(trimmed)))
+    }
+    fn lrt_str_trim_end(rt, value: Value) -> Value {
+        let trimmed = match borrow_str(rt, value) {
+            Some(text) => {
+                let t = text.trim_end();
+                if t.len() == text.len() {
+                    return value;
+                }
+                t.to_owned()
+            }
+            None => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(trimmed)))
+    }
+    fn lrt_str_split(rt, value: Value, sep: Value) -> Value {
+        let parts: Vec<String> = match (borrow_str(rt, value), borrow_str(rt, sep)) {
+            (Some(text), Some(sep)) => text.split(sep).map(str::to_owned).collect(),
+            _ => return rt.checked(Err("expected str")),
+        };
+        let out = rt.gc.alloc_array(Vec::with_capacity(parts.len()));
+        rt.gc.pin(out);
+        for part in parts {
+            let item = rt.gc.alloc(Object::Str(RtStr::new(part)));
+            if let Some(crate::gc::ObjMut::Array(items)) = rt.gc.object_mut(out) {
+                items.push(item);
+                rt.gc.write_barrier(out, item);
+            }
+        }
+        rt.gc.unpin(out);
+        out
+    }
+    fn lrt_str_replace(rt, value: Value, from: Value, to: Value) -> Value {
+        let replaced = match (borrow_str(rt, value), borrow_str(rt, from), borrow_str(rt, to)) {
+            (Some(text), Some(from), Some(to)) => text.replace(from, to),
+            _ => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(replaced)))
+    }
+    fn lrt_str_join(rt, parts: Value, sep: Value) -> Value {
+        let parts = rt.gc.draft_read(parts).unwrap_or(parts);
+        let Some(sep_str) = borrow_str(rt, sep) else {
+            return rt.checked(Err("expected str"));
+        };
+        let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {
+            return rt.checked(Err("String::join requires an array"));
+        };
+        if items.is_empty() {
+            return rt.gc.alloc(Object::Str(RtStr::new(String::new())));
+        }
+        let mut total_len = sep_str.len().saturating_mul(items.len().saturating_sub(1));
+        for &item in items {
+            match rt.gc.object(item) {
+                Some(ObjRef::Str(s)) => total_len = total_len.saturating_add(s.len()),
+                _ => return rt.checked(Err("expected str")),
+            }
+        }
+        let mut out = String::with_capacity(total_len);
+        for (i, &item) in items.iter().enumerate() {
+            if i > 0 {
+                out.push_str(sep_str);
+            }
+            if let Some(ObjRef::Str(s)) = rt.gc.object(item) {
+                out.push_str(s);
+            }
+        }
+        rt.gc.alloc(Object::Str(RtStr::new(out)))
+    }
+    fn lrt_str_repeat(rt, value: Value, count: Value) -> Value {
+        let Some(n) = rt.gc.integer(count).and_then(|v| v.to_usize()) else {
+            return rt.checked(Err("String::repeat count out of range"));
+        };
+        let repeated = match borrow_str(rt, value) {
+            Some(text) => {
+                if n == 0 || text.is_empty() {
+                    String::new()
+                } else if n == 1 {
+                    return value;
+                } else if text.len().checked_mul(n).is_none_or(|sz| sz > 1 << 30) {
+                    return rt.checked(Err("String::repeat size overflow"));
+                } else {
+                    text.repeat(n)
+                }
+            }
+            None => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(repeated)))
+    }
+    fn lrt_str_to_ascii_lower(rt, value: Value) -> Value {
+        let lowered = match borrow_str(rt, value) {
+            Some(text) => text.to_ascii_lowercase(),
+            None => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(lowered)))
+    }
+    fn lrt_str_to_ascii_upper(rt, value: Value) -> Value {
+        let uppered = match borrow_str(rt, value) {
+            Some(text) => text.to_ascii_uppercase(),
+            None => return rt.checked(Err("expected str")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(uppered)))
+    }
+    fn lrt_str_scalars(rt, value: Value) -> Value {
+        let cps: Vec<u32> = match borrow_str(rt, value) {
+            Some(text) => text.chars().map(u32::from).collect(),
+            None => return rt.checked(Err("expected str")),
+        };
+        let vals: Vec<Value> = cps
+            .into_iter()
+            .map(|cp| rt.gc.int_i64(i64::from(cp)))
+            .collect();
+        rt.gc.alloc_array(vals)
+    }
+    fn lrt_str_from_scalars(rt, values: Value) -> Value {
+        let values = rt.gc.draft_read(values).unwrap_or(values);
+        let Some(ObjRef::Array(items)) = rt.gc.object(values) else {
+            return rt.checked(Err("String::from_scalars requires an array"));
+        };
+        let mut out = String::with_capacity(items.len());
+        for &item in items {
+            let Some(ch) = rt.gc.integer(item).and_then(|v| v.to_u32()).and_then(char::from_u32) else {
+                return Value::NONE;
+            };
+            out.push(ch);
+        }
+        let s = rt.gc.alloc(Object::Str(RtStr::new(out)));
+        text::option(&mut rt.gc, Some(s))
+    }
     fn lrt_str_at(rt, value: Value, index: Value) -> Value {
         let Some(item) = text::str_at(&rt.gc, value, index) else {
             rt.raise("index out of bounds");
@@ -232,9 +457,107 @@ crate::__define_runtime_functions! {
         rt.gc.int_i64(i64::from(item))
     }
     fn lrt_bytes_from_array(rt, values: Value) -> Value {
+        let values = rt.gc.draft_read(values).unwrap_or(values);
         let result = text::bytes(&rt.gc, values)
             .map(|bytes| rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes))));
         text::option(&mut rt.gc, result)
+    }
+    fn lrt_bytes_concat_all(rt, parts: Value) -> Value {
+        let parts = rt.gc.draft_read(parts).unwrap_or(parts);
+        let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {
+            return rt.checked(Err("Bytes::concat_all requires an array"));
+        };
+        let mut total_len = 0usize;
+        for &item in items {
+            match rt.gc.object(item) {
+                Some(ObjRef::Bytes(b)) => total_len = total_len.saturating_add(b.len()),
+                _ => return rt.checked(Err("expected bytes")),
+            }
+        }
+        let mut out = Vec::with_capacity(total_len);
+        for &item in items {
+            if let Some(ObjRef::Bytes(b)) = rt.gc.object(item) {
+                out.extend_from_slice(b);
+            }
+        }
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(out)))
+    }
+    fn lrt_bytes_matches_at(rt, data: Value, offset: Value, needle: Value) -> Value {
+        let matched = match (rt.gc.object(data), rt.gc.object(needle)) {
+            (Some(ObjRef::Bytes(hay)), Some(ObjRef::Bytes(pat))) => rt
+                .gc
+                .integer(offset)
+                .and_then(|v| v.to_usize())
+                .and_then(|off| off.checked_add(pat.len()).and_then(|end| hay.get(off..end)))
+                .is_some_and(|slice| slice == pat),
+            _ => return rt.checked(Err("expected bytes")),
+        };
+        Value::boolean(matched)
+    }
+    fn lrt_bytes_index_of(rt, data: Value, needle: Value) -> Value {
+        let found = match (rt.gc.object(data), rt.gc.object(needle)) {
+            (Some(ObjRef::Bytes(hay)), Some(ObjRef::Bytes(pat))) => {
+                if pat.is_empty() {
+                    Some(0)
+                } else {
+                    hay.windows(pat.len()).position(|w| w == pat)
+                }
+            }
+            _ => return rt.checked(Err("expected bytes")),
+        };
+        let item = found.map(|idx| rt.gc.int_i64(idx as i64));
+        text::option(&mut rt.gc, item)
+    }
+    fn lrt_bytes_last_index_of(rt, data: Value, needle: Value) -> Value {
+        let found = match (rt.gc.object(data), rt.gc.object(needle)) {
+            (Some(ObjRef::Bytes(hay)), Some(ObjRef::Bytes(pat))) => {
+                if pat.is_empty() {
+                    Some(hay.len())
+                } else {
+                    hay.windows(pat.len()).rposition(|w| w == pat)
+                }
+            }
+            _ => return rt.checked(Err("expected bytes")),
+        };
+        let item = found.map(|idx| rt.gc.int_i64(idx as i64));
+        text::option(&mut rt.gc, item)
+    }
+    fn lrt_bytes_slice_utf8(rt, data: Value, lo: Value, hi: Value) -> Value {
+        let decoded = match rt.gc.object(data) {
+            Some(ObjRef::Bytes(hay)) => rt
+                .gc
+                .integer(lo)
+                .and_then(|v| v.to_usize())
+                .zip(rt.gc.integer(hi).and_then(|v| v.to_usize()))
+                .and_then(|(start, end)| hay.get(start..end))
+                .and_then(|slice| std::str::from_utf8(slice).ok())
+                .unwrap_or("")
+                .to_owned(),
+            _ => return rt.checked(Err("expected bytes")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(decoded)))
+    }
+    fn lrt_bytes_to_hex(rt, data: Value) -> Value {
+        let hex = match rt.gc.object(data) {
+            Some(ObjRef::Bytes(raw)) => {
+                let mut out = String::with_capacity(raw.len() * 2);
+                for &b in raw {
+                    out.push(hex_nibble(b >> 4));
+                    out.push(hex_nibble(b & 0x0F));
+                }
+                out
+            }
+            _ => return rt.checked(Err("expected bytes")),
+        };
+        rt.gc.alloc(Object::Str(RtStr::new(hex)))
+    }
+    fn lrt_bytes_from_hex(rt, hex: Value) -> Value {
+        let parsed = match borrow_str(rt, hex) {
+            Some(text) => parse_hex_bytes(text),
+            None => return rt.checked(Err("expected str")),
+        };
+        let item = parsed.map(|bytes| rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes))));
+        text::option(&mut rt.gc, item)
     }
     fn lrt_encode_utf8(rt, value: Value) -> Value {
         match rt.gc.object(value) {
@@ -314,4 +637,98 @@ fn print(rt: &mut Runtime, value: Value) -> Value {
         }
     }
     Value::UNIT
+}
+
+fn parse_hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let mut hi: Option<u8> = None;
+    for b in text.bytes() {
+        if b == b' ' || matches!(b, b'\t'..=b'\r') {
+            continue;
+        }
+        let v = match b {
+            b'0'..=b'9' => b - b'0',
+            b'A'..=b'F' => b - b'A' + 10,
+            b'a'..=b'f' => b - b'a' + 10,
+            _ => return None,
+        };
+        match hi.take() {
+            None => hi = Some(v),
+            Some(prev) => out.push((prev << 4) | v),
+        }
+    }
+    if hi.is_some() { None } else { Some(out) }
+}
+
+enum ParsedInt {
+    Small(i64),
+    Big(BigInt),
+}
+
+fn parse_int_radix_str(text: &str, radix: u32) -> Option<ParsedInt> {
+    let bytes = text.as_bytes();
+    let (&first, rest) = bytes.split_first()?;
+    let (neg, digits) = match first {
+        b'-' => (true, rest),
+        b'+' => (false, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    for &b in digits {
+        let d = match b {
+            b'0'..=b'9' => u32::from(b - b'0'),
+            b'A'..=b'Z' => u32::from(b - b'A' + 10),
+            b'a'..=b'z' => u32::from(b - b'a' + 10),
+            _ => return None,
+        };
+        if d >= radix {
+            return None;
+        }
+    }
+    if digits.len() <= 12 {
+        let mut acc: i64 = 0;
+        let r = i64::from(radix);
+        for &b in digits {
+            let d = match b {
+                b'0'..=b'9' => i64::from(b - b'0'),
+                b'A'..=b'Z' => i64::from(b - b'A' + 10),
+                b'a'..=b'z' => i64::from(b - b'a' + 10),
+                _ => return None,
+            };
+            acc = acc * r + d;
+        }
+        return Some(ParsedInt::Small(if neg { -acc } else { acc }));
+    }
+    let big = BigInt::parse_bytes(digits, radix)?;
+    Some(ParsedInt::Big(if neg { -big } else { big }))
+}
+
+fn hex_nibble(n: u8) -> char {
+    char::from(if n < 10 { b'0' + n } else { b'a' + (n - 10) })
+}
+
+fn format_i64_radix(value: i64, radix: u32) -> String {
+    if value == 0 {
+        return "0".to_owned();
+    }
+    let neg = value < 0;
+    let mut n = value.unsigned_abs();
+    let r = u64::from(radix);
+    let mut digits = Vec::with_capacity(65);
+    while n > 0 {
+        let rem = (n % r) as u8;
+        digits.push(if rem < 10 {
+            b'0' + rem
+        } else {
+            b'a' + (rem - 10)
+        });
+        n /= r;
+    }
+    if neg {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    String::from_utf8(digits).unwrap_or_else(|_| "0".to_owned())
 }

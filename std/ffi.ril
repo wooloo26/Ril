@@ -11,11 +11,11 @@ pub type Handle(sub .{ opaque: int })
 pub fn same_handle(ref a: Handle, ref b: Handle) -> bool
 
 -- Structured boundary validation mismatch reported when a host value violates a `decl` contract.
-pub type Mismatch = .{
+pub let type Mismatch(.{
     path: str,
     expected: str,
     actual: str,
-}
+})
 
 -- Structured error returned by fallible `decl` functions (`-> new !<T, Ffi::Error>`).
 -- Declaring `Ffi::Error` as the error channel catches host exceptions and contract mismatches

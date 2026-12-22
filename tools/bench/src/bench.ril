@@ -103,7 +103,7 @@ pkg fn run_bench_cli(
             return 2
         }
     }
-    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println(
             "Usage: bench [compare] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]",
         )
@@ -117,8 +117,8 @@ pkg fn run_bench_cli(
         return 2
     }
 
-    let root = Cli::get_opt(ref parsed, "root") ?? "."
-    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(ref parsed, "compiler"))
+    let root = Cli::get_opt(parsed, "root") ?? "."
+    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(parsed, "compiler"))
     if !Fs::exists(compiler_bin) {
         Io::eprintln(
             "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)",
@@ -126,14 +126,13 @@ pkg fn run_bench_cli(
         return 2
     }
 
-    let flags_str = Cli::get_opt(ref parsed, "flags")
-        ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
+    let flags_str = Cli::get_opt(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = Options::and_then(Cli::get_opt(ref parsed, "warmup"), Numeric::parse_int) ?? 1
-    let runs = Options::and_then(Cli::get_opt(ref parsed, "runs"), Numeric::parse_int) ?? 5
-    let filter_substr = Cli::get_opt(ref parsed, "filter") ?? ""
-    let gc_stats = Cli::has_flag(ref parsed, "gc-stats")
-    let baseline: [str: (f64, f64)] = match Cli::get_opt(ref parsed, "compare") {
+    let warmup = Options::and_then(Cli::get_opt(parsed, "warmup"), Numeric::parse_int) ?? 1
+    let runs = Options::and_then(Cli::get_opt(parsed, "runs"), Numeric::parse_int) ?? 5
+    let filter_substr = Cli::get_opt(parsed, "filter") ?? ""
+    let gc_stats = Cli::has_flag(parsed, "gc-stats")
+    let baseline: [str: (f64, f64)] = match Cli::get_opt(parsed, "compare") {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
@@ -176,7 +175,7 @@ pkg fn run_bench_cli(
         out
     }
 
-    if let Some(json_out) = Cli::get_opt(ref parsed, "json") {
+    if let Some(json_out) = Cli::get_opt(parsed, "json") {
         let payload = results_to_json(results)
         match Common::write_json_file(json_out, payload) {
             Ok() -> Io::println("wrote benchmark JSON to {json_out}")

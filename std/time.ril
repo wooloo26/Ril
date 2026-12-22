@@ -123,23 +123,24 @@ pub type FakeClock = .{
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
 pub fn fake_clock(start_ns |> Nat, step_ns |> Nat) &capture -> new FakeClock {
-    let mut state = .{ var current: start_ns }
+    let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
         now_ms: ^mut next_ms,
     }
 where
+    type ClockState = .{ var current |> Nat }
+
     fn next_ns() &up(mut state) -> int |> Nat {
         let now = state.current
         state.current += step_ns
-        if now >= 0 { now } else { 0 }
+        now
     }
 
     fn next_ms() &up(mut state) -> int |> Nat {
         let now = state.current
         state.current += step_ns
-        let ms = now / 1000000
-        if ms >= 0 { ms } else { 0 }
+        now / 1000000
     }
 }
 

@@ -82,18 +82,18 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
     with Time::with_fake_sleep
     with Process::with_fake(
         \cmd ->
-            Ok(Process::Output.{
+            Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: String::encode_utf8("ran:{cmd.program}"),
                 stderr: bytes"",
-            }),
+            })),
     )
     Time::sleep_ms(5000)
     let out = ok(Process::run_args("demo", ["--fast"]))
-    eq(Process::is_ok(ref out), true)
-    eq(Process::stdout_text(ref out), "ran:demo")
+    eq(Process::is_ok(out), true)
+    eq(Process::stdout_text(out), "ran:demo")
 }
 
 meta(Test)
@@ -133,7 +133,7 @@ fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
         args: ["-c", "printf 'proc-ok'"],
     }))?
     eq(out.status, 0)
-    eq(Process::stdout_text(ref out), "proc-ok")
+    eq(Process::stdout_text(out), "proc-ok")
 
     let (_, elapsed) = Time::measure_ms(\-> 1 + 1)
     eq(elapsed >= 0, true)

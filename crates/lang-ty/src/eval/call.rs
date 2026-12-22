@@ -230,6 +230,49 @@ impl Checker<'_> {
                                 Err(defect(span, "static Array::swap index out of bounds"))
                             }
                         }
+                        Some(Intrinsic::ArrayReverse) => {
+                            let [array] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(
+                                    span,
+                                    "static Array::reverse requires an array",
+                                ));
+                            };
+                            items.reverse();
+                            Ok(Value::Unit)
+                        }
+                        Some(Intrinsic::ArraySort) => {
+                            let [array] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Array::sort requires an array"));
+                            };
+                            items.sort_by(|a, b| match (a, b) {
+                                (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                                (Value::F64(xb), Value::F64(yb)) => {
+                                    let (x, y) = (f64::from_bits(*xb), f64::from_bits(*yb));
+                                    match (x.is_nan(), y.is_nan()) {
+                                        (true, true) => std::cmp::Ordering::Equal,
+                                        (true, false) => std::cmp::Ordering::Greater,
+                                        (false, true) => std::cmp::Ordering::Less,
+                                        (false, false) => {
+                                            x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
+                                        }
+                                    }
+                                }
+                                (Value::Str(x), Value::Str(y)) => x.cmp(y),
+                                (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
+                                _ => std::cmp::Ordering::Equal,
+                            });
+                            Ok(Value::Unit)
+                        }
                         Some(Intrinsic::MapReplace) => {
                             let [map, key, value] = args else {
                                 return Err(nonstatic(span));
@@ -781,13 +824,21 @@ impl Checker<'_> {
         fuel.step(span)?;
         fuel.check_call_depth(span)?;
         match callable {
-            crate::value::StaticCallable::Fn(id) => self.eval_function(
-                env,
-                id,
-                input.into_iter().map(|value| (None, value)).collect(),
-                span,
-                fuel,
-            ),
+            crate::value::StaticCallable::Fn(id) => {
+                if let Some(intrinsic) = self.hir.intrinsic(id) {
+                    if let Some(result) = eval_text(intrinsic, &input, span) {
+                        return result;
+                    }
+                    return self.eval_primitive(env, intrinsic, input, span);
+                }
+                self.eval_function(
+                    env,
+                    id,
+                    input.into_iter().map(|value| (None, value)).collect(),
+                    span,
+                    fuel,
+                )
+            }
             crate::value::StaticCallable::Closure {
                 file,
                 scope,

@@ -229,15 +229,6 @@ fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> new !<Value, str> {
     }
 }
 
-fn pop_to<T>(mut xs: []T, target: int) -> () {
-    let cur = len(ref xs)
-    if cur > target {
-        recur in(let _, 0..(cur - target)) {
-            let _ = StdArray::pop(mut xs)
-        }
-    }
-}
-
 fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
     let mut ps = ParseState.{ frames: [], val_stack: [], key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
@@ -311,7 +302,7 @@ where
         let n = len(ref ps.val_stack)
         if in(val_start, 0..=n) {
             let items = ps.val_stack[val_start..n]
-            pop_to(mut ps.val_stack, val_start)
+            StdArray::truncate(mut ps.val_stack, val_start)
             return Array(items)
         }
         Array([])
@@ -329,8 +320,8 @@ where
                     obj[k] = v
                 }
             }
-            pop_to(mut ps.val_stack, val_start)
-            pop_to(mut ps.key_stack, key_start)
+            StdArray::truncate(mut ps.val_stack, val_start)
+            StdArray::truncate(mut ps.key_stack, key_start)
         }
         Object(obj)
     }
@@ -577,31 +568,16 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
     false
 }
 
-meta fn field_key_at<T |> Meta::RecordTarget>(target: Type<T>, idx: int) -> str {
-    let fs = Meta::fields(target)
-    if in(idx, 0..len(fs)) {
-        fs[idx].key
-    } else {
-        ""
+meta fn nominal_allowed_keys<T |> Meta::NominalRecordTarget>(target: Type<T>) -> []str {
+    let mut allowed: []str = []
+    recur in(let f, Meta::fields(target)) {
+        let attrs = Meta::field_attrs(target, f.key, <Attr>)
+        if !attr_has_skip(attrs) {
+            StdArray::push(mut allowed, attr_rename(attrs, f.key))
+            StdArray::extend(mut allowed, attr_aliases(attrs))
+        }
     }
-}
-
-meta fn sum_tag_at<T |> Meta::SumTarget>(target: Type<T>, idx: int) -> str {
-    let cs = Meta::sum_cases(target)
-    if in(idx, 0..len(cs)) {
-        cs[idx].tag
-    } else {
-        ""
-    }
-}
-
-meta fn sum_arity_at<T |> Meta::SumTarget>(target: Type<T>, idx: int) -> int {
-    let cs = Meta::sum_cases(target)
-    if in(idx, 0..len(cs)) {
-        cs[idx].arity
-    } else {
-        0
-    }
+    allowed
 }
 
 fn kind_name(via val: Value) -> str {
@@ -616,15 +592,6 @@ fn kind_name(via val: Value) -> str {
     }
 }
 
-fn str_in_list(target: str, via xs: []str) -> bool {
-    recur in(let item, xs) {
-        if item == target {
-            return true
-        }
-    }
-    false
-}
-
 fn lookup_field(obj: [str: Value], wire_key: str, aliases: []str) -> new ?Value {
     if let Some(v) = obj?[wire_key] {
         return Some(v)
@@ -637,125 +604,9 @@ fn lookup_field(obj: [str: Value], wire_key: str, aliases: []str) -> new ?Value 
     None
 }
 
--- lint: allow(may_abort) -- bounded compile-time field enumeration over finite record schema
--- lint: allow(may_diverge) -- bounded compile-time field enumeration over finite record schema
-fn insert_record_field<FieldTy>(
-    mut out: [str: Value],
-    wire_key: str,
-    fval: FieldTy,
-    field_omit: bool,
-    omit_none: bool,
-) -> () {
-    meta match <FieldTy> {
-        <Patch<let U>> -> match fval {
-            Patch::Absent -> ()
-            Patch::Null -> out[wire_key] = Null
-            Patch::Set(inner) -> out[wire_key] = from<U>(inner, omit_none: omit_none)
-        }
-        <?let U> -> match fval {
-            Some(inner) -> out[wire_key] = from<U>(inner, omit_none: omit_none)
-            None ->
-                if !field_omit {
-                    out[wire_key] = Null
-                }
-        }
-        _ -> out[wire_key] = from<FieldTy>(fval, omit_none: omit_none)
-    }
-}
-
--- lint: allow(may_abort) -- bounded compile-time field enumeration over finite record schema
--- lint: allow(may_diverge) -- bounded compile-time field enumeration over finite record schema
-fn encode_nominal_one_field<T |> Meta::NominalRecordTarget>(
-    val: T,
-    meta key: str |> Meta::KeyOf<T>,
-    mut out: [str: Value],
-    omit_none: bool,
-) -> () {
-    meta if !attr_has_skip(Meta::field_attrs(<T>, key, <Attr>)) {
-        let wire_key = meta attr_rename(Meta::field_attrs(<T>, key, <Attr>), key)
-        let field_omit = omit_none || meta attr_has_omit_none(Meta::field_attrs(<T>, key, <Attr>))
-        insert_record_field<T.(key)>(mut out, wire_key, val.(key), field_omit, omit_none)
-    }
-}
-
--- lint: allow(may_abort) -- bounded compile-time field enumeration over finite record schema
--- lint: allow(may_diverge) -- bounded compile-time field enumeration over finite record schema
-fn encode_nominal_record_fields<T |> Meta::NominalRecordTarget>(
-    val: T,
-    meta idx: int,
-    mut out: [str: Value],
-    omit_none: bool,
-) -> () {
-    meta if in(idx, 0..len(Meta::fields(<T>))) {
-        encode_nominal_one_field<T>(val, field_key_at(<T>, idx), mut out, omit_none)
-        encode_nominal_record_fields<T>(val, idx + 1, mut out, omit_none)
-    }
-}
-
--- lint: allow(may_abort) -- bounded compile-time field enumeration over finite record schema
--- lint: allow(may_diverge) -- bounded compile-time field enumeration over finite record schema
-fn encode_anon_one_field<T |> Meta::RecordTarget>(
-    val: T,
-    meta key: str |> Meta::KeyOf<T>,
-    mut out: [str: Value],
-    omit_none: bool,
-) -> () {
-    insert_record_field<T.(key)>(mut out, key, val.(key), omit_none, omit_none)
-}
-
--- lint: allow(may_abort) -- bounded compile-time field enumeration over finite record schema
--- lint: allow(may_diverge) -- bounded compile-time field enumeration over finite record schema
-fn encode_anon_record_fields<T |> Meta::RecordTarget>(
-    val: T,
-    meta idx: int,
-    mut out: [str: Value],
-    omit_none: bool,
-) -> () {
-    meta if in(idx, 0..len(Meta::fields(<T>))) {
-        encode_anon_one_field<T>(val, field_key_at(<T>, idx), mut out, omit_none)
-        encode_anon_record_fields<T>(val, idx + 1, mut out, omit_none)
-    }
-}
-
--- lint: allow(may_abort) -- bounded compile-time tuple arity enumeration
--- lint: allow(may_diverge) -- bounded compile-time tuple arity enumeration
-fn encode_tuple_one<T |> Meta::TupleTarget>(
-    val: T,
-    meta idx: int |> Meta::KeyOf<T>,
-    mut out: []Value,
-    omit_none: bool,
-) -> () {
-    StdArray::push(mut out, from<T.(idx)>(val.(idx), omit_none: omit_none))
-}
-
--- lint: allow(may_abort) -- bounded compile-time tuple arity enumeration
--- lint: allow(may_diverge) -- bounded compile-time tuple arity enumeration
-fn encode_tuple_elems<T |> Meta::TupleTarget>(
-    val: T,
-    meta idx: int,
-    mut out: []Value,
-    omit_none: bool,
-) -> () {
-    meta if in(idx, 0..Meta::tuple_len(<T>)) {
-        encode_tuple_one<T>(val, idx, mut out, omit_none)
-        encode_tuple_elems<T>(val, idx + 1, mut out, omit_none)
-    }
-}
-
--- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite runtime value depth
-fn encode_sum_payload<T |> Meta::SumTarget>(
-    meta tag |> Meta::SumTagOf<T>,
-    payload: T.(tag),
-    omit_none: bool,
-) -> new Value {
-    let wire_tag = meta attr_rename(Meta::sum_attrs(<T>, tag, <Attr>), tag)
-    Object([wire_tag: from<T.(tag)>(payload, omit_none: omit_none)])
-}
-
 -- Converts any supported Ril value into a dynamic `Json::Value` tree.
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite runtime value depth
+-- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic T (may contain cyclic graphs)
 pub fn from<T>(val: T, omit_none: bool = false) -> new Value {
     meta match <T> {
         <bool> -> Bool(val)
@@ -795,18 +646,72 @@ pub fn from<T>(val: T, omit_none: bool = false) -> new Value {
         }
         <(..)> -> {
             let mut items: []Value = []
-            encode_tuple_elems<T>(val, 0, mut items, omit_none)
+            let _ = (in(let i, 0..Meta::tuple_len(<T>)) -> {
+                StdArray::push(mut items, from<T.(i)>(val.(i), omit_none: omit_none))
+            })
             Array(items)
         }
         <_::(.{ .. })> -> {
             let type_omit = omit_none || meta attr_has_omit_none(Meta::type_attrs(<T>, <Attr>))
             let mut obj: [str: Value] = [:]
-            encode_nominal_record_fields<T>(val, 0, mut obj, type_omit)
+            let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                meta if !attr_has_skip(Meta::field_attrs(<T>, f.key, <Attr>)) {
+                    let wire_key = meta attr_rename(Meta::field_attrs(<T>, f.key, <Attr>), f.key)
+                    let field_omit = type_omit ||
+                        meta attr_has_omit_none(Meta::field_attrs(<T>, f.key, <Attr>))
+                    let fval = val.(f.key)
+                    meta match <T.(f.key)> {
+                        <Patch<let U>> -> {
+                            let pv: Patch<U> = fval
+                            match pv {
+                                Patch::Absent -> ()
+                                Patch::Null -> obj[wire_key] = Null
+                                Patch::Set(inner) ->
+                                    obj[wire_key] = from<U>(inner, omit_none: type_omit)
+                            }
+                        }
+                        <?let U> -> {
+                            let ov: ?U = fval
+                            match ov {
+                                Some(inner) -> obj[wire_key] = from<U>(inner, omit_none: type_omit)
+                                None ->
+                                    if !field_omit {
+                                        obj[wire_key] = Null
+                                    }
+                            }
+                        }
+                        _ -> obj[wire_key] = from<T.(f.key)>(fval, omit_none: type_omit)
+                    }
+                }
+            } }
             Object(obj)
         }
         <.{ .. }> -> {
             let mut obj: [str: Value] = [:]
-            encode_anon_record_fields<T>(val, 0, mut obj, omit_none)
+            let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                let fval = val.(f.key)
+                meta match <T.(f.key)> {
+                    <Patch<let U>> -> {
+                        let pv: Patch<U> = fval
+                        match pv {
+                            Patch::Absent -> ()
+                            Patch::Null -> obj[f.key] = Null
+                            Patch::Set(inner) -> obj[f.key] = from<U>(inner, omit_none: omit_none)
+                        }
+                    }
+                    <?let U> -> {
+                        let ov: ?U = fval
+                        match ov {
+                            Some(inner) -> obj[f.key] = from<U>(inner, omit_none: omit_none)
+                            None ->
+                                if !omit_none {
+                                    obj[f.key] = Null
+                                }
+                        }
+                    }
+                    _ -> obj[f.key] = from<T.(f.key)>(fval, omit_none: omit_none)
+                }
+            } }
             Object(obj)
         }
         <_::(let Inner)> -> {
@@ -816,10 +721,11 @@ pub fn from<T>(val: T, omit_none: bool = false) -> new Value {
         <_::{ .. }> ->
             val
                 |> Meta::dispatch \meta c, payload -> {
+                    let wire_tag = meta attr_rename(Meta::sum_attrs(<T>, c.tag, <Attr>), c.tag)
                     meta if c.arity == 0 {
-                        Str(meta attr_rename(Meta::sum_attrs(<T>, c.tag, <Attr>), c.tag))
+                        Str(wire_tag)
                     } else {
-                        encode_sum_payload<T>(c.tag, payload, omit_none)
+                        Object([wire_tag: from<T.(c.tag)>(payload, omit_none: omit_none)])
                     }
                 }
         _ -> meta Meta::compile_error("Json::from does not support this type")
@@ -853,88 +759,13 @@ fn decode_missing_field<FieldTy>(field_path: str) -> new !<FieldTy, str> {
     }
 }
 
--- lint: allow(may_abort) -- bounded compile-time field enumeration over finite record schema
--- lint: allow(may_diverge) -- bounded compile-time field enumeration over finite record schema
-fn collect_nominal_allowed_keys<T |> Meta::NominalRecordTarget>(
-    meta idx: int,
-    mut allowed: []str,
-) -> () {
-    meta if in(idx, 0..len(Meta::fields(<T>))) {
-        collect_nominal_one_key<T>(field_key_at(<T>, idx), mut allowed)
-        collect_nominal_allowed_keys<T>(idx + 1, mut allowed)
-    }
-}
-
-fn collect_nominal_one_key<T |> Meta::NominalRecordTarget>(
-    meta key: str |> Meta::KeyOf<T>,
-    mut allowed: []str,
-) -> () {
-    meta if !attr_has_skip(Meta::field_attrs(<T>, key, <Attr>)) {
-        StdArray::push(mut allowed, meta attr_rename(Meta::field_attrs(<T>, key, <Attr>), key))
-        let aliases = meta attr_aliases(Meta::field_attrs(<T>, key, <Attr>))
-        StdArray::extend(mut allowed, aliases)
-    }
-}
-
 fn check_unknown_keys(obj: [str: Value], via allowed: []str, path: str) -> new !<(), str> {
     recur in(let (k, _), obj) {
-        if !str_in_list(k, ref allowed) {
+        if !StdArray::contains(allowed, k) {
             return Err("{path}.{k}: unknown field")
         }
     }
     Ok()
-}
-
--- lint: allow(may_abort) -- type-directed recursion bounded by finite JSON nesting depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite JSON nesting depth
-fn decode_nominal_field<T |> Meta::NominalRecordTarget>(
-    obj: [str: Value],
-    meta key: str |> Meta::KeyOf<T>,
-    meta has_default: bool,
-    path: str,
-    strict: bool,
-) -> new !<T.(key), str> {
-    let wire_key = meta attr_rename(Meta::field_attrs(<T>, key, <Attr>), key)
-    let field_path = "{path}.{wire_key}"
-    meta if attr_has_skip(Meta::field_attrs(<T>, key, <Attr>)) {
-        meta if has_default {
-            match meta Meta::default_value(<T>, key) {
-                Some(d) -> Ok(d)
-                None -> Err("{field_path}: skipped field requires a default value")
-            }
-        } else {
-            decode_missing_field<T.(key)>(field_path)
-        }
-    } else {
-        let aliases = meta attr_aliases(Meta::field_attrs(<T>, key, <Attr>))
-        match lookup_field(obj, wire_key, aliases) {
-            Some(field_val) -> from_value_at<T.(key)>(field_val, field_path, strict)
-            None ->
-                meta if has_default {
-                    match meta Meta::default_value(<T>, key) {
-                        Some(d) -> Ok(d)
-                        None -> Err("{field_path}: missing default value")
-                    }
-                } else {
-                    decode_missing_field<T.(key)>(field_path)
-                }
-        }
-    }
-}
-
--- lint: allow(may_abort) -- type-directed recursion bounded by finite JSON nesting depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite JSON nesting depth
-fn decode_anon_field<FieldTy>(
-    obj: [str: Value],
-    key: str,
-    path: str,
-    strict: bool,
-) -> new !<FieldTy, str> {
-    let field_path = "{path}.{key}"
-    match obj?[key] {
-        Some(field_val) -> from_value_at<FieldTy>(field_val, field_path, strict)
-        None -> decode_missing_field<FieldTy>(field_path)
-    }
 }
 
 fn tuple_at<P |> Meta::TupleTarget>(tup: P, meta idx: int |> Meta::KeyOf<P>) -> P.(idx) {
@@ -946,31 +777,30 @@ fn wrap_sum_payload<T |> Meta::SumTarget, Payload>(
     meta arity: int,
     payload: Payload,
     field_path: str,
-) -> new !<?T, str> {
+) -> new !<T, str> {
     meta if arity == 1 {
-        Ok(Some(T::[tag](payload)))
+        Ok(T::[tag](payload))
     } else {
         meta match <Payload> {
             <(..)> -> meta match arity {
-                2 ->
-                    Ok(Some(T::[tag](tuple_at<Payload>(payload, 0), tuple_at<Payload>(payload, 1))))
+                2 -> Ok(T::[tag](tuple_at<Payload>(payload, 0), tuple_at<Payload>(payload, 1)))
                 3 ->
-                    Ok(Some(
+                    Ok(
                         T::[tag](
                             tuple_at<Payload>(payload, 0),
                             tuple_at<Payload>(payload, 1),
                             tuple_at<Payload>(payload, 2),
                         ),
-                    ))
+                    )
                 4 ->
-                    Ok(Some(
+                    Ok(
                         T::[tag](
                             tuple_at<Payload>(payload, 0),
                             tuple_at<Payload>(payload, 1),
                             tuple_at<Payload>(payload, 2),
                             tuple_at<Payload>(payload, 3),
                         ),
-                    ))
+                    )
                 _ -> Err("{field_path}: sum variant with arity > 4 is not supported")
             }
             _ -> Err("{field_path}: sum variant payload mismatch")
@@ -978,202 +808,195 @@ fn wrap_sum_payload<T |> Meta::SumTarget, Payload>(
     }
 }
 
--- lint: allow(may_abort) -- bounded compile-time sum case enumeration
--- lint: allow(may_diverge) -- bounded compile-time sum case enumeration
-fn decode_sum_one_case<T |> Meta::SumTarget>(
-    val: Value,
-    meta tag |> Meta::SumTagOf<T>,
-    meta arity: int,
-    path: str,
-    strict: bool,
-) -> new !<?T, str> {
-    let wire_tag = meta attr_rename(Meta::sum_attrs(<T>, tag, <Attr>), tag)
-    meta if arity == 0 {
-        match val {
-            Str(s) if s == wire_tag -> Ok(Some(T::[tag]))
-            _ -> Ok(None)
-        }
-    } else {
-        match val {
-            Object(obj) if len(obj) == 1 -> match obj?[wire_tag] {
-                Some(payload_val) -> {
-                    let field_path = "{path}.{wire_tag}"
-                    let payload = from_value_at<T.(tag)>(payload_val, field_path, strict)?
-                    wrap_sum_payload<T, T.(tag)>(tag, arity, payload, field_path)
-                }
-                None -> Ok(None)
-            }
-            _ -> Ok(None)
-        }
-    }
-}
-
--- lint: allow(may_abort) -- bounded compile-time sum case enumeration
--- lint: allow(may_diverge) -- bounded compile-time sum case enumeration
-fn decode_sum_cases<T |> Meta::SumTarget>(
-    val: Value,
-    meta idx: int,
-    path: str,
-    strict: bool,
-) -> new !<T, str> {
-    meta if in(idx, 0..len(Meta::sum_cases(<T>))) {
-        let hit = decode_sum_one_case<T>(
-            val,
-            sum_tag_at(<T>, idx),
-            sum_arity_at(<T>, idx),
-            path,
-            strict,
-        )?
-        match hit {
-            Some(found) -> Ok(found)
-            None -> decode_sum_cases<T>(val, idx + 1, path, strict)
-        }
-    } else {
-        Err("{path}: unrecognized sum variant (got {kind_name(val)})")
-    }
-}
-
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite JSON nesting depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite JSON nesting depth
-fn from_value_composite<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
-    meta match <T> {
-        <(..)> -> match val {
-            Array(items) -> {
-                let expected_len = meta Meta::tuple_len(<T>)
-                if len(items) != expected_len {
-                    return Err("{path}: expected {expected_len}-element array, got {len(items)}")
-                }
-                let tup = (in(let i, 0..Meta::tuple_len(<T>)) -> {
-                    let Some(elem_val) = items?[i] else {
-                        return Err("{path}[{i}]: missing tuple element")
-                    }
-                    from_value_at<T.(i)>(elem_val, "{path}[{i}]", strict)?
-                })
-                Ok(tup)
-            }
-            _ -> Err("{path}: expected array, got {kind_name(val)}")
-        }
-        <_::(.{ .. })> -> match val {
-            Object(obj) -> {
-                let enforce_strict = strict || meta attr_has_strict(Meta::type_attrs(<T>, <Attr>))
-                if enforce_strict {
-                    let mut allowed: []str = []
-                    collect_nominal_allowed_keys<T>(0, mut allowed)
-                    check_unknown_keys(obj, ref allowed, path)?
-                }
-                let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): decode_nominal_field<T>(
-                    obj,
-                    f.key,
-                    f.has_default,
-                    path,
-                    strict,
-                )? }
-                Ok(T::(raw))
-            }
-            _ -> Err("{path}: expected object, got {kind_name(val)}")
-        }
-        <.{ .. }> -> match val {
-            Object(obj) -> {
-                if strict {
-                    let allowed = meta Meta::field_keys(<T>)
-                    check_unknown_keys(obj, allowed, path)?
-                }
-                let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): decode_anon_field<T.(f.key)>(
-                    obj,
-                    f.key,
-                    path,
-                    strict,
-                )? }
-                Ok(raw)
-            }
-            _ -> Err("{path}: expected object, got {kind_name(val)}")
-        }
-        <_::(let Inner)> -> {
-            let inner = from_value_at<Inner>(val, path, strict)?
-            Ok(T::(inner))
-        }
-        <_::{ .. }> -> decode_sum_cases<T>(val, 0, path, strict)
-        _ -> meta Meta::compile_error("Json::from_value does not support this type")
-    }
-}
-
--- lint: allow(may_abort) -- type-directed recursion bounded by finite JSON nesting depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite JSON nesting depth
-fn from_value_container<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
-    meta match <T> {
-        <?let U> -> match val {
-            Null -> Ok(None)
-            _ -> Ok(Some(from_value_at<U>(val, path, strict)?))
-        }
-        <Patch<let U>> -> match val {
-            Null -> Ok(Patch::Null)
-            _ -> Ok(Patch::Set(from_value_at<U>(val, path, strict)?))
-        }
-        <Set<let E>> -> match val {
-            Array(items) -> {
-                let mut out: Set<E> = StdSet::empty<E>()
-                recur in(let i, 0..len(items)) {
-                    let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
-                    StdSet::insert(mut out, elem)
-                }
-                Ok(out)
-            }
-            _ -> Err("{path}: expected array, got {kind_name(val)}")
-        }
-        <[]let E> -> match val {
-            Array(items) -> {
-                let mut out: []E = []
-                recur in(let i, 0..len(items)) {
-                    StdArray::push(mut out, from_value_at<E>(items[i], "{path}[{i}]", strict)?)
-                }
-                Ok(out)
-            }
-            _ -> Err("{path}: expected array, got {kind_name(val)}")
-        }
-        <[str: let V]> -> match val {
-            Object(obj) -> {
-                let mut out: [str: V] = [:]
-                recur in(let (k, v), obj) {
-                    out[k] = from_value_at<V>(v, "{path}.{k}", strict)?
-                }
-                Ok(out)
-            }
-            _ -> Err("{path}: expected object, got {kind_name(val)}")
-        }
-        _ -> from_value_composite<T>(val, path, strict)
-    }
-}
-
--- lint: allow(may_abort) -- type-directed recursion bounded by finite JSON nesting depth
--- lint: allow(may_diverge) -- type-directed recursion bounded by finite JSON nesting depth
+-- lint: allow(may_diverge) -- type-directed recursion over acyclic Json::Value and target schema T
 fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
     meta match <T> {
-        <bool> -> match val {
-            Bool(b) -> Ok(b)
-            _ -> Err("{path}: expected bool, got {kind_name(val)}")
-        }
-        <int> -> match val {
-            Int(n) -> Ok(n)
-            _ -> Err("{path}: expected int, got {kind_name(val)}")
-        }
-        <f64> -> match val {
-            Float(f) -> Ok(f)
-            Int(n) -> Ok(Numeric::to_f64(n))
-            _ -> Err("{path}: expected f64, got {kind_name(val)}")
-        }
-        <str> -> match val {
-            Str(s) -> Ok(s)
-            _ -> Err("{path}: expected str, got {kind_name(val)}")
-        }
-        <()> -> match val {
-            Null -> {
-                let u: () = ()
-                Ok(u)
+        <bool> ->
+            return match val {
+                Bool(b) -> Ok(b)
+                _ -> Err("{path}: expected bool, got {kind_name(val)}")
             }
-            _ -> Err("{path}: expected null, got {kind_name(val)}")
+        <int> ->
+            return match val {
+                Int(n) -> Ok(n)
+                _ -> Err("{path}: expected int, got {kind_name(val)}")
+            }
+        <f64> ->
+            return match val {
+                Float(f) -> Ok(f)
+                Int(n) -> Ok(Numeric::to_f64(n))
+                _ -> Err("{path}: expected f64, got {kind_name(val)}")
+            }
+        <str> ->
+            return match val {
+                Str(s) -> Ok(s)
+                _ -> Err("{path}: expected str, got {kind_name(val)}")
+            }
+        <()> ->
+            return match val {
+                Null -> {
+                    let u: () = ()
+                    Ok(u)
+                }
+                _ -> Err("{path}: expected null, got {kind_name(val)}")
+            }
+        <Value> -> return Ok(clone(val))
+        <?let U> ->
+            return match val {
+                Null -> Ok(None)
+                _ -> Ok(Some(from_value_at<U>(val, path, strict)?))
+            }
+        <Patch<let U>> ->
+            return match val {
+                Null -> Ok(Patch::Null)
+                _ -> Ok(Patch::Set(from_value_at<U>(val, path, strict)?))
+            }
+        <Set<let E>> ->
+            return match val {
+                Array(items) -> {
+                    let mut out: Set<E> = StdSet::empty<E>()
+                    recur in(let i, 0..len(items)) {
+                        let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
+                        StdSet::insert(mut out, elem)
+                    }
+                    Ok(out)
+                }
+                _ -> Err("{path}: expected array, got {kind_name(val)}")
+            }
+        <[]let E> ->
+            return match val {
+                Array(items) -> {
+                    let mut out: []E = []
+                    recur in(let i, 0..len(items)) {
+                        StdArray::push(mut out, from_value_at<E>(items[i], "{path}[{i}]", strict)?)
+                    }
+                    Ok(out)
+                }
+                _ -> Err("{path}: expected array, got {kind_name(val)}")
+            }
+        <[str: let V]> ->
+            return match val {
+                Object(obj) -> {
+                    let mut out: [str: V] = [:]
+                    recur in(let (k, v), obj) {
+                        out[k] = from_value_at<V>(v, "{path}.{k}", strict)?
+                    }
+                    Ok(out)
+                }
+                _ -> Err("{path}: expected object, got {kind_name(val)}")
+            }
+        <(..)> ->
+            return match val {
+                Array(items) -> {
+                    let expected_len = meta Meta::tuple_len(<T>)
+                    if len(items) != expected_len {
+                        return Err(
+                            "{path}: expected {expected_len}-element array, got {len(items)}",
+                        )
+                    }
+                    let tup = (in(let i, 0..Meta::tuple_len(<T>)) -> {
+                        let Some(elem_val) = items?[i] else {
+                            return Err("{path}[{i}]: missing tuple element")
+                        }
+                        from_value_at<T.(i)>(elem_val, "{path}[{i}]", strict)?
+                    })
+                    Ok(tup)
+                }
+                _ -> Err("{path}: expected array, got {kind_name(val)}")
+            }
+        <_::(.{ .. })> ->
+            return match val {
+                Object(obj) -> {
+                    let enforce_strict = strict ||
+                        meta attr_has_strict(Meta::type_attrs(<T>, <Attr>))
+                    if enforce_strict {
+                        let allowed = meta nominal_allowed_keys(<T>)
+                        check_unknown_keys(obj, allowed, path)?
+                    }
+                    let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                        let wire_key = meta attr_rename(
+                            Meta::field_attrs(<T>, f.key, <Attr>),
+                            f.key,
+                        )
+                        let field_path = "{path}.{wire_key}"
+                        meta if attr_has_skip(Meta::field_attrs(<T>, f.key, <Attr>)) {
+                            meta if f.has_default {
+                                match meta Meta::default_value(<T>, f.key) {
+                                    Some(d) -> d
+                                    None ->
+                                        return Err(
+                                            "{field_path}: skipped field requires a default value",
+                                        )
+                                }
+                            } else {
+                                decode_missing_field<T.(f.key)>(field_path)?
+                            }
+                        } else {
+                            let aliases = meta attr_aliases(Meta::field_attrs(<T>, f.key, <Attr>))
+                            match lookup_field(obj, wire_key, aliases) {
+                                Some(field_val) ->
+                                    from_value_at<T.(f.key)>(field_val, field_path, strict)?
+                                None ->
+                                    meta if f.has_default {
+                                        match meta Meta::default_value(<T>, f.key) {
+                                            Some(d) -> d
+                                            None ->
+                                                return Err("{field_path}: missing default value")
+                                        }
+                                    } else {
+                                        decode_missing_field<T.(f.key)>(field_path)?
+                                    }
+                            }
+                        }
+                    } }
+                    Ok(T::(raw))
+                }
+                _ -> Err("{path}: expected object, got {kind_name(val)}")
+            }
+        <.{ .. }> ->
+            return match val {
+                Object(obj) -> {
+                    if strict {
+                        let allowed = meta Meta::field_keys(<T>)
+                        check_unknown_keys(obj, allowed, path)?
+                    }
+                    let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                        let field_path = "{path}.{f.key}"
+                        match obj?[f.key] {
+                            Some(field_val) ->
+                                from_value_at<T.(f.key)>(field_val, field_path, strict)?
+                            None -> decode_missing_field<T.(f.key)>(field_path)?
+                        }
+                    } }
+                    Ok(raw)
+                }
+                _ -> Err("{path}: expected object, got {kind_name(val)}")
+            }
+        <_::(let Inner)> -> {
+            let inner = from_value_at<Inner>(val, path, strict)?
+            return Ok(T::(inner))
         }
-        <Value> -> Ok(clone(val))
-        _ -> from_value_container<T>(val, path, strict)
+        <_::{ .. }> -> {
+            let _ = .{ in(let c, Meta::sum_cases(<T>)) -> ("k_{c.tag}"): {
+                let wire_tag = meta attr_rename(Meta::sum_attrs(<T>, c.tag, <Attr>), c.tag)
+                meta if c.arity == 0 {
+                    if let Str(s) = val && s == wire_tag {
+                        return Ok(T::[c.tag])
+                    }
+                } else {
+                    if let Object(obj) = val &&
+                        len(obj) == 1 &&
+                        let Some(payload_val) = obj?[wire_tag] {
+                        let field_path = "{path}.{wire_tag}"
+                        let payload = from_value_at<T.(c.tag)>(payload_val, field_path, strict)?
+                        return wrap_sum_payload<T, T.(c.tag)>(c.tag, c.arity, payload, field_path)
+                    }
+                }
+            } }
+            Err("{path}: unrecognized sum variant (got {kind_name(val)})")
+        }
+        _ -> meta Meta::compile_error("Json::from_value does not support this type")
     }
 }
 

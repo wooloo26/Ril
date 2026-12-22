@@ -44,7 +44,7 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Runner -> new !<(i
         cwd: Some(formal_dir),
     })
     let out = Process::run(cmd)?
-    let combined = "{Process::stdout_text(ref out)}{Process::stderr_text(ref out)}"
+    let combined = "{Process::stdout_text(out)}{Process::stderr_text(out)}"
     Ok(out.status, combined)
 }
 

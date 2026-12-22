@@ -174,6 +174,22 @@ fn main() @io -> () {
         }
         let all_logs = String::join(ref log, ",")
         Io::println("ctl={sum} logs={all_logs}")
+
+        -- 7. Native String/Bytes/Numeric/Array edge parity on JS target
+        let s_idx = String::index_of("😀a😀b", "b") ?? -1
+        let s_lidx = String::last_index_of("😀a😀b", "😀") ?? -1
+        let s_trim = String::trim("\u{0085} ok \u{3000}")
+        let s_bom = len(String::trim("\u{FEFF}a"))
+        let s_rep = String::replace("😀a", "", "-")
+        let s_low = String::to_ascii_lower("AbC-İ")
+        let b_hex = Bytes::to_hex(Bytes::concat_all([bytes"H", bytes"i"]))
+        let b_slice = Bytes::slice_utf8(bytes"hello-ril", 6, 9)
+        let n_big = Numeric::parse_int_radix("deadbeef", 16) ?? 0
+        let n_bad = Numeric::parse_int("1_000") == None
+        let mut fs: []f64 = [2.0, 0.0 / 0.0, -1.0]
+        Array::sort(mut fs)
+        let nan_last = fs[0] == -1.0 && fs[1] == 2.0 && !(fs[2] == fs[2])
+        Io::println("native={s_idx},{s_lidx},{s_trim},{s_bom},{s_rep},{s_low},{b_hex},{b_slice},{n_big},{n_bad},{nan_last}")
     })
 }
 "#;
@@ -200,6 +216,7 @@ fn main() @io -> () {
             "recovered=boom defers=second,first",
             "log:hello_eff",
             "ctl=6 logs=second,first,coro_cleanup",
+            "native=3,2,ok,2,-😀-a-,abc-İ,4869,ril,3735928559,true,true",
         ]
     );
 }

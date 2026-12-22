@@ -124,12 +124,12 @@ fn main() @io -> () {
             Process::exit(2)
         }
     }
-    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println("Usage: doc_check [--root DIR] [PATH...]")
         return ()
     }
     let cwd = Env::current_dir() |> Results::unwrap_or(".")
-    let root = match Cli::get_opt(ref parsed, "root") {
+    let root = match Cli::get_opt(parsed, "root") {
         Some(r) -> Fs::canonicalize(r) |> Results::unwrap_or(r)
         None -> find_root(cwd)
     }

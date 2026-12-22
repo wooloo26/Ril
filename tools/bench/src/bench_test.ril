@@ -105,21 +105,21 @@ where
     fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
-            Ok(Process::Output.{
+            Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: String::encode_utf8("{stats_line}\n"),
-            })
+            }))
         } else {
-            Ok(Process::Output.{
+            Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: bytes"",
-            })
+            }))
         }
     }
 }
@@ -165,13 +165,13 @@ where
         if cmd.program == "gcc" || cmd.program == "rustc" {
             Err("not found")
         } else {
-            Ok(Process::Output.{
+            Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: bytes"",
-            })
+            }))
         }
     }
 }
@@ -225,21 +225,21 @@ where
     fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
-            Ok(Process::Output.{
+            Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: String::encode_utf8("{stats_line}\n"),
-            })
+            }))
         } else {
-            Ok(Process::Output.{
+            Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: bytes"",
-            })
+            }))
         }
     }
 }

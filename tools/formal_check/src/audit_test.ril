@@ -58,51 +58,51 @@ where
     fn fake_lake(cmd: Process::Command) -> new !<Process::Output, str> {
         let arg_line = String::join(cmd.args, " ")
         match {
-            arg_line == "build" || arg_line == "exe access-check" -> Ok(Process::Output.{
+            arg_line == "build" || arg_line == "exe access-check" -> Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"ok\n",
                 stderr: bytes"",
-            })
+            }))
             String::contains(
                 arg_line,
                 "Entry_AccessModel.AuditTailProbe.Probe.lean",
-            ) -> Ok(Process::Output.{
+            ) -> Ok(Process::Output::(.{
                 status: 1,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: bytes"Unproved project axiom: OutsideModel.afterAudit\n",
-            })
-            String::contains(arg_line, "Entry_Audit.lean") -> Ok(Process::Output.{
+            }))
+            String::contains(arg_line, "Entry_Audit.lean") -> Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"Audit module: AccessModel\nAudit module: AccessModel.Core\nAudit module: Audit\nAudit passed:\n",
                 stderr: bytes"",
-            })
-            String::contains(arg_line, "Entry_Main.lean") -> Ok(Process::Output.{
+            }))
+            String::contains(arg_line, "Entry_Main.lean") -> Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"Audit module: AccessModel\nAudit module: AccessModel.Core\nAudit module: Main\nAudit passed:\n",
                 stderr: bytes"",
-            })
-            String::contains(arg_line, "AuditTailProbe/Probe.lean") -> Ok(Process::Output.{
+            }))
+            String::contains(arg_line, "AuditTailProbe/Probe.lean") -> Ok(Process::Output::(.{
                 status: 0,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"Audit passed:\n",
                 stderr: bytes"",
-            })
-            String::contains(arg_line, "Probe_") -> Ok(Process::Output.{
+            }))
+            String::contains(arg_line, "Probe_") -> Ok(Process::Output::(.{
                 status: 1,
                 signal: None,
                 timed_out: false,
                 stdout: bytes"",
                 stderr: bytes"Unproved project axiom; Forbidden axiom sorryAx; Unsafe project declaration; Native implementation replacement\n",
-            })
+            }))
             _ -> Err("unexpected lake args: {arg_line}")
         }
     }

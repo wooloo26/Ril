@@ -1,6 +1,7 @@
 -- Standard Io module: capability-based console I/O (`Io::Console`) plus host and capture handlers.
 
-use std/core::(Err, None, Ok, Some, len)
+use std/bytes
+use std/core::(Err, None, Ok, Some)
 use std/string
 
 fn print_raw(text: str) @io -> ()
@@ -80,7 +81,7 @@ pub fn read_stdin_exact(count: int) @Input -> new !<bytes, str> {
 }
 
 -- Captured output returned by `Io::capture`, `Io::with_capture`, and `Io::with_capture_stdin`.
-pub type Captured = .{ stdout: str, stderr: str }
+pub let type Captured(.{ stdout: str, stderr: str })
 
 -- Stateful in-memory handler record for `Io::Console` with captured output access.
 pub type ConsoleCapture = .{
@@ -89,14 +90,14 @@ pub type ConsoleCapture = .{
     fn read_stdin_bytes() &up(^mut) -> new !<bytes, str>,
     fn read_stdin_line() &up(^mut) -> new !<?str, str>,
     fn read_stdin_exact(count: int) &up(^mut) -> new !<bytes, str>,
-    fn finish() &up(ref) -> new Captured,
+    fn finish() &up(ref) -> Captured,
 }
 
 -- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
 pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
-    let mut cursor = .{ var pos: 0 }
+    let mut cursor = Bytes::cursor(stdin_data)
     ConsoleCapture.{
         print: ^mut \text -> String::push(mut out_buf, text),
         eprint: ^mut \text -> String::push(mut err_buf, text),
@@ -107,31 +108,17 @@ pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
     }
 where
     fn do_read_all() &up(mut cursor) -> new !<bytes, str> {
-        let total = len(stdin_data)
-        let start = cursor.pos
-        cursor.pos = total
-        match stdin_data?[start..total] {
-            Some(rest) -> Ok(rest)
-            None -> Ok(bytes"")
-        }
+        Ok(Bytes::take_rest(mut cursor))
     }
 
     fn do_read_line() &up(mut cursor) -> new !<?str, str> {
-        let total = len(stdin_data)
-        let start = cursor.pos
-        if !in(start, 0..total) {
+        if Bytes::is_eof(ref cursor) {
             return Ok(None)
         }
-        let end = recur start..total as i {
-            if stdin_data[i] == '\n' {
-                i + 1
-            } else {
-                recur(i + 1)
-            }
-        } else {
-            total
-        }
-        cursor.pos = end
+        let start = Bytes::pos(ref cursor)
+        Bytes::skip_until_byte(mut cursor, '\n')
+        let _ = Bytes::eat_byte(mut cursor, '\n')
+        let end = Bytes::pos(ref cursor)
         match stdin_data?[start..end] {
             Some(chunk) -> match String::decode_utf8(chunk) {
                 Some(line) -> Ok(Some(line))
@@ -142,24 +129,17 @@ where
     }
 
     fn do_read_exact(count: int) &up(mut cursor) -> new !<bytes, str> {
-        let total = len(stdin_data)
-        let start = cursor.pos
-        if count < 0 || start < 0 || start + count > total {
-            return Err("unexpected EOF")
-        }
-        let end = start + count
-        cursor.pos = end
-        match stdin_data?[start..end] {
+        match Bytes::take_exact(mut cursor, count) {
             Some(chunk) -> Ok(chunk)
             None -> Err("unexpected EOF")
         }
     }
 
-    fn do_finish() &up(ref out_buf, ref err_buf) -> new Captured {
-        Captured.{
+    fn do_finish() &up(ref out_buf, ref err_buf) -> Captured {
+        Captured::(.{
             stdout: String::finish(ref out_buf),
             stderr: String::finish(ref err_buf),
-        }
+        })
     }
 }
 

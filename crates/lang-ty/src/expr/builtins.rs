@@ -657,6 +657,7 @@ impl Checker<'_> {
             joined
         } else {
             let mut local = env.clone();
+            local.flags.checking_mapped_dependent = true;
             local.fn_ctx_mut().expected_return = expected.cloned();
             local.fn_ctx_mut().inferred_return = if expected.is_none() {
                 Some(self.implicit_exits.len())
