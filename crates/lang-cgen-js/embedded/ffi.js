@@ -961,4 +961,3 @@ export function $wrapRilExport(rt, fn, meta) {
         return $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map());
     };
 }
-//# sourceMappingURL=ffi.js.map

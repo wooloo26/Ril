@@ -1,15 +1,4 @@
 node_modules/
 *.tsbuildinfo
 *.tgz
-packages/compiler/dist/
-
-# Ignore generated declarations, source maps, and barrel outputs under runtime/dist,
-# while keeping the 6 standalone ESM runtime modules embedded via `include_str!` in
-# `crates/lang-cgen-js/src/emit.rs` so offline Rust builds & CI require no Node/pnpm.
-packages/runtime/dist/*
-!packages/runtime/dist/values.js
-!packages/runtime/dist/vm.js
-!packages/runtime/dist/ffi.js
-!packages/runtime/dist/devtools.js
-!packages/runtime/dist/host_node.js
-!packages/runtime/dist/host_browser.js
+packages/*/dist/

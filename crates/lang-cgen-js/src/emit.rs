@@ -19,12 +19,12 @@ use crate::ffi::{
 use crate::sourcemap::SourceMapBuilder;
 use crate::{JsEmitOptions, JsOutput};
 
-const RT_VALUES_JS: &str = include_str!("../npm/packages/runtime/dist/values.js");
-const RT_VM_JS: &str = include_str!("../npm/packages/runtime/dist/vm.js");
-const RT_FFI_JS: &str = include_str!("../npm/packages/runtime/dist/ffi.js");
-const RT_DEVTOOLS_JS: &str = include_str!("../npm/packages/runtime/dist/devtools.js");
-const RT_HOST_NODE_JS: &str = include_str!("../npm/packages/runtime/dist/host_node.js");
-const RT_HOST_BROWSER_JS: &str = include_str!("../npm/packages/runtime/dist/host_browser.js");
+const RT_VALUES_JS: &str = include_str!("../embedded/values.js");
+const RT_VM_JS: &str = include_str!("../embedded/vm.js");
+const RT_FFI_JS: &str = include_str!("../embedded/ffi.js");
+const RT_DEVTOOLS_JS: &str = include_str!("../embedded/devtools.js");
+const RT_HOST_NODE_JS: &str = include_str!("../embedded/host_node.js");
+const RT_HOST_BROWSER_JS: &str = include_str!("../embedded/host_browser.js");
 
 struct JsWriter {
     buf: String,

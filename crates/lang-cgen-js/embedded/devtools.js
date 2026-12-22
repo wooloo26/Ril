@@ -81,4 +81,3 @@ export function installDevtoolsFormatter() {
     }
     g.devtoolsFormatters.push(formatter);
 }
-//# sourceMappingURL=devtools.js.map

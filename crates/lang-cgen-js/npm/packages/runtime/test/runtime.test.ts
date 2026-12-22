@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { $ffiCall, $ffiMaterialize, type FfiSchema } from "../src/ffi.ts";
 import {
   $draftBegin,
@@ -123,5 +126,32 @@ describe("@ril/runtime core & FFI proxy soundness", () => {
     const invalid = $ops.bytesFromArray(rt, $mkArr([256n]));
     assert.equal($ops.isTagId(rt, invalid, 0n), true);
     assert.equal($eq(rt, $UNIT, $UNIT), true);
+  });
+
+  it("keeps Rust embedded runtime modules synced with compiled dist/", () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const runtimeDir = path.resolve(testDir, "..");
+    const distDir = path.join(runtimeDir, "dist");
+    if (!existsSync(distDir)) return;
+    const embeddedDir = path.resolve(runtimeDir, "..", "..", "..", "embedded");
+    const files = [
+      "values.js",
+      "vm.js",
+      "ffi.js",
+      "devtools.js",
+      "host_node.js",
+      "host_browser.js",
+    ];
+    for (const file of files) {
+      const distPath = path.join(distDir, file);
+      if (!existsSync(distPath)) continue;
+      const body = readFileSync(distPath, "utf8")
+        .replace(/\r\n/g, "\n")
+        .replace(/\n?\/\/# sourceMappingURL=[^\n]*\n?$/u, "")
+        .trimEnd();
+      const expected = `${body}\n`;
+      const actual = readFileSync(path.join(embeddedDir, file), "utf8");
+      assert.equal(actual, expected, `embedded/${file} is out of sync with runtime/dist/${file}`);
+    }
   });
 });
