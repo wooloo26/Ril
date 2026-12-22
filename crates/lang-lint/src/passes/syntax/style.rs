@@ -59,7 +59,7 @@ pub(super) fn walk_stmt(
                     check_decl_name(ctx, &g.name, expected);
                 }
                 for &b in &g.bound {
-                    walk_type(ctx, file_id, ast, src, b);
+                    walk_type(ctx, file_id, ast, src, b, true);
                 }
                 check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
             }
@@ -70,7 +70,7 @@ pub(super) fn walk_stmt(
                     check_decl_name(ctx, name, Word::Value);
                 }
                 if let Some(ty) = p.ty {
-                    walk_type(ctx, file_id, ast, src, ty);
+                    walk_type(ctx, file_id, ast, src, ty, false);
                 }
                 let guard_span =
                     p.ty.map(|t| ast.ty(t).span)
@@ -82,7 +82,7 @@ pub(super) fn walk_stmt(
                 }
             }
             if let Some(res) = fun.signature.result {
-                walk_type(ctx, file_id, ast, src, res);
+                walk_type(ctx, file_id, ast, src, res, false);
             }
             let res_guard_span = fun
                 .signature
@@ -97,6 +97,7 @@ pub(super) fn walk_stmt(
                 res_guard_span,
                 &fun.signature.guards,
             );
+            check_where_proof_parens(ctx, file_id, ast, src, &fun.signature.where_proofs);
             for &h in &fun.helpers {
                 walk_stmt(ctx, env, h, false, nesting);
             }
@@ -145,7 +146,7 @@ pub(super) fn walk_stmt(
                     check_decl_name(ctx, &g.name, expected);
                 }
                 for &b in &g.bound {
-                    walk_type(ctx, file_id, ast, src, b);
+                    walk_type(ctx, file_id, ast, src, b, true);
                 }
                 check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
             }
@@ -157,7 +158,7 @@ pub(super) fn walk_stmt(
                     {
                         check_redundant_nominal_invariant_syntax(ctx, file_id, ast, src, *t, span);
                     }
-                    walk_type(ctx, file_id, ast, src, *t);
+                    walk_type(ctx, file_id, ast, src, *t, false);
                 }
                 lang_syntax::syntax::TypeDefinition::Function(params, e) => {
                     for g in params {
@@ -170,7 +171,7 @@ pub(super) fn walk_stmt(
                             check_decl_name(ctx, &g.name, expected);
                         }
                         for &b in &g.bound {
-                            walk_type(ctx, file_id, ast, src, b);
+                            walk_type(ctx, file_id, ast, src, b, false);
                         }
                         check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
                     }
@@ -182,23 +183,36 @@ pub(super) fn walk_stmt(
                             check_decl_name(ctx, name, Word::Pascal);
                             if let Some(tys) = payload {
                                 for &t in tys {
-                                    walk_type(ctx, file_id, ast, src, t);
+                                    walk_type(ctx, file_id, ast, src, t, false);
                                 }
                             }
                         }
                     }
                 }
-                lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, ret) => {
-                    walk_type(ctx, file_id, ast, src, *ret);
+                lang_syntax::syntax::TypeDefinition::BuiltinFunction(params, ret) => {
+                    for g in params {
+                        for &b in &g.bound {
+                            walk_type(ctx, file_id, ast, src, b, true);
+                        }
+                    }
+                    walk_type(ctx, file_id, ast, src, *ret, false);
                 }
                 lang_syntax::syntax::TypeDefinition::Unit
                 | lang_syntax::syntax::TypeDefinition::Sealed => {}
             }
         }
         StmtKind::Effect {
-            name, operations, ..
+            name,
+            generics,
+            operations,
+            ..
         } => {
             check_decl_name(ctx, name, Word::Pascal);
+            for g in generics {
+                for &b in &g.bound {
+                    walk_type(ctx, file_id, ast, src, b, true);
+                }
+            }
             for &op in operations {
                 walk_stmt(ctx, env, op, false, 0);
             }
@@ -241,7 +255,7 @@ pub(super) fn walk_stmt(
                 walk_pattern(ctx, file_id, ast, src, *pattern);
             }
             if let Some(t) = ty {
-                walk_type(ctx, file_id, ast, src, *t);
+                walk_type(ctx, file_id, ast, src, *t, false);
             }
             check_guard_paths(ctx, file_id, ast, src, span, guards);
             if let Some(v) = value {
@@ -299,7 +313,14 @@ pub(super) fn walk_stmt(
     }
 }
 
-fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, ty_id: TypeId) {
+fn walk_type(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    ty_id: TypeId,
+    in_angle: bool,
+) {
     let spanned = ast.ty(ty_id);
     let span = spanned.span;
     match &spanned.value {
@@ -376,12 +397,12 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
             for seg in &path.segments {
                 for arg in &seg.arguments {
                     match arg {
-                        GenericArg::Type(t) => walk_type(ctx, file_id, ast, src, *t),
+                        GenericArg::Type(t) => walk_type(ctx, file_id, ast, src, *t, true),
                         GenericArg::Value(e) => {
                             check_quote_expr_in_type_pos(ctx, file_id, ast, src, *e);
                         }
                         GenericArg::Angled { unquote, .. } => {
-                            walk_type(ctx, file_id, ast, src, *unquote);
+                            walk_type(ctx, file_id, ast, src, *unquote, true);
                         }
                         GenericArg::Effect(..) | GenericArg::Mode(_) => {}
                     }
@@ -390,30 +411,34 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
         }
         Type::Tuple(elems) => {
             for (_, t) in elems {
-                walk_type(ctx, file_id, ast, src, *t);
+                walk_type(ctx, file_id, ast, src, *t, false);
             }
         }
-        Type::Array(_, t) | Type::Option(t) => walk_type(ctx, file_id, ast, src, *t),
-        Type::Map(k, _, v) | Type::Result(k, v) => {
-            walk_type(ctx, file_id, ast, src, *k);
-            walk_type(ctx, file_id, ast, src, *v);
+        Type::Array(_, t) | Type::Option(t) => walk_type(ctx, file_id, ast, src, *t, in_angle),
+        Type::Map(k, _, v) => {
+            walk_type(ctx, file_id, ast, src, *k, false);
+            walk_type(ctx, file_id, ast, src, *v, false);
+        }
+        Type::Result(k, v) => {
+            walk_type(ctx, file_id, ast, src, *k, true);
+            walk_type(ctx, file_id, ast, src, *v, true);
         }
         Type::Record { fields, .. } => {
             for f in fields {
                 check_decl_name(ctx, &f.name, Word::Value);
-                walk_type(ctx, file_id, ast, src, f.ty);
+                walk_type(ctx, file_id, ast, src, f.ty, false);
             }
         }
-        Type::Mapped { field, .. } => walk_type(ctx, file_id, ast, src, *field),
+        Type::Mapped { field, .. } => walk_type(ctx, file_id, ast, src, *field, false),
         Type::Callable(sig) => {
             for p in &sig.params {
                 if let Some(t) = p.ty {
-                    walk_type(ctx, file_id, ast, src, t);
+                    walk_type(ctx, file_id, ast, src, t, false);
                 }
                 check_guard_paths(ctx, file_id, ast, src, span, &p.guards);
             }
             if let Some(res) = sig.result {
-                walk_type(ctx, file_id, ast, src, res);
+                walk_type(ctx, file_id, ast, src, res, in_angle);
             }
             check_guard_paths(ctx, file_id, ast, src, span, &sig.guards);
         }
@@ -431,9 +456,9 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                 return;
             }
             for &p in params {
-                walk_type(ctx, file_id, ast, src, p);
+                walk_type(ctx, file_id, ast, src, p, false);
             }
-            walk_type(ctx, file_id, ast, src, *result);
+            walk_type(ctx, file_id, ast, src, *result, in_angle);
         }
         Type::Refined(base, preds) => {
             if preds.len() > 3 && ctx.may_fire(&registry::COMPLEX_REFINEMENT_CHAIN) {
@@ -448,25 +473,38 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                 .with_help("extract a named semantic `type` alias or predicate for readability");
             }
             if let Some(b) = base {
-                walk_type(ctx, file_id, ast, src, *b);
+                walk_type(ctx, file_id, ast, src, *b, in_angle);
             }
             for pred in preds {
-                if let lang_syntax::syntax::RefinementPred::Named(path) = pred {
-                    check_predicate_path_args(ctx, file_id, ast, src, path);
+                match pred {
+                    lang_syntax::syntax::RefinementPred::Named(path) => {
+                        check_predicate_path_args(ctx, file_id, ast, src, path);
+                    }
+                    _ => {
+                        check_refinement_pred_parens(
+                            ctx,
+                            file_id,
+                            ast,
+                            src,
+                            pred,
+                            in_angle,
+                            "refinement predicate",
+                        );
+                    }
                 }
             }
         }
-        Type::SizedArray { elem, .. } => walk_type(ctx, file_id, ast, src, *elem),
-        Type::Project { base, .. } => walk_type(ctx, file_id, ast, src, *base),
+        Type::SizedArray { elem, .. } => walk_type(ctx, file_id, ast, src, *elem, in_angle),
+        Type::Project { base, .. } => walk_type(ctx, file_id, ast, src, *base, in_angle),
         Type::TypeSet(members) => {
             for &m in members {
-                walk_type(ctx, file_id, ast, src, m);
+                walk_type(ctx, file_id, ast, src, m, in_angle);
             }
         }
         Type::Unquote(expr_id) => {
             if let Expr::Quote(inner_ty) = ast.expr(*expr_id).value {
                 report_type_quote_roundtrip(ctx, file_id, src, span, ast.ty(inner_ty).span);
-                walk_type(ctx, file_id, ast, src, inner_ty);
+                walk_type(ctx, file_id, ast, src, inner_ty, true);
             }
         }
         _ => {}
@@ -519,7 +557,7 @@ fn check_quote_expr_in_type_pos(
         if let Type::Unquote(inner_expr) = ast.ty(ty_id).value {
             report_type_quote_roundtrip(ctx, file_id, src, spanned.span, ast.expr(inner_expr).span);
         } else {
-            walk_type(ctx, file_id, ast, src, ty_id);
+            walk_type(ctx, file_id, ast, src, ty_id, true);
         }
     }
 }
@@ -534,7 +572,7 @@ fn check_predicate_path_args(
     for seg in &path.segments {
         for arg in &seg.arguments {
             match arg {
-                GenericArg::Type(t) => walk_type(ctx, file_id, ast, src, *t),
+                GenericArg::Type(t) => walk_type(ctx, file_id, ast, src, *t, true),
                 GenericArg::Value(expr_id) => {
                     check_quote_expr_in_type_pos(ctx, file_id, ast, src, *expr_id);
                     if matches!(ast.expr(*expr_id).value, Expr::Closure { .. })
@@ -549,7 +587,7 @@ fn check_predicate_path_args(
                     }
                 }
                 GenericArg::Angled { unquote, .. } => {
-                    walk_type(ctx, file_id, ast, src, *unquote);
+                    walk_type(ctx, file_id, ast, src, *unquote, true);
                 }
                 GenericArg::Effect(..) | GenericArg::Mode(_) => {}
             }
@@ -848,6 +886,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, init.value, nesting);
                 walk_pattern(ctx, file_id, ast, src, init.pattern);
             }
+            check_where_proof_parens(ctx, file_id, ast, src, &spec.invariants);
             for &h in &spec.helpers {
                 walk_stmt(ctx, env, h, false, next_nesting);
             }
@@ -866,6 +905,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             let next_nesting = nesting + 1;
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
+            check_where_proof_parens(ctx, file_id, ast, src, &spec.invariants);
             for &h in &spec.helpers {
                 walk_stmt(ctx, env, h, false, next_nesting);
             }
@@ -1081,7 +1121,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         Expr::Closure { params, body, .. } => {
             for p in params {
                 if let Some(ty) = p.ty {
-                    walk_type(ctx, file_id, ast, src, ty);
+                    walk_type(ctx, file_id, ast, src, ty, false);
                 }
             }
             // `unnecessary_closure_braces`: `\x -> { e }` → `\x -> e`
@@ -1131,7 +1171,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             walk_expr(ctx, env, *body, nesting);
         }
         Expr::Cast { value, target } => {
-            walk_type(ctx, file_id, ast, src, *target);
+            walk_type(ctx, file_id, ast, src, *target, false);
             walk_expr(ctx, env, *value, nesting);
         }
         Expr::Unary { value, .. } | Expr::Meta(value) | Expr::MetaBlock { body: value, .. } => {
@@ -1201,10 +1241,115 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 report_type_quote_roundtrip(ctx, file_id, src, span, ast.expr(inner_expr).span);
                 walk_expr(ctx, env, inner_expr, nesting);
             } else {
-                walk_type(ctx, file_id, ast, src, *ty_id);
+                walk_type(ctx, file_id, ast, src, *ty_id, true);
             }
         }
         _ => {}
+    }
+}
+
+fn expr_has_top_level_gt(ast: &Ast, expr_id: ExprId, ignore_outer_group: bool) -> bool {
+    if !ignore_outer_group && ast.is_grouped(expr_id) {
+        return false;
+    }
+    match &ast.expr(expr_id).value {
+        Expr::Binary { op, left, right } => {
+            matches!(op.value.as_str(), ">" | ">=" | ">>" | ">>=")
+                || expr_has_top_level_gt(ast, *left, false)
+                || expr_has_top_level_gt(ast, *right, false)
+        }
+        Expr::Unary { value, .. } => expr_has_top_level_gt(ast, *value, false),
+        _ => false,
+    }
+}
+
+fn check_where_proof_parens(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    proofs: &[lang_syntax::syntax::WhereProof],
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_PARENS) {
+        return;
+    }
+    for wp in proofs {
+        match &wp.kind {
+            lang_syntax::syntax::WhereProofKind::Entry(pred)
+            | lang_syntax::syntax::WhereProofKind::Exit(pred) => {
+                check_refinement_pred_parens(ctx, file_id, ast, src, pred, false, "where clause");
+            }
+            lang_syntax::syntax::WhereProofKind::Recur(_) => {}
+        }
+    }
+}
+
+fn check_refinement_pred_parens(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    pred: &lang_syntax::syntax::RefinementPred,
+    in_angle: bool,
+    where_label: &str,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_PARENS) {
+        return;
+    }
+    match pred {
+        lang_syntax::syntax::RefinementPred::Expr(expr_id) => {
+            if !ast.is_grouped(*expr_id) {
+                return;
+            }
+            if in_angle && expr_has_top_level_gt(ast, *expr_id, true) {
+                return;
+            }
+            if let Expr::Path(path) = &ast.expr(*expr_id).value
+                && path
+                    .segments
+                    .last()
+                    .is_some_and(|s| word_kind(&s.name.value) == Some(Word::Pascal))
+            {
+                return;
+            }
+            check_redundant_parens_on(ctx, file_id, ast, src, *expr_id, where_label);
+        }
+        lang_syntax::syntax::RefinementPred::Lambda { body, span, .. } => {
+            if in_angle && expr_has_top_level_gt(ast, *body, false) {
+                return;
+            }
+            let Some(raw) = src.get(span.start..span.end) else {
+                return;
+            };
+            if raw.contains('\n') {
+                return;
+            }
+            let Some(inner) = raw.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+                return;
+            };
+            let trimmed = inner.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let fix = Fix {
+                id: format!("redundant_parens:{}:{}", file_id.0, span.start),
+                title: "Remove unnecessary parentheses".to_owned(),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(*span, trimmed.to_owned())],
+                delta: None,
+            };
+            ctx.report(
+                &registry::REDUNDANT_PARENS,
+                *span,
+                format!("unnecessary parentheses around {where_label}"),
+            )
+            .with_fix(fix);
+        }
+        lang_syntax::syntax::RefinementPred::Named(_)
+        | lang_syntax::syntax::RefinementPred::Range { .. } => {}
     }
 }
 

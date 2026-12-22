@@ -16,7 +16,7 @@ use std/core::(
     WithinLen,
 )
 
-fn min_int(a: int, b: int) -> |> AtMost<a> |> AtMost<b> {
+fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
     if a <= b { a } else { b }
 }
 
@@ -58,9 +58,9 @@ pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) -> T {
     let end_idx = Core::len(ref xs) - 1
     recur index as i
     where
-        (i >= 0)
-        (i <= end_idx)
-        (Core::Len<xs> == end_idx + 1)
+        i >= 0
+        i <= end_idx
+        Core::Len<xs> == end_idx + 1
     {
         if i < end_idx {
             swap(mut xs, i, i + 1)
@@ -309,8 +309,7 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
 -- Binary searches sorted `xs` using `cmp(elem)` (`Ordering::Less` when `elem < target`).
 -- Returns `Ok(index)` on match or `Err(insert_pos)` where a matching element would be inserted.
 pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
-    -> new !<int, int>
-    |> InBounds<xs> {
+    -> new !<int, int> |> InBounds<xs> {
     recur 0..Core::len(xs) as lo..hi {
         if lo < hi {
             let mid = lo + (hi - lo) / 2
@@ -361,10 +360,8 @@ pub fn map<T, U>(via xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
 }
 
 -- Returns a new array formed by applying `f(i, xs[i])` for each index `i` in `0..Len<xs>`.
-pub fn map_indexed<
-    T,
-    U,
->(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> U) -> new []U |> SameLen<xs> {
+pub fn map_indexed<T, U>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> U)
+    -> new []U |> SameLen<xs> {
     [in(let i, 0..Core::len(xs)) -> f(i, xs[i])]
 }
 
@@ -385,11 +382,8 @@ pub fn try_map<T, U, E>(via xs: []T, via f: fn(T) @& -> !<U, E>) -> new !<[]U, E
 }
 
 -- Reduces `xs` from left to right starting at `init`, stopping at the first `Err(e)`.
-pub fn try_fold<
-    T,
-    Acc,
-    E,
->(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>) -> new !<Acc, E> {
+pub fn try_fold<T, Acc, E>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>)
+    -> new !<Acc, E> {
     recur 0..Core::len(xs) as i, init as acc {
         let next = f(acc, xs[i])?
         recur(i + 1, next)
@@ -529,10 +523,10 @@ pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?int |> InB
 }
 
 -- Returns the number of elements in `xs` for which `pred` returns `true`.
-pub fn count<T>(via xs: []T, via pred: fn(T) @& -> bool) -> |> Nat {
+pub fn count<T>(via xs: []T, via pred: fn(T) @& -> bool) -> int |> Nat {
     recur 0..Core::len(xs) as i, 0 as n
     where
-        (0 <= n)
+        0 <= n
     {
         let next = if pred(xs[i]) { n + 1 } else { n }
         recur(i + 1, next)
@@ -588,17 +582,14 @@ pub fn partition<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ([]T, []T) {
 
 -- Invokes `f(mut xs[i], mut xs[j])` with simultaneous exclusive mutable access to two
 -- statically distinct elements (`i != j`) of `xs`.
-pub fn with_pair_mut<
-    T,
-    R,
->(
+pub fn with_pair_mut<T, R>(
     mut xs: [mut]T,
     i |> Core::InBounds<xs>,
     j |> Core::InBounds<xs>,
     via f: fn(mut T, mut T) @& -> R,
 ) -> R
 where
-    (i != j)
+    i != j
 {
     f(mut xs[i], mut xs[j])
 }

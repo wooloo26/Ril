@@ -1,6 +1,9 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: 9-parameter via MDD forwarding compile and run.
 type Box = .{ var v: int }
 
+-- lint: allow(too_many_arguments) -- deliberately benchmarks 9 via parameters
 fn forward9(
     via a: Box,
     via b: Box,

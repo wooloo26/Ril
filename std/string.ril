@@ -27,7 +27,7 @@ pub fn repr<T>(via value: T) -> str
 pub meta let MAX_SCALAR: int = 0x10FFFF
 
 -- Returns the Unicode scalar code point (`int`) at 0-based scalar `index` of `text`.
-pub fn scalar_at(text: str, index |> InBounds<text>) -> |> Between<0, MAX_SCALAR>
+pub fn scalar_at(text: str, index |> InBounds<text>) -> int |> Between<0, MAX_SCALAR>
 
 -- Returns all Unicode scalar code points of `text` as a new `[]int`.
 -- Purely self-hosted over UTF-8 byte decoding (`encode_utf8`).
@@ -356,7 +356,7 @@ pub fn split_whitespace(text: str) -> new []str {
     }
     out
 where
-    fn scan_non_ws(start |> Nat) -> |> AtLeast<start> {
+    fn scan_non_ws(start |> Nat) -> int |> AtLeast<start> {
         recur start..n as j {
             if !is_whitespace_scalar(sc[j]) {
                 recur(j + 1)
@@ -370,7 +370,7 @@ where
 }
 
 -- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> |> ImpliesAtLeastLen<text, prefix> {
+pub fn starts_with(text: str, prefix: str) -> bool |> ImpliesAtLeastLen<text, prefix> {
     if len(prefix) > len(text) {
         return false
     }
@@ -378,7 +378,7 @@ pub fn starts_with(text: str, prefix: str) -> |> ImpliesAtLeastLen<text, prefix>
 }
 
 -- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> |> ImpliesAtLeastLen<text, suffix> {
+pub fn ends_with(text: str, suffix: str) -> bool |> ImpliesAtLeastLen<text, suffix> {
     if len(suffix) > len(text) {
         return false
     }
@@ -427,7 +427,7 @@ pub fn last_index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, nee
 }
 
 -- Reports whether `needle` occurs anywhere inside `text`.
-pub fn contains(text: str, needle: str) -> |> ImpliesAtLeastLen<text, needle> {
+pub fn contains(text: str, needle: str) -> bool |> ImpliesAtLeastLen<text, needle> {
     if len(needle) > len(text) {
         return false
     }

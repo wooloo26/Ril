@@ -463,10 +463,7 @@ where
 
 -- Executes `action` against a deterministic in-memory virtual filesystem without `@io`.
 -- Returns `(result, final_files)` keyed by normalized path.
-pub fn with_memory<
-    T,
-    @E,
->(
+pub fn with_memory<T, @E>(
     initial: [str: bytes],
     via action: fn() @FileSystem @E & -> T,
 ) @E -> new (T, [str: bytes]) {

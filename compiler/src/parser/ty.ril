@@ -182,14 +182,30 @@ pkg fn parse_refinement_pred() @Parser -> new !<RefinementPred, Diagnostic> {
             State::join_last(start),
         ))
     }
+    if State::is_text("\\") {
+        let _ = State::bump_span()
+        State::skip_lines()
+        let param = State::parse_name(Some(Word::Value), false)?
+        State::skip_lines()
+        if !State::eat_text("->") {
+            return Err(Diag::error(
+                Code::E0101,
+                State::cur_span(),
+                "expected '->' in refinement lambda",
+            ))
+        }
+        State::skip_lines()
+        let body = ParseExpr::parse_type_static_expr()?
+        return Ok(RefinementPred::Lambda(param, body, State::join_last(start)))
+    }
     if State::is_text("(") {
         if Lookahead::paren_followed_by_range() {
             let lhs = parse_type_postfix(false)?
             return finish_range_refinement(start, lhs)
         }
-        let _ = State::open_delim("(", ")", Layout::List)?
-        State::skip_lines()
-        if State::is_text("\\") {
+        if Lookahead::paren_starts_lambda() {
+            let _ = State::open_delim("(", ")", Layout::List)?
+            State::skip_lines()
             let _ = State::bump_span()
             State::skip_lines()
             let param = State::parse_name(Some(Word::Value), false)?
@@ -207,37 +223,70 @@ pkg fn parse_refinement_pred() @Parser -> new !<RefinementPred, Diagnostic> {
             State::close_delim(")")?
             return Ok(RefinementPred::Lambda(param, body, State::join_last(start)))
         }
-        let expr = ParseExpr::parse_type_static_expr()?
-        State::skip_lines()
-        State::close_delim(")")?
-        return Ok(RefinementPred::ExprPred(expr))
     }
-    let k = State::current().kind
-    if k == Kind::Int || k == Kind::Char || k == Kind::Float || State::is_text("-") {
-        let lhs = parse_type_range_bound_lhs()?
-        return finish_range_refinement(start, lhs)
-    }
-    if k == Kind::Ident(IdentKind::Value) || k == Kind::Ident(IdentKind::Constant) {
-        let lhs = parse_type_postfix(false)?
-        if State::is_text("..") || State::is_text("..=") {
-            return finish_range_refinement(start, lhs)
-        }
-        match Parser::ty(lhs).value {
-            TypeNode::Named(path) -> return Ok(RefinementPred::Named(path))
-            _ -> return finish_range_refinement(start, lhs)
-        }
-    }
-    let path = ParsePath::parse_path(Angle::TypeAngle, false)?
+    let lhs = ParseExpr::parse_type_static_expr()?
     if State::is_text("..") || State::is_text("..=") {
-        let lhs = Parser::add_ty(path.span, TypeNode::Named(path))
-        return finish_range_refinement(start, lhs)
+        if !is_valid_range_bound_expr(lhs) {
+            return Err(Diag::error(
+                Code::E0120,
+                Parser::expr(lhs).span,
+                "compound range lower bound must be parenthesized; write '(expr)..hi'",
+            ))
+        }
+        return finish_range_refinement_expr(start, lhs)
     }
-    Ok(RefinementPred::Named(path))
+    if !Parser::is_grouped(lhs) &&
+        let Expr::Call(callee, _) = Parser::expr(lhs).value &&
+        let Expr::PathExpr(path) = Parser::expr(callee).value {
+        let ns = len(path.segments)
+        if ns > 0 && Token::word_kind(path.segments[ns - 1].name.value) == Some(Word::Pascal) {
+            let call_span = Parser::expr(lhs).span
+            let callee_span = Parser::expr(callee).span
+            let paren_span = Spans::make_span(call_span.file, callee_span.end, call_span.end)
+            return Err(Diag::error(
+                Code::E0120,
+                paren_span,
+                "static proof arguments use '<...>', not '(...)'",
+            ))
+        }
+    }
+    if !Parser::is_grouped(lhs) && let Expr::PathExpr(path) = Parser::expr(lhs).value {
+        let ns = len(path.segments)
+        if ns > 0 && Token::word_kind(path.segments[ns - 1].name.value) == Some(Word::Pascal) {
+            return Ok(RefinementPred::Named(path))
+        }
+    }
+    Ok(RefinementPred::ExprPred(lhs))
+}
+
+fn is_valid_range_bound_expr(expr_id: ExprId) @Parser -> bool {
+    if Parser::is_grouped(expr_id) {
+        return true
+    }
+    match Parser::expr(expr_id).value {
+        Expr::LiteralExpr(lit) ->
+            lit.kind == LiteralKind::Int || lit.kind == LiteralKind::Char ||
+                lit.kind == LiteralKind::F64
+        Expr::Unary(op, value) if op.value == "-" -> match Parser::expr(value).value {
+            Expr::LiteralExpr(lit) -> lit.kind == LiteralKind::Int || lit.kind == LiteralKind::F64
+            _ -> false
+        }
+        Expr::PathExpr(_) | Expr::MemberExpr(..) | Expr::Raw(..) -> true
+        _ -> false
+    }
 }
 
 fn finish_range_refinement(
     start: Span,
     lhs: TypeId,
+) @Parser -> new !<RefinementPred, Diagnostic> {
+    let start_expr = type_to_static_expr(lhs)?
+    finish_range_refinement_expr(start, start_expr)
+}
+
+fn finish_range_refinement_expr(
+    start: Span,
+    start_expr: ExprId,
 ) @Parser -> new !<RefinementPred, Diagnostic> {
     if !State::is_text("..") && !State::is_text("..=") {
         return Err(Diag::error(
@@ -248,7 +297,6 @@ fn finish_range_refinement(
     }
     let (op_txt, _) = State::bump_text_span()
     let inclusive = op_txt == "..="
-    let start_expr = type_to_static_expr(lhs)?
     let end = match {
         inclusive -> {
             State::skip_lines()

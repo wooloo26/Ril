@@ -187,10 +187,7 @@ pub fn with_capture<T, @E>(via action: fn() @Console @E & -> T) @E -> new (T, Ca
 }
 
 -- Executes `action` with `Io::Console` captured into in-memory strings and fixed `stdin_data` (no `@io`).
-pub fn with_capture_stdin<
-    T,
-    @E,
->(
+pub fn with_capture_stdin<T, @E>(
     stdin_data: bytes,
     via action: fn() @Console @E & -> T,
 ) @E -> new (T, Captured) {

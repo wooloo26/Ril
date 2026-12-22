@@ -49,7 +49,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0306,
                     *span,
-                    "refinement lambda requires a subject type (write 'T |> (\\x -> ...)')",
+                    "refinement lambda requires a subject type (write 'T |> \\x -> ...')",
                 );
             }
         }

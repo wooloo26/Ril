@@ -1,5 +1,8 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: One-shot algebraic ctl effect (200 yields).
 eff Yield {
+    -- lint: allow(unnecessary_ctl_op) -- deliberately benchmarks ctl fiber capture/resume
     ctl emit(value: int) -> ()
 }
 
@@ -10,11 +13,8 @@ fn main() -> () {
             Array::push(mut out, v)
             k()
         }
-        recur 0..200 as i..end {
-            if i < end {
-                Yield::emit(i * 2)
-                recur((i + 1)..end)
-            }
+        recur in(let i, 0..200) {
+            Yield::emit(i * 2)
         }
     }
     if !(len(ref out) == 200 && out[199] == 398) {

@@ -1,3 +1,5 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: CLBG / Hans Boehm Binary Trees GC benchmark (max_depth = 14).
 -- Exercises high-frequency short-lived Sum/Tree allocation, GC throughput, and long-lived retention.
 
@@ -6,6 +8,7 @@ type Tree {
     Node(Tree, Tree)
 }
 
+-- lint: allow(may_abort) -- recursive binary tree benchmark bounded by max_depth = 15
 fn make_tree(depth: int) -> new Tree {
     if depth <= 0 {
         Tree::Leaf
@@ -16,6 +19,7 @@ fn make_tree(depth: int) -> new Tree {
     }
 }
 
+-- lint: allow(may_abort) -- recursive binary tree benchmark bounded by max_depth = 15
 fn check_tree(t: Tree) -> int {
     match t {
         Tree::Leaf -> 1

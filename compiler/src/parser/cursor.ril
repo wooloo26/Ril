@@ -13,7 +13,7 @@ pub type FileKind {
 }
 
 -- Mutable token cursor (`SharedObject`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
-pub type TokenCursor(sub .{ tokens: []Token, var pos: int = 0 } |> (0 <= pos && pos <= Len<tokens>))
+pub type TokenCursor(sub .{ tokens: []Token, var pos: int = 0 } |> 0 <= pos && pos <= Len<tokens>)
 
 -- Creates a `TokenCursor` starting at token index `0`.
 pub fn make_cursor(tokens: []Token) -> new TokenCursor {
@@ -21,7 +21,7 @@ pub fn make_cursor(tokens: []Token) -> new TokenCursor {
 }
 
 -- Returns the current token index of `c`.
-pub fn pos(via c: TokenCursor) -> |> Nat {
+pub fn pos(via c: TokenCursor) -> int |> Nat {
     c._.pos
 }
 
@@ -60,7 +60,7 @@ pub fn cursor_glue_at(via c: TokenCursor, offset: int, a: Kind, b: Kind) -> bool
 }
 
 -- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
-pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> |> Nat {
+pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> int |> Nat {
     let n = len(ref c._.tokens)
     let start = if idx < 0 { 0 } else { idx }
     recur start..n as i {

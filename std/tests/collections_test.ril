@@ -96,18 +96,13 @@ fn array_pipeline_combinators() -> () {
 
     let mapped_ok: !<[]int, str> = [1, 2, 3] |> Array::try_map(\x -> Ok(x * 2))
     eq(ok(mapped_ok), [2, 4, 6])
-    let mapped_err: !<
-        []int,
-        str,
-    > = [1, -1, 3] |> Array::try_map(\x -> if x > 0 { Ok(x) } else { Err("neg") })
+    let mapped_err: !<[]int, str> = [1, -1, 3]
+        |> Array::try_map(\x -> if x > 0 { Ok(x) } else { Err("neg") })
     eq(err(mapped_err), "neg")
 
     let folded_ok: !<int, str> = [1, 2, 3, 4] |> Array::try_fold(0, \acc, x -> Ok(acc + x))
     eq(ok(folded_ok), 10)
-    let folded_err: !<
-        int,
-        str,
-    > = [1, 2, -5, 4]
+    let folded_err: !<int, str> = [1, 2, -5, 4]
         |> Array::try_fold(0, \acc, x -> if x >= 0 { Ok(acc + x) } else { Err("neg") })
     eq(err(folded_err), "neg")
 

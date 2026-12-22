@@ -464,3 +464,121 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn explicit_return_base_type_covers_all_return_positions_without_ping_pong() -> Result<(), String> {
+    let src = concat!(
+        "pub eff Counter {\n",
+        "    fn next() -> |> Nat\n",
+        "}\n",
+        "pub type Handle = .{\n",
+        "    fn count() -> |> Nat,\n",
+        "    cb: fn() -> |> Nat,\n",
+        "}\n",
+        "pub fn bare_ret() -> |> Nat {\n",
+        "    0\n",
+        "}\n",
+        "pub fn mixed_ret() -> |> Nat |> \\r -> r < 10 {\n",
+        "    0\n",
+        "}\n",
+        "pub fn ok_explicit() -> int |> Nat {\n",
+        "    0\n",
+        "}\n",
+        "pub fn ok_range() -> 0..=100 {\n",
+        "    0\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let explicit: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_return_base_type")
+        .collect();
+    let redundant: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_proof_base_type")
+        .collect();
+    assert_eq!(
+        explicit.len(),
+        5,
+        "expected eff op, record method, callable type, bare fn return, and mixed refined return to flag: {explicit:?}"
+    );
+    assert!(
+        explicit.iter().all(|d| !d.fixes.is_empty()),
+        "all primitive return base types should have safe fixes: {explicit:?}"
+    );
+    assert!(
+        redundant.is_empty(),
+        "redundant_proof_base_type must never fire on return types: {redundant:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_proof_base_type_covers_record_fields_and_mixed_chains_safely() -> Result<(), String> {
+    let src = concat!(
+        "pub type Row = .{\n",
+        "    n: int |> Nat,\n",
+        "}\n",
+        "pub fn mixed(x: int |> Nat |> x < 10) -> int {\n",
+        "    x\n",
+        "}\n",
+        "pub fn keep_range(x: 0..=100 |> NonZero) -> int {\n",
+        "    x\n",
+        "}\n",
+        "pub fn keep_payload(x: ?int |> Nat) -> ?int {\n",
+        "    x\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_proof_base_type")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected only Row.n and mixed param to flag, never 0..=100 or ?int: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_parens_flags_where_and_pipe_predicates_but_exempts_angle_gt_and_recur()
+-> Result<(), String> {
+    let src = concat!(
+        "pub type Box<T> = .{ v: T }\n",
+        "pub fn check(a: int, b: int, flag: bool) -> int\n",
+        "where\n",
+        "    (a <= b)\n",
+        "    (flag)\n",
+        "{\n",
+        "    recur a..b as i\n",
+        "    where\n",
+        "        (a <= i && i <= b)\n",
+        "        recur(b - i)\n",
+        "    {\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    a\n",
+        "}\n",
+        "pub fn refined(x: int |> (x > 0), y: Box<int |> (y > 0)>, z: Box<int |> (\\v -> v >= 0)>) -> int |> (\\r -> r >= 0) {\n",
+        "    let _ = (y, z)\n",
+        "    x\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_parens")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        5,
+        "expected (a <= b), (flag), (a <= i && i <= b), (x > 0), (\\r -> r >= 0) to flag, while recur(...) and angle-bracket '>'/'=>' stay exempt: {hits:?}"
+    );
+    Ok(())
+}

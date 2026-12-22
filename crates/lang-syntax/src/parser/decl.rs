@@ -486,9 +486,13 @@ impl Parser<'_> {
                     if !self.separators() && !self.is("{") {
                         return Err(self.unexpected("expected a newline or semicolon"));
                     }
-                } else if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal))
-                    || self.is("(")
-                {
+                } else if self.is("->") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "loop where clauses use invariants without '->'",
+                    ));
+                } else if self.is_where_proof_start() {
                     let start = self.current().span;
                     let pred = self.refinement_pred()?;
                     let span = start.join(self.last);
@@ -499,12 +503,6 @@ impl Parser<'_> {
                     if !self.separators() && !self.is("{") {
                         return Err(self.unexpected("expected a newline or semicolon"));
                     }
-                } else if self.is("->") {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.current().span,
-                        "loop where clauses use invariants without '->'",
-                    ));
                 } else {
                     let stmt = self.nested(|p| p.statement(Context::LoopWhere))?;
                     spec.helpers.push(stmt);
@@ -539,15 +537,63 @@ impl Parser<'_> {
         Ok(measures)
     }
 
+    fn is_where_proof_start(&self) -> bool {
+        if self.is("->")
+            || self.is("recur")
+            || self.is("\\")
+            || self.is("(")
+            || self.is("-")
+            || self.is("!")
+            || self.is("~")
+            || self.is("<")
+        {
+            return true;
+        }
+        if self.is("in")
+            && self
+                .peek_token(1)
+                .is_some_and(|t| t.kind == Kind::LParen && t.tight_left)
+        {
+            return true;
+        }
+        match self.current().kind {
+            Kind::Int
+            | Kind::Char
+            | Kind::Float
+            | Kind::Bool
+            | Kind::StringStart
+            | Kind::RawString
+            | Kind::Bytes
+            | Kind::RawBytes
+            | Kind::Ident(IdentKind::Pascal | IdentKind::Constant) => true,
+            Kind::Ident(IdentKind::Value) => {
+                if contextual_type_modifier_at(self.tokens, self.file.text(), self.pos).is_some()
+                    || crate::lexer::contextual_decl_at(self.tokens, self.file.text(), self.pos)
+                {
+                    return false;
+                }
+                if self.text() == "linear"
+                    && self
+                        .peek_token(1)
+                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Let))
+                    && self
+                        .peek_token(2)
+                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+                {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn signature_where(&mut self, operation: bool) -> Result<(Vec<StmtId>, Vec<WhereProof>)> {
         let mut helpers = Vec::new();
         let mut proofs = Vec::new();
         self.separators();
         while self.current().kind != Kind::Eof && !self.is("{") {
-            let is_proof = self.is("->")
-                || self.is("(")
-                || self.is("recur")
-                || matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
+            let is_proof = self.is_where_proof_start();
             if operation && !is_proof {
                 break;
             }
@@ -592,10 +638,7 @@ impl Parser<'_> {
                 proofs.push(WhereProof { kind, span });
                 let before_sep = self.pos;
                 let had_sep = self.separators();
-                let next_is_proof = self.is("->")
-                    || self.is("(")
-                    || self.is("recur")
-                    || matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
+                let next_is_proof = self.is_where_proof_start();
                 let stops_bodyless = if operation {
                     !next_is_proof
                 } else {

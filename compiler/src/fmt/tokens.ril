@@ -94,7 +94,7 @@ fn match_close(ti: TokenIndex, idx: int) -> new ?int {
 }
 
 -- Index of the first code token starting at or after `byte_offset`.
-pub fn first_at_or_after(ti: TokenIndex, byte_offset: int) -> |> Nat {
+pub fn first_at_or_after(ti: TokenIndex, byte_offset: int) -> int |> Nat {
     let n = len(ti._.starts)
     recur 0..n as lo..hi {
         if lo < hi {
@@ -254,6 +254,63 @@ fn angle_has_trailing_comma(ti: TokenIndex, open_idx |> Nat, limit_end: int) -> 
         }
     } else {
         false
+    }
+}
+
+-- Returns the exclusive end byte of the balanced `>` closing the first `<` at or after `search_start`.
+pub fn find_angle_close(ti: TokenIndex, search_start: int, limit_end: int) -> new ?int {
+    let start_idx = first_at_or_after(ti, search_start)
+    let n = len(ti._.code_tokens)
+    recur start_idx..n as idx {
+        let tok = ti._.code_tokens[idx]
+        if tok.span.start >= limit_end {
+            return None
+        }
+        if tok.kind == Kind::Lt {
+            return angle_close_byte(ti, idx, limit_end)
+        }
+        recur(idx + 1)
+    } else {
+        None
+    }
+}
+
+fn angle_close_byte(ti: TokenIndex, open_idx |> Nat, limit_end: int) -> new ?int {
+    let mut groups: []Kind = []
+    let n = len(ti._.code_tokens)
+    recur open_idx..n as idx, 0 as depth {
+        let tok = ti._.code_tokens[idx]
+        if tok.span.start > limit_end {
+            return None
+        }
+        let gn = len(ref groups)
+        match tok.kind {
+            Kind::LeftParen -> {
+                Array::push(mut groups, Kind::RightParen)
+                recur(idx + 1, depth)
+            }
+            Kind::LeftBracket -> {
+                Array::push(mut groups, Kind::RightBracket)
+                recur(idx + 1, depth)
+            }
+            Kind::DotLeftBrace | Kind::LeftBrace -> {
+                Array::push(mut groups, Kind::RightBrace)
+                recur(idx + 1, depth)
+            }
+            Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
+                if gn > 0 && groups[gn - 1] == tok.kind {
+                    let _ = Array::pop(mut groups)
+                }
+                recur(idx + 1, depth)
+            }
+            _ if gn > 0 -> recur(idx + 1, depth)
+            Kind::Lt -> recur(idx + 1, depth + 1)
+            Kind::Gt if depth == 1 -> Some(tok.span.end)
+            Kind::Gt if depth > 1 -> recur(idx + 1, depth - 1)
+            _ -> recur(idx + 1, depth)
+        }
+    } else {
+        None
     }
 }
 

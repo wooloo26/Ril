@@ -91,6 +91,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         }
         proofs::check_prefer_type_pipelines(ctx, env);
         proofs::check_nested_angle_generic_args(ctx, env);
+        proofs::check_type_level_proof_lints(ctx, env);
     }
 }
 
@@ -117,22 +118,8 @@ pub(super) fn walk_stmt(
             let fn_callable = fn_def.and_then(|id| typed.callables.get(&id));
             let fn_fallible = fn_callable.is_some_and(|c| c.result.is_result(&typed.hir));
             let fn_option = fn_callable.is_some_and(|c| c.result.is_option(&typed.hir));
-            proofs::check_redundant_proof_base_types(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                fun,
-                fn_callable.map(|v| &**v),
-            );
-            proofs::check_redundant_generic_proof_base_types(
-                ctx,
-                typed,
-                file_id,
-                src,
-                &fun.generics,
-            );
+            proofs::check_redundant_proof_base_types(ctx, env, fun);
+            proofs::check_redundant_generic_proof_base_types(ctx, env, &fun.generics);
             proofs::check_proof_placement(ctx, typed, ast, src, fun);
             for p in &fun.signature.params {
                 if let Some(pat) = p.pattern {
@@ -157,15 +144,9 @@ pub(super) fn walk_stmt(
             }
         }
         StmtKind::Type(decl) => {
-            proofs::check_redundant_generic_proof_base_types(
-                ctx,
-                typed,
-                file_id,
-                src,
-                &decl.generics,
-            );
+            proofs::check_redundant_generic_proof_base_types(ctx, env, &decl.generics);
             if let TypeDefinition::Function(params, _) = &decl.definition {
-                proofs::check_redundant_generic_proof_base_types(ctx, typed, file_id, src, params);
+                proofs::check_redundant_generic_proof_base_types(ctx, env, params);
             }
         }
         StmtKind::Effect {
@@ -173,7 +154,7 @@ pub(super) fn walk_stmt(
             operations,
             ..
         } => {
-            proofs::check_redundant_generic_proof_base_types(ctx, typed, file_id, src, generics);
+            proofs::check_redundant_generic_proof_base_types(ctx, env, generics);
             let op_flags = clean_flags.reset_fn();
             for &op in operations {
                 walk_stmt(ctx, env, op, op_flags);

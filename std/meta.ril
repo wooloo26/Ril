@@ -15,7 +15,7 @@ pub meta fn compile_error(message: str) -> never {
 -- when `condition` is `false`.
 pub meta fn assert(condition: bool, message: str = "static assertion failed") -> ()
 where
-    -> (condition)
+    -> condition
 {
     if !condition {
         compile_error_code("E0830", message)
@@ -300,10 +300,7 @@ pub meta fn type_attrs<T |> DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -
 -- type User(.{ meta(Tag::("pk")) id: int })
 -- meta let TAGS = Meta::field_attrs(<User>, "id", <Tag>)
 -- ```
-pub meta fn field_attrs<
-    T |> NominalRecordTarget,
-    A,
->(
+pub meta fn field_attrs<T |> NominalRecordTarget, A>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
     attr: Type<A>,
@@ -316,10 +313,7 @@ pub meta fn field_attrs<
 -- type Status { meta(Code::(200)) Ok; meta(Code::(404)) Missing }
 -- meta let CODES = Meta::sum_attrs(<Status>, "Ok", <Code>)
 -- ```
-pub meta fn sum_attrs<
-    T |> SumTarget,
-    A,
->(
+pub meta fn sum_attrs<T |> SumTarget, A>(
     target: Type<T>,
     meta tag |> SumTagOf<T>,
     attr: Type<A>,

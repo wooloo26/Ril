@@ -406,3 +406,41 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
         Code::E0538,
     )
 }
+
+meta(Testing::Test)
+fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() -> () {
+    let valid_src = lines([
+        "type Box<T> = .{{ v: T }}",
+        "type Bounded = \\n |> Nat -> <int |> \\x -> 0 <= x && x < n>",
+        "fn demo(a: int, b: int, m: [int |> x < 10: str]) -> int |> \\r -> r >= a",
+        "where",
+        "    a <= b",
+        "    -> \\r -> r >= a",
+        "{{",
+        "    recur a..b as cur",
+        "    where",
+        "        a <= cur && cur <= b",
+        "        recur(b - cur)",
+        "    {{",
+        "        recur(cur + 1)",
+        "    }}",
+        "    let _ = m",
+        "    a",
+        "}}",
+        "fn angle_gt(x: Box<int |> (x > 0)>, y: Box<int |> (\\v -> v >= 0)>) -> () {{",
+        "    let _ = (x, y)",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(45, valid_src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 4)
+
+    Testing::eq(
+        parse_err_code(
+            46,
+            "fn bad(a: int, n: int, x: int |> a + 1..n) -> int {{ x }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+}

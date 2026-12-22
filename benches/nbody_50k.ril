@@ -1,7 +1,7 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: CLBG N-Body planetary simulation (5 bodies, 50,000 timesteps).
 -- Exercises f64 arithmetic, sqrt, mutable records, array indexing, and nested loops.
-
-use std/math
 
 type Body = .{
     var x: f64,
@@ -83,18 +83,16 @@ fn make_bodies() -> new [mut]Body {
     } else {
         (px, py, pz)
     }
-    if len(ref bodies) > 0 {
-        bodies[0].vx = -px / sm
-        bodies[0].vy = -py / sm
-        bodies[0].vz = -pz / sm
-    }
+    bodies[0].vx = -px / sm
+    bodies[0].vy = -py / sm
+    bodies[0].vz = -pz / sm
     bodies
 }
 
 fn advance(mut bodies: [mut]Body, dt: f64) -> () {
     let n = len(ref bodies)
-    recur 0..n as i {
-        recur (i + 1)..n as j {
+    recur in(let i, 0..n) {
+        recur in(let j, (i + 1)..n) {
             let dx = bodies[i].x - bodies[j].x
             let dy = bodies[i].y - bodies[j].y
             let dz = bodies[i].z - bodies[j].z
@@ -109,15 +107,12 @@ fn advance(mut bodies: [mut]Body, dt: f64) -> () {
             bodies[j].vx = bodies[j].vx + dx * mi * mag
             bodies[j].vy = bodies[j].vy + dy * mi * mag
             bodies[j].vz = bodies[j].vz + dz * mi * mag
-            recur(j + 1)
         }
-        recur(i + 1)
     }
-    recur 0..n as k {
+    recur in(let k, 0..n) {
         bodies[k].x = bodies[k].x + dt * bodies[k].vx
         bodies[k].y = bodies[k].y + dt * bodies[k].vy
         bodies[k].z = bodies[k].z + dt * bodies[k].vz
-        recur(k + 1)
     }
 }
 
@@ -148,9 +143,8 @@ fn main() -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         panic("benchmark check failed")
     }
-    recur 0..50000 as step {
+    recur in(let _, 0..50000) {
         advance(mut bodies, 0.01)
-        recur(step + 1)
     }
     let e1 = energy(ref bodies)
     if !(e1 > -0.169079 && e1 < -0.169077) {

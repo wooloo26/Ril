@@ -88,7 +88,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
                 SpannedDoc::(.{ span: ok_sp, doc: ok_doc }),
                 SpannedDoc::(.{ span: err_sp, doc: err_doc }),
             ]
-            Context::delimited_list("!<", ">", ref items, (sp.start, sp.end))
+            Context::delimited_list("!<", ">", ref items, (sp.start, sp.end), false)
         }
         TypeNode::OptionTy(inner) -> {
             let q = Context::text("?")
@@ -180,7 +180,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             }
             Context::concat(ref parts)
         }
-        TypeNode::Refined(base, preds) -> print_refined_type(base, preds)
+        TypeNode::Refined(base, preds) -> print_refined_type(base, preds, sp)
         TypeNode::RangeTy(
             start,
             end,
@@ -235,7 +235,12 @@ pkg fn print_generic_params(
             Array::push(mut parts, Context::text(": fn"))
         }
         if len(g.bound) > 0 {
-            Array::push(mut parts, Context::text(": "))
+            let sep = if len(g.bound) == 1 && Context::is_bare_refinement(g.bound[0]) {
+                " "
+            } else {
+                ": "
+            }
+            Array::push(mut parts, Context::text(sep))
             recur in(let bi, 0..len(g.bound)) {
                 if bi > 0 {
                     Array::push(mut parts, Context::text(" | "))
@@ -259,25 +264,30 @@ pkg fn print_generic_params(
             }),
         )
     }
-    Context::delimited_list("<", ">", ref items, (search_start, limit_end))
+    Context::delimited_list("<", ">", ref items, (search_start, limit_end), false)
+}
+
+pkg fn refinement_pred_span(pred: RefinementPred) @Fmt -> Span {
+    match pred {
+        RefinementPred::Named(path) -> path.span
+        RefinementPred::ExprPred(expr) -> Arena::expr(Fmt::ast(), expr).span
+        RefinementPred::Lambda(.., sp) -> sp
+        RefinementPred::RangePred(.., sp) -> sp
+    }
 }
 
 pkg fn print_refinement_pred(pred: RefinementPred) @Fmt -> DocId {
     match pred {
         RefinementPred::Named(path) -> print_path(path)
-        RefinementPred::ExprPred(expr) -> {
-            let l = Context::text("(")
-            let e = FmtExpr::print_expr(expr)
-            let r = Context::text(")")
-            Context::concat([l, e, r])
-        }
-        RefinementPred::Lambda(param, body, _) -> {
-            let l = Context::text("(\\")
+        RefinementPred::ExprPred(expr) -> FmtExpr::print_expr(expr)
+        RefinementPred::Lambda(param, body, sp) -> {
+            let bs = Context::text("\\")
             let p = Context::text(param.value)
             let arr = Context::text(" -> ")
             let e = FmtExpr::print_expr(body)
-            let r = Context::text(")")
-            Context::concat([l, p, arr, e, r])
+            let doc = Context::concat([bs, p, arr, e])
+            let pdepth = Tokens::paren_depth(Fmt::tokens(), sp, false)
+            Context::wrap_parens(doc, pdepth)
         }
         RefinementPred::RangePred(
             start,
@@ -383,6 +393,7 @@ fn print_segment(seg: Segment, path_end: int) @Fmt -> DocId {
             ">",
             ref items,
             (seg.name.span.end, path_end),
+            false,
         )
         Array::push(mut parts, list)
     }
@@ -456,6 +467,7 @@ fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
                 ")",
                 ref items,
                 (clause.span.start, clause.span.end),
+                false,
             )
         }
         StateKind::Return -> {
@@ -474,6 +486,7 @@ fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
                 ")",
                 ref items,
                 (clause.span.start, clause.span.end),
+                false,
             )
         }
     }
@@ -617,24 +630,42 @@ fn print_sum_pattern(
     Context::concat(ref parts)
 }
 
-fn print_refined_type(base: ?TypeId, via preds: []RefinementPred) @Fmt -> DocId {
-    let mut parts: []DocId = []
-    match base {
-        Some(b) -> {
-            Array::push(mut parts, print_type(b))
-            recur in(let pred, preds) {
-                Array::push(mut parts, Context::text(" |> "))
-                Array::push(mut parts, print_refinement_pred(pred))
+fn print_refined_type(base: ?TypeId, via preds: []RefinementPred, sp: Span) @Fmt -> DocId {
+    let n = len(preds)
+    let tail_start = match base {
+        Some(b) -> Arena::ty(Fmt::ast(), b).span.end
+        None -> sp.start
+    }
+    let tail_span = Spans::make_span(sp.file, tail_start, sp.end)
+    let force_break = n >= 3 || (n >= 2 && Tokens::has_newline_in_span(Fmt::source(), tail_span)) ||
+        Fmt::has_comment_in(tail_start, sp.end)
+    let mut head_parts: []DocId = []
+    if let Some(b) = base {
+        Array::push(mut head_parts, print_type(b))
+    }
+    let mut tail_parts: []DocId = []
+    recur in(let idx, 0..len(preds)) {
+        let pred = preds[idx]
+        let psp = refinement_pred_span(pred)
+        if base != None || idx > 0 {
+            let (leading, had) = Fmt::emit_leading(psp.start, false)
+            if had {
+                Array::push(mut tail_parts, Context::hard_line())
+                Array::push(mut tail_parts, leading)
+            } else {
+                Array::push(mut tail_parts, Context::line())
             }
         }
-        None ->
-            recur in(let idx, 0..len(preds)) {
-                let prefix = if idx == 0 { "|> " } else { " |> " }
-                Array::push(mut parts, Context::text(prefix))
-                Array::push(mut parts, print_refinement_pred(preds[idx]))
-            }
+        Array::push(mut tail_parts, Context::text("|> "))
+        Array::push(mut tail_parts, print_refinement_pred(pred))
     }
-    Context::concat(ref parts)
+    if base != None {
+        let tail_doc = Context::indent_concat(ref tail_parts)
+        Array::push(mut head_parts, tail_doc)
+        Context::group_concat_forced(ref head_parts, force_break)
+    } else {
+        Context::group_concat_forced(ref tail_parts, force_break)
+    }
 }
 
 fn print_sized_array_type(

@@ -98,7 +98,7 @@ pub eff Parser {
     fn source() -> SourceFile
     fn tokens() -> []Token
     fn kind() -> FileKind
-    fn pos() -> |> Nat
+    fn pos() -> int |> Nat
     fn last() -> Span
     fn recover() -> bool
     fn depth() -> int
@@ -108,6 +108,7 @@ pub eff Parser {
     fn ty(id: TypeId) -> Spanned<TypeNode>
     fn pattern(id: PatternId) -> Spanned<Pattern>
     fn stmt(id: StmtId) -> Spanned<Stmt>
+    fn is_grouped(id: ExprId) -> bool
     fn set_pos(target: int) -> ()
     fn set_last(sp: Span) -> ()
     fn set_depth(d: int) -> ()
@@ -136,7 +137,7 @@ pub type ParserHandle = .{
     fn source() &up(ref) -> SourceFile,
     fn tokens() &up(ref) -> []Token,
     fn kind() &up(ref) -> FileKind,
-    fn pos() &up(ref) -> |> Nat,
+    fn pos() &up(ref) -> int |> Nat,
     fn last() &up(ref) -> Span,
     fn recover() &up(ref) -> bool,
     fn depth() &up(ref) -> int,
@@ -146,6 +147,7 @@ pub type ParserHandle = .{
     fn ty(id: TypeId) &up(ref) -> Spanned<TypeNode>,
     fn pattern(id: PatternId) &up(ref) -> Spanned<Pattern>,
     fn stmt(id: StmtId) &up(ref) -> Spanned<Stmt>,
+    fn is_grouped(id: ExprId) &up(ref) -> bool,
     fn set_pos(target: int) &up(^mut) -> (),
     fn set_last(sp: Span) &up(^mut) -> (),
     fn set_depth(d: int) &up(^mut) -> (),
@@ -216,6 +218,7 @@ pub fn new_parser(
         ty: ref \id -> Arena::ty(ref st.ast, id),
         pattern: ref \id -> Arena::pattern(ref st.ast, id),
         stmt: ref \id -> Arena::stmt(ref st.ast, id),
+        is_grouped: ref \id -> Arena::is_grouped(ref st.ast, id),
         set_pos: ^mut \target -> Cursor::set_pos(mut st.cur, target),
         set_last: ^mut \sp -> st.last = sp,
         set_depth: ^mut \d -> st.depth = d,
@@ -361,7 +364,7 @@ pub fn set_angled_arg_memo(pos: int, entry: AngledArgEntry) @Parser -> () {
 }
 
 -- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
-pub fn skip_newlines_from(idx: int) @Parser -> |> Nat {
+pub fn skip_newlines_from(idx: int) @Parser -> int |> Nat {
     let toks = Parser::tokens()
     let n = len(toks)
     let start = if idx < 0 { 0 } else { idx }

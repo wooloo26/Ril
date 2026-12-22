@@ -241,3 +241,32 @@ fn bad_raw_expr(x: Id) -> int { x::_ }
 -- @case colon_colon_underscore_type_rejected_e0101 compile-fail E0101
 type Id(int)
 type BadRaw = Id::_
+
+-- @case bare_where_and_refinement_predicates compile-pass
+type Box<T> = .{ v: T }
+type Bounded = \n |> Nat -> <int |> \x -> 0 <= x && x < n>
+type BoundedRec = .{ data: []int, pos: int |> 0 <= pos && pos <= Len<data> }
+
+fn bare_where_and_pipe(a: int, b: int, flag: bool, m: [int |> x < 10: str]) -> int |> \r -> r >= a
+where
+    a <= b
+    flag
+    -> \r -> r >= a
+{
+    let _ = m
+    recur a..b as cur
+    where
+        a <= cur && cur <= b
+        recur(b - cur)
+    {
+        recur(cur + 1)
+    }
+    a
+}
+
+fn angle_gt_parenthesized(x: Box<int |> (x > 0)>, y: Box<int |> (\v -> v >= 0)>) -> () {
+    let _ = (x, y)
+}
+
+-- @case compound_range_lower_bound_requires_parens_e0120 compile-fail E0120
+fn bad_range(a: int, n: int, x: int |> a + 1..n) -> int { x }

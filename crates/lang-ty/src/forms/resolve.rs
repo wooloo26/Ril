@@ -1712,7 +1712,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0306,
                         self.ast(env.ctx.file).expr(*expr).span,
-                        "inline refinement '(...)' requires an explicit base type",
+                        "inline refinement expression requires an explicit base type",
                     );
                     Ty::Unknown
                 }
@@ -1860,6 +1860,31 @@ impl Checker<'_> {
                     }
                 }
                 syntax::RefinementPred::Expr(expr) => {
+                    let is_bare_fn_path = {
+                        let ast = self.ast(env.ctx.file);
+                        if !ast.is_grouped(*expr)
+                            && let syntax::Expr::Path(path) = &ast.expr(*expr).value
+                        {
+                            self.resolve(path.span)
+                                .is_some_and(|id| {
+                                    matches!(
+                                        self.hir.definition(id).kind,
+                                        lang_hir::DefinitionKind::Function
+                                    )
+                                })
+                                .then_some(path.span)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(fn_span) = is_bare_fn_path {
+                        self.error(
+                            Code::E0306,
+                            fn_span,
+                            "runtime function cannot be used as a static refinement predicate; declare a 'type' predicate or boolean expression",
+                        );
+                        continue;
+                    }
                     let mut saved_field_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
                     if let Some(b) = base_id
                         && let Type::Record { fields, .. } = &self.ast(env.ctx.file).ty(b).value

@@ -3,8 +3,11 @@ use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{Ast, Expr, ExprId, Function, Pattern, StmtKind, Type, TypeDefinition};
-use lang_ty::{Callable, TypedProgram};
+use lang_syntax::syntax::{
+    Ast, Expr, ExprId, Function, Pattern, RefinementPred, Signature, StmtKind, Type,
+    TypeDefinition, TypeId, WhereProof, WhereProofKind,
+};
+use lang_ty::TypedProgram;
 
 use crate::{LintContext, ProofPlacement, passes::util::TypedEnv, registry};
 
@@ -260,102 +263,635 @@ pub(super) fn check_prefer_type_pipelines(ctx: &mut LintContext<'_>, env: TypedE
     }
 }
 
-pub(super) fn check_redundant_proof_base_types(
+fn static_proof_subject_base_type_text(
+    typed: &TypedProgram,
+    current_file: FileId,
+    tf_id: DefinitionId,
+    visited: &mut std::collections::HashSet<DefinitionId>,
+) -> Option<String> {
+    if !visited.insert(tf_id) {
+        return None;
+    }
+    let def = typed.hir.definition(tf_id);
+    let stmt = def.stmt?;
+    let def_file = def.name.span.file;
+    let file = typed.hir.files().find(|f| f.id == def_file)?;
+    let StmtKind::Type(decl) = &file.ast.stmt(stmt).value.kind else {
+        return None;
+    };
+    if let TypeDefinition::Data(ty_id) = &decl.definition
+        && decl.kind == lang_syntax::syntax::TypeKind::Alias
+        && let Type::Range { start, end, .. } = &file.ast.ty(*ty_id).value
+    {
+        return Some(range_expr_base_type(&file.ast, *start, *end).to_owned());
+    }
+    let TypeDefinition::Function(params, _) = &decl.definition else {
+        return None;
+    };
+    let subject = params.first()?;
+    if !subject
+        .name
+        .value
+        .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+    {
+        return None;
+    }
+    if subject.bound.is_empty() {
+        let inner_tf = subject
+            .guards
+            .first()
+            .and_then(|g| typed.hir.resolve_static_proof_guard(g))?;
+        return static_proof_subject_base_type_text(typed, current_file, inner_tf, visited);
+    }
+    if subject.bound.len() != 1 {
+        return None;
+    }
+    let bound_id = *subject.bound.first()?;
+    render_safe_subject_type(typed, current_file, def_file, &file.ast, bound_id)
+}
+
+fn range_expr_base_type(ast: &Ast, start: Option<ExprId>, end: Option<ExprId>) -> &'static str {
+    let is_f64 = |id: ExprId| match &ast.expr(id).value {
+        Expr::Literal(lit) => lit.kind == lang_syntax::syntax::LiteralKind::F64,
+        Expr::Unary { value, .. } => matches!(
+            &ast.expr(*value).value,
+            Expr::Literal(lit) if lit.kind == lang_syntax::syntax::LiteralKind::F64
+        ),
+        _ => false,
+    };
+    if start.is_some_and(is_f64) || end.is_some_and(is_f64) {
+        "f64"
+    } else {
+        "int"
+    }
+}
+
+fn render_safe_subject_type(
+    typed: &TypedProgram,
+    current_file: FileId,
+    def_file: FileId,
+    def_ast: &Ast,
+    ty_id: TypeId,
+) -> Option<String> {
+    match &def_ast.ty(ty_id).value {
+        Type::Unit => Some("()".to_owned()),
+        Type::Range { start, end, .. } => {
+            Some(range_expr_base_type(def_ast, *start, *end).to_owned())
+        }
+        Type::Refined(Some(base), _) => {
+            render_safe_subject_type(typed, current_file, def_file, def_ast, *base)
+        }
+        Type::Refined(None, preds) => match preds.first()? {
+            RefinementPred::Range { start, end, .. } => {
+                Some(range_expr_base_type(def_ast, *start, *end).to_owned())
+            }
+            RefinementPred::Named(path) => {
+                let inner_tf = typed.hir.resolve_static_proof_guard(path)?;
+                let mut visited = std::collections::HashSet::new();
+                static_proof_subject_base_type_text(typed, current_file, inner_tf, &mut visited)
+            }
+            _ => None,
+        },
+        Type::Named(path) if path.segments.len() == 1 => {
+            let seg = path.segments.first()?;
+            if !seg.arguments.is_empty() {
+                return None;
+            }
+            if matches!(
+                seg.name.value.as_str(),
+                "int" | "f64" | "bool" | "str" | "bytes" | "never"
+            ) {
+                return Some(seg.name.value.clone());
+            }
+            if def_file == current_file {
+                return Some(seg.name.value.clone());
+            }
+            None
+        }
+        Type::Array(st, elem) if !st.variable && st.mode == lang_syntax::syntax::Mode::Plain => {
+            let inner = render_safe_subject_type(typed, current_file, def_file, def_ast, *elem)?;
+            Some(format!("[]{inner}"))
+        }
+        Type::Option(inner) => {
+            let inner = render_safe_subject_type(typed, current_file, def_file, def_ast, *inner)?;
+            Some(format!("?{inner}"))
+        }
+        _ => None,
+    }
+}
+
+fn infer_safe_base_type_for_pred(
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    pred: &RefinementPred,
+) -> Option<String> {
+    match pred {
+        RefinementPred::Range { start, end, .. } => {
+            Some(range_expr_base_type(ast, *start, *end).to_owned())
+        }
+        RefinementPred::Named(path) => {
+            let tf_id = typed.hir.resolve_static_proof_guard(path)?;
+            let mut visited = std::collections::HashSet::new();
+            static_proof_subject_base_type_text(typed, file_id, tf_id, &mut visited)
+        }
+        _ => None,
+    }
+}
+
+fn is_plain_unrefined_base_type(typed: &TypedProgram, ast: &Ast, ty_id: TypeId) -> bool {
+    match &ast.ty(ty_id).value {
+        Type::Option(_) | Type::Result(_, _) | Type::Range { .. } | Type::Refined(..) => false,
+        Type::Named(path) => {
+            let Some(def_id) = typed
+                .hir
+                .resolve(path.span)
+                .and_then(lang_hir::Resolution::definition)
+            else {
+                return true;
+            };
+            let def = typed.hir.definition(def_id);
+            let Some(stmt) = def.stmt else {
+                return true;
+            };
+            let Some(file) = typed.hir.files().find(|f| f.id == def.name.span.file) else {
+                return true;
+            };
+            if let StmtKind::Type(decl) = &file.ast.stmt(stmt).value.kind
+                && decl.kind == lang_syntax::syntax::TypeKind::Alias
+                && let TypeDefinition::Data(inner) = &decl.definition
+            {
+                return !matches!(
+                    file.ast.ty(*inner).value,
+                    Type::Range { .. } | Type::Refined(..) | Type::Option(_) | Type::Result(_, _)
+                );
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+fn is_compound_range_bound(ast: &Ast, expr_id: ExprId) -> bool {
+    if ast.is_grouped(expr_id) {
+        return false;
+    }
+    match &ast.expr(expr_id).value {
+        Expr::Literal(_) | Expr::Path(_) | Expr::Member { .. } | Expr::Raw { .. } => false,
+        Expr::Unary { op, value } if op.value == "-" => !matches!(
+            &ast.expr(*value).value,
+            Expr::Literal(lit)
+                if matches!(
+                    lit.kind,
+                    lang_syntax::syntax::LiteralKind::Int | lang_syntax::syntax::LiteralKind::F64
+                )
+        ),
+        _ => true,
+    }
+}
+
+fn format_range_bound_for_fix(ast: &Ast, src: &str, expr_id: ExprId) -> Option<String> {
+    let sp = ast.expr(expr_id).span;
+    let raw = src.get(sp.start..sp.end)?.trim();
+    if is_compound_range_bound(ast, expr_id) {
+        Some(format!("({raw})"))
+    } else {
+        Some(raw.to_owned())
+    }
+}
+
+fn check_between_guard(
     ctx: &mut LintContext<'_>,
     typed: &TypedProgram,
     file_id: FileId,
     ast: &Ast,
     src: &str,
-    fun: &Function,
-    callable: Option<&Callable>,
+    guard: &lang_syntax::syntax::Path,
+    in_where: bool,
 ) {
-    if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
-        let file_path = typed
+    let Some(tf_id) = typed.hir.resolve_static_proof_guard(guard) else {
+        return;
+    };
+    let def = typed.hir.definition(tf_id);
+    if !matches!(def.name.value.as_str(), "Between" | "BetweenF")
+        || !typed
             .hir
-            .file(file_id)
+            .file(def.name.span.file)
             .path
             .to_string_lossy()
-            .replace('\\', "/");
-        if !file_path.ends_with("std/core.ril") {
-            let check_between = |ctx: &mut LintContext<'_>, guard: &lang_syntax::syntax::Path| {
-                let Some(tf_id) = typed.hir.resolve_static_proof_guard(guard) else {
-                    return;
-                };
-                let def = typed.hir.definition(tf_id);
-                if !matches!(def.name.value.as_str(), "Between" | "BetweenF")
-                    || !typed
-                        .hir
-                        .file(def.name.span.file)
-                        .path
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                        .ends_with("std/core.ril")
-                {
-                    return;
+            .replace('\\', "/")
+            .ends_with("std/core.ril")
+    {
+        return;
+    }
+    let Some(seg) = guard.segments.last() else {
+        return;
+    };
+    let repl = if in_where {
+        let [
+            lang_syntax::syntax::GenericArg::Value(x_id),
+            lang_syntax::syntax::GenericArg::Value(lo_id),
+            lang_syntax::syntax::GenericArg::Value(hi_id),
+        ] = seg.arguments.as_slice()
+        else {
+            return;
+        };
+        let x_sp = ast.expr(*x_id).span;
+        let (Some(x_txt), Some(lo_txt), Some(hi_txt)) = (
+            src.get(x_sp.start..x_sp.end).map(str::trim),
+            format_range_bound_for_fix(ast, src, *lo_id),
+            format_range_bound_for_fix(ast, src, *hi_id),
+        ) else {
+            return;
+        };
+        format!("In<{x_txt}, {lo_txt}..={hi_txt}>")
+    } else {
+        let [
+            lang_syntax::syntax::GenericArg::Value(lo_id),
+            lang_syntax::syntax::GenericArg::Value(hi_id),
+        ] = seg.arguments.as_slice()
+        else {
+            return;
+        };
+        let (Some(lo_txt), Some(hi_txt)) = (
+            format_range_bound_for_fix(ast, src, *lo_id),
+            format_range_bound_for_fix(ast, src, *hi_id),
+        ) else {
+            return;
+        };
+        format!("{lo_txt}..={hi_txt}")
+    };
+    ctx.report(
+        &registry::PREFER_RANGE_TYPE_OVER_BETWEEN,
+        guard.span,
+        format!(
+            "`{}` can be written as first-class range `{repl}`",
+            def.name.value
+        ),
+    )
+    .with_help(format!("use `{repl}`"))
+    .with_fix(Fix {
+        id: format!(
+            "prefer_range_type_over_between:{}:{}",
+            file_id.0, guard.span.start
+        ),
+        title: format!("Replace with `{repl}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(guard.span, repl)],
+        delta: None,
+    });
+}
+
+fn leading_named_guard_for_slot<'a>(
+    ast: &'a Ast,
+    ty: Option<TypeId>,
+    guards: &'a [lang_syntax::syntax::Path],
+) -> Option<(TypeId, &'a lang_syntax::syntax::Path)> {
+    if let (Some(ty_id), Some(first_guard)) = (ty, guards.first()) {
+        return Some((ty_id, first_guard));
+    }
+    if let Some(ty_id) = ty
+        && let Type::Refined(Some(base_id), preds) = &ast.ty(ty_id).value
+        && let Some(RefinementPred::Named(first_guard)) = preds.first()
+    {
+        return Some((*base_id, first_guard));
+    }
+    None
+}
+
+pub(super) fn check_explicit_return_base_type_for_signature(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    sig: &Signature,
+) {
+    if !ctx.may_fire(&registry::EXPLICIT_RETURN_BASE_TYPE) {
+        return;
+    }
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+
+    let (pipe_pos, report_span, first_pred_owned): (usize, Span, RefinementPred) =
+        if let Some(ret_id) = sig.result {
+            let ret_node = ast.ty(ret_id);
+            let Type::Refined(None, preds) = &ret_node.value else {
+                return;
+            };
+            let Some(first) = preds.first() else {
+                return;
+            };
+            (ret_node.span.start, ret_node.span, first.clone())
+        } else if let Some(first_guard) = sig.guards.first() {
+            let search_start = sig.result_mode_span.map_or(sig.arrow_span.end, |sp| sp.end);
+            let Some(between) = src.get(search_start..first_guard.span.start) else {
+                return;
+            };
+            let Some(rel) = between.rfind("|>") else {
+                return;
+            };
+            let pipe_start = search_start + rel;
+            (
+                pipe_start,
+                Span::new(file_id, pipe_start, first_guard.span.end),
+                RefinementPred::Named(first_guard.clone()),
+            )
+        } else {
+            return;
+        };
+
+    let builder = ctx.report(
+        &registry::EXPLICIT_RETURN_BASE_TYPE,
+        report_span,
+        "function return type should explicitly spell its base type before `|>`",
+    );
+    if let Some(base_ty) = infer_safe_base_type_for_pred(typed, file_id, ast, &first_pred_owned) {
+        builder
+            .with_help(format!("write `-> {base_ty} |> ...`"))
+            .with_fix(Fix {
+                id: format!("explicit_return_base_type:{}:{}", file_id.0, pipe_pos),
+                title: format!("Add explicit return base type `{base_ty}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(
+                    Span::new(file_id, pipe_pos, pipe_pos),
+                    format!("{base_ty} "),
+                )],
+                delta: None,
+            });
+    }
+}
+
+pub(super) fn check_between_in_where_proofs(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    proofs: &[WhereProof],
+) {
+    if !ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
+        return;
+    }
+    let file_path = env
+        .typed
+        .hir
+        .file(env.file_id)
+        .path
+        .to_string_lossy()
+        .replace('\\', "/");
+    if file_path.ends_with("std/core.ril") {
+        return;
+    }
+    for wp in proofs {
+        if let WhereProofKind::Entry(RefinementPred::Named(path))
+        | WhereProofKind::Exit(RefinementPred::Named(path)) = &wp.kind
+        {
+            check_between_guard(ctx, env.typed, env.file_id, env.ast, env.src, path, true);
+        }
+    }
+}
+
+pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: TypedEnv<'_>) {
+    let want_explicit = ctx.may_fire(&registry::EXPLICIT_RETURN_BASE_TYPE);
+    let want_redundant = ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE);
+    let want_between = ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN)
+        && !env
+            .typed
+            .hir
+            .file(env.file_id)
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("std/core.ril");
+    if !want_explicit && !want_redundant && !want_between {
+        return;
+    }
+
+    struct TypeProofVisitor<'a, 'b> {
+        ctx: &'a mut LintContext<'b>,
+        env: TypedEnv<'a>,
+        want_explicit: bool,
+        want_redundant: bool,
+        want_between: bool,
+    }
+    impl<'ast> lang_syntax::visit::AstVisitor<'ast> for TypeProofVisitor<'_, '_> {
+        fn visit_ty(&mut self, ast: &'ast Ast, ty_id: TypeId) {
+            let node = ast.ty(ty_id);
+            if !self.ctx.is_in_pruned_meta_branch(node.span) {
+                match &node.value {
+                    Type::Callable(sig) => {
+                        if self.want_explicit {
+                            check_explicit_return_base_type_for_signature(self.ctx, self.env, sig);
+                        }
+                        if self.want_redundant {
+                            check_redundant_param_proof_base_types(self.ctx, self.env, &sig.params);
+                        }
+                        if self.want_between {
+                            for p in &sig.params {
+                                for g in &p.guards {
+                                    check_between_guard(
+                                        self.ctx,
+                                        self.env.typed,
+                                        self.env.file_id,
+                                        ast,
+                                        self.env.src,
+                                        g,
+                                        false,
+                                    );
+                                }
+                            }
+                            for g in &sig.guards {
+                                check_between_guard(
+                                    self.ctx,
+                                    self.env.typed,
+                                    self.env.file_id,
+                                    ast,
+                                    self.env.src,
+                                    g,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                    Type::Record { fields, .. } if self.want_redundant => {
+                        for f in fields {
+                            if f.is_method {
+                                continue;
+                            }
+                            if let Some((base_id, first_guard)) =
+                                leading_named_guard_for_slot(ast, Some(f.ty), &[])
+                                && is_plain_unrefined_base_type(self.env.typed, ast, base_id)
+                                && let Some(tf_id) =
+                                    self.env.typed.hir.resolve_static_proof_guard(first_guard)
+                                && static_proof_uniquely_determines_subject(self.env.typed, tf_id)
+                                && let Some(guard_txt) = self
+                                    .env
+                                    .src
+                                    .get(first_guard.span.start..first_guard.span.end)
+                            {
+                                let replace_span = Span::new(
+                                    self.env.file_id,
+                                    f.name.span.end,
+                                    first_guard.span.end,
+                                );
+                                let full_span = Span::new(
+                                    self.env.file_id,
+                                    f.name.span.start,
+                                    first_guard.span.end,
+                                );
+                                let fix = Fix {
+                                    id: format!(
+                                        "redundant_proof_base_type:{}:{}",
+                                        self.env.file_id.0, full_span.start
+                                    ),
+                                    title: format!("Simplify to `{} |> {guard_txt}`", f.name.value),
+                                    safety: FixSafety::Safe,
+                                    kind: FixKind::Lint,
+                                    is_preferred: true,
+                                    is_organize_imports: false,
+                                    edits: vec![TextEdit::new(
+                                        replace_span,
+                                        format!(" |> {guard_txt}"),
+                                    )],
+                                    delta: None,
+                                };
+                                self.ctx
+                                    .report(
+                                        &registry::REDUNDANT_PROOF_BASE_TYPE,
+                                        full_span,
+                                        format!(
+                                            "redundant base type before `|> {guard_txt}`; write `{} |> {guard_txt}` directly",
+                                            f.name.value
+                                        ),
+                                    )
+                                    .with_fix(fix);
+                            }
+                        }
+                    }
+                    Type::Refined(_, preds) if self.want_between => {
+                        for pred in preds {
+                            if let RefinementPred::Named(path) = pred {
+                                check_between_guard(
+                                    self.ctx,
+                                    self.env.typed,
+                                    self.env.file_id,
+                                    ast,
+                                    self.env.src,
+                                    path,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                let Some(seg) = guard.segments.last() else {
-                    return;
-                };
-                let [
-                    lang_syntax::syntax::GenericArg::Value(lo_id),
-                    lang_syntax::syntax::GenericArg::Value(hi_id),
-                ] = seg.arguments.as_slice()
-                else {
-                    return;
-                };
-                let lo_sp = ast.expr(*lo_id).span;
-                let hi_sp = ast.expr(*hi_id).span;
-                let (Some(lo_txt), Some(hi_txt)) = (
-                    src.get(lo_sp.start..lo_sp.end).map(str::trim),
-                    src.get(hi_sp.start..hi_sp.end).map(str::trim),
-                ) else {
-                    return;
-                };
-                let repl = format!("{lo_txt}..={hi_txt}");
-                ctx.report(
-                    &registry::PREFER_RANGE_TYPE_OVER_BETWEEN,
-                    guard.span,
-                    format!(
-                        "`{}` can be written as first-class range `{repl}`",
-                        def.name.value
-                    ),
-                )
-                .with_help(format!("use `{repl}`"))
-                .with_fix(Fix {
+            }
+            lang_syntax::visit::walk_ty(self, ast, ty_id);
+        }
+
+        fn visit_pattern(&mut self, ast: &'ast Ast, pat_id: lang_syntax::syntax::PatternId) {
+            let node = ast.pattern(pat_id);
+            if self.want_redundant
+                && !self.ctx.is_in_pruned_meta_branch(node.span)
+                && let Pattern::Typed { pattern: inner, ty } = &node.value
+                && let Some((base_id, first_guard)) =
+                    leading_named_guard_for_slot(ast, Some(*ty), &[])
+                && is_plain_unrefined_base_type(self.env.typed, ast, base_id)
+                && let Some(tf_id) = self.env.typed.hir.resolve_static_proof_guard(first_guard)
+                && static_proof_uniquely_determines_subject(self.env.typed, tf_id)
+                && let Some(guard_txt) = self
+                    .env
+                    .src
+                    .get(first_guard.span.start..first_guard.span.end)
+            {
+                let inner_sp = ast.pattern(*inner).span;
+                let inner_txt = self
+                    .env
+                    .src
+                    .get(inner_sp.start..inner_sp.end)
+                    .unwrap_or("_");
+                let replace_span = Span::new(self.env.file_id, inner_sp.end, first_guard.span.end);
+                let full_span = Span::new(self.env.file_id, inner_sp.start, first_guard.span.end);
+                let fix = Fix {
                     id: format!(
-                        "prefer_range_type_over_between:{}:{}",
-                        file_id.0, guard.span.start
+                        "redundant_proof_base_type:{}:{}",
+                        self.env.file_id.0, full_span.start
                     ),
-                    title: format!("Replace with `{repl}`"),
+                    title: format!("Simplify to `{inner_txt} |> {guard_txt}`"),
                     safety: FixSafety::Safe,
                     kind: FixKind::Lint,
                     is_preferred: true,
                     is_organize_imports: false,
-                    edits: vec![TextEdit::new(guard.span, repl)],
+                    edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
                     delta: None,
-                });
-            };
-            for param in &fun.signature.params {
-                for guard in &param.guards {
-                    check_between(ctx, guard);
+                };
+                self.ctx
+                    .report(
+                        &registry::REDUNDANT_PROOF_BASE_TYPE,
+                        full_span,
+                        format!(
+                            "redundant base type before `|> {guard_txt}`; write `{inner_txt} |> {guard_txt}` directly"
+                        ),
+                    )
+                    .with_fix(fix);
+            }
+            lang_syntax::visit::walk_pattern(self, ast, pat_id);
+        }
+
+        fn visit_expr(&mut self, ast: &'ast Ast, expr_id: ExprId) {
+            let node = ast.expr(expr_id);
+            if !self.ctx.is_in_pruned_meta_branch(node.span) {
+                match &node.value {
+                    Expr::Closure { params, .. } if self.want_redundant => {
+                        check_redundant_param_proof_base_types(self.ctx, self.env, params);
+                    }
+                    Expr::RecurLoop { spec, .. } | Expr::RecurIn { spec, .. }
+                        if self.want_between =>
+                    {
+                        check_between_in_where_proofs(self.ctx, self.env, &spec.invariants);
+                    }
+                    _ => {}
                 }
             }
-            for guard in &fun.signature.guards {
-                check_between(ctx, guard);
-            }
+            lang_syntax::visit::walk_expr(self, ast, expr_id);
         }
     }
 
-    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
-        return;
-    }
-    for param in &fun.signature.params {
-        let Some(first_guard) = param.guards.first() else {
+    let mut visitor = TypeProofVisitor {
+        ctx,
+        env,
+        want_explicit,
+        want_redundant,
+        want_between,
+    };
+    lang_syntax::visit::walk_ast(&mut visitor, env.ast);
+}
+
+fn check_redundant_param_proof_base_types(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    params: &[lang_syntax::syntax::Parameter],
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    for param in params {
+        let Some((base_id, first_guard)) =
+            leading_named_guard_for_slot(ast, param.ty, &param.guards)
+        else {
             continue;
         };
-        let Some(ty_id) = param.ty else {
+        if !is_plain_unrefined_base_type(typed, ast, base_id) {
             continue;
-        };
+        }
         let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
             continue;
         };
@@ -392,7 +928,7 @@ pub(super) fn check_redundant_proof_base_types(
             )
             .with_fix(fix);
         } else {
-            let ty_span = ast.ty(ty_id).span;
+            let ty_span = ast.ty(base_id).span;
             let full_span = Span::new(file_id, ty_span.start, guard_span.end);
             let fix = Fix {
                 id: format!(
@@ -417,53 +953,47 @@ pub(super) fn check_redundant_proof_base_types(
             .with_fix(fix);
         }
     }
+}
 
-    // Check return type (skip `?T |> Proof` and `!<T, E> |> Proof` payload proofs).
-    let Some(first_ret_guard) = fun.signature.guards.first() else {
-        return;
-    };
-    let Some(ret_ty_id) = fun.signature.result else {
-        return;
-    };
-    let ret_ty_node = ast.ty(ret_ty_id);
-    if matches!(ret_ty_node.value, Type::Option(_) | Type::Result(_, _)) {
+pub(super) fn check_redundant_proof_base_types(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    fun: &Function,
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
+        let file_path = typed
+            .hir
+            .file(file_id)
+            .path
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !file_path.ends_with("std/core.ril") {
+            for param in &fun.signature.params {
+                for guard in &param.guards {
+                    check_between_guard(ctx, typed, file_id, ast, src, guard, false);
+                }
+            }
+            for guard in &fun.signature.guards {
+                check_between_guard(ctx, typed, file_id, ast, src, guard, false);
+            }
+            check_between_in_where_proofs(ctx, env, &fun.signature.where_proofs);
+        }
+    }
+
+    if ctx.may_fire(&registry::EXPLICIT_RETURN_BASE_TYPE) {
+        check_explicit_return_base_type_for_signature(ctx, env, &fun.signature);
+    }
+
+    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
         return;
     }
-    if callable.is_some_and(|c| c.result.is_option(&typed.hir) || c.result.is_result(&typed.hir)) {
-        return;
-    }
-    let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_ret_guard) else {
-        return;
-    };
-    if !static_proof_uniquely_determines_subject(typed, tf_id) {
-        return;
-    }
-    let guard_span = first_ret_guard.span;
-    let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
-        return;
-    };
-    let full_span = Span::new(file_id, ret_ty_node.span.start, guard_span.end);
-    let fix = Fix {
-        id: format!(
-            "redundant_proof_base_type:{}:{}",
-            file_id.0, full_span.start
-        ),
-        title: format!("Simplify return type to `|> {guard_txt}`"),
-        safety: FixSafety::Safe,
-        kind: FixKind::Lint,
-        is_preferred: true,
-        is_organize_imports: false,
-        edits: vec![TextEdit::new(full_span, format!("|> {guard_txt}"))],
-        delta: None,
-    };
-    ctx.report(
-        &registry::REDUNDANT_PROOF_BASE_TYPE,
-        full_span,
-        format!(
-            "redundant return base type before `|> {guard_txt}`; write `|> {guard_txt}` directly"
-        ),
-    )
-    .with_fix(fix);
+    check_redundant_param_proof_base_types(ctx, env, &fun.signature.params);
 }
 
 pub(super) fn check_redundant_binding_proof_base_type(
@@ -479,12 +1009,28 @@ pub(super) fn check_redundant_binding_proof_base_type(
         ast,
         src,
     } = env;
+    if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
+        let file_path = typed
+            .hir
+            .file(file_id)
+            .path
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !file_path.ends_with("std/core.ril") {
+            for guard in guards {
+                check_between_guard(ctx, typed, file_id, ast, src, guard, false);
+            }
+        }
+    }
     if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
         return;
     }
-    let (Some(_ty_id), Some(first_guard)) = (ty, guards.first()) else {
+    let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, ty, guards) else {
         return;
     };
+    if !is_plain_unrefined_base_type(typed, ast, base_id) {
+        return;
+    }
     let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
         return;
     };
@@ -524,11 +1070,15 @@ pub(super) fn check_redundant_binding_proof_base_type(
 
 pub(super) fn check_redundant_generic_proof_base_types(
     ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    src: &str,
+    env: TypedEnv<'_>,
     params: &[lang_syntax::syntax::GenericParam],
 ) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
     if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
         return;
     }
@@ -542,12 +1092,17 @@ pub(super) fn check_redundant_generic_proof_base_types(
         {
             continue;
         }
-        if param.bound.is_empty() {
+        if param.bound.len() != 1 {
             continue;
         }
-        let Some(first_guard) = param.guards.first() else {
+        let Some((base_id, first_guard)) =
+            leading_named_guard_for_slot(ast, param.bound.first().copied(), &param.guards)
+        else {
             continue;
         };
+        if !is_plain_unrefined_base_type(typed, ast, base_id) {
+            continue;
+        }
         let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
             continue;
         };

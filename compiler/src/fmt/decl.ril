@@ -11,6 +11,7 @@ use pkg/ast/nodes::(
     Function,
     GenericParam,
     Parameter,
+    RefinementPred,
     Signature,
     StmtKind,
     TypeDecl,
@@ -119,30 +120,74 @@ pkg fn print_signature_parts(
     }
 
     Array::push(mut tail_parts, Context::line())
-    Array::push(mut tail_parts, Context::text("-> "))
+    let mut ret_parts: []DocId = [Context::text("-> ")]
     if sig.result_mode != Mode::Plain {
-        Array::push(mut tail_parts, print_return_mode(sig.result_mode, sig.result_sources))
-        Array::push(mut tail_parts, Context::text(" "))
-    }
-    if let Some(result) = sig.result {
-        Array::push(mut tail_parts, Ty::print_type(result))
+        Array::push(mut ret_parts, print_return_mode(sig.result_mode, sig.result_sources))
+        Array::push(mut ret_parts, Context::text(" "))
     }
 
-    recur in(let idx, 0..len(sig.guards)) {
-        let guard = sig.guards[idx]
-        let g_start = guard.span.start
-        let (leading, had) = Fmt::emit_leading(g_start, false)
-        match {
-            had -> {
-                Array::push(mut tail_parts, Context::hard_line())
-                Array::push(mut tail_parts, leading)
+    let (ret_base, ret_preds, ret_tail_start, ret_tail_end) = match sig.result {
+        Some(result_id) -> {
+            let sp_node = Arena::ty(Fmt::ast(), result_id)
+            match sp_node.value {
+                TypeNode::Refined(inner_base, preds) if len(sig.guards) == 0 -> {
+                    let t_start = match inner_base {
+                        Some(b) -> Arena::ty(Fmt::ast(), b).span.end
+                        None -> sp_node.span.start
+                    }
+                    (inner_base, preds, t_start, sp_node.span.end)
+                }
+                _ -> {
+                    let mut named_preds: []RefinementPred = []
+                    recur in(let g, sig.guards) {
+                        Array::push(mut named_preds, RefinementPred::Named(g))
+                    }
+                    let ng = len(sig.guards)
+                    let t_end = if ng > 0 { sig.guards[ng - 1].span.end } else { sp_node.span.end }
+                    (Some(result_id), named_preds, sp_node.span.end, t_end)
+                }
             }
-            sig.result != None || idx > 0 -> Array::push(mut tail_parts, Context::line())
-            _ -> ()
         }
-        Array::push(mut tail_parts, Context::text("|> "))
-        Array::push(mut tail_parts, Ty::print_path(guard))
+        None -> {
+            let mut named_preds: []RefinementPred = []
+            recur in(let g, sig.guards) {
+                Array::push(mut named_preds, RefinementPred::Named(g))
+            }
+            let ng = len(sig.guards)
+            let t_start = if ng > 0 { sig.guards[0].span.start } else { sig.params_close_span.end }
+            let t_end = if ng > 0 { sig.guards[ng - 1].span.end } else { t_start }
+            (None, named_preds, t_start, t_end)
+        }
     }
+
+    if let Some(base_id) = ret_base {
+        Array::push(mut ret_parts, Ty::print_type(base_id))
+    }
+
+    let np = len(ret_preds)
+    let ret_tail_span = Spans::make_span(sig.params_close_span.file, ret_tail_start, ret_tail_end)
+    let ret_force_break = np >= 3 ||
+        (np >= 2 && Tokens::has_newline_in_span(Fmt::source(), ret_tail_span)) ||
+        (np > 0 && Fmt::has_comment_in(ret_tail_start, ret_tail_end))
+
+    recur in(let idx, 0..len(ret_preds)) {
+        let pred = ret_preds[idx]
+        let psp = Ty::refinement_pred_span(pred)
+        if ret_base != None || idx > 0 {
+            let (leading, had) = Fmt::emit_leading(psp.start, false)
+            if had {
+                Array::push(mut ret_parts, Context::hard_line())
+                Array::push(mut ret_parts, leading)
+            } else {
+                Array::push(mut ret_parts, Context::line())
+            }
+        }
+        Array::push(mut ret_parts, Context::text("|> "))
+        Array::push(mut ret_parts, Ty::print_refinement_pred(pred))
+    }
+
+    let ret_group = Context::group_concat_forced(ref ret_parts, ret_force_break)
+    Array::push(mut tail_parts, ret_group)
 
     let tail_inner = Context::concat(ref tail_parts)
     let tail_indented = Context::indent(tail_inner)
@@ -230,17 +275,20 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
     Array::push(mut header, Context::text(fun.name.value))
 
     let ng = len(fun.generics)
-    if ng > 0 {
-        let gen_doc = Ty::print_generic_params(
-            fun.generics,
+    let params_start = if ng > 0 {
+        let gen_limit = Tokens::find_angle_close(
+            Fmt::tokens(),
             fun.name.span.end,
             fun.signature.params_close_span.start,
         )
+            ?? fun.signature.params_close_span.start
+        let gen_doc = Ty::print_generic_params(
+            fun.generics,
+            fun.name.span.end,
+            gen_limit,
+        )
         Array::push(mut header, gen_doc)
-    }
-
-    let params_start = if ng > 0 {
-        fun.generics[ng - 1].name.span.end
+        gen_limit
     } else {
         fun.name.span.end
     }
@@ -290,9 +338,15 @@ pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocI
     Array::push(mut parts, Context::text(decl.name.value))
     let ng = len(decl.generics)
     if ng > 0 {
+        let gen_limit = Tokens::find_angle_close(
+            Fmt::tokens(),
+            decl.name.span.end,
+            stmt_span.end,
+        )
+            ?? stmt_span.end
         Array::push(
             mut parts,
-            Ty::print_generic_params(decl.generics, decl.name.span.end, stmt_span.end),
+            Ty::print_generic_params(decl.generics, decl.name.span.end, gen_limit),
         )
     }
 
@@ -301,9 +355,15 @@ pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocI
         TypeDefinition::Sealed -> Array::push(mut parts, Context::text("(sub)"))
         TypeDefinition::BuiltinFunction(params, ret_id) -> {
             if len(params) > 0 {
+                let gen_limit = Tokens::find_angle_close(
+                    Fmt::tokens(),
+                    decl.name.span.end,
+                    stmt_span.end,
+                )
+                    ?? stmt_span.end
                 Array::push(
                     mut parts,
-                    Ty::print_generic_params(params, decl.name.span.end, stmt_span.end),
+                    Ty::print_generic_params(params, decl.name.span.end, gen_limit),
                 )
             }
             Array::push(mut parts, Context::text(" -> "))
@@ -335,16 +395,29 @@ pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocI
         }
     }
 
-    if len(decl.guards) > 0 {
+    let n_guards = len(decl.guards)
+    if n_guards > 0 {
+        let g_start = decl.guards[0].span.start
+        let g_end = decl.guards[n_guards - 1].span.end
+        let g_span = Spans::make_span(stmt_span.file, g_start, g_end)
+        let force_break = n_guards >= 3 ||
+            (n_guards >= 2 && Tokens::has_newline_in_span(Fmt::source(), g_span)) ||
+            Fmt::has_comment_in(g_start, g_end)
         let mut guard_parts: []DocId = []
         recur in(let guard, decl.guards) {
-            Array::push(mut guard_parts, Context::line())
+            let (leading, had) = Fmt::emit_leading(guard.span.start, false)
+            if had {
+                Array::push(mut guard_parts, Context::hard_line())
+                Array::push(mut guard_parts, leading)
+            } else {
+                Array::push(mut guard_parts, Context::line())
+            }
             Array::push(mut guard_parts, Context::text("|> "))
             Array::push(mut guard_parts, Ty::print_path(guard))
         }
         let g_concat = Context::concat(ref guard_parts)
         let g_indent = Context::indent(g_concat)
-        Array::push(mut parts, Context::group(g_indent))
+        Array::push(mut parts, Context::group_forced(g_indent, force_break))
     }
 
     Context::concat(ref parts)
@@ -441,7 +514,12 @@ fn print_type_function_def(
         let g = params[i]
         Array::push(mut parts, Context::text(g.name.value))
         if len(g.bound) > 0 {
-            Array::push(mut parts, Context::text(": "))
+            let sep = if len(g.bound) == 1 && Context::is_bare_refinement(g.bound[0]) {
+                " "
+            } else {
+                ": "
+            }
+            Array::push(mut parts, Context::text(sep))
             recur in(let j, 0..len(g.bound)) {
                 if j > 0 {
                     Array::push(mut parts, Context::text(" | "))
@@ -614,12 +692,18 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
         Context::text(spec.name.value),
     ]
     if len(spec.generics) > 0 {
+        let gen_limit = Tokens::find_angle_close(
+            Fmt::tokens(),
+            spec.name.span.end,
+            spec.stmt_span.end,
+        )
+            ?? spec.stmt_span.end
         Array::push(
             mut parts,
             Ty::print_generic_params(
                 spec.generics,
                 spec.name.span.end,
-                spec.stmt_span.end,
+                gen_limit,
             ),
         )
     }

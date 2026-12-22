@@ -1,7 +1,7 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: Sieve of Eratosthenes up to 200,000.
 -- Exercises dense mutable bool array indexing, nested integer loops, and bounds checks.
-
-use std/array
 
 fn main() -> () {
     let limit = 200000

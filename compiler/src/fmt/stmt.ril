@@ -179,7 +179,13 @@ pkg fn append_where_clause(
                         let esp = Arena::expr(Fmt::ast(), e).span
                         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc: d }))
                     }
-                    Context::delimited_list("recur(", ")", ref docs, (wp.span.start, wp.span.end))
+                    Context::delimited_list(
+                        "recur(",
+                        ")",
+                        ref docs,
+                        (wp.span.start, wp.span.end),
+                        false,
+                    )
                 }
             }
         }

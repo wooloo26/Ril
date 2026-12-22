@@ -157,10 +157,7 @@ pub fn with_host<T, @E>(via action: fn() @Runner @E & -> infer T) @io @E -> infe
 }
 
 -- Executes `action` with `Process::Runner` handled by deterministic fake `handler` (no `@io`).
-pub fn with_fake<
-    T,
-    @E,
->(
+pub fn with_fake<T, @E>(
     via handler: fn(Command) @fn & -> !<Output, str>,
     via action: fn() @Runner @E & -> infer T,
 ) @E -> infer T {

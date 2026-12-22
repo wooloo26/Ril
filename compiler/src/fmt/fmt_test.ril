@@ -510,3 +510,77 @@ fn in_let_typed_and_field_ref_roundtrip() -> () {
     ])
     Testing::eq(fmt_idempotent(src), src)
 }
+
+meta(Testing::Test)
+fn unified_return_guard_pipe_wrapping_and_signature_priority() -> () {
+    let ret_inline_guard = lines([
+        "pub fn foo_bar_baz(xs: []int, a: int, b: int, c: int, d: int, e: int) -> new !<int, int> |> InBounds<xs> {{",
+        "    Ok(0)",
+        "}}",
+    ])
+    let expected_ret_inline = lines([
+        "pub fn foo_bar_baz(xs: []int, a: int, b: int, c: int, d: int, e: int)",
+        "    -> new !<int, int> |> InBounds<xs> {{",
+        "    Ok(0)",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(ret_inline_guard), expected_ret_inline)
+
+    let three_ret_guards = lines([
+        "pub fn bar(xs: []int, ys: []int, zs: []int) -> int |> InBounds<xs> |> InBounds<ys> |> InBounds<zs> {{",
+        "    0",
+        "}}",
+    ])
+    let expected_three_ret = lines([
+        "pub fn bar(xs: []int, ys: []int, zs: []int)",
+        "    -> int",
+        "    |> InBounds<xs>",
+        "    |> InBounds<ys>",
+        "    |> InBounds<zs> {{",
+        "    0",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(three_ret_guards), expected_three_ret)
+
+    let sticky_generics = lines([
+        "pub fn try_fold<",
+        "    T,",
+        "    Acc,",
+        "    E,",
+        ">(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>) -> new !<Acc, E> {{",
+        "    Ok(init)",
+        "}}",
+    ])
+    let expected_generics = lines([
+        "pub fn try_fold<T, Acc, E>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>)",
+        "    -> new !<Acc, E> {{",
+        "    Ok(init)",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(sticky_generics), expected_generics)
+
+    let bare_generic_range = lines([
+        "pub fn clamped<n |> 0..=100>() -> int {{",
+        "    n",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(bare_generic_range), bare_generic_range)
+
+    let bare_where_and_pipe = lines([
+        "pub fn bounded(a: int, b: int) -> int |> \\r -> r >= a",
+        "where",
+        "    a <= b",
+        "    -> \\r -> r >= a",
+        "{{",
+        "    recur a..b as cur",
+        "    where",
+        "        a <= cur && cur <= b",
+        "        recur(b - cur)",
+        "    {{",
+        "        recur(cur + 1)",
+        "    }}",
+        "    a",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(bare_where_and_pipe), bare_where_and_pipe)
+}

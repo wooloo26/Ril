@@ -1,9 +1,7 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: CLBG Spectral Norm (N = 200, 10 power iterations).
 -- Exercises dense f64 arrays, floating-point division, nested loops, and function calls.
-
-use std/array
-use std/math
-use std/numeric
 
 fn eval_a(i: int, j: int) -> f64 {
     let ij = i + j
@@ -16,14 +14,13 @@ fn mul_av(ref v: []f64, mut out: []f64) -> () {
     if len(ref out) < n {
         return ()
     }
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         let sum = recur 0..n as j, 0.0 as acc {
             recur(j + 1, acc + eval_a(i, j) * v[j])
         } else {
             acc
         }
         out[i] = sum
-        recur(i + 1)
     }
 }
 
@@ -32,20 +29,14 @@ fn mul_atv(ref v: []f64, mut out: []f64) -> () {
     if len(ref out) < n {
         return ()
     }
-    recur 0..n as i {
+    recur in(let i, 0..n) {
         let sum = recur 0..n as j, 0.0 as acc {
             recur(j + 1, acc + eval_a(j, i) * v[j])
         } else {
             acc
         }
         out[i] = sum
-        recur(i + 1)
     }
-}
-
-fn mul_atav(ref v: []f64, mut tmp: []f64, mut out: []f64) -> () {
-    mul_av(ref v, mut tmp)
-    mul_atv(ref tmp, mut out)
 }
 
 fn main() -> () {
@@ -54,10 +45,11 @@ fn main() -> () {
     let mut v = Array::repeat(0.0, n)
     let mut tmp = Array::repeat(0.0, n)
 
-    recur 0..10 as iter {
-        mul_atav(ref u, mut tmp, mut v)
-        mul_atav(ref v, mut tmp, mut u)
-        recur(iter + 1)
+    recur in(let _, 0..10) {
+        mul_av(ref u, mut tmp)
+        mul_atv(ref tmp, mut v)
+        mul_av(ref v, mut tmp)
+        mul_atv(ref tmp, mut u)
     }
 
     let m = len(ref u)

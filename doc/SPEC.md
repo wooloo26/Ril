@@ -429,8 +429,9 @@ PrimitiveType         ::= "bool" | "int" | "f64" | "str" | "bytes" | "never"
 TypeExpression        ::= TypeRefinement
 TypeRefinement        ::= TypeUnion { "|>" RefinementPred }
 RefinementPred        ::= QualifiedName [ GenericArgs ]
+                        | "\" ValueName "->" TypeStaticExpr
                         | "(" "\" ValueName "->" TypeStaticExpr ")"
-                        | "(" TypeStaticExpr ")"
+                        | TypeStaticExpr
                         | TypeRange
 TypeUnion             ::= TypePrefix { "|" TypePrefix }
 TypePrefix            ::= "?" TypePrefix
@@ -690,7 +691,7 @@ pub type OrgId(int)
 pub type Point(int, int)
 pub type Port(1..=65535)
 pub linear type Conn<State>(sub .{ fd: int })
-pub type BoundedCursor(.{ data: bytes, sub var pos: int = 0 }) |> (0 <= pos && pos <= Len<data>)
+pub type BoundedCursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
 pub fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 pub fn dial(c: Conn<Disconnected>, fd: int) -> Conn<Connected> {
@@ -719,7 +720,7 @@ close_conn(dial(open_raw(), 3))
 -- let _ = Disconnected::()            -- Error [E0338]: unit nominal stands alone without '::()'
 -- type Empty()                        -- Error [E0120]: use 'type Empty' for unit nominal or 'type Unit(())' for unit payload
 -- type BadMode(mut []int)             -- Error [E0356]: single-element nominal/parenthesized type forbids member modes
--- type BadInv(.{ var n: int }) |> (n > 0) -- Error [E0356]: mutable invariant fields must be 'sub'-sealed
+-- type BadInv(.{ var n: int }) |> n > 0 -- Error [E0356]: mutable invariant fields must be 'sub'-sealed
 -- let _ = Port::(0)                   -- Error [E0323]: fails 'Port' static invariant '1..=65535'
 -- let _ = Conn.{ fd: 1 }              -- Error [E0338]: nominal record uses 'Conn::(.{ ... })', not 'Conn.{ ... }'
 -- type Cyc = Cyc                      -- Error [E0313]: cyclic transparent type alias
@@ -820,9 +821,9 @@ let _: bool = demo_dependent(443, ["k": 10], "k") == 485
 -- fn bad_mut_inv(mut xs: [3]int) -> () { let ^mut ys: []int = xs; Array::push(mut ys, 4) } -- Error [E0306]: mutable slot is invariant
 ```
 
-1. **Inline Refinement Types, Refinement Lambdas & Type-Level Pipelines (`A |> P`, `A |> F`, `A |> (expr)`, `A |> (\x -> expr)`)**:
+1. **Inline Refinement Types, Refinement Lambdas & Type-Level Pipelines (`A |> P`, `A |> F`, `A |> expr`, `A |> \x -> expr`)**:
    - `|>` threads a type left-to-right just like value pipelines. When the RHS is a type-returning `type` function `F`, `A |> F` applies `F<A>` (and `A |> F<Args...>` applies `F<A, Args...>`, chaining as `T |> WrapA |> WrapB`).
-   - When the RHS is a `bool`-returning `type` function `P`, parenthesized static boolean expression `(expr)`, or refinement lambda `(\x -> expr)` binding the subject value `x`, it refines `A` (also valid on static kinds `Type |> Meta::RecordTarget`). Applying a type transformer after a value refinement requires grouping parentheses (`(int |> NonZero) |> Wrap`).
+   - When the RHS is a `bool`-returning `type` function `P`, static boolean expression `expr`, or refinement lambda `\x -> expr` binding the subject value `x`, it refines `A` (also valid on static kinds `Type |> Meta::RecordTarget`). Inside `<...>` generic argument lists or `<Type>` quotes, top-level `>`, `>=`, and `>>` operators in a bare `RefinementPred` require enclosing `(...)` (e.g. `Foo<int |> (x > 0)>`, `Foo<int |> (\x -> x >= 0)>`). Applying a type transformer after a value refinement requires grouping parentheses (`(int |> NonZero) |> Wrap`).
 2. **Range Types (`a..b`, `a..=b`, `a..`, `..b`, `..=b`)**:
    - First-class integer and finite `f64` interval types (`0..n`, `0.0..=1.0`; `std/core` exports `Nat = 0..` and `Positive = 1..`; `f64` ranges imply `Finite`). Bare `..` fails `E0120`; `..` does not scan across a newline for an upper bound; `..=` requires an upper bound; `meta let` constants are valid bounds.
    - Symbolic empty ranges (e.g. `lo..hi` when `lo == hi`) are well-formed and stay subtypes only of their base type (`5..2 <: int`). Functions with globally unsatisfiable entry assumptions fail `E0311`; containers over empty element types (`[](5..2)`, `?(5..2)`) remain satisfiable (implying `Len == 0` / `None`).
@@ -1726,7 +1727,7 @@ where
 -- fn bad_sig_ref(cb: Cb) -> () { cb() where type Cb = fn() -> () }  -- Error [E0706]: signature references block 'where'
 ```
 
-- **`SignatureWhereClause` (`E0704`, `E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local declarations (`type`, `fn`, `meta fn`; `eff`/`sub` fail `E0704`; value bindings fail `E0702`), scope-level contract predicates (`RefinementPred` entry preconditions and `-> RefinementPred` exit postconditions, written as `Pred<args>` or `(expr)`), and lexicographic termination measures (`recur(e1, ...)` with tight `(`; forbidden with `->` or on `eff` operations, `E0120`). Bodyless functions and `eff` operations also admit scope-level `where` predicates. Visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
+- **`SignatureWhereClause` (`E0704`, `E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local declarations (`type`, `fn`, `meta fn`; `eff`/`sub` fail `E0704`; value bindings fail `E0702`), scope-level contract predicates (`RefinementPred` entry preconditions and `-> RefinementPred` exit postconditions, written as `Pred<args>`, static boolean `expr`, or `\v -> expr`), and lexicographic termination measures (`recur(e1, ...)` with tight `(`; forbidden with `->` or on `eff` operations, `E0120`). Bodyless functions and `eff` operations also admit scope-level `where` predicates. Visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
 - **Signature confinement (`E0706`, `E0315`)**: Types and predicates in the signature must come from `SignatureWhereClause` or an enclosing scope (`E0706` on `BlockWhereClause` references). Non-transparent local nominal and sum declarations in `SignatureWhereClause` cannot escape in the signature (`E0315`).
 - **Downward isolation & uniqueness (`E0705`, `E0203`)**: `SignatureWhereClause` cannot reference `BlockWhereClause` (`E0705`); `BlockWhereClause` may reference `SignatureWhereClause`. Duplicate names across both tiers fail `E0203`.
 - **Stateful `where` helpers with `SharedObject` state records**: Block-level `where` helpers read outer immutable `let` bindings directly without `&up` and list only live captured bindings in `&up(...)` (non-transitively: a helper calling another `where` helper declares only its own live captures, or bundles mutable locals into a single `SharedObject` state record captured via `&up(mut state)`):

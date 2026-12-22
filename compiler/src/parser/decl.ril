@@ -44,6 +44,7 @@ use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/control
 use pkg/parser/cursor::(FileKind)
+use pkg/parser/lookahead
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/parse_stmt
@@ -93,8 +94,7 @@ pkg fn parse_function(
 }
 
 fn is_where_proof_start() @Parser -> bool {
-    State::is_text("->") || State::is_text("(") || State::is_text("recur") ||
-        State::at_kind(Kind::Ident(IdentKind::Pascal))
+    Lookahead::is_where_proof_start()
 }
 
 fn is_bodyless_stop_tok() @Parser -> bool {

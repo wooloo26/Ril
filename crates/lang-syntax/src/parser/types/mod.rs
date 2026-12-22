@@ -103,6 +103,16 @@ impl Parser<'_> {
         false
     }
 
+    pub(super) fn paren_starts_lambda(&self) -> bool {
+        if !self.is("(") {
+            return false;
+        }
+        let mut look = self.lookahead();
+        look.advance();
+        look.skip_newlines();
+        look.kind() == Some(Kind::Backslash)
+    }
+
     pub(in crate::parser) fn type_set(&mut self, pattern: bool) -> Result<TypeId> {
         self.type_expr(pattern)
     }
@@ -157,14 +167,34 @@ impl Parser<'_> {
                 span: start.join(self.last),
             });
         }
+        if self.is("\\") {
+            self.bump();
+            self.skip_lines();
+            let param = self.name(Some(Word::Value), false)?;
+            self.skip_lines();
+            if !self.eat("->") {
+                return Err(self.error(
+                    Code::E0101,
+                    self.current().span,
+                    "expected '->' in refinement lambda",
+                ));
+            }
+            self.skip_lines();
+            let body = self.type_static_expr()?;
+            return Ok(RefinementPred::Lambda {
+                param,
+                body,
+                span: start.join(self.last),
+            });
+        }
         if self.is("(") {
             if self.paren_followed_by_range() {
                 let lhs = self.type_postfix(false)?;
                 return self.finish_range_refinement(start, lhs);
             }
-            self.open("(", ")", Layout::List)?;
-            self.skip_lines();
-            if self.is("\\") {
+            if self.paren_starts_lambda() {
+                self.open("(", ")", Layout::List)?;
+                self.skip_lines();
                 self.bump();
                 self.skip_lines();
                 let param = self.name(Some(Word::Value), false)?;
@@ -186,40 +216,83 @@ impl Parser<'_> {
                     span: start.join(self.last),
                 });
             }
-            let expr = self.type_static_expr()?;
-            self.skip_lines();
-            self.close(")")?;
-            return Ok(RefinementPred::Expr(expr));
         }
-        if matches!(self.current().kind, Kind::Int | Kind::Char | Kind::Float) || self.is("-") {
-            let lhs = self.type_range_bound_lhs()?;
-            return self.finish_range_refinement(start, lhs);
-        }
-        if matches!(
-            self.current().kind,
-            Kind::Ident(IdentKind::Value | IdentKind::Constant)
-        ) {
-            let lhs = self.type_postfix(false)?;
-            if self.is("..") || self.is("..=") {
-                return self.finish_range_refinement(start, lhs);
-            }
-            if let Type::Named(path) = self.ast.ty(lhs).value.clone() {
-                return Ok(RefinementPred::Named(path));
-            }
-            return self.finish_range_refinement(start, lhs);
-        }
-        let path = self.path(Angle::Type, false)?;
+        let lhs = self.type_static_expr()?;
         if self.is("..") || self.is("..=") {
-            let lhs = self.ast.add_ty(path.span, Type::Named(path));
-            return self.finish_range_refinement(start, lhs);
+            if !self.is_valid_range_bound_expr(lhs) {
+                return Err(self.error(
+                    Code::E0120,
+                    self.ast.expr(lhs).span,
+                    "compound range lower bound must be parenthesized; write '(expr)..hi'",
+                ));
+            }
+            return self.finish_range_refinement_expr(start, lhs);
         }
-        Ok(RefinementPred::Named(path))
+        if !self.ast.is_grouped(lhs)
+            && let Expr::Call { callee, .. } = &self.ast.expr(lhs).value
+            && let Expr::Path(path) = &self.ast.expr(*callee).value
+            && path.segments.last().is_some_and(|s| {
+                matches!(crate::lexer::word_kind(&s.name.value), Some(Word::Pascal))
+            })
+        {
+            let call_span = self.ast.expr(lhs).span;
+            let callee_span = self.ast.expr(*callee).span;
+            let paren_span =
+                lang_source::span::Span::new(call_span.file, callee_span.end, call_span.end);
+            return Err(self.error(
+                Code::E0120,
+                paren_span,
+                "static proof arguments use '<...>', not '(...)'",
+            ));
+        }
+        if !self.ast.is_grouped(lhs)
+            && let Expr::Path(path) = self.ast.expr(lhs).value.clone()
+            && path.segments.last().is_some_and(|s| {
+                matches!(crate::lexer::word_kind(&s.name.value), Some(Word::Pascal))
+            })
+        {
+            return Ok(RefinementPred::Named(path));
+        }
+        Ok(RefinementPred::Expr(lhs))
+    }
+
+    fn is_valid_range_bound_expr(&self, expr_id: ExprId) -> bool {
+        if self.ast.is_grouped(expr_id) {
+            return true;
+        }
+        match &self.ast.expr(expr_id).value {
+            Expr::Literal(lit) => matches!(
+                lit.kind,
+                crate::syntax::LiteralKind::Int
+                    | crate::syntax::LiteralKind::Char
+                    | crate::syntax::LiteralKind::F64
+            ),
+            Expr::Unary { op, value } if op.value == "-" => matches!(
+                &self.ast.expr(*value).value,
+                Expr::Literal(lit)
+                    if matches!(
+                        lit.kind,
+                        crate::syntax::LiteralKind::Int | crate::syntax::LiteralKind::F64
+                    )
+            ),
+            Expr::Path(_) | Expr::Member { .. } | Expr::Raw { .. } => true,
+            _ => false,
+        }
     }
 
     fn finish_range_refinement(
         &mut self,
         start: lang_source::span::Span,
         lhs: TypeId,
+    ) -> Result<RefinementPred> {
+        let start_expr = self.type_to_static_expr(lhs)?;
+        self.finish_range_refinement_expr(start, start_expr)
+    }
+
+    fn finish_range_refinement_expr(
+        &mut self,
+        start: lang_source::span::Span,
+        start_expr: ExprId,
     ) -> Result<RefinementPred> {
         if !self.is("..") && !self.is("..=") {
             return Err(self.error(
@@ -229,7 +302,6 @@ impl Parser<'_> {
             ));
         }
         let inclusive = self.bump().text(self.file) == "..=";
-        let start_expr = self.type_to_static_expr(lhs)?;
         let end = if inclusive {
             self.skip_lines();
             let end_ty = self.type_range_bound_lhs()?;
@@ -311,7 +383,13 @@ impl Parser<'_> {
                 Kind::RParen | Kind::RBracket | Kind::RBrace => {
                     paren_depth = paren_depth.saturating_sub(1);
                 }
-                Kind::Lt => angle_depth += 1,
+                Kind::Lt
+                    if tok.tight_left
+                        && !look.at_glue(Kind::Lt, Kind::Eq)
+                        && !look.at_glue(Kind::Lt, Kind::Lt) =>
+                {
+                    angle_depth += 1;
+                }
                 Kind::Gt if angle_depth > 0 => angle_depth -= 1,
                 Kind::Colon if paren_depth == 0 && angle_depth == 0 => {
                     has_colon = true;

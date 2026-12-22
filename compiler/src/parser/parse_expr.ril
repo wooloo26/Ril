@@ -100,7 +100,11 @@ pkg fn parse_expr() @Parser -> new !<ExprId, Diagnostic> {
 }
 
 pkg fn parse_type_static_expr() @Parser -> new !<ExprId, Diagnostic> {
-    parse_expression(3, ExprContext::(.{ static_only: true }))
+    let angle = match Parser::top_delimiter() {
+        Some(d) -> d.close == ">"
+        None -> false
+    }
+    parse_expression(3, ExprContext::(.{ angle, static_only: true }))
 }
 
 pkg fn parse_range_bound_expr() @Parser -> new !<ExprId, Diagnostic> {

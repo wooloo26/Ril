@@ -464,7 +464,12 @@ fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
                         let wp = parse_recur_measure()?
                         Array::push(mut invariants, wp)
                     }
-                    State::at_kind(Kind::Ident(IdentKind::Pascal)) || State::is_text("(") -> {
+                    State::is_text("->") -> return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "loop where clauses use invariants without '->'",
+                    ))
+                    Lookahead::is_where_proof_start() -> {
                         let start = State::cur_span()
                         let pred = Ty::parse_refinement_pred()?
                         Array::push(
@@ -475,11 +480,6 @@ fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
                             },
                         )
                     }
-                    State::is_text("->") -> return Err(Diag::error(
-                        Code::E0120,
-                        State::cur_span(),
-                        "loop where clauses use invariants without '->'",
-                    ))
                     _ -> {
                         let stmt = ParseStmt::parse_statement_nested(DeclContext::LoopWhere)?
                         Array::push(mut helpers, stmt)

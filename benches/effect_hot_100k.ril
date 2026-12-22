@@ -1,3 +1,5 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: Algebraic effects hot paths (100k `with fn` + 100k tail-resumptive `ctl` + 2k fiber `ctl`).
 -- Exercises handler stack dispatch, closure invocation, and one-shot continuation switching.
 
@@ -6,10 +8,12 @@ eff Counter {
 }
 
 eff TailAcc {
+    -- lint: allow(unnecessary_ctl_op) -- deliberately benchmarks tail-resumptive ctl dispatch
     ctl add(delta: int) -> int
 }
 
 eff Yield {
+    -- lint: allow(unnecessary_ctl_op) -- deliberately benchmarks fiber ctl dispatch
     ctl emit(v: int) -> ()
 }
 
@@ -54,9 +58,8 @@ fn main() -> () {
             yield_sum += v
             k()
         }
-        recur 0..2000 as i {
+        recur in(let i, 0..2000) {
             Yield::emit(i * 2)
-            recur(i + 1)
         }
     }
 

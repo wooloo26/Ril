@@ -66,10 +66,13 @@ impl Parser<'_> {
 
     /// Restricted static expression grammar for `(TypeStaticExpr)` and `[TypeStaticExpr]T`.
     /// Forbids top-level `|`, `..`, `..=`, `|>`, `as`, `??`, assignments, blocks, and closures.
+    /// Inside `<...>` delimiters, top-level `>`, `>=`, and `>>` stop parsing so angle brackets close cleanly.
     pub(in crate::parser) fn type_static_expr(&mut self) -> Result<ExprId> {
+        let angle = self.delimiters.last().is_some_and(|d| d.close == ">");
         self.expression(
             3,
             ExprContext {
+                angle,
                 static_only: true,
                 ..ExprContext::default()
             },

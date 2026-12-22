@@ -1,14 +1,14 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: Nested record allocation (100,000 allocations).
 type Pair = .{ a: int, b: int }
 
 fn main() -> () {
-    let sum = recur 0..100000 as i..end, 0 as acc {
-        if i < end {
-            let p = Pair.{ a: i, b: i + 1 }
-            recur((i + 1)..end, acc + p.a)
-        } else {
-            acc
-        }
+    let sum = recur 0..100000 as i, 0 as acc {
+        let p = Pair.{ a: i, b: i + 1 }
+        recur(i + 1, acc + p.a)
+    } else {
+        acc
     }
     if !(sum == 4999950000) {
         panic("benchmark check failed")

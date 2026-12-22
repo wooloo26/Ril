@@ -1,11 +1,11 @@
+--! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
+
 -- Benchmark: SmallInt tight arithmetic loop (1,000,000 iterations).
 fn main() -> () {
-    let total = recur 0..1000000 as i..end, 0 as acc {
-        if i < end {
-            recur((i + 1)..end, acc + (i & 7) - (i & 3))
-        } else {
-            acc
-        }
+    let total = recur 0..1000000 as i, 0 as acc {
+        recur(i + 1, acc + (i & 7) - (i & 3))
+    } else {
+        acc
     }
     if !(total > 0) {
         panic("benchmark check failed")

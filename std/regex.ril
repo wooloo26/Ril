@@ -275,7 +275,7 @@ where
     }
 }
 
-fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
+fn emit_all(nodes: []Node, root: int) -> new []Inst {
     let mut out: []Inst = []
     let mut work: []EmitOp = [EmitOp::Visit(root)]
     let max_steps = 4 * len(nodes) + 4
@@ -496,8 +496,8 @@ where
         push_stack(start_pc, 0)
         recur 1 as sp, n_insts as rem
         where
-            (sp >= 0)
-            (rem >= 0)
+            sp >= 0
+            rem >= 0
             recur(2 * rem + sp)
         {
             if sp > 0 && sp - 1 < len(ref stack) {

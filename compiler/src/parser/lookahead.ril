@@ -308,7 +308,8 @@ pkg fn prescan_bracket_type() @Parser -> BracketScan {
                 recur(idx + 1, p_depth + 1, a_depth)
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace ->
                 recur(idx + 1, if p_depth > 0 { p_depth - 1 } else { 0 }, a_depth)
-            Kind::Lt -> recur(idx + 1, p_depth, a_depth + 1)
+            Kind::Lt if toks[idx].tight_left && !glue_at(idx, Kind::Lt, Kind::Eq) &&
+                !glue_at(idx, Kind::Lt, Kind::Lt) -> recur(idx + 1, p_depth, a_depth + 1)
             Kind::Gt if a_depth > 0 -> recur(idx + 1, p_depth, a_depth - 1)
             Kind::Colon if p_depth == 0 && a_depth == 0 -> BracketScan::(.{ has_colon: true })
             Kind::Semi if p_depth == 0 && a_depth == 0 -> BracketScan::(.{ has_semi: true })
@@ -317,6 +318,71 @@ pkg fn prescan_bracket_type() @Parser -> BracketScan {
         }
     } else {
         BracketScan::(.{ has_colon: false })
+    }
+}
+
+-- Reports whether `(` is immediately followed (after optional newlines) by `\`.
+pkg fn paren_starts_lambda() @Parser -> bool {
+    if !State::is_text("(") {
+        return false
+    }
+    let after = State::skip_newlines_from(Parser::pos() + 1)
+    kind_at(after) == Some(Kind::Backslash)
+}
+
+-- Reports whether the current token starts a proof/invariant entry in a `where` clause
+-- (as opposed to a local helper declaration or block/effect delimiter).
+pkg fn is_where_proof_start() @Parser -> bool {
+    if State::is_text("->") || State::is_text("recur") || State::is_text("\\") ||
+        State::is_text("(") ||
+        State::is_text("-") ||
+        State::is_text("!") ||
+        State::is_text("~") ||
+        State::is_text("<") {
+        return true
+    }
+    if State::is_text("in") &&
+        let Some(next) = State::peek_token(1) &&
+        next.kind == Kind::LeftParen &&
+        next.tight_left {
+        return true
+    }
+    match State::current().kind {
+        | Kind::Int
+        | Kind::Char
+        | Kind::Float
+        | Kind::Bool
+        | Kind::StringStart
+        | Kind::RawString
+        | Kind::Bytes
+        | Kind::RawBytes
+        | Kind::Ident(IdentKind::Pascal)
+        | Kind::Ident(IdentKind::Constant) -> true
+        Kind::Ident(IdentKind::Value) -> {
+            if Token::contextual_type_modifier_at(
+                Parser::tokens(),
+                Parser::source(),
+                Parser::pos(),
+            ) !=
+                None {
+                return false
+            }
+            let cur_txt = State::text()
+            if cur_txt == "decl" &&
+                let Some(next) = State::peek_token(1) &&
+                next.kind == Kind::Ident(IdentKind::Value) {
+                return false
+            }
+            if cur_txt == "linear" {
+                let is_let_type = kind_at(Parser::pos() + 1) == Some(Kind::Keyword(Kw::Let)) &&
+                    kind_at(Parser::pos() + 2) == Some(Kind::Keyword(Kw::TypeKw))
+                if is_let_type {
+                    return false
+                }
+            }
+            true
+        }
+        _ -> false
     }
 }
 
