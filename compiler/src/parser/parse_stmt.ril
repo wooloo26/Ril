@@ -10,6 +10,7 @@ use pkg/ast/nodes::(
     Function,
     Handler,
     Import,
+    Path,
     Pattern,
     RefinementPred,
     Stmt,
@@ -74,8 +75,7 @@ pkg fn parse_sequence(
             Ok(stmt) -> {
                 Array::push(mut items, stmt)
                 let had_sep = State::separators()
-                let at_stop = State::at_kind(Kind::Eof) || at_close(close) ||
-                    (context == DeclContext::Block && State::is_text("where"))
+                let at_stop = State::at_kind(Kind::Eof) || at_close(close)
                 if !had_sep && !at_stop {
                     let diag = State::unexpected("expected a newline or semicolon")
                     if !Parser::recover() || is_fatal_recovery_diag(diag) {
@@ -267,10 +267,26 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         cur_t == "sub" -> {
             let _ = State::bump_span()
             let name = State::parse_name(Some(Word::Pascal), false)?
+            let mut forbids: []Path = []
+            recur @diverge {
+                State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::At))
+                let is_no = State::is_text("@") &&
+                    match State::peek_token(1) {
+                        Some(t) ->
+                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                                Token::token_text(Parser::source(), t) == "no"
+                        None -> false
+                    }
+                if is_no {
+                    let at_span = State::bump_span()
+                    Decl::parse_no_clause(at_span, mut forbids)?
+                    recur()
+                }
+            }
             let _ = State::open_delim("{{", "}}", Layout::Block)?
             let items = parse_sequence(Some("}}"), DeclContext::Sub)?
             State::close_delim("}}")?
-            StmtKind::Sub(name, items)
+            StmtKind::Sub(name, forbids, items)
         }
         cur_t == "eff" -> Decl::parse_effect()?
         cur_t == "use" -> {
@@ -320,8 +336,11 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         _ -> return Err(State::unexpected("expected a declaration"))
     }
     let forbids_attrs = match kind {
-        StmtKind::Binding(_) | StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Defer(_) ->
-            true
+        | StmtKind::Binding(_)
+        | StmtKind::Import(_)
+        | StmtKind::Resource(_)
+        | StmtKind::Defer(_)
+        | StmtKind::EffectAlias(..) -> true
         StmtKind::TypeDeclStmt(decl) ->
             decl.kind == TypeKind::Alias &&
                 match decl.definition {

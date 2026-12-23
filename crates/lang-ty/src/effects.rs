@@ -268,30 +268,151 @@ impl Checker<'_> {
         label
     }
 
-    pub(super) fn effect_row_from_paths(
+    pub(crate) fn expand_effect_paths(
         &mut self,
         env: &mut Env,
         paths: &[Path],
-    ) -> super::EffectRow {
+        allow_all: bool,
+        allow_behaviors: bool,
+    ) -> (
+        super::EffectRow,
+        Vec<(lang_syntax::syntax::ForbiddenBehavior, Span)>,
+        Option<Span>,
+    ) {
         let mut row = super::EffectRow::default();
+        let mut behaviors = Vec::new();
+        let mut all_span = None;
+        let mut active_aliases = BTreeSet::new();
         for path in paths {
-            if let Some(id) = self.resolve(path.span)
-                && self.hir.is_effect_param(id)
+            self.expand_single_effect_path(
+                env,
+                path,
+                path.span,
+                allow_all,
+                allow_behaviors,
+                &mut active_aliases,
+                &mut row,
+                &mut behaviors,
+                &mut all_span,
+            );
+        }
+        row.concrete.sort();
+        row.concrete.dedup();
+        row.vars.sort();
+        row.vars.dedup();
+        (row, behaviors, all_span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_single_effect_path(
+        &mut self,
+        env: &mut Env,
+        path: &Path,
+        use_span: Span,
+        allow_all: bool,
+        allow_behaviors: bool,
+        active_aliases: &mut BTreeSet<DefinitionId>,
+        row: &mut super::EffectRow,
+        behaviors: &mut Vec<(lang_syntax::syntax::ForbiddenBehavior, Span)>,
+        all_span: &mut Option<Span>,
+    ) {
+        if let [seg] = path.segments.as_slice()
+            && seg.arguments.is_empty()
+        {
+            if seg.name.value == "all" {
+                if allow_all {
+                    if all_span.is_none() {
+                        *all_span = Some(use_span);
+                    }
+                } else {
+                    self.error(
+                        Code::E0120,
+                        use_span,
+                        "'all' is only valid inside '@no(all)'",
+                    );
+                }
+                return;
+            }
+            if let Some(behavior) =
+                lang_syntax::syntax::ForbiddenBehavior::from_name(&seg.name.value)
             {
+                if !allow_behaviors {
+                    self.error(
+                        Code::E0620,
+                        use_span,
+                        format!(
+                            "implicit runtime behavior '{}' is only allowed on named function declarations or inside '@no(...)'",
+                            behavior.as_str()
+                        ),
+                    );
+                } else if !behaviors.iter().any(|(b, _)| *b == behavior) {
+                    behaviors.push((behavior, use_span));
+                }
+                return;
+            }
+            if seg.name.value == "io" {
+                if !row.concrete.iter().any(|e| e == "io") {
+                    row.concrete.push("io".to_owned());
+                }
+                return;
+            }
+        }
+        if let Some(id) = self.resolve(path.span) {
+            if self.hir.definition(id).kind == DefinitionKind::EffectAlias {
+                if !active_aliases.insert(id) {
+                    return;
+                }
+                let def = self.hir.definition(id);
+                if let Some(stmt) = def.stmt
+                    && let StmtKind::EffectAlias {
+                        generics, items, ..
+                    } = &self.ast(def.name.span.file).stmt(stmt).value.kind
+                {
+                    let generics = generics.clone();
+                    let items = items.clone();
+                    let args = path
+                        .segments
+                        .last()
+                        .map_or(&[][..], |seg| seg.arguments.as_slice());
+                    let (_, mut local) = self.type_arguments(env, id, &generics, args, use_span);
+                    for item in &items {
+                        self.expand_single_effect_path(
+                            &mut local,
+                            item,
+                            use_span,
+                            allow_all,
+                            allow_behaviors,
+                            active_aliases,
+                            row,
+                            behaviors,
+                            all_span,
+                        );
+                    }
+                }
+                active_aliases.remove(&id);
+                return;
+            }
+            if self.hir.is_effect_param(id) {
                 if let Some(GenericValue::Effects(bound)) = env.generics.values.get(&id).cloned() {
                     row.merge(&bound);
                 } else if !row.vars.contains(&id) {
                     row.vars.push(id);
                 }
-            } else {
-                let label = self.effect_label(env, path);
-                if !row.concrete.contains(&label) {
-                    row.concrete.push(label);
-                }
+                return;
             }
         }
-        row.concrete.sort();
-        row.vars.sort();
+        let label = self.effect_label(env, path);
+        if !row.concrete.contains(&label) {
+            row.concrete.push(label);
+        }
+    }
+
+    pub(super) fn effect_row_from_paths(
+        &mut self,
+        env: &mut Env,
+        paths: &[Path],
+    ) -> super::EffectRow {
+        let (row, _, _) = self.expand_effect_paths(env, paths, false, false);
         row
     }
 
@@ -307,8 +428,12 @@ impl Checker<'_> {
         };
         let mut local = Env::new(def.name.span.file, def.scope);
         local.generics_mut().values.clone_from(generics);
-        let mut raw =
-            self.effect_row_from_paths(&mut local, &function.signature.obligations.effects);
+        let (mut raw, _, _) = self.expand_effect_paths(
+            &mut local,
+            &function.signature.obligations.effects,
+            false,
+            true,
+        );
         raw.open |= function.signature.obligations.open_effects;
         raw.direct_open |= function.signature.obligations.direct_open_effects;
         Some(self.normalize_effect_row(&raw))

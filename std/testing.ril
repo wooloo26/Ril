@@ -62,9 +62,7 @@ pub fn fail(msg: str) -> never {
 
 -- Fails the current test with `msg` when `condition` is `false`.
 pub fn assert(condition: bool, msg: str = "") -> ()
-where
-    -> condition
-{
+where -> condition {
     if !condition {
         panic(fail_header("assert", msg))
     }

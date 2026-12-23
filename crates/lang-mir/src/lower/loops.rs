@@ -505,14 +505,19 @@ impl Builder<'_, '_> {
 
         let out_reg = match loop_kind {
             InLoopKind::Unit(_) => None,
-            InLoopKind::Array { is_f64, .. } => Some(self.runtime(
-                if is_f64 {
-                    RuntimeOp::F64ArrayNew
-                } else {
-                    RuntimeOp::ArrayNew
-                },
-                Vec::new(),
-            )),
+            InLoopKind::Array {
+                is_f64, alloc_kind, ..
+            } => {
+                let op = match (alloc_kind, is_f64) {
+                    (ArrayAllocKind::Arena, true) => RuntimeOp::ArenaF64ArrayNew,
+                    (ArrayAllocKind::Arena, false) => RuntimeOp::ArenaArrayNew,
+                    (ArrayAllocKind::Local, true) => RuntimeOp::LocalF64ArrayNew,
+                    (ArrayAllocKind::Local, false) => RuntimeOp::LocalArrayNew,
+                    (ArrayAllocKind::Gc, true) => RuntimeOp::F64ArrayNew,
+                    (ArrayAllocKind::Gc, false) => RuntimeOp::ArrayNew,
+                };
+                Some(self.runtime(op, Vec::new()))
+            }
             InLoopKind::Map { .. } => Some(self.runtime(RuntimeOp::MapNew, Vec::new())),
         };
 
@@ -569,7 +574,7 @@ impl Builder<'_, '_> {
             InLoopKind::Unit(body) => {
                 let _ = self.expr(body)?;
             }
-            InLoopKind::Array { body, is_f64 } => {
+            InLoopKind::Array { body, is_f64, .. } => {
                 let val_reg = self.expr(body)?;
                 if self.current.is_some()
                     && let Some(out) = out_reg
@@ -614,8 +619,22 @@ impl Builder<'_, '_> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum ArrayAllocKind {
+    Gc,
+    Local,
+    Arena,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum InLoopKind {
     Unit(TirExprId),
-    Array { body: TirExprId, is_f64: bool },
-    Map { key: TirExprId, value: TirExprId },
+    Array {
+        body: TirExprId,
+        is_f64: bool,
+        alloc_kind: ArrayAllocKind,
+    },
+    Map {
+        key: TirExprId,
+        value: TirExprId,
+    },
 }

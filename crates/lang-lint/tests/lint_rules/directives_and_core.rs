@@ -469,20 +469,32 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
 fn explicit_return_base_type_covers_all_return_positions_without_ping_pong() -> Result<(), String> {
     let src = concat!(
         "pub eff Counter {\n",
-        "    fn next() -> |> Nat\n",
+        "    fn next() -> |> NonZero\n",
         "}\n",
         "pub type Handle = .{\n",
-        "    fn count() -> |> Nat,\n",
-        "    cb: fn() -> |> Nat,\n",
+        "    fn count() -> |> NonZero,\n",
+        "    cb: fn() -> |> NonZero,\n",
         "}\n",
-        "pub fn bare_ret() -> |> Nat {\n",
+        "pub fn bare_ret() -> |> NonZero {\n",
+        "    1\n",
+        "}\n",
+        "pub fn mixed_ret() -> |> NonZero |> \\r -> r < 10 {\n",
+        "    1\n",
+        "}\n",
+        "pub fn ok_explicit() -> int |> NonZero {\n",
+        "    1\n",
+        "}\n",
+        "pub fn ok_range_pipe() -> |> Nat {\n",
         "    0\n",
         "}\n",
-        "pub fn mixed_ret() -> |> Nat |> \\r -> r < 10 {\n",
+        "pub fn ok_u32_pipe() -> |> U32 {\n",
         "    0\n",
         "}\n",
-        "pub fn ok_explicit() -> int |> Nat {\n",
+        "pub fn ok_range_lit_pipe() -> |> 0..=32 {\n",
         "    0\n",
+        "}\n",
+        "pub fn ok_range_chained_pipe() -> |> U32 |> NonZero {\n",
+        "    1\n",
         "}\n",
         "pub fn ok_range() -> 0..=100 {\n",
         "    0\n",
@@ -502,7 +514,7 @@ fn explicit_return_base_type_covers_all_return_positions_without_ping_pong() -> 
     assert_eq!(
         explicit.len(),
         5,
-        "expected eff op, record method, callable type, bare fn return, and mixed refined return to flag: {explicit:?}"
+        "expected non-range eff op, record method, callable type, bare fn return, and mixed refined return to flag while exempting pure range returns: {explicit:?}"
     );
     assert!(
         explicit.iter().all(|d| !d.fixes.is_empty()),
@@ -511,6 +523,55 @@ fn explicit_return_base_type_covers_all_return_positions_without_ping_pong() -> 
     assert!(
         redundant.is_empty(),
         "redundant_proof_base_type must never fire on return types: {redundant:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_implicit_behavior_and_redundant_forbid_effect_lints() -> Result<(), String> {
+    let src = concat!(
+        "pub fn loud() @panic -> never {\n",
+        "    panic(\"boom\")\n",
+        "}\n",
+        "-- lint: allow(explicit_implicit_behavior)\n",
+        "pub fn opted_in() @panic -> never {\n",
+        "    panic(\"ok\")\n",
+        "}\n",
+        "pub fn redundant_io() @no(io) -> () {\n",
+        "    ()\n",
+        "}\n",
+        "pub fn hof_ok(via f: fn() @ @no(io) -> ()) @no(io) -> () {\n",
+        "    f()\n",
+        "}\n",
+        "pub sub Pure @no(io) {\n",
+        "    pub fn inside_sub() -> () { () }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let explicit_beh: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_implicit_behavior")
+        .collect();
+    assert_eq!(
+        explicit_beh.len(),
+        1,
+        "only non-allowed `@panic` should fire `explicit_implicit_behavior`: {explicit_beh:?}"
+    );
+    assert_eq!(
+        explicit_beh[0].level,
+        lang_lint::LintLevel::Deny,
+        "explicit_implicit_behavior must default to Deny"
+    );
+    let redundant_no: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_forbid_effect")
+        .collect();
+    assert_eq!(
+        redundant_no.len(),
+        1,
+        "only closed-world `@no(io)` should fire `redundant_forbid_effect`: {redundant_no:?}"
     );
     Ok(())
 }

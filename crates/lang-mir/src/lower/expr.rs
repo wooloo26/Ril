@@ -222,7 +222,13 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(def) = *defaults_def {
                     self.defaults(def, &mut provided)?;
                 }
-                Ok(self.build_record(provided, &f64_fields))
+                let use_arena = self.arena_depth > 0
+                    && node
+                        .ty
+                        .as_ref()
+                        .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
+                        == Some(true);
+                Ok(self.build_record_in(provided, &f64_fields, use_arena))
             }
             TirExpr::MappedTuple { value } => {
                 let items =
@@ -299,7 +305,14 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
             TirExpr::Array(items) if self.is_f64_array_ty(node.ty.as_ref()) => {
-                let list = self.runtime(RuntimeOp::F64ArrayNew, Vec::new());
+                let op = if self.arena_depth > 0 {
+                    RuntimeOp::ArenaF64ArrayNew
+                } else if self.global.local_nogc_arrays.init_spans.contains(&span) {
+                    RuntimeOp::LocalF64ArrayNew
+                } else {
+                    RuntimeOp::F64ArrayNew
+                };
+                let list = self.runtime(op, Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
                     let raw = self.instruction(Instruction::UnboxF64(value));
@@ -308,7 +321,22 @@ impl<'a> Builder<'_, 'a> {
                 Ok(list)
             }
             TirExpr::Array(items) => {
-                let list = self.runtime(RuntimeOp::ArrayNew, Vec::new());
+                let elem_flat = node
+                    .ty
+                    .as_ref()
+                    .and_then(|ty| match self.concrete(ty).base_ty() {
+                        Ty::Array(m) => self.global.typed.is_flat_nogc_layout(&m.ty),
+                        _ => None,
+                    })
+                    == Some(true);
+                let op = if self.arena_depth > 0 && elem_flat {
+                    RuntimeOp::ArenaArrayNew
+                } else if self.global.local_nogc_arrays.init_spans.contains(&span) {
+                    RuntimeOp::LocalArrayNew
+                } else {
+                    RuntimeOp::ArrayNew
+                };
+                let list = self.runtime(op, Vec::new());
                 for &item in items {
                     let value = self.expr(item)?;
                     self.runtime(RuntimeOp::Append, vec![list, value]);
@@ -322,12 +350,29 @@ impl<'a> Builder<'_, 'a> {
                 elem_is_f64,
             } => {
                 let is_f64 = *elem_is_f64 || self.is_f64_array_ty(node.ty.as_ref());
+                let elem_flat = is_f64
+                    || node
+                        .ty
+                        .as_ref()
+                        .and_then(|ty| match self.concrete(ty).base_ty() {
+                            Ty::Array(m) => self.global.typed.is_flat_nogc_layout(&m.ty),
+                            _ => None,
+                        })
+                        == Some(true);
+                let alloc_kind = if self.arena_depth > 0 && elem_flat {
+                    super::loops::ArrayAllocKind::Arena
+                } else if self.global.local_nogc_arrays.init_spans.contains(&span) {
+                    super::loops::ArrayAllocKind::Local
+                } else {
+                    super::loops::ArrayAllocKind::Gc
+                };
                 self.in_loop(
                     source,
                     *pattern,
                     super::loops::InLoopKind::Array {
                         body: *body,
                         is_f64,
+                        alloc_kind,
                     },
                 )
             }
@@ -349,7 +394,13 @@ impl<'a> Builder<'_, 'a> {
                 for &item in items {
                     elems.push(self.expr(item)?);
                 }
-                Ok(self.build_tuple(elems))
+                let use_arena = self.arena_depth > 0
+                    && node
+                        .ty
+                        .as_ref()
+                        .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
+                        == Some(true);
+                Ok(self.build_tuple_in(elems, use_arena))
             }
             TirExpr::Map(entries) => {
                 let map = self.runtime(RuntimeOp::MapNew, Vec::new());
@@ -379,8 +430,9 @@ impl<'a> Builder<'_, 'a> {
             TirExpr::Index { base, index } => {
                 let is_f64_arr = self.is_f64_array_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
+                let proved = self.global.typed.proofs.proved_ops.contains(&span);
                 let base_reg = self.collection(*base)?;
-                self.index_elem(base_reg, *index, false, is_f64_arr, is_arr)
+                self.index_elem(base_reg, *index, false, is_f64_arr, is_arr, proved)
             }
             TirExpr::Slice {
                 base,
@@ -464,6 +516,15 @@ impl<'a> Builder<'_, 'a> {
                     return Ok(self.unit());
                 }
                 let value_reg = self.expr(*value)?;
+                if self.arena_depth == 0
+                    && fallback.is_none()
+                    && let TirPat::Binding {
+                        def: Some(def_id), ..
+                    } = &self.tir().pat(*pattern).kind
+                    && self.global.local_nogc_arrays.bindings.contains(def_id)
+                {
+                    self.scopes.push(ScopeAction::FreeLocal(value_reg));
+                }
                 if let Some(fallback) = *fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
@@ -669,13 +730,30 @@ impl<'a> Builder<'_, 'a> {
             self.defaults(def, &mut provided)?;
         }
         let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
-        Ok(self.build_record(provided, &f64_fields))
+        let use_arena = self.arena_depth > 0
+            && self
+                .global
+                .typed
+                .types
+                .get(&span)
+                .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
+                == Some(true);
+        Ok(self.build_record_in(provided, &f64_fields, use_arena))
     }
 
     pub(super) fn build_record(
         &mut self,
         provided: BTreeMap<String, Register>,
         f64_fields: &BTreeSet<String>,
+    ) -> Register {
+        self.build_record_in(provided, f64_fields, false)
+    }
+
+    pub(super) fn build_record_in(
+        &mut self,
+        provided: BTreeMap<String, Register>,
+        f64_fields: &BTreeSet<String>,
+        use_arena: bool,
     ) -> Register {
         let shape_spec: Vec<(String, bool)> = provided
             .keys()
@@ -687,6 +765,20 @@ impl<'a> Builder<'_, 'a> {
             .collect();
         let shape_id = self.global.intern_record_shape(shape_spec);
         let shape = self.instruction(Instruction::RawU64(u64::from(shape_id)));
+        if use_arena {
+            let len = self.instruction(Instruction::RawU64(values.len() as u64));
+            let record = self.runtime(RuntimeOp::ArenaRecordNew, vec![shape, len]);
+            for (i, (val, is_f64)) in values.into_iter().enumerate() {
+                let idx = self.instruction(Instruction::RawU64(i as u64));
+                if is_f64 {
+                    let raw = self.instruction(Instruction::UnboxF64(val));
+                    self.runtime(RuntimeOp::RecordSetF64, vec![record, idx, raw]);
+                } else {
+                    self.runtime(RuntimeOp::RecordSet, vec![record, idx, val]);
+                }
+            }
+            return record;
+        }
         if values.len() <= 4 {
             let mut args = Vec::with_capacity(values.len() + 1);
             args.push(shape);
@@ -950,6 +1042,19 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn build_tuple(&mut self, items: Vec<Register>) -> Register {
+        self.build_tuple_in(items, false)
+    }
+
+    pub(super) fn build_tuple_in(&mut self, items: Vec<Register>, use_arena: bool) -> Register {
+        if use_arena {
+            let len = self.instruction(Instruction::RawU64(items.len() as u64));
+            let tuple = self.runtime(RuntimeOp::ArenaTupleNew, vec![len]);
+            for (idx, item) in items.into_iter().enumerate() {
+                let key = self.integer(&idx.to_string());
+                self.runtime(RuntimeOp::Store, vec![tuple, key, item]);
+            }
+            return tuple;
+        }
         match items.as_slice() {
             [v0] => self.runtime(RuntimeOp::Tuple1, vec![*v0]),
             [v0, v1] => self.runtime(RuntimeOp::Tuple2, vec![*v0, *v1]),
@@ -968,7 +1073,21 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn tag(&mut self, name: &str, args: Vec<Register>) -> Register {
+        self.tag_in(name, args, false)
+    }
+
+    pub(super) fn tag_in(&mut self, name: &str, args: Vec<Register>, use_arena: bool) -> Register {
         let tag_id = self.global.intern_tag(name);
+        if use_arena && !args.is_empty() {
+            let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+            let len = self.instruction(Instruction::RawU64(args.len() as u64));
+            let tag = self.runtime(RuntimeOp::ArenaTagNew, vec![id, len]);
+            for (idx, arg) in args.into_iter().enumerate() {
+                let key = self.integer(&idx.to_string());
+                self.runtime(RuntimeOp::Store, vec![tag, key, arg]);
+            }
+            return tag;
+        }
         match args.as_slice() {
             [] => self.instruction(Instruction::Handle((u64::from(tag_id) << 3) | 4)),
             [v0] => {

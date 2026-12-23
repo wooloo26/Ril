@@ -16,7 +16,11 @@ pub const KIND_TAG_N: u8 = 10;
 /// - Bit 1 (`0x02`): Object lives in the young nursery generation.
 /// - Bit 2 (`0x04`): Object is allocated inside an Immix 64 KiB block (POD, no Drop).
 /// - Bit 3 (`0x08`): Old-Gen object is already queued in `GcRuntime.remembered_set`.
+/// - Bit 4 (`0x10`): Non-GC object (scope-owned malloc or bump arena; ignored by GC trace/write barrier).
+/// - Bit 5 (`0x20`): Object lives in a bump `Sys::Region` arena (`header.next` points to owning arena).
 pub const FLAG_MARK_MASK: u8 = 0x01;
 pub const FLAG_YOUNG: u8 = 0x02;
 pub const FLAG_IMMIX: u8 = 0x04;
 pub const FLAG_REMEMBERED: u8 = 0x08;
+pub const FLAG_NON_GC: u8 = 0x10;
+pub const FLAG_ARENA: u8 = 0x20;

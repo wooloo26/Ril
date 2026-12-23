@@ -116,6 +116,7 @@ impl Analyzer<'_> {
             }
             StmtKind::Type(_)
             | StmtKind::Effect { .. }
+            | StmtKind::EffectAlias { .. }
             | StmtKind::Import(_)
             | StmtKind::Resource(_)
             | StmtKind::Error => {}

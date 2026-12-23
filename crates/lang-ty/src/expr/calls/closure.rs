@@ -409,6 +409,12 @@ impl Checker<'_> {
                 result: Box::new(result),
             };
         }
+        let mut forbid_env = env.clone();
+        let (forbid_row, forbid_behavior_spans, forbid_all_span) =
+            self.expand_effect_paths(&mut forbid_env, &obligations.forbids, true, true);
+        let forbid_behaviors: Vec<_> = forbid_behavior_spans.into_iter().map(|(b, _)| b).collect();
+        let forbid_effects = forbid_row.concrete;
+        let forbid_all_effects = forbid_all_span.is_some();
         Ty::Callable(Arc::new(Callable {
             parameters,
             result,
@@ -418,7 +424,10 @@ impl Checker<'_> {
             effect_infers: Vec::new(),
             open_effects,
             direct_open_effects,
-            forbid_behaviors: obligations.forbid_behaviors.clone(),
+            forbid_behaviors,
+            forbid_effects,
+            forbid_all_effects,
+            explicit_behaviors: Vec::new(),
             state,
             preconditions: closure_preconditions,
             postconditions: closure_postconditions,

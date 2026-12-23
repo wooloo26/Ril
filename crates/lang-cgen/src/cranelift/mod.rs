@@ -98,7 +98,6 @@ pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Resu
 /// allocations, zero BigInt/ctl/draft operations, and invokes only symbols provided by
 /// `lang-rt-nogc`, allowing AOT builds to strip Immix GC, `num-bigint`, and `corosensei`.
 pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
-    let fn_may_alloc = liveness::compute_fn_may_alloc(program);
     let mut visited = vec![false; program.functions.len()];
     let mut stack = vec![program.entry.0];
     while let Some(idx) = stack.pop() {
@@ -109,14 +108,11 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
             continue;
         }
         *seen = true;
-        if fn_may_alloc.get(idx).copied().unwrap_or(true) {
-            return false;
-        }
         let Some(func) = program.functions.get(idx) else {
             return false;
         };
         for block in &func.blocks {
-            for (_, inst) in &block.instructions {
+            for (dst, inst) in &block.instructions {
                 match inst {
                     Instruction::Float(_)
                     | Instruction::BoxF64(_)
@@ -127,6 +123,11 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
                     | Instruction::Bytes(_)
                     | Instruction::StaticText(_)
                     | Instruction::StaticBytes(_) => return false,
+                    Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. }
+                        if !liveness::int_op_is_nogc_inline(func, *dst, inst) =>
+                    {
+                        return false;
+                    }
                     Instruction::RuntimeCall { op, .. } if !op.is_nogc_safe() => return false,
                     _ => {}
                 }
@@ -202,6 +203,7 @@ pub fn cgu_fingerprint(
     h.update(b"ril-cgu-v1\0");
     h.update(opt_level.as_cranelift().as_bytes());
     h.update([0]);
+    h.update([u8::from(program_uses_nogc_runtime(program))]);
     h.update((cgu as u64).to_le_bytes());
     if cgu == 0 {
         hash_fn_ref(&mut h, program, &fn_may_alloc, program.entry);
@@ -738,6 +740,7 @@ struct MirToClifTranslator<'a, M> {
     data_pool: HashMap<Box<[u8]>, DataId>,
     rodata_ids: Vec<(DataId, usize)>,
     emit_text: bool,
+    use_nogc: bool,
 }
 
 impl<'a, M: Module> MirToClifTranslator<'a, M> {
@@ -786,6 +789,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             data_pool: HashMap::new(),
             rodata_ids: Vec::with_capacity(program.rodata.len()),
             emit_text,
+            use_nogc: use_nogc_wrapper,
         };
         for blob in &program.rodata {
             let shared_cgu = cgu_partition.map(|(_, cgu)| cgu);

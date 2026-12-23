@@ -11,6 +11,7 @@ use pkg/ast/nodes::(
     Function,
     GenericParam,
     Parameter,
+    Path,
     RefinementPred,
     Signature,
     StmtKind,
@@ -298,29 +299,37 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
 
     let mut parts: []DocId = [Context::group_concat(ref header)]
 
-    if has_sig_where {
-        let body_start = match fun.body {
-            Some(b) -> Arena::expr(Fmt::ast(), b).span.start
-            None -> stmt_span.end
-        }
-        Stmt::append_where_clause(mut parts, fun.helpers, fun.signature.where_proofs, body_start)
-    }
-
-    if let Some(body_id) = fun.body {
-        let body_start = Arena::expr(Fmt::ast(), body_id).span.start
-        let (leading_body, had_lb) = Fmt::emit_leading(
-            body_start,
-            false,
-        )
-        if has_sig_where || had_lb {
-            Array::push(mut parts, Context::hard_line())
-            if had_lb {
-                Array::push(mut parts, leading_body)
+    match fun.body {
+        Some(body_id) -> {
+            let body_start = Arena::expr(Fmt::ast(), body_id).span.start
+            if has_sig_where {
+                Stmt::append_where_clause(
+                    mut parts,
+                    fun.helpers,
+                    fun.signature.where_proofs,
+                    body_start,
+                    true,
+                )
+            } else {
+                let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
+                if had_lb {
+                    Array::push(mut parts, Context::hard_line())
+                    Array::push(mut parts, leading_body)
+                } else {
+                    Array::push(mut parts, Context::text(" "))
+                }
             }
-        } else {
-            Array::push(mut parts, Context::text(" "))
+            Array::push(mut parts, Control::print_block(body_id, true))
         }
-        Array::push(mut parts, Control::print_block(body_id, true))
+        None ->
+            if has_sig_where {
+                Stmt::append_where_clause(
+                    mut parts,
+                    fun.helpers,
+                    fun.signature.where_proofs,
+                    stmt_span.end,
+                )
+            }
     }
 
     Context::concat(ref parts)
@@ -779,9 +788,60 @@ fn print_eff_op_stmt(stmt_id: StmtId) @Fmt -> DocId {
     Context::concat(ref op_parts)
 }
 
+pkg fn print_effect_alias(
+    vis: DocId,
+    name: Name,
+    via generics: []GenericParam,
+    via items: []Path,
+    stmt_span: Span,
+) @Fmt -> DocId {
+    let mut parts: []DocId = [
+        vis,
+        Context::text("eff "),
+        Context::text(name.value),
+    ]
+    if len(generics) > 0 {
+        let gen_limit = Tokens::find_angle_close(
+            Fmt::tokens(),
+            name.span.end,
+            stmt_span.end,
+        )
+            ?? stmt_span.end
+        Array::push(
+            mut parts,
+            Ty::print_generic_params(generics, name.span.end, gen_limit),
+        )
+    }
+    match {
+        len(items) >= 2 -> {
+            let mut union_parts: []DocId = [
+                Context::line(),
+                Context::if_break(Context::text("| "), Docs::EMPTY),
+            ]
+            recur in(let i, 0..len(items)) {
+                if i > 0 {
+                    Array::push(mut union_parts, Context::line())
+                    Array::push(mut union_parts, Context::text("| "))
+                }
+                Array::push(mut union_parts, Ty::print_path(items[i]))
+            }
+            let rhs = Context::indent_concat(ref union_parts)
+            Array::push(mut parts, Context::text(" ="))
+            Array::push(mut parts, Context::group(rhs))
+        }
+        len(items) == 1 -> {
+            Array::push(mut parts, Context::text(" = "))
+            Array::push(mut parts, Ty::print_path(items[0]))
+        }
+        _ -> ()
+    }
+    Context::concat(ref parts)
+}
+
 pkg fn print_sub(
     vis: DocId,
     name: Name,
+    via forbids: []Path,
     via items: []StmtId,
     stmt_span: Span,
 ) @Fmt -> DocId {
@@ -790,9 +850,16 @@ pkg fn print_sub(
         Context::text("sub "),
         Context::text(name.value),
     ]
+    let header_end = if len(forbids) > 0 {
+        Array::push(mut parts, Context::text(" "))
+        Array::push(mut parts, Ty::print_forbids(forbids))
+        forbids[len(forbids) - 1].span.end
+    } else {
+        name.span.end
+    }
     let close_byte = match Tokens::find_bracket_span(
         Fmt::tokens(),
-        name.span.end,
+        header_end,
         stmt_span.end,
         "{{",
     ) {
@@ -800,7 +867,7 @@ pkg fn print_sub(
         None -> stmt_span.end
     }
     let ni = len(items)
-    if ni == 0 && !Fmt::has_comment_in(name.span.end, close_byte) {
+    if ni == 0 && !Fmt::has_comment_in(header_end, close_byte) {
         Array::push(mut parts, Context::text(" {{}}"))
         return Context::concat(ref parts)
     }

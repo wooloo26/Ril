@@ -4075,11 +4075,98 @@ fn main() -> () {
 -- @case forbid_behavior_empty_rejected_e0120 compile-fail E0120
 fn bad() @no() -> () { () }
 
--- @case forbid_behavior_unknown_rejected_e0120 compile-fail E0120
-fn bad() @no(io) -> () { () }
+-- @case forbid_behavior_unknown_rejected_e0620 compile-fail E0620
+fn bad() @no(bogus_behavior) -> () { () }
 
 -- @case forbid_behavior_duplicate_rejected_e0120 compile-fail E0120
 fn bad() @no(gc, gc) -> () { () }
+
+-- @case eff_alias_positive_and_negative_expansion compile-pass
+eff Log {
+    fn emit(x |> U32) -> ()
+}
+eff Metrics {
+    fn inc() -> ()
+}
+eff Obs = Log | Metrics
+eff Risky = io | panic
+
+fn run_obs(x |> U32) @Obs -> () {
+    Log::emit(x)
+    Metrics::inc()
+}
+
+fn pure_fast(a |> U32, b |> U32) @no(Eff::Runtime) -> |> U32 {
+    (a + b) & 0xFFFFFFFF
+}
+
+fn no_risky(via f: fn() @ @no(Risky) -> ()) @no(Risky) -> () {
+    f()
+}
+
+pub sub PureMath @no(all) {
+    pub fn add1(x |> U32) -> |> U32 { (x + 1) & 0xFFFFFFFF }
+}
+
+fn main() -> () {
+    with Log::emit = \_ -> ()
+    with Metrics::inc = \-> ()
+    run_obs(1)
+    let _ = pure_fast(1, 2)
+    let _ = PureMath::add1(3)
+    no_risky(\-> ())
+}
+
+-- @case eff_alias_cycle_rejected_e0313 compile-fail E0313
+eff A = B
+eff B = A
+fn main() -> () { () }
+
+-- @case eff_alias_implicit_behavior_in_callable_type_rejected_e0620 compile-fail E0620
+fn bad(f: fn() @Eff::Trap -> ()) -> () { f() }
+
+-- @case explicit_implicit_behavior_passes_when_exercised compile-pass
+fn loud() @panic -> never { panic("boom") }
+fn caller() -> () {
+    if false { loud() }
+}
+fn main() -> () { caller() }
+
+-- @case explicit_implicit_behavior_unused_rejected_e0626 compile-fail E0626
+fn quiet() @panic -> int { 1 }
+
+-- @case explicit_implicit_behavior_conflicts_with_no_e0628 compile-fail E0628
+fn bad() @panic @no(Eff::Trap) -> never { panic("boom") }
+
+-- @case sub_no_all_rejects_gc_inside_e0628 compile-fail E0628
+pub sub Tight @no(all) {
+    pub fn bad() -> new []int { [1, 2] }
+}
+
+-- @case sub_no_all_rejects_io_inside_e0628 compile-fail E0628
+pub sub Tight @no(all) {
+    pub fn bad() @io -> () { () }
+}
+
+-- @case open_effect_exclusion_rejects_io_callback_e0534 compile-fail E0534
+fn run_sandbox(via f: fn() @ @no(io) -> ()) @no(io) -> () { f() }
+fn do_io() @io -> () {
+    use std/io
+    with Io::with_host
+    Io::println("hi")
+}
+fn main() @io -> () { run_sandbox(do_io) }
+
+-- @case no_gc_binding_coercion_hole_closed_e0534 compile-fail E0534
+fn alloc_arr() -> new []int { [1, 2] }
+fn bad() -> () {
+    let f: fn() @no(gc) -> new []int = alloc_arr
+    let _ = f()
+}
+
+-- @case no_gc_forwarded_callback_hole_closed_e0628 compile-fail E0628
+fn apply(via f: fn() -> int) -> int { f() }
+fn bad(cb: fn() -> int) @no(gc) -> int { apply(cb) }
 
 -- @case forbid_behavior_gc_rejects_heap_alloc_e0628 compile-fail E0628
 fn bad() @no(gc) -> new []int { [1, 2, 3] }
@@ -4126,3 +4213,71 @@ meta let _ = Meta::assert(!Meta::is_flat(<str>))
 meta let _ = Meta::assert(Meta::size_of(<Pair>) == 8)
 meta let _ = Meta::assert(Meta::align_of(<Pair>) == 4)
 fn main() -> () { () }
+
+-- @case effect_alias_transparent_positive_and_negative compile-pass
+eff Log {
+    fn info(x: int) -> ()
+}
+eff Metrics {
+    fn count(n: int) -> ()
+}
+eff Telemetry = Log | Metrics
+eff Strict = Eff::Runtime | io
+
+fn emit(x |> U32) @Telemetry -> () {
+    Log::info(x)
+    Metrics::count(x)
+}
+
+fn pure_calc(x |> U32) @no(Strict, Telemetry) -> |> U32 {
+    x
+}
+
+fn main() -> () {
+    with Log::info = \_ -> ()
+    with Metrics::count = \_ -> ()
+    emit(pure_calc(7))
+}
+
+-- @case effect_alias_generic_and_sub_no_inheritance compile-pass
+eff State<T> {
+    fn get() -> T
+}
+eff Log {
+    fn msg(s: str) -> ()
+}
+eff Boxed<T> = State<T> | Log
+eff WithIo<@E> = E | io
+
+fn read_state() @Boxed<int> -> int {
+    Log::msg("read")
+    State<int>::get()
+}
+
+sub PureKernel @no(all) {
+    pub fn add1(x |> 0..=100) -> |> 1..=101 { x + 1 }
+}
+
+fn main() -> () {
+    with State<int>::get = \-> 40
+    with Log::msg = \_ -> ()
+    let _ = read_state()
+    let _ = PureKernel::add1(41)
+}
+
+-- @case sub_no_rejects_gc_inside_member_e0628 compile-fail E0628
+sub NoGcSub @no(Eff::Runtime) {
+    pub fn bad(x: int) -> str { "${x}" }
+}
+
+-- @case explicit_behavior_minimality_unused_panic_e0626 compile-fail E0626
+fn bad(x |> U32) @panic -> |> U32 { x }
+
+-- @case explicit_behavior_contradicts_no_e0628 compile-fail E0628
+fn bad() @panic @no(panic) -> never { panic("boom") }
+
+-- @case open_effect_exclusion_rejects_forbidden_io_e0534 compile-fail E0534
+use std/io
+fn run_no_io(via f: fn() @ @no(io) -> ()) @ -> () { f() }
+fn loud() @io -> () { Io::println("hi") }
+fn main() @io -> () { run_no_io(loud) }

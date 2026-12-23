@@ -98,6 +98,12 @@ pub struct Export {
     pub parameter_proofs: Vec<ExportProof>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub return_proofs: Vec<ExportProof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_behaviors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_effects: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forbid_all_effects: bool,
     pub summary: Summary,
     pub domain: ViaDomain,
     #[serde(skip)]
@@ -164,9 +170,24 @@ impl Interface {
                 shape.effects.clear();
                 shape.state.clear();
             }
+            shape.forbid_behaviors.clear();
+            shape.forbid_effects.clear();
+            shape.forbid_all_effects = false;
+            shape.explicit_behaviors.clear();
             shape.preconditions.clear();
             shape.postconditions.clear();
             let shape = Ty::Callable(std::sync::Arc::new(shape)).erased_base_display(&program.hir);
+            let mut forbid_behaviors: Vec<String> = callable
+                .effective_forbid_behaviors()
+                .into_iter()
+                .map(|b| b.as_str().to_owned())
+                .collect();
+            forbid_behaviors.sort();
+            forbid_behaviors.dedup();
+            let mut forbid_effects = callable.forbid_effects.clone();
+            forbid_effects.sort();
+            forbid_effects.dedup();
+            let forbid_all_effects = callable.forbid_all_effects;
             functions.insert(
                 key,
                 Export {
@@ -207,6 +228,9 @@ impl Interface {
                         .get(&id)
                         .cloned()
                         .unwrap_or_default(),
+                    forbid_behaviors,
+                    forbid_effects,
+                    forbid_all_effects,
                     summary: analysis.summaries.get(&id).cloned().unwrap_or_default(),
                     domain: analysis
                         .via
@@ -482,6 +506,25 @@ impl Interface {
                                 None,
                             )
                         }
+                        (
+                            StmtKind::EffectAlias {
+                                generics, items, ..
+                            },
+                            DefinitionKind::EffectAlias,
+                        ) => {
+                            let mut members: Vec<_> =
+                                items.iter().map(|item| path_shape(program, item)).collect();
+                            members.sort();
+                            members.dedup();
+                            (
+                                format!("eff = {}", members.join(" | ")),
+                                generics.as_slice(),
+                                false,
+                                Vec::new(),
+                                Vec::new(),
+                                None,
+                            )
+                        }
                         (StmtKind::Binding(binding), DefinitionKind::Constant) => {
                             let ty = program.bindings.get(&id)?;
                             let mut shape = ty.qualified_display(&program.hir).to_string();
@@ -731,6 +774,15 @@ impl Interface {
                         // Adding GC allocation to a previously zero-GC exported function is a breaking change.
                         base_beh.is_none_or(|b| b.may_gc || rev_beh.is_none_or(|r| !r.may_gc))
                     }
+                    && (!baseline.forbid_all_effects || export.forbid_all_effects)
+                    && baseline
+                        .forbid_behaviors
+                        .iter()
+                        .all(|b| export.forbid_all_effects || export.forbid_behaviors.contains(b))
+                    && baseline
+                        .forbid_effects
+                        .iter()
+                        .all(|e| export.forbid_all_effects || export.forbid_effects.contains(e))
             });
             if !compatible {
                 let mut diag = Diagnostic::error(

@@ -217,7 +217,15 @@ pub(super) fn walk_stmt(
                 walk_stmt(ctx, env, op, false, 0);
             }
         }
-        StmtKind::Sub { name, items } => {
+        StmtKind::EffectAlias { name, generics, .. } => {
+            check_decl_name(ctx, name, Word::Pascal);
+            for g in generics {
+                for &b in &g.bound {
+                    walk_type(ctx, file_id, ast, src, b, true);
+                }
+            }
+        }
+        StmtKind::Sub { name, items, .. } => {
             check_decl_name(ctx, name, Word::Pascal);
             for &item in items {
                 walk_stmt(ctx, env, item, true, 0);

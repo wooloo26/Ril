@@ -108,7 +108,9 @@ impl Walk<'_> {
         match &self.ast.stmt(item).value.kind {
             StmtKind::Function(fun) => Some(&fun.name),
             StmtKind::Type(decl) => Some(&decl.name),
-            StmtKind::Effect { name, .. } | StmtKind::Sub { name, .. } => Some(name),
+            StmtKind::Effect { name, .. }
+            | StmtKind::EffectAlias { name, .. }
+            | StmtKind::Sub { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -283,7 +285,7 @@ impl Walk<'_> {
                 _ => &decl.generics,
             },
             StmtKind::Function(fun) => &fun.generics,
-            StmtKind::Effect { generics, .. } => generics,
+            StmtKind::Effect { generics, .. } | StmtKind::EffectAlias { generics, .. } => generics,
             _ => return None,
         };
         let param = params.get(param_idx)?;

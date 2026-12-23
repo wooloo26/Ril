@@ -147,7 +147,24 @@ impl Walk<'_> {
                 }
                 self.scope = previous;
             }
-            StmtKind::Sub { name, items } => {
+            StmtKind::EffectAlias {
+                generics, items, ..
+            } => {
+                self.frames.push(Frame::default());
+                self.generics(generics);
+                for item in items {
+                    self.resolve_effect_atom(item, false, true);
+                }
+                self.frames.pop();
+            }
+            StmtKind::Sub {
+                name,
+                forbids,
+                items,
+            } => {
+                for forbid in forbids {
+                    self.resolve_effect_atom(forbid, true, true);
+                }
                 if let Some(id) = self.definition_at(name.span)
                     && let DefinitionKind::Namespace(scope) = self.program.definition(id).kind
                 {
@@ -376,38 +393,60 @@ impl Walk<'_> {
     }
 
     pub(super) fn resolve_effect_path(&mut self, effect: &Path) {
-        if !matches!(effect.segments.as_slice(), [seg] if seg.name.value == "io") {
-            let before = self.errors.len();
-            self.path(effect);
-            if let Some(def) = self.definition_at(effect.span) {
-                if !matches!(self.program.definition(def).kind, DefinitionKind::Effect(_))
-                    && !self.program.is_effect_param(def)
-                {
-                    self.report(
-                        Code::E0620,
-                        effect.span,
-                        "effect label must name a declared effect or effect row parameter",
-                    );
-                }
-            } else if self.errors.len() == before
-                || self
-                    .errors
-                    .get(before)
-                    .is_some_and(|diag| diag.code == Some(Code::E0204))
+        self.resolve_effect_atom(effect, false, true);
+    }
+
+    pub(super) fn resolve_effect_atom(
+        &mut self,
+        effect: &Path,
+        allow_all: bool,
+        allow_behavior: bool,
+    ) {
+        if let [seg] = effect.segments.as_slice()
+            && seg.arguments.is_empty()
+            && (seg.name.value == "io"
+                || (allow_all && seg.name.value == "all")
+                || (allow_behavior
+                    && lang_syntax::syntax::ForbiddenBehavior::from_name(&seg.name.value)
+                        .is_some()))
+        {
+            return;
+        }
+        let before = self.errors.len();
+        self.path(effect);
+        if let Some(def) = self.definition_at(effect.span) {
+            if !matches!(
+                self.program.definition(def).kind,
+                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+            ) && !self.program.is_effect_param(def)
             {
-                self.errors.truncate(before);
                 self.report(
                     Code::E0620,
                     effect.span,
-                    "effect label must name a declared effect or effect row parameter",
+                    "effect label must name a declared effect, effect alias, or effect row parameter",
                 );
             }
+        } else if self.errors.len() == before
+            || self
+                .errors
+                .get(before)
+                .is_some_and(|diag| diag.code == Some(Code::E0204))
+        {
+            self.errors.truncate(before);
+            self.report(
+                Code::E0620,
+                effect.span,
+                "effect label must name a declared effect, effect alias, or effect row parameter",
+            );
         }
     }
 
     pub(super) fn obligations(&mut self, obligations: &Obligations) {
         for effect in &obligations.effects {
-            self.resolve_effect_path(effect);
+            self.resolve_effect_atom(effect, false, true);
+        }
+        for forbid in &obligations.forbids {
+            self.resolve_effect_atom(forbid, true, true);
         }
         for clause in &obligations.state {
             for (mode, binding) in &clause.bindings {
@@ -446,6 +485,7 @@ impl Walk<'_> {
                         }
                         DefinitionKind::Type
                     }
+                    StmtKind::EffectAlias { .. } => DefinitionKind::EffectAlias,
                     StmtKind::Effect { operations, .. } => {
                         let namespace = self.program.child(self.scope, Visibility::Private, false);
                         let effect = self.declare(

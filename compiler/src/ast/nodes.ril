@@ -2,7 +2,6 @@
 
 use pkg/ast/ids::(
     ExprId,
-    ForbiddenBehavior,
     Literal,
     Mode,
     Name,
@@ -114,8 +113,7 @@ pub let type Obligations(.{
     effect_spans: []Span = [],
     open_effects: bool = false,
     direct_open_effects: bool = false,
-    forbid_behaviors: []ForbiddenBehavior = [],
-    forbid_behavior_spans: []Span = [],
+    forbids: []Path = [],
     state: []StateClause = [],
     open_state: bool = false,
 })
@@ -274,12 +272,13 @@ pub type Binding = .{
     is_meta: bool,
 }
 
--- Statement payload (12 variants).
+-- Statement payload (13 variants).
 pub type StmtKind {
     Function(Function)
     TypeDeclStmt(TypeDecl)
     Effect(Name, []GenericParam, []StmtId, []TypeId)
-    Sub(Name, []StmtId)
+    EffectAlias(Name, []GenericParam, []Path)
+    Sub(Name, []Path, []StmtId)
     Import(Import)
     Resource(ResourceDecl)
     Binding(Binding)

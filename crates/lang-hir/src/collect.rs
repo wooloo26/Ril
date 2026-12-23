@@ -381,8 +381,14 @@ impl Program {
                     }
                     effect
                 }
-                StmtKind::Sub { name, items } => {
+                StmtKind::EffectAlias { name, .. } => {
+                    self.register(scope, name, DefinitionKind::EffectAlias, id, vis)
+                }
+                StmtKind::Sub { name, items, .. } => {
                     let namespace = self.child(scope, vis, true);
+                    if let Some(child_scope) = self.scopes.get_mut(namespace.0) {
+                        child_scope.sub_stmt = Some(id);
+                    }
                     if let Some(parent_prim) = self.scope(scope).primitive_module
                         && let Some(sub_prim) = builtins::sub_module(parent_prim, &name.value)
                         && let Some(child_scope) = self.scopes.get_mut(namespace.0)
@@ -595,12 +601,22 @@ impl Program {
                 for eff in &signature.obligations.effects {
                     let is_io = eff.segments.len() == 1
                         && eff.segments.first().is_some_and(|s| s.name.value == "io");
+                    let is_implicit_behavior = eff.segments.len() == 1
+                        && eff.segments.first().is_some_and(|s| {
+                            s.arguments.is_empty()
+                                && lang_syntax::syntax::ForbiddenBehavior::from_name(&s.name.value)
+                                    .is_some()
+                        });
+                    let is_effect_alias = self
+                        .resolve(eff.span)
+                        .and_then(crate::Resolution::definition)
+                        .is_some_and(|d| self.definition(d).kind == DefinitionKind::EffectAlias);
                     let is_allowed_async = self.target.allows_async_entry()
                         && self
                             .resolve(eff.span)
                             .and_then(crate::Resolution::definition)
                             .is_some_and(|d| self.is_ffi_async_effect(d));
-                    if !is_io && !is_allowed_async {
+                    if !is_io && !is_implicit_behavior && !is_effect_alias && !is_allowed_async {
                         errors.push(Diagnostic::error(
                             Code::E0612,
                             eff.span,

@@ -899,9 +899,27 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::DecodeUtf8 => format!("$decodeUtf8({a0})"),
 
         // Collections, records, tuples, sums
-        RuntimeOp::ArrayNew | RuntimeOp::F64ArrayNew => "$mkArr([])".to_owned(),
-        RuntimeOp::ArrayGet | RuntimeOp::F64ArrayGet => format!("$ops.arrayGet($rt, {a0}, {a1})"),
-        RuntimeOp::ArraySet | RuntimeOp::F64ArraySet => {
+        RuntimeOp::ArrayNew
+        | RuntimeOp::F64ArrayNew
+        | RuntimeOp::LocalArrayNew
+        | RuntimeOp::LocalF64ArrayNew
+        | RuntimeOp::ArenaArrayNew
+        | RuntimeOp::ArenaF64ArrayNew => "$mkArr([])".to_owned(),
+        RuntimeOp::LocalFree | RuntimeOp::ArenaScopeEnter | RuntimeOp::ArenaScopeAbort => {
+            "undefined".to_owned()
+        }
+        RuntimeOp::ArenaScopeExit => a1.to_owned(),
+        RuntimeOp::ArenaRecordNew => format!("$ops.recordNew($rt, {a0}, {a1})"),
+        RuntimeOp::ArenaTupleNew => format!("$ops.tupleNew($rt, {a0})"),
+        RuntimeOp::ArenaTagNew => format!("$ops.tagNNew($rt, {a0}, {a1})"),
+        RuntimeOp::ArrayGet
+        | RuntimeOp::ArrayGetProved
+        | RuntimeOp::F64ArrayGet
+        | RuntimeOp::F64ArrayGetProved => format!("$ops.arrayGet($rt, {a0}, {a1})"),
+        RuntimeOp::ArraySet
+        | RuntimeOp::ArraySetProved
+        | RuntimeOp::F64ArraySet
+        | RuntimeOp::F64ArraySetProved => {
             format!("$ops.arraySet($rt, {a0}, {a1}, {a2})")
         }
         RuntimeOp::F64ArrayPush | RuntimeOp::Append => format!("$ops.arrayPush($rt, {a0}, {a1})"),

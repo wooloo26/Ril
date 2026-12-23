@@ -359,6 +359,7 @@ struct WalkCtx {
     enclosing_fn: Option<DefinitionId>,
     file: FileId,
     in_defer: bool,
+    arena_depth: usize,
     formal_indices: BTreeMap<DefinitionId, usize>,
     /// Formal callback parameters of this callable or any enclosing callable (parametric).
     parametric_formals: BTreeSet<DefinitionId>,
@@ -388,6 +389,7 @@ type CallSiteHandlers = (
 
 struct Collector<'a> {
     program: &'a TypedProgram,
+    local_nogc_arrays: lang_ty::LocalNogcArrays,
     analysis: &'a Analysis,
     imports: &'a crate::ImportedAccess,
     rules: Vec<horn::Rule<BFact>>,
@@ -424,6 +426,7 @@ pub fn analyze_with_runtime(
 ) -> BehaviorAnalysis {
     let mut collector = Collector {
         program,
+        local_nogc_arrays: program.compute_local_nogc_arrays(),
         analysis,
         imports,
         rules: Vec::new(),

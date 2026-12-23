@@ -89,6 +89,21 @@ enum CandidateUse {
         normal: BlockId,
         keep_result: bool,
     },
+    InstIndexLoad {
+        block: BlockId,
+        inst_idx: usize,
+        index: usize,
+    },
+    InstIndexStore {
+        block: BlockId,
+        inst_idx: usize,
+        index: usize,
+        value: Register,
+    },
+    InstNoop {
+        block: BlockId,
+        inst_idx: usize,
+    },
     IndexLoad {
         block: BlockId,
         index: usize,
@@ -298,6 +313,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         | RuntimeOp::Tuple4
                         | RuntimeOp::TupleNew
                         | RuntimeOp::ArrayNew
+                        | RuntimeOp::LocalArrayNew
                         | RuntimeOp::Tag1
                         | RuntimeOp::Tag2
                         | RuntimeOp::Tag3
@@ -450,7 +466,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         init: Vec::new(),
                     }
                 }
-                (RuntimeOp::ArrayNew, []) => AllocKind::Array,
+                (RuntimeOp::ArrayNew | RuntimeOp::LocalArrayNew, []) => AllocKind::Array,
                 (RuntimeOp::Tag1, [id_reg, v0]) => {
                     let Some(&tag) = const_u64.get(id_reg) else {
                         continue;
@@ -629,6 +645,80 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             block: block_id,
                             inst_idx,
                             matches: expected == tag,
+                        });
+                    } else {
+                        cand.valid = false;
+                    }
+                }
+                continue;
+            }
+            if let Instruction::RuntimeCall {
+                op: RuntimeOp::ArrayGetProved,
+                arguments,
+            } = inst
+                && let [arr, idx_reg] = arguments.as_slice()
+            {
+                invalidate(&mut candidates, *idx_reg);
+                if let Origin::Single(id) = origin_of(*arr)
+                    && let Some(cand) = candidates.get_mut(id)
+                {
+                    if matches!(cand.kind, AllocKind::Array)
+                        && let Some(&index) = const_int.get(idx_reg)
+                        && cfg.dominates(cand.def_block, block_id)
+                    {
+                        cand.uses.push(CandidateUse::InstIndexLoad {
+                            block: block_id,
+                            inst_idx,
+                            index,
+                        });
+                    } else {
+                        cand.valid = false;
+                    }
+                }
+                continue;
+            }
+            if let Instruction::RuntimeCall {
+                op: RuntimeOp::ArraySetProved,
+                arguments,
+            } = inst
+                && let [arr, idx_reg, val_reg] = arguments.as_slice()
+            {
+                invalidate(&mut candidates, *idx_reg);
+                invalidate(&mut candidates, *val_reg);
+                if let Origin::Single(id) = origin_of(*arr)
+                    && let Some(cand) = candidates.get_mut(id)
+                {
+                    if matches!(cand.kind, AllocKind::Array)
+                        && let Some(&index) = const_int.get(idx_reg)
+                        && cfg.dominates(cand.def_block, block_id)
+                    {
+                        cand.uses.push(CandidateUse::InstIndexStore {
+                            block: block_id,
+                            inst_idx,
+                            index,
+                            value: *val_reg,
+                        });
+                    } else {
+                        cand.valid = false;
+                    }
+                }
+                continue;
+            }
+            if let Instruction::RuntimeCall {
+                op: RuntimeOp::LocalFree,
+                arguments,
+            } = inst
+                && let [arr] = arguments.as_slice()
+            {
+                if let Origin::Single(id) = origin_of(*arr)
+                    && let Some(cand) = candidates.get_mut(id)
+                {
+                    if matches!(cand.kind, AllocKind::Array)
+                        && cfg.dominates(cand.def_block, block_id)
+                    {
+                        cand.uses.push(CandidateUse::InstNoop {
+                            block: block_id,
+                            inst_idx,
                         });
                     } else {
                         cand.valid = false;
@@ -880,6 +970,9 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             }
                         }
                         CandidateUse::Append { .. }
+                        | CandidateUse::InstIndexLoad { .. }
+                        | CandidateUse::InstIndexStore { .. }
+                        | CandidateUse::InstNoop { .. }
                         | CandidateUse::Len { .. }
                         | CandidateUse::IsTag { .. } => {}
                     }
@@ -966,7 +1059,10 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 *inst = Instruction::Handle(2);
                             }
                         }
-                        CandidateUse::Append { .. } => {}
+                        CandidateUse::Append { .. }
+                        | CandidateUse::InstIndexLoad { .. }
+                        | CandidateUse::InstIndexStore { .. }
+                        | CandidateUse::InstNoop { .. } => {}
                     }
                 }
                 promoted_any = true;
@@ -1054,6 +1150,39 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 *inst = Instruction::Handle(2);
                             }
                         }
+                        CandidateUse::InstIndexLoad {
+                            block,
+                            inst_idx,
+                            index,
+                        } => {
+                            if let Some(b) = function.blocks.get_mut(block.0)
+                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
+                            {
+                                *inst = Instruction::StackLoad(base + index);
+                            }
+                        }
+                        CandidateUse::InstIndexStore {
+                            block,
+                            inst_idx,
+                            index,
+                            value,
+                        } => {
+                            if let Some(b) = function.blocks.get_mut(block.0)
+                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
+                            {
+                                *inst = Instruction::StackStore {
+                                    slot: base + index,
+                                    value,
+                                };
+                            }
+                        }
+                        CandidateUse::InstNoop { block, inst_idx } => {
+                            if let Some(b) = function.blocks.get_mut(block.0)
+                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
+                            {
+                                *inst = Instruction::Handle(0);
+                            }
+                        }
                     }
                 }
                 promoted_any = true;
@@ -1138,14 +1267,17 @@ fn validate_sequence(
         match item {
             CandidateUse::Append { .. } => {}
             CandidateUse::IndexLoad { block, index, .. }
-            | CandidateUse::IndexStore { block, index, .. } => {
+            | CandidateUse::IndexStore { block, index, .. }
+            | CandidateUse::InstIndexLoad { block, index, .. }
+            | CandidateUse::InstIndexStore { block, index, .. } => {
                 if *index >= count || !cfg.dominates(init_end, *block) {
                     return None;
                 }
             }
             CandidateUse::Len { block, .. }
             | CandidateUse::IsTag { block, .. }
-            | CandidateUse::EqConstFalse { block, .. } => {
+            | CandidateUse::EqConstFalse { block, .. }
+            | CandidateUse::InstNoop { block, .. } => {
                 if !cfg.dominates(init_end, *block) {
                     return None;
                 }

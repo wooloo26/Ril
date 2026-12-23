@@ -574,7 +574,7 @@ fn walk_stmt(
                 }
             }
         }
-        StmtKind::Effect { name, .. } => {
+        StmtKind::Effect { name, .. } | StmtKind::EffectAlias { name, .. } => {
             if stmt.visibility == Visibility::Private
                 && !name.value.starts_with('_')
                 && ctx.may_fire(&registry::UNUSED_PRIVATE_ITEM)
@@ -588,7 +588,7 @@ fn walk_stmt(
                 );
             }
         }
-        StmtKind::Sub { name, items } => {
+        StmtKind::Sub { name, items, .. } => {
             let sub_is_private = inside_private_sub || stmt.visibility == Visibility::Private;
             check_imports_in_block(ctx, env, items, referenced_defs);
             let mut sub_live = BTreeMap::new();

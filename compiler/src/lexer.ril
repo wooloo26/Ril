@@ -229,9 +229,7 @@ fn check_literal_newline() @Lexer -> new !<(), Diagnostic> {
 fn leading_hashes_at(data: bytes, offset: int) -> int |> Nat {
     let n = len(data)
     recur offset as i, 0 as count
-    where
-        count >= 0
-    {
+    where count >= 0 {
         if in(i, 0..n) && data[i] == '#' {
             recur(i + 1, count + 1)
         } else {

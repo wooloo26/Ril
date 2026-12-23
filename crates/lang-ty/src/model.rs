@@ -844,6 +844,9 @@ pub struct Callable {
     pub open_effects: bool,
     pub direct_open_effects: bool,
     pub forbid_behaviors: Vec<lang_syntax::syntax::ForbiddenBehavior>,
+    pub forbid_effects: Vec<String>,
+    pub forbid_all_effects: bool,
+    pub explicit_behaviors: Vec<lang_syntax::syntax::ForbiddenBehavior>,
     pub state: Vec<StateClause>,
     pub open_state: bool,
     pub preconditions: Vec<proofs::ExportProof>,
@@ -897,7 +900,27 @@ impl Callable {
     }
 
     pub fn forbids_behavior(&self, b: lang_syntax::syntax::ForbiddenBehavior) -> bool {
-        self.forbid_behaviors.contains(&b)
+        self.forbid_all_effects || self.forbid_behaviors.contains(&b)
+    }
+
+    pub fn has_any_forbid(&self) -> bool {
+        self.forbid_all_effects
+            || !self.forbid_behaviors.is_empty()
+            || !self.forbid_effects.is_empty()
+    }
+
+    pub fn effective_forbid_behaviors(&self) -> Vec<lang_syntax::syntax::ForbiddenBehavior> {
+        use lang_syntax::syntax::ForbiddenBehavior;
+        if self.forbid_all_effects {
+            vec![
+                ForbiddenBehavior::Gc,
+                ForbiddenBehavior::Panic,
+                ForbiddenBehavior::Abort,
+                ForbiddenBehavior::Diverge,
+            ]
+        } else {
+            self.forbid_behaviors.clone()
+        }
     }
 }
 
@@ -918,7 +941,7 @@ impl Ty {
         self.any_nested_callable(&|c| c.open_effects || c.direct_open_effects || c.open_state)
     }
 
-    fn any_nested_callable(&self, pred: &impl Fn(&Callable) -> bool) -> bool {
+    pub fn any_nested_callable(&self, pred: &impl Fn(&Callable) -> bool) -> bool {
         match self {
             Ty::Callable(c) => {
                 pred(c)

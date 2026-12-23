@@ -1161,6 +1161,26 @@ pub const PREFER_RANGE_TYPE_OVER_BETWEEN: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const EXPLICIT_IMPLICIT_BEHAVIOR: LintDescriptor = LintDescriptor {
+    id: "explicit_implicit_behavior",
+    category: LintCategory::Style,
+    default_level: LintLevel::Deny,
+    stage: LintStage::Typed,
+    summary: "Explicitly annotating implicit behaviors (`@gc`, `@panic`, `@abort`, `@diverge`) on function signatures is discouraged unless opted in",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const REDUNDANT_FORBID_EFFECT: LintDescriptor = LintDescriptor {
+    id: "redundant_forbid_effect",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Closed-world function already forbids undeclared user effects without `@no(...)`",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
     id: "prefer_recur_in",
     category: LintCategory::Idiom,
@@ -1174,6 +1194,8 @@ pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
+    &EXPLICIT_IMPLICIT_BEHAVIOR,
+    &REDUNDANT_FORBID_EFFECT,
     &UNKNOWN_LINT_RULE,
     &UNFULFILLED_EXPECT,
     &MALFORMED_LINT_DIRECTIVE,

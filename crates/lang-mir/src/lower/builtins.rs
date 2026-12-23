@@ -24,6 +24,11 @@ impl Builder<'_, '_> {
         {
             return self.absorb(action.value, span);
         }
+        if intrinsic == Some(Intrinsic::SysArenaScope)
+            && let [arena_arg, action_arg] = args
+        {
+            return self.lower_arena_scope(arena_arg.value, action_arg.value, span);
+        }
         if intrinsic == Some(Intrinsic::MetaDispatch)
             && let [value_arg, handler_arg] = args
         {
@@ -111,6 +116,55 @@ impl Builder<'_, '_> {
             _ => {}
         }
         Ok(self.runtime(op, values))
+    }
+
+    fn lower_arena_scope(
+        &mut self,
+        arena_expr: TirExprId,
+        action_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let arena_reg = self.expr(arena_expr)?;
+        let token = self.runtime(RuntimeOp::ArenaScopeEnter, vec![arena_reg]);
+        self.scopes.push(super::ScopeAction::ExitArena(token));
+        self.arena_depth += 1;
+        let result = if let TirExpr::Closure { params, body } = &self.tir().expr(action_expr).kind
+            && params.is_empty()
+        {
+            let body = *body;
+            let saved_locals = self.locals.clone();
+            let names: Vec<_> = saved_locals.keys().copied().collect();
+            let scope_depth = self.scopes.len();
+            let end = self.block(names.len() + 1);
+            let old_inline_return = self
+                .inline_return
+                .replace((end, scope_depth, names.clone()));
+            let body_res = self.expr(body);
+            self.inline_return = old_inline_return;
+            let body_val = body_res?;
+            if self.current.is_some() {
+                self.unwind_scopes_to(scope_depth);
+                self.join_with(end, &names, body_val);
+            }
+            self.current = Some(end);
+            for (id, param) in names
+                .iter()
+                .copied()
+                .zip(self.params(end).into_iter().skip(1))
+            {
+                self.locals.insert(id, param);
+            }
+            self.params(end)
+                .first()
+                .copied()
+                .ok_or_else(|| self.unsupported(span, "arena scope result"))?
+        } else {
+            let closure = self.expr(action_expr)?;
+            self.invoke_closure(closure, Vec::new())
+        };
+        self.arena_depth -= 1;
+        let _ = self.scopes.pop();
+        Ok(self.runtime(RuntimeOp::ArenaScopeExit, vec![token, result]))
     }
 
     fn absorb(&mut self, action: TirExprId, span: Span) -> Result<Register> {

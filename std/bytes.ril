@@ -259,9 +259,7 @@ pub fn skip_while(mut c: Cursor, via pred: fn(int) @& -> bool) -> () {
     let data = c.data
     let n = len(data)
     recur c.pos as cur
-    where
-        0 <= cur && cur <= n
-    {
+    where 0 <= cur && cur <= n {
         if cur < n && pred(data[cur]) {
             recur(cur + 1)
         }
@@ -282,9 +280,7 @@ pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
     let data = c.data
     let n = len(data)
     recur c.pos as cur
-    where
-        0 <= cur && cur <= n
-    {
+    where 0 <= cur && cur <= n {
         if cur < n && data[cur] != target {
             recur(cur + 1)
         }

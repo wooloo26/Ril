@@ -274,17 +274,18 @@ pkg fn print_recur_loop(
         }
         _ -> ()
     }
-    Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start)
-    let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
-    match {
-        has_where || had_lb -> {
-            Array::push(mut parts, Context::hard_line())
-            if had_lb {
+    if has_where {
+        Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start, true)
+    } else {
+        let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
+        match {
+            had_lb -> {
+                Array::push(mut parts, Context::hard_line())
                 Array::push(mut parts, leading_body)
             }
+            len(inits) <= 1 -> Array::push(mut parts, Context::text(" "))
+            _ -> ()
         }
-        len(inits) <= 1 -> Array::push(mut parts, Context::text(" "))
-        _ -> ()
     }
     Array::push(mut parts, print_block(body, true))
     if let Some(ex) = exit {
@@ -312,15 +313,16 @@ pkg fn print_recur_in(
     Array::push(mut parts, Context::text(")"))
     let body_start = Arena::expr(Fmt::ast(), body).span.start
     let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
-    Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start)
-    let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
-    if has_where || had_lb {
-        Array::push(mut parts, Context::hard_line())
-        if had_lb {
-            Array::push(mut parts, leading_body)
-        }
+    if has_where {
+        Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start, true)
     } else {
-        Array::push(mut parts, Context::text(" "))
+        let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
+        if had_lb {
+            Array::push(mut parts, Context::hard_line())
+            Array::push(mut parts, leading_body)
+        } else {
+            Array::push(mut parts, Context::text(" "))
+        }
     }
     Array::push(mut parts, print_block(body, true))
     Context::concat(ref parts)

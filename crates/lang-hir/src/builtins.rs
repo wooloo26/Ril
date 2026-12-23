@@ -776,6 +776,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("lrt_sys_arena_free"),
             Some(SysArenaFree),
         ),
+        prim("Sys::Arena", "scope", Runtime, None, Some(SysArenaScope)),
         prim(
             "Sys::Io",
             "raw_write_buf",
@@ -1059,9 +1060,9 @@ pub(super) fn bodyless(
     let items: &[StmtId] = if let Some(sub) = sub_name {
         let Some(sub_items) = registered.ast.items.iter().find_map(|&item| {
             match &registered.ast.stmt(item).value.kind {
-                StmtKind::Sub { name: sname, items } if sname.value == sub => {
-                    Some(items.as_slice())
-                }
+                StmtKind::Sub {
+                    name: sname, items, ..
+                } if sname.value == sub => Some(items.as_slice()),
                 _ => None,
             }
         }) else {

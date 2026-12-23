@@ -266,6 +266,30 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
                             avail.insert(key, dst);
                         }
                     }
+                    (RuntimeOp::ArrayGetProved, [a, k]) => {
+                        let key = LoadKey::ArrayGet(
+                            canon(resolve_reg(&replacements, *a)),
+                            canon(resolve_reg(&replacements, *k)),
+                        );
+                        if let Some(&cached) = avail.get(&key) {
+                            let cached = resolve_reg(&replacements, cached);
+                            replacements.insert(dst, cached);
+                        } else {
+                            avail.insert(key, dst);
+                        }
+                    }
+                    (RuntimeOp::F64ArrayGetProved, [a, k]) => {
+                        let key = LoadKey::F64ArrayGet(
+                            canon(resolve_reg(&replacements, *a)),
+                            canon(resolve_reg(&replacements, *k)),
+                        );
+                        if let Some(&cached) = avail.get(&key) {
+                            let cached = resolve_reg(&replacements, cached);
+                            replacements.insert(dst, cached);
+                        } else {
+                            avail.insert(key, dst);
+                        }
+                    }
                     _ => match op.mem_effect() {
                         MemEffect::Pure => {}
                         MemEffect::WriteRecord => {
@@ -874,27 +898,42 @@ fn unbox_f64_block_params(function: &mut Function) -> bool {
         let old_insts = std::mem::take(&mut block.instructions);
         for (dst, mut inst) in old_insts {
             // Instructions that genuinely expect RawF64 operands do not need boxing.
-            let expects_raw_f64 = matches!(
-                inst,
+            match &mut inst {
                 Instruction::BoxF64(_)
-                    | Instruction::BitcastF64ToU64(_)
-                    | Instruction::FloatBinOp { .. }
-                    | Instruction::FloatCmp { .. }
-                    | Instruction::FloatUnaryOp { .. }
-            );
-            if !expects_raw_f64 {
-                inst.remap_reads(|r| {
-                    if useful.contains(r) {
-                        let boxed = *local_boxed.entry(*r).or_insert_with(|| {
-                            let id = Register(function.registers);
-                            function.registers += 1;
-                            function.reg_types.push(MirTy::F64);
-                            new_insts.push((id, Instruction::BoxF64(*r)));
-                            id
-                        });
-                        *r = boxed;
+                | Instruction::BitcastF64ToU64(_)
+                | Instruction::FloatBinOp { .. }
+                | Instruction::FloatCmp { .. }
+                | Instruction::FloatUnaryOp { .. } => {}
+                Instruction::RuntimeCall { op, arguments } => {
+                    let params = op.meta().params;
+                    for (idx, arg) in arguments.iter_mut().enumerate() {
+                        let arg_is_raw_f64 = params.get(idx) == Some(&AbiTy::F64);
+                        if !arg_is_raw_f64 && useful.contains(arg) {
+                            let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*arg)));
+                                id
+                            });
+                            *arg = boxed;
+                        }
                     }
-                });
+                }
+                _ => {
+                    inst.remap_reads(|r| {
+                        if useful.contains(r) {
+                            let boxed = *local_boxed.entry(*r).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*r)));
+                                id
+                            });
+                            *r = boxed;
+                        }
+                    });
+                }
             }
             new_insts.push((dst, inst));
         }

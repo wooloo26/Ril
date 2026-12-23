@@ -45,7 +45,6 @@ impl Parser<'_> {
                     if !self.separators()
                         && self.current().kind != Kind::Eof
                         && !close.is_some_and(|close| self.is(close))
-                        && !(context == Context::Block && self.is("where"))
                     {
                         let diag = self.unexpected("expected a newline or semicolon");
                         if !self.recover || matches!(diag.code, Some(Code::E0122 | Code::E0123)) {
@@ -256,10 +255,32 @@ impl Parser<'_> {
             "sub" => {
                 self.bump();
                 let name = self.name(Some(Word::Pascal), false)?;
+                let mut forbids = Vec::new();
+                loop {
+                    self.continue_lines(|rest| {
+                        matches!(rest.first().map(|t| t.kind), Some(Kind::At))
+                    });
+                    if self.is("@")
+                        && self.peek_token(1).is_some_and(|t| {
+                            t.tight_left
+                                && t.kind == Kind::Ident(IdentKind::Value)
+                                && t.text(self.file) == "no"
+                        })
+                    {
+                        let at_span = self.bump().span;
+                        self.parse_no_clause(at_span, &mut forbids)?;
+                    } else {
+                        break;
+                    }
+                }
                 self.open("{", "}", Layout::Block)?;
                 let items = self.sequence(Some("}"), Context::Sub)?;
                 self.close("}")?;
-                StmtKind::Sub { name, items }
+                StmtKind::Sub {
+                    name,
+                    forbids,
+                    items,
+                }
             }
             "eff" => self.effect()?,
             "decl" if is_decl_block => self.decl_block(context)?,
@@ -322,6 +343,7 @@ impl Parser<'_> {
                     | StmtKind::Import(_)
                     | StmtKind::Resource(_)
                     | StmtKind::Defer(_)
+                    | StmtKind::EffectAlias { .. }
             ) || matches!(&kind, StmtKind::Type(decl) if decl.kind == TypeKind::Alias && !matches!(decl.definition, TypeDefinition::Sum(_))))
         {
             return Err(self.error(
@@ -840,56 +862,7 @@ impl Parser<'_> {
                     && self.current().tight_left
                     && self.current().kind == Kind::Ident(IdentKind::Value)
                 {
-                    let no_span = self.bump().span;
-                    if !self.tight("(") {
-                        return Err(self.error(
-                            Code::E0120,
-                            at_span.join(no_span),
-                            "expected '(' after '@no', e.g. '@no(gc)'",
-                        ));
-                    }
-                    self.open("(", ")", Layout::List)?;
-                    let items = self.list(")", |p| {
-                        let tok = p.current();
-                        if tok.kind != Kind::Ident(IdentKind::Value) {
-                            return Err(p.error(
-                                Code::E0120,
-                                tok.span,
-                                "expected behavior name ('gc', 'panic', 'abort', or 'diverge') in '@no(...)'",
-                            ));
-                        }
-                        let text = p.text().to_owned();
-                        let sp = p.bump().span;
-                        let Some(behavior) = crate::syntax::ForbiddenBehavior::from_name(&text)
-                        else {
-                            return Err(p.error(
-                                Code::E0120,
-                                sp,
-                                format!(
-                                    "unknown behavior '{text}' in '@no(...)'; expected 'gc', 'panic', 'abort', or 'diverge'"
-                                ),
-                            ));
-                        };
-                        Ok((behavior, sp))
-                    })?;
-                    if items.is_empty() {
-                        return Err(self.error(
-                            Code::E0120,
-                            at_span.join(self.last),
-                            "empty '@no()' clause; expected one or more of 'gc', 'panic', 'abort', 'diverge'",
-                        ));
-                    }
-                    for (behavior, sp) in items {
-                        if obligations.forbid_behaviors.contains(&behavior) {
-                            return Err(self.error(
-                                Code::E0120,
-                                sp,
-                                format!("duplicate behavior '{}' in '@no(...)'", behavior.as_str()),
-                            ));
-                        }
-                        obligations.forbid_behaviors.push(behavior);
-                        obligations.forbid_behavior_spans.push(sp);
-                    }
+                    self.parse_no_clause(at_span, &mut obligations.forbids)?;
                     continue;
                 }
                 if self.is("(") && self.current().tight_left {
@@ -1384,10 +1357,121 @@ impl Parser<'_> {
         Ok(TypeDefinition::Data(ty))
     }
 
+    fn parse_forbid_item(&mut self) -> Result<crate::syntax::Path> {
+        let tok = self.current();
+        if !matches!(
+            tok.kind,
+            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+        ) {
+            return Err(self.error(
+                Code::E0120,
+                tok.span,
+                "expected effect or behavior name in '@no(...)'",
+            ));
+        }
+        self.path(Angle::Type, true)
+    }
+
+    fn parse_no_clause(
+        &mut self,
+        at_span: lang_source::span::Span,
+        forbids: &mut Vec<crate::syntax::Path>,
+    ) -> Result<()> {
+        let no_span = self.bump().span;
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                at_span.join(no_span),
+                "expected '(' after '@no', e.g. '@no(gc)'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        let items = self.list(")", Self::parse_forbid_item)?;
+        if items.is_empty() {
+            return Err(self.error(
+                Code::E0120,
+                at_span.join(self.last),
+                "empty '@no()' clause; expected one or more effect or behavior names",
+            ));
+        }
+        for item in items {
+            let item_text = self
+                .file
+                .text()
+                .get(item.span.start..item.span.end)
+                .unwrap_or("")
+                .trim();
+            if forbids.iter().any(|existing| {
+                self.file
+                    .text()
+                    .get(existing.span.start..existing.span.end)
+                    .unwrap_or("")
+                    .trim()
+                    == item_text
+            }) {
+                return Err(self.error(
+                    Code::E0120,
+                    item.span,
+                    format!("duplicate entry '{item_text}' in '@no(...)'"),
+                ));
+            }
+            forbids.push(item);
+        }
+        Ok(())
+    }
+
     fn effect(&mut self) -> Result<StmtKind> {
         self.require("eff")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let generics = self.generics()?;
+        if self.eat("=") {
+            self.skip_lines();
+            let _ = self.eat("|");
+            self.skip_lines();
+            let mut items = Vec::new();
+            loop {
+                if self.is("@") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "effect alias members do not take '@' or '@no(...)'; list effect or behavior names directly",
+                    ));
+                }
+                let tok = self.current();
+                if !matches!(
+                    tok.kind,
+                    Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+                ) {
+                    return Err(self.error(
+                        Code::E0120,
+                        tok.span,
+                        "expected effect or behavior name in effect alias",
+                    ));
+                }
+                let path = self.path(Angle::Type, true)?;
+                if let [only] = path.segments.as_slice()
+                    && only.arguments.is_empty()
+                    && only.name.value == "all"
+                {
+                    return Err(self.error(
+                        Code::E0120,
+                        path.span,
+                        "'all' is only valid inside '@no(all)', not in an effect alias",
+                    ));
+                }
+                items.push(path);
+                self.continue_lines(|rest| rest.first().is_some_and(|t| t.text(self.file) == "|"));
+                if !self.eat("|") {
+                    break;
+                }
+                self.skip_lines();
+            }
+            return Ok(StmtKind::EffectAlias {
+                name,
+                generics,
+                items,
+            });
+        }
         self.open("{", "}", Layout::Block)?;
         let mut operations = Vec::new();
         let mut spreads = Vec::new();

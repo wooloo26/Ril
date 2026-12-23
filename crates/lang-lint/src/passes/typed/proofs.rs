@@ -562,6 +562,55 @@ fn leading_named_guard_for_slot<'a>(
     None
 }
 
+fn is_pure_range_type_alias(
+    typed: &TypedProgram,
+    def_id: DefinitionId,
+    seen: &mut std::collections::HashSet<DefinitionId>,
+) -> bool {
+    if !seen.insert(def_id) {
+        return false;
+    }
+    let def = typed.hir.definition(def_id);
+    let Some(stmt) = def.stmt else {
+        return false;
+    };
+    let Some(file) = typed.hir.files().find(|f| f.id == def.name.span.file) else {
+        return false;
+    };
+    let StmtKind::Type(decl) = &file.ast.stmt(stmt).value.kind else {
+        return false;
+    };
+    if decl.kind != lang_syntax::syntax::TypeKind::Alias {
+        return false;
+    }
+    let TypeDefinition::Data(ty_id) = &decl.definition else {
+        return false;
+    };
+    match &file.ast.ty(*ty_id).value {
+        Type::Range { .. } => true,
+        Type::Named(path) => typed
+            .hir
+            .resolve(path.span)
+            .and_then(lang_hir::Resolution::definition)
+            .is_some_and(|next| is_pure_range_type_alias(typed, next, seen)),
+        _ => false,
+    }
+}
+
+fn is_pure_range_pred(typed: &TypedProgram, pred: &RefinementPred) -> bool {
+    match pred {
+        RefinementPred::Range { .. } => true,
+        RefinementPred::Named(path) => typed
+            .hir
+            .resolve(path.span)
+            .and_then(lang_hir::Resolution::definition)
+            .is_some_and(|id| {
+                is_pure_range_type_alias(typed, id, &mut std::collections::HashSet::new())
+            }),
+        RefinementPred::Expr(_) | RefinementPred::Lambda { .. } => false,
+    }
+}
+
 pub(super) fn check_explicit_return_base_type_for_signature(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -604,6 +653,12 @@ pub(super) fn check_explicit_return_base_type_for_signature(
         } else {
             return;
         };
+
+    // Exempt pure range literals (`-> |> 0..=32`) and pure range type aliases (`-> |> U32`,
+    // `-> |> Nat`, including chained proofs starting with a pure range like `-> |> U32 |> NonZero`).
+    if is_pure_range_pred(typed, &first_pred_owned) {
+        return;
+    }
 
     let builder = ctx.report(
         &registry::EXPLICIT_RETURN_BASE_TYPE,

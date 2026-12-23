@@ -757,6 +757,43 @@ fn analyze_with_mode_inner(
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
     analysis.behavior = crate::behavior::analyze_with_runtime(program, &analysis, imports, runtime);
+    // Check `E0626` minimality on explicit `@gc`/`@panic`/`@abort`/`@diverge` annotations
+    // on bodied named functions after interprocedural behavior analysis completes.
+    for (&def_id, callable) in &program.callables {
+        if callable.explicit_behaviors.is_empty() {
+            continue;
+        }
+        let def = program.hir.definition(def_id);
+        let file = program.hir.file(def.name.span.file);
+        if file.is_interface() || program.hir.is_embedded_stdlib_file(def.name.span.file) {
+            continue;
+        }
+        let has_body = def.stmt.is_some_and(|s| {
+            matches!(
+                &file.ast.stmt(s).value.kind,
+                lang_syntax::syntax::StmtKind::Function(f) if f.body.is_some()
+            )
+        });
+        if !has_body {
+            continue;
+        }
+        let beh = analysis.behavior.summaries.get(&def_id);
+        for &b in &callable.explicit_behaviors {
+            let triggered = beh.is_some_and(|s| match b {
+                lang_syntax::syntax::ForbiddenBehavior::Gc => s.may_gc,
+                lang_syntax::syntax::ForbiddenBehavior::Panic => s.may_panic,
+                lang_syntax::syntax::ForbiddenBehavior::Abort => s.may_abort,
+                lang_syntax::syntax::ForbiddenBehavior::Diverge => s.may_diverge,
+            });
+            if !triggered {
+                analyzer.error(
+                    Code::E0626,
+                    def.name.span,
+                    format!("declared @{} is never exercised", b.as_str()),
+                );
+            }
+        }
+    }
     for site in &analysis.behavior.defer_panics {
         let mut diag = Diagnostic::error(
             Code::E0627,

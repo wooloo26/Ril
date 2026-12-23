@@ -56,14 +56,6 @@ pub type StateKind {
     Return
 }
 
--- Implicit behavior forbidden via `@no(...)`.
-pub type ForbiddenBehavior {
-    Gc
-    Panic
-    Abort
-    Diverge
-}
-
 -- Type declaration flavor (alias vs nominal).
 pub type TypeKind {
     Alias

@@ -148,16 +148,32 @@ impl fmt::Display for Display<'_> {
                 if call.open_effects {
                     f.write_str(" @")?;
                 }
-                if !call.forbid_behaviors.is_empty() {
-                    let mut ordered = call.forbid_behaviors.clone();
-                    ordered.sort();
-                    ordered.dedup();
+                if call.has_any_forbid() {
                     f.write_str(" @no(")?;
-                    for (idx, b) in ordered.iter().enumerate() {
-                        if idx > 0 {
-                            f.write_str(", ")?;
+                    if call.forbid_all_effects {
+                        f.write_str("all")?;
+                    } else {
+                        let mut first = true;
+                        let mut effs = call.forbid_effects.clone();
+                        effs.sort();
+                        effs.dedup();
+                        for eff in &effs {
+                            if !first {
+                                f.write_str(", ")?;
+                            }
+                            first = false;
+                            f.write_str(eff)?;
                         }
-                        f.write_str(b.as_str())?;
+                        let mut ordered = call.forbid_behaviors.clone();
+                        ordered.sort();
+                        ordered.dedup();
+                        for b in &ordered {
+                            if !first {
+                                f.write_str(", ")?;
+                            }
+                            first = false;
+                            f.write_str(b.as_str())?;
+                        }
                     }
                     f.write_str(")")?;
                 }

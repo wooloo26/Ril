@@ -655,7 +655,7 @@ fn classify_definition(
         DefinitionKind::Type | DefinitionKind::Sum(_) => Some((TT_TYPE, std_mod)),
         DefinitionKind::Variant(_) => Some((TT_ENUM_MEMBER, MOD_READONLY | std_mod)),
         DefinitionKind::Namespace(_) => Some((TT_NAMESPACE, std_mod)),
-        DefinitionKind::Effect(_) => Some((TT_MACRO, std_mod)),
+        DefinitionKind::Effect(_) | DefinitionKind::EffectAlias => Some((TT_MACRO, std_mod)),
         DefinitionKind::Generic => Some((TT_TYPE_PARAM, 0)),
         DefinitionKind::Constant => Some((TT_VARIABLE, MOD_READONLY | std_mod)),
         DefinitionKind::Local => {

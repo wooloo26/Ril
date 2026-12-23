@@ -557,6 +557,7 @@ impl<'a> Lowering<'a> {
             tail_resume_k,
             overlays: Vec::new(),
             inline_return: None,
+            arena_depth: 0,
         };
         let entry = builder.block(arity);
         builder.current = Some(entry);

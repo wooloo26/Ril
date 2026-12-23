@@ -14,9 +14,7 @@ pub meta fn compile_error(message: str) -> never {
 -- Compile-time static assertion that aborts compilation with `E0830` and `message`
 -- when `condition` is `false`.
 pub meta fn assert(condition: bool, message: str = "static assertion failed") -> ()
-where
-    -> condition
-{
+where -> condition {
     if !condition {
         compile_error_code("E0830", message)
     }

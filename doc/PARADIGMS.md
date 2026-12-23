@@ -252,21 +252,35 @@ fn default_port() -> Port {
 }
 ```
 
-### Zero-GC Systems Subset (`@no(gc)` + `std/sys`)
+### Zero-GC Systems Subset (`@no(...)` + `std/sys`)
 
-Hot paths and standalone native binaries can opt out of GC allocation, panics, aborts, or divergence using `@no(gc, panic, abort, diverge)` without function coloring or lifetime annotations. Fixed-width range aliases (`U8`–`U64`, `I8`–`I64`), constant-length flat arrays (`[in(let _, 0..256) -> 0]`), and linear `std/sys` buffers/arenas paired with `defer` compile without GC overhead, and setting `runtime = "nogc"` in `ril.toml` links the standalone GC-free runtime:
+Hot paths and standalone native binaries can opt out of GC allocation, panics, aborts, divergence, or specific effects using `@no(Eff::Runtime)`, `@no(all)`, or `sub Kernel @no(Eff::Runtime)` without function coloring or lifetime annotations. Fixed-width range aliases (`U8`–`U64`, `I8`–`I64`), non-escaping local `[]T` arrays over immediate scalars, lexical `with Sys::Arena::scope(mut arena)` bump regions for temporary `[]T` and flat composites (`E0607` prevents escape), and packed linear `std/sys` buffers/arenas paired with `defer` compile without GC overhead, and setting `runtime = "nogc"` in `ril.toml` links the standalone GC-free runtime:
 
 ```ril
 use std/sys
 
-fn crc_step(acc |> U32, byte |> U8) @no(gc, panic, abort, diverge) -> int |> U32 {
-    Sys::Bits::wrapping_add_u32(Sys::Bits::rotl_u32(acc, 5), byte)
+sub Kernel @no(all) {
+    use std/sys
+
+    pub fn crc_step(acc |> U32, byte |> U8) -> |> U32 {
+        Sys::Bits::wrapping_add_u32(Sys::Bits::rotl_u32(acc, 5), byte)
+    }
 }
 
-fn run_sys() @io @no(gc, panic, abort, diverge) -> () {
+fn run_sys() @io @no(Eff::Runtime) -> () {
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+
+    let total: int |> U32 = {
+        with Sys::Arena::scope<U32>(mut arena)
+        let mut xs: []U32 = []
+        Array::push(mut xs, Kernel::crc_step(1, 7))
+        if len(ref xs) == 1 { xs[0] } else { 0 }
+    }
+
     let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(buf)
-    let n = Sys::Fmt::u32_into_buf(mut buf, crc_step(1, 7))
+    let n = Sys::Fmt::u32_into_buf(mut buf, total)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
     }

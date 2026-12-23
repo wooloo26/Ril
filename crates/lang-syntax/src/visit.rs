@@ -185,7 +185,26 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             }
             v.visit_stmt_list(ast, operations);
         }
-        StmtKind::Sub { name: _, items } => {
+        StmtKind::EffectAlias {
+            name: _,
+            generics,
+            items,
+        } => {
+            for param in generics {
+                v.visit_generic_param(ast, param);
+            }
+            for item in items {
+                v.visit_path(ast, item);
+            }
+        }
+        StmtKind::Sub {
+            name: _,
+            forbids,
+            items,
+        } => {
+            for forbid in forbids {
+                v.visit_path(ast, forbid);
+            }
             v.visit_stmt_list(ast, items);
         }
         StmtKind::Decl {
@@ -944,6 +963,9 @@ pub fn walk_obligations<'ast, V: AstVisitor<'ast> + ?Sized>(
 ) {
     for eff in &obl.effects {
         v.visit_path(ast, eff);
+    }
+    for forbid in &obl.forbids {
+        v.visit_path(ast, forbid);
     }
     for clause in &obl.state {
         v.visit_state_clause(ast, clause);

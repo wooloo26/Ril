@@ -110,7 +110,7 @@ impl TestCollector<'_> {
         for &stmt_id in items {
             let stmt = ast.stmt(stmt_id);
             match &stmt.value.kind {
-                StmtKind::Sub { name, items } => {
+                StmtKind::Sub { name, items, .. } => {
                     let prev_len = inherited_tags.len();
                     for &attr_id in &stmt.value.attrs {
                         let attr_span = ast.expr(attr_id).span;

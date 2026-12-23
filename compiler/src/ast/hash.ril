@@ -8,7 +8,6 @@ use pkg/ast/arena
 use pkg/ast/arena::Ast
 use pkg/ast/ids::(
     ExprId,
-    ForbiddenBehavior,
     Literal,
     LiteralKind,
     Mode,
@@ -343,27 +342,11 @@ fn hash_params(via ast: Ast, mut h: Hasher, params: []Parameter) -> () {
     }
 }
 
-fn mix_forbid_behavior(mut h: Hasher, b: ForbiddenBehavior) -> () {
-    mix(
-        mut h,
-        match b {
-            ForbiddenBehavior::Gc -> 0
-            ForbiddenBehavior::Panic -> 1
-            ForbiddenBehavior::Abort -> 2
-            ForbiddenBehavior::Diverge -> 3
-        },
-    )
-}
-
 fn hash_obligations(via ast: Ast, mut h: Hasher, ob: Obligations) -> () {
     hash_paths(ast, mut h, ob.effects)
     mix_bool(mut h, ob.open_effects)
     mix_bool(mut h, ob.direct_open_effects)
-    let fbs = ob.forbid_behaviors
-    mix(mut h, len(fbs))
-    recur in(let b, fbs) {
-        mix_forbid_behavior(mut h, b)
-    }
+    hash_paths(ast, mut h, ob.forbids)
     let st = ob.state
     mix(mut h, len(st))
     recur in(let cl, st) {
@@ -575,9 +558,16 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_stmts(ast, mut h, ops)
             hash_tys(ast, mut h, spreads)
         }
-        StmtKind::Sub(name, items) -> {
+        StmtKind::EffectAlias(name, generics, items) -> {
+            mix(mut h, 14)
+            mix_name(mut h, name)
+            hash_generic_params(ast, mut h, generics)
+            hash_paths(ast, mut h, items)
+        }
+        StmtKind::Sub(name, forbids, items) -> {
             mix(mut h, 4)
             mix_name(mut h, name)
+            hash_paths(ast, mut h, forbids)
             hash_stmts(ast, mut h, items)
         }
         StmtKind::Import(imp) -> {

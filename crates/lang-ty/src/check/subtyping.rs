@@ -751,11 +751,19 @@ impl Checker<'_> {
             let mut b_forbid = b.forbid_behaviors.clone();
             b_forbid.sort();
             b_forbid.dedup();
+            let mut a_forbid_eff = a.forbid_effects.clone();
+            a_forbid_eff.sort();
+            a_forbid_eff.dedup();
+            let mut b_forbid_eff = b.forbid_effects.clone();
+            b_forbid_eff.sort();
+            b_forbid_eff.dedup();
             a.open_effects == b.open_effects
                 && a.direct_open_effects == b.direct_open_effects
                 && a.effects == b.effects
                 && a.effect_vars == b.effect_vars
+                && a.forbid_all_effects == b.forbid_all_effects
                 && a_forbid == b_forbid
+                && a_forbid_eff == b_forbid_eff
         };
         let param_modes: Vec<Mode> = a
             .parameters
@@ -913,6 +921,32 @@ impl Checker<'_> {
                     .iter()
                     .all(|v| expected.effect_vars.contains(v))
         };
+        let forbid_effects_ok = if expected.forbid_all_effects {
+            !actual.open_effects
+                && !actual.direct_open_effects
+                && actual.effects.is_empty()
+                && actual.effect_vars.is_empty()
+        } else {
+            expected.forbid_effects.iter().all(|forbid_eff| {
+                let actual_forbids_it = actual.forbid_all_effects
+                    || actual.forbid_effects.iter().any(|af| {
+                        self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
+                    });
+                let open_ok =
+                    (!actual.open_effects && !actual.direct_open_effects) || actual_forbids_it;
+                let concrete_ok = actual
+                    .effects
+                    .iter()
+                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                    .all(|eff| {
+                        !self.effect_covers(forbid_eff, &eff)
+                            && !self.effect_covers(&eff, forbid_eff)
+                    });
+                let vars_ok = actual.effect_vars.is_empty() || actual_forbids_it;
+                open_ok && concrete_ok && vars_ok
+            })
+        };
+        let effects_ok = effects_ok && forbid_effects_ok;
         let param_modes: Vec<Mode> = expected
             .parameters
             .iter()
@@ -1409,6 +1443,38 @@ impl Checker<'_> {
                 Code::E0534,
                 span,
                 "callable requires stronger parameter proof preconditions than the target signature guarantees",
+            );
+        }
+        let forbid_effects_ok = if expected.forbid_all_effects {
+            !actual.open_effects
+                && !actual.direct_open_effects
+                && actual.effects.is_empty()
+                && actual.effect_vars.is_empty()
+        } else {
+            expected.forbid_effects.iter().all(|forbid_eff| {
+                let actual_forbids_it = actual.forbid_all_effects
+                    || actual.forbid_effects.iter().any(|af| {
+                        self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
+                    });
+                let open_ok =
+                    (!actual.open_effects && !actual.direct_open_effects) || actual_forbids_it;
+                let concrete_ok = actual
+                    .effects
+                    .iter()
+                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                    .all(|eff| {
+                        !self.effect_covers(forbid_eff, &eff)
+                            && !self.effect_covers(&eff, forbid_eff)
+                    });
+                let vars_ok = actual.effect_vars.is_empty() || actual_forbids_it;
+                open_ok && concrete_ok && vars_ok
+            })
+        };
+        if !forbid_effects_ok {
+            return Diagnostic::error(
+                Code::E0534,
+                span,
+                "callable does not satisfy `@no(...)` effect exclusions required by target signature",
             );
         }
         let param_modes: Vec<Mode> = expected

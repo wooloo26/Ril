@@ -547,6 +547,7 @@ impl Analyzer<'_> {
                 StmtKind::Function(_)
                 | StmtKind::Type(_)
                 | StmtKind::Effect { .. }
+                | StmtKind::EffectAlias { .. }
                 | StmtKind::Sub { .. }
                 | StmtKind::Decl { .. }
                 | StmtKind::Import(_)

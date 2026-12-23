@@ -489,7 +489,17 @@ fn inst_safepoint_kind(
             }
         }
         Instruction::RuntimeCall { op, .. } => {
-            if op.may_alloc() {
+            if matches!(op, lang_abi::ops::RuntimeOp::ArenaScopeExit) {
+                SafepointKind::Hot
+            } else if matches!(
+                op,
+                lang_abi::ops::RuntimeOp::ArrayGetProved
+                    | lang_abi::ops::RuntimeOp::ArraySetProved
+                    | lang_abi::ops::RuntimeOp::F64ArrayGetProved
+                    | lang_abi::ops::RuntimeOp::F64ArraySetProved
+            ) {
+                SafepointKind::Cold
+            } else if op.may_alloc() {
                 SafepointKind::Hot
             } else {
                 SafepointKind::None
@@ -497,6 +507,14 @@ fn inst_safepoint_kind(
         }
         _ => SafepointKind::None,
     }
+}
+
+pub(super) fn int_op_is_nogc_inline(
+    function: &lang_mir::Function,
+    dst: Register,
+    inst: &Instruction,
+) -> bool {
+    inst_safepoint_kind(function, dst, inst) == SafepointKind::None
 }
 
 fn is_nonzero_smallint_const(function: &lang_mir::Function, reg: Register) -> bool {

@@ -53,6 +53,11 @@ const _: () = {
         std::mem::offset_of!(Runtime, gc) + std::mem::offset_of!(GcRuntime, has_drafts)
             == layout::RT_HAS_DRAFTS_OFF
     );
+    assert!(std::mem::offset_of!(GcRuntime, active_arena) == layout::GC_ACTIVE_ARENA_OFF);
+    assert!(
+        std::mem::offset_of!(Runtime, gc) + std::mem::offset_of!(GcRuntime, active_arena)
+            == layout::RT_ACTIVE_ARENA_OFF
+    );
     assert!(std::mem::offset_of!(RootFrameHeader, prev) == layout::ROOT_FRAME_PREV_OFF);
     assert!(std::mem::offset_of!(RootFrameHeader, count) == layout::ROOT_FRAME_COUNT_OFF);
     assert!(std::mem::size_of::<RootFrameHeader>() == layout::ROOT_FRAME_HEADER_SIZE);

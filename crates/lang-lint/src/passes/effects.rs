@@ -253,6 +253,80 @@ fn check_function_effects(
     let fn_callable = fn_def.and_then(|id| typed.callables.get(&id));
     let effects: &[String] = fn_callable.map_or(&[], |c| c.effects.as_slice());
 
+    // 0a. explicit_implicit_behavior (default Deny): reject explicit @gc/@panic/@abort/@diverge
+    // (or aliases expanding to them) on named functions unless explicitly allowed.
+    if ctx.may_fire(&registry::EXPLICIT_IMPLICIT_BEHAVIOR)
+        && let Some(call) = fn_callable
+        && !call.explicit_behaviors.is_empty()
+    {
+        let names: Vec<&str> = call.explicit_behaviors.iter().map(|b| b.as_str()).collect();
+        let report_span = fun
+            .signature
+            .obligations
+            .effects
+            .first()
+            .map_or(fun.name.span, |p| p.span);
+        ctx.report(
+            &registry::EXPLICIT_IMPLICIT_BEHAVIOR,
+            report_span,
+            format!(
+                "explicit implicit behavior annotation (`@{}`) is discouraged by default",
+                names.join("`, `@")
+            ),
+        )
+        .with_help(
+            "implicit behaviors (`gc`, `panic`, `abort`, `diverge`) are inferred automatically; remove the annotation or opt in with `-- lint: allow(explicit_implicit_behavior)`",
+        );
+    }
+
+    // 0b. redundant_forbid_effect (default Warn): closed-world function writing `@no(io)` / `@no(UserEff)`
+    // directly when it has no open-effect callback param and no `<@E>` param.
+    if ctx.may_fire(&registry::REDUNDANT_FORBID_EFFECT)
+        && !fun.signature.obligations.forbids.is_empty()
+        && let Some(call) = fn_callable
+        && !call.has_open_effect_param()
+        && call.effect_vars.is_empty()
+    {
+        for forbid_path in &fun.signature.obligations.forbids {
+            let single_seg = match forbid_path.segments.as_slice() {
+                [seg] if seg.arguments.is_empty() => Some(seg.name.value.as_str()),
+                _ => None,
+            };
+            let is_single_all = single_seg == Some("all");
+            let is_single_behavior = single_seg
+                .is_some_and(|n| lang_syntax::syntax::ForbiddenBehavior::from_name(n).is_some());
+            if is_single_all || is_single_behavior {
+                continue;
+            }
+            let is_io = single_seg == Some("io");
+            let is_user_eff = typed
+                .hir
+                .resolve(forbid_path.span)
+                .and_then(Resolution::definition)
+                .is_some_and(|d| {
+                    matches!(
+                        typed.hir.definition(d).kind,
+                        lang_hir::DefinitionKind::Effect(_)
+                    )
+                });
+            if is_io || is_user_eff {
+                let text = src
+                    .get(forbid_path.span.start..forbid_path.span.end)
+                    .unwrap_or("effect");
+                ctx.report(
+                    &registry::REDUNDANT_FORBID_EFFECT,
+                    forbid_path.span,
+                    format!(
+                        "redundant `@no({text})` on closed-world function (undeclared effects are already forbidden)"
+                    ),
+                )
+                .with_help(
+                    "remove it or use `@no(...)` on an open-effect callback, `<@E>` parameter, or enclosing `sub`",
+                );
+            }
+        }
+    }
+
     let has_ambient_io = effects.iter().any(|e| e == "io");
     let has_stdlib_capability = effects.iter().any(|e| {
         e != "io"

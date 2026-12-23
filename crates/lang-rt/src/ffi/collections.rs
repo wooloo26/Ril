@@ -66,6 +66,10 @@ crate::__define_runtime_functions! {
         let child = rt.gc.draft_child(target, DraftSlot::Element(idx), value);
         rt.checked(child.ok_or("index out of bounds"))
     }
+    fn lrt_array_get_proved(rt, target: Value, key: Value) -> Value {
+        // SAFETY: delegates directly to `lrt_array_get` for the rare `has_drafts != 0` fallback.
+        unsafe { lrt_array_get(rt, target, key) }
+    }
     fn lrt_array_set(rt, target: Value, key: Value, value: Value) -> Value {
         let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
@@ -101,6 +105,10 @@ crate::__define_runtime_functions! {
             _ => rt.raise("expected array"),
         }
         Value::UNIT
+    }
+    fn lrt_array_set_proved(rt, target: Value, key: Value, value: Value) -> Value {
+        // SAFETY: delegates directly to `lrt_array_set` for the rare `has_drafts != 0` fallback.
+        unsafe { lrt_array_set(rt, target, key, value) }
     }
     fn lrt_f64_array(rt) -> Value { rt.gc.alloc_float_array(Vec::new()) }
     fn lrt_f64_array_push(rt, target: Value, val: f64) -> Value {
@@ -159,6 +167,10 @@ crate::__define_runtime_functions! {
             }
         }
     }
+    fn lrt_f64_array_get_proved(rt, target: Value, key: Value) -> f64 {
+        // SAFETY: delegates directly to `lrt_f64_array_get` for the rare fallback path.
+        unsafe { lrt_f64_array_get(rt, target, key) }
+    }
     fn lrt_f64_array_set(rt, target: Value, key: Value, val: f64) -> Value {
         let target = if rt.gc.has_drafts == 0 {
             target
@@ -195,6 +207,10 @@ crate::__define_runtime_functions! {
             _ => rt.raise("expected array"),
         }
         Value::UNIT
+    }
+    fn lrt_f64_array_set_proved(rt, target: Value, key: Value, val: f64) -> Value {
+        // SAFETY: delegates directly to `lrt_f64_array_set` for the rare fallback path.
+        unsafe { lrt_f64_array_set(rt, target, key, val) }
     }
     fn lrt_record_get_f64(rt, target: Value, idx: u64) -> f64 {
         let idx = usize::try_from(idx).unwrap_or(usize::MAX);

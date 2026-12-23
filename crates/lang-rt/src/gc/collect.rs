@@ -1,12 +1,12 @@
 use std::alloc::dealloc;
 
 use super::{
-    BoxedObj, FLAG_IMMIX, FLAG_MARK_MASK, FLAG_REMEMBERED, FLAG_YOUNG, FieldKind, GcArray, GcBoxed,
-    GcClosure, GcF64, GcFloatArray, GcHeader, GcRecordHeader, GcRuntime, GcSeqHeader, GcTag1,
-    GcTag2, ImmixBlockHeader, KIND_ARRAY, KIND_BOXED, KIND_CLOSURE, KIND_F64, KIND_FLOAT_ARRAY,
-    KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, LINE_SIZE, LINES_PER_BLOCK,
-    MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, RecordShape, RootFrameHeader, Value, record_layout,
-    seq_layout,
+    BoxedObj, FLAG_IMMIX, FLAG_MARK_MASK, FLAG_NON_GC, FLAG_REMEMBERED, FLAG_YOUNG, FieldKind,
+    GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray, GcHeader, GcRecordHeader, GcRuntime,
+    GcSeqHeader, GcTag1, GcTag2, ImmixBlockHeader, KIND_ARRAY, KIND_BOXED, KIND_CLOSURE, KIND_F64,
+    KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, LINE_SIZE,
+    LINES_PER_BLOCK, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, RecordShape, RootFrameHeader, Value,
+    record_layout, seq_layout,
 };
 
 #[allow(
@@ -23,7 +23,7 @@ impl GcRuntime {
         // SAFETY: `parent` and `child` are live GC heap pointers.
         unsafe {
             let p_flags = std::ptr::read(&raw const (*p_hdr).flags);
-            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED)) == 0 {
+            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED | FLAG_NON_GC)) == 0 {
                 let c_flags = std::ptr::read(&raw const (*c_hdr).flags);
                 if (c_flags & FLAG_YOUNG) != 0 {
                     std::ptr::write(&raw mut (*p_hdr).flags, p_flags | FLAG_REMEMBERED);
@@ -42,7 +42,7 @@ impl GcRuntime {
         // SAFETY: `parent` is a live Old-Gen GC heap pointer.
         unsafe {
             let p_flags = std::ptr::read(&raw const (*p_hdr).flags);
-            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED)) == 0 {
+            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED | FLAG_NON_GC)) == 0 {
                 std::ptr::write(&raw mut (*p_hdr).flags, p_flags | FLAG_REMEMBERED);
                 self.remembered_set.push(p_hdr);
             }
@@ -493,7 +493,7 @@ impl GcRuntime {
             // SAFETY: every pointer in `pending` came from a live root or marked heap object.
             unsafe {
                 let flags = std::ptr::read(&raw const (*hdr).flags);
-                if (flags & FLAG_MARK_MASK) == mark_bit {
+                if (flags & FLAG_NON_GC) != 0 || (flags & FLAG_MARK_MASK) == mark_bit {
                     continue;
                 }
                 let new_flags =

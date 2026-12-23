@@ -86,16 +86,32 @@ pub fn format_expanded_signature(
         out.push_str(" @");
         out.push_str(eff);
     }
-    if !callable.forbid_behaviors.is_empty() {
-        let mut ordered = callable.forbid_behaviors.clone();
-        ordered.sort();
-        ordered.dedup();
+    if callable.has_any_forbid() {
         out.push_str(" @no(");
-        for (idx, b) in ordered.iter().enumerate() {
-            if idx > 0 {
-                out.push_str(", ");
+        if callable.forbid_all_effects {
+            out.push_str("all");
+        } else {
+            let mut first = true;
+            let mut effs = callable.forbid_effects.clone();
+            effs.sort();
+            effs.dedup();
+            for eff in &effs {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                out.push_str(eff);
             }
-            out.push_str(b.as_str());
+            let mut ordered = callable.forbid_behaviors.clone();
+            ordered.sort();
+            ordered.dedup();
+            for b in &ordered {
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                out.push_str(b.as_str());
+            }
         }
         out.push(')');
     }

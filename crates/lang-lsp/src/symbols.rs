@@ -152,7 +152,18 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                     "children": children
                 }));
             }
-            StmtKind::Sub { name, items } => {
+            StmtKind::EffectAlias { name, .. } => {
+                let sel =
+                    span_to_file_range(source, name.span).unwrap_or_else(|| full_range.clone());
+                out.push(json!({
+                    "name": name.value,
+                    "detail": "eff alias",
+                    "kind": 11, // Interface
+                    "range": full_range,
+                    "selectionRange": sel
+                }));
+            }
+            StmtKind::Sub { name, items, .. } => {
                 let sel =
                     span_to_file_range(source, name.span).unwrap_or_else(|| full_range.clone());
                 let children = collect_stmt_symbols(source, ast, items);
@@ -250,7 +261,18 @@ fn collect_workspace_symbols_from_ast(
                 }
                 collect_workspace_symbols_from_ast(uri, source, ast, operations, query, out);
             }
-            StmtKind::Sub { name, items } => {
+            StmtKind::EffectAlias { name, .. } => {
+                if matches_query(&name.value)
+                    && let Some(range) = span_to_file_range(source, name.span)
+                {
+                    out.push(json!({
+                        "name": name.value,
+                        "kind": 11,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
+            }
+            StmtKind::Sub { name, items, .. } => {
                 if matches_query(&name.value)
                     && let Some(range) = span_to_file_range(source, name.span)
                 {

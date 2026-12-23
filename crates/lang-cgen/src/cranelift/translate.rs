@@ -32,12 +32,14 @@ const HDR_FLAGS_OFF: i32 = lang_abi::layout::HDR_FLAGS_OFF as i32;
 const HDR_AUX_OFF: i32 = lang_abi::layout::HDR_AUX_OFF as i32;
 const FLAG_YOUNG: i64 = lang_abi::heap::FLAG_YOUNG as i64;
 const FLAG_REMEMBERED: i64 = lang_abi::heap::FLAG_REMEMBERED as i64;
+const FLAG_NON_GC: i64 = lang_abi::heap::FLAG_NON_GC as i64;
 const F64_BITS_OFF: i32 = lang_abi::layout::F64_BITS_OFF as i32;
 const TAG_PAYLOAD_OFF: i32 = lang_abi::layout::TAG_PAYLOAD_OFF as i32;
 const REC_LEN_OFF: i32 = lang_abi::layout::REC_LEN_OFF as i32;
 const REC_FIELDS_OFF: i32 = lang_abi::layout::REC_FIELDS_OFF as i32;
 const ARR_PTR_OFF: i32 = lang_abi::layout::ARR_PTR_OFF as i32;
 const ARR_LEN_OFF: i32 = lang_abi::layout::ARR_LEN_OFF as i32;
+const SYS_BUF_LEN_OFF: i32 = lang_abi::layout::SYS_BUF_LEN_OFF as i32;
 
 const KIND_TAG1: i64 = lang_abi::heap::KIND_TAG1 as i64;
 const KIND_TAG2: i64 = lang_abi::heap::KIND_TAG2 as i64;
@@ -352,12 +354,68 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             .iter()
                             .map(|r| reg(&registers, *r))
                             .collect::<Result<_>>()?;
-                        let out = if *op == RuntimeOp::IsTagId
-                            && let [obj, expected] = args.as_slice()
-                        {
-                            self.emit_inline_is_tag_id(&mut builder, rt, *obj, *expected)?
-                        } else {
-                            self.call_runtime_op(&mut builder, rt, *op, &args)?
+                        let out = match (*op, args.as_slice(), arguments.as_slice()) {
+                            (RuntimeOp::IsTagId, [obj, expected], _) => {
+                                self.emit_inline_is_tag_id(&mut builder, rt, *obj, *expected)?
+                            }
+                            (RuntimeOp::SysBufLen, [handle], _) => {
+                                Self::emit_inline_sys_buf_len(&mut builder, *handle)
+                            }
+                            (
+                                RuntimeOp::ArrayGetProved | RuntimeOp::F64ArrayGetProved,
+                                [arr, key],
+                                [_, key_reg],
+                            ) => {
+                                let key_small =
+                                    function.reg_types.get(key_reg.0) == Some(&MirTy::SmallInt);
+                                let cold_spills =
+                                    root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
+                                self.emit_inline_array_get_proved(
+                                    &mut builder,
+                                    rt,
+                                    *op,
+                                    *arr,
+                                    *key,
+                                    key_small,
+                                    root_frame,
+                                    cold_spills,
+                                    &registers,
+                                )?
+                            }
+                            (
+                                RuntimeOp::ArraySetProved | RuntimeOp::F64ArraySetProved,
+                                [arr, key, val],
+                                [_, key_reg, val_reg],
+                            ) => {
+                                let key_small =
+                                    function.reg_types.get(key_reg.0) == Some(&MirTy::SmallInt);
+                                let val_is_scalar = matches!(
+                                    function.reg_types.get(val_reg.0),
+                                    Some(
+                                        MirTy::SmallInt
+                                            | MirTy::Bool
+                                            | MirTy::Unit
+                                            | MirTy::RawU64
+                                            | MirTy::RawF64
+                                    )
+                                );
+                                let cold_spills =
+                                    root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
+                                self.emit_inline_array_set_proved(
+                                    &mut builder,
+                                    rt,
+                                    *op,
+                                    *arr,
+                                    *key,
+                                    *val,
+                                    key_small,
+                                    val_is_scalar,
+                                    root_frame,
+                                    cold_spills,
+                                    &registers,
+                                )?
+                            }
+                            _ => self.call_runtime_op(&mut builder, rt, *op, &args)?,
                         };
                         registers.insert(*result, out);
                         store_root(&mut builder, root_frame, &root_layout, *result, out);
@@ -971,7 +1029,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         );
         let skip_parent = builder
             .ins()
-            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED);
+            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED | FLAG_NON_GC);
         builder.ins().brif(skip_parent, done, &[], check_child, &[]);
 
         builder.switch_to_block(check_child);
@@ -1451,6 +1509,231 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .first()
             .copied()
             .ok_or_else(|| diagnostic("missing merge param for IsTagId"))
+    }
+
+    fn emit_inline_sys_buf_len(builder: &mut FunctionBuilder<'_>, handle: Value) -> Value {
+        let low = builder.ins().band_imm_s(handle, 1);
+        let is_small = builder.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
+        let shifted = builder.ins().sshr_imm_s(handle, 1);
+        let is_pos = builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThan, shifted, 0);
+        let is_valid = builder.ins().band(is_small, is_pos);
+
+        let fast_block = builder.create_block();
+        let zero_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I64);
+        builder.set_cold_block(zero_block);
+
+        builder
+            .ins()
+            .brif(is_valid, fast_block, &[], zero_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let hdr_ptr = builder.ins().ishl_imm_s(shifted, 3);
+        let len = builder.ins().load(
+            types::I64,
+            ir::MemFlagsData::trusted(),
+            hdr_ptr,
+            SYS_BUF_LEN_OFF,
+        );
+        let sh = builder.ins().ishl_imm_s(len, 1);
+        let tagged = builder.ins().bor_imm_s(sh, 1);
+        builder.ins().jump(merge_block, &[BlockArg::Value(tagged)]);
+
+        builder.switch_to_block(zero_block);
+        let zero_tagged = builder.ins().iconst(types::I64, 1); // SmallInt(0)
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(zero_tagged)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .unwrap_or(zero_tagged)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_inline_array_get_proved(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        op: RuntimeOp,
+        arr: Value,
+        key: Value,
+        key_known_small: bool,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
+    ) -> Result<Value> {
+        let is_f64 = op == RuntimeOp::F64ArrayGetProved;
+        let val_ty = if is_f64 { types::F64 } else { types::I64 };
+
+        // Pure zero-branch fast path in nogc mode when index is statically SmallInt and non-f64.
+        if self.use_nogc && key_known_small && !is_f64 {
+            let idx = builder.ins().sshr_imm_s(key, 1);
+            let ptr = builder
+                .ins()
+                .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+            let byte_off = builder.ins().ishl_imm_s(idx, 3);
+            let elem_addr = builder.ins().iadd(ptr, byte_off);
+            return Ok(builder
+                .ins()
+                .load(val_ty, ir::MemFlagsData::trusted(), elem_addr, 0));
+        }
+
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, val_ty);
+        builder.set_cold_block(slow_block);
+
+        if !self.use_nogc {
+            let has_drafts = builder.ins().load(
+                types::I8,
+                ir::MemFlagsData::trusted(),
+                rt,
+                RT_HAS_DRAFTS_OFF,
+            );
+            let no_drafts = builder.create_block();
+            builder
+                .ins()
+                .brif(has_drafts, slow_block, &[], no_drafts, &[]);
+            builder.switch_to_block(no_drafts);
+        }
+        if !key_known_small {
+            let is_small = builder.ins().band_imm_s(key, 1);
+            let ok_key = builder.create_block();
+            builder.ins().brif(is_small, ok_key, &[], slow_block, &[]);
+            builder.switch_to_block(ok_key);
+        }
+        if is_f64 {
+            let kind =
+                builder
+                    .ins()
+                    .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
+            let is_farr = builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, kind, KIND_FLOAT_ARRAY);
+            let ok_kind = builder.create_block();
+            builder.ins().brif(is_farr, ok_kind, &[], slow_block, &[]);
+            builder.switch_to_block(ok_kind);
+        }
+
+        let idx = builder.ins().sshr_imm_s(key, 1);
+        let ptr = builder
+            .ins()
+            .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+        let byte_off = builder.ins().ishl_imm_s(idx, 3);
+        let elem_addr = builder.ins().iadd(ptr, byte_off);
+        let loaded = builder
+            .ins()
+            .load(val_ty, ir::MemFlagsData::trusted(), elem_addr, 0);
+        builder.ins().jump(merge_block, &[BlockArg::Value(loaded)]);
+
+        builder.switch_to_block(slow_block);
+        emit_cold_spills(builder, root_frame, cold_spills, registers)?;
+        let out = self.call_runtime_op(builder, rt, op, &[arr, key])?;
+        builder.ins().jump(merge_block, &[BlockArg::Value(out)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for ArrayGetProved"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_inline_array_set_proved(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        op: RuntimeOp,
+        arr: Value,
+        key: Value,
+        val: Value,
+        key_known_small: bool,
+        val_is_scalar: bool,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
+    ) -> Result<Value> {
+        let is_f64 = op == RuntimeOp::F64ArraySetProved;
+
+        // Pure zero-branch fast path in nogc mode when index is statically SmallInt and non-f64.
+        if self.use_nogc && key_known_small && !is_f64 {
+            let idx = builder.ins().sshr_imm_s(key, 1);
+            let ptr = builder
+                .ins()
+                .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+            let byte_off = builder.ins().ishl_imm_s(idx, 3);
+            let elem_addr = builder.ins().iadd(ptr, byte_off);
+            builder
+                .ins()
+                .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
+            return Ok(builder.ins().iconst(types::I64, TAG_UNIT));
+        }
+
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.set_cold_block(slow_block);
+
+        if !self.use_nogc {
+            let has_drafts = builder.ins().load(
+                types::I8,
+                ir::MemFlagsData::trusted(),
+                rt,
+                RT_HAS_DRAFTS_OFF,
+            );
+            let no_drafts = builder.create_block();
+            builder
+                .ins()
+                .brif(has_drafts, slow_block, &[], no_drafts, &[]);
+            builder.switch_to_block(no_drafts);
+        }
+        if !key_known_small {
+            let is_small = builder.ins().band_imm_s(key, 1);
+            let ok_key = builder.create_block();
+            builder.ins().brif(is_small, ok_key, &[], slow_block, &[]);
+            builder.switch_to_block(ok_key);
+        }
+        if is_f64 {
+            let kind =
+                builder
+                    .ins()
+                    .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
+            let is_farr = builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, kind, KIND_FLOAT_ARRAY);
+            let ok_kind = builder.create_block();
+            builder.ins().brif(is_farr, ok_kind, &[], slow_block, &[]);
+            builder.switch_to_block(ok_kind);
+        }
+
+        let idx = builder.ins().sshr_imm_s(key, 1);
+        let ptr = builder
+            .ins()
+            .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+        let byte_off = builder.ins().ishl_imm_s(idx, 3);
+        let elem_addr = builder.ins().iadd(ptr, byte_off);
+        builder
+            .ins()
+            .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
+        if !is_f64 && !self.use_nogc && !val_is_scalar {
+            self.emit_write_barrier(builder, rt, arr, val)?;
+        }
+        builder.ins().jump(merge_block, &[]);
+
+        builder.switch_to_block(slow_block);
+        emit_cold_spills(builder, root_frame, cold_spills, registers)?;
+        let _ = self.call_runtime_op(builder, rt, op, &[arr, key, val])?;
+        builder.ins().jump(merge_block, &[]);
+
+        builder.switch_to_block(merge_block);
+        Ok(builder.ins().iconst(types::I64, TAG_UNIT))
     }
 
     fn emit_int_to_f64(

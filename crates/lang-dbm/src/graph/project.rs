@@ -59,6 +59,7 @@ impl<R: RootId> Dbm<R> {
             .retain(|(fs, r)| *r != idx && !fs.contains(&idx));
         if matches!(atom, Atom::Len(_)) {
             self.add_le_idx(0, idx, 0);
+            self.add_le_idx(idx, 0, (1i128 << 62) - 1);
         }
     }
 

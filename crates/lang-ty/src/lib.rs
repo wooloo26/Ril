@@ -14,6 +14,7 @@ mod forms;
 mod inspect;
 mod model;
 mod narrowing;
+mod nogc;
 mod pattern;
 mod program;
 pub mod proofs;
@@ -34,6 +35,7 @@ pub use model::{
     ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom, SharedObjectKind,
     StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember, nested_type_argument,
 };
+pub use nogc::LocalNogcArrays;
 pub use pattern::text_slice_fragment;
 pub use program::{
     AdtTables, EffectTables, ImportedTables, NarrowDrop, NarrowDropCause, ProofTables,

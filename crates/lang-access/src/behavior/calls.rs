@@ -18,6 +18,63 @@ impl<'a> Collector<'a> {
         all_fns: &mut Vec<DefinitionId>,
     ) {
         let callee_node = self.ast(ctx.file).expr(callee_expr);
+        // Special-case `Sys::Arena::scope(mut arena, action)` BEFORE walking `args` so the
+        // inline `action` closure body is walked directly with `arena_depth + 1`.
+        if let Expr::Path(path) = &callee_node.value
+            && let Some(def_id) = self.resolve_def(path.span)
+            && self.program.hir.intrinsic(def_id) == Some(Intrinsic::SysArenaScope)
+        {
+            if let Some(&arena_arg) = args.first() {
+                self.walk_expr(ctx, arena_arg, all_fns);
+            }
+            if let Some(&action_arg) = args.get(1) {
+                let action_node = self.ast(ctx.file).expr(action_arg);
+                if let Expr::Closure {
+                    params,
+                    obligations,
+                    body,
+                } = &action_node.value
+                {
+                    self.walk_closure_expr(
+                        ctx,
+                        action_node.span,
+                        params,
+                        obligations,
+                        *body,
+                        ctx.arena_depth + 1,
+                        all_fns,
+                    );
+                } else {
+                    self.walk_expr(ctx, action_arg, all_fns);
+                }
+                if let Some(cb_owner) = self.callable_owner(ctx, action_arg) {
+                    self.link_all_in_ctx(
+                        cb_owner,
+                        ctx,
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: Some("Sys::Arena::scope".into()),
+                            cause: None,
+                            detail: None,
+                            follow_premise: Some(0),
+                        },
+                    );
+                }
+            }
+            // Outermost `Sys::Arena::scope` returning a non-immediate composite evacuates to GC.
+            if ctx.arena_depth == 0
+                && let Some(ret_ty) = self.program.types.get(&call_span)
+                && !self.program.is_immediate_nogc_scalar(ret_ty)
+            {
+                self.seed_gc(
+                    ctx,
+                    call_span,
+                    WitnessCause::GcAlloc,
+                    "returning composite value from outermost Sys::Arena::scope evacuates onto the GC heap",
+                );
+            }
+            return;
+        }
         for &arg in args {
             self.walk_expr(ctx, arg, all_fns);
         }
@@ -130,6 +187,29 @@ impl<'a> Collector<'a> {
                     Intrinsic::UnwindCtl => {
                         return;
                     }
+                    Intrinsic::ArrayPush => {
+                        let local_nogc = self.local_nogc_arrays.push_spans.contains(&call_span);
+                        let arena_flat = ctx.arena_depth > 0
+                            && args.first().is_some_and(|&arr_arg| {
+                                let inner = match &self.ast(ctx.file).expr(arr_arg).value {
+                                    Expr::Unary { value, .. } => *value,
+                                    _ => arr_arg,
+                                };
+                                self.program
+                                    .types
+                                    .get(&self.ast(ctx.file).expr(inner).span)
+                                    .and_then(|ty| match ty.base_ty() {
+                                        lang_ty::Ty::Array(m) => {
+                                            self.program.is_flat_nogc_layout(&m.ty)
+                                        }
+                                        _ => None,
+                                    })
+                                    == Some(true)
+                            });
+                        if local_nogc || arena_flat {
+                            return;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -162,29 +242,32 @@ impl<'a> Collector<'a> {
                 // calling a formal callback `f` whose type does NOT carry `@no(b)` violates `@no(b)`!
                 if let Some(enclosing_id) = ctx.enclosing_fn
                     && let Some(enclosing_call) = self.program.callables.get(&enclosing_id)
-                    && !enclosing_call.forbid_behaviors.is_empty()
                 {
-                    let formal_call = self.program.bindings.get(&def_id).and_then(|ty| match ty {
-                        lang_ty::Ty::Callable(c) => Some(c.as_ref()),
-                        _ => None,
-                    });
-                    let fname = self.program.hir.definition(def_id).name.value.clone();
-                    for &b in &enclosing_call.forbid_behaviors {
-                        if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::from_forbidden(b),
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some(fname.clone()),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: Some(format!(
-                                        "callback parameter `{fname}` does not declare `@no({})`",
-                                        b.as_str()
-                                    )),
-                                    follow_premise: None,
-                                },
-                            );
+                    let forbids = enclosing_call.effective_forbid_behaviors();
+                    if !forbids.is_empty() {
+                        let formal_call =
+                            self.program.bindings.get(&def_id).and_then(|ty| match ty {
+                                lang_ty::Ty::Callable(c) => Some(c.as_ref()),
+                                _ => None,
+                            });
+                        let fname = self.program.hir.definition(def_id).name.value.clone();
+                        for b in forbids {
+                            if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
+                                self.seed_in_ctx(
+                                    ctx,
+                                    BKind::from_forbidden(b),
+                                    RuleOrigin {
+                                        at: Some(call_span),
+                                        call: Some(fname.clone()),
+                                        cause: Some(WitnessCause::IndirectCall),
+                                        detail: Some(format!(
+                                            "callback parameter `{fname}` does not declare `@no({})`",
+                                            b.as_str()
+                                        )),
+                                        follow_premise: None,
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -401,6 +484,21 @@ impl<'a> Collector<'a> {
             );
         }
         if !callee_call
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort))
+        {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Abort,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+        }
+        if !callee_call
             .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Diverge))
         {
             self.seed_in_ctx(
@@ -464,7 +562,7 @@ impl<'a> Collector<'a> {
                     .proofs
                     .expr_int_bounds
                     .get(&self.ast(ctx.file).expr(*hi_arg).span)
-                    .is_some_and(|&(lo, hi)| lo >= i64::MIN as i128 && hi < i64::MAX as i128)
+                    .is_some_and(|&(lo, hi)| lo >= -(1i128 << 62) && hi < (1i128 << 62) - 1)
         } else {
             false
         };
@@ -481,7 +579,8 @@ impl<'a> Collector<'a> {
                 let lang_ty::Ty::Callable(expected_cb) = &param.ty else {
                     continue;
                 };
-                if expected_cb.forbid_behaviors.is_empty() {
+                let forbids = expected_cb.effective_forbid_behaviors();
+                if forbids.is_empty() {
                     continue;
                 }
                 let Some(&arg_expr) = args.get(idx) else {
@@ -490,7 +589,7 @@ impl<'a> Collector<'a> {
                 let arg_span = self.ast(ctx.file).expr(arg_expr).span;
                 let cb_owner = self.callable_owner(ctx, arg_expr);
                 let actual_ty = self.program.types.get(&arg_span);
-                for &behavior in &expected_cb.forbid_behaviors {
+                for behavior in forbids {
                     let target = if let Some(owner) = cb_owner {
                         super::ForbidTarget::Owner(owner)
                     } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
@@ -611,11 +710,42 @@ impl<'a> Collector<'a> {
             }
             return;
         }
-        // Check if passing a formal parameter of the caller (parametric, do not taint caller).
+        // Check if passing a formal parameter of the caller (parametric, but must still
+        // satisfy any `@no(...)` contracts declared by the enclosing function!).
         if let Expr::Path(path) = &self.ast(ctx.file).expr(arg_expr).value
             && let Some(def_id) = self.resolve_def(path.span)
             && ctx.parametric_formals.contains(&def_id)
         {
+            if let Some(enclosing_id) = ctx.enclosing_fn
+                && let Some(enclosing_call) = self.program.callables.get(&enclosing_id)
+            {
+                let forbids = enclosing_call.effective_forbid_behaviors();
+                if !forbids.is_empty() {
+                    let formal_call = self.program.bindings.get(&def_id).and_then(|ty| match ty {
+                        lang_ty::Ty::Callable(c) => Some(c.as_ref()),
+                        _ => None,
+                    });
+                    let fname = self.program.hir.definition(def_id).name.value.clone();
+                    for b in forbids {
+                        if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::from_forbidden(b),
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some(fname.clone()),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: Some(format!(
+                                        "forwarded callback parameter `{fname}` does not declare `@no({})`",
+                                        b.as_str()
+                                    )),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
             return;
         }
         // Otherwise opaque dynamic callable passed into HOF.

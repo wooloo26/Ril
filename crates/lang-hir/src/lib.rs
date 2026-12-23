@@ -184,6 +184,7 @@ pub enum Intrinsic {
     SysArenaUsed,
     SysArenaCap,
     SysArenaFree,
+    SysArenaScope,
     SysWriteBuf,
     SysReadBuf,
     SysWriteByte,
@@ -205,8 +206,8 @@ impl Intrinsic {
             | ProcTryWait | ProcKill => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufAlloc | SysBufFree | SysBufLen | SysBufGet | SysBufSet | SysArenaNew
-            | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysWriteBuf
-            | SysReadBuf | SysWriteByte | SysExit => TargetCapability::NativeSys,
+            | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysArenaScope
+            | SysWriteBuf | SysReadBuf | SysWriteByte | SysExit => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }
@@ -267,6 +268,7 @@ pub enum DefinitionKind {
     Type,
     Namespace(ScopeId),
     Effect(ScopeId),
+    EffectAlias,
     Sum(ScopeId),
     Variant(DefinitionId),
     Local,
@@ -356,6 +358,7 @@ struct Scope {
     cap: Visibility,
     names: BTreeMap<String, Entry>,
     primitive_module: Option<&'static str>,
+    sub_stmt: Option<StmtId>,
 }
 
 #[derive(Clone, Copy)]
@@ -947,8 +950,25 @@ impl Program {
             cap,
             names: BTreeMap::new(),
             primitive_module: None,
+            sub_stmt: None,
         });
         id
+    }
+
+    /// Returns `(declaring_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
+    /// ordered from outermost to innermost.
+    pub fn enclosing_sub_stmts(&self, scope: ScopeId) -> Vec<(ScopeId, FileId, StmtId)> {
+        let mut chain = Vec::new();
+        let mut cur = Some(scope);
+        while let Some(s) = cur {
+            let sc = self.scope(s);
+            if let Some(stmt_id) = sc.sub_stmt {
+                chain.push((sc.parent.unwrap_or(s), sc.file, stmt_id));
+            }
+            cur = sc.parent;
+        }
+        chain.reverse();
+        chain
     }
 
     fn child(&mut self, scope: ScopeId, visibility: Visibility, isolated: bool) -> ScopeId {

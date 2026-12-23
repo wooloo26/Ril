@@ -113,14 +113,13 @@ impl<'a> Collector<'a> {
     }
 
     pub(super) fn expr_fits_machine_int(&self, span: Span) -> bool {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
         self.program
             .proofs
             .expr_int_bounds
             .get(&span)
-            .is_some_and(|&(lo, hi)| {
-                (lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
-                    || (lo >= 0 && hi <= u64::MAX as i128)
-            })
+            .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
     }
 
     fn is_const_flat_array_comp(&self, file: FileId, span: Span, source: ExprId) -> bool {
@@ -259,34 +258,44 @@ impl<'a> Collector<'a> {
 
         let owner = Owner::Fn(def_id);
 
-        // Record explicit `@no(...)` behavior contracts on this function.
-        if !function.signature.obligations.forbid_behaviors.is_empty() && function.body.is_some() {
-            let fn_name = display_def_name(&self.program.hir, def_id);
-            for (idx, &behavior) in function
-                .signature
-                .obligations
-                .forbid_behaviors
-                .iter()
-                .enumerate()
-            {
-                let span = function
+        // Record explicit `@no(...)` behavior contracts on this function (including aliases, `all`,
+        // and inherited `sub Name @no(...)` contracts).
+        if function.body.is_some()
+            && let Some(call) = self.program.callables.get(&def_id)
+        {
+            let forbids = call.effective_forbid_behaviors();
+            if !forbids.is_empty() {
+                let fn_name = display_def_name(&self.program.hir, def_id);
+                let default_span = function
                     .signature
                     .obligations
-                    .forbid_behavior_spans
-                    .get(idx)
-                    .copied()
-                    .unwrap_or(function.name.span);
-                self.forbid_checks.push(super::ForbidCheck {
-                    span,
-                    behavior,
-                    target: super::ForbidTarget::Owner(owner),
-                    message: format!(
-                        "function `{fn_name}` declares `@no({})` but may trigger `@{}`",
-                        behavior.as_str(),
-                        behavior.as_str()
-                    ),
-                    is_coercion: false,
-                });
+                    .forbids
+                    .first()
+                    .map_or(function.name.span, |p| p.span);
+                for behavior in forbids {
+                    let span = function
+                        .signature
+                        .obligations
+                        .forbids
+                        .iter()
+                        .find(|p| {
+                            p.segments.first().is_some_and(|s| {
+                                p.segments.len() == 1 && s.name.value == behavior.as_str()
+                            })
+                        })
+                        .map_or(default_span, |p| p.span);
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span,
+                        behavior,
+                        target: super::ForbidTarget::Owner(owner),
+                        message: format!(
+                            "function `{fn_name}` declares `@no({})` but may trigger `@{}`",
+                            behavior.as_str(),
+                            behavior.as_str()
+                        ),
+                        is_coercion: false,
+                    });
+                }
             }
         }
 
@@ -410,6 +419,7 @@ impl<'a> Collector<'a> {
             enclosing_fn: Some(def_id),
             file,
             in_defer: false,
+            arena_depth: 0,
             formal_indices,
             parametric_formals,
             local_closures: BTreeMap::new(),
@@ -422,6 +432,48 @@ impl<'a> Collector<'a> {
 
         if let Some(body) = function.body {
             self.walk_expr(&mut ctx, body, all_fns);
+            if let Some(call) = self.program.callables.get(&def_id) {
+                let ret_ty = call.result.clone();
+                self.check_callable_coercion(&ctx, body, &ret_ty, "function return type");
+            }
+        }
+    }
+
+    pub(super) fn check_callable_coercion(
+        &mut self,
+        ctx: &WalkCtx,
+        expr_id: ExprId,
+        expected_ty: &Ty,
+        context: &str,
+    ) {
+        let Ty::Callable(expected_cb) = expected_ty else {
+            return;
+        };
+        let forbids = expected_cb.effective_forbid_behaviors();
+        if forbids.is_empty() {
+            return;
+        }
+        let expr_span = self.ast(ctx.file).expr(expr_id).span;
+        let cb_owner = self.callable_owner(ctx, expr_id);
+        let actual_ty = self.program.types.get(&expr_span);
+        for behavior in forbids {
+            let target = if let Some(owner) = cb_owner {
+                super::ForbidTarget::Owner(owner)
+            } else if matches!(actual_ty, Some(Ty::Callable(c)) if c.forbids_behavior(behavior)) {
+                continue;
+            } else {
+                super::ForbidTarget::OpaqueMissing
+            };
+            self.forbid_checks.push(super::ForbidCheck {
+                span: expr_span,
+                behavior,
+                target,
+                message: format!(
+                    "callable does not satisfy `@no({})` required by {context}",
+                    behavior.as_str()
+                ),
+                is_coercion: true,
+            });
         }
     }
 
@@ -459,6 +511,17 @@ impl<'a> Collector<'a> {
                     let fallback = &binding.fallback;
                     if let Some(expr) = value {
                         self.walk_expr(ctx, *expr, all_fns);
+                        if let Some(ty_id) = binding.ty {
+                            let ty_span = self.ast(ctx.file).ty(ty_id).span;
+                            if let Some(expected_ty) = self.program.types.get(&ty_span).cloned() {
+                                self.check_callable_coercion(
+                                    ctx,
+                                    *expr,
+                                    &expected_ty,
+                                    "binding type annotation",
+                                );
+                            }
+                        }
                         if let Pattern::Binding(pat_storage, name) =
                             &self.ast(ctx.file).pattern(*pattern).value
                             && let Some(binding_id) = self.resolve_def(name.span)
@@ -499,6 +562,7 @@ impl<'a> Collector<'a> {
                         enclosing_fn: ctx.enclosing_fn,
                         file: ctx.file,
                         in_defer: true,
+                        arena_depth: ctx.arena_depth,
                         formal_indices: ctx.formal_indices.clone(),
                         parametric_formals: ctx.parametric_formals.clone(),
                         local_closures: ctx.local_closures.clone(),
@@ -579,6 +643,7 @@ impl<'a> Collector<'a> {
                 }
                 StmtKind::Type(_)
                 | StmtKind::Effect { .. }
+                | StmtKind::EffectAlias { .. }
                 | StmtKind::Import(_)
                 | StmtKind::Resource(_)
                 | StmtKind::Error => {}
@@ -652,29 +717,31 @@ impl<'a> Collector<'a> {
         }
         if let Some(op_id) = self.resolve_def(handler.operation.span)
             && let Some(op_call) = self.program.callables.get(&op_id)
-            && !op_call.forbid_behaviors.is_empty()
         {
-            let op_name = handler_key.label();
-            let actual_opaque = self.program.types.get(&handler_span);
-            for &behavior in &op_call.forbid_behaviors {
-                let target = if let Some(owner) = handler_owner {
-                    super::ForbidTarget::Owner(owner)
-                } else if matches!(actual_opaque, Some(Ty::Callable(c)) if c.forbids_behavior(behavior))
-                {
-                    continue;
-                } else {
-                    super::ForbidTarget::OpaqueMissing
-                };
-                self.forbid_checks.push(super::ForbidCheck {
-                    span: handler_span,
-                    behavior,
-                    target,
-                    message: format!(
-                        "handler for `{op_name}` must satisfy `@no({})` required by effect declaration",
-                        behavior.as_str()
-                    ),
-                    is_coercion: true,
-                });
+            let forbids = op_call.effective_forbid_behaviors();
+            if !forbids.is_empty() {
+                let op_name = handler_key.label();
+                let actual_opaque = self.program.types.get(&handler_span);
+                for behavior in forbids {
+                    let target = if let Some(owner) = handler_owner {
+                        super::ForbidTarget::Owner(owner)
+                    } else if matches!(actual_opaque, Some(Ty::Callable(c)) if c.forbids_behavior(behavior))
+                    {
+                        continue;
+                    } else {
+                        super::ForbidTarget::OpaqueMissing
+                    };
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span: handler_span,
+                        behavior,
+                        target,
+                        message: format!(
+                            "handler for `{op_name}` must satisfy `@no({})` required by effect declaration",
+                            behavior.as_str()
+                        ),
+                        is_coercion: true,
+                    });
+                }
             }
         }
         if ctx.user_file {
@@ -886,6 +953,15 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, *left, all_fns);
                     }
                     self.walk_expr(ctx, *right, all_fns);
+                    let left_span = self.ast(ctx.file).expr(*left).span;
+                    if let Some(expected_ty) = self.program.types.get(&left_span).cloned() {
+                        self.check_callable_coercion(
+                            ctx,
+                            *right,
+                            &expected_ty,
+                            "assignment target",
+                        );
+                    }
                     return;
                 }
                 self.walk_expr(ctx, *left, all_fns);
@@ -948,7 +1024,7 @@ impl<'a> Collector<'a> {
                         span,
                         WitnessCause::BigIntOverflow,
                         format!(
-                            "integer `{op_str}` result not proved within 64-bit bounds (may allocate BigInt)"
+                            "integer `{op_str}` result not proved within 63-bit SmallInt bounds (may allocate BigInt)"
                         ),
                     );
                 }
@@ -1076,10 +1152,30 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::Array(items) => {
+                let elem_expected =
+                    self.program
+                        .types
+                        .get(&span)
+                        .and_then(|ty| match ty.base_ty() {
+                            Ty::Array(m) => Some(m.ty.clone()),
+                            _ => None,
+                        });
                 for &item in items {
                     self.walk_expr(ctx, item, all_fns);
+                    if let Some(elem_ty) = &elem_expected {
+                        self.check_callable_coercion(ctx, item, elem_ty, "array element type");
+                    }
                 }
-                if self
+                if self.local_nogc_arrays.init_spans.contains(&span) {
+                    // Layer 1: non-escaping local `[]T` with immediate scalar elements (`LocalArrayNew` + `FreeLocal`).
+                } else if ctx.arena_depth > 0
+                    && elem_expected
+                        .as_ref()
+                        .and_then(|et| self.program.is_flat_nogc_layout(et))
+                        == Some(true)
+                {
+                    // Layer 2: flat-element `[]T` bump-allocated inside `Sys::Arena::scope`.
+                } else if self
                     .program
                     .types
                     .get(&span)
@@ -1197,7 +1293,20 @@ impl<'a> Collector<'a> {
             Expr::ArrayComp { source, body, .. } => {
                 self.walk_expr(ctx, *source, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
-                if !self.is_const_flat_array_comp(ctx.file, span, *source) {
+                let elem_flat_in_arena = ctx.arena_depth > 0
+                    && self
+                        .program
+                        .types
+                        .get(&span)
+                        .and_then(|ty| match ty.base_ty() {
+                            Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty),
+                            _ => None,
+                        })
+                        == Some(true);
+                if !self.local_nogc_arrays.init_spans.contains(&span)
+                    && !elem_flat_in_arena
+                    && !self.is_const_flat_array_comp(ctx.file, span, *source)
+                {
                     self.seed_gc(
                         ctx,
                         span,
@@ -1281,61 +1390,7 @@ impl<'a> Collector<'a> {
                 obligations,
                 body,
             } => {
-                let closure_owner = Owner::Closure(span);
-                for (idx, &behavior) in obligations.forbid_behaviors.iter().enumerate() {
-                    let bspan = obligations
-                        .forbid_behavior_spans
-                        .get(idx)
-                        .copied()
-                        .unwrap_or(span);
-                    self.forbid_checks.push(super::ForbidCheck {
-                        span: bspan,
-                        behavior,
-                        target: super::ForbidTarget::Owner(closure_owner),
-                        message: format!(
-                            "closure declares `@no({})` but may trigger `@{}`",
-                            behavior.as_str(),
-                            behavior.as_str()
-                        ),
-                        is_coercion: false,
-                    });
-                }
-                let mut formal_indices = BTreeMap::new();
-                let mut parametric_formals = ctx.parametric_formals.clone();
-                for (idx, param) in params.iter().enumerate() {
-                    if let Some(name) = &param.name
-                        && let Some(id) = self.resolve_def(name.span)
-                    {
-                        formal_indices.insert(id, idx);
-                        parametric_formals.insert(id);
-                    }
-                }
-                let mut closure_ctx = WalkCtx {
-                    owner: closure_owner,
-                    enclosing_fn: ctx.enclosing_fn,
-                    file: ctx.file,
-                    in_defer: false,
-                    formal_indices,
-                    parametric_formals,
-                    local_closures: BTreeMap::new(),
-                    local_record_fields: ctx.local_record_fields.clone(),
-                    non_zero_locals: BTreeSet::new(),
-                    active_post_defers: Vec::new(),
-                    handlers: Vec::new(), // Route 1: closures never capture outer `with` handlers!
-                    user_file: ctx.user_file,
-                };
-                self.walk_expr(&mut closure_ctx, *body, all_fns);
-
-                if ctx.user_file {
-                    let captures = self.collect_closure_captures(span);
-                    let effect_ops = self.collect_closure_effect_ops(span);
-                    self.closures_meta.push(ClosureMeta {
-                        span,
-                        enclosing: ctx.enclosing_fn,
-                        captures,
-                        effect_ops,
-                    });
-                }
+                self.walk_closure_expr(ctx, span, params, obligations, *body, 0, all_fns);
             }
             Expr::In { value, target, .. } => {
                 self.walk_expr(ctx, *value, all_fns);
@@ -1353,6 +1408,12 @@ impl<'a> Collector<'a> {
             Expr::Transfer { value, .. } => {
                 if let Some(v) = value {
                     self.walk_expr(ctx, *v, all_fns);
+                    if let Some(fn_id) = ctx.enclosing_fn
+                        && let Some(call) = self.program.callables.get(&fn_id)
+                    {
+                        let ret_ty = call.result.clone();
+                        self.check_callable_coercion(ctx, *v, &ret_ty, "return type");
+                    }
                 }
             }
             Expr::DynamicMember { member, args, .. } => {
@@ -1698,6 +1759,82 @@ impl<'a> Collector<'a> {
         ops.into_iter().collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn walk_closure_expr(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        params: &[lang_syntax::syntax::Parameter],
+        obligations: &lang_syntax::syntax::Obligations,
+        body: ExprId,
+        arena_depth: usize,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        let closure_owner = Owner::Closure(span);
+        if let Some(Ty::Callable(call)) = self.program.types.get(&span) {
+            let default_span = obligations.forbids.first().map_or(span, |p| p.span);
+            for behavior in call.effective_forbid_behaviors() {
+                let bspan = obligations
+                    .forbids
+                    .iter()
+                    .find(|p| {
+                        p.segments.first().is_some_and(|s| {
+                            p.segments.len() == 1 && s.name.value == behavior.as_str()
+                        })
+                    })
+                    .map_or(default_span, |p| p.span);
+                self.forbid_checks.push(super::ForbidCheck {
+                    span: bspan,
+                    behavior,
+                    target: super::ForbidTarget::Owner(closure_owner),
+                    message: format!(
+                        "closure declares `@no({})` but may trigger `@{}`",
+                        behavior.as_str(),
+                        behavior.as_str()
+                    ),
+                    is_coercion: false,
+                });
+            }
+        }
+        let mut formal_indices = BTreeMap::new();
+        let mut parametric_formals = ctx.parametric_formals.clone();
+        for (idx, param) in params.iter().enumerate() {
+            if let Some(name) = &param.name
+                && let Some(id) = self.resolve_def(name.span)
+            {
+                formal_indices.insert(id, idx);
+                parametric_formals.insert(id);
+            }
+        }
+        let mut closure_ctx = WalkCtx {
+            owner: closure_owner,
+            enclosing_fn: ctx.enclosing_fn,
+            file: ctx.file,
+            in_defer: false,
+            arena_depth,
+            formal_indices,
+            parametric_formals,
+            local_closures: BTreeMap::new(),
+            local_record_fields: ctx.local_record_fields.clone(),
+            non_zero_locals: BTreeSet::new(),
+            active_post_defers: Vec::new(),
+            handlers: Vec::new(),
+            user_file: ctx.user_file,
+        };
+        self.walk_expr(&mut closure_ctx, body, all_fns);
+
+        if ctx.user_file {
+            let captures = self.collect_closure_captures(span);
+            let effect_ops = self.collect_closure_effect_ops(span);
+            self.closures_meta.push(ClosureMeta {
+                span,
+                enclosing: ctx.enclosing_fn,
+                captures,
+                effect_ops,
+            });
+        }
+    }
+
     pub(super) fn intrinsic_may_gc(intrinsic: Intrinsic) -> bool {
         use Intrinsic::*;
         !matches!(
@@ -1758,6 +1895,7 @@ impl<'a> Collector<'a> {
                 | SysArenaUsed
                 | SysArenaCap
                 | SysArenaFree
+                | SysArenaScope
                 | SysWriteBuf
                 | SysReadBuf
                 | SysWriteByte
@@ -1798,6 +1936,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
         | StmtKind::Decl { .. }
         | StmtKind::Type(_)
         | StmtKind::Effect { .. }
+        | StmtKind::EffectAlias { .. }
         | StmtKind::Import(_)
         | StmtKind::Resource(_)
         | StmtKind::Error => false,

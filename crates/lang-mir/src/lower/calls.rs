@@ -109,7 +109,15 @@ impl Builder<'_, '_> {
                     })
                     .collect();
             }
-            return Ok(self.tag(name, args));
+            let use_arena = self.arena_depth > 0
+                && self
+                    .global
+                    .typed
+                    .types
+                    .get(&span)
+                    .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
+                    == Some(true);
+            return Ok(self.tag_in(name, args, use_arena));
         }
         let Some(function) = self.global.declaration(id) else {
             return Err(self.unsupported(span, "callable value"));

@@ -224,6 +224,15 @@ pub sub Ctl {
     pub fn unwind<T>(k: T) -> ()
 }
 
+-- Built-in effect and implicit runtime behavior set aliases for `@no(...)` contracts.
+pub sub Eff {
+    -- The three implicit runtime traps (`panic`, `abort`, `diverge`); `@no(Eff::Trap)` asserts totality.
+    pub eff Trap = panic | abort | diverge
+
+    -- All four implicit runtime behaviors (`gc`, `panic`, `abort`, `diverge`).
+    pub eff Runtime = gc | panic | abort | diverge
+}
+
 -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
 -- with `E0831`) and never completes normally.
 pub fn panic(message: str) -> never

@@ -361,8 +361,7 @@ pub struct Obligations {
     pub effect_spans: Vec<Span>,
     pub open_effects: bool,
     pub direct_open_effects: bool,
-    pub forbid_behaviors: Vec<ForbiddenBehavior>,
-    pub forbid_behavior_spans: Vec<Span>,
+    pub forbids: Vec<Path>,
     pub state: Vec<StateClause>,
     pub open_state: bool,
 }
@@ -577,8 +576,14 @@ pub enum StmtKind {
         operations: Vec<StmtId>,
         spreads: Vec<TypeId>,
     },
+    EffectAlias {
+        name: Name,
+        generics: Vec<GenericParam>,
+        items: Vec<Path>,
+    },
     Sub {
         name: Name,
+        forbids: Vec<Path>,
         items: Vec<StmtId>,
     },
     Decl {

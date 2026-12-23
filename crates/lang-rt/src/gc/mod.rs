@@ -16,7 +16,7 @@ use immix::{
     MAX_IMMIX_OBJ_SIZE, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, block_layout,
 };
 pub(crate) use layout::{
-    BoxedObj, FieldKind, ObjMut, RecordShape, TAG_ERR, TAG_OK, TAG_SET, TAG_SOME,
+    BoxedObj, FLAG_NON_GC, FieldKind, ObjMut, RecordShape, TAG_ERR, TAG_OK, TAG_SET, TAG_SOME,
 };
 pub use layout::{
     FLAG_IMMIX, FLAG_MARK_MASK, FLAG_REMEMBERED, FLAG_YOUNG, GcArray, GcClosure, GcF64,
@@ -43,6 +43,8 @@ pub struct GcRuntime {
     pub has_drafts: u8,
     /// Current Major GC mark parity bit (`0` or `1`), flipped on each Major GC.
     mark_bit: u8,
+    /// Active lexical `Sys::Arena::scope` bump arena pointer (null when none active).
+    pub active_arena: *mut std::ffi::c_void,
     /// Active bump-allocation cursor and end inside the current nursery `ImmixBlock`.
     bump_cursor: *mut u8,
     bump_limit: *mut u8,
@@ -123,6 +125,7 @@ impl GcRuntime {
             top_frame: std::ptr::null_mut(),
             has_drafts: 0,
             mark_bit: 0,
+            active_arena: std::ptr::null_mut(),
             bump_cursor: std::ptr::null_mut(),
             bump_limit: std::ptr::null_mut(),
             nursery_blocks: std::ptr::null_mut(),

@@ -2,6 +2,7 @@
 -- bump arenas, fixed-width bit manipulation, endian codecs, zero-alloc formatting, and raw fd I/O.
 
 use std/core::(
+    Eff,
     I32,
     I64,
 )
@@ -56,25 +57,37 @@ pub linear type Region(pkg I64)
 pub fn exit(code |> I32) @io @no(gc, panic) -> never
 
 -- Manual non-GC heap buffer operations.
-pub sub Buf {
-    use std/core::(Err, I64, Ok)
+pub sub Buf @no(Eff::Runtime) {
+    use std/core::(Err, I8, I16, I32, I64, Ok, U8, U16, U32)
     use std/meta
 
-    fn raw_alloc<T>(count |> Super::Size, init: T) @no(gc, panic, abort, diverge) -> I64
-    fn raw_free(handle |> I64) @no(gc, panic, abort, diverge) -> ()
-    fn raw_len(handle |> I64) @no(gc, panic, abort, diverge) -> int |> Super::Size
-    fn raw_get<T>(handle |> I64, idx |> Super::Size) @no(gc, panic, abort, diverge) -> T
-    fn raw_set<T>(handle |> I64, idx |> Super::Size, val: T) @no(gc, panic, abort, diverge) -> ()
+    fn raw_alloc<T>(count |> Super::Size, init: T, spec |> 1..=512) -> |> I64
+    fn raw_free(handle |> I64) -> ()
+    fn raw_len(handle |> I64) -> |> Super::Size
+    fn raw_get<T>(handle |> I64, idx |> Super::Size) -> T
+    fn raw_set<T>(handle |> I64, idx |> Super::Size, val: T) -> ()
+
+    meta fn elem_spec<T>() -> |> 1..=512 {
+        meta match <T> {
+            <U8> -> 1
+            <I8> -> 257
+            <U16> -> 2
+            <I16> -> 258
+            <U32> -> 4
+            <I32> -> 260
+            _ -> 8
+        }
+    }
 
     -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
     pub fn alloc<T |> Meta::FlatTarget>(
         n |> Super::Size,
         init: T,
-    ) @no(gc, panic, abort, diverge) -> new !<Super::Buffer<T>, Super::AllocErr> {
+    ) -> new !<Super::Buffer<T>, Super::AllocErr> {
         if n == 0 {
             return Err(Super::AllocErr::ZeroLength)
         }
-        let h = raw_alloc(n, init)
+        let h = raw_alloc(n, init, meta elem_spec<T>())
         if h == 0 {
             return Err(Super::AllocErr::OutOfMemory)
         }
@@ -86,8 +99,8 @@ pub sub Buf {
     pub fn alloc_or_exit<T |> Meta::FlatTarget>(
         n |> 1..=4611686018427387903,
         init: T,
-    ) @io @no(gc, panic, abort, diverge) -> Super::Buffer<T> {
-        let h = raw_alloc(n, init)
+    ) @io -> Super::Buffer<T> {
+        let h = raw_alloc(n, init, meta elem_spec<T>())
         if h == 0 {
             Super::exit(12)
         }
@@ -95,22 +108,18 @@ pub sub Buf {
     }
 
     -- Consumes and frees `buf`, returning its backing memory to the host allocator.
-    pub fn free<T>(buf: Super::Buffer<T>) @no(gc, panic, abort, diverge) -> () {
+    pub fn free<T>(buf: Super::Buffer<T>) -> () {
         let Super::Buffer::(h) = buf
         raw_free(h)
     }
 
     -- Returns the element count of `buf`.
-    pub fn len<T>(ref buf: Super::Buffer<T>) @no(gc, panic, abort, diverge) -> int |> Super::Size {
+    pub fn len<T>(ref buf: Super::Buffer<T>) -> |> Super::Size {
         raw_len(buf._)
     }
 
     -- Reads element `idx` of `buf`, returning `fallback` when `idx` is out of bounds.
-    pub fn get_or<T>(
-        ref buf: Super::Buffer<T>,
-        idx |> Super::Size,
-        fallback: T,
-    ) @no(gc, panic, abort, diverge) -> T {
+    pub fn get_or<T>(ref buf: Super::Buffer<T>, idx |> Super::Size, fallback: T) -> T {
         if idx >= raw_len(buf._) {
             return fallback
         }
@@ -118,11 +127,7 @@ pub sub Buf {
     }
 
     -- Writes `val` to element `idx` of `buf`. Returns `true` if `idx` was in bounds.
-    pub fn set<T>(
-        mut buf: Super::Buffer<T>,
-        idx |> Super::Size,
-        val: T,
-    ) @no(gc, panic, abort, diverge) -> bool {
+    pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::Size, val: T) -> bool {
         if idx >= raw_len(buf._) {
             return false
         }
@@ -132,19 +137,18 @@ pub sub Buf {
 }
 
 -- Manual non-GC bump arena operations.
-pub sub Arena {
+pub sub Arena @no(Eff::Runtime) {
     use std/core::(Err, I64, Nat, Ok, Positive)
+    use std/meta
 
-    fn raw_new(size: int) @no(gc, panic, abort, diverge) -> I64
-    fn raw_reset(handle |> I64) @no(gc, panic, abort, diverge) -> ()
-    fn raw_used(handle |> I64) @no(gc, panic, abort, diverge) -> int |> Nat
-    fn raw_cap(handle |> I64) @no(gc, panic, abort, diverge) -> int |> Nat
-    fn raw_free(handle |> I64) @no(gc, panic, abort, diverge) -> ()
+    fn raw_new(size: int) -> |> I64
+    fn raw_reset(handle |> I64) -> ()
+    fn raw_used(handle |> I64) -> |> Nat
+    fn raw_cap(handle |> I64) -> |> Nat
+    fn raw_free(handle |> I64) -> ()
 
     -- Allocates a zero-GC bump arena with `capacity` bytes of backing storage.
-    pub fn create(capacity |> Nat)
-        @no(gc, panic, abort, diverge)
-        -> new !<Super::Region, Super::AllocErr> {
+    pub fn create(capacity |> Nat) -> new !<Super::Region, Super::AllocErr> {
         if capacity == 0 {
             return Err(Super::AllocErr::ZeroLength)
         }
@@ -156,9 +160,7 @@ pub sub Arena {
     }
 
     -- Allocates a zero-GC bump arena with `capacity > 0` bytes, exiting with status `12` on OOM.
-    pub fn create_or_exit(capacity |> Positive)
-        @io @no(gc, panic, abort, diverge)
-        -> Super::Region {
+    pub fn create_or_exit(capacity |> Positive) @io -> Super::Region {
         let h = raw_new(capacity)
         if h == 0 {
             Super::exit(12)
@@ -167,52 +169,61 @@ pub sub Arena {
     }
 
     -- Resets the bump cursor of `arena` back to `0` in `O(1)`.
-    pub fn reset(mut arena: Super::Region) @no(gc, panic, abort, diverge) -> () {
+    pub fn reset(mut arena: Super::Region) -> () {
         raw_reset(arena._)
     }
 
     -- Returns the number of bytes currently used in `arena`.
-    pub fn used(ref arena: Super::Region) @no(gc, panic, abort, diverge) -> int |> Nat {
+    pub fn used(ref arena: Super::Region) -> |> Nat {
         raw_used(arena._)
     }
 
     -- Returns the total byte capacity of `arena`.
-    pub fn cap(ref arena: Super::Region) @no(gc, panic, abort, diverge) -> int |> Nat {
+    pub fn cap(ref arena: Super::Region) -> |> Nat {
         raw_cap(arena._)
     }
 
     -- Consumes and frees `arena`, returning its backing memory to the host allocator.
-    pub fn free(arena: Super::Region) @no(gc, panic, abort, diverge) -> () {
+    pub fn free(arena: Super::Region) -> () {
         let Super::Region::(h) = arena
         raw_free(h)
     }
+
+    -- Runs `action` with `arena` installed as the active lexical bump allocator.
+    -- Standard `[]T` arrays and flat composites allocated inside `action` bump-allocate
+    -- directly from `arena` without touching the GC heap and are bulk-reclaimed in `O(1)`
+    -- on scope exit or unwind. Supports zero-indent `with Sys::Arena::scope(mut arena)`.
+    pub fn scope<T |> Meta::FlatTarget, @E: fn>(
+        mut arena: Super::Region,
+        via action: fn() @E & -> T,
+    ) @E -> T
 }
 
 -- Pure fixed-width wrapping, saturating, rotation, and bit-counting operations.
-pub sub Bits {
+pub sub Bits @no(all) {
     use std/core::(U16, U32)
 
     -- Counts leading zero bits in the 32-bit unsigned value `x`.
-    pub fn clz_u32(x |> U32) @no(gc, panic, abort, diverge) -> int |> 0..=32
+    pub fn clz_u32(x |> U32) -> |> 0..=32
 
     -- Counts trailing zero bits in the 32-bit unsigned value `x`.
-    pub fn ctz_u32(x |> U32) @no(gc, panic, abort, diverge) -> int |> 0..=32
+    pub fn ctz_u32(x |> U32) -> |> 0..=32
 
     -- Counts set (`1`) bits in the 32-bit unsigned value `x`.
-    pub fn popcount_u32(x |> U32) @no(gc, panic, abort, diverge) -> int |> 0..=32
+    pub fn popcount_u32(x |> U32) -> |> 0..=32
 
     -- Computes `(a + b) mod 2^32`.
-    pub fn wrapping_add_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn wrapping_add_u32(a |> U32, b |> U32) -> |> U32 {
         (a + b) & 0xFFFFFFFF
     }
 
     -- Computes `(a - b) mod 2^32`.
-    pub fn wrapping_sub_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn wrapping_sub_u32(a |> U32, b |> U32) -> |> U32 {
         (a - b + 0x100000000) & 0xFFFFFFFF
     }
 
     -- Computes `(a * b) mod 2^32` without overflowing 63-bit `SmallInt`.
-    pub fn wrapping_mul_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn wrapping_mul_u32(a |> U32, b |> U32) -> |> U32 {
         let a_lo = a & 0xFFFF
         let a_hi = a >> 16
         let b_lo = b & 0xFFFF
@@ -222,18 +233,18 @@ pub sub Bits {
     }
 
     -- Computes `min(a + b, 0xFFFFFFFF)`.
-    pub fn saturating_add_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn saturating_add_u32(a |> U32, b |> U32) -> |> U32 {
         let s = a + b
         if s > 0xFFFFFFFF { 0xFFFFFFFF } else { s }
     }
 
     -- Computes `max(a - b, 0)`.
-    pub fn saturating_sub_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn saturating_sub_u32(a |> U32, b |> U32) -> |> U32 {
         if a > b { a - b } else { 0 }
     }
 
     -- Rotates the 32-bit unsigned value `x` left by `n` bits (`0 <= n < 32`).
-    pub fn rotl_u32(x |> U32, n |> 0..32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn rotl_u32(x |> U32, n |> 0..32) -> |> U32 {
         if n == 0 {
             return x
         }
@@ -245,7 +256,7 @@ pub sub Bits {
     }
 
     -- Rotates the 32-bit unsigned value `x` right by `n` bits (`0 <= n < 32`).
-    pub fn rotr_u32(x |> U32, n |> 0..32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn rotr_u32(x |> U32, n |> 0..32) -> |> U32 {
         if n == 0 {
             return x
         }
@@ -257,14 +268,14 @@ pub sub Bits {
     }
 
     -- Reverses the byte order of the 16-bit unsigned value `x`.
-    pub fn bswap_u16(x |> U16) @no(gc, panic, abort, diverge) -> int |> U16 {
+    pub fn bswap_u16(x |> U16) -> |> U16 {
         let lo = x & 0xFF
         let hi = (x >> 8) & 0xFF
         (lo << 8) | hi
     }
 
     -- Reverses the byte order of the 32-bit unsigned value `x`.
-    pub fn bswap_u32(x |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn bswap_u32(x |> U32) -> |> U32 {
         let b0 = x & 0xFF
         let b1 = (x >> 8) & 0xFF
         let b2 = (x >> 16) & 0xFF
@@ -274,70 +285,43 @@ pub sub Bits {
 }
 
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
-pub sub Endian {
+pub sub Endian @no(all) {
     use std/core::(Len, Nat, U8, U16, U32)
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_be(
-        via buf: []U8,
-        off |> 0..=(Len<buf> - 2),
-    ) @no(gc, panic, abort, diverge) -> int |> U16 {
+    pub fn read_u16_be(via buf: []U8, off |> 0..=(Len<buf> - 2)) -> |> U16 {
         (buf[off] << 8) | buf[off + 1]
     }
 
     -- Reads a little-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_le(
-        via buf: []U8,
-        off |> 0..=(Len<buf> - 2),
-    ) @no(gc, panic, abort, diverge) -> int |> U16 {
+    pub fn read_u16_le(via buf: []U8, off |> 0..=(Len<buf> - 2)) -> |> U16 {
         buf[off] | (buf[off + 1] << 8)
     }
 
     -- Reads a big-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_be(
-        via buf: []U8,
-        off |> 0..=(Len<buf> - 4),
-    ) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn read_u32_be(via buf: []U8, off |> 0..=(Len<buf> - 4)) -> |> U32 {
         (buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]
     }
 
     -- Reads a little-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_le(
-        via buf: []U8,
-        off |> 0..=(Len<buf> - 4),
-    ) @no(gc, panic, abort, diverge) -> int |> U32 {
+    pub fn read_u32_le(via buf: []U8, off |> 0..=(Len<buf> - 4)) -> |> U32 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)
     }
 
     -- Writes a big-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_be(
-        n |> Nat,
-        mut buf: [n]U8,
-        off |> 0..=(n - 2),
-        val |> U16,
-    ) @no(gc, panic, abort, diverge) -> () {
+    pub fn write_u16_be(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 2), val |> U16) -> () {
         buf[off] = (val >> 8) & 0xFF
         buf[off + 1] = val & 0xFF
     }
 
     -- Writes a little-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_le(
-        n |> Nat,
-        mut buf: [n]U8,
-        off |> 0..=(n - 2),
-        val |> U16,
-    ) @no(gc, panic, abort, diverge) -> () {
+    pub fn write_u16_le(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 2), val |> U16) -> () {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
     }
 
     -- Writes a big-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_be(
-        n |> Nat,
-        mut buf: [n]U8,
-        off |> 0..=(n - 4),
-        val |> U32,
-    ) @no(gc, panic, abort, diverge) -> () {
+    pub fn write_u32_be(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 4), val |> U32) -> () {
         buf[off] = (val >> 24) & 0xFF
         buf[off + 1] = (val >> 16) & 0xFF
         buf[off + 2] = (val >> 8) & 0xFF
@@ -345,12 +329,7 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_le(
-        n |> Nat,
-        mut buf: [n]U8,
-        off |> 0..=(n - 4),
-        val |> U32,
-    ) @no(gc, panic, abort, diverge) -> () {
+    pub fn write_u32_le(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 4), val |> U32) -> () {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
         buf[off + 2] = (val >> 16) & 0xFF
@@ -359,10 +338,10 @@ pub sub Endian {
 }
 
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
-pub sub Fmt {
+pub sub Fmt @no(all) {
     use std/core::(U8, U32)
 
-    fn count_digits_u32(x |> U32) @no(gc, panic, abort, diverge) -> int |> 1..=10 {
+    fn count_digits_u32(x |> U32) -> |> 1..=10 {
         recur x as v, 1 as d
         where
             0 <= v && v <= 0xFFFFFFFF && 1 <= d && d <= 10
@@ -378,10 +357,7 @@ pub sub Fmt {
 
     -- Formats `x` in base 10 into `dst[0..count]` and returns the number of ASCII bytes written,
     -- or `-1` if `dst` does not have enough capacity.
-    pub fn u32_into_buf(
-        mut dst: Super::Buffer<U8>,
-        x |> U32,
-    ) @no(gc, panic, abort, diverge) -> int |> -1..=10 {
+    pub fn u32_into_buf(mut dst: Super::Buffer<U8>, x |> U32) -> |> -1..=10 {
         let cap = Super::Buf::len(ref dst)
         if cap == 0 {
             return -1
@@ -417,56 +393,62 @@ pub sub Fmt {
         ref buf: Super::Buffer<U8>,
         off |> Super::Size,
         count |> Super::Size,
-    ) @no(gc, panic, abort, diverge) -> int |> -1..=4294967295 {
+    ) -> |> -1..=4294967295 {
         let total = Super::Buf::len(ref buf)
-        if count == 0 || off > total {
+        if count == 0 || off >= total {
             return -1
         }
         if count > total - off {
             return -1
         }
-        recur 0..count as i, off as idx, 0 as acc
+        let max_idx = total - 1
+        recur off as idx, count as rem, 0 as acc
         where
-            idx == off + i && 0 <= idx && idx <= total && 0 <= acc && acc <= 0xFFFFFFFF
+            0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= 0xFFFFFFFF
+            recur(rem)
         {
-            let b = Super::Buf::get_or(ref buf, idx, 0)
-            if !in(b, 48..=57) {
-                -1
-            } else {
-                let next = acc * 10 + (b - 48)
-                if next > 0xFFFFFFFF {
-                    -1
-                } else {
-                    recur(i + 1, idx + 1, next)
+            match {
+                rem == 0 -> acc
+                idx > max_idx -> -1
+                _ -> {
+                    let b = Super::Buf::get_or(ref buf, idx, 0)
+                    if !in(b, 48..=57) {
+                        -1
+                    } else {
+                        let next = acc * 10 + (b - 48)
+                        if next > 0xFFFFFFFF {
+                            -1
+                        } else {
+                            recur(idx + 1, rem - 1, next)
+                        }
+                    }
                 }
             }
-        } else {
-            acc
         }
     }
 }
 
 -- Zero-GC file-descriptor I/O primitives.
-pub sub Io {
+pub sub Io @no(Eff::Runtime) {
     use std/core::(I32, I64, U8)
 
-    fn raw_write_byte(fd |> I32, byte |> U8) @io @no(gc, panic, abort, diverge) -> int |> I64
+    fn raw_write_byte(fd |> I32, byte |> U8) @io -> |> I64
     fn raw_write_buf(
         fd |> I32,
         handle |> I64,
         off |> Super::Size,
         count |> Super::Size,
-    ) @io @no(gc, panic, abort, diverge) -> int |> I64
+    ) @io -> |> I64
     fn raw_read_buf(
         fd |> I32,
         handle |> I64,
         off |> Super::Size,
         count |> Super::Size,
-    ) @io @no(gc, panic, abort, diverge) -> int |> I64
+    ) @io -> |> I64
 
     -- Writes a single byte `byte` to `fd` (`1` = stdout, `2` = stderr).
     -- Returns `1` on success or a negative OS error code.
-    pub fn write_byte(fd |> I32, byte |> U8) @io @no(gc, panic, abort, diverge) -> int |> I64 {
+    pub fn write_byte(fd |> I32, byte |> U8) @io -> |> I64 {
         raw_write_byte(fd, byte)
     }
 
@@ -477,7 +459,7 @@ pub sub Io {
         ref buf: Super::Buffer<U8>,
         off |> Super::Size,
         count |> Super::Size,
-    ) @io @no(gc, panic, abort, diverge) -> int |> I64 {
+    ) @io -> |> I64 {
         raw_write_buf(fd, buf._, off, count)
     }
 
@@ -488,7 +470,7 @@ pub sub Io {
         mut buf: Super::Buffer<U8>,
         off |> Super::Size,
         count |> Super::Size,
-    ) @io @no(gc, panic, abort, diverge) -> int |> I64 {
+    ) @io -> |> I64 {
         raw_read_buf(fd, buf._, off, count)
     }
 }

@@ -642,10 +642,25 @@ impl Checker<'_> {
             }
         }
         env.flags.mode_scope = enclosing;
-        let effect_row = self.effect_row_from_paths(env, &signature.obligations.effects);
+        let allow_explicit_behaviors = named && env.ctx.phase == Phase::Runtime;
+        let (effect_row, explicit_behavior_spans, _) = self.expand_effect_paths(
+            env,
+            &signature.obligations.effects,
+            false,
+            allow_explicit_behaviors,
+        );
+        let (forbid_row, forbid_behavior_spans, forbid_all_span) =
+            self.expand_effect_paths(env, &signature.obligations.forbids, true, true);
         let effects = effect_row.concrete;
         let effect_vars = effect_row.vars;
         let effect_infers = effect_row.infers;
+        let explicit_behaviors: Vec<_> = explicit_behavior_spans
+            .into_iter()
+            .map(|(b, _)| b)
+            .collect();
+        let forbid_behaviors: Vec<_> = forbid_behavior_spans.into_iter().map(|(b, _)| b).collect();
+        let forbid_effects = forbid_row.concrete;
+        let forbid_all_effects = forbid_all_span.is_some();
         let state = self.state_clauses_from_obligations(env, &signature.obligations);
         if !named && signature.is_ctl && env.ctx.phase != Phase::Runtime && !env.flags.shadow {
             self.error(
@@ -671,6 +686,16 @@ impl Checker<'_> {
                 "let type cannot carry a new or ^mut return mode",
             );
         }
+        let open_effects = signature.obligations.open_effects || effect_row.open;
+        let direct_open_effects =
+            signature.obligations.direct_open_effects || effect_row.direct_open;
+        if forbid_all_effects && (open_effects || direct_open_effects) {
+            self.error(
+                Code::E0628,
+                forbid_all_span.unwrap_or(signature.arrow_span),
+                "conflicting '@no(all)' with open effect clause",
+            );
+        }
         let callable = Callable {
             is_ctl: !named && signature.is_ctl,
             parameters: params,
@@ -679,10 +704,12 @@ impl Checker<'_> {
             effects,
             effect_vars,
             effect_infers,
-            open_effects: signature.obligations.open_effects || effect_row.open,
-            direct_open_effects: signature.obligations.direct_open_effects
-                || effect_row.direct_open,
-            forbid_behaviors: signature.obligations.forbid_behaviors.clone(),
+            open_effects,
+            direct_open_effects,
+            forbid_behaviors,
+            forbid_effects,
+            forbid_all_effects,
+            explicit_behaviors,
             state,
             open_state: signature.obligations.open_state,
             preconditions,

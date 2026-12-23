@@ -6,6 +6,7 @@ use super::{BLOCK_SIZE, FIRST_USABLE_OFFSET};
 
 use crate::map::{RtMap, RtStr};
 
+pub(crate) use lang_abi::heap::FLAG_NON_GC;
 pub(crate) use lang_abi::value::{TAG_ERR, TAG_NONE, TAG_OK, TAG_SET, TAG_SOME};
 pub use lang_abi::{
     heap::{
@@ -196,10 +197,43 @@ impl<T> GcRawVec<T> {
     }
 
     pub(crate) fn push(&mut self, value: T) {
+        if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
+            let owner = self.header.next.cast::<lang_rt_nogc::SysArenaHeader>();
+            if self.len == self.cap {
+                let new_cap = self.cap.saturating_mul(2).max(4);
+                let byte_size = new_cap * std::mem::size_of::<T>();
+                let align = std::mem::align_of::<T>().max(8);
+                // SAFETY: `owner` is the live owning bump arena of this `FLAG_ARENA` array.
+                let new_ptr = unsafe { lang_rt_nogc::arena_alloc_aligned(owner, byte_size, align) }
+                    .cast::<T>();
+                if self.len > 0 {
+                    // SAFETY: `self.ptr` holds `self.len` initialized elements; `new_ptr` does not overlap.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(self.ptr, new_ptr, self.len);
+                    }
+                }
+                self.ptr = new_ptr;
+                self.cap = new_cap;
+            }
+            // SAFETY: `self.len < self.cap` and `self.ptr` is valid for `self.cap` elements.
+            unsafe {
+                self.ptr.add(self.len).write(value);
+            }
+            self.len += 1;
+            return;
+        }
         self.with_vec(|v| v.push(value));
     }
 
     pub(crate) fn pop(&mut self) -> Option<T> {
+        if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
+            if self.len == 0 {
+                return None;
+            }
+            self.len -= 1;
+            // SAFETY: `self.len` was in bounds before decrementing.
+            return Some(unsafe { self.ptr.add(self.len).read() });
+        }
         self.with_vec(Vec::pop)
     }
 

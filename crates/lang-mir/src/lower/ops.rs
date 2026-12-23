@@ -30,12 +30,13 @@ impl Builder<'_, '_> {
             TirExpr::Index { base, index } => {
                 let is_f64_arr = self.is_f64_array_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
+                let proved = self.global.typed.proofs.proved_ops.contains(&node.span);
                 let base_reg = self.expr(*base)?;
                 let idx_reg = self.expr(*index)?;
                 if is_f64_arr {
-                    Destination::FloatArrayElement(base_reg, idx_reg)
+                    Destination::FloatArrayElement(base_reg, idx_reg, proved)
                 } else if is_arr {
-                    Destination::ArrayElement(base_reg, idx_reg)
+                    Destination::ArrayElement(base_reg, idx_reg, proved)
                 } else {
                     Destination::Object(base_reg, idx_reg)
                 }
@@ -55,12 +56,22 @@ impl Builder<'_, '_> {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     self.runtime(RuntimeOp::RecordGet, vec![base, idx])
                 }
-                Destination::FloatArrayElement(base, idx) => {
-                    let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![base, idx]);
+                Destination::FloatArrayElement(base, idx, proved) => {
+                    let op = if proved {
+                        RuntimeOp::F64ArrayGetProved
+                    } else {
+                        RuntimeOp::F64ArrayGet
+                    };
+                    let raw = self.runtime(op, vec![base, idx]);
                     self.instruction(Instruction::BoxF64(raw))
                 }
-                Destination::ArrayElement(base, idx) => {
-                    self.runtime(RuntimeOp::ArrayGet, vec![base, idx])
+                Destination::ArrayElement(base, idx, proved) => {
+                    let op = if proved {
+                        RuntimeOp::ArrayGetProved
+                    } else {
+                        RuntimeOp::ArrayGet
+                    };
+                    self.runtime(op, vec![base, idx])
                 }
                 Destination::Object(base, key) => self.runtime(RuntimeOp::Load, vec![base, key]),
             }),
@@ -118,12 +129,22 @@ impl Builder<'_, '_> {
                 let idx = self.instruction(Instruction::RawU64(slot as u64));
                 self.runtime(RuntimeOp::RecordSet, vec![base, idx, right]);
             }
-            Destination::FloatArrayElement(base, idx) => {
+            Destination::FloatArrayElement(base, idx, proved) => {
                 let raw = self.instruction(Instruction::UnboxF64(right));
-                self.runtime(RuntimeOp::F64ArraySet, vec![base, idx, raw]);
+                let op = if proved {
+                    RuntimeOp::F64ArraySetProved
+                } else {
+                    RuntimeOp::F64ArraySet
+                };
+                self.runtime(op, vec![base, idx, raw]);
             }
-            Destination::ArrayElement(base, idx) => {
-                self.runtime(RuntimeOp::ArraySet, vec![base, idx, right]);
+            Destination::ArrayElement(base, idx, proved) => {
+                let op = if proved {
+                    RuntimeOp::ArraySetProved
+                } else {
+                    RuntimeOp::ArraySet
+                };
+                self.runtime(op, vec![base, idx, right]);
             }
             Destination::Object(base, key) => {
                 self.runtime(RuntimeOp::Store, vec![base, key, right]);
@@ -351,14 +372,25 @@ impl Builder<'_, '_> {
         safe: bool,
         is_f64_arr: bool,
         is_arr: bool,
+        proved: bool,
     ) -> Result<Register> {
         let key = self.expr(index)?;
         if !safe && is_f64_arr {
-            let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![base, key]);
+            let op = if proved {
+                RuntimeOp::F64ArrayGetProved
+            } else {
+                RuntimeOp::F64ArrayGet
+            };
+            let raw = self.runtime(op, vec![base, key]);
             return Ok(self.instruction(Instruction::BoxF64(raw)));
         }
         if !safe && is_arr {
-            return Ok(self.runtime(RuntimeOp::ArrayGet, vec![base, key]));
+            let op = if proved {
+                RuntimeOp::ArrayGetProved
+            } else {
+                RuntimeOp::ArrayGet
+            };
+            return Ok(self.runtime(op, vec![base, key]));
         }
         Ok(self.runtime(
             if safe {
@@ -422,10 +454,11 @@ impl Builder<'_, '_> {
                     safe,
                     index,
                     ty: step_ty,
-                    ..
+                    span: step_span,
                 } => {
                     let is_f64_arr = !*safe && self.is_f64_array_ty(receiver);
                     let is_arr = !*safe && self.is_generic_array_ty(receiver);
+                    let proved = !*safe && self.global.typed.proofs.proved_ops.contains(step_span);
                     if *safe {
                         if receiver
                             .is_some_and(|ty| self.concrete(ty).is_option(&self.global.typed.hir))
@@ -435,7 +468,7 @@ impl Builder<'_, '_> {
                             last_was_safe_index_on_non_option = true;
                         }
                     }
-                    value = self.index_elem(value, *index, *safe, is_f64_arr, is_arr)?;
+                    value = self.index_elem(value, *index, *safe, is_f64_arr, is_arr, proved)?;
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
                     }
@@ -567,7 +600,7 @@ impl Builder<'_, '_> {
 enum Destination {
     Local(lang_hir::DefinitionId),
     RecordField(Register, usize, bool),
-    FloatArrayElement(Register, Register),
-    ArrayElement(Register, Register),
+    FloatArrayElement(Register, Register, bool),
+    ArrayElement(Register, Register, bool),
     Object(Register, Register),
 }

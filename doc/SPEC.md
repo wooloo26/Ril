@@ -166,11 +166,12 @@ fn connect_port(raw: str) -> new !<int, str> {
 2. **Defects (`panic` / `Testing::assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
 3. **Observational purity**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable `&return(x)` clauses add no state effect; `never` denotes computations that never complete normally.
 4. **Implicit behavioral analysis (`@gc`, `@panic`, `@abort`, `@diverge`) and `@no(...)` contracts**: Interprocedural analysis infers four implicit behavioral properties without requiring source-level coloring on ordinary functions:
-   - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may promote to `BigInt`, dynamic closure/slice/string/bytes allocations, or `ctl` stack suspension. Flat zero-GC layouts (`Meta::is_flat`) — scalar values, pure-tag sums, non-recursive flat `let type`s, constant-length flat arrays (`[in(let _, 0..256) -> 0]`), and concrete flat `Option`/`Result` types — remain orthogonal to `SharedObject` (`-> new`) so generic code stays uncolored.
+   - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may promote to `BigInt` (outside 63-bit `SmallInt` bounds), dynamic closure/slice/string/bytes allocations, or `ctl` stack suspension. Flat zero-GC layouts (`Meta::is_flat`), non-escaping local `[]T` arrays over immediate scalars (freed deterministically at scope exit), and flat allocations inside lexical `with Sys::Arena::scope(mut arena)` bump regions do not trigger `@gc` and remain orthogonal to `SharedObject` (`-> new`) so generic code stays uncolored.
    - `@panic`: reachable runtime panics.
    - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; `E0627` statically eliminates user `defer` panics).
    - `@diverge`: potential non-termination via `recur` loops or recursion not proved terminating by `where recur(...)` or automatic size-change termination (SCT), unknown indirect calls, or blocking host operations.
-   - **Opt-in negative contracts (`@no(...)`)**: Any function, `decl` item, `eff` op, callable type, or closure may declare `@no(gc, panic, abort, diverge)` (any non-empty subset without duplicates, `E0120`) in its `@` effect slot. Violating a declared `@no(...)` contract — or violating the implicit `@no(gc)` requirement on entrypoints/exports of a `runtime = "nogc"` package (native-only; links the standalone GC-free runtime without Immix, `BigInt`, or `corosensei`) — fails `E0628` with the shortest behavioral witness path. Higher-order functions and `eff` handlers are checked at concrete call/`with` sites without function coloring.
+   - **Transparent effect aliases (`eff Alias<...> = E1 | E2`) & `std/core::Eff`**: Effect aliases compose arbitrary user effects, `@io`, and implicit behaviors (`gc`, `panic`, `abort`, `diverge`) and expand transparently in both positive (`@Alias`) and negative (`@no(Alias)`) slots; cyclic aliases fail `E0313`. The prelude exports `Eff::Trap` (`panic | abort | diverge`) and `Eff::Runtime` (`gc | panic | abort | diverge`).
+   - **Opt-in negative contracts (`@no(...)`) and explicit behavior emphasis**: Any function, `eff` op, callable type, closure, or `sub` namespace (`sub Name @no(...)`, monotonically inherited by runtime members) may declare `@no(...)` over implicit behaviors, `io`, user effects, effect aliases, or `all` (forbidding all implicit behaviors and effects; invalid labels fail `E0620`; `decl` forbids `@no(...)`). Open callable effect bounds admit exclusions (`@ @no(io, gc)`). Named runtime functions may also explicitly annotate `@gc`/`@panic`/`@abort`/`@diverge` for emphasis (subject to `E0626` minimality and `E0628` contradiction checks; flagged by default-`Deny` lint `explicit_implicit_behavior`). Violating any declared `@no(...)` contract — or violating the implicit `@no(gc)` requirement on entrypoints/exports of a `runtime = "nogc"` package (native-only; links the standalone GC-free runtime without Immix, `BigInt`, or `corosensei`) — fails `E0628` with the shortest behavioral witness path. Higher-order functions and `eff` handlers are checked at concrete call/`with` sites without function coloring.
 
 ### Runtime Failure Conditions
 
@@ -2779,15 +2780,19 @@ Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block
 ```ebnf
 EffectDecl         ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericParams ]
                        "{" [ EffectMemberList ] "}"
+EffectAliasDecl    ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericParams ]
+                       "=" EffectAtom { "|" EffectAtom }
+EffectAtom         ::= SystemEffect | BehaviorName | EffectIdentifier
 EffectMemberList   ::= EffectMember { Separator EffectMember } [ Separator ]
 EffectMember       ::= EffectSpread | EffectOpDecl
 EffectSpread       ::= ".." TypeReference
 EffectOpDecl       ::= { MetaAttr } ( "fn" | "ctl" ) ValueName "(" [ ParameterTypeList ] ")" [ StateAnnot ] "->" ReturnType [ SignatureWhereClause ]
-EffectAnnot          ::= EffectClause { EffectClause }
-EffectClause         ::= "@" "(" ")" | "@" ( SystemEffect | ForbidBehaviorClause | EffectIdentifier )
-ForbidBehaviorClause ::= "no" "(" BehaviorName { "," BehaviorName } [ "," ] ")"
-BehaviorName         ::= "gc" | "panic" | "abort" | "diverge"
-SystemEffect         ::= "io"
+EffectAnnot        ::= EffectClause { EffectClause }
+EffectClause       ::= "@" "(" ")" | "@" ( SystemEffect | BehaviorName | ForbidClause | EffectIdentifier )
+ForbidClause       ::= "no" "(" ForbidAtom { "," ForbidAtom } [ "," ] ")"
+ForbidAtom         ::= "all" | SystemEffect | BehaviorName | EffectIdentifier
+BehaviorName       ::= "gc" | "panic" | "abort" | "diverge"
+SystemEffect       ::= "io"
 EffectIdentifier   ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ]
 EffectOperationRef ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ] "::" ValueName
 WithStatement      ::= "with" ( HandlerArm | Expression )
@@ -3478,12 +3483,12 @@ SourceFile ::= ModuleFile
 ModuleFile ::= { ModuleItem Separator } [ ModuleItem ] EOF
 ModuleItem ::= UseDecl | SubDecl | DeclBlock | FunctionDecl | MetaFnDecl | MetaLetDecl
              | LetDecl | TypeDecl | NominalTypeDecl
-             | SumTypeDecl | EffectDecl
+             | SumTypeDecl | EffectDecl | EffectAliasDecl
 DeclBlock  ::= { MetaAttr } "decl" TargetPath "{" { DeclFnItem Separator } [ DeclFnItem ] "}"
 TargetPath ::= SnakeCase { "/" SnakeCase }
 DeclFnItem ::= { MetaAttr } [ Visibility ] "fn" ValueName "(" [ ParameterList ] ")" ReturnSpec
                [ SignatureWhereClause ]
-SubDecl    ::= { MetaAttr } [ Visibility ] "sub" PascalCase "{" { SubItem Separator } [ SubItem ] "}"
+SubDecl    ::= { MetaAttr } [ Visibility ] "sub" PascalCase [ "@" ForbidClause ] "{" { SubItem Separator } [ SubItem ] "}"
 SubItem    ::= ModuleItem
 Visibility ::= "pub" | "pkg"
 ```
@@ -3564,10 +3569,10 @@ Target-scoped `decl <TargetPath> { ... }` blocks declare foreign host functions 
 ### Prelude Scope
 
 The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. This specification defines only the language-coupled bindings below; full standard-library APIs are documented directly in `std/*.ril`:
-- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
+- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64`, `I8`–`I64`, `UnicodeScalar`), `@io`, and the `Eff` effect-alias namespace (`Eff::Trap`, `Eff::Runtime`).
 - **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::unwind`, the five irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), polymorphic `In`, and the `Meta` static-introspection namespace.
-- **Prelude-reexported modules**: `Core`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Ctl` and `Range` from `std/core`).
-- **Opt-in standard library (`std/*`)**: Host/capability modules (`ffi`, `sys`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or in-memory test doubles, plus `std/sys` providing zero-GC linear `Buffer`/`Region` handles, `Bits`, `Endian`, `Fmt`, and raw fd `Io`) and pure utility/testing modules (`cli`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
+- **Prelude-reexported modules**: `Core`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Ctl`, `Eff`, and `Range` from `std/core`).
+- **Opt-in standard library (`std/*`)**: Host/capability modules (`ffi`, `sys`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or in-memory test doubles, plus `std/sys` providing zero-GC linear packed `Buffer`/`Region` handles, lexical `Sys::Arena::scope`, `Bits`, `Endian`, `Fmt`, and zero-copy raw fd `Io`) and pure utility/testing modules (`cli`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
 
 #### Built-in Foundational Operations
 
@@ -3778,7 +3783,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0625`** | [`UnconsumedLinearValueError`](#mandatory-inspection-of-fallible-results-and-must-consume-linear-values); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Must-consume `linear` value or `ctl` continuation is not explicitly consumed, or wrapped behind `sub`/`pkg` without `linear`. |
 | **`E0626`** | [`UnusedEffectError`](#effect-declarations-and-handlers) | Named function declares an `@Eff` effect that its body never exercises. |
 | **`E0627`** | [`DeferPanicProhibitedError`](#deferred-cleanup-statements-defer) | Operation that may panic occurs inside a `defer` cleanup block. |
-| **`E0628`** | [`ForbiddenBehaviorViolationError`](#failure-model-and-purity) | Function, closure, handler, or `runtime = "nogc"` entrypoint violates an explicit or package-level `@no(gc | panic | abort | diverge)` contract. |
+| **`E0628`** | [`ForbiddenBehaviorViolationError`](#failure-model-and-purity) | Function, closure, handler, `sub @no(...)` member, or `runtime = "nogc"` entrypoint violates a declared or package-level `@no(...)` contract. |
 
 ### Declaration Contexts, Control Flow, and Fallible Values
 

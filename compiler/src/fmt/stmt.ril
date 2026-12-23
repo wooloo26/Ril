@@ -112,6 +112,7 @@ pkg fn append_where_clause(
     via helpers: []StmtId,
     via proofs: []WhereProof,
     end_limit: int,
+    inline_brace_sep: bool = false,
 ) @Fmt -> () {
     if len(helpers) == 0 && len(proofs) == 0 {
         return ()
@@ -138,7 +139,6 @@ pkg fn append_where_clause(
     if had_lw {
         Array::push(mut parts, leading_where)
     }
-    Array::push(mut parts, Context::text("where"))
 
     let mut body_parts: []DocId = []
     var prev_end: ?int = None
@@ -202,10 +202,15 @@ pkg fn append_where_clause(
         Array::push(mut body_parts, Context::hard_line())
         Array::push(mut body_parts, dangling)
     }
-    let hl = Context::hard_line()
     let items_doc = Context::concat(ref body_parts)
-    let block_where = Context::concat([hl, items_doc])
-    Array::push(mut parts, Context::indent(block_where))
+    let block_where = Context::indent_concat([Context::line(), items_doc])
+    let kw = Context::text("where")
+    if inline_brace_sep {
+        let sep = Context::if_break(Context::hard_line(), Context::text(" "))
+        Array::push(mut parts, Context::group_concat([kw, block_where, sep]))
+    } else {
+        Array::push(mut parts, Context::group_concat([kw, block_where]))
+    }
 }
 
 pkg fn append_where_helpers(
@@ -224,10 +229,10 @@ pkg fn append_where_helpers(
     if had_lw {
         Array::push(mut parts, leading_w)
     }
-    Array::push(mut parts, Context::text("where"))
-    let hl = Context::hard_line()
+    let kw = Context::text("where")
     let h_doc = print_stmt_list(helpers, container_end)
-    Array::push(mut parts, Context::indent_concat([hl, h_doc]))
+    let body = Context::indent_concat([Context::line(), h_doc])
+    Array::push(mut parts, Context::group_concat([kw, body]))
 }
 
 fn where_entry_span(entry: WhereEntry) -> Span {
@@ -287,7 +292,9 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
                 vis,
                 Decl::EffectSpec::(.{ name, generics, operations, spreads, stmt_span }),
             )
-        StmtKind::Sub(name, items) -> Decl::print_sub(vis, name, items, stmt_span)
+        StmtKind::EffectAlias(name, generics, items) ->
+            Decl::print_effect_alias(vis, name, generics, items, stmt_span)
+        StmtKind::Sub(name, forbids, items) -> Decl::print_sub(vis, name, forbids, items, stmt_span)
         StmtKind::Import(imp) -> print_import(vis, imp, stmt_span)
         StmtKind::Resource(res) -> print_resource(vis, res)
         StmtKind::Binding(binding) -> print_binding(vis, binding)

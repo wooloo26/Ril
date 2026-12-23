@@ -43,7 +43,108 @@ impl Checker<'_> {
             );
         }
         self.generic_env(&mut env, &function.generics);
-        let call = Arc::new(self.callable(&mut env, &function.signature, true));
+        let mut call_val = self.callable(&mut env, &function.signature, true);
+        let is_eff_op = self.hir.operation_effect(id).is_some();
+        // Inherit `@no(...)` contracts monotonically from enclosing `sub Name @no(...)` scopes
+        // for runtime functions (skipping `meta fn` and `eff` operation declarations).
+        if !function.is_meta && !is_eff_op {
+            let sub_chain = self.hir.enclosing_sub_stmts(def.scope);
+            for (decl_scope, sub_file, sub_stmt) in sub_chain {
+                let forbids = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
+                    StmtKind::Sub { forbids, .. } if !forbids.is_empty() => forbids.clone(),
+                    _ => continue,
+                };
+                let mut sub_env = Env::new(sub_file, decl_scope);
+                let (frow, fbs, fall) =
+                    self.expand_effect_paths(&mut sub_env, &forbids, true, true);
+                if fall.is_some() {
+                    call_val.forbid_all_effects = true;
+                }
+                for (b, _) in fbs {
+                    if !call_val.forbid_behaviors.contains(&b) {
+                        call_val.forbid_behaviors.push(b);
+                    }
+                }
+                for eff in frow.concrete {
+                    if !call_val.forbid_effects.contains(&eff) {
+                        call_val.forbid_effects.push(eff);
+                    }
+                }
+            }
+            call_val.forbid_effects.sort();
+            call_val.forbid_effects.dedup();
+            call_val.forbid_behaviors.sort();
+            call_val.forbid_behaviors.dedup();
+        }
+        // Check contradictions between declared positive effects/explicit behaviors and `@no(...)`.
+        if call_val.forbid_all_effects {
+            if !call_val.effects.is_empty()
+                || !call_val.effect_vars.is_empty()
+                || !call_val.explicit_behaviors.is_empty()
+            {
+                self.error(
+                    Code::E0628,
+                    function.name.span,
+                    "conflicting '@no(all)' with declared effect or behavior",
+                );
+            }
+        } else {
+            for eff in &call_val.effects {
+                let eff_leaves = self.expand_pure_spread_effect(eff);
+                let conflicts = call_val.forbid_effects.iter().any(|forbid| {
+                    eff_leaves.iter().any(|leaf| {
+                        self.effect_covers(forbid, leaf) || self.effect_covers(leaf, forbid)
+                    })
+                });
+                if conflicts {
+                    self.error(
+                        Code::E0628,
+                        function.name.span,
+                        format!("conflicting effect '@{eff}' with '@no(...)' contract"),
+                    );
+                }
+            }
+            for &b in &call_val.explicit_behaviors {
+                if call_val.forbids_behavior(b) {
+                    self.error(
+                        Code::E0628,
+                        function.name.span,
+                        format!(
+                            "conflicting explicit '@{}' with '@no({})'",
+                            b.as_str(),
+                            b.as_str()
+                        ),
+                    );
+                }
+            }
+        }
+        // If `main` used an effect alias, ensure all expanded concrete effects are allowed on `main`.
+        if function.name.value == "main"
+            && self.hir.file(file).kind == lang_syntax::parser::FileKind::Executable
+        {
+            for eff in &call_val.effects {
+                let is_io = eff == "io";
+                let is_allowed_async = self.hir.target.allows_async_entry()
+                    && self
+                        .effect_definition(eff)
+                        .is_some_and(|d| self.hir.is_ffi_async_effect(d));
+                if !is_io && !is_allowed_async {
+                    self.error(
+                        Code::E0612,
+                        function.name.span,
+                        "unhandled user-defined effect on executable entry point",
+                    );
+                }
+            }
+        }
+        if is_eff_op && !call_val.explicit_behaviors.is_empty() {
+            self.error(
+                Code::E0620,
+                function.name.span,
+                "effect operations cannot declare explicit implicit behaviors ('@gc', '@panic', '@abort', '@diverge')",
+            );
+        }
+        let call = Arc::new(call_val);
         if call.open_effects || call.direct_open_effects || call.open_state {
             self.error(
                 Code::E0547,
@@ -779,7 +880,7 @@ impl Checker<'_> {
                 return self.expr(env, *expr, None);
             }
             StmtKind::Function(fun) => self.function(env, fun),
-            StmtKind::Sub { name, items } => {
+            StmtKind::Sub { name, items, .. } => {
                 if let Some(id) = self.resolve(name.span)
                     && let DefinitionKind::Namespace(scope) = self.hir.definition(id).kind
                 {
@@ -1150,6 +1251,7 @@ impl Checker<'_> {
                     self.statement(env, operation, false);
                 }
             }
+            StmtKind::EffectAlias { .. } => {}
             StmtKind::Decl { items, .. } => {
                 for &decl_item in items {
                     self.check_decl_fn_item(env, decl_item);
@@ -1210,6 +1312,13 @@ impl Checker<'_> {
                 Code::E0547,
                 fun.name.span,
                 "open effect or state annotations are prohibited on decl functions",
+            );
+        }
+        if !obl.forbids.is_empty() {
+            self.error(
+                Code::E0620,
+                fun.name.span,
+                "`@no(...)` clauses are prohibited on decl functions",
             );
         }
 
@@ -1513,6 +1622,9 @@ impl Checker<'_> {
                         open_effects: residual_open.0,
                         direct_open_effects: residual_open.1,
                         forbid_behaviors: Vec::new(),
+                        forbid_effects: Vec::new(),
+                        forbid_all_effects: false,
+                        explicit_behaviors: Vec::new(),
                         state: Vec::new(),
                         open_state: false,
                         preconditions: k_preconditions,

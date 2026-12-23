@@ -132,6 +132,7 @@ impl Checker<'_> {
                     StmtKind::Function(_)
                     | StmtKind::Type(_)
                     | StmtKind::Effect { .. }
+                    | StmtKind::EffectAlias { .. }
                     | StmtKind::Sub { .. }
                     | StmtKind::Import(_)
                     | StmtKind::Resource(_)

@@ -212,15 +212,18 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let block = builder.create_block();
         builder.switch_to_block(block);
 
-        // Stack-allocate 32-byte zeroed `NogcRuntime` (aligned to 8 bytes).
+        // Stack-allocate zeroed `NogcRuntime` (aligned to 8 bytes) matching `lang_abi::layout::NOGC_RT_SIZE`.
+        let rt_size = lang_abi::layout::NOGC_RT_SIZE as u32;
         let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
             ir::StackSlotKind::ExplicitSlot,
-            32,
+            rt_size,
             3,
         ));
         let zero = builder.ins().iconst(types::I64, 0);
-        for off in [0i32, 8, 16, 24] {
+        let mut off = 0i32;
+        while (off as u32) < rt_size {
             builder.ins().stack_store(types::I64, zero, slot, off);
+            off += 8;
         }
         let rt = builder.ins().stack_addr(types::I64, slot, 0);
         let null = builder.ins().iconst(types::I64, TAG_UNIT);

@@ -52,8 +52,8 @@ crate::__define_runtime_functions! {
         rt.gc.int_i64(idx)
     }
     fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value { Value::boolean(a == b) }
-    fn lrt_sys_buf_alloc(_rt, count: Value, init: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_alloc(count.0, init.0))
+    fn lrt_sys_buf_alloc(_rt, count: Value, init: Value, elem_spec: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_alloc(count.0, init.0, elem_spec.0))
     }
     fn lrt_sys_buf_free(_rt, handle: Value) -> Value {
         Value(lang_rt_nogc::sys_buf_free(handle.0))
@@ -102,5 +102,76 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sys_exit(_rt, code: Value) -> Value {
         Value(lang_rt_nogc::sys_exit(code.0))
+    }
+    fn lrt_local_array_new(_rt) -> Value {
+        Value(lang_rt_nogc::local_array_new())
+    }
+    fn lrt_local_f64_array_new(_rt) -> Value {
+        Value(lang_rt_nogc::local_f64_array_new())
+    }
+    fn lrt_local_free(_rt, obj: Value) -> Value {
+        Value(lang_rt_nogc::local_free(obj.0))
+    }
+    fn lrt_arena_scope_enter(rt, arena: Value) -> Value {
+        // SAFETY: `rt.gc.active_arena` is a valid pointer-sized aligned field.
+        Value(unsafe {
+            lang_rt_nogc::arena_scope_enter(
+                (&raw mut rt.gc.active_arena).cast::<usize>(),
+                arena.0,
+            )
+        })
+    }
+    fn lrt_arena_scope_exit(rt, token: Value, ret_val: Value) -> Value {
+        let mut out = ret_val;
+        // SAFETY: `token` came from `lrt_arena_scope_enter` and is live until `arena_scope_abort`.
+        unsafe {
+            if let Some((src_arena, prev_active)) = lang_rt_nogc::arena_scope_peek(token.0)
+                && lang_rt_nogc::is_owned_by_arena(ret_val.0, src_arena)
+            {
+                if prev_active != 0 {
+                    out = Value(lang_rt_nogc::arena_evacuate_to_arena(
+                        ret_val.0,
+                        src_arena,
+                        prev_active as *mut lang_rt_nogc::SysArenaHeader,
+                    ));
+                } else {
+                    out = rt.gc.clone_graph(ret_val).unwrap_or(ret_val);
+                }
+            }
+            lang_rt_nogc::arena_scope_abort(
+                (&raw mut rt.gc.active_arena).cast::<usize>(),
+                token.0,
+            );
+        }
+        out
+    }
+    fn lrt_arena_scope_abort(rt, token: Value) -> Value {
+        // SAFETY: `token` came from `lrt_arena_scope_enter`.
+        Value(unsafe {
+            lang_rt_nogc::arena_scope_abort(
+                (&raw mut rt.gc.active_arena).cast::<usize>(),
+                token.0,
+            )
+        })
+    }
+    fn lrt_arena_array_new(rt) -> Value {
+        // SAFETY: `rt.gc.active_arena` is null or a live `SysArenaHeader`.
+        Value(unsafe { lang_rt_nogc::arena_array_new(rt.gc.active_arena as usize) })
+    }
+    fn lrt_arena_f64_array_new(rt) -> Value {
+        // SAFETY: `rt.gc.active_arena` is null or a live `SysArenaHeader`.
+        Value(unsafe { lang_rt_nogc::arena_f64_array_new(rt.gc.active_arena as usize) })
+    }
+    fn lrt_arena_record_new(rt, shape: u64, len: u64) -> Value {
+        // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
+        Value(unsafe { lang_rt_nogc::arena_record_new(rt.gc.active_arena as usize, shape, len) })
+    }
+    fn lrt_arena_tuple_new(rt, len: u64) -> Value {
+        // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
+        Value(unsafe { lang_rt_nogc::arena_tuple_new(rt.gc.active_arena as usize, len) })
+    }
+    fn lrt_arena_tag_new(rt, tag_id: u64, len: u64) -> Value {
+        // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
+        Value(unsafe { lang_rt_nogc::arena_tag_new(rt.gc.active_arena as usize, tag_id, len) })
     }
 }

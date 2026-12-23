@@ -180,6 +180,51 @@ impl Analyzer<'_> {
             {
                 self.error(Code::E0612, name, format!("unhandled @{effect}"));
             }
+            if sig.forbid_all_effects
+                || sig.forbid_effects.iter().any(|forbid| {
+                    self.program.effect_covers(forbid, effect)
+                        || self.program.effect_covers(effect, forbid)
+                })
+            {
+                self.error(
+                    Code::E0628,
+                    name,
+                    format!("function forbids `@{effect}` via `@no(...)` but exercises it"),
+                );
+            }
+        }
+        if (used_open_effect || used_direct_open_effect)
+            && (sig.forbid_all_effects || !sig.forbid_effects.is_empty())
+        {
+            if sig.forbid_all_effects {
+                self.error(
+                    Code::E0628,
+                    name,
+                    "open-effect callback invocation violates `@no(all)`",
+                );
+            } else {
+                for forbid in &sig.forbid_effects {
+                    let missing_forbid = sig.parameters.iter().any(|param| {
+                        param.ty.any_nested_callable(&|c| {
+                            (c.open_effects || c.direct_open_effects)
+                                && !(c.forbid_all_effects
+                                    || c.forbid_effects.iter().any(|af| {
+                                        self.program.effect_covers(af, forbid)
+                                            || self.program.effect_covers(forbid, af)
+                                    }))
+                        })
+                    });
+                    if missing_forbid {
+                        self.error(
+                            Code::E0628,
+                            name,
+                            format!(
+                                "open-effect callback parameter does not satisfy `@no({forbid})` required by enclosing function"
+                            ),
+                        );
+                    }
+                }
+            }
         }
         for effect in &sig.effects {
             if !summary

@@ -592,7 +592,7 @@ fn completion_item_for_resolution(typed: &TypedProgram, name: &str, res: Resolut
                     DefinitionKind::Sum(_) => 13,                                 // Enum
                     DefinitionKind::Variant(_) => 20,                             // EnumMember
                     DefinitionKind::Namespace(_) => 9,                            // Module
-                    DefinitionKind::Effect(_) => 23,                              // Event
+                    DefinitionKind::Effect(_) | DefinitionKind::EffectAlias => 23, // Event
                     DefinitionKind::Local => 6,                                   // Variable
                     DefinitionKind::Generic => 25,                                // TypeParameter
                 }
@@ -675,7 +675,7 @@ pub(crate) fn summarize_def_detail(typed: &TypedProgram, id: DefinitionId) -> Op
         )),
         DefinitionKind::Sum(_) => Some("sum type".into()),
         DefinitionKind::Type => Some("type".into()),
-        DefinitionKind::Effect(_) => Some("effect".into()),
+        DefinitionKind::Effect(_) | DefinitionKind::EffectAlias => Some("effect".into()),
         DefinitionKind::Namespace(_) => Some("sub module".into()),
         _ => None,
     }

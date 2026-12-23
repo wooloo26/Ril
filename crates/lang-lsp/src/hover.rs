@@ -303,7 +303,9 @@ pub(crate) fn render_definition_hover(
                 }
                 text
             }
-            StmtKind::Effect { .. } => format!("eff {}", def.name.value),
+            StmtKind::Effect { .. } | StmtKind::EffectAlias { .. } => {
+                format!("eff {}", def.name.value)
+            }
             StmtKind::Sub { .. } => format!("sub {}", def.name.value),
             _ => def.name.value.clone(),
         }

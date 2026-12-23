@@ -5,7 +5,6 @@
 
 use pkg/ast/ids::(
     ExprId,
-    ForbiddenBehavior,
     Mode,
     Name,
     RepVisibility,
@@ -331,8 +330,7 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
     let mut effect_spans: []Span = []
     var open_effects = false
     var direct_open_effects = false
-    let mut forbid_behaviors: []ForbiddenBehavior = []
-    let mut forbid_behavior_spans: []Span = []
+    let mut forbids: []Path = []
     let mut state: []StateClause = []
     var open_state = false
     recur @diverge {
@@ -349,64 +347,7 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
             }
             if State::text() == "no" && cur_tok.tight_left &&
                 cur_tok.kind == Kind::Ident(IdentKind::Value) {
-                let no_span = State::bump_span()
-                if !State::tight_text("(") {
-                    return Err(Diag::error(
-                        Code::E0120,
-                        Spans::join(at_span, no_span),
-                        "expected '(' after '@no', e.g. '@no(gc)'",
-                    ))
-                }
-                let _ = State::open_delim("(", ")", Layout::List)?
-                let items: [](ForbiddenBehavior, Span) = State::parse_list(")", \-> {
-                    let tok = State::current()
-                    if tok.kind != Kind::Ident(IdentKind::Value) {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            tok.span,
-                            "expected behavior name ('gc', 'panic', 'abort', or 'diverge') in '@no(...)'",
-                        ))
-                    }
-                    let txt = State::text()
-                    let sp = State::bump_span()
-                    let behavior = match txt {
-                        "gc" -> ForbiddenBehavior::Gc
-                        "panic" -> ForbiddenBehavior::Panic
-                        "abort" -> ForbiddenBehavior::Abort
-                        "diverge" -> ForbiddenBehavior::Diverge
-                        _ ->
-                            return Err(Diag::error(
-                                Code::E0120,
-                                sp,
-                                "unknown behavior '${txt}' in '@no(...)'; expected 'gc', 'panic', 'abort', or 'diverge'",
-                            ))
-                    }
-                    Ok(behavior, sp)
-                })?
-                if len(items) == 0 {
-                    return Err(Diag::error(
-                        Code::E0120,
-                        State::join_last(at_span),
-                        "empty '@no()' clause; expected one or more of 'gc', 'panic', 'abort', 'diverge'",
-                    ))
-                }
-                recur in(let (behavior, sp), items) {
-                    if Array::contains(ref forbid_behaviors, behavior) {
-                        let bname = match behavior {
-                            ForbiddenBehavior::Gc -> "gc"
-                            ForbiddenBehavior::Panic -> "panic"
-                            ForbiddenBehavior::Abort -> "abort"
-                            ForbiddenBehavior::Diverge -> "diverge"
-                        }
-                        return Err(Diag::error(
-                            Code::E0120,
-                            sp,
-                            "duplicate behavior '${bname}' in '@no(...)'",
-                        ))
-                    }
-                    Array::push(mut forbid_behaviors, behavior)
-                    Array::push(mut forbid_behavior_spans, sp)
-                }
+                parse_no_clause(at_span, mut forbids)?
                 recur()
             }
             if State::is_text("(") && cur_tok.tight_left {
@@ -489,8 +430,7 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
         effect_spans,
         open_effects,
         direct_open_effects,
-        forbid_behaviors,
-        forbid_behavior_spans,
+        forbids,
         state,
         open_state,
     }))
@@ -823,10 +763,115 @@ fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {
     Ok(TypeDefinition::Data(ty))
 }
 
+fn parse_forbid_item() @Parser -> new !<Path, Diagnostic> {
+    let tok = State::current()
+    let is_ident = match tok.kind {
+        | Kind::Ident(IdentKind::Value)
+        | Kind::Ident(IdentKind::Pascal)
+        | Kind::Ident(IdentKind::Constant) -> true
+        _ -> false
+    }
+    if !is_ident {
+        return Err(Diag::error(
+            Code::E0120,
+            tok.span,
+            "expected effect or behavior name in '@no(...)'",
+        ))
+    }
+    ParsePath::parse_path(Angle::TypeAngle, true)
+}
+
+pkg fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> new !<(), Diagnostic> {
+    let no_span = State::bump_span()
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            Spans::join(at_span, no_span),
+            "expected '(' after '@no', e.g. '@no(gc)'",
+        ))
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    let items = State::parse_list(")", parse_forbid_item)?
+    if len(items) == 0 {
+        return Err(Diag::error(
+            Code::E0120,
+            State::join_last(at_span),
+            "empty '@no()' clause; expected one or more effect or behavior names",
+        ))
+    }
+    let src = Parser::source()
+    recur in(let item, items) {
+        let item_text = String::trim(Spans::slice_span(src, item.span))
+        let dup = recur 0..len(ref forbids) as i {
+            if String::trim(Spans::slice_span(src, forbids[i].span)) == item_text {
+                true
+            } else {
+                recur(i + 1)
+            }
+        } else {
+            false
+        }
+        if dup {
+            return Err(Diag::error(
+                Code::E0120,
+                item.span,
+                "duplicate entry '{item_text}' in '@no(...)'",
+            ))
+        }
+        Array::push(mut forbids, item)
+    }
+    Ok()
+}
+
 pkg fn parse_effect() @Parser -> new !<StmtKind, Diagnostic> {
     State::require_text("eff")?
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
+    if State::eat_text("=") {
+        State::skip_lines()
+        let _ = State::eat_text("|")
+        State::skip_lines()
+        let mut items: []Path = []
+        recur @diverge {
+            if State::is_text("@") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "effect alias members do not take '@' or '@no(...)'; list effect or behavior names directly",
+                ))
+            }
+            let tok = State::current()
+            let is_ident = match tok.kind {
+                | Kind::Ident(IdentKind::Value)
+                | Kind::Ident(IdentKind::Pascal)
+                | Kind::Ident(IdentKind::Constant) -> true
+                _ -> false
+            }
+            if !is_ident {
+                return Err(Diag::error(
+                    Code::E0120,
+                    tok.span,
+                    "expected effect or behavior name in effect alias",
+                ))
+            }
+            let path = ParsePath::parse_path(Angle::TypeAngle, true)?
+            if len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
+                path.segments[0].name.value == "all" {
+                return Err(Diag::error(
+                    Code::E0120,
+                    path.span,
+                    "'all' is only valid inside '@no(all)', not in an effect alias",
+                ))
+            }
+            Array::push(mut items, path)
+            State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Pipe))
+            if State::eat_text("|") {
+                State::skip_lines()
+                recur()
+            }
+        }
+        return Ok(StmtKind::EffectAlias(name, generics, items))
+    }
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let mut operations: []StmtId = []
     let mut spreads: []TypeId = []

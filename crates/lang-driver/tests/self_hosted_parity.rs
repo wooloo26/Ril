@@ -327,15 +327,7 @@ impl AstHasher {
         self.hash_paths(ast, &ob.effects);
         self.mix_bool(ob.open_effects);
         self.mix_bool(ob.direct_open_effects);
-        self.mix(ob.forbid_behaviors.len());
-        for b in &ob.forbid_behaviors {
-            self.mix(match b {
-                lang_syntax::syntax::ForbiddenBehavior::Gc => 0,
-                lang_syntax::syntax::ForbiddenBehavior::Panic => 1,
-                lang_syntax::syntax::ForbiddenBehavior::Abort => 2,
-                lang_syntax::syntax::ForbiddenBehavior::Diverge => 3,
-            });
-        }
+        self.hash_paths(ast, &ob.forbids);
         self.mix(ob.state.len());
         for cl in &ob.state {
             self.mix_state_kind(cl.kind);
@@ -558,9 +550,24 @@ impl AstHasher {
                 self.hash_stmts(ast, operations);
                 self.hash_tys(ast, spreads);
             }
-            StmtKind::Sub { name, items } => {
+            StmtKind::EffectAlias {
+                name,
+                generics,
+                items,
+            } => {
+                self.mix(14);
+                self.mix_name(name);
+                self.hash_generic_params(ast, generics);
+                self.hash_paths(ast, items);
+            }
+            StmtKind::Sub {
+                name,
+                forbids,
+                items,
+            } => {
                 self.mix(4);
                 self.mix_name(name);
+                self.hash_paths(ast, forbids);
                 self.hash_stmts(ast, items);
             }
             StmtKind::Import(imp) => {

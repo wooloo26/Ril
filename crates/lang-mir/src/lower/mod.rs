@@ -188,6 +188,7 @@ pub(super) fn lower_tests(
 struct Lowering<'a> {
     typed: &'a TypedProgram,
     tir: &'a TirProgram,
+    local_nogc_arrays: lang_ty::LocalNogcArrays,
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
@@ -226,6 +227,7 @@ impl<'a> Lowering<'a> {
         Self {
             typed,
             tir,
+            local_nogc_arrays: typed.compute_local_nogc_arrays(),
             queued: Vec::new(),
             named_index: HashMap::new(),
             ctor_index: HashMap::new(),
@@ -306,6 +308,8 @@ pub(super) enum ScopeAction {
     PopHandler,
     LeaveFnHandler,
     AbortDraft(Register),
+    FreeLocal(Register),
+    ExitArena(Register),
     Defer {
         function: FunctionId,
         capture_args: Vec<Register>,
@@ -352,6 +356,7 @@ struct Builder<'b, 'a> {
     tail_resume_k: Option<DefinitionId>,
     overlays: Vec<lang_ty::MappedIterationOverlay>,
     inline_return: Option<(BlockId, usize, Vec<DefinitionId>)>,
+    arena_depth: usize,
 }
 
 impl<'a> Builder<'_, 'a> {
@@ -543,28 +548,40 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::BytesMatchesAt => MirTy::Bool,
                 RuntimeOp::F64Literal => MirTy::F64,
                 RuntimeOp::F64RemRaw => MirTy::RawF64,
-                RuntimeOp::ArrayNew | RuntimeOp::F64ArrayNew => MirTy::Array,
+                RuntimeOp::ArrayNew
+                | RuntimeOp::F64ArrayNew
+                | RuntimeOp::LocalArrayNew
+                | RuntimeOp::LocalF64ArrayNew
+                | RuntimeOp::ArenaArrayNew
+                | RuntimeOp::ArenaF64ArrayNew => MirTy::Array,
                 RuntimeOp::MapNew => MirTy::Map,
                 RuntimeOp::Closure => MirTy::Closure,
                 RuntimeOp::Tag1
                 | RuntimeOp::Tag2
                 | RuntimeOp::Tag3
                 | RuntimeOp::Tag4
-                | RuntimeOp::TagNNew => MirTy::Sum,
+                | RuntimeOp::TagNNew
+                | RuntimeOp::ArenaTagNew => MirTy::Sum,
                 RuntimeOp::Record0
                 | RuntimeOp::Record1
                 | RuntimeOp::Record2
                 | RuntimeOp::Record3
                 | RuntimeOp::Record4
                 | RuntimeOp::RecordNew
+                | RuntimeOp::ArenaRecordNew
                 | RuntimeOp::Tuple1
                 | RuntimeOp::Tuple2
                 | RuntimeOp::Tuple3
                 | RuntimeOp::Tuple4
-                | RuntimeOp::TupleNew => MirTy::Obj,
+                | RuntimeOp::TupleNew
+                | RuntimeOp::ArenaTupleNew => MirTy::Obj,
                 RuntimeOp::Print
                 | RuntimeOp::Eprint
                 | RuntimeOp::TimeSleepMs
+                | RuntimeOp::ArraySetProved
+                | RuntimeOp::F64ArraySetProved
+                | RuntimeOp::LocalFree
+                | RuntimeOp::ArenaScopeAbort
                 | RuntimeOp::SysBufFree
                 | RuntimeOp::SysBufSet
                 | RuntimeOp::SysArenaReset
@@ -765,6 +782,14 @@ impl<'a> Builder<'_, 'a> {
                 ScopeAction::AbortDraft(draft) => {
                     (Target::Draft(DraftOp::Abort), vec![draft], true)
                 }
+                ScopeAction::FreeLocal(arr) => {
+                    (Target::Runtime(RuntimeOp::LocalFree), vec![arr], true)
+                }
+                ScopeAction::ExitArena(token) => (
+                    Target::Runtime(RuntimeOp::ArenaScopeAbort),
+                    vec![token],
+                    true,
+                ),
                 ScopeAction::Defer {
                     function,
                     capture_args,
@@ -799,6 +824,12 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::AbortDraft(draft) => {
                         self.draft(DraftOp::Abort, vec![draft]);
+                    }
+                    ScopeAction::FreeLocal(arr) => {
+                        self.runtime(RuntimeOp::LocalFree, vec![arr]);
+                    }
+                    ScopeAction::ExitArena(token) => {
+                        self.runtime(RuntimeOp::ArenaScopeAbort, vec![token]);
                     }
                     ScopeAction::Defer {
                         function,
