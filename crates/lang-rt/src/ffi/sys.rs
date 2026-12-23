@@ -1,3 +1,5 @@
+use std::ffi::c_void;
+
 use num_traits::ToPrimitive as _;
 
 use crate::Value;
@@ -51,9 +53,14 @@ crate::__define_runtime_functions! {
             .unwrap_or(0);
         rt.gc.int_i64(idx)
     }
-    fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value { Value::boolean(a == b) }
+    fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value {
+        Value(lang_rt_nogc::sys_ffi_same_handle(a.0, b.0))
+    }
     fn lrt_sys_buf_alloc(_rt, count: Value, init: Value, elem_spec: Value) -> Value {
         Value(lang_rt_nogc::sys_buf_alloc(count.0, init.0, elem_spec.0))
+    }
+    fn lrt_sys_buf_alloc_f64(_rt, count: Value, init: f64) -> Value {
+        Value(lang_rt_nogc::sys_buf_alloc_f64(count.0, init))
     }
     fn lrt_sys_buf_free(_rt, handle: Value) -> Value {
         Value(lang_rt_nogc::sys_buf_free(handle.0))
@@ -66,6 +73,37 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sys_buf_set(_rt, handle: Value, idx: Value, val: Value) -> Value {
         Value(lang_rt_nogc::sys_buf_set(handle.0, idx.0, val.0))
+    }
+    fn lrt_sys_buf_get_f64(_rt, handle: Value, idx: Value) -> f64 {
+        lang_rt_nogc::sys_buf_get_f64(handle.0, idx.0)
+    }
+    fn lrt_sys_buf_set_f64(_rt, handle: Value, idx: Value, val: f64) -> Value {
+        Value(lang_rt_nogc::sys_buf_set_f64(handle.0, idx.0, val))
+    }
+    fn lrt_sys_buf_fill(_rt, handle: Value, val: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_fill(handle.0, val.0))
+    }
+    fn lrt_sys_buf_fill_f64(_rt, handle: Value, val: f64) -> Value {
+        Value(lang_rt_nogc::sys_buf_fill_f64(handle.0, val))
+    }
+    fn lrt_sys_buf_copy_from(_rt, dst: Value, dst_off: Value, src: Value, src_off: Value, count: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_copy_from(
+            dst.0, dst_off.0, src.0, src_off.0, count.0,
+        ))
+    }
+    fn lrt_sys_buf_copy_within(_rt, handle: Value, src_off: Value, dst_off: Value, count: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_copy_within(
+            handle.0, src_off.0, dst_off.0, count.0,
+        ))
+    }
+    fn lrt_sys_buf_equal(_rt, a: Value, b: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_equal(a.0, b.0))
+    }
+    fn lrt_sys_buf_resize(_rt, handle: Value, new_len: Value, fill: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_resize(handle.0, new_len.0, fill.0))
+    }
+    fn lrt_sys_buf_resize_f64(_rt, handle: Value, new_len: Value, fill: f64) -> Value {
+        Value(lang_rt_nogc::sys_buf_resize_f64(handle.0, new_len.0, fill))
     }
     fn lrt_sys_arena_new(_rt, cap: Value) -> Value {
         Value(lang_rt_nogc::sys_arena_new(cap.0))
@@ -102,15 +140,6 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sys_exit(_rt, code: Value) -> Value {
         Value(lang_rt_nogc::sys_exit(code.0))
-    }
-    fn lrt_local_array_new(_rt) -> Value {
-        Value(lang_rt_nogc::local_array_new())
-    }
-    fn lrt_local_f64_array_new(_rt) -> Value {
-        Value(lang_rt_nogc::local_f64_array_new())
-    }
-    fn lrt_local_free(_rt, obj: Value) -> Value {
-        Value(lang_rt_nogc::local_free(obj.0))
     }
     fn lrt_arena_scope_enter(rt, arena: Value) -> Value {
         // SAFETY: `rt.gc.active_arena` is a valid pointer-sized aligned field.
@@ -173,5 +202,32 @@ crate::__define_runtime_functions! {
     fn lrt_arena_tag_new(rt, tag_id: u64, len: u64) -> Value {
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         Value(unsafe { lang_rt_nogc::arena_tag_new(rt.gc.active_arena as usize, tag_id, len) })
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lrt_handle_alloc(_rt: *mut c_void, ptr: *mut c_void, type_tag: u32) -> u64 {
+    lang_rt_nogc::sys_handle_alloc(ptr, type_tag)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lrt_handle_get(_rt: *const c_void, packed: u64, expected_tag: u32) -> *mut c_void {
+    lang_rt_nogc::sys_handle_get(packed, expected_tag)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lrt_handle_take(_rt: *mut c_void, packed: u64, expected_tag: u32) -> *mut c_void {
+    lang_rt_nogc::sys_handle_take(packed, expected_tag)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_arena_box_f64(raw: *mut crate::Runtime, val: f64) -> Value {
+    // SAFETY: caller passes a live `Runtime` pointer.
+    let rt = unsafe { &mut *raw };
+    if !rt.gc.active_arena.is_null() {
+        // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
+        Value(unsafe { lang_rt_nogc::arena_box_f64(rt.gc.active_arena as usize, val) })
+    } else {
+        rt.gc.alloc_f64(val.to_bits())
     }
 }

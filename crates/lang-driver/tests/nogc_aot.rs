@@ -12,13 +12,13 @@ fn nogc_aot_binary_runs_and_strips_gc_runtime_symbols() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn compute(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+fn compute(a |> U32, b |> U32) @no(Eff::Runtime) -> int |> U32 {
     let sum = Sys::Bits::wrapping_add_u32(a, b)
     let mul = Sys::Bits::wrapping_mul_u32(sum, 7)
     Sys::Bits::rotl_u32(mul, 3)
 }
 
-fn main() @io @no(gc, panic, abort, diverge) -> () {
+fn main() @io @no(Eff::Runtime) -> () {
     let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(buf)
 
@@ -128,12 +128,12 @@ eff Gain {
     fn scale(x |> U32) -> int |> U32
 }
 
-fn process_signal(x |> U32) @Gain @no(gc, panic, abort, diverge) -> int |> U32 {
+fn process_signal(x |> U32) @Gain @no(Eff::Runtime) -> int |> U32 {
     let y = Gain::scale(x)
     Sys::Bits::wrapping_add_u32(y, 1)
 }
 
-fn fold_small(n |> 0..=100) @no(gc, panic, abort, diverge) -> int |> 0..=10000 {
+fn fold_small(n |> 0..=100) @no(Eff::Runtime) -> int |> 0..=10000 {
     recur 0..n as i, 0 as acc
     where
         0 <= acc && acc <= 10000
@@ -149,7 +149,7 @@ fn fold_small(n |> 0..=100) @no(gc, panic, abort, diverge) -> int |> 0..=10000 {
     }
 }
 
-fn check_flat_meta() @no(gc, panic, abort, diverge) -> bool {
+fn check_flat_meta() @no(Eff::Runtime) -> bool {
     let ok_u32 = meta Meta::is_flat(<U32>)
     let ok_arr = meta Meta::is_flat(<[4]U8>)
     let not_str = meta !Meta::is_flat(<str>)
@@ -160,7 +160,7 @@ fn check_flat_meta() @no(gc, panic, abort, diverge) -> bool {
     ok_u32 && ok_arr && not_str && sz_u32 == 4 && al_u32 == 4 && sz_u8 == 1 && sz_arr == 4
 }
 
-fn endian_roundtrip() @no(gc, panic, abort, diverge) -> int |> U32 {
+fn endian_roundtrip() @no(Eff::Runtime) -> int |> U32 {
     let mut buf: [4]U8 = [in(let _, 0..4) -> 0]
     Sys::Endian::write_u32_be(4, mut buf, 0, 0x12345678)
     Sys::Endian::read_u32_be(ref buf, 0)
@@ -328,26 +328,38 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 
 #[test]
-fn layer1_local_array_runs_in_nogc_aot_without_gc() -> Result<(), String> {
+fn fixed_stack_array_and_arena_helper_run_in_nogc_aot_without_gc() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn compute_local() @no(Eff::Runtime) -> |> U32 {
-    let mut xs: []U32 = []
-    Array::push(mut xs, 30)
-    Array::push(mut xs, 10)
-    Array::push(mut xs, 20)
-    Array::sort(mut xs)
-    Array::reverse(mut xs)
-    let ys: []U32 = [1, 2, 3]
+fn make_grid(n |> 1..=64) -> new []U32 {
+    Array::repeat<U32>(7, n)
+}
+
+fn compute_stack_and_arena() @io @no(Eff::Runtime) -> |> U32 {
+    -- Compile-time fixed-size non-escaping scalar array -> true native stack slot (0 GC/malloc).
+    let mut fixed: []U32 = [30, 10, 20]
+    Array::sort(mut fixed)
+    Array::reverse(mut fixed)
+    let ys: [3]U32 = [1, 2, 3]
     let snap = ys
-    if len(ref xs) == 3 && len(ref snap) == 3 {
-        let a = xs[0]
-        let b = xs[1]
-        let c = xs[2]
+
+    -- Dynamic allocation helper (`make_grid` -> `Array::repeat`) monomorphized into active arena!
+    let mut arena = Sys::Arena::create_or_exit(1024)
+    defer Sys::Arena::free(arena)
+    let grid_val: int |> U32 = {
+        with Sys::Arena::scope<U32>(mut arena)
+        let g = make_grid(4)
+        if len(ref g) == 4 { g[0] } else { 0 }
+    }
+
+    if len(ref fixed) == 3 {
+        let a = fixed[0]
+        let b = fixed[1]
+        let c = fixed[2]
         let s = snap[0]
-        if a <= 100 && b <= 100 && c <= 100 && s <= 10 {
-            a * 100 + b * 10 + c + s
+        if a <= 100 && b <= 100 && c <= 100 && s <= 10 && grid_val <= 10 {
+            a * 100 + b * 10 + c + s + grid_val
         } else {
             0
         }
@@ -359,7 +371,7 @@ fn compute_local() @no(Eff::Runtime) -> |> U32 {
 fn main() @io @no(Eff::Runtime) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
-    let res = compute_local()
+    let res = compute_stack_and_arena()
     let n = Sys::Fmt::u32_into_buf(mut out, res)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
@@ -372,9 +384,10 @@ fn main() @io @no(Eff::Runtime) -> () {
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
-    let exe = tmp
-        .path()
-        .join(format!("layer1_local_arr{}", std::env::consts::EXE_SUFFIX));
+    let exe = tmp.path().join(format!(
+        "stack_and_arena_helper{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     Driver
         .compile_aot(&pkg, &exe)
         .map_err(|diags| format!("compile failed: {diags:?}"))?;
@@ -386,8 +399,8 @@ fn main() @io @no(Eff::Runtime) -> () {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    // sorted & reversed: [30, 20, 10] -> 30*100 + 20*10 + 10 + snap[0](1) = 3211
-    assert_eq!(output.stdout, b"3211\n");
+    // sorted & reversed: [30, 20, 10] -> 30*100 + 20*10 + 10 + snap[0](1) + grid_val(7) = 3218
+    assert_eq!(output.stdout, b"3218\n");
     if cfg!(target_os = "linux") {
         let nm = Command::new("nm")
             .arg(&exe)
@@ -404,12 +417,39 @@ fn main() @io @no(Eff::Runtime) -> () {
             ] {
                 assert!(
                     !syms.contains(forbidden),
-                    "layer1 nogc binary must not link `{forbidden}`"
+                    "nogc binary must not link `{forbidden}`"
                 );
             }
         }
     }
     Ok(())
+}
+
+#[test]
+fn dynamic_array_push_outside_arena_rejected_in_no_gc_e0628() {
+    let source = r#"
+fn bad() @no(gc) -> int {
+    let mut xs: []U32 = []
+    Array::push(mut xs, 1)
+    len(ref xs)
+}
+
+fn main() -> () {
+    let _ = bad()
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let checked = Driver.check(&pkg, Stage::Access);
+    assert!(
+        checked
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(Code::E0628)),
+        "expected E0628 for dynamic Array::push outside Sys::Arena::scope, got: {:?}",
+        checked.result.diagnostics
+    );
 }
 
 #[test]
@@ -634,5 +674,458 @@ fn main() @io -> () {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
+    let mut b = Sys::Buf::alloc_or_exit<f64>(4, 1.5)
+    defer Sys::Buf::free(b)
+    -- Proved bounds via LenEq<4> postcondition + length-preserving write/fill!
+    Sys::Buf::write(mut b, 0, 2.25)
+    Sys::Buf::write(mut b, 1, 3.75)
+    let sum0 = Sys::Buf::at(ref b, 0) + Sys::Buf::at(ref b, 1) + Sys::Buf::at(ref b, 2)
+    -- sum0 = 2.25 + 3.75 + 1.5 = 7.5
+    if sum0 < 7.4 || sum0 > 7.6 {
+        return 1
+    }
+    let mut b2 = Sys::Buf::alloc_or_exit<f64>(4, 0.0)
+    defer Sys::Buf::free(b2)
+    if !Sys::Buf::copy_from(mut b2, 0, ref b, 0, 4) {
+        return 2
+    }
+    if !Sys::Buf::equal(ref b, ref b2) {
+        return 3
+    }
+    Sys::Buf::fill(mut b2, 4.0)
+    if Sys::Buf::equal(ref b, ref b2) {
+        return 4
+    }
+    let v = Sys::Buf::at(ref b2, 3)
+    if v < 3.9 || v > 4.1 {
+        return 5
+    }
+    -- copy_within overlapping shift right by 1
+    if !Sys::Buf::copy_within(mut b, 0, 1, 3) {
+        return 6
+    }
+    let shifted = Sys::Buf::at(ref b, 1) + Sys::Buf::at(ref b, 2)
+    if shifted < 5.9 || shifted > 6.1 {
+        return 7
+    }
+    -- resize in place (zero allocation, works directly in @no(gc)!)
+    if !Sys::Buf::resize(mut b, 6, 9.0) || len(ref b) != 6 {
+        return 8
+    }
+    let tail = Sys::Buf::get_or(ref b, 5, 0.0)
+    if tail < 8.9 || tail > 9.1 {
+        return 9
+    }
+    0
+}
+
+fn check_bits_and_endian() @io @no(Eff::Runtime) -> int |> I32 {
+    if Sys::Bits::rotl_u8(0x81, 1) != 0x03 {
+        return 10
+    }
+    if Sys::Bits::rotr_u8(0x03, 1) != 0x81 {
+        return 11
+    }
+    if Sys::Bits::rotl_u16(0x8001, 1) != 0x0003 {
+        return 12
+    }
+    if Sys::Bits::rotr_u16(0x0003, 1) != 0x8001 {
+        return 13
+    }
+    if Sys::Bits::reverse_bits_u8(0x01) != 0x80 {
+        return 14
+    }
+    if Sys::Bits::reverse_bits_u32(0x80000001) != 0x80000001 {
+        return 15
+    }
+    if Sys::Bits::reverse_bits_u32(0x12345678) != 0x1E6A2C48 {
+        return 16
+    }
+    if Sys::Bits::extract_u32(0xABCD1234, 8, 8) != 0x12 {
+        return 17
+    }
+    if Sys::Bits::insert_u32(0xABCD1234, 0xFF, 8, 8) != 0xABCDFF34 {
+        return 18
+    }
+    let mut raw = Sys::Buf::alloc_or_exit<U8>(8, 0)
+    defer Sys::Buf::free(raw)
+    Sys::Endian::write_u16_be_buf(mut raw, 0, 0xCAFE)
+    Sys::Endian::write_u32_le_buf(mut raw, 2, 0xDEADBEEF)
+    if Sys::Endian::read_u16_be_buf(ref raw, 0) != 0xCAFE {
+        return 19
+    }
+    if Sys::Endian::read_u32_le_buf(ref raw, 2) != 0xDEADBEEF {
+        return 20
+    }
+    0
+}
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let e1 = check_f64_buf()
+    if e1 != 0 {
+        Sys::exit(e1)
+    }
+    let e2 = check_bits_and_endian()
+    if e2 != 0 {
+        Sys::exit(e2)
+    }
+    let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 79)
+    let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 75)
+    let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("hardened_sys_buf{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("compile failed: {diags:?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "binary exited with {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    assert_eq!(output.stdout, b"OK\n");
+
+    if cfg!(target_os = "linux") {
+        let nm = Command::new("nm")
+            .arg(&exe)
+            .output()
+            .map_err(|err| format!("nm failed: {err}"))?;
+        if nm.status.success() {
+            let syms = String::from_utf8_lossy(&nm.stdout);
+            let clif = Driver.clif(&pkg).unwrap_or_default();
+            for forbidden in ["lrt_create", "lrt_finish", "immix", "num_bigint"] {
+                assert!(
+                    !syms.contains(forbidden),
+                    "nogc binary must not link GC symbol `{forbidden}`\nCLIF:\n{clif}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sys_buf_rejects_non_scalar_and_i64_elements() {
+    for (label, ty_arg, init_val) in [
+        ("str", "str", r#""""#),
+        ("I64", "I64", "0"),
+        ("record", ".{ x |> U32 }", ".{ x: 0 }"),
+    ] {
+        let source = format!(
+            r#"
+use std/sys
+
+fn main() @io -> () {{
+    let b = Sys::Buf::alloc_or_exit<{ty_arg}>(4, {init_val})
+    Sys::Buf::free(b)
+}}
+"#
+        );
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, Stage::Access);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(Code::E0301)),
+            "expected E0301 rejecting Sys::Buf<{label}>, got: {:?}",
+            checked.result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn native_nogc_aot_safe_decl_c_and_compile_time_guards() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let ril_src = r#"
+use std/ffi
+use std/sys
+
+decl c {
+    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(io, Eff::Runtime) -> |> U32
+    fn checked_score(mode |> U32) @no(io, Eff::Trap) -> new !<0..=100, Ffi::Fault>
+    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, Eff::Trap) -> new !<(), Ffi::Fault>
+    fn open_box(val |> I32) @io @no(Eff::Trap) -> new !<Ffi::Handle, Ffi::Fault>
+    fn read_box(ref h: Ffi::Handle) @io @no(Eff::Trap) -> new !<I32, Ffi::Fault>
+    fn close_box(ref h: Ffi::Handle) @io @no(Eff::Trap) -> new !<(), Ffi::Fault>
+}
+
+fn bit(ok: bool, v |> U16) @no(Eff::Runtime) -> |> U16 {
+    if ok { v } else { 0 }
+}
+
+fn emit_u32(v |> U32) @io @no(Eff::Runtime) -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    let n = Sys::Fmt::u32_into_buf(mut b, v)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+
+fn main() @io @no(gc) -> () {
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+
+    {
+        with Sys::Arena::scope(mut arena)
+        let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
+        defer Sys::Buf::free(buf)
+        let b1 = bit(sum_bytes(ref buf) == 40, 1)
+        let b2 = bit(match checked_score(0) {
+            Ok(v) -> v == 42
+            Err(_) -> false
+        }, 2)
+        let b4 = bit(match checked_score(1) {
+            Err(Ffi::Fault::OutOfRange) -> true
+            _ -> false
+        }, 4)
+        let b8 = bit(match mutate_buf(mut buf, true) {
+            Err(Ffi::Fault::HostError(5)) ->
+                len(ref buf) > 0 && Sys::Buf::at(ref buf, 0) == 10
+            _ -> false
+        }, 8)
+        let b16 = bit(match mutate_buf(mut buf, false) {
+            Ok(()) ->
+                len(ref buf) > 0 && Sys::Buf::at(ref buf, 0) == 99
+            Err(_) -> false
+        }, 16)
+        let b_handle = match open_box(77) {
+            Ok(h) -> {
+                let h1 = bit(Ffi::same_handle(ref h, ref h), 32)
+                let h2 = bit(match read_box(ref h) {
+                    Ok(v) -> v == 77
+                    Err(_) -> false
+                }, 64)
+                let h_close = bit(match close_box(ref h) {
+                    Ok(()) -> true
+                    Err(_) -> false
+                }, 0)
+                let h3 = bit(match read_box(ref h) {
+                    Err(Ffi::Fault::InvalidHandle) -> true
+                    _ -> false
+                }, 128)
+                h1 + h2 + h3 + h_close
+            }
+            Err(_) -> 0
+        }
+        let bh_u16 = if b_handle >= 0 && b_handle <= 65535 { b_handle } else { 0 }
+        let mask = b1 + b2 + b4 + b8 + b16 + bh_u16
+        emit_u32(mask)
+    }
+}
+"#;
+    let ffi_c = r#"
+#include "main.decl.h"
+#include <stdlib.h>
+
+#define BOX_TAG UINT32_C(0xBEEF)
+
+uint32_t sum_bytes(RilSlice_u8 buf) {
+    uint32_t acc = 0;
+    for (size_t i = 0; i < buf.len; i++) acc += buf.ptr[i];
+    return acc;
+}
+
+RilResult_i64 checked_score(uint32_t mode) {
+    RilResult_i64 r = { true, mode == 1u ? 200 : 42, { RIL_FAULT_OUT_OF_RANGE, 0 } };
+    return r;
+}
+
+RilResult_unit mutate_buf(RilMutSlice_u8 buf, bool fail) {
+    RilResult_unit r = { !fail, 0, { RIL_FAULT_HOST_ERROR, 5 } };
+    if (buf.len > 0u) buf.ptr[0] = 99u;
+    return r;
+}
+
+RilResult_handle open_box(int32_t val) {
+    RilResult_handle r = { false, { 0u, 0u }, { RIL_FAULT_OUT_OF_MEMORY, 0 } };
+    int32_t *p = (int32_t *)malloc(sizeof(int32_t));
+    if (p == NULL) return r;
+    *p = val;
+    RilFfiHandle h = ril_ffi_handle_alloc(p, BOX_TAG);
+    if (h.gen == 0u) { free(p); return r; }
+    r.ok = true;
+    r.value = h;
+    return r;
+}
+
+RilResult_i32 read_box(RilFfiHandle h) {
+    int32_t *p = (int32_t *)ril_ffi_handle_get(h, BOX_TAG);
+    if (p == NULL) {
+        RilResult_i32 r = { false, 0, { RIL_FAULT_INVALID_HANDLE, 0 } };
+        return r;
+    }
+    RilResult_i32 r = { true, *p, { RIL_FAULT_OUT_OF_RANGE, 0 } };
+    return r;
+}
+
+RilResult_unit close_box(RilFfiHandle h) {
+    int32_t *p = (int32_t *)ril_ffi_handle_take(h, BOX_TAG);
+    if (p == NULL) {
+        RilResult_unit r = { false, 0, { RIL_FAULT_INVALID_HANDLE, 0 } };
+        return r;
+    }
+    free(p);
+    RilResult_unit r = { true, 0, { RIL_FAULT_OUT_OF_RANGE, 0 } };
+    return r;
+}
+"#;
+    std::fs::write(dir.path().join("main.ffi.c"), ffi_c).map_err(|e| e.to_string())?;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.entry = dir.path().join("main.ril");
+    pkg.insert(pkg.entry.clone(), ril_src.as_bytes().to_vec());
+
+    let exe = dir.path().join("decl_c_native");
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("native nogc decl c AOT failed: {diags:#?}"))?;
+    let out = Command::new(&exe)
+        .output()
+        .map_err(|e| format!("run decl_c_native: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "decl_c_native failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 = 255
+    assert_eq!(out.stdout, b"255\n");
+
+    // Verify negative compile-time guards on `decl c`:
+    // 1. `@no(panic)` on refined non-Result return is rejected with E0628.
+    let bad_no_panic = r#"
+decl c {
+    fn bad() @no(io, panic) -> 0..=100
+}
+fn main() -> () { let _ = bad() }
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Bin);
+    bad_pkg.insert(bad_pkg.entry.clone(), bad_no_panic.as_bytes().to_vec());
+    let chk = Driver.check(&bad_pkg, Stage::Access);
+    assert!(
+        chk.result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(Code::E0628)),
+        "expected E0628 for @no(panic) on refined non-Result decl c, got: {:?}",
+        chk.result.diagnostics
+    );
+
+    // 2. `@Ffi::Async` on `decl c` is rejected with E0620.
+    let bad_async = r#"
+use std/ffi
+decl c {
+    fn bad() @io @Ffi::Async -> ()
+}
+fn main() -> () {}
+"#;
+    let mut async_pkg = VirtualPackage::new(Unit::Bin);
+    async_pkg.insert(async_pkg.entry.clone(), bad_async.as_bytes().to_vec());
+    let chk2 = Driver.check(&async_pkg, Stage::Type);
+    assert!(
+        chk2.result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(Code::E0620)),
+        "expected E0620 for @Ffi::Async on decl c, got: {:?}",
+        chk2.result.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn match_type_refined_aliases_and_unified_buffer_len() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+meta fn tag_of<T>() -> int {
+    match <T> {
+        <U8> -> 1
+        <U16> | <I16> -> 2
+        <int> -> 3
+        _ -> 0
+    }
+}
+
+fn check_len(ref buf: Sys::Buffer<U8>) @no(Eff::Runtime) -> |> 0..=1000
+where
+    Len<buf> == 4
+{
+    let n = len(ref buf)
+    let first = Sys::Buf::at(ref buf, 0)
+    let checked |> U8 = first
+    n * 10 + checked
+}
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let a = meta tag_of<U8>()
+    let b = meta tag_of<U16>()
+    let c = meta tag_of<I16>()
+    let d = meta tag_of<int>()
+    let e = meta tag_of<U32>()
+    let f = meta tag_of<f64>()
+    let buf = Sys::Buf::alloc_or_exit<U8>(4, 7)
+    defer Sys::Buf::free(buf)
+    let total = a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + check_len(ref buf)
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    if 0 <= total && total <= 4294967295 {
+        let n = Sys::Fmt::u32_into_buf(mut out, total)
+        if n > 0 {
+            let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+        }
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp.path().join(format!(
+        "match_type_and_buf_len{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "binary failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    // a=1, b=2, c=2, d=3, e=3 (U32 falls through to <int>), f=0, check_len = 4*10+7 = 47
+    // total = 1 + 20 + 200 + 3000 + 30000 + 0 + 47 = 33268
+    assert_eq!(output.stdout, b"33268\n");
     Ok(())
 }

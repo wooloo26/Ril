@@ -233,7 +233,6 @@ impl Program {
         errors: &mut Vec<Diagnostic>,
     ) {
         let file = self.scope(scope).file;
-        let module_root = self.roots.get(&file.0) == Some(&scope);
         for &id in items {
             let node = self.file(file).ast.stmt(id).clone();
             let vis = node.value.visibility;
@@ -266,10 +265,11 @@ impl Program {
                     self.register(scope, function.name, kind, id, vis)
                 }
                 StmtKind::Type(decl) => {
-                    let registration = if module_root {
+                    let registration = if let Some(prim_mod) = self.scope(scope).primitive_module {
                         builtins::registered_type(
                             self.file(file),
                             self.is_embedded_stdlib_file(file),
+                            prim_mod,
                             node.span,
                             &decl,
                         )

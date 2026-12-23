@@ -17,7 +17,7 @@ pub(crate) struct CheckArgs {
     pub(crate) stage: Stage,
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
-    #[arg(long, value_name = "native|js/node|js/browser")]
+    #[arg(long, value_name = "native|c|js/node|js/browser")]
     pub(crate) target: Option<String>,
     #[arg(long, value_name = "gc|nogc")]
     pub(crate) runtime: Option<String>,
@@ -58,6 +58,9 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         )?;
         if let Some(t) = target_override {
             package.target = t;
+            if runtime_override.is_none() {
+                package.runtime = t.default_runtime();
+            }
         }
         if let Some(rt) = runtime_override {
             package.runtime = rt;

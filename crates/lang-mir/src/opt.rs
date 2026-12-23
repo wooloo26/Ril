@@ -15,26 +15,40 @@ use lang_abi::{
 /// 2. Constant folding & branch simplification (`ConstSmallInt`, `BoolNot`, constant `Branch`)
 /// 3. Dead pure instruction elimination (including unused `Instruction::Evidence`)
 pub(crate) fn optimize(program: &mut Program) {
+    let abis: Vec<Vec<bool>> = program
+        .functions
+        .iter()
+        .map(|f| f.param_f64.clone())
+        .collect();
     for function in &mut program.functions {
-        optimize_function(function);
+        optimize_function_with_abis(function, &abis);
     }
 }
 
 /// Runs intra-procedural SSA optimizations only on the specified dirty `FunctionId`s.
 pub(crate) fn optimize_functions(program: &mut Program, ids: &BTreeSet<FunctionId>) {
+    let abis: Vec<Vec<bool>> = program
+        .functions
+        .iter()
+        .map(|f| f.param_f64.clone())
+        .collect();
     for &id in ids {
         if let Some(function) = program.functions.get_mut(id.0) {
-            optimize_function(function);
+            optimize_function_with_abis(function, &abis);
         }
     }
 }
 
 pub(crate) fn optimize_function(function: &mut Function) {
+    optimize_function_with_abis(function, &[]);
+}
+
+fn optimize_function_with_abis(function: &mut Function, fn_param_f64: &[Vec<bool>]) {
     for _ in 0..6 {
         let mut changed = false;
         changed |= eliminate_redundant_block_params(function);
         changed |= unbox_f64_roundtrips(function);
-        changed |= unbox_f64_block_params(function);
+        changed |= unbox_f64_block_params(function, fn_param_f64);
         changed |= fold_constants(function);
         changed |= eliminate_redundant_loads(function);
         changed |= hoist_loop_invariant_boxed_floats(function);
@@ -43,6 +57,405 @@ pub(crate) fn optimize_function(function: &mut Function) {
         if !changed {
             break;
         }
+    }
+}
+
+/// Computes registers in `function` guaranteed to hold a boxed `f64` value (`BoxF64` or
+/// jump-only block parameters whose incoming arguments are all boxed `f64`).
+fn compute_boxed_f64_regs(function: &Function) -> BTreeSet<Register> {
+    let order = function.rpo();
+    let mut boxed: BTreeSet<Register> = BTreeSet::new();
+    let mut invoke_targets: BTreeSet<BlockId> = BTreeSet::new();
+    let mut incoming: BTreeMap<BlockId, Vec<Vec<Register>>> = BTreeMap::new();
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            if matches!(inst, Instruction::BoxF64(_) | Instruction::Float(_)) {
+                boxed.insert(dst);
+            }
+        }
+        match &block.terminator {
+            Some(Terminator::Jump(target, args)) => {
+                incoming.entry(*target).or_default().push(args.clone());
+            }
+            Some(Terminator::Invoke { normal, unwind, .. }) => {
+                invoke_targets.insert(*normal);
+                invoke_targets.insert(*unwind);
+            }
+            _ => {}
+        }
+    }
+    let mut candidates: BTreeSet<Register> = BTreeSet::new();
+    let mut param_loc: HashMap<Register, (BlockId, usize)> = HashMap::new();
+    for &bid in &order {
+        if bid == BlockId(0) || invoke_targets.contains(&bid) {
+            continue;
+        }
+        if incoming.get(&bid).is_none_or(Vec::is_empty) {
+            continue;
+        }
+        if let Some(block) = function.blocks.get(bid.0) {
+            for (idx, &param) in block.params.iter().enumerate() {
+                if function.reg_types.get(param.0) != Some(&MirTy::RawF64) {
+                    param_loc.insert(param, (bid, idx));
+                    candidates.insert(param);
+                }
+            }
+        }
+    }
+    loop {
+        let mut to_remove = Vec::new();
+        for &param in &candidates {
+            let Some(&(bid, idx)) = param_loc.get(&param) else {
+                continue;
+            };
+            let ok = incoming.get(&bid).is_some_and(|edges| {
+                edges.iter().all(|edge| {
+                    edge.get(idx)
+                        .is_some_and(|arg| boxed.contains(arg) || candidates.contains(arg))
+                })
+            });
+            if !ok {
+                to_remove.push(param);
+            }
+        }
+        if to_remove.is_empty() {
+            break;
+        }
+        for p in to_remove {
+            candidates.remove(&p);
+        }
+    }
+    boxed.extend(candidates);
+    boxed
+}
+
+/// Interprocedurally unboxes `f64` parameters and return values on direct-only MIR functions
+/// (`Function` / `FunctionWithEnv` targets whose address is never taken and which are neither
+/// `program.entry` nor exported). Eliminates `BoxF64`/`UnboxF64` across `@no(gc)` function calls.
+pub(crate) fn unbox_f64_functions(program: &mut Program) {
+    let fn_count = program.functions.len();
+    if fn_count == 0 {
+        return;
+    }
+
+    let mut ineligible: BTreeSet<usize> = BTreeSet::new();
+    ineligible.insert(program.entry.0);
+    if !program.target.is_c() {
+        for exp in &program.exports {
+            ineligible.insert(exp.function.0);
+        }
+    }
+    for (idx, func) in program.functions.iter().enumerate() {
+        if func.name.starts_with("__test_") {
+            ineligible.insert(idx);
+        }
+        for block in &func.blocks {
+            for (_, inst) in &block.instructions {
+                if let Instruction::FunctionAddress(fid) = inst {
+                    ineligible.insert(fid.0);
+                }
+            }
+        }
+    }
+
+    // On `--target c`, exported library functions marshal native `double` directly in the
+    // generated C wrapper (`header.rs`), so seed `param_f64` directly from `FfiSchema::F64`.
+    if program.target.is_c() {
+        let mut seeded_dirty: BTreeSet<FunctionId> = BTreeSet::new();
+        let seed_params: Vec<(usize, usize)> = program
+            .exports
+            .iter()
+            .filter(|e| !ineligible.contains(&e.function.0))
+            .flat_map(|e| {
+                let fid = e.function.0;
+                e.params.iter().enumerate().filter_map(move |(pi, p)| {
+                    matches!(p.schema, crate::FfiSchema::F64 { .. }).then_some((fid, pi))
+                })
+            })
+            .collect();
+        for (fid, param_idx) in seed_params {
+            if let Some(func) = program.functions.get_mut(fid)
+                && !func.param_f64.get(param_idx).copied().unwrap_or(false)
+            {
+                if let Some(slot) = func.param_f64.get_mut(param_idx) {
+                    *slot = true;
+                }
+                if let Some(param_reg) = func
+                    .blocks
+                    .first()
+                    .and_then(|b| b.params.get(param_idx).copied())
+                {
+                    if let Some(slot) = func.reg_types.get_mut(param_reg.0) {
+                        *slot = MirTy::RawF64;
+                    }
+                    let p_boxed = Register(func.registers);
+                    func.registers += 1;
+                    func.reg_types.push(MirTy::F64);
+                    let mut repl = HashMap::new();
+                    repl.insert(param_reg, p_boxed);
+                    substitute_registers(func, &repl);
+                    if let Some(entry) = func.blocks.first_mut() {
+                        entry
+                            .instructions
+                            .insert(0, (p_boxed, Instruction::BoxF64(param_reg)));
+                    }
+                    seeded_dirty.insert(FunctionId(fid));
+                }
+            }
+        }
+        if !seeded_dirty.is_empty() {
+            optimize_functions(program, &seeded_dirty);
+        }
+    }
+
+    for _round in 0..8 {
+        let mut dirty: BTreeSet<FunctionId> = BTreeSet::new();
+
+        // 1. Return-value unboxing for eligible direct-only functions.
+        let mut unbox_returns: Vec<usize> = Vec::new();
+        for (fid, func) in program.functions.iter().enumerate() {
+            if ineligible.contains(&fid) || func.ret_f64 {
+                continue;
+            }
+            let boxed = compute_boxed_f64_regs(func);
+            let order = func.rpo();
+            let mut has_return = false;
+            let mut all_f64 = true;
+            for &bid in &order {
+                if let Some(block) = func.blocks.get(bid.0)
+                    && let Some(Terminator::Return(r)) = &block.terminator
+                {
+                    has_return = true;
+                    if !boxed.contains(r) {
+                        all_f64 = false;
+                        break;
+                    }
+                }
+            }
+            if has_return && all_f64 {
+                unbox_returns.push(fid);
+            }
+        }
+
+        for fid in unbox_returns {
+            if let Some(func) = program.functions.get_mut(fid) {
+                func.ret_f64 = true;
+                let order = func.rpo();
+                for bid in order {
+                    let ret_reg = func.blocks.get(bid.0).and_then(|b| match b.terminator {
+                        Some(Terminator::Return(r)) => Some(r),
+                        _ => None,
+                    });
+                    if let Some(r) = ret_reg
+                        && func.reg_types.get(r.0) != Some(&MirTy::RawF64)
+                    {
+                        let raw = Register(func.registers);
+                        func.registers += 1;
+                        func.reg_types.push(MirTy::RawF64);
+                        if let Some(block) = func.blocks.get_mut(bid.0) {
+                            block.instructions.push((raw, Instruction::UnboxF64(r)));
+                            block.terminator = Some(Terminator::Return(raw));
+                        }
+                    }
+                }
+                dirty.insert(FunctionId(fid));
+            }
+            for (caller_idx, caller) in program.functions.iter_mut().enumerate() {
+                let mut normal_blocks: Vec<BlockId> = Vec::new();
+                for block in &caller.blocks {
+                    if let Some(Terminator::Invoke {
+                        target,
+                        normal,
+                        keep_result: true,
+                        ..
+                    }) = &block.terminator
+                    {
+                        let callee = match target {
+                            crate::Target::Function(f)
+                            | crate::Target::FunctionWithEnv { function: f, .. } => Some(f.0),
+                            _ => None,
+                        };
+                        if callee == Some(fid) {
+                            normal_blocks.push(*normal);
+                        }
+                    }
+                }
+                if normal_blocks.is_empty() {
+                    continue;
+                }
+                let mut repl: HashMap<Register, Register> = HashMap::new();
+                let mut inserts: Vec<(BlockId, Register, Register)> = Vec::new();
+                for nb_id in normal_blocks {
+                    if let Some(p) = caller
+                        .blocks
+                        .get(nb_id.0)
+                        .and_then(|nb| nb.params.first().copied())
+                        && caller.reg_types.get(p.0) != Some(&MirTy::RawF64)
+                    {
+                        if let Some(slot) = caller.reg_types.get_mut(p.0) {
+                            *slot = MirTy::RawF64;
+                        }
+                        let p_boxed = Register(caller.registers);
+                        caller.registers += 1;
+                        caller.reg_types.push(MirTy::F64);
+                        repl.insert(p, p_boxed);
+                        inserts.push((nb_id, p_boxed, p));
+                    }
+                }
+                if !repl.is_empty() {
+                    substitute_registers(caller, &repl);
+                    for (nb_id, p_boxed, p_raw) in inserts {
+                        if let Some(nb) = caller.blocks.get_mut(nb_id.0) {
+                            nb.instructions
+                                .insert(0, (p_boxed, Instruction::BoxF64(p_raw)));
+                        }
+                    }
+                    dirty.insert(FunctionId(caller_idx));
+                }
+            }
+        }
+
+        // 2. Parameter unboxing for eligible direct-only functions.
+        let boxed_per_fn: Vec<BTreeSet<Register>> = program
+            .functions
+            .iter()
+            .map(compute_boxed_f64_regs)
+            .collect();
+        let mut call_sites_per_fn: Vec<Vec<(usize, BlockId, Vec<Register>)>> =
+            vec![Vec::new(); fn_count];
+        for (caller_idx, caller) in program.functions.iter().enumerate() {
+            for &bid in &caller.rpo() {
+                if let Some(block) = caller.blocks.get(bid.0)
+                    && let Some(Terminator::Invoke {
+                        target, arguments, ..
+                    }) = &block.terminator
+                {
+                    let callee = match target {
+                        crate::Target::Function(f)
+                        | crate::Target::FunctionWithEnv { function: f, .. } => Some(f.0),
+                        _ => None,
+                    };
+                    if let Some(cf) = callee
+                        && let Some(sites) = call_sites_per_fn.get_mut(cf)
+                    {
+                        sites.push((caller_idx, bid, arguments.clone()));
+                    }
+                }
+            }
+        }
+
+        let mut unbox_params: Vec<(usize, usize)> = Vec::new();
+        for (fid, func) in program.functions.iter().enumerate() {
+            if ineligible.contains(&fid) || func.arity == 0 {
+                continue;
+            }
+            let Some(sites) = call_sites_per_fn.get(fid) else {
+                continue;
+            };
+            if sites.is_empty() {
+                continue;
+            }
+            let Some(entry) = func.blocks.first() else {
+                continue;
+            };
+            for (param_idx, &param_reg) in entry.params.iter().enumerate() {
+                if func.param_f64.get(param_idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                let all_callers_f64 = sites.iter().all(|(caller_idx, _, args)| {
+                    let Some(&arg) = args.get(param_idx) else {
+                        return false;
+                    };
+                    let Some(caller_boxed) = boxed_per_fn.get(*caller_idx) else {
+                        return false;
+                    };
+                    caller_boxed.contains(&arg)
+                        || (*caller_idx == fid && arg == param_reg)
+                        || program
+                            .functions
+                            .get(*caller_idx)
+                            .and_then(|cf| cf.reg_types.get(arg.0))
+                            == Some(&MirTy::RawF64)
+                });
+                if all_callers_f64 {
+                    unbox_params.push((fid, param_idx));
+                }
+            }
+        }
+
+        for (fid, param_idx) in unbox_params {
+            if let Some(func) = program.functions.get_mut(fid) {
+                if let Some(slot) = func.param_f64.get_mut(param_idx) {
+                    *slot = true;
+                }
+                if let Some(param_reg) = func
+                    .blocks
+                    .first()
+                    .and_then(|b| b.params.get(param_idx).copied())
+                {
+                    if let Some(slot) = func.reg_types.get_mut(param_reg.0) {
+                        *slot = MirTy::RawF64;
+                    }
+                    let p_boxed = Register(func.registers);
+                    func.registers += 1;
+                    func.reg_types.push(MirTy::F64);
+                    let mut repl = HashMap::new();
+                    repl.insert(param_reg, p_boxed);
+                    substitute_registers(func, &repl);
+                    if let Some(entry) = func.blocks.first_mut() {
+                        entry
+                            .instructions
+                            .insert(0, (p_boxed, Instruction::BoxF64(param_reg)));
+                    }
+                    dirty.insert(FunctionId(fid));
+                }
+            }
+            for (caller_idx, caller) in program.functions.iter_mut().enumerate() {
+                let mut sites: Vec<(BlockId, Register)> = Vec::new();
+                for (b_idx, block) in caller.blocks.iter().enumerate() {
+                    if let Some(Terminator::Invoke {
+                        target, arguments, ..
+                    }) = &block.terminator
+                    {
+                        let callee = match target {
+                            crate::Target::Function(f)
+                            | crate::Target::FunctionWithEnv { function: f, .. } => Some(f.0),
+                            _ => None,
+                        };
+                        if callee == Some(fid)
+                            && let Some(&arg) = arguments.get(param_idx)
+                        {
+                            sites.push((BlockId(b_idx), arg));
+                        }
+                    }
+                }
+                for (bid, arg) in sites {
+                    if caller.reg_types.get(arg.0) == Some(&MirTy::RawF64) {
+                        continue;
+                    }
+                    let raw = Register(caller.registers);
+                    caller.registers += 1;
+                    caller.reg_types.push(MirTy::RawF64);
+                    if let Some(block) = caller.blocks.get_mut(bid.0) {
+                        block.instructions.push((raw, Instruction::UnboxF64(arg)));
+                        if let Some(Terminator::Invoke { arguments, .. }) = &mut block.terminator
+                            && let Some(slot) = arguments.get_mut(param_idx)
+                        {
+                            *slot = raw;
+                        }
+                    }
+                    dirty.insert(FunctionId(caller_idx));
+                }
+            }
+        }
+
+        if dirty.is_empty() {
+            break;
+        }
+        optimize_functions(program, &dirty);
     }
 }
 
@@ -590,6 +1003,50 @@ fn propagate_mir_types(function: &mut Function) -> bool {
             _ => {}
         }
     }
+    let mut const_one: BTreeSet<Register> = BTreeSet::new();
+    let mut inc_of: HashMap<Register, Register> = HashMap::new();
+    let mut lt_small_bound: BTreeSet<(BlockId, Register)> = BTreeSet::new();
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            if matches!(inst, Instruction::ConstSmallInt(1)) {
+                const_one.insert(dst);
+            }
+        }
+    }
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        let mut lt_conds: HashMap<Register, (Register, Register)> = HashMap::new();
+        for &(dst, ref inst) in &block.instructions {
+            match inst {
+                Instruction::IntBinOp {
+                    op: IntBinOp::Add,
+                    left,
+                    right,
+                } if const_one.contains(right) => {
+                    inc_of.insert(dst, *left);
+                }
+                Instruction::IntBinOp {
+                    op: IntBinOp::Lt,
+                    left,
+                    right,
+                } => {
+                    lt_conds.insert(dst, (*left, *right));
+                }
+                _ => {}
+            }
+        }
+        if let Some(Terminator::Branch { condition, .. }) = &block.terminator
+            && let Some(&(lhs, rhs)) = lt_conds.get(condition)
+            && function.reg_types.get(rhs.0) == Some(&MirTy::SmallInt)
+        {
+            lt_small_bound.insert((bid, lhs));
+        }
+    }
     let mut changed = false;
     for &bid in &order {
         if let Some(block) = function.blocks.get(bid.0) {
@@ -606,6 +1063,43 @@ fn propagate_mir_types(function: &mut Function) -> bool {
                         .unwrap_or(MirTy::Any);
                     if !cur.is_gc_managed() {
                         continue;
+                    }
+                    if lt_small_bound.contains(&(bid, param)) {
+                        let mut incs = Vec::new();
+                        let mut has_small_init = false;
+                        let mut ok_ind = true;
+                        for edge in edges {
+                            let Some(&arg) = edge.get(idx) else {
+                                ok_ind = false;
+                                break;
+                            };
+                            if arg == param {
+                                continue;
+                            }
+                            if inc_of.get(&arg) == Some(&param) {
+                                incs.push(arg);
+                            } else if function.reg_types.get(arg.0) == Some(&MirTy::SmallInt) {
+                                has_small_init = true;
+                            } else {
+                                ok_ind = false;
+                                break;
+                            }
+                        }
+                        if ok_ind && has_small_init && !incs.is_empty() {
+                            if let Some(slot) = function.reg_types.get_mut(param.0) {
+                                *slot = MirTy::SmallInt;
+                                changed = true;
+                            }
+                            for inc_reg in incs {
+                                if let Some(slot) = function.reg_types.get_mut(inc_reg.0)
+                                    && *slot != MirTy::SmallInt
+                                {
+                                    *slot = MirTy::SmallInt;
+                                    changed = true;
+                                }
+                            }
+                            continue;
+                        }
                     }
                     let mut agreed: Option<MirTy> = None;
                     let mut ok = true;
@@ -713,7 +1207,7 @@ fn unbox_f64_roundtrips(function: &mut Function) -> bool {
 /// Promotes Jump-only block parameters (such as `recur` f64 accumulators and `if`/`match`
 /// f64 merge values) from boxed `Value` to unboxed `MirTy::RawF64` whenever all incoming
 /// edges provide `BoxF64(raw)` or another promoted block parameter.
-fn unbox_f64_block_params(function: &mut Function) -> bool {
+fn unbox_f64_block_params(function: &mut Function, fn_param_f64: &[Vec<bool>]) -> bool {
     let order = function.rpo();
     let mut boxed_from: HashMap<Register, Register> = HashMap::new();
     let mut unbox_sources: BTreeSet<Register> = BTreeSet::new();
@@ -965,6 +1459,72 @@ fn unbox_f64_block_params(function: &mut Function) -> bool {
                     let params = op.meta().params;
                     for (idx, arg) in arguments.iter_mut().enumerate() {
                         let arg_is_raw_f64 = params.get(idx) == Some(&AbiTy::F64);
+                        if !arg_is_raw_f64 && useful.contains(arg) {
+                            let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*arg)));
+                                id
+                            });
+                            *arg = boxed;
+                        }
+                    }
+                }
+                Terminator::Return(arg) => {
+                    if !function.ret_f64 && useful.contains(arg) {
+                        let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
+                            let id = Register(function.registers);
+                            function.registers += 1;
+                            function.reg_types.push(MirTy::F64);
+                            new_insts.push((id, Instruction::BoxF64(*arg)));
+                            id
+                        });
+                        *arg = boxed;
+                    }
+                }
+                Terminator::Invoke {
+                    target: crate::Target::Function(fid),
+                    arguments,
+                    ..
+                } => {
+                    let params = fn_param_f64.get(fid.0).map(Vec::as_slice).unwrap_or(&[]);
+                    for (idx, arg) in arguments.iter_mut().enumerate() {
+                        let arg_is_raw_f64 = params.get(idx).copied().unwrap_or(false);
+                        if !arg_is_raw_f64 && useful.contains(arg) {
+                            let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*arg)));
+                                id
+                            });
+                            *arg = boxed;
+                        }
+                    }
+                }
+                Terminator::Invoke {
+                    target:
+                        crate::Target::FunctionWithEnv {
+                            function: fid,
+                            environment,
+                        },
+                    arguments,
+                    ..
+                } => {
+                    if useful.contains(environment) {
+                        let boxed = *local_boxed.entry(*environment).or_insert_with(|| {
+                            let id = Register(function.registers);
+                            function.registers += 1;
+                            function.reg_types.push(MirTy::F64);
+                            new_insts.push((id, Instruction::BoxF64(*environment)));
+                            id
+                        });
+                        *environment = boxed;
+                    }
+                    let params = fn_param_f64.get(fid.0).map(Vec::as_slice).unwrap_or(&[]);
+                    for (idx, arg) in arguments.iter_mut().enumerate() {
+                        let arg_is_raw_f64 = params.get(idx).copied().unwrap_or(false);
                         if !arg_is_raw_f64 && useful.contains(arg) {
                             let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
                                 let id = Register(function.registers);

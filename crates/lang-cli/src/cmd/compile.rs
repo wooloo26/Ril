@@ -6,7 +6,7 @@ use std::{
 };
 
 use clap::Args;
-use lang_driver::{JsEmitOptions, find_manifest_for, infer_unit, load_package};
+use lang_driver::{CEmitOptions, JsEmitOptions, find_manifest_for, infer_unit, load_package};
 use lang_pkg::Unit;
 use lang_source::target::{CompileTarget, RuntimeProfile};
 
@@ -20,7 +20,7 @@ pub(crate) struct BuildArgs {
     pub(crate) path: PathBuf,
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
-    #[arg(long, value_name = "native|js/node|js/browser")]
+    #[arg(long, value_name = "native|c|js/node|js/browser")]
     pub(crate) target: Option<String>,
     #[arg(long, value_name = "gc|nogc")]
     pub(crate) runtime: Option<String>,
@@ -28,6 +28,10 @@ pub(crate) struct BuildArgs {
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_name = "DIR")]
     pub(crate) out_dir: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) emit_bin: bool,
+    #[arg(long, value_name = "CC")]
+    pub(crate) cc: Option<String>,
     #[arg(long)]
     pub(crate) no_source_map: bool,
     #[arg(long)]
@@ -59,10 +63,12 @@ pub(crate) struct BuildArgs {
 #[derive(Args)]
 pub(crate) struct RunArgs {
     pub(crate) path: PathBuf,
-    #[arg(long, value_name = "native|js/node|js/browser")]
+    #[arg(long, value_name = "native|c|js/node|js/browser")]
     pub(crate) target: Option<String>,
     #[arg(long, value_name = "gc|nogc")]
     pub(crate) runtime: Option<String>,
+    #[arg(long, value_name = "CC")]
+    pub(crate) cc: Option<String>,
     #[arg(long, value_enum, default_value = "jit")]
     pub(crate) backend: Backend,
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
@@ -124,6 +130,9 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         let mut package = load_package(&args.path, unit)?;
         if let Some(t) = target_override {
             package.target = t;
+            if runtime_override.is_none() {
+                package.runtime = t.default_runtime();
+            }
         }
         if let Some(rt) = runtime_override {
             package.runtime = rt;
@@ -131,6 +140,101 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         package.target.validate_runtime(package.runtime)?;
         let t_load = t0.elapsed();
         let t1 = Instant::now();
+
+        if package.target.is_c() {
+            if args.no_emit {
+                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                if !checked.result.diagnostics.is_empty() {
+                    return render_compile_errors(
+                        &checked.result.diagnostics,
+                        &compiler,
+                        &package,
+                        MessageFormat::Human,
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let manifest_cfg = find_manifest_for(&args.path)
+                .and_then(|(_, m)| m.c_target)
+                .unwrap_or_default();
+            let module_stem = args
+                .output
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .or_else(|| args.path.file_stem().and_then(|s| s.to_str()))
+                .unwrap_or("main")
+                .to_owned();
+            let opts = CEmitOptions {
+                is_executable: package.unit != Unit::Lib,
+                emit_header: manifest_cfg.emit_header.unwrap_or(true),
+                inline_runtime: args.inline_runtime || manifest_cfg.inline_runtime.unwrap_or(false),
+                module_stem,
+            };
+            let source_dir = if args.path.is_file() {
+                args.path.parent()
+            } else {
+                Some(args.path.as_path())
+            };
+            let emit_bin = args.emit_bin || manifest_cfg.emit_bin.unwrap_or(false);
+            if emit_bin {
+                let output_bin = args
+                    .output
+                    .clone()
+                    .unwrap_or_else(|| args.path.with_extension(std::env::consts::EXE_EXTENSION));
+                if same_file(&args.path, &output_bin) {
+                    return Err("output would overwrite the source file".into());
+                }
+                let cc = args.cc.as_deref().or(manifest_cfg.cc.as_deref());
+                let is_opt = args.release || !matches!(opt_level, lang_driver::OptLevel::None);
+                if let Err(diags) = compiler.compile_c_binary(
+                    &package,
+                    &output_bin,
+                    source_dir,
+                    &opts,
+                    cc,
+                    &manifest_cfg.cflags,
+                    &manifest_cfg.ldflags,
+                    is_opt,
+                ) {
+                    return render_compile_errors(
+                        &diags,
+                        &compiler,
+                        &package,
+                        MessageFormat::Human,
+                    );
+                }
+            } else {
+                let out_dir = args
+                    .out_dir
+                    .clone()
+                    .or(manifest_cfg.out_dir)
+                    .or_else(|| {
+                        args.output
+                            .as_ref()
+                            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                            .filter(|p| !p.as_os_str().is_empty())
+                    })
+                    .unwrap_or_else(|| PathBuf::from("dist"));
+                if let Err(diags) = compiler.build_c_to_dir(&package, &out_dir, source_dir, &opts) {
+                    return render_compile_errors(
+                        &diags,
+                        &compiler,
+                        &package,
+                        MessageFormat::Human,
+                    );
+                }
+            }
+            if args.timings {
+                eprintln!(
+                    "timings: load={:.2}ms build_c={:.2}ms total={:.2}ms (target=c)",
+                    t_load.as_secs_f64() * 1000.0,
+                    t1.elapsed().as_secs_f64() * 1000.0,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
 
         if package.target.is_js() {
             if args.no_emit {
@@ -255,11 +359,37 @@ pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     let mut package = load_package(&args.path, Unit::Bin)?;
     if let Some(t) = target_override {
         package.target = t;
+        if runtime_override.is_none() {
+            package.runtime = t.default_runtime();
+        }
     }
     if let Some(rt) = runtime_override {
         package.runtime = rt;
     }
     package.target.validate_runtime(package.runtime)?;
+    if package.target.is_c() {
+        let source_dir = if args.path.is_file() {
+            args.path.parent()
+        } else {
+            Some(args.path.as_path())
+        };
+        let manifest_cc = find_manifest_for(&args.path).and_then(|(_, m)| m.c_target?.cc);
+        let cc = args.cc.as_deref().or(manifest_cc.as_deref());
+        let is_opt = args.release || !matches!(opt_level, lang_driver::OptLevel::None);
+        let output = match compiler.execute_c(&package, source_dir, cc, &args.args, is_opt) {
+            Ok(out) => out,
+            Err(diags) => {
+                return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
+            }
+        };
+        std::io::stdout()
+            .write_all(&output.stdout)
+            .map_err(|err| err.to_string())?;
+        std::io::stderr()
+            .write_all(&output.stderr)
+            .map_err(|err| err.to_string())?;
+        return Ok(exit(output.status));
+    }
     if package.target.is_js() {
         let source_dir = if args.path.is_file() {
             args.path.parent()

@@ -73,6 +73,18 @@ pub struct JsTargetConfig {
     pub inline_runtime: Option<bool>,
 }
 
+/// Optional `[target.c]` build settings in `ril.toml`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CTargetConfig {
+    pub out_dir: Option<PathBuf>,
+    pub cc: Option<String>,
+    pub cflags: Vec<String>,
+    pub ldflags: Vec<String>,
+    pub emit_bin: Option<bool>,
+    pub emit_header: Option<bool>,
+    pub inline_runtime: Option<bool>,
+}
+
 /// Parsed subset of a `ril.toml` package or repository manifest.
 #[derive(Clone, Debug, Default)]
 pub struct PackageManifest {
@@ -83,6 +95,7 @@ pub struct PackageManifest {
     pub target: Option<lang_source::target::CompileTarget>,
     pub runtime: Option<lang_source::target::RuntimeProfile>,
     pub js_targets: BTreeMap<String, JsTargetConfig>,
+    pub c_target: Option<CTargetConfig>,
     pub dependencies: BTreeMap<String, PathBuf>,
     pub dev_dependencies: BTreeMap<String, PathBuf>,
     pub lint: lang_lint::LintConfig,
@@ -362,6 +375,59 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 let raw_target = sec.trim_start_matches("target.").trim();
                 let target_name =
                     toml_lite::unquote_string(raw_target).unwrap_or_else(|| raw_target.to_owned());
+                if target_name == "c" {
+                    let entry = manifest.c_target.get_or_insert_with(CTargetConfig::default);
+                    match key {
+                        "out_dir" | "outDir" => {
+                            entry.out_dir =
+                                Some(PathBuf::from(toml_lite::unquote_string(value).ok_or_else(
+                                    || format!("ril.toml:{line_no}: expected string for `{key}`"),
+                                )?));
+                        }
+                        "cc" => {
+                            entry.cc = Some(toml_lite::unquote_string(value).ok_or_else(|| {
+                                format!("ril.toml:{line_no}: expected string for `cc`")
+                            })?);
+                        }
+                        "cflags" => {
+                            entry.cflags =
+                                toml_lite::parse_string_array(value, line_no, "target.c.cflags")?;
+                        }
+                        "ldflags" => {
+                            entry.ldflags =
+                                toml_lite::parse_string_array(value, line_no, "target.c.ldflags")?;
+                        }
+                        "emit_bin" | "emitBin" => match value {
+                            "true" => entry.emit_bin = Some(true),
+                            "false" => entry.emit_bin = Some(false),
+                            _ => {
+                                return Err(format!(
+                                    "ril.toml:{line_no}: expected boolean for `{key}`"
+                                ));
+                            }
+                        },
+                        "emit_header" | "emitHeader" => match value {
+                            "true" => entry.emit_header = Some(true),
+                            "false" => entry.emit_header = Some(false),
+                            _ => {
+                                return Err(format!(
+                                    "ril.toml:{line_no}: expected boolean for `{key}`"
+                                ));
+                            }
+                        },
+                        "inline_runtime" | "inlineRuntime" => match value {
+                            "true" => entry.inline_runtime = Some(true),
+                            "false" => entry.inline_runtime = Some(false),
+                            _ => {
+                                return Err(format!(
+                                    "ril.toml:{line_no}: expected boolean for `{key}`"
+                                ));
+                            }
+                        },
+                        _ => {}
+                    }
+                    continue;
+                }
                 let entry = manifest.js_targets.entry(target_name).or_default();
                 match key {
                     "out_dir" | "outDir" => {
@@ -413,17 +479,17 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             );
         }
     }
-    if let Some(runtime) = manifest.runtime {
-        let effective_target = manifest.target.unwrap_or_default();
-        effective_target
-            .validate_runtime(runtime)
-            .map_err(|e| format!("ril.toml: {e}"))?;
-        if runtime.is_nogc() && manifest.test.gc_stress == Some(true) {
-            return Err(
-                "ril.toml: `test.gc_stress = true` cannot be used with `package.runtime = \"nogc\"`"
-                    .to_owned(),
-            );
-        }
+    let effective_target = manifest.target.unwrap_or_default();
+    let effective_runtime = manifest
+        .runtime
+        .unwrap_or_else(|| effective_target.default_runtime());
+    effective_target
+        .validate_runtime(effective_runtime)
+        .map_err(|e| format!("ril.toml: {e}"))?;
+    if effective_runtime.is_nogc() && manifest.test.gc_stress == Some(true) {
+        return Err(
+            "ril.toml: `test.gc_stress = true` cannot be used with `nogc` runtime".to_owned(),
+        );
     }
     Ok(manifest)
 }

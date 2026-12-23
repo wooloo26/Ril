@@ -180,6 +180,10 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::StackStore { slot, value } => {
             let _ = write!(out, "stack_store s{slot}, r{}", value.0);
         }
+        Instruction::StackArrayInit { count, is_f64 } => {
+            let kind = if *is_f64 { "f64" } else { "val" };
+            let _ = write!(out, "stack_array_init {kind}[{count}]");
+        }
         Instruction::RuntimeCall { op, arguments } => {
             let _ = write!(out, "call {}({})", op.symbol(), fmt_regs(arguments));
         }

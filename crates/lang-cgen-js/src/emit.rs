@@ -111,7 +111,7 @@ pub(crate) fn emit_program(
                     "import { createBrowserHost as $createHost } from \"@ril/runtime/browser\";",
                 );
             }
-            CompileTarget::JsNode | CompileTarget::Native => {
+            CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C => {
                 w.line("import { createNodeHost as $createHost } from \"@ril/runtime/node\";");
             }
         }
@@ -189,7 +189,7 @@ pub(crate) fn emit_program(
 fn emit_inlined_runtime(w: &mut JsWriter, target: CompileTarget) {
     let host_src = match target {
         CompileTarget::JsBrowser => RT_HOST_BROWSER_JS,
-        CompileTarget::JsNode | CompileTarget::Native => RT_HOST_NODE_JS,
+        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C => RT_HOST_NODE_JS,
     };
     for src in [RT_VALUES_JS, RT_VM_JS, RT_FFI_JS, RT_DEVTOOLS_JS, host_src] {
         let stripped = strip_esm_imports_exports(src);
@@ -198,7 +198,7 @@ fn emit_inlined_runtime(w: &mut JsWriter, target: CompileTarget) {
     }
     match target {
         CompileTarget::JsBrowser => w.line("const $createHost = createBrowserHost;"),
-        CompileTarget::JsNode | CompileTarget::Native => {
+        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C => {
             w.line("const $createHost = createNodeHost;");
         }
     }
@@ -575,6 +575,12 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
         Instruction::StackStore { slot, value } => {
             w.line(&format!("        $s{slot} = $r{}; $r{d} = $UNIT;", value.0));
         }
+        Instruction::StackArrayInit { count, is_f64 } => {
+            let init = if *is_f64 { "0.0" } else { "0n" };
+            w.line(&format!(
+                "        $r{d} = $mkArr(new Array({count}).fill({init}));"
+            ));
+        }
         Instruction::RuntimeCall { op, arguments } => {
             let expr = emit_sync_runtime_expr(*op, arguments);
             w.line(&format!("        $r{d} = {expr};"));
@@ -850,16 +856,16 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::FormatIntRadix => format!("$ops.formatIntRadix($rt, {a0}, {a1})"),
         RuntimeOp::MathFloor => format!("Math.floor({a0})"),
         RuntimeOp::MathCeil => format!("Math.ceil({a0})"),
-        RuntimeOp::MathRound => format!("$mathRound({a0})"),
+        RuntimeOp::MathRound | RuntimeOp::MathRoundRaw => format!("$mathRound({a0})"),
         RuntimeOp::MathTrunc => format!("Math.trunc({a0})"),
         RuntimeOp::MathSqrt => format!("Math.sqrt({a0})"),
-        RuntimeOp::MathPow => format!("Math.pow({a0}, {a1})"),
-        RuntimeOp::MathExp => format!("Math.exp({a0})"),
-        RuntimeOp::MathLn => format!("Math.log({a0})"),
-        RuntimeOp::MathSin => format!("Math.sin({a0})"),
-        RuntimeOp::MathCos => format!("Math.cos({a0})"),
-        RuntimeOp::MathTan => format!("Math.tan({a0})"),
-        RuntimeOp::MathAtan2 => format!("Math.atan2({a0}, {a1})"),
+        RuntimeOp::MathPow | RuntimeOp::MathPowRaw => format!("Math.pow({a0}, {a1})"),
+        RuntimeOp::MathExp | RuntimeOp::MathExpRaw => format!("Math.exp({a0})"),
+        RuntimeOp::MathLn | RuntimeOp::MathLnRaw => format!("Math.log({a0})"),
+        RuntimeOp::MathSin | RuntimeOp::MathSinRaw => format!("Math.sin({a0})"),
+        RuntimeOp::MathCos | RuntimeOp::MathCosRaw => format!("Math.cos({a0})"),
+        RuntimeOp::MathTan | RuntimeOp::MathTanRaw => format!("Math.tan({a0})"),
+        RuntimeOp::MathAtan2 | RuntimeOp::MathAtan2Raw => format!("Math.atan2({a0}, {a1})"),
 
         // Panic, strings, bytes
         RuntimeOp::Panic => format!("$ops.panic($rt, {a0})"),
@@ -901,13 +907,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         // Collections, records, tuples, sums
         RuntimeOp::ArrayNew
         | RuntimeOp::F64ArrayNew
-        | RuntimeOp::LocalArrayNew
-        | RuntimeOp::LocalF64ArrayNew
         | RuntimeOp::ArenaArrayNew
         | RuntimeOp::ArenaF64ArrayNew => "$mkArr([])".to_owned(),
-        RuntimeOp::LocalFree | RuntimeOp::ArenaScopeEnter | RuntimeOp::ArenaScopeAbort => {
-            "undefined".to_owned()
-        }
+        RuntimeOp::ArenaScopeEnter | RuntimeOp::ArenaScopeAbort => "undefined".to_owned(),
         RuntimeOp::ArenaScopeExit => a1.to_owned(),
         RuntimeOp::ArenaRecordNew => format!("$ops.recordNew($rt, {a0}, {a1})"),
         RuntimeOp::ArenaTupleNew => format!("$ops.tupleNew($rt, {a0})"),
@@ -1000,10 +1002,20 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
             )
         }
         RuntimeOp::SysBufAlloc
+        | RuntimeOp::SysBufAllocF64
         | RuntimeOp::SysBufFree
         | RuntimeOp::SysBufLen
         | RuntimeOp::SysBufGet
         | RuntimeOp::SysBufSet
+        | RuntimeOp::SysBufGetF64
+        | RuntimeOp::SysBufSetF64
+        | RuntimeOp::SysBufFill
+        | RuntimeOp::SysBufFillF64
+        | RuntimeOp::SysBufCopyFrom
+        | RuntimeOp::SysBufCopyWithin
+        | RuntimeOp::SysBufEqual
+        | RuntimeOp::SysBufResize
+        | RuntimeOp::SysBufResizeF64
         | RuntimeOp::SysArenaNew
         | RuntimeOp::SysArenaReset
         | RuntimeOp::SysArenaUsed

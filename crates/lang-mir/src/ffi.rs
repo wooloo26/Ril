@@ -1,8 +1,8 @@
 //! Foreign function boundary metadata and runtime validation schemas lowered into MIR.
 //!
-//! Target backends (such as `lang-cgen-js`) consume `ForeignFn` and `FfiSchema` directly
-//! to synthesize revocable validating proxies, atomic `mut` undo-log guards, `try/catch`
-//! wrappers, cycle checks, and TypeScript `.d.ts` / `*.ffi.contract.d.ts` declarations.
+//! Target backends (`lang-cgen-js`, `lang-cgen-c`) consume `ForeignFn` and `FfiSchema` directly
+//! to synthesize validating boundary guards, transactional `mut` rollback, `*.decl.d.ts` / `*.decl.h`
+//! contract headers, and TypeScript `.d.ts` declarations.
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,10 @@ pub enum FfiSchema {
     },
     Str,
     Bytes,
+    /// Linear manual zero-GC buffer (`Sys::Buffer<T>`), passed to C as a typed pointer + length view.
+    Buffer {
+        elem: Box<FfiSchema>,
+    },
     /// Sealed `Ffi::Handle` (or nominal/`linear` wrapper around `Ffi::Handle`).
     Handle {
         name: String,
@@ -81,6 +85,7 @@ pub enum FfiSchema {
         ok: Box<FfiSchema>,
         err: Box<FfiSchema>,
         is_ffi_error: bool,
+        is_ffi_fault: bool,
     },
     Array {
         elem: Box<FfiSchema>,
@@ -139,6 +144,7 @@ pub struct ForeignFn {
     pub result: FfiSchema,
     pub is_async: bool,
     pub returns_ffi_error: bool,
+    pub returns_ffi_fault: bool,
     pub retains_shared: bool,
 }
 

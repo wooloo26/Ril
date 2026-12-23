@@ -188,26 +188,32 @@ impl<'a> Collector<'a> {
                         return;
                     }
                     Intrinsic::ArrayPush => {
-                        let local_nogc = self.local_nogc_arrays.push_spans.contains(&call_span);
-                        let arena_flat = ctx.arena_depth > 0
-                            && args.first().is_some_and(|&arr_arg| {
-                                let inner = match &self.ast(ctx.file).expr(arr_arg).value {
-                                    Expr::Unary { value, .. } => *value,
-                                    _ => arr_arg,
-                                };
-                                self.program
-                                    .types
-                                    .get(&self.ast(ctx.file).expr(inner).span)
-                                    .and_then(|ty| match ty.base_ty() {
-                                        lang_ty::Ty::Array(m) => {
-                                            self.program.is_flat_nogc_layout(&m.ty)
-                                        }
-                                        _ => None,
-                                    })
-                                    == Some(true)
-                            });
-                        if local_nogc || arena_flat {
-                            return;
+                        let elem_flat = args.first().and_then(|&arr_arg| {
+                            let inner = match &self.ast(ctx.file).expr(arr_arg).value {
+                                Expr::Unary { value, .. } => *value,
+                                _ => arr_arg,
+                            };
+                            self.program
+                                .types
+                                .get(&self.ast(ctx.file).expr(inner).span)
+                                .and_then(|ty| match ty.base_ty() {
+                                    lang_ty::Ty::Array(m) => {
+                                        self.program.is_flat_nogc_layout(&m.ty)
+                                    }
+                                    _ => None,
+                                })
+                        });
+                        match elem_flat {
+                            Some(true) | None => {
+                                self.seed_gc_alloc(
+                                    ctx,
+                                    call_span,
+                                    WitnessCause::GcAlloc,
+                                    "Array::push grows array on the GC heap outside Sys::Arena::scope",
+                                );
+                                return;
+                            }
+                            Some(false) => {}
                         }
                     }
                     _ => {}
@@ -571,7 +577,33 @@ impl<'a> Collector<'a> {
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin);
         } else {
-            self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin);
+            self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin.clone());
+            // When calling a generic/allocating helper inside `Sys::Arena::scope` with a
+            // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
+            // `GcAlloc` — propagate it as non-replaceable `BKind::Gc`.
+            if ctx.arena_depth > 0
+                && let Some(ret_ty) = self.program.types.get(&call_span)
+            {
+                let arena_ok = match ret_ty.base_ty() {
+                    lang_ty::Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
+                    _ => self.program.is_flat_nogc_layout(ret_ty) == Some(true),
+                };
+                if !arena_ok {
+                    self.push_rule(
+                        horn::Rule {
+                            premises: vec![BFact {
+                                owner: Owner::Fn(def_id),
+                                kind: BKind::GcAlloc,
+                            }],
+                            conclusion: BFact {
+                                owner: ctx.owner,
+                                kind: BKind::Gc,
+                            },
+                        },
+                        origin,
+                    );
+                }
+            }
         }
         // Check `@no(...)` contracts required on callable parameters of `callee`.
         if let Some(callee_sig) = self.program.callables.get(&def_id) {

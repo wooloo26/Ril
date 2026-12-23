@@ -570,6 +570,15 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_paths(ast, mut h, forbids)
             hash_stmts(ast, mut h, items)
         }
+        StmtKind::Decl(target, target_span, items) -> {
+            mix(mut h, 13)
+            mix_span(mut h, target_span)
+            mix(mut h, len(target))
+            recur in(let seg, target) {
+                mix_name(mut h, seg)
+            }
+            hash_stmts(ast, mut h, items)
+        }
         StmtKind::Import(imp) -> {
             mix(mut h, 5)
             match imp.file {

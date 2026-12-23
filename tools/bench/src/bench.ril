@@ -12,10 +12,12 @@ use pkg/common
 
 let type BenchResult(.{
     name: str,
+    suite: str,
     compile_ms: f64,
     median_ms: f64,
     min_ms: f64,
     p95_ms: f64,
+    bin_kb: f64,
     gc: ?Common::GcReport,
 })
 
@@ -50,23 +52,26 @@ fn format_gc_suffix(gc: ?Common::GcReport) -> str {
 
 fn run_one(
     cfg: BenchCfg,
-    bench_file: str,
-) @Time::Clock @Process::Runner -> new !<BenchResult, str> {
-    let name = Path::file_stem(bench_file) ?? bench_file
-    let exe = Path::join(cfg.tmp_root, "{name}.bin")
-    let compile_ms = Common::build_ril_bench(cfg.ril_bin, cfg.build_flags, bench_file, exe)?
-    let stats = Common::run_timed_cmd(exe, [], cfg.warmup, cfg.runs, name)?
-    let gc = if cfg.gc_stats {
-        Common::collect_gc_stats(exe, name)?
+    entry: Common::BenchEntry,
+) @Fs::Read @Time::Clock @Process::Runner -> new !<BenchResult, str> {
+    let exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}.bin")
+    let flags = Common::build_flags_for_suite(cfg.build_flags, entry.suite)
+    let compile_ms = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, exe)?
+    let bin_kb = Common::binary_size_kb(exe)
+    let stats = Common::run_timed_cmd(exe, [], cfg.warmup, cfg.runs, entry.key)?
+    let gc = if cfg.gc_stats && entry.suite != "nogc" {
+        Common::collect_gc_stats(exe, entry.key)?
     } else {
         None
     }
     Ok(BenchResult::(.{
-        name,
+        name: entry.key,
+        suite: entry.suite,
         compile_ms,
         median_ms: stats.median_ms,
         min_ms: stats.min_ms,
         p95_ms: stats.p95_ms,
+        bin_kb,
         gc,
     }))
 }
@@ -77,11 +82,13 @@ fn results_to_json(results: []BenchResult) -> str {
             \r ->
                 .{
                     name: r.name,
+                    suite: r.suite,
                     compile_ms: r.compile_ms,
                     run_ms: r.median_ms,
                     median_ms: r.median_ms,
                     min_ms: r.min_ms,
                     p95_ms: r.p95_ms,
+                    bin_kb: r.bin_kb,
                     gc: r.gc,
                 },
         )
@@ -94,7 +101,17 @@ pkg fn run_bench_cli(
 ) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Console @Env::Environment -> int {
     let spec = Cli::Spec::(.{
         flags: ["help", "h", "gc-stats"],
-        options: ["compiler", "flags", "warmup", "runs", "filter", "json", "compare", "root"],
+        options: [
+            "compiler",
+            "flags",
+            "warmup",
+            "runs",
+            "filter",
+            "suite",
+            "json",
+            "compare",
+            "root",
+        ],
     })
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
@@ -105,7 +122,7 @@ pkg fn run_bench_cli(
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println(
-            "Usage: bench [compare] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]",
+            "Usage: bench [compare] [--suite gc|nogc|all] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]",
         )
         return 0
     }
@@ -131,13 +148,14 @@ pkg fn run_bench_cli(
     let warmup = Options::and_then(Cli::get_opt(parsed, "warmup"), Numeric::parse_int) ?? 1
     let runs = Options::and_then(Cli::get_opt(parsed, "runs"), Numeric::parse_int) ?? 5
     let filter_substr = Cli::get_opt(parsed, "filter") ?? ""
+    let suite = Cli::get_opt(parsed, "suite") ?? "all"
     let gc_stats = Cli::has_flag(parsed, "gc-stats")
     let baseline: [str: (f64, f64)] = match Cli::get_opt(parsed, "compare") {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
 
-    let bench_files = match Common::discover_bench_files(root, filter_substr) {
+    let bench_entries = match Common::discover_benches(root, suite, filter_substr) {
         Ok(xs) -> xs
         Err(e) -> {
             Io::eprintln("bench: {e}")
@@ -145,24 +163,27 @@ pkg fn run_bench_cli(
         }
     }
 
-    Io::println("=== Benchmark Suite ({compiler_bin}, warmup={warmup}, runs={runs}) ===")
+    Io::println(
+        "=== Benchmark Suite ({compiler_bin}, suite={suite}, warmup={warmup}, runs={runs}) ===",
+    )
     let cfg = BenchCfg::(.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats })
     let results: []BenchResult = {
         let mut out: []BenchResult = []
-        recur in(let bf, bench_files) {
-            match run_one(cfg, bf) {
+        recur in(let entry, bench_entries) {
+            match run_one(cfg, entry) {
                 Ok(res) -> {
                     let c_txt = String::pad_left(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
                     let m_txt = String::pad_left(Common::fmt_fixed_safe(res.median_ms, 2), 8)
                     let min_txt = String::pad_left(Common::fmt_fixed_safe(res.min_ms, 2), 8)
-                    let name_col = String::pad_right(res.name, 26)
-                    let delta = match baseline?[res.name] {
+                    let bin_txt = String::pad_left(Common::fmt_fixed_safe(res.bin_kb, 0), 5)
+                    let name_col = String::pad_right(res.name, 28)
+                    let delta = match Common::lookup_baseline(baseline, entry.key, entry.stem) {
                         Some(_, base_run) -> format_delta(res.median_ms, base_run)
                         None -> ""
                     }
                     let gc_txt = format_gc_suffix(res.gc)
                     Io::println(
-                        "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms{delta}{gc_txt}",
+                        "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms  bin={bin_txt}KB{delta}{gc_txt}",
                     )
                     Array::push(mut out, res)
                 }

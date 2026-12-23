@@ -121,6 +121,14 @@ formal-check *args: (_build-tool "formal_check")
 bench *args: (_build-tool "bench")
     @"{{tools_dir}}/bench" "$@"
 
+# Run GC benchmark suite (benches/gc/)
+bench-gc *args: (_build-tool "bench")
+    @"{{tools_dir}}/bench" --suite gc "$@"
+
+# Run zero-GC benchmark suite (benches/nogc/)
+bench-nogc *args: (_build-tool "bench")
+    @"{{tools_dir}}/bench" --suite nogc "$@"
+
 # --- Formatting, linting & language verification ---
 
 # Format specific Rust files (used by prek)

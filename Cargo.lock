@@ -559,6 +559,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-cgen-c"
+version = "0.1.0"
+dependencies = [
+ "lang-abi",
+ "lang-driver",
+ "lang-mir",
+ "lang-pkg",
+ "lang-source",
+ "lang-test",
+ "tempfile",
+]
+
+[[package]]
 name = "lang-cgen-js"
 version = "0.1.0"
 dependencies = [
@@ -602,6 +615,7 @@ version = "0.1.0"
 dependencies = [
  "lang-access",
  "lang-cgen",
+ "lang-cgen-c",
  "lang-cgen-js",
  "lang-hir",
  "lang-lint",

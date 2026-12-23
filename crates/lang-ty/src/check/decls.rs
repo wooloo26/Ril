@@ -8,7 +8,7 @@ use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Function, Mode, StmtId, StmtKind, TypeDefinition};
 
 use super::{Checker, Env, Phase, any_ty, substitute, transform, unknown_callable};
-use crate::{AdtKind, Callable, GenericValue, Ty, Value};
+use crate::{AdtKind, BoundExpr, Callable, GenericValue, Ty, TypeRefinement, Value};
 
 impl Checker<'_> {
     pub(crate) fn declare_function(&mut self, id: DefinitionId) -> Arc<Callable> {
@@ -1252,9 +1252,14 @@ impl Checker<'_> {
                 }
             }
             StmtKind::EffectAlias { .. } => {}
-            StmtKind::Decl { items, .. } => {
+            StmtKind::Decl { target, items, .. } => {
+                let target_name = target
+                    .iter()
+                    .map(|seg| seg.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 for &decl_item in items {
-                    self.check_decl_fn_item(env, decl_item);
+                    self.check_decl_fn_item(env, &target_name, decl_item);
                 }
             }
             StmtKind::Defer(expr) => self.check_defer_stmt(env, *expr),
@@ -1272,15 +1277,16 @@ impl Checker<'_> {
         Ty::Unit
     }
 
-    fn check_decl_fn_item(&mut self, env: &mut Env, item: StmtId) {
+    fn check_decl_fn_item(&mut self, env: &mut Env, target_name: &str, item: StmtId) {
         let node = self.ast(env.ctx.file).stmt(item);
         let StmtKind::Function(fun) = &node.value.kind else {
             return;
         };
         let sig = &fun.signature;
         let obl = &sig.obligations;
+        let is_c_decl = target_name == "c";
 
-        // 1. Every decl function must explicitly declare `@io`; only `@io` and `@Ffi::Async` are allowed.
+        // 1. Only `@io` and (for non-C targets) `@Ffi::Async` are allowed as positive effects.
         let mut has_io = false;
         let mut has_async = false;
         for eff in &obl.effects {
@@ -1291,7 +1297,15 @@ impl Checker<'_> {
                 .resolve(eff.span)
                 .is_some_and(|id| self.hir.is_ffi_async_effect(id))
             {
-                has_async = true;
+                if is_c_decl {
+                    self.error(
+                        Code::E0620,
+                        eff.span,
+                        "decl c function forbids '@Ffi::Async'",
+                    );
+                } else {
+                    has_async = true;
+                }
             } else {
                 self.error(
                     Code::E0620,
@@ -1300,13 +1314,6 @@ impl Checker<'_> {
                 );
             }
         }
-        if !has_io {
-            self.error(
-                Code::E0620,
-                fun.name.span,
-                "decl function must explicitly declare '@io'",
-            );
-        }
         if obl.open_effects || obl.direct_open_effects || obl.open_state {
             self.error(
                 Code::E0547,
@@ -1314,15 +1321,8 @@ impl Checker<'_> {
                 "open effect or state annotations are prohibited on decl functions",
             );
         }
-        if !obl.forbids.is_empty() {
-            self.error(
-                Code::E0620,
-                fun.name.span,
-                "`@no(...)` clauses are prohibited on decl functions",
-            );
-        }
 
-        // 2. Forbid `via`, `infer`, `&up(...)`, and `ref`/`mut` on `@Ffi::Async` decl fns.
+        // 2. Forbid `via`, `infer`, `&up(...)`, `&capture`, `^mut` on `decl c`, and `ref`/`mut` on `@Ffi::Async`.
         for clause in &obl.state {
             if matches!(
                 clause.kind,
@@ -1333,6 +1333,12 @@ impl Checker<'_> {
                     clause.span,
                     "capture and '&up' clauses are prohibited on decl functions",
                 );
+            } else if is_c_decl && clause.kind == syntax::StateKind::Share {
+                self.error(
+                    Code::E0538,
+                    clause.span,
+                    "decl c function forbids '&^mut' shared retention",
+                );
             }
         }
         if sig.result_mode == Mode::Infer {
@@ -1340,6 +1346,13 @@ impl Checker<'_> {
                 Code::E0412,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
                 "'infer' return mode is prohibited on decl functions",
+            );
+        }
+        if is_c_decl && sig.result_mode == Mode::Shared {
+            self.error(
+                Code::E0546,
+                sig.result_mode_span.unwrap_or(sig.arrow_span),
+                "decl c function forbids '^mut' shared return mode",
             );
         }
         if has_async && matches!(sig.result_mode, Mode::Ref | Mode::Shared) {
@@ -1357,6 +1370,13 @@ impl Checker<'_> {
                     "'via' parameter mode is prohibited on decl functions",
                 );
             }
+            if is_c_decl && param.mode == Mode::Shared {
+                self.error(
+                    Code::E0401,
+                    param.mode_span.unwrap_or(fun.name.span),
+                    "decl c function forbids '^mut' shared parameters",
+                );
+            }
             if has_async && matches!(param.mode, Mode::Ref | Mode::Mut) {
                 self.error(
                     Code::E0401,
@@ -1369,25 +1389,64 @@ impl Checker<'_> {
         // 3. Run standard signature declaration, attribute spec, and type checks.
         self.statement(env, item, false);
 
-        // 4. Post-declaration type checks: forbid `ctl(...)` continuations and `ctl`-bearing callbacks across FFI.
+        // 4. Post-declaration checks: `@io` vs `@no(io)`, `@no(panic)` soundness, and callable/ctl restrictions.
         if let Some(def_id) = self.resolve(fun.name.span) {
             let callable = self.declare_function(def_id);
+            let forbids_io =
+                callable.forbid_all_effects || callable.forbid_effects.iter().any(|e| e == "io");
+            if !has_io && !forbids_io {
+                self.error(
+                    Code::E0620,
+                    fun.name.span,
+                    "decl function must explicitly declare '@io' (or '@no(io)' for pure foreign helpers)",
+                );
+            }
+
+            // Soundness guard: `@no(panic)` on a `decl` function is valid ONLY when boundary
+            // mismatches are surfaced via `!<T, Ffi::Fault>` / `!<T, Ffi::Error>`, OR when
+            // every C return bit-pattern and `mut` out-parameter is total (cannot fail validation).
+            if callable.forbids_behavior(syntax::ForbiddenBehavior::Panic) {
+                let catches_boundary = self.returns_ffi_error_or_fault(&callable.result);
+                if !catches_boundary {
+                    let return_total =
+                        is_c_decl && self.is_total_c_return(env, def_id, &callable.result);
+                    let mut_params_total = callable.parameters.iter().all(|p| {
+                        p.mode != Mode::Mut || self.is_total_c_type(env, &p.ty, &mut HashSet::new())
+                    });
+                    if !return_total || !mut_params_total {
+                        self.error(
+                            Code::E0628,
+                            fun.name.span,
+                            "decl function with '@no(panic)' must return '!<T, Ffi::Fault>' (or '!<T, Ffi::Error>') or use only total unrefined C boundary types",
+                        );
+                    }
+                }
+            }
+
             let has_ctl_ty =
                 |ty: &Ty| any_ty(ty, &mut |part| matches!(part, Ty::Callable(c) if c.is_ctl));
+            let has_any_callable =
+                |ty: &Ty| any_ty(ty, &mut |part| matches!(part, Ty::Callable(_)));
             for (idx, param) in callable.parameters.iter().enumerate() {
                 let param_span = sig
                     .params
                     .get(idx)
                     .and_then(|p| p.name.as_ref().map(|n| n.span))
                     .unwrap_or(fun.name.span);
-                if has_ctl_ty(&param.ty) {
+                if is_c_decl && has_any_callable(&param.ty) {
+                    self.error(
+                        Code::E0301,
+                        param_span,
+                        "decl c does not support callable/closure parameters",
+                    );
+                } else if has_ctl_ty(&param.ty) {
                     self.error(
                         Code::E0301,
                         param_span,
                         "ctl(...) continuations cannot cross a decl FFI boundary",
                     );
                 }
-                if let Ty::Callable(cb) = self.normalize(&param.ty) {
+                if !is_c_decl && let Ty::Callable(cb) = self.normalize(&param.ty) {
                     if cb.open_effects && !cb.direct_open_effects {
                         self.error(
                             Code::E0547,
@@ -1408,13 +1467,166 @@ impl Checker<'_> {
                     }
                 }
             }
-            if has_ctl_ty(&callable.result) {
+            if is_c_decl && has_any_callable(&callable.result) {
+                self.error(
+                    Code::E0301,
+                    sig.arrow_span,
+                    "decl c does not support returning callables/closures",
+                );
+            } else if has_ctl_ty(&callable.result) {
                 self.error(
                     Code::E0301,
                     sig.arrow_span,
                     "ctl(...) continuations cannot be returned from a decl FFI boundary",
                 );
             }
+        }
+    }
+
+    fn returns_ffi_error_or_fault(&self, result: &Ty) -> bool {
+        let mut res = result;
+        while let Ty::Refined(base, _) = res {
+            res = base;
+        }
+        if let Ty::Adt(adt) = res
+            && self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Result)
+            && let Some(GenericValue::Type(err_ty)) = adt.arguments.get(1)
+        {
+            let mut err = err_ty;
+            while let Ty::Refined(base, _) = err {
+                err = base;
+            }
+            matches!(
+                err,
+                Ty::Adt(err_adt)
+                    if self.hir.is_ffi_error(err_adt.definition)
+                        || self.hir.is_ffi_fault(err_adt.definition)
+            )
+        } else {
+            false
+        }
+    }
+
+    fn is_exact_c_int_range(lo: i128, hi: i128) -> bool {
+        matches!(
+            (lo, hi),
+            (0, 255)
+                | (-128, 127)
+                | (0, 65535)
+                | (-32768, 32767)
+                | (0, 4_294_967_295)
+                | (-2_147_483_648, 2_147_483_647)
+        )
+    }
+
+    fn is_total_c_return(&mut self, env: &Env, def_id: DefinitionId, ty: &Ty) -> bool {
+        let has_exported_proofs = self
+            .proofs
+            .exported_return_proofs
+            .get(&def_id)
+            .is_some_and(|p| !p.is_empty());
+        if !has_exported_proofs {
+            return self.is_total_c_type(env, ty, &mut HashSet::new());
+        }
+        // Support `-> |> U32` / `-> |> I32` / `-> |> U8` etc. via exported return proof bounds.
+        if matches!(self.normalize(ty), Ty::Int)
+            && let Some(proofs) = self.proofs.exported_return_proofs.get(&def_id)
+        {
+            use crate::dbm::{ProofAtom, ProofPred};
+            let is_subject = |a: &ProofAtom| -> bool {
+                matches!(a, ProofAtom::Val(p) if p.param_idx == 0 && p.path.is_empty() && !p.is_entry)
+            };
+            let mut lo = i128::MIN;
+            let mut hi = i128::MAX;
+            let mut bounded = false;
+            fn collect(
+                pred: &ProofPred<ProofAtom>,
+                is_subject: &dyn Fn(&ProofAtom) -> bool,
+                lo: &mut i128,
+                hi: &mut i128,
+                bounded: &mut bool,
+            ) {
+                match pred {
+                    ProofPred::And(items) => {
+                        for p in items {
+                            collect(p, is_subject, lo, hi, bounded);
+                        }
+                    }
+                    ProofPred::DiffLe { lhs, rhs, bound } => {
+                        if lhs.is_none() && rhs.as_ref().is_some_and(is_subject) {
+                            *lo = (*lo).max(-*bound);
+                            *bounded = true;
+                        } else if lhs.as_ref().is_some_and(is_subject) && rhs.is_none() {
+                            *hi = (*hi).min(*bound);
+                            *bounded = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for ep in proofs {
+                if !ep.is_payload
+                    && let Some(pred) = &ep.pred
+                {
+                    collect(pred, &is_subject, &mut lo, &mut hi, &mut bounded);
+                }
+            }
+            return bounded && Self::is_exact_c_int_range(lo, hi);
+        }
+        false
+    }
+
+    fn is_total_c_type(&mut self, env: &Env, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
+        let ty = self.normalize(ty);
+        match ty {
+            Ty::Unit | Ty::Bool | Ty::F64 => true,
+            Ty::Refined(base, refs) => match base.as_ref() {
+                Ty::Int => {
+                    if let [
+                        TypeRefinement::IntRange {
+                            lo: Some(BoundExpr::Const(lo)),
+                            hi: Some(BoundExpr::Const(hi)),
+                            inclusive,
+                        },
+                    ] = refs.as_slice()
+                    {
+                        let eff_hi = if *inclusive { *hi } else { *hi - 1 };
+                        Self::is_exact_c_int_range(*lo, eff_hi)
+                    } else {
+                        false
+                    }
+                }
+                Ty::Array(elem) => {
+                    refs.iter()
+                        .all(|r| matches!(r, TypeRefinement::ArrayLen { .. }))
+                        && self.is_total_c_type(env, &elem.ty, seen)
+                }
+                _ => false,
+            },
+            Ty::Record(fields, false) => fields
+                .values()
+                .all(|f| self.is_total_c_type(env, &f.ty, seen)),
+            Ty::Adt(adt) => {
+                if self.hir.is_sys_buffer(adt.definition) {
+                    return adt.arguments.first().is_some_and(|arg| match arg {
+                        GenericValue::Type(elem_ty) => self.is_total_c_type(env, elem_ty, seen),
+                        _ => false,
+                    });
+                }
+                if self.hir.is_ffi_handle(adt.definition) {
+                    return false;
+                }
+                if adt.kind == AdtKind::Nominal && seen.insert(adt.definition) {
+                    let ok = self
+                        .representation(env, &adt)
+                        .is_some_and(|rep| self.is_total_c_type(env, &rep, seen));
+                    seen.remove(&adt.definition);
+                    ok
+                } else {
+                    false
+                }
+            }
+            _ => false,
         }
     }
 

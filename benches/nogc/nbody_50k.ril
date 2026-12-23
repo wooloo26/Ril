@@ -1,0 +1,145 @@
+-- Zero-GC Benchmark: CLBG N-Body planetary simulation (5 bodies, 50,000 timesteps).
+-- Uses a single packed Structure-of-Arrays stack `[35]f64` buffer:
+-- offsets 0..5 = x, 5..10 = y, 10..15 = z, 15..20 = vx, 20..25 = vy, 25..30 = vz, 30..35 = mass.
+
+use std/sys
+
+fn solar_mass() @no(Eff::Runtime) -> f64 {
+    let pi = 3.141592653589793
+    4.0 * pi * pi
+}
+
+fn advance(mut s: [35]f64, dt: f64) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..5) {
+        let xi = s[i]
+        let yi = s[5 + i]
+        let zi = s[10 + i]
+        let mi = s[30 + i]
+        var vxi = s[15 + i]
+        var vyi = s[20 + i]
+        var vzi = s[25 + i]
+        recur in(let j, (i + 1)..5) {
+            let dx = xi - s[j]
+            let dy = yi - s[5 + j]
+            let dz = zi - s[10 + j]
+            let dsq = dx * dx + dy * dy + dz * dz
+            let dist = Math::sqrt(dsq)
+            let mag = dt / (dsq * dist)
+            let mj = s[30 + j]
+            vxi = vxi - dx * mj * mag
+            vyi = vyi - dy * mj * mag
+            vzi = vzi - dz * mj * mag
+            s[15 + j] = s[15 + j] + dx * mi * mag
+            s[20 + j] = s[20 + j] + dy * mi * mag
+            s[25 + j] = s[25 + j] + dz * mi * mag
+        }
+        s[15 + i] = vxi
+        s[20 + i] = vyi
+        s[25 + i] = vzi
+    }
+    recur in(let k, 0..5) {
+        s[k] = s[k] + dt * s[15 + k]
+        s[5 + k] = s[5 + k] + dt * s[20 + k]
+        s[10 + k] = s[10 + k] + dt * s[25 + k]
+    }
+}
+
+fn energy(ref s: [35]f64) @no(Eff::Runtime) -> f64 {
+    recur 0..5 as i, 0.0 as e {
+        let mi = s[30 + i]
+        let vxi = s[15 + i]
+        let vyi = s[20 + i]
+        let vzi = s[25 + i]
+        let ke = 0.5 * mi * (vxi * vxi + vyi * vyi + vzi * vzi)
+        let pe = recur (i + 1)..5 as j, 0.0 as p {
+            let dx = s[i] - s[j]
+            let dy = s[5 + i] - s[5 + j]
+            let dz = s[10 + i] - s[10 + j]
+            let dist = Math::sqrt(dx * dx + dy * dy + dz * dz)
+            recur(j + 1, p + (mi * s[30 + j]) / dist)
+        } else {
+            p
+        }
+        recur(i + 1, e + ke - pe)
+    } else {
+        e
+    }
+}
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let days_per_year = 365.24
+    let sm = solar_mass()
+    let mut s: [35]f64 = [
+        0.0,
+        4.84143144246472090,
+        8.34336671824457987,
+        12.8943695621391310,
+        15.3796971148509165,
+        0.0,
+        -1.16032004402742839,
+        4.12479856412430479,
+        -15.1111514016986312,
+        -25.9193146099879641,
+        0.0,
+        -0.103622044471123109,
+        -0.403523417114321381,
+        -0.223307578892655734,
+        0.179258772950371181,
+        0.0,
+        0.00166007664274403694 *
+            -- x (0..5)
+            -- y (5..10)
+            -- z (10..15)
+            -- vx (15..20)
+            days_per_year,
+        -0.00276742510726862411 * days_per_year,
+        0.00296460137564761618 * days_per_year,
+        0.00268067772490389322 * days_per_year,
+        0.0,
+        0.00769901118419740425 *
+            -- vy (20..25)
+            days_per_year,
+        0.00499852801234917238 * days_per_year,
+        0.00237847173959480950 * days_per_year,
+        0.00162824170038242295 * days_per_year,
+        0.0,
+        -0.0000690460016972063023 *
+            -- vz (25..30)
+            days_per_year,
+        0.0000230417297573763929 * days_per_year,
+        -0.0000296589568540237556 * days_per_year,
+        -0.0000951592254519715870 * days_per_year,
+        sm,
+        0.000954791938424326609 *
+            -- mass (30..35)
+            sm,
+        0.000285885980666130812 * sm,
+        0.0000436624404335156298 * sm,
+        0.0000515138902046611451 * sm,
+    ]
+
+    var px = 0.0
+    var py = 0.0
+    var pz = 0.0
+    recur in(let i, 0..5) {
+        let m = s[30 + i]
+        px = px + s[15 + i] * m
+        py = py + s[20 + i] * m
+        pz = pz + s[25 + i] * m
+    }
+    s[15] = -px / sm
+    s[20] = -py / sm
+    s[25] = -pz / sm
+
+    let e0 = energy(ref s)
+    if !(e0 > -0.169076 && e0 < -0.169074) {
+        Sys::exit(1)
+    }
+    recur in(let _, 0..50000) {
+        advance(mut s, 0.01)
+    }
+    let e1 = energy(ref s)
+    if !(e1 > -0.169079 && e1 < -0.169077) {
+        Sys::exit(1)
+    }
+}

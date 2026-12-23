@@ -220,7 +220,7 @@ impl Compiler {
         links: &[PathBuf],
         cgu_count: usize,
     ) -> Result<()> {
-        let links = links
+        let mut links = links
             .iter()
             .map(|path| {
                 path.canonicalize()
@@ -229,6 +229,13 @@ impl Compiler {
             .collect::<Result<Vec<_>>>()?;
         let compiled = self.lower_arc(package)?;
         let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
+        let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
+            let (tmp, extra_objs) = compile_native_decl_c_objects(package, &compiled, use_nogc)?;
+            links.extend(extra_objs);
+            Some(tmp)
+        } else {
+            None
+        };
         if cgu_count <= 1 {
             let object = self.compile_object(package)?;
             link_objects(std::slice::from_ref(&*object), &links, output, use_nogc)
@@ -263,6 +270,9 @@ impl Compiler {
         });
         if std::env::var_os("RIL_TEST_ISOLATE").is_none() && package_safe_in_process(package) {
             let compiled = self.lower_arc(package)?;
+            if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
+                return self.execute_aot_decl_c(package, argv);
+            }
             let gc_stress = std::env::var_os("RIL_GC_STRESS").is_some();
             let (code, stdout, stderr) = cranelift::jit_captured_with_opt_and_args(
                 &compiled,
@@ -293,6 +303,10 @@ impl Compiler {
         // structured `Diagnostic` values and the worker executes MIR directly with zero
         // duplicate frontend/type/access/lowering work.
         let compiled = self.lower_arc(package)?;
+        if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
+            let slice_args: Option<Vec<String>> = argv.map(|a| a.into_iter().skip(1).collect());
+            return self.execute_aot_decl_c(package, slice_args.as_deref());
+        }
         let executable = std::env::current_exe().map_err(failure)?;
         let temporary = tempfile::NamedTempFile::new().map_err(failure)?;
         let wire = WorkerMirWireRef {
@@ -312,6 +326,115 @@ impl Compiler {
         )
         .map_err(failure)
     }
+
+    fn execute_aot_decl_c(
+        &self,
+        package: &VirtualPackage,
+        argv: Option<&[String]>,
+    ) -> Result<ExecOutput> {
+        let dir = tempfile::tempdir().map_err(failure)?;
+        let bin = dir
+            .path()
+            .join(format!("ril_decl_c{}", std::env::consts::EXE_SUFFIX));
+        self.compile_aot(package, &bin)?;
+        let mut cmd = Command::new(&bin);
+        if let Some(args) = argv {
+            cmd.args(args);
+        }
+        let out = cmd.output().map_err(failure)?;
+        Ok(ExecOutput {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            status: out.status,
+        })
+    }
+}
+
+fn compile_native_decl_c_objects(
+    package: &VirtualPackage,
+    compiled: &mir::Program,
+    use_nogc: bool,
+) -> Result<(tempfile::TempDir, Vec<PathBuf>)> {
+    let Some(cc) = crate::c::find_c_compiler(None) else {
+        return Err(failure(
+            "a C11 compiler (`cc`, `gcc`, or `clang`) is required to compile `decl c` bindings",
+        ));
+    };
+    let (decl_headers, thunk_src) =
+        lang_cgen_c::ffi::emit_native_decl_c_artifacts(compiled, use_nogc).map_err(|e| vec![e])?;
+    let tmp = tempfile::tempdir().map_err(failure)?;
+    for (name, content) in &decl_headers {
+        fs::write(tmp.path().join(name), content).map_err(failure)?;
+    }
+    let thunk_c = tmp.path().join("__ril_decl_thunk.c");
+    fs::write(&thunk_c, &thunk_src).map_err(failure)?;
+
+    // Collect companion `*.ffi.c` files from entry dir and all source file dirs.
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(p) = package.entry.parent()
+        && !p.as_os_str().is_empty()
+    {
+        search_dirs.push(p.to_path_buf());
+    }
+    for path in package.files.keys() {
+        if let Some(p) = path.parent()
+            && !p.as_os_str().is_empty()
+            && !search_dirs.contains(&p.to_path_buf())
+        {
+            search_dirs.push(p.to_path_buf());
+        }
+    }
+    for ffn in &compiled.foreign_fns {
+        if ffn.decl_target == "c"
+            && let Some(p) = Path::new(&ffn.source_file).parent()
+            && !p.as_os_str().is_empty()
+            && !search_dirs.contains(&p.to_path_buf())
+        {
+            search_dirs.push(p.to_path_buf());
+        }
+    }
+    let mut c_sources: Vec<PathBuf> = vec![thunk_c];
+    let mut ffi_files: Vec<PathBuf> = Vec::new();
+    for dir in &search_dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(fname) = p.file_name().and_then(|n| n.to_str())
+                    && fname.ends_with(".ffi.c")
+                    && !ffi_files.contains(&p)
+                {
+                    ffi_files.push(p);
+                }
+            }
+        }
+    }
+    ffi_files.sort();
+    c_sources.extend(ffi_files);
+
+    let mut obj_paths = Vec::with_capacity(c_sources.len());
+    for (idx, c_src) in c_sources.iter().enumerate() {
+        let obj = tmp.path().join(format!("decl_c_{idx}.o"));
+        let mut cmd = Command::new(&cc);
+        cmd.arg("-std=c11")
+            .arg("-O2")
+            .arg("-c")
+            .arg("-I")
+            .arg(tmp.path());
+        for dir in &search_dirs {
+            cmd.arg("-I").arg(dir);
+        }
+        cmd.arg(c_src).arg("-o").arg(&obj);
+        let out = cmd.output().map_err(failure)?;
+        if !out.status.success() {
+            return Err(failure(format!(
+                "C11 compiler `{cc}` failed compiling {}:\n{}",
+                c_src.display(),
+                String::from_utf8_lossy(&out.stderr)
+            )));
+        }
+        obj_paths.push(obj);
+    }
+    Ok((tmp, obj_paths))
 }
 
 impl Driver {

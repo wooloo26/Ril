@@ -18,6 +18,8 @@ pub enum CompileTarget {
     /// Cranelift native executable/JIT target with full OS host capabilities.
     #[default]
     Native,
+    /// Portable C11 zero-GC target (requires `runtime = "nogc"`).
+    C,
     /// JavaScript ESM target for Node.js / Bun / Deno / Electron main process.
     JsNode,
     /// JavaScript ESM target for Browser / WebWorker / Electron renderer process.
@@ -95,18 +97,32 @@ pub enum TargetCapability {
 }
 
 impl CompileTarget {
-    /// Canonical target path string (e.g. `"native"`, `"js/node"`, `"js/browser"`).
+    /// Canonical target path string (e.g. `"native"`, `"c"`, `"js/node"`, `"js/browser"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Native => "native",
+            Self::C => "c",
             Self::JsNode => "js/node",
             Self::JsBrowser => "js/browser",
         }
     }
 
+    /// Returns `true` when compiling to the zero-GC C11 target.
+    pub const fn is_c(self) -> bool {
+        matches!(self, Self::C)
+    }
+
     /// Returns `true` when compiling to any JavaScript target (`js/node` or `js/browser`).
     pub const fn is_js(self) -> bool {
         matches!(self, Self::JsNode | Self::JsBrowser)
+    }
+
+    /// Default runtime memory profile for this target (`nogc` for `c`, `gc` otherwise).
+    pub const fn default_runtime(self) -> RuntimeProfile {
+        match self {
+            Self::C => RuntimeProfile::NoGc,
+            Self::Native | Self::JsNode | Self::JsBrowser => RuntimeProfile::Gc,
+        }
     }
 
     /// Returns `true` when this target provides OS host capabilities (`fs`, `env`, `process`, `os`).
@@ -136,15 +152,21 @@ impl CompileTarget {
             TargetCapability::OsHost => self.has_os_host(),
             TargetCapability::SyncSleep => self.has_sync_sleep(),
             TargetCapability::Stdin => self.has_stdin(),
-            TargetCapability::NativeSys => matches!(self, Self::Native),
+            TargetCapability::NativeSys => matches!(self, Self::Native | Self::C),
         }
     }
 
     /// Validates that `runtime` is supported on this compilation target.
     pub fn validate_runtime(self, runtime: RuntimeProfile) -> Result<(), String> {
+        if self.is_c() && !runtime.is_nogc() {
+            return Err(
+                "target = \"c\" requires runtime = \"nogc\" (GC runtime is forbidden on C target)"
+                    .to_owned(),
+            );
+        }
         if runtime.is_nogc() && self.is_js() {
             return Err(format!(
-                "runtime = \"nogc\" is only supported on target = \"native\" (got target = \"{}\")",
+                "runtime = \"nogc\" is only supported on target = \"native\" or \"c\" (got target = \"{}\")",
                 self.as_str()
             ));
         }
@@ -153,8 +175,12 @@ impl CompileTarget {
 
     /// Returns `true` when a `decl <path> { ... }` block applies to this target.
     ///
-    /// Parent prefixes match their child targets (`"js"` matches both `"js/node"` and `"js/browser"`).
+    /// Parent prefixes match their child targets (`"js"` matches both `"js/node"` and `"js/browser"`),
+    /// and `"c"` applies to both `--target c` and Cranelift `--target native`.
     pub fn matches_decl_target(self, decl_path: &str) -> bool {
+        if decl_path == "c" && matches!(self, Self::C | Self::Native) {
+            return true;
+        }
         let active = self.as_str();
         active == decl_path
             || active
@@ -165,7 +191,7 @@ impl CompileTarget {
     /// Value reported by `Platform::OS` during compile-time evaluation.
     pub const fn platform_os(self) -> &'static str {
         match self {
-            Self::Native => std::env::consts::OS,
+            Self::Native | Self::C => std::env::consts::OS,
             Self::JsNode => "js/node",
             Self::JsBrowser => "js/browser",
         }
@@ -174,7 +200,7 @@ impl CompileTarget {
     /// Value reported by `Platform::ARCH` during compile-time evaluation.
     pub const fn platform_arch(self) -> &'static str {
         match self {
-            Self::Native => std::env::consts::ARCH,
+            Self::Native | Self::C => std::env::consts::ARCH,
             Self::JsNode | Self::JsBrowser => "js",
         }
     }
@@ -192,10 +218,11 @@ impl FromStr for CompileTarget {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
             "native" => Ok(Self::Native),
+            "c" => Ok(Self::C),
             "js/node" => Ok(Self::JsNode),
             "js/browser" => Ok(Self::JsBrowser),
             _ => Err(format!(
-                "unknown target {text:?} (expected 'native', 'js/node', or 'js/browser')"
+                "unknown target {text:?} (expected 'native', 'c', 'js/node', or 'js/browser')"
             )),
         }
     }

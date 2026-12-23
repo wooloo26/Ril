@@ -18,6 +18,79 @@ use crate::ffi::{
 const JS_SAFE_INT_MIN: i128 = -(1i128 << 53) + 1;
 const JS_SAFE_INT_MAX: i128 = (1i128 << 53) - 1;
 
+fn apply_int_interval(schema: &mut FfiSchema, lo: i128, hi: i128) {
+    if let FfiSchema::Int {
+        min,
+        max,
+        safe_js_number,
+    } = schema
+        && lo <= hi
+    {
+        if let Ok(v64) = i64::try_from(lo) {
+            *min = Some(min.map_or(v64, |cur| cur.max(v64)));
+        }
+        if let Ok(v64) = i64::try_from(hi) {
+            *max = Some(max.map_or(v64, |cur| cur.min(v64)));
+        }
+        if let (Some(lo_v), Some(hi_v)) = (*min, *max)
+            && i128::from(lo_v) >= JS_SAFE_INT_MIN
+            && i128::from(hi_v) <= JS_SAFE_INT_MAX
+        {
+            *safe_js_number = true;
+        }
+    }
+}
+
+fn apply_return_proof_bounds(schema: &mut FfiSchema, proofs: &[lang_ty::proofs::ExportProof]) {
+    use lang_ty::dbm::{ProofAtom, ProofPred};
+    if !matches!(schema, FfiSchema::Int { .. }) {
+        return;
+    }
+    let is_subject = |a: &ProofAtom| -> bool {
+        matches!(a, ProofAtom::Val(p) if p.param_idx == 0 && p.path.is_empty() && !p.is_entry)
+    };
+    let mut lo = i128::MIN;
+    let mut hi = i128::MAX;
+    let mut bounded = false;
+    fn collect(
+        pred: &ProofPred<ProofAtom>,
+        is_subject: &dyn Fn(&ProofAtom) -> bool,
+        lo: &mut i128,
+        hi: &mut i128,
+        bounded: &mut bool,
+    ) {
+        match pred {
+            ProofPred::And(items) => {
+                for p in items {
+                    collect(p, is_subject, lo, hi, bounded);
+                }
+            }
+            ProofPred::DiffLe { lhs, rhs, bound } => {
+                if lhs.is_none() && rhs.as_ref().is_some_and(is_subject) {
+                    // 0 - x <= bound  =>  x >= -bound
+                    *lo = (*lo).max(-*bound);
+                    *bounded = true;
+                } else if lhs.as_ref().is_some_and(is_subject) && rhs.is_none() {
+                    // x - 0 <= bound  =>  x <= bound
+                    *hi = (*hi).min(*bound);
+                    *bounded = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    for ep in proofs {
+        if !ep.is_payload
+            && let Some(pred) = &ep.pred
+        {
+            collect(pred, &is_subject, &mut lo, &mut hi, &mut bounded);
+        }
+    }
+    if bounded && lo <= hi {
+        apply_int_interval(schema, lo, hi);
+    }
+}
+
 pub(super) const fn ffi_mode(mode: Mode) -> FfiMode {
     match mode {
         Mode::Ref => FfiMode::Ref,
@@ -59,6 +132,7 @@ impl Lowering<'_> {
         let mut is_async = false;
         let mut retains_shared = false;
         let mut returns_ffi_error = false;
+        let mut returns_ffi_fault = false;
         let mut result = FfiSchema::Unit;
 
         if let Some(call) = callable {
@@ -72,7 +146,7 @@ impl Lowering<'_> {
                     StmtKind::Function(f) if f.signature.obligations.state.iter().any(|c| c.kind == lang_syntax::syntax::StateKind::Share)
                 )
             });
-            let param_names: Vec<String> = def
+            let param_meta: Vec<(String, Option<DefinitionId>)> = def
                 .stmt
                 .and_then(|stmt_id| {
                     if let StmtKind::Function(fun) =
@@ -85,9 +159,16 @@ impl Lowering<'_> {
                                 .filter(|p| !p.is_meta)
                                 .enumerate()
                                 .map(|(i, p)| {
-                                    p.name
+                                    let name = p
+                                        .name
                                         .as_ref()
-                                        .map_or_else(|| format!("arg{i}"), |n| n.value.clone())
+                                        .map_or_else(|| format!("arg{i}"), |n| n.value.clone());
+                                    let pdef = p
+                                        .name
+                                        .as_ref()
+                                        .and_then(|n| hir.resolve(n.span))
+                                        .and_then(lang_hir::Resolution::definition);
+                                    (name, pdef)
                                 })
                                 .collect(),
                         )
@@ -107,25 +188,57 @@ impl Lowering<'_> {
                 if param.is_meta {
                     continue;
                 }
-                let name = param_names
+                let (name, pdef) = param_meta
                     .get(idx)
                     .cloned()
-                    .unwrap_or_else(|| format!("arg{idx}"));
+                    .unwrap_or_else(|| (format!("arg{idx}"), None));
                 let mode = ffi_mode(param.mode);
-                let schema = self.lower_ffi_schema(
+                let mut schema = self.lower_ffi_schema(
                     &param.ty,
                     mode == FfiMode::Shared || retains_capture,
                     &mut HashSet::new(),
                 );
+                if let Some(pid) = pdef
+                    && let Some(&(lo, hi)) = self.typed.proofs.param_int_bounds.get(&pid)
+                {
+                    apply_int_interval(&mut schema, lo, hi);
+                }
                 params.push(ForeignParam { name, mode, schema });
             }
 
             result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+            if let Some(proofs) = self.typed.proofs.exported_return_proofs.get(&def_id) {
+                apply_return_proof_bounds(&mut result, proofs);
+            }
             if let FfiSchema::Result {
-                is_ffi_error: true, ..
+                is_ffi_error: err_flag,
+                is_ffi_fault: fault_flag,
+                ..
             } = &result
             {
-                returns_ffi_error = true;
+                returns_ffi_error = *err_flag;
+                returns_ffi_fault = *fault_flag;
+            }
+            if decl_target == "c" {
+                if returns_ffi_fault {
+                    for tag in [
+                        "Ok",
+                        "Err",
+                        "OutOfRange",
+                        "NonFinite",
+                        "InvalidTag",
+                        "InvalidHandle",
+                        "LengthMismatch",
+                        "OutOfMemory",
+                        "HostError",
+                    ] {
+                        let _ = self.intern_tag(tag);
+                    }
+                }
+                let _ = self.intern_record_shape(vec![
+                    ("gen".to_owned(), false),
+                    ("slot".to_owned(), false),
+                ]);
             }
         }
 
@@ -140,6 +253,7 @@ impl Lowering<'_> {
             result,
             is_async,
             returns_ffi_error,
+            returns_ffi_fault,
             retains_shared,
         });
         fid
@@ -157,7 +271,7 @@ impl Lowering<'_> {
             hir.effect_by_label(eff)
                 .is_some_and(|eid| hir.is_ffi_async_effect(eid))
         });
-        let param_names: Vec<String> = def
+        let param_meta: Vec<(String, Option<DefinitionId>)> = def
             .stmt
             .and_then(|stmt_id| {
                 if let StmtKind::Function(fun) =
@@ -170,9 +284,16 @@ impl Lowering<'_> {
                             .filter(|p| !p.is_meta)
                             .enumerate()
                             .map(|(i, p)| {
-                                p.name
+                                let name = p
+                                    .name
                                     .as_ref()
-                                    .map_or_else(|| format!("arg{i}"), |n| n.value.clone())
+                                    .map_or_else(|| format!("arg{i}"), |n| n.value.clone());
+                                let pdef = p
+                                    .name
+                                    .as_ref()
+                                    .and_then(|n| hir.resolve(n.span))
+                                    .and_then(lang_hir::Resolution::definition);
+                                (name, pdef)
                             })
                             .collect(),
                     )
@@ -186,16 +307,24 @@ impl Lowering<'_> {
             if param.is_meta {
                 continue;
             }
-            let name = param_names
+            let (name, pdef) = param_meta
                 .get(idx)
                 .cloned()
-                .unwrap_or_else(|| format!("arg{idx}"));
+                .unwrap_or_else(|| (format!("arg{idx}"), None));
             let mode = ffi_mode(param.mode);
-            let schema =
+            let mut schema =
                 self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut HashSet::new());
+            if let Some(pid) = pdef
+                && let Some(&(lo, hi)) = self.typed.proofs.param_int_bounds.get(&pid)
+            {
+                apply_int_interval(&mut schema, lo, hi);
+            }
             params.push(ForeignParam { name, mode, schema });
         }
-        let result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+        let mut result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+        if let Some(proofs) = self.typed.proofs.exported_return_proofs.get(&def_id) {
+            apply_return_proof_bounds(&mut result, proofs);
+        }
         Some(ExportedFn {
             name: def.name.value.clone(),
             function: fn_id,
@@ -339,6 +468,20 @@ impl Lowering<'_> {
                     return FfiSchema::Handle { name };
                 }
                 match self.typed.hir.std_type(def_id) {
+                    Some(StdType::SysBuffer) => {
+                        let elem_ty = adt
+                            .arguments
+                            .first()
+                            .and_then(|a| match a {
+                                GenericValue::Type(t) => Some(t),
+                                _ => None,
+                            })
+                            .unwrap_or(&Ty::Unknown);
+                        let elem = self.lower_ffi_schema(elem_ty, false, active);
+                        return FfiSchema::Buffer {
+                            elem: Box::new(elem),
+                        };
+                    }
                     Some(StdType::Option) => {
                         let inner_ty = adt
                             .arguments
@@ -377,10 +520,15 @@ impl Lowering<'_> {
                             err_ty.base_ty(),
                             Ty::Adt(e_adt) if self.typed.hir.is_ffi_error(e_adt.definition)
                         );
+                        let is_ffi_fault = matches!(
+                            err_ty.base_ty(),
+                            Ty::Adt(e_adt) if self.typed.hir.is_ffi_fault(e_adt.definition)
+                        );
                         return FfiSchema::Result {
                             ok: Box::new(self.lower_ffi_schema(ok_ty, false, active)),
                             err: Box::new(self.lower_ffi_schema(err_ty, false, active)),
                             is_ffi_error,
+                            is_ffi_fault,
                         };
                     }
                     _ => {}

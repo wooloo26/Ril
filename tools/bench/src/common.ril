@@ -171,22 +171,97 @@ pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Environment @Fs::Read ->
     Path::join(root, "target/debug/ril")
 }
 
-pkg fn discover_bench_files(root: str, filter_substr: str) @Fs::Read -> new !<[]str, str> {
-    let bench_dir = Path::join(root, "benches")
-    let entries = match Fs::read_dir(bench_dir) {
-        Ok(xs) -> xs
-        Err(e) -> return Err("cannot read {bench_dir}: {e}")
+pkg let type BenchEntry(.{
+    suite: str,
+    stem: str,
+    key: str,
+    path: str,
+})
+
+pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
+    let mut out = Array::filter(build_flags, \flag -> flag != "")
+    if suite == "nogc" && !Array::contains(ref out, "--runtime") {
+        Array::push(mut out, "--runtime")
+        Array::push(mut out, "nogc")
     }
-    let mut xs = entries
+    out
+}
+
+pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
+    match Fs::metadata(exe) {
+        Ok(meta_info) -> Numeric::to_f64(meta_info.size) / 1024.0
+        Err(_) -> 0.0
+    }
+}
+
+pkg fn lookup_baseline(baseline: [str: (f64, f64)], key: str, stem: str) -> new ?(f64, f64) {
+    match baseline?[key] {
+        Some(v) -> Some(v)
+        None -> baseline?[stem]
+    }
+}
+
+fn discover_suite_dir(
+    bench_root: str,
+    suite: str,
+    filter_substr: str,
+    required: bool,
+) @Fs::Read -> new !<[]BenchEntry, str> {
+    let dir = Path::join(bench_root, suite)
+    let entries = match Fs::read_dir(dir) {
+        Ok(xs) -> xs
+        Err(e) ->
+            if required {
+                return Err("cannot read {dir}: {e}")
+            } else {
+                return Ok([])
+            }
+    }
+    let mut stems = entries
         |> Array::filter_map(\entry -> {
-            let full = Path::join(bench_dir, entry.name)
+            let full = Path::join(dir, entry.name)
             let stem = Path::file_stem(full) ?? entry.name
+            let key = "{suite}/{stem}"
             let ok = Path::extension(full) == Some("ril") &&
-                (filter_substr == "" || String::contains(stem, filter_substr))
-            if ok { Some(full) } else { None }
+                (filter_substr == "" || String::contains(stem, filter_substr) ||
+                    String::contains(key, filter_substr))
+            if ok { Some(stem) } else { None }
         })
-    Array::sort(mut xs)
-    Ok(xs)
+    Array::sort(mut stems)
+    let mut out: []BenchEntry = []
+    recur in(let stem, ref stems) {
+        Array::push(
+            mut out,
+            BenchEntry::(.{
+                suite,
+                stem,
+                key: "{suite}/{stem}",
+                path: Path::join(dir, "{stem}.ril"),
+            }),
+        )
+    }
+    Ok(out)
+}
+
+pkg fn discover_benches(
+    root: str,
+    suite: str,
+    filter_substr: str,
+) @Fs::Read -> new !<[]BenchEntry, str> {
+    let bench_dir = Path::join(root, "benches")
+    match suite {
+        "gc" -> discover_suite_dir(bench_dir, "gc", filter_substr, true)
+        "nogc" -> discover_suite_dir(bench_dir, "nogc", filter_substr, true)
+        "all" -> {
+            let gc_entries = discover_suite_dir(bench_dir, "gc", filter_substr, false)?
+            let nogc_entries = discover_suite_dir(bench_dir, "nogc", filter_substr, false)?
+            let mut out: []BenchEntry = []
+            Array::extend(mut out, gc_entries)
+            Array::extend(mut out, nogc_entries)
+            Ok(out)
+        }
+        _ -> Err("invalid --suite '{suite}' (expected gc, nogc, or all)")
+    }
 }
 
 pkg fn write_json_file(path: str, payload: str) @Fs::Write -> new !<(), str> {

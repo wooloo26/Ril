@@ -30,8 +30,25 @@ impl<'a> Collector<'a> {
                 Vec::new()
             }
         };
+        let gc_witness = if summary.may_gc {
+            let primary = BFact {
+                owner,
+                kind: BKind::Gc,
+            };
+            let fact = if derived_by.contains_key(&primary) {
+                primary
+            } else {
+                BFact {
+                    owner,
+                    kind: BKind::GcAlloc,
+                }
+            };
+            extract_witness(self.program, fact, &self.rules, &self.origins, derived_by)
+        } else {
+            Vec::new()
+        };
         BehaviorWitnesses {
-            may_gc: get(summary.may_gc, BKind::Gc),
+            may_gc: gc_witness,
             may_panic: get(summary.may_panic, BKind::Panic),
             may_abort: get(summary.may_abort, BKind::Abort),
             may_diverge: get(summary.may_diverge, BKind::Diverge),
@@ -96,6 +113,9 @@ impl<'a> Collector<'a> {
                         may_gc: facts.contains(&BFact {
                             owner: target_owner,
                             kind: BKind::Gc,
+                        }) || facts.contains(&BFact {
+                            owner: target_owner,
+                            kind: BKind::GcAlloc,
                         }),
                         may_panic: facts.contains(&BFact {
                             owner: target_owner,
@@ -116,6 +136,9 @@ impl<'a> Collector<'a> {
                 may_gc: facts.contains(&BFact {
                     owner,
                     kind: BKind::Gc,
+                }) || facts.contains(&BFact {
+                    owner,
+                    kind: BKind::GcAlloc,
                 }),
                 may_panic: facts.contains(&BFact {
                     owner,
@@ -159,6 +182,9 @@ impl<'a> Collector<'a> {
                 may_gc: facts.contains(&BFact {
                     owner,
                     kind: BKind::Gc,
+                }) || facts.contains(&BFact {
+                    owner,
+                    kind: BKind::GcAlloc,
                 }),
                 may_panic: facts.contains(&BFact {
                     owner,
@@ -262,10 +288,21 @@ impl<'a> Collector<'a> {
                 }
                 super::ForbidTarget::Owner(owner) => {
                     let fact = BFact { owner, kind };
-                    if facts.contains(&fact) {
+                    let matched_fact = if facts.contains(&fact) {
+                        Some(fact)
+                    } else if kind == BKind::Gc {
+                        let alloc_fact = BFact {
+                            owner,
+                            kind: BKind::GcAlloc,
+                        };
+                        facts.contains(&alloc_fact).then_some(alloc_fact)
+                    } else {
+                        None
+                    };
+                    if let Some(violated_fact) = matched_fact {
                         let witness = extract_witness(
                             self.program,
-                            fact,
+                            violated_fact,
                             &self.rules,
                             &self.origins,
                             &derived_by,

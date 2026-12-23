@@ -15,6 +15,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         self.functions
             .get(id.0)
             .copied()
+            .flatten()
             .ok_or_else(|| diagnostic("invalid MIR function ID"))
     }
 
@@ -24,6 +25,27 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .params
             .extend((0..count).map(|_| AbiParam::new(types::I64)));
         signature.returns.extend(output.map(AbiParam::new));
+        signature
+    }
+
+    pub(super) fn mir_function_signature(&self, function: &lang_mir::Function) -> ir::Signature {
+        let mut signature = self.module.make_signature();
+        signature.params.push(AbiParam::new(types::I64)); // rt
+        signature.params.push(AbiParam::new(types::I64)); // env
+        for i in 0..function.arity {
+            let ty = if function.param_f64.get(i).copied().unwrap_or(false) {
+                types::F64
+            } else {
+                types::I64
+            };
+            signature.params.push(AbiParam::new(ty));
+        }
+        let ret_ty = if function.ret_f64 {
+            types::F64
+        } else {
+            types::I64
+        };
+        signature.returns.push(AbiParam::new(ret_ty));
         signature
     }
 

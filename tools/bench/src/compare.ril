@@ -31,11 +31,15 @@ let type CompareCfg(.{
 
 pkg let type CompareRecord(.{
     name: str,
+    suite: str,
     compile_ms: f64,
+    bin_kb: f64,
     ril_median_ms: f64,
     ril_min_ms: f64,
     ril_p95_ms: f64,
     ril_mean_ms: f64,
+    ril_c_median_ms: ?f64,
+    ril_c_bin_kb: ?f64,
     c_median_ms: ?f64,
     rust_median_ms: ?f64,
     python_median_ms: ?f64,
@@ -147,16 +151,37 @@ fn run_python_ref(
     Ok(Some(stats.median_ms))
 }
 
+fn run_ril_c_target(
+    cfg: CompareCfg,
+    entry: Common::BenchEntry,
+) @Fs::Read @Time::Clock @Process::Runner -> new !<(?f64, ?f64), str> {
+    if entry.suite != "nogc" || !cfg.tools.has_gcc {
+        return Ok(None, None)
+    }
+    let exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}_ril_c")
+    let flags: []str = ["--target", "c", "--emit-bin", "--release"]
+    let _ = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, exe)?
+    let kb = Common::binary_size_kb(exe)
+    let stats = Common::run_timed_cmd(exe, [], cfg.warmup, cfg.runs, "{entry.key} (Ril->C)")?
+    Ok(Some(stats.median_ms), Some(kb))
+}
+
 fn run_compare_one(
     cfg: CompareCfg,
-    bench_file: str,
+    entry: Common::BenchEntry,
 ) @Fs::Read @Time::Clock @Process::Runner -> new !<CompareRecord, str> {
-    let name = Path::file_stem(bench_file) ?? bench_file
-    let ril_exe = Path::join(cfg.tmp_root, "{name}_ril")
-    let compile_ms = Common::build_ril_bench(cfg.ril_bin, cfg.build_flags, bench_file, ril_exe)?
-    let ril_stats = Common::run_timed_cmd(ril_exe, [], cfg.warmup, cfg.runs, name)?
-    let gc = if cfg.gc_stats {
-        Common::collect_gc_stats(ril_exe, name)?
+    let ril_exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}_ril")
+    let flags = Common::build_flags_for_suite(cfg.build_flags, entry.suite)
+    let compile_ms = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, ril_exe)?
+    let bin_kb = Common::binary_size_kb(ril_exe)
+    let ril_stats = Common::run_timed_cmd(ril_exe, [], cfg.warmup, cfg.runs, entry.key)?
+    let (ril_c_median_ms, ril_c_bin_kb) = if cfg.ril_only {
+        (None, None)
+    } else {
+        run_ril_c_target(cfg, entry)?
+    }
+    let gc = if cfg.gc_stats && entry.suite != "nogc" {
+        Common::collect_gc_stats(ril_exe, entry.key)?
     } else {
         None
     }
@@ -164,25 +189,29 @@ fn run_compare_one(
     let c_median_ms = if cfg.ril_only {
         None
     } else {
-        run_c_ref(cfg, name, compare_dir)?
+        run_c_ref(cfg, entry.stem, compare_dir)?
     }
     let rust_median_ms = if cfg.ril_only {
         None
     } else {
-        run_rust_ref(cfg, name, compare_dir)?
+        run_rust_ref(cfg, entry.stem, compare_dir)?
     }
     let python_median_ms = if cfg.ril_only {
         None
     } else {
-        run_python_ref(cfg, name, compare_dir)?
+        run_python_ref(cfg, entry.stem, compare_dir)?
     }
     Ok(CompareRecord::(.{
-        name,
+        name: entry.key,
+        suite: entry.suite,
         compile_ms,
+        bin_kb,
         ril_median_ms: ril_stats.median_ms,
         ril_min_ms: ril_stats.min_ms,
         ril_p95_ms: ril_stats.p95_ms,
         ril_mean_ms: ril_stats.mean_ms,
+        ril_c_median_ms,
+        ril_c_bin_kb,
         c_median_ms,
         rust_median_ms,
         python_median_ms,
@@ -199,10 +228,12 @@ fn opt_ms_txt(v: ?f64) -> str {
 
 pkg fn format_compare_header(markdown: bool) -> str {
     if markdown {
-        "| Benchmark | Ril(ms) | Base | C -O3 | Rust -O | Py3 | Ril/C | Allocs | GC(ms) |"
+        "| Benchmark | Ril(ms) | Ril-C(ms) | Bin(KB) | Base | C -O3 | Rust -O | Py3 | Ril/C | Allocs | GC(ms) |"
     } else {
-        let c0 = String::pad_right("Benchmark", 24)
+        let c0 = String::pad_right("Benchmark", 26)
         let c1 = String::pad_left("Ril(ms)", 9)
+        let cc = String::pad_left("Ril-C(ms)", 10)
+        let cb = String::pad_left("Bin(KB)", 8)
         let c2 = String::pad_left("Base", 10)
         let c3 = String::pad_left("C -O3", 9)
         let c4 = String::pad_left("Rust -O", 9)
@@ -210,7 +241,7 @@ pkg fn format_compare_header(markdown: bool) -> str {
         let c6 = String::pad_left("Ril/C", 8)
         let c7 = String::pad_left("Allocs", 10)
         let c8 = String::pad_left("GC(ms)", 10)
-        "{c0} {c1} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
+        "{c0} {c1} {cc} {cb} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
     }
 }
 
@@ -229,6 +260,9 @@ pkg fn format_compare_row(
         None -> "-"
     }
     let ril_txt = Common::fmt_fixed_safe(rec.ril_median_ms, 2)
+    let ril_c_txt = opt_ms_txt(rec.ril_c_median_ms)
+    let bin_kb_val = rec.ril_c_bin_kb ?? rec.bin_kb
+    let bin_txt = if bin_kb_val > 0.0 { Common::fmt_fixed_safe(bin_kb_val, 0) } else { "-" }
     let c_txt = opt_ms_txt(rec.c_median_ms)
     let rs_txt = opt_ms_txt(rec.rust_median_ms)
     let py_txt = opt_ms_txt(rec.python_median_ms)
@@ -246,10 +280,12 @@ pkg fn format_compare_row(
         None -> ("-", "-")
     }
     if markdown {
-        "| `{rec.name}` | {ril_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
+        "| `{rec.name}` | {ril_txt} | {ril_c_txt} | {bin_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
     } else {
-        let c0 = String::pad_right(rec.name, 24)
+        let c0 = String::pad_right(rec.name, 26)
         let c1 = String::pad_left(ril_txt, 9)
+        let cc = String::pad_left(ril_c_txt, 10)
+        let cb = String::pad_left(bin_txt, 8)
         let c2 = String::pad_left(base_txt, 10)
         let c3 = String::pad_left(c_txt, 9)
         let c4 = String::pad_left(rs_txt, 9)
@@ -257,7 +293,7 @@ pkg fn format_compare_row(
         let c6 = String::pad_left(ratio_txt, 8)
         let c7 = String::pad_left(allocs_txt, 10)
         let c8 = String::pad_left(gc_ms_txt, 10)
-        "{c0} {c1} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
+        "{c0} {c1} {cc} {cb} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
     }
 }
 
@@ -278,6 +314,7 @@ pkg fn run_compare_cli(
             "warmup",
             "runs",
             "filter",
+            "suite",
             "json",
             "compare",
             "format",
@@ -292,7 +329,7 @@ pkg fn run_compare_cli(
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println(
-            "Usage: bench compare [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]",
+            "Usage: bench compare [--suite gc|nogc|all] [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]",
         )
         return 0
     }
@@ -323,6 +360,7 @@ pkg fn run_compare_cli(
     let warmup = Options::and_then(Cli::get_opt(parsed, "warmup"), Numeric::parse_int) ?? 2
     let runs = Options::and_then(Cli::get_opt(parsed, "runs"), Numeric::parse_int) ?? 7
     let filter_substr = Cli::get_opt(parsed, "filter") ?? ""
+    let suite = Cli::get_opt(parsed, "suite") ?? "all"
     let ril_only = Cli::has_flag(parsed, "ril-only")
     let gc_stats = !Cli::has_flag(parsed, "no-gc-stats")
     let baseline: [str: (f64, f64)] = match Cli::get_opt(parsed, "compare") {
@@ -330,7 +368,7 @@ pkg fn run_compare_cli(
         None -> [:]
     }
 
-    let bench_files = match Common::discover_bench_files(root, filter_substr) {
+    let bench_entries = match Common::discover_benches(root, suite, filter_substr) {
         Ok(xs) -> xs
         Err(e) -> {
             Io::eprintln("bench compare: {e}")
@@ -356,22 +394,24 @@ pkg fn run_compare_cli(
     let header = format_compare_header(markdown)
     if !markdown {
         Io::println(
-            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, warmup={warmup}, runs={runs}) ===",
+            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, suite={suite}, warmup={warmup}, runs={runs}) ===",
         )
     }
     Io::println(header)
     if markdown {
-        Io::println("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        Io::println(
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        )
     } else {
         Io::println(String::repeat("-", len(header)))
     }
 
     let records: []CompareRecord = {
         let mut out: []CompareRecord = []
-        recur in(let bf, bench_files) {
-            match run_compare_one(cfg, bf) {
+        recur in(let entry, bench_entries) {
+            match run_compare_one(cfg, entry) {
                 Ok(rec) -> {
-                    let base_ms = match baseline?[rec.name] {
+                    let base_ms = match Common::lookup_baseline(baseline, entry.key, entry.stem) {
                         Some(_, b) -> Some(b)
                         None -> None
                     }

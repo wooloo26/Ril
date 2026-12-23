@@ -176,6 +176,28 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                     "children": children
                 }));
             }
+            StmtKind::Decl {
+                target,
+                target_span,
+                items,
+            } => {
+                let target_name = target
+                    .iter()
+                    .map(|s| s.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let sel =
+                    span_to_file_range(source, *target_span).unwrap_or_else(|| full_range.clone());
+                let children = collect_stmt_symbols(source, ast, items);
+                out.push(json!({
+                    "name": format!("decl {target_name}"),
+                    "detail": "decl",
+                    "kind": 3, // Namespace
+                    "range": full_range,
+                    "selectionRange": sel,
+                    "children": children
+                }));
+            }
             StmtKind::Binding(binding) => {
                 if let Pattern::Binding(_, name) = &ast.pattern(binding.pattern).value {
                     let sel =
@@ -282,6 +304,9 @@ fn collect_workspace_symbols_from_ast(
                         "location": { "uri": uri, "range": range }
                     }));
                 }
+                collect_workspace_symbols_from_ast(uri, source, ast, items, query, out);
+            }
+            StmtKind::Decl { items, .. } => {
                 collect_workspace_symbols_from_ast(uri, source, ast, items, query, out);
             }
             StmtKind::Binding(binding) => {

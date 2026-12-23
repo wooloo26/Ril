@@ -39,6 +39,7 @@ const REC_LEN_OFF: i32 = lang_abi::layout::REC_LEN_OFF as i32;
 const REC_FIELDS_OFF: i32 = lang_abi::layout::REC_FIELDS_OFF as i32;
 const ARR_PTR_OFF: i32 = lang_abi::layout::ARR_PTR_OFF as i32;
 const ARR_LEN_OFF: i32 = lang_abi::layout::ARR_LEN_OFF as i32;
+const SYS_BUF_PTR_OFF: i32 = lang_abi::layout::SYS_BUF_PTR_OFF as i32;
 const SYS_BUF_LEN_OFF: i32 = lang_abi::layout::SYS_BUF_LEN_OFF as i32;
 
 const KIND_TAG1: i64 = lang_abi::heap::KIND_TAG1 as i64;
@@ -55,7 +56,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         function: &lang_mir::Function,
     ) -> Result<String> {
         let mut context = self.module.make_context();
-        context.func.signature = self.signature(function.arity + 2, Some(types::I64));
+        context.func.signature = self.mir_function_signature(function);
         let mut scratch = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut scratch);
         if let Some(loc_id) = function.source_loc {
@@ -205,6 +206,60 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let unit = builder.ins().iconst(types::I64, TAG_UNIT);
                         registers.insert(*result, unit);
                     }
+                    Instruction::StackArrayInit { count, is_f64 } => {
+                        const RAW_VEC_HDR_BYTES: usize = 40;
+                        let data_slots = (*count).max(1);
+                        let bytes = u32::try_from(RAW_VEC_HDR_BYTES + data_slots * 8)
+                            .map_err(diagnostic)?;
+                        let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
+                            ir::StackSlotKind::ExplicitSlot,
+                            bytes,
+                            3,
+                        ));
+                        let slot_addr = builder.ins().stack_addr(types::I64, slot, 0);
+                        let data_addr =
+                            builder
+                                .ins()
+                                .stack_addr(types::I64, slot, RAW_VEC_HDR_BYTES as i32);
+                        let zero64 = builder.ins().iconst(types::I64, 0);
+                        let kind_byte = if *is_f64 {
+                            KIND_FLOAT_ARRAY
+                        } else {
+                            KIND_ARRAY
+                        };
+                        let meta_word = (kind_byte & 0xFF)
+                            | ((i64::from(lang_abi::heap::FLAG_NON_GC) & 0xFF) << 8);
+                        let meta_val = builder.ins().iconst(types::I64, meta_word);
+                        let len_val = builder
+                            .ins()
+                            .iconst(types::I64, i64::try_from(*count).map_err(diagnostic)?);
+                        builder.ins().stack_store(
+                            types::I64,
+                            zero64,
+                            slot,
+                            lang_abi::layout::HDR_NEXT_OFF as i32,
+                        );
+                        builder.ins().stack_store(
+                            types::I64,
+                            meta_val,
+                            slot,
+                            lang_abi::layout::HDR_KIND_OFF as i32,
+                        );
+                        builder
+                            .ins()
+                            .stack_store(types::I64, data_addr, slot, ARR_PTR_OFF);
+                        builder
+                            .ins()
+                            .stack_store(types::I64, len_val, slot, ARR_LEN_OFF);
+                        builder.ins().stack_store(
+                            types::I64,
+                            len_val,
+                            slot,
+                            lang_abi::layout::ARR_CAP_OFF as i32,
+                        );
+                        registers.insert(*result, slot_addr);
+                        store_root(&mut builder, root_frame, &root_layout, *result, slot_addr);
+                    }
                     Instruction::Environment => {
                         registers.insert(*result, incoming_environment);
                         store_root(
@@ -346,7 +401,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     }
                     Instruction::IntToF64(value) => {
                         let a = reg(&registers, *value)?;
-                        let out = self.emit_int_to_f64(&mut builder, rt, a)?;
+                        let arg_known_small =
+                            function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
+                        let out = self.emit_int_to_f64(&mut builder, rt, a, arg_known_small)?;
                         registers.insert(*result, out);
                     }
                     Instruction::RuntimeCall { op, arguments } => {
@@ -360,6 +417,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             }
                             (RuntimeOp::SysBufLen, [handle], _) => {
                                 Self::emit_inline_sys_buf_len(&mut builder, *handle)
+                            }
+                            (RuntimeOp::SysBufGetF64, [handle, idx], _) => {
+                                Self::emit_inline_sys_buf_get_f64(&mut builder, *handle, *idx)
+                            }
+                            (RuntimeOp::SysBufSetF64, [handle, idx, val], _) => {
+                                Self::emit_inline_sys_buf_set_f64(&mut builder, *handle, *idx, *val)
                             }
                             (
                                 RuntimeOp::ArrayGetProved | RuntimeOp::F64ArrayGetProved,
@@ -506,10 +569,47 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             self.handle(&mut builder, operation.symbol(), &args)?
                         }
                         Target::Foreign(fid) => {
-                            return Err(diagnostic(format!(
-                                "foreign decl #{} cannot be lowered by the native Cranelift backend",
-                                fid.0
-                            )));
+                            let thunk_sym = format!("__ril_decl_thunk_{}", fid.0);
+                            let args_ptr = if args.is_empty() {
+                                builder.ins().iconst(types::I64, 0)
+                            } else {
+                                let bytes = u32::try_from(args.len() * 8).map_err(diagnostic)?;
+                                let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
+                                    ir::StackSlotKind::ExplicitSlot,
+                                    bytes,
+                                    3,
+                                ));
+                                for (i, &val) in args.iter().enumerate() {
+                                    let word = if builder.func.dfg.value_type(val) == types::F64 {
+                                        builder.ins().bitcast(
+                                            types::I64,
+                                            ir::MemFlagsData::new(),
+                                            val,
+                                        )
+                                    } else {
+                                        val
+                                    };
+                                    let off = i32::try_from(i * 8).map_err(diagnostic)?;
+                                    builder.ins().stack_store(types::I64, word, slot, off);
+                                }
+                                builder.ins().stack_addr(types::I64, slot, 0)
+                            };
+                            let raw_ret = self.handle(&mut builder, &thunk_sym, &[rt, args_ptr])?;
+                            let wants_f64 = *keep_result
+                                && function
+                                    .blocks
+                                    .get(normal.0)
+                                    .and_then(|b| b.params.first())
+                                    .is_some_and(|r| {
+                                        function.reg_types.get(r.0) == Some(&MirTy::RawF64)
+                                    });
+                            if wants_f64 {
+                                builder
+                                    .ins()
+                                    .bitcast(types::F64, ir::MemFlagsData::new(), raw_ret)
+                            } else {
+                                raw_ret
+                            }
                         }
                         Target::Indirect {
                             address,
@@ -1556,6 +1656,50 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .unwrap_or(zero_tagged)
     }
 
+    fn emit_inline_sys_buf_get_f64(
+        builder: &mut FunctionBuilder<'_>,
+        handle: Value,
+        idx: Value,
+    ) -> Value {
+        let shifted = builder.ins().sshr_imm_s(handle, 1);
+        let hdr_ptr = builder.ins().ishl_imm_s(shifted, 3);
+        let data_ptr = builder.ins().load(
+            types::I64,
+            ir::MemFlagsData::trusted(),
+            hdr_ptr,
+            SYS_BUF_PTR_OFF,
+        );
+        let raw_idx = builder.ins().sshr_imm_s(idx, 1);
+        let byte_off = builder.ins().ishl_imm_s(raw_idx, 3);
+        let elem_ptr = builder.ins().iadd(data_ptr, byte_off);
+        builder
+            .ins()
+            .load(types::F64, ir::MemFlagsData::trusted(), elem_ptr, 0)
+    }
+
+    fn emit_inline_sys_buf_set_f64(
+        builder: &mut FunctionBuilder<'_>,
+        handle: Value,
+        idx: Value,
+        val: Value,
+    ) -> Value {
+        let shifted = builder.ins().sshr_imm_s(handle, 1);
+        let hdr_ptr = builder.ins().ishl_imm_s(shifted, 3);
+        let data_ptr = builder.ins().load(
+            types::I64,
+            ir::MemFlagsData::trusted(),
+            hdr_ptr,
+            SYS_BUF_PTR_OFF,
+        );
+        let raw_idx = builder.ins().sshr_imm_s(idx, 1);
+        let byte_off = builder.ins().ishl_imm_s(raw_idx, 3);
+        let elem_ptr = builder.ins().iadd(data_ptr, byte_off);
+        builder
+            .ins()
+            .store(ir::MemFlagsData::trusted(), val, elem_ptr, 0);
+        builder.ins().iconst(types::I64, TAG_UNIT)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_inline_array_get_proved(
         &mut self,
@@ -1572,8 +1716,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let is_f64 = op == RuntimeOp::F64ArrayGetProved;
         let val_ty = if is_f64 { types::F64 } else { types::I64 };
 
-        // Pure zero-branch fast path in nogc mode when index is statically SmallInt and non-f64.
-        if self.use_nogc && key_known_small && !is_f64 {
+        // Pure zero-branch fast path in nogc mode when index is statically SmallInt.
+        if self.use_nogc && key_known_small {
             let idx = builder.ins().sshr_imm_s(key, 1);
             let ptr = builder
                 .ins()
@@ -1663,8 +1807,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
     ) -> Result<Value> {
         let is_f64 = op == RuntimeOp::F64ArraySetProved;
 
-        // Pure zero-branch fast path in nogc mode when index is statically SmallInt and non-f64.
-        if self.use_nogc && key_known_small && !is_f64 {
+        // Pure zero-branch fast path in nogc mode when index is statically SmallInt.
+        if self.use_nogc && key_known_small {
             let idx = builder.ins().sshr_imm_s(key, 1);
             let ptr = builder
                 .ins()
@@ -1741,8 +1885,13 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder: &mut FunctionBuilder<'_>,
         rt: Value,
         a: Value,
+        arg_known_small: bool,
     ) -> Result<Value> {
         let one = builder.ins().iconst(types::I64, 1);
+        if arg_known_small {
+            let untagged = builder.ins().sshr(a, one);
+            return Ok(builder.ins().fcvt_from_sint(types::F64, untagged));
+        }
         let is_small = builder.ins().band(a, one);
 
         let fast_block = builder.create_block();
@@ -1792,6 +1941,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             Instruction::Environment
             | Instruction::StackLoad(_)
             | Instruction::StackStore { .. }
+            | Instruction::StackArrayInit { .. }
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
             | Instruction::BoolNot(_)

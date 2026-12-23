@@ -437,10 +437,10 @@ export async function async_add(a, b) {
     let out = compile_ril_to_js(ril_src, CompileTarget::JsNode, Unit::Bin, "ffi_test.ril")
         .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
 
-    // Also verify companion `*.ffi.contract.d.ts` was generated
+    // Also verify companion `*.decl.d.ts` was generated
     assert_eq!(out.ffi_contracts.len(), 1);
     let (contract_name, contract_ts) = &out.ffi_contracts[0];
-    assert_eq!(contract_name, "ffi_test.ffi.contract.d.ts");
+    assert_eq!(contract_name, "ffi_test.decl.d.ts");
     assert!(
         contract_ts.contains("async_add(a: number, b: number): Promise<bigint>;"),
         "contract_ts:\n{contract_ts}"

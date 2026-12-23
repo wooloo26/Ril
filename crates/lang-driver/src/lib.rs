@@ -26,6 +26,8 @@ use lang_syntax::{
 use lang_ty::{self as ty, TypedProgram};
 
 #[cfg(feature = "native")]
+pub mod c;
+#[cfg(feature = "native")]
 mod file_lock;
 pub mod fix;
 pub mod fmt_tool;
@@ -39,19 +41,24 @@ mod package;
 #[cfg(feature = "native")]
 pub mod test_runner;
 
+#[cfg(feature = "native")]
+pub use c::CBuildArtifacts;
 pub use incremental::{IncrementalCache, QueryStats};
 #[cfg(feature = "native")]
 pub use js::JsBuildArtifacts;
+#[cfg(feature = "native")]
+pub use lang_cgen_c::{CEmitOptions, COutput};
 #[cfg(feature = "native")]
 pub use lang_cgen_js::{JsEmitOptions, JsOutput};
 #[cfg(feature = "native")]
 pub use native::worker_entry;
 pub use package::{
-    JsTargetConfig, LintOptionsOverlay, LoadedTestTarget, PackageManifest, ProjectTargets,
-    TestManifestConfig, TestTarget, TestTargetKind, collect_ril_files_checked, detect_stdlib_file,
-    discover_targets, discover_test_targets, find_manifest_for, find_targets_manifest, infer_unit,
-    is_stdlib_dir, load_package, load_package_with_paths, load_test_target, parse_manifest,
-    resolve_lint_config_for, scan_use_resources, validate_resource_path,
+    CTargetConfig, JsTargetConfig, LintOptionsOverlay, LoadedTestTarget, PackageManifest,
+    ProjectTargets, TestManifestConfig, TestTarget, TestTargetKind, collect_ril_files_checked,
+    detect_stdlib_file, discover_targets, discover_test_targets, find_manifest_for,
+    find_targets_manifest, infer_unit, is_stdlib_dir, load_package, load_package_with_paths,
+    load_test_target, parse_manifest, resolve_lint_config_for, scan_use_resources,
+    validate_resource_path,
 };
 
 /// Formats a `.ril` source file on disk, returning the formatted text.

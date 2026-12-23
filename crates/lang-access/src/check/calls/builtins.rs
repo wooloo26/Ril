@@ -330,23 +330,10 @@ impl Analyzer<'_> {
                 Expr::Record { .. } | Expr::Tuple(_) | Expr::Wrap { .. } => {
                     self.program.is_flat_nogc_layout(ty) == Some(true)
                 }
-                Expr::Call { callee, .. } => {
-                    if let Expr::Path(path) = &ast.expr(*callee).value
-                        && let Some(def_id) = self
-                            .program
-                            .hir
-                            .resolve(path.span)
-                            .and_then(Resolution::definition)
-                        && matches!(
-                            self.program.hir.definition(def_id).kind,
-                            lang_hir::DefinitionKind::Variant(_)
-                        )
-                    {
-                        self.program.is_flat_nogc_layout(ty) == Some(true)
-                    } else {
-                        false
-                    }
-                }
+                Expr::Call { .. } => match ty.base_ty() {
+                    Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
+                    _ => self.program.is_flat_nogc_layout(ty) == Some(true),
+                },
                 _ => false,
             }
         };

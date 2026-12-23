@@ -71,6 +71,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         BTreeMap::new(),
         Vec::new(),
         BTreeMap::new(),
+        AllocMode::Gc,
     ));
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
@@ -123,6 +124,7 @@ pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
             BTreeMap::new(),
             Vec::new(),
             BTreeMap::new(),
+            AllocMode::Gc,
         ));
         if let Some(exp) = lowering.build_exported_fn(def_id, fn_id) {
             lowering.exports.push(exp);
@@ -159,6 +161,7 @@ pub(super) fn lower_tests(
             BTreeMap::new(),
             Vec::new(),
             BTreeMap::new(),
+            AllocMode::Gc,
         ));
         test_fns.push(fn_id);
     }
@@ -188,7 +191,7 @@ pub(super) fn lower_tests(
 struct Lowering<'a> {
     typed: &'a TypedProgram,
     tir: &'a TirProgram,
-    local_nogc_arrays: lang_ty::LocalNogcArrays,
+    stack_arrays: lang_ty::StackArrays,
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
@@ -227,7 +230,7 @@ impl<'a> Lowering<'a> {
         Self {
             typed,
             tir,
-            local_nogc_arrays: typed.compute_local_nogc_arrays(),
+            stack_arrays: typed.compute_stack_arrays(),
             queued: Vec::new(),
             named_index: HashMap::new(),
             ctor_index: HashMap::new(),
@@ -261,6 +264,12 @@ impl<'a> Lowering<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum AllocMode {
+    Gc,
+    Arena,
+}
+
 #[derive(Clone, PartialEq)]
 enum Work {
     Constructor(DefinitionId, usize),
@@ -275,6 +284,7 @@ enum Work {
         BTreeMap<DefinitionId, Ty>,
         Vec<DefinitionId>,
         BTreeMap<DefinitionId, Value>,
+        AllocMode,
     ),
     Closure {
         expr: TirExprId,
@@ -308,7 +318,6 @@ pub(super) enum ScopeAction {
     PopHandler,
     LeaveFnHandler,
     AbortDraft(Register),
-    FreeLocal(Register),
     ExitArena(Register),
     Defer {
         function: FunctionId,
@@ -540,6 +549,7 @@ impl<'a> Builder<'_, 'a> {
             Instruction::Bytes(_) | Instruction::StaticBytes(_) => MirTy::Bytes,
             Instruction::IntBinOp { op, .. } => op.result_ty(),
             Instruction::IntUnaryOp { .. } | Instruction::StackLoad(_) => MirTy::Any,
+            Instruction::StackArrayInit { .. } => MirTy::Array,
             Instruction::RuntimeCall { op, .. } => match op {
                 RuntimeOp::IsTagId
                 | RuntimeOp::StrStartsWith
@@ -550,8 +560,6 @@ impl<'a> Builder<'_, 'a> {
                 RuntimeOp::F64RemRaw => MirTy::RawF64,
                 RuntimeOp::ArrayNew
                 | RuntimeOp::F64ArrayNew
-                | RuntimeOp::LocalArrayNew
-                | RuntimeOp::LocalF64ArrayNew
                 | RuntimeOp::ArenaArrayNew
                 | RuntimeOp::ArenaF64ArrayNew => MirTy::Array,
                 RuntimeOp::MapNew => MirTy::Map,
@@ -580,13 +588,21 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::TimeSleepMs
                 | RuntimeOp::ArraySetProved
                 | RuntimeOp::F64ArraySetProved
-                | RuntimeOp::LocalFree
                 | RuntimeOp::ArenaScopeAbort
                 | RuntimeOp::SysBufFree
                 | RuntimeOp::SysBufSet
+                | RuntimeOp::SysBufSetF64
+                | RuntimeOp::SysBufFill
+                | RuntimeOp::SysBufFillF64
                 | RuntimeOp::SysArenaReset
                 | RuntimeOp::SysArenaFree => MirTy::Unit,
+                RuntimeOp::SysBufCopyFrom
+                | RuntimeOp::SysBufCopyWithin
+                | RuntimeOp::SysBufEqual
+                | RuntimeOp::SysBufResize
+                | RuntimeOp::SysBufResizeF64 => MirTy::Bool,
                 RuntimeOp::SysBufAlloc
+                | RuntimeOp::SysBufAllocF64
                 | RuntimeOp::SysBufLen
                 | RuntimeOp::SysArenaNew
                 | RuntimeOp::SysArenaUsed
@@ -782,9 +798,6 @@ impl<'a> Builder<'_, 'a> {
                 ScopeAction::AbortDraft(draft) => {
                     (Target::Draft(DraftOp::Abort), vec![draft], true)
                 }
-                ScopeAction::FreeLocal(arr) => {
-                    (Target::Runtime(RuntimeOp::LocalFree), vec![arr], true)
-                }
                 ScopeAction::ExitArena(token) => (
                     Target::Runtime(RuntimeOp::ArenaScopeAbort),
                     vec![token],
@@ -824,9 +837,6 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::AbortDraft(draft) => {
                         self.draft(DraftOp::Abort, vec![draft]);
-                    }
-                    ScopeAction::FreeLocal(arr) => {
-                        self.runtime(RuntimeOp::LocalFree, vec![arr]);
                     }
                     ScopeAction::ExitArena(token) => {
                         self.runtime(RuntimeOp::ArenaScopeAbort, vec![token]);

@@ -76,6 +76,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Field", Field, None),
         ptype("Meta", "AttrSpec", AttrSpec, None),
         ptype("Core", "Set", Set, None),
+        ptype("Core", "Buffer", SysBuffer, None),
         ptype("Core", "Len", Len, None),
         ptype("Core", "Pre", Pre, None),
         ptype("Core", "KeyIn", KeyIn, None),
@@ -83,6 +84,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Core", "All", All, None),
         ptype("Ffi", "Handle", FfiHandle, None),
         ptype("Ffi", "Error", FfiError, None),
+        ptype("Ffi", "Fault", FfiFault, None),
         ptype("Ffi", "Async", FfiAsync, None),
     ]
 };
@@ -715,17 +717,24 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buf",
+            "raw_alloc_f64",
+            Runtime,
+            Some("lrt_sys_buf_alloc_f64"),
+            Some(SysBufAllocF64),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_from_handle",
+            Runtime,
+            None,
+            Some(SysBufWrap),
+        ),
+        prim(
+            "Sys::Buf",
             "raw_free",
             Runtime,
             Some("lrt_sys_buf_free"),
             Some(SysBufFree),
-        ),
-        prim(
-            "Sys::Buf",
-            "raw_len",
-            Runtime,
-            Some("lrt_sys_buf_len"),
-            Some(SysBufLen),
         ),
         prim(
             "Sys::Buf",
@@ -740,6 +749,69 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some("lrt_sys_buf_set"),
             Some(SysBufSet),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_get_f64",
+            Runtime,
+            Some("lrt_sys_buf_get_f64"),
+            Some(SysBufGetF64),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_set_f64",
+            Runtime,
+            Some("lrt_sys_buf_set_f64"),
+            Some(SysBufSetF64),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_fill",
+            Runtime,
+            Some("lrt_sys_buf_fill"),
+            Some(SysBufFill),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_fill_f64",
+            Runtime,
+            Some("lrt_sys_buf_fill_f64"),
+            Some(SysBufFillF64),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_copy_from",
+            Runtime,
+            Some("lrt_sys_buf_copy_from"),
+            Some(SysBufCopyFrom),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_copy_within",
+            Runtime,
+            Some("lrt_sys_buf_copy_within"),
+            Some(SysBufCopyWithin),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_equal",
+            Runtime,
+            Some("lrt_sys_buf_equal"),
+            Some(SysBufEqual),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_resize",
+            Runtime,
+            Some("lrt_sys_buf_resize"),
+            Some(SysBufResize),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_resize_f64",
+            Runtime,
+            Some("lrt_sys_buf_resize_f64"),
+            Some(SysBufResizeF64),
         ),
         prim(
             "Sys::Arena",
@@ -986,10 +1058,10 @@ fn signature(
 pub(super) fn registered_type(
     file: &File,
     is_embedded: bool,
+    module_name: &'static str,
     declaration: Span,
     actual: &TypeDecl,
 ) -> Option<Result<TypeRegistration, Diagnostic>> {
-    let module_name = module(&file.path)?;
     let primitive_phase = PRIMITIVE_TYPES
         .iter()
         .find(|spec| spec.module == module_name && spec.name == actual.name.value)
@@ -1001,8 +1073,24 @@ pub(super) fn registered_type(
     if is_embedded {
         return Some(Ok(registration));
     }
-    let registered = registered_module_file(module_name)?;
-    let (node, expected) = registered.ast.items.iter().find_map(|&item| {
+    let (root_module, sub_name) = match module_name.split_once("::") {
+        Some((root, sub)) => (root, Some(sub)),
+        None => (module_name, None),
+    };
+    let registered = registered_module_file(root_module)?;
+    let items: &[StmtId] = if let Some(sub) = sub_name {
+        registered.ast.items.iter().find_map(|&item| {
+            match &registered.ast.stmt(item).value.kind {
+                StmtKind::Sub {
+                    name: sname, items, ..
+                } if sname.value == sub => Some(items.as_slice()),
+                _ => None,
+            }
+        })?
+    } else {
+        registered.ast.items.as_slice()
+    };
+    let (node, expected) = items.iter().find_map(|&item| {
         let node = registered.ast.stmt(item);
         match &node.value.kind {
             StmtKind::Type(ty) if actual.name.value == ty.name.value => Some((node, ty)),
@@ -1031,6 +1119,8 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Buf") => Some("Sys::Buf"),
         ("Sys", "Arena") => Some("Sys::Arena"),
         ("Sys", "Bits") => Some("Sys::Bits"),
+        ("Sys", "Endian") => Some("Sys::Endian"),
+        ("Sys", "Fmt") => Some("Sys::Fmt"),
         ("Sys", "Io") => Some("Sys::Io"),
         _ => None,
     }

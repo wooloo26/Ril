@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::span::Span;
 use lang_ty::{
-    Value,
+    Ty, Value,
     tir::{TirArg, TirExpr, TirExprId},
 };
 
@@ -49,9 +49,29 @@ impl Builder<'_, '_> {
             }
             return Ok(self.runtime(RuntimeOp::Inspect, vec![value]));
         }
+        if intrinsic == Some(Intrinsic::SysBufWrap)
+            && let [handle_arg, _count_arg] = args
+        {
+            return self.expr(handle_arg.value);
+        }
         if intrinsic == Some(Intrinsic::Len)
             && let [argument] = args
         {
+            let is_sys_buf = self
+                .tir()
+                .expr(argument.value)
+                .ty
+                .as_ref()
+                .is_some_and(|ty| {
+                    matches!(
+                        self.concrete(ty).erased_base(),
+                        Ty::Adt(adt) if self.global.typed.hir.is_sys_buffer(adt.definition)
+                    )
+                });
+            if is_sys_buf {
+                let value = self.expr(argument.value)?;
+                return Ok(self.runtime(RuntimeOp::SysBufLen, vec![value]));
+            }
             let value = self.collection(argument.value)?;
             return Ok(self.runtime(RuntimeOp::Len, vec![value]));
         }
@@ -101,6 +121,38 @@ impl Builder<'_, '_> {
                 });
                 return Ok(self.instruction(Instruction::BoxF64(res)));
             }
+            (
+                RuntimeOp::MathRound
+                | RuntimeOp::MathExp
+                | RuntimeOp::MathLn
+                | RuntimeOp::MathSin
+                | RuntimeOp::MathCos
+                | RuntimeOp::MathTan,
+                [x],
+            ) => {
+                let raw_op = match op {
+                    RuntimeOp::MathRound => RuntimeOp::MathRoundRaw,
+                    RuntimeOp::MathExp => RuntimeOp::MathExpRaw,
+                    RuntimeOp::MathLn => RuntimeOp::MathLnRaw,
+                    RuntimeOp::MathSin => RuntimeOp::MathSinRaw,
+                    RuntimeOp::MathCos => RuntimeOp::MathCosRaw,
+                    _ => RuntimeOp::MathTanRaw,
+                };
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let res = self.runtime(raw_op, vec![raw]);
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
+            (RuntimeOp::MathPow | RuntimeOp::MathAtan2, [a, b]) => {
+                let raw_op = if op == RuntimeOp::MathPow {
+                    RuntimeOp::MathPowRaw
+                } else {
+                    RuntimeOp::MathAtan2Raw
+                };
+                let ra = self.instruction(Instruction::UnboxF64(*a));
+                let rb = self.instruction(Instruction::UnboxF64(*b));
+                let res = self.runtime(raw_op, vec![ra, rb]);
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
             (RuntimeOp::ToF64, [x]) => {
                 let res = self.instruction(Instruction::IntToF64(*x));
                 return Ok(self.instruction(Instruction::BoxF64(res)));
@@ -112,6 +164,26 @@ impl Builder<'_, '_> {
             {
                 let raw = self.instruction(Instruction::UnboxF64(*item));
                 return Ok(self.runtime(RuntimeOp::F64ArrayPush, vec![*arr, raw]));
+            }
+            (RuntimeOp::SysBufAllocF64, [count, init]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*init));
+                return Ok(self.runtime(RuntimeOp::SysBufAllocF64, vec![*count, raw]));
+            }
+            (RuntimeOp::SysBufGetF64, [handle, idx]) => {
+                let raw = self.runtime(RuntimeOp::SysBufGetF64, vec![*handle, *idx]);
+                return Ok(self.instruction(Instruction::BoxF64(raw)));
+            }
+            (RuntimeOp::SysBufSetF64, [handle, idx, val]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*val));
+                return Ok(self.runtime(RuntimeOp::SysBufSetF64, vec![*handle, *idx, raw]));
+            }
+            (RuntimeOp::SysBufFillF64, [handle, val]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*val));
+                return Ok(self.runtime(RuntimeOp::SysBufFillF64, vec![*handle, raw]));
+            }
+            (RuntimeOp::SysBufResizeF64, [handle, new_len, fill]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*fill));
+                return Ok(self.runtime(RuntimeOp::SysBufResizeF64, vec![*handle, *new_len, raw]));
             }
             _ => {}
         }

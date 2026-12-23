@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! MIR-to-JavaScript (ESM) transpiler, TypeScript declaration generator (`.d.ts` and
-//! `*.ffi.contract.d.ts`), and Source Map v3 emitter for Ril's `js/node` and `js/browser` targets.
+//! `*.decl.d.ts`), and Source Map v3 emitter for Ril's `js/node` and `js/browser` targets.
 
 mod dts;
 mod emit;
@@ -56,7 +56,7 @@ pub struct JsOutput {
 }
 
 /// Compiles a lowered MIR `Program` into JavaScript ESM, optional Source Map v3, `.d.ts`,
-/// and companion `*.ffi.contract.d.ts` files.
+/// and companion `*.decl.d.ts` files.
 pub fn emit(program: &Program, options: &JsEmitOptions) -> Result<JsOutput, Diagnostic> {
     emit::emit_program(program, options)
 }

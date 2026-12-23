@@ -272,13 +272,14 @@ pub type Binding = .{
     is_meta: bool,
 }
 
--- Statement payload (13 variants).
+-- Statement payload (14 variants).
 pub type StmtKind {
     Function(Function)
     TypeDeclStmt(TypeDecl)
     Effect(Name, []GenericParam, []StmtId, []TypeId)
     EffectAlias(Name, []GenericParam, []Path)
     Sub(Name, []Path, []StmtId)
+    Decl([]Name, Span, []StmtId)
     Import(Import)
     Resource(ResourceDecl)
     Binding(Binding)

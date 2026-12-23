@@ -7,7 +7,9 @@
 
 use std::{
     alloc::{Layout, alloc, dealloc},
+    ffi::c_void,
     io::{Read as _, Write as _},
+    sync::{Mutex, OnceLock},
 };
 
 use lang_abi::{
@@ -15,7 +17,9 @@ use lang_abi::{
         FLAG_ARENA, FLAG_NON_GC, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG_N,
         KIND_TAG1, KIND_TAG2, KIND_TUPLE,
     },
-    value::{SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_UNIT, UNIT_TAG_BITS},
+    value::{
+        SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS,
+    },
 };
 
 /// Minimal stack-allocated runtime state for `runtime = "nogc"` executables (`56` bytes, 0 heap allocs).
@@ -412,6 +416,349 @@ pub fn sys_buf_set(handle: u64, idx_val: u64, val: u64) -> u64 {
 
 #[allow(
     unsafe_code,
+    reason = "manual non-GC unboxed f64 heap buffer allocation via std::alloc::alloc"
+)]
+pub fn sys_buf_alloc_f64(count_val: u64, init: f64) -> u64 {
+    let Some(count) = untag_small_int(count_val) else {
+        return tag_small_int(0);
+    };
+    if count <= 0 {
+        return tag_small_int(0);
+    }
+    let len = count as usize;
+    let Some(data_layout) = buf_data_layout(8, len) else {
+        return tag_small_int(0);
+    };
+    let hdr_layout = Layout::new::<SysBufHeader>();
+    // SAFETY: `len > 0` guarantees non-zero layout size.
+    let data_ptr = unsafe { alloc(data_layout) };
+    if data_ptr.is_null() {
+        return tag_small_int(0);
+    }
+    // SAFETY: `data_ptr` is 8-byte aligned and sized for `len` `f64` values.
+    unsafe {
+        let dst = data_ptr.cast::<f64>();
+        for i in 0..len {
+            dst.add(i).write(init);
+        }
+    }
+    // SAFETY: `SysBufHeader` has non-zero size and 8-byte alignment.
+    let hdr_ptr = unsafe { alloc(hdr_layout) }.cast::<SysBufHeader>();
+    if hdr_ptr.is_null() {
+        // SAFETY: `data_ptr` was allocated with `data_layout`.
+        unsafe { dealloc(data_ptr, data_layout) };
+        return tag_small_int(0);
+    }
+    // SAFETY: `hdr_ptr` is newly allocated and aligned for `SysBufHeader`.
+    unsafe {
+        hdr_ptr.write(SysBufHeader {
+            ptr: data_ptr,
+            len,
+            elem_size: 8,
+            elem_signed: 2,
+        });
+    }
+    encode_handle(hdr_ptr)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reads unboxed f64 element of live linear Sys::Buf within bounds"
+)]
+pub fn sys_buf_get_f64(handle: u64, idx_val: u64) -> f64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    let Some(idx) = untag_small_int(idx_val) else {
+        return 0.0;
+    };
+    if hdr_ptr.is_null() || idx < 0 {
+        return 0.0;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` and index is bounds-checked below.
+    unsafe {
+        let hdr = &*hdr_ptr;
+        let i = idx as usize;
+        if i >= hdr.len {
+            return 0.0;
+        }
+        hdr.ptr.cast::<f64>().add(i).read()
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "writes unboxed f64 element of live exclusively borrowed linear Sys::Buf within bounds"
+)]
+pub fn sys_buf_set_f64(handle: u64, idx_val: u64, val: f64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    let Some(idx) = untag_small_int(idx_val) else {
+        return TAG_UNIT;
+    };
+    if hdr_ptr.is_null() || idx < 0 {
+        return TAG_UNIT;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut` and index is bounds-checked below.
+    unsafe {
+        let hdr = &*hdr_ptr;
+        let i = idx as usize;
+        if i < hdr.len {
+            hdr.ptr.cast::<f64>().add(i).write(val);
+        }
+    }
+    TAG_UNIT
+}
+
+#[allow(
+    unsafe_code,
+    reason = "fills live exclusively borrowed linear Sys::Buf with scalar value"
+)]
+pub fn sys_buf_fill(handle: u64, val: u64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    if hdr_ptr.is_null() {
+        return TAG_UNIT;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
+    unsafe {
+        let hdr = &*hdr_ptr;
+        match hdr.elem_size {
+            1 => {
+                let raw = untag_small_int(val).unwrap_or(0) as u8;
+                hdr.ptr.write_bytes(raw, hdr.len);
+            }
+            2 => {
+                let raw = untag_small_int(val).unwrap_or(0) as u16;
+                let dst = hdr.ptr.cast::<u16>();
+                for i in 0..hdr.len {
+                    dst.add(i).write(raw);
+                }
+            }
+            4 => {
+                let raw = untag_small_int(val).unwrap_or(0) as u32;
+                let dst = hdr.ptr.cast::<u32>();
+                for i in 0..hdr.len {
+                    dst.add(i).write(raw);
+                }
+            }
+            _ => {
+                let dst = hdr.ptr.cast::<u64>();
+                for i in 0..hdr.len {
+                    dst.add(i).write(val);
+                }
+            }
+        }
+    }
+    TAG_UNIT
+}
+
+#[allow(
+    unsafe_code,
+    reason = "fills live exclusively borrowed linear Sys::Buf<f64> with unboxed f64"
+)]
+pub fn sys_buf_fill_f64(handle: u64, val: f64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    if hdr_ptr.is_null() {
+        return TAG_UNIT;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
+    unsafe {
+        let hdr = &*hdr_ptr;
+        let dst = hdr.ptr.cast::<f64>();
+        for i in 0..hdr.len {
+            dst.add(i).write(val);
+        }
+    }
+    TAG_UNIT
+}
+
+#[allow(
+    unsafe_code,
+    reason = "bounds-checked bulk element copy between live Sys::Buf instances"
+)]
+pub fn sys_buf_copy_from(
+    dst_handle: u64,
+    dst_off_val: u64,
+    src_handle: u64,
+    src_off_val: u64,
+    count_val: u64,
+) -> u64 {
+    let dst_ptr = decode_handle::<SysBufHeader>(dst_handle);
+    let src_ptr = decode_handle::<SysBufHeader>(src_handle);
+    let (Some(dst_off), Some(src_off), Some(count)) = (
+        untag_small_int(dst_off_val),
+        untag_small_int(src_off_val),
+        untag_small_int(count_val),
+    ) else {
+        return TAG_FALSE;
+    };
+    if dst_ptr.is_null() || src_ptr.is_null() || dst_off < 0 || src_off < 0 || count < 0 {
+        return TAG_FALSE;
+    }
+    // SAFETY: both handles are live `SysBufHeader`s; bounds and element sizes are verified below.
+    unsafe {
+        let dst = &*dst_ptr;
+        let src = &*src_ptr;
+        if dst.elem_size != src.elem_size || dst.elem_signed != src.elem_signed {
+            return TAG_FALSE;
+        }
+        let d_off = dst_off as usize;
+        let s_off = src_off as usize;
+        let n = count as usize;
+        if d_off > dst.len || n > dst.len - d_off || s_off > src.len || n > src.len - s_off {
+            return TAG_FALSE;
+        }
+        if n > 0 {
+            let es = dst.elem_size as usize;
+            std::ptr::copy(src.ptr.add(s_off * es), dst.ptr.add(d_off * es), n * es);
+        }
+    }
+    TAG_TRUE
+}
+
+#[allow(
+    unsafe_code,
+    reason = "bounds-checked overlapping memmove within live exclusively borrowed Sys::Buf"
+)]
+pub fn sys_buf_copy_within(handle: u64, src_off_val: u64, dst_off_val: u64, count_val: u64) -> u64 {
+    sys_buf_copy_from(handle, dst_off_val, handle, src_off_val, count_val)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "compares two live Sys::Buf instances for element-wise equality"
+)]
+pub fn sys_buf_equal(a_handle: u64, b_handle: u64) -> u64 {
+    let a_ptr = decode_handle::<SysBufHeader>(a_handle);
+    let b_ptr = decode_handle::<SysBufHeader>(b_handle);
+    if a_ptr.is_null() || b_ptr.is_null() {
+        return TAG_FALSE;
+    }
+    // SAFETY: both handles are live `SysBufHeader`s.
+    unsafe {
+        let a = &*a_ptr;
+        let b = &*b_ptr;
+        if a.len != b.len || a.elem_size != b.elem_size || a.elem_signed != b.elem_signed {
+            return TAG_FALSE;
+        }
+        if a.elem_signed == 2 {
+            let sa = std::slice::from_raw_parts(a.ptr.cast::<f64>(), a.len);
+            let sb = std::slice::from_raw_parts(b.ptr.cast::<f64>(), b.len);
+            return if sa == sb { TAG_TRUE } else { TAG_FALSE };
+        }
+        let bytes = a.len * a.elem_size as usize;
+        let sa = std::slice::from_raw_parts(a.ptr, bytes);
+        let sb = std::slice::from_raw_parts(b.ptr, bytes);
+        if sa == sb { TAG_TRUE } else { TAG_FALSE }
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reallocates live exclusively borrowed Sys::Buf preserving existing elements"
+)]
+pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    let Some(new_len_i) = untag_small_int(new_len_val) else {
+        return TAG_FALSE;
+    };
+    if hdr_ptr.is_null() || new_len_i <= 0 {
+        return TAG_FALSE;
+    }
+    let new_len = new_len_i as usize;
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
+    unsafe {
+        let hdr = &mut *hdr_ptr;
+        let old_len = hdr.len;
+        if new_len == old_len {
+            return TAG_TRUE;
+        }
+        let Some(old_layout) = buf_data_layout(hdr.elem_size, old_len) else {
+            return TAG_FALSE;
+        };
+        let Some(new_layout) = buf_data_layout(hdr.elem_size, new_len) else {
+            return TAG_FALSE;
+        };
+        let new_ptr = std::alloc::realloc(hdr.ptr, old_layout, new_layout.size());
+        if new_ptr.is_null() {
+            return TAG_FALSE;
+        }
+        hdr.ptr = new_ptr;
+        hdr.len = new_len;
+        if new_len > old_len {
+            let extra = new_len - old_len;
+            match hdr.elem_size {
+                1 => {
+                    let raw = untag_small_int(fill).unwrap_or(0) as u8;
+                    new_ptr.add(old_len).write_bytes(raw, extra);
+                }
+                2 => {
+                    let raw = untag_small_int(fill).unwrap_or(0) as u16;
+                    let dst = new_ptr.cast::<u16>();
+                    for i in old_len..new_len {
+                        dst.add(i).write(raw);
+                    }
+                }
+                4 => {
+                    let raw = untag_small_int(fill).unwrap_or(0) as u32;
+                    let dst = new_ptr.cast::<u32>();
+                    for i in old_len..new_len {
+                        dst.add(i).write(raw);
+                    }
+                }
+                _ => {
+                    let dst = new_ptr.cast::<u64>();
+                    for i in old_len..new_len {
+                        dst.add(i).write(fill);
+                    }
+                }
+            }
+        }
+    }
+    TAG_TRUE
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reallocates live exclusively borrowed Sys::Buf<f64> preserving existing elements"
+)]
+pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    let Some(new_len_i) = untag_small_int(new_len_val) else {
+        return TAG_FALSE;
+    };
+    if hdr_ptr.is_null() || new_len_i <= 0 {
+        return TAG_FALSE;
+    }
+    let new_len = new_len_i as usize;
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
+    unsafe {
+        let hdr = &mut *hdr_ptr;
+        let old_len = hdr.len;
+        if new_len == old_len {
+            return TAG_TRUE;
+        }
+        let Some(old_layout) = buf_data_layout(8, old_len) else {
+            return TAG_FALSE;
+        };
+        let Some(new_layout) = buf_data_layout(8, new_len) else {
+            return TAG_FALSE;
+        };
+        let new_ptr = std::alloc::realloc(hdr.ptr, old_layout, new_layout.size());
+        if new_ptr.is_null() {
+            return TAG_FALSE;
+        }
+        hdr.ptr = new_ptr;
+        hdr.len = new_len;
+        if new_len > old_len {
+            let dst = new_ptr.cast::<f64>();
+            for i in old_len..new_len {
+                dst.add(i).write(fill);
+            }
+        }
+    }
+    TAG_TRUE
+}
+
+#[allow(
+    unsafe_code,
     reason = "allocates a single chunk for chunked bump arena"
 )]
 unsafe fn alloc_arena_chunk(cap: usize, prev: *mut ArenaChunk) -> *mut ArenaChunk {
@@ -603,93 +950,6 @@ pub fn sys_arena_free(handle: u64) -> u64 {
             cur = prev;
         }
         dealloc(hdr_ptr.cast::<u8>(), Layout::new::<SysArenaHeader>());
-    }
-    TAG_UNIT
-}
-
-/// Allocates a Layer-1 non-escaping non-GC `GcArray` (`FLAG_NON_GC`).
-#[allow(unsafe_code, reason = "allocates non-GC local array header")]
-pub fn local_array_new() -> u64 {
-    // SAFETY: `NogcRawVec<u64>` has non-zero size and 8-byte alignment.
-    let ptr = unsafe { alloc(Layout::new::<NogcRawVec<u64>>()) }.cast::<NogcRawVec<u64>>();
-    if ptr.is_null() {
-        std::process::exit(12);
-    }
-    // SAFETY: `ptr` is valid and aligned.
-    unsafe {
-        ptr.write(NogcRawVec {
-            header: NogcHeader {
-                next: std::ptr::null_mut(),
-                kind: KIND_ARRAY,
-                flags: FLAG_NON_GC,
-                age: 0,
-                _pad: 0,
-                aux: 0,
-            },
-            ptr: std::ptr::NonNull::dangling().as_ptr(),
-            len: 0,
-            cap: 0,
-        });
-    }
-    ptr as u64
-}
-
-/// Allocates a Layer-1 non-escaping non-GC `GcFloatArray` (`FLAG_NON_GC`).
-#[allow(unsafe_code, reason = "allocates non-GC local float array header")]
-pub fn local_f64_array_new() -> u64 {
-    // SAFETY: `NogcRawVec<f64>` has non-zero size and 8-byte alignment.
-    let ptr = unsafe { alloc(Layout::new::<NogcRawVec<f64>>()) }.cast::<NogcRawVec<f64>>();
-    if ptr.is_null() {
-        std::process::exit(12);
-    }
-    // SAFETY: `ptr` is valid and aligned.
-    unsafe {
-        ptr.write(NogcRawVec {
-            header: NogcHeader {
-                next: std::ptr::null_mut(),
-                kind: KIND_FLOAT_ARRAY,
-                flags: FLAG_NON_GC,
-                age: 0,
-                _pad: 0,
-                aux: 0,
-            },
-            ptr: std::ptr::NonNull::dangling().as_ptr(),
-            len: 0,
-            cap: 0,
-        });
-    }
-    ptr as u64
-}
-
-/// Frees a Layer-1 non-escaping non-GC array (`FLAG_NON_GC`, without `FLAG_ARENA`).
-#[allow(unsafe_code, reason = "frees non-GC local array and its backing Vec")]
-pub fn local_free(obj: u64) -> u64 {
-    if obj == 0 || (obj & 7) != 0 {
-        return TAG_UNIT;
-    }
-    let hdr = obj as *mut NogcHeader;
-    // SAFETY: `obj` was allocated by `local_array_new` / `local_f64_array_new`.
-    unsafe {
-        if ((*hdr).flags & FLAG_NON_GC) == 0 || ((*hdr).flags & FLAG_ARENA) != 0 {
-            return TAG_UNIT;
-        }
-        match (*hdr).kind {
-            KIND_ARRAY => {
-                let arr = hdr.cast::<NogcRawVec<u64>>();
-                if (*arr).cap > 0 {
-                    let _ = Vec::from_raw_parts((*arr).ptr, (*arr).len, (*arr).cap);
-                }
-                dealloc(arr.cast::<u8>(), Layout::new::<NogcRawVec<u64>>());
-            }
-            KIND_FLOAT_ARRAY => {
-                let arr = hdr.cast::<NogcRawVec<f64>>();
-                if (*arr).cap > 0 {
-                    let _ = Vec::from_raw_parts((*arr).ptr, (*arr).len, (*arr).cap);
-                }
-                dealloc(arr.cast::<u8>(), Layout::new::<NogcRawVec<f64>>());
-            }
-            _ => {}
-        }
     }
     TAG_UNIT
 }
@@ -934,7 +1194,8 @@ pub unsafe fn arena_scope_exit_nogc(
 pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        return local_array_new();
+        eprintln!("runtime error: arena array allocation outside active Sys::Arena::scope");
+        std::process::exit(1);
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
@@ -968,7 +1229,8 @@ pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
 pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        return local_f64_array_new();
+        eprintln!("runtime error: arena float array allocation outside active Sys::Arena::scope");
+        std::process::exit(1);
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
@@ -1436,21 +1698,6 @@ pub mod c_abi {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_write_barrier(_rt: *mut NogcRuntime, _parent: u64) {}
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_local_array_new(_rt: *mut NogcRuntime) -> u64 {
-        local_array_new()
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_local_f64_array_new(_rt: *mut NogcRuntime) -> u64 {
-        local_f64_array_new()
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_local_free(_rt: *mut NogcRuntime, obj: u64) -> u64 {
-        local_free(obj)
-    }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lrt_arena_scope_enter(rt: *mut NogcRuntime, arena: u64) -> u64 {
@@ -2129,6 +2376,84 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_alloc_f64(_rt: *mut NogcRuntime, count: u64, init: f64) -> u64 {
+        sys_buf_alloc_f64(count, init)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_get_f64(_rt: *mut NogcRuntime, handle: u64, idx: u64) -> f64 {
+        sys_buf_get_f64(handle, idx)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_set_f64(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        idx: u64,
+        val: f64,
+    ) -> u64 {
+        sys_buf_set_f64(handle, idx, val)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_fill(_rt: *mut NogcRuntime, handle: u64, val: u64) -> u64 {
+        sys_buf_fill(handle, val)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_fill_f64(_rt: *mut NogcRuntime, handle: u64, val: f64) -> u64 {
+        sys_buf_fill_f64(handle, val)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_copy_from(
+        _rt: *mut NogcRuntime,
+        dst: u64,
+        dst_off: u64,
+        src: u64,
+        src_off: u64,
+        count: u64,
+    ) -> u64 {
+        sys_buf_copy_from(dst, dst_off, src, src_off, count)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_copy_within(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        src_off: u64,
+        dst_off: u64,
+        count: u64,
+    ) -> u64 {
+        sys_buf_copy_within(handle, src_off, dst_off, count)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_equal(_rt: *mut NogcRuntime, a: u64, b: u64) -> u64 {
+        sys_buf_equal(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_resize(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        new_len: u64,
+        fill: u64,
+    ) -> u64 {
+        sys_buf_resize(handle, new_len, fill)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_resize_f64(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        new_len: u64,
+        fill: f64,
+    ) -> u64 {
+        sys_buf_resize_f64(handle, new_len, fill)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn lrt_sys_arena_new(_rt: *mut NogcRuntime, cap: u64) -> u64 {
         sys_arena_new(cap)
     }
@@ -2206,37 +2531,251 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_pow(_rt: *mut NogcRuntime, a: f64, b: f64) -> f64 {
+    pub extern "C" fn lrt_math_round_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+        a.round()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_pow_raw(_rt: *mut NogcRuntime, a: f64, b: f64) -> f64 {
         a.powf(b)
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_exp(_rt: *mut NogcRuntime, a: f64) -> f64 {
+    pub extern "C" fn lrt_math_exp_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
         a.exp()
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_ln(_rt: *mut NogcRuntime, a: f64) -> f64 {
+    pub extern "C" fn lrt_math_ln_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
         a.ln()
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_sin(_rt: *mut NogcRuntime, a: f64) -> f64 {
+    pub extern "C" fn lrt_math_sin_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
         a.sin()
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_cos(_rt: *mut NogcRuntime, a: f64) -> f64 {
+    pub extern "C" fn lrt_math_cos_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
         a.cos()
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_tan(_rt: *mut NogcRuntime, a: f64) -> f64 {
+    pub extern "C" fn lrt_math_tan_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
         a.tan()
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_math_atan2(_rt: *mut NogcRuntime, y: f64, x: f64) -> f64 {
+    pub extern "C" fn lrt_math_atan2_raw(_rt: *mut NogcRuntime, y: f64, x: f64) -> f64 {
         y.atan2(x)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_ffi_same_handle(_rt: *mut NogcRuntime, a: u64, b: u64) -> u64 {
+        sys_ffi_same_handle(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_handle_alloc(_rt: *mut c_void, ptr: *mut c_void, type_tag: u32) -> u64 {
+        sys_handle_alloc(ptr, type_tag)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_handle_get(
+        _rt: *const c_void,
+        packed: u64,
+        expected_tag: u32,
+    ) -> *mut c_void {
+        sys_handle_get(packed, expected_tag)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_handle_take(
+        _rt: *mut c_void,
+        packed: u64,
+        expected_tag: u32,
+    ) -> *mut c_void {
+        sys_handle_take(packed, expected_tag)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_arena_box_f64(rt: *mut NogcRuntime, val: f64) -> u64 {
+        // SAFETY: `rt` is a valid live `NogcRuntime`.
+        let arena = unsafe { (*rt).active_arena };
+        // SAFETY: `arena` is null or a live `SysArenaHeader`.
+        unsafe { arena_box_f64(arena, val) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_panic(rt: *mut NogcRuntime, msg: u64) -> u64 {
+        if !rt.is_null() {
+            // SAFETY: `rt` is a live `NogcRuntime`.
+            unsafe {
+                (*rt).unwinding = 1;
+            }
+        }
+        let _ = writeln!(std::io::stderr(), "panic (0x{msg:x})");
+        TAG_UNIT
+    }
+}
+
+/// Allocates a boxed `KIND_F64` object inside the active bump arena.
+///
+/// # Safety
+/// `active_arena` must be a live `SysArenaHeader` pointer.
+#[allow(unsafe_code, reason = "allocates boxed KIND_F64 in bump arena")]
+pub unsafe fn arena_box_f64(active_arena: usize, val: f64) -> u64 {
+    let arena = active_arena as *mut SysArenaHeader;
+    if arena.is_null() {
+        return TAG_UNIT;
+    }
+    // SAFETY: `arena` is a live `SysArenaHeader`.
+    unsafe {
+        let raw = arena_alloc_aligned(arena, 24, 8);
+        raw.cast::<NogcHeader>().write(NogcHeader {
+            next: arena.cast::<u8>(),
+            kind: KIND_F64,
+            flags: FLAG_NON_GC | FLAG_ARENA,
+            age: 0,
+            _pad: 0,
+            aux: 0,
+        });
+        raw.add(lang_abi::layout::F64_BITS_OFF)
+            .cast::<u64>()
+            .write(val.to_bits());
+        raw as u64
+    }
+}
+
+struct HandleEntry {
+    ptr: usize,
+    generation: u32,
+    type_tag: u32,
+    occupied: bool,
+}
+
+fn handle_table() -> &'static Mutex<Vec<HandleEntry>> {
+    static TABLE: OnceLock<Mutex<Vec<HandleEntry>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers an opaque host pointer in the generation-checked handle table.
+/// Returns `((generation as u64) << 32) | (slot as u64)`, or `0` on null/failure.
+pub fn sys_handle_alloc(ptr: *mut c_void, type_tag: u32) -> u64 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let addr = ptr as usize;
+    let Ok(mut table) = handle_table().lock() else {
+        return 0;
+    };
+    for (i, entry) in table.iter_mut().enumerate() {
+        if !entry.occupied {
+            let mut next_gen = entry.generation.wrapping_add(1);
+            if next_gen == 0 {
+                next_gen = 1;
+            }
+            entry.ptr = addr;
+            entry.generation = next_gen;
+            entry.type_tag = type_tag;
+            entry.occupied = true;
+            let Ok(slot) = u32::try_from(i) else {
+                return 0;
+            };
+            return (u64::from(next_gen) << 32) | u64::from(slot);
+        }
+    }
+    let Ok(slot) = u32::try_from(table.len()) else {
+        return 0;
+    };
+    table.push(HandleEntry {
+        ptr: addr,
+        generation: 1,
+        type_tag,
+        occupied: true,
+    });
+    (1u64 << 32) | u64::from(slot)
+}
+
+/// Validates `(slot, generation, expected_tag)` and returns the live host pointer (or null).
+pub fn sys_handle_get(packed: u64, expected_tag: u32) -> *mut c_void {
+    let slot = (packed & 0xFFFF_FFFF) as usize;
+    let generation = (packed >> 32) as u32;
+    if generation == 0 {
+        return std::ptr::null_mut();
+    }
+    let Ok(table) = handle_table().lock() else {
+        return std::ptr::null_mut();
+    };
+    let Some(entry) = table.get(slot) else {
+        return std::ptr::null_mut();
+    };
+    if !entry.occupied
+        || entry.generation != generation
+        || (expected_tag != 0 && entry.type_tag != expected_tag)
+    {
+        return std::ptr::null_mut();
+    }
+    entry.ptr as *mut c_void
+}
+
+/// Validates and removes `(slot, generation, expected_tag)` from the handle table (preventing double-free).
+pub fn sys_handle_take(packed: u64, expected_tag: u32) -> *mut c_void {
+    let slot = (packed & 0xFFFF_FFFF) as usize;
+    let generation = (packed >> 32) as u32;
+    if generation == 0 {
+        return std::ptr::null_mut();
+    }
+    let Ok(mut table) = handle_table().lock() else {
+        return std::ptr::null_mut();
+    };
+    let Some(entry) = table.get_mut(slot) else {
+        return std::ptr::null_mut();
+    };
+    if !entry.occupied
+        || entry.generation != generation
+        || (expected_tag != 0 && entry.type_tag != expected_tag)
+    {
+        return std::ptr::null_mut();
+    }
+    let addr = entry.ptr;
+    entry.ptr = 0;
+    entry.occupied = false;
+    addr as *mut c_void
+}
+
+/// Compares two `Ffi::Handle` values by identity or `(slot, gen)` record fields.
+#[allow(
+    unsafe_code,
+    reason = "inspects two-field KIND_RECORD layout shared between GC and nogc runtimes"
+)]
+pub fn sys_ffi_same_handle(a: u64, b: u64) -> u64 {
+    if a == b {
+        return TAG_TRUE;
+    }
+    if a == 0 || b == 0 || (a & 7) != 0 || (b & 7) != 0 {
+        return TAG_FALSE;
+    }
+    // SAFETY: non-zero 8-byte aligned ABI words point to live objects with `NogcHeader` prefix.
+    unsafe {
+        let sa = &*(a as *const NogcSeqHeader);
+        let sb = &*(b as *const NogcSeqHeader);
+        if sa.header.kind != KIND_RECORD || sb.header.kind != KIND_RECORD {
+            return TAG_FALSE;
+        }
+        if sa.len != 2 || sb.len != 2 {
+            return TAG_FALSE;
+        }
+        let fa = (a as *const u8)
+            .add(std::mem::size_of::<NogcSeqHeader>())
+            .cast::<u64>();
+        let fb = (b as *const u8)
+            .add(std::mem::size_of::<NogcSeqHeader>())
+            .cast::<u64>();
+        if *fa == *fb && *fa.add(1) == *fb.add(1) {
+            TAG_TRUE
+        } else {
+            TAG_FALSE
+        }
     }
 }

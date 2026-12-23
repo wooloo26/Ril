@@ -741,12 +741,12 @@ impl Checker<'_> {
                 }
             }
             Expr::Call { callee, args } => {
-                // `len(xs)` always satisfies `0 <= len(xs) <= i64::MAX - 1`
+                // `len(xs)` always satisfies `0 <= len(xs) <= (1 << 62) - 1` (63-bit SmallInt / Sys::Size)
                 if let Expr::Path(p) = &ast.expr(*callee).value
                     && let Some(def) = self.resolve(p.span)
                     && self.hir.intrinsic(def) == Some(lang_hir::Intrinsic::Len)
                 {
-                    tighten(Some(0), Some(i64::MAX as i128 - 1));
+                    tighten(Some(0), Some((1i128 << 62) - 1));
                     if let Some(arg) = args.first()
                         && let Some(arg_place) = self.place(env, arg.value)
                     {

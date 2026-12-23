@@ -108,6 +108,8 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         symbol: "__test_dispatch".to_owned(),
         source_loc: None,
         arity: 0,
+        param_f64: Vec::new(),
+        ret_f64: false,
         registers: reg_types.len(),
         reg_types,
         stack_slots: Vec::new(),
@@ -194,7 +196,7 @@ impl<'a> Lowering<'a> {
                 self.queued.push(work);
                 function
             }
-            Work::Named(id, _, _, _) => {
+            Work::Named(id, _, _, _, _) => {
                 let id = *id;
                 if let Some(bucket) = self.named_index.get(&id)
                     && let Some(&func) = bucket
@@ -398,7 +400,7 @@ impl<'a> Lowering<'a> {
                     BTreeMap::new(),
                 )
             }
-            Work::Named(id, types, captures, statics) => {
+            Work::Named(id, types, captures, statics, alloc_mode) => {
                 let f = self
                     .declaration(id)
                     .ok_or_else(|| Diagnostic::unsupported("missing native function definition"))?;
@@ -410,8 +412,12 @@ impl<'a> Lowering<'a> {
                         self.typed.hir.export_name(id)
                     )));
                 };
+                let tag = match alloc_mode {
+                    AllocMode::Gc => "fn",
+                    AllocMode::Arena => "fn_arena",
+                };
                 (
-                    "fn",
+                    tag,
                     f.name_span,
                     self.typed.hir.export_name(id),
                     body,
@@ -532,6 +538,7 @@ impl<'a> Lowering<'a> {
         let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
         let source_loc = self.record_source_loc(fn_span);
         let inline_always = matches!(kind_tag, "closure" | "ctl_arm");
+        let initial_arena_depth = usize::from(kind_tag == "fn_arena");
         let mut builder = Builder {
             global: self,
             function: Function {
@@ -539,6 +546,8 @@ impl<'a> Lowering<'a> {
                 symbol,
                 source_loc,
                 arity,
+                param_f64: vec![false; arity],
+                ret_f64: false,
                 registers: 0,
                 reg_types: Vec::new(),
                 stack_slots: Vec::new(),
@@ -557,7 +566,7 @@ impl<'a> Lowering<'a> {
             tail_resume_k,
             overlays: Vec::new(),
             inline_return: None,
-            arena_depth: 0,
+            arena_depth: initial_arena_depth,
         };
         let entry = builder.block(arity);
         builder.current = Some(entry);

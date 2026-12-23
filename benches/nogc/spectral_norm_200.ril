@@ -1,0 +1,56 @@
+-- Zero-GC Benchmark: CLBG Spectral Norm (N = 200, 10 power iterations).
+-- Uses stack `[200]f64` arrays with zero heap allocations, unboxed f64 ABI, and zero bounds checks.
+
+use std/sys
+
+fn eval_a(i |> 0..200, j |> 0..200) @no(Eff::Runtime) -> f64 {
+    let ij = i + j
+    let denom = Numeric::to_f64((ij * (ij + 1)) / 2 + i + 1)
+    1.0 / denom
+}
+
+fn mul_av(ref v: [200]f64, mut out: [200]f64) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..200) {
+        let sum = recur 0..200 as j, 0.0 as acc {
+            recur(j + 1, acc + eval_a(i, j) * v[j])
+        } else {
+            acc
+        }
+        out[i] = sum
+    }
+}
+
+fn mul_atv(ref v: [200]f64, mut out: [200]f64) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..200) {
+        let sum = recur 0..200 as j, 0.0 as acc {
+            recur(j + 1, acc + eval_a(j, i) * v[j])
+        } else {
+            acc
+        }
+        out[i] = sum
+    }
+}
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let mut u: [200]f64 = [in(let _, 0..200) -> 1.0]
+    let mut v: [200]f64 = [in(let _, 0..200) -> 0.0]
+    let mut tmp: [200]f64 = [in(let _, 0..200) -> 0.0]
+
+    recur in(let _, 0..10) {
+        mul_av(ref u, mut tmp)
+        mul_atv(ref tmp, mut v)
+        mul_av(ref v, mut tmp)
+        mul_atv(ref tmp, mut u)
+    }
+
+    var vbv = 0.0
+    var vv = 0.0
+    recur in(let i, 0..200) {
+        vbv = vbv + u[i] * v[i]
+        vv = vv + v[i] * v[i]
+    }
+    let ans = Math::sqrt(vbv / vv)
+    if !(ans > 1.27422 && ans < 1.27423) {
+        Sys::exit(1)
+    }
+}

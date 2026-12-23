@@ -164,6 +164,14 @@ crate::__define_runtime_functions! {
     fn lrt_math_cos(rt, value: Value) -> Value { math_unary(rt, value, f64::cos) }
     fn lrt_math_tan(rt, value: Value) -> Value { math_unary(rt, value, f64::tan) }
     fn lrt_math_atan2(rt, y: Value, x: Value) -> Value { math_binary(rt, y, x, f64::atan2) }
+    fn lrt_math_round_raw(_rt, value: f64) -> f64 { value.round() }
+    fn lrt_math_pow_raw(_rt, a: f64, b: f64) -> f64 { a.powf(b) }
+    fn lrt_math_exp_raw(_rt, value: f64) -> f64 { value.exp() }
+    fn lrt_math_ln_raw(_rt, value: f64) -> f64 { value.ln() }
+    fn lrt_math_sin_raw(_rt, value: f64) -> f64 { value.sin() }
+    fn lrt_math_cos_raw(_rt, value: f64) -> f64 { value.cos() }
+    fn lrt_math_tan_raw(_rt, value: f64) -> f64 { value.tan() }
+    fn lrt_math_atan2_raw(_rt, y: f64, x: f64) -> f64 { y.atan2(x) }
     fn lrt_print(rt, value: Value) -> Value { print(rt, value) }
     fn lrt_panic(rt, message: Value) -> Value {
         let text = read_text(rt, message).unwrap_or_else(|message| message.into());

@@ -885,3 +885,45 @@ pkg fn print_sub(
     Array::push(mut parts, Context::text("}}"))
     Context::concat(ref parts)
 }
+
+pkg fn print_decl(
+    via target: []Name,
+    target_span: Span,
+    via items: []StmtId,
+    stmt_span: Span,
+) @Fmt -> DocId {
+    let mut parts: []DocId = [Context::text("decl ")]
+    recur in(let idx, 0..len(target)) {
+        if idx > 0 {
+            Array::push(mut parts, Context::text("/"))
+        }
+        Array::push(mut parts, Context::text(target[idx].value))
+    }
+    let close_byte = match Tokens::find_bracket_span(
+        Fmt::tokens(),
+        target_span.end,
+        stmt_span.end,
+        "{{",
+    ) {
+        Some(_, c) -> c
+        None -> stmt_span.end
+    }
+    let ni = len(items)
+    if ni == 0 && !Fmt::has_comment_in(target_span.end, close_byte) {
+        Array::push(mut parts, Context::text(" {{}}"))
+        return Context::concat(ref parts)
+    }
+    Array::push(mut parts, Context::text(" {{"))
+    let hl = Context::hard_line()
+    let body = Stmt::print_stmt_list(items, close_byte)
+    let (dangling, had_d) = Fmt::emit_dangling(close_byte, ni > 0)
+    let inner = if had_d {
+        Context::concat([hl, body, dangling])
+    } else {
+        Context::concat([hl, body])
+    }
+    Array::push(mut parts, Context::indent(inner))
+    Array::push(mut parts, Context::hard_line())
+    Array::push(mut parts, Context::text("}}"))
+    Context::concat(ref parts)
+}

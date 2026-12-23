@@ -578,6 +578,8 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         symbol: func.symbol.clone(),
         source_loc: func.source_loc,
         arity: func.arity,
+        param_f64: func.param_f64.clone(),
+        ret_f64: func.ret_f64,
         registers: func.registers,
         reg_types: func.reg_types.clone(),
         stack_slots: func.stack_slots.clone(),
@@ -650,6 +652,10 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
         Instruction::StackStore { slot, value } => Instruction::StackStore {
             slot: *slot,
             value: *value,
+        },
+        Instruction::StackArrayInit { count, is_f64 } => Instruction::StackArrayInit {
+            count: *count,
+            is_f64: *is_f64,
         },
         Instruction::RuntimeCall { op, arguments } => Instruction::RuntimeCall {
             op: *op,

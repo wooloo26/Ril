@@ -19,14 +19,56 @@ impl<'a> Builder<'_, 'a> {
         }
         const SMALL_INT_MIN: i128 = -(1i128 << 62);
         const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
-        if depth == 0
-            && let Some(&(lo, hi)) = self.global.typed.proofs.expr_int_bounds.get(&node.span)
-            && lo >= SMALL_INT_MIN
-            && hi <= SMALL_INT_MAX
-            && let Some(slot) = self.function.reg_types.get_mut(value.0)
-            && matches!(*slot, MirTy::Any | MirTy::Int)
-        {
-            *slot = MirTy::SmallInt;
+        if depth == 0 {
+            let bounds_small = self
+                .global
+                .typed
+                .proofs
+                .expr_int_bounds
+                .get(&node.span)
+                .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX);
+            let ty_small = !bounds_small
+                && node.ty.as_ref().is_some_and(|ty| {
+                    let concrete = self.concrete(ty);
+                    match &concrete {
+                        Ty::Literal(Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
+                            .is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v)),
+                        Ty::Refined(base, refs) if matches!(base.as_ref(), Ty::Int) => {
+                            let mut lo = i128::MIN;
+                            let mut hi = i128::MAX;
+                            let mut bounded = false;
+                            for r in refs {
+                                if let lang_ty::TypeRefinement::IntRange {
+                                    lo: rlo,
+                                    hi: rhi,
+                                    inclusive,
+                                } = r
+                                {
+                                    if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
+                                        lo = lo.max(*v);
+                                        bounded = true;
+                                    }
+                                    if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
+                                        hi = hi.min(if *inclusive {
+                                            *v
+                                        } else {
+                                            v.saturating_sub(1)
+                                        });
+                                        bounded = true;
+                                    }
+                                }
+                            }
+                            bounded && lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
+                        }
+                        _ => false,
+                    }
+                });
+            if (bounds_small || ty_small)
+                && let Some(slot) = self.function.reg_types.get_mut(value.0)
+                && matches!(*slot, MirTy::Any | MirTy::Int)
+            {
+                *slot = MirTy::SmallInt;
+            }
         }
         Ok(value)
     }
@@ -305,10 +347,21 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
             TirExpr::Array(items) if self.is_f64_array_ty(node.ty.as_ref()) => {
+                if let Some(&count) = self.global.stack_arrays.init_len.get(&span) {
+                    let list = self.instruction(Instruction::StackArrayInit {
+                        count,
+                        is_f64: true,
+                    });
+                    for (idx, &item) in items.iter().enumerate() {
+                        let value = self.expr(item)?;
+                        let raw = self.instruction(Instruction::UnboxF64(value));
+                        let key = self.integer(&idx.to_string());
+                        self.runtime(RuntimeOp::F64ArraySetProved, vec![list, key, raw]);
+                    }
+                    return Ok(list);
+                }
                 let op = if self.arena_depth > 0 {
                     RuntimeOp::ArenaF64ArrayNew
-                } else if self.global.local_nogc_arrays.init_spans.contains(&span) {
-                    RuntimeOp::LocalF64ArrayNew
                 } else {
                     RuntimeOp::F64ArrayNew
                 };
@@ -321,6 +374,18 @@ impl<'a> Builder<'_, 'a> {
                 Ok(list)
             }
             TirExpr::Array(items) => {
+                if let Some(&count) = self.global.stack_arrays.init_len.get(&span) {
+                    let list = self.instruction(Instruction::StackArrayInit {
+                        count,
+                        is_f64: false,
+                    });
+                    for (idx, &item) in items.iter().enumerate() {
+                        let value = self.expr(item)?;
+                        let key = self.integer(&idx.to_string());
+                        self.runtime(RuntimeOp::ArraySetProved, vec![list, key, value]);
+                    }
+                    return Ok(list);
+                }
                 let elem_flat = node
                     .ty
                     .as_ref()
@@ -331,8 +396,6 @@ impl<'a> Builder<'_, 'a> {
                     == Some(true);
                 let op = if self.arena_depth > 0 && elem_flat {
                     RuntimeOp::ArenaArrayNew
-                } else if self.global.local_nogc_arrays.init_spans.contains(&span) {
-                    RuntimeOp::LocalArrayNew
                 } else {
                     RuntimeOp::ArrayNew
                 };
@@ -359,10 +422,11 @@ impl<'a> Builder<'_, 'a> {
                             _ => None,
                         })
                         == Some(true);
-                let alloc_kind = if self.arena_depth > 0 && elem_flat {
+                let alloc_kind = if let Some(&count) = self.global.stack_arrays.init_len.get(&span)
+                {
+                    super::loops::ArrayAllocKind::Stack(count)
+                } else if self.arena_depth > 0 && elem_flat {
                     super::loops::ArrayAllocKind::Arena
-                } else if self.global.local_nogc_arrays.init_spans.contains(&span) {
-                    super::loops::ArrayAllocKind::Local
                 } else {
                     super::loops::ArrayAllocKind::Gc
                 };
@@ -516,15 +580,6 @@ impl<'a> Builder<'_, 'a> {
                     return Ok(self.unit());
                 }
                 let value_reg = self.expr(*value)?;
-                if self.arena_depth == 0
-                    && fallback.is_none()
-                    && let TirPat::Binding {
-                        def: Some(def_id), ..
-                    } = &self.tir().pat(*pattern).kind
-                    && self.global.local_nogc_arrays.bindings.contains(def_id)
-                {
-                    self.scopes.push(ScopeAction::FreeLocal(value_reg));
-                }
                 if let Some(fallback) = *fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
@@ -845,7 +900,12 @@ impl<'a> Builder<'_, 'a> {
                 if self.is_f64_array_ty(self.global.typed.types.get(&span))
                     || (!items.is_empty() && items.iter().all(|v| matches!(v, Value::F64(_)))) =>
             {
-                let array = self.runtime(RuntimeOp::F64ArrayNew, Vec::new());
+                let op = if self.arena_depth > 0 {
+                    RuntimeOp::ArenaF64ArrayNew
+                } else {
+                    RuntimeOp::F64ArrayNew
+                };
+                let array = self.runtime(op, Vec::new());
                 for item in items {
                     let item = self.constant(item, span)?;
                     let raw = self.instruction(Instruction::UnboxF64(item));
@@ -854,7 +914,12 @@ impl<'a> Builder<'_, 'a> {
                 array
             }
             Value::Array(items) => {
-                let array = self.runtime(RuntimeOp::ArrayNew, Vec::new());
+                let op = if self.arena_depth > 0 {
+                    RuntimeOp::ArenaArrayNew
+                } else {
+                    RuntimeOp::ArrayNew
+                };
+                let array = self.runtime(op, Vec::new());
                 for item in items {
                     let item = self.constant(item, span)?;
                     self.runtime(RuntimeOp::Append, vec![array, item]);
@@ -966,9 +1031,13 @@ impl<'a> Builder<'_, 'a> {
                 let captures = self.named_captures(source);
                 let environment = self.environment(&captures);
                 let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
-                let id = self
-                    .global
-                    .queue(Work::Named(source, types, captures, statics));
+                let id = self.global.queue(Work::Named(
+                    source,
+                    types,
+                    captures,
+                    statics,
+                    super::AllocMode::Gc,
+                ));
                 let arity = self
                     .global
                     .declaration(source)

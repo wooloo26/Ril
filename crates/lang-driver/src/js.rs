@@ -53,7 +53,7 @@ fn to_node_path(path: &Path, use_wslpath: bool) -> String {
 
 impl Compiler {
     /// Compiles a `VirtualPackage` (targeting `js/node` or `js/browser`) to JS ESM, Source Map,
-    /// `.d.ts`, and `*.ffi.contract.d.ts` in memory.
+    /// `.d.ts`, and `*.decl.d.ts` in memory.
     pub fn compile_js(
         &self,
         package: &VirtualPackage,

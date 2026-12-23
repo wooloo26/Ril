@@ -216,7 +216,26 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
     let cur_t = State::text()
     let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
-    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
+    let is_decl_block = Token::contextual_decl_at(
+        Parser::tokens(),
+        Parser::source(),
+        Parser::pos(),
+    )
+    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_decl_block
+    if is_decl_block && visibility != Visibility::Private {
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "visibility modifier belongs on functions inside a 'decl' block, not on 'decl' itself",
+        ))
+    }
+    if is_decl_block && is_meta {
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "meta modifier cannot be applied to a 'decl' block",
+        ))
+    }
     if context == DeclContext::Block && is_decl {
         return Err(Diag::error(
             Code::E0703,
@@ -224,10 +243,11 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             "local declaration belongs in a trailing where clause",
         ))
     }
-    if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub") {
+    if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub" || is_decl_block) {
         return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
     }
-    if context == DeclContext::SignatureWhere && (!is_decl || cur_t == "sub" || cur_t == "eff") {
+    if context == DeclContext::SignatureWhere &&
+        (!is_decl || cur_t == "sub" || cur_t == "eff" || is_decl_block) {
         return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
     }
     if context == DeclContext::LoopWhere && !is_type_decl {
@@ -289,6 +309,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             StmtKind::Sub(name, forbids, items)
         }
         cur_t == "eff" -> Decl::parse_effect()?
+        is_decl_block -> Decl::parse_decl_block(context)?
         cur_t == "use" -> {
             let is_res = match State::peek_token(1) {
                 Some(t) ->

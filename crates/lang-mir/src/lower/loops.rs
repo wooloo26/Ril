@@ -507,17 +507,27 @@ impl Builder<'_, '_> {
             InLoopKind::Unit(_) => None,
             InLoopKind::Array {
                 is_f64, alloc_kind, ..
-            } => {
-                let op = match (alloc_kind, is_f64) {
-                    (ArrayAllocKind::Arena, true) => RuntimeOp::ArenaF64ArrayNew,
-                    (ArrayAllocKind::Arena, false) => RuntimeOp::ArenaArrayNew,
-                    (ArrayAllocKind::Local, true) => RuntimeOp::LocalF64ArrayNew,
-                    (ArrayAllocKind::Local, false) => RuntimeOp::LocalArrayNew,
-                    (ArrayAllocKind::Gc, true) => RuntimeOp::F64ArrayNew,
-                    (ArrayAllocKind::Gc, false) => RuntimeOp::ArrayNew,
-                };
-                Some(self.runtime(op, Vec::new()))
-            }
+            } => match alloc_kind {
+                ArrayAllocKind::Stack(count) => {
+                    Some(self.instruction(Instruction::StackArrayInit { count, is_f64 }))
+                }
+                ArrayAllocKind::Arena => Some(self.runtime(
+                    if is_f64 {
+                        RuntimeOp::ArenaF64ArrayNew
+                    } else {
+                        RuntimeOp::ArenaArrayNew
+                    },
+                    Vec::new(),
+                )),
+                ArrayAllocKind::Gc => Some(self.runtime(
+                    if is_f64 {
+                        RuntimeOp::F64ArrayNew
+                    } else {
+                        RuntimeOp::ArrayNew
+                    },
+                    Vec::new(),
+                )),
+            },
             InLoopKind::Map { .. } => Some(self.runtime(RuntimeOp::MapNew, Vec::new())),
         };
 
@@ -535,6 +545,40 @@ impl Builder<'_, '_> {
         let idx_reg = incoming
             .next()
             .unwrap_or_else(|| lang_source::ice!("missing loop index parameter"));
+        let start_small = self.function.reg_types.get(start_reg.0) == Some(&MirTy::SmallInt);
+        let end_small = self.function.reg_types.get(end_reg.0) == Some(&MirTy::SmallInt);
+        let idx_is_small = match kind {
+            SourceKind::Range { inclusive: false } => start_small && end_small,
+            SourceKind::Range { inclusive: true } => {
+                start_small
+                    && end_small
+                    && self
+                        .function
+                        .blocks
+                        .iter()
+                        .flat_map(|b| b.instructions.iter())
+                        .find_map(|(r, i)| {
+                            (*r == end_reg).then_some(i).and_then(|inst| match inst {
+                                Instruction::ConstSmallInt(v) => Some(*v),
+                                _ => None,
+                            })
+                        })
+                        .is_some_and(|v| v < lang_abi::value::SMALL_INT_MAX)
+            }
+            SourceKind::Array(_)
+            | SourceKind::FloatArray(_)
+            | SourceKind::Bytes(_)
+            | SourceKind::Map(_)
+            | SourceKind::Set(_) => {
+                if let Some(slot) = self.function.reg_types.get_mut(end_reg.0) {
+                    *slot = MirTy::SmallInt;
+                }
+                true
+            }
+        };
+        if idx_is_small && let Some(slot) = self.function.reg_types.get_mut(idx_reg.0) {
+            *slot = MirTy::SmallInt;
+        }
         for (&name, value) in names.iter().zip(incoming) {
             self.locals.insert(name, value);
         }
@@ -574,12 +618,48 @@ impl Builder<'_, '_> {
             InLoopKind::Unit(body) => {
                 let _ = self.expr(body)?;
             }
-            InLoopKind::Array { body, is_f64, .. } => {
+            InLoopKind::Array {
+                body,
+                is_f64,
+                alloc_kind,
+            } => {
                 let val_reg = self.expr(body)?;
                 if self.current.is_some()
                     && let Some(out) = out_reg
                 {
-                    if is_f64 {
+                    if let ArrayAllocKind::Stack(_) = alloc_kind {
+                        let slot_idx = {
+                            let start_is_zero = self
+                                .function
+                                .blocks
+                                .iter()
+                                .flat_map(|b| b.instructions.iter())
+                                .any(|(r, i)| {
+                                    *r == start_reg && matches!(i, Instruction::ConstSmallInt(0))
+                                });
+                            if start_is_zero {
+                                idx_reg
+                            } else {
+                                let sub = self.instruction(Instruction::IntBinOp {
+                                    op: IntBinOp::Sub,
+                                    left: idx_reg,
+                                    right: start_reg,
+                                });
+                                if idx_is_small
+                                    && let Some(slot) = self.function.reg_types.get_mut(sub.0)
+                                {
+                                    *slot = MirTy::SmallInt;
+                                }
+                                sub
+                            }
+                        };
+                        if is_f64 {
+                            let raw = self.instruction(Instruction::UnboxF64(val_reg));
+                            self.runtime(RuntimeOp::F64ArraySetProved, vec![out, slot_idx, raw]);
+                        } else {
+                            self.runtime(RuntimeOp::ArraySetProved, vec![out, slot_idx, val_reg]);
+                        }
+                    } else if is_f64 {
                         let raw = self.instruction(Instruction::UnboxF64(val_reg));
                         self.runtime(RuntimeOp::F64ArrayPush, vec![out, raw]);
                     } else {
@@ -606,6 +686,9 @@ impl Builder<'_, '_> {
                 left: idx_reg,
                 right: one,
             });
+            if idx_is_small && let Some(slot) = self.function.reg_types.get_mut(next_idx.0) {
+                *slot = MirTy::SmallInt;
+            }
             let jump_args: Vec<Register> = std::iter::once(next_idx)
                 .chain(names.iter().filter_map(|id| self.locals.get(id).copied()))
                 .collect();
@@ -621,7 +704,7 @@ impl Builder<'_, '_> {
 #[derive(Clone, Copy)]
 pub(super) enum ArrayAllocKind {
     Gc,
-    Local,
+    Stack(usize),
     Arena,
 }
 

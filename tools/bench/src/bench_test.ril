@@ -54,12 +54,12 @@ meta(Testing::Test)
 fn test_compare_end_to_end_with_fakes() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
-        "/repo/benches/nbody.ril": String::encode_utf8(#"fn main() -> () {}"#),
+        "/repo/benches/gc/nbody.ril": String::encode_utf8(#"fn main() -> () {}"#),
         "/repo/benches/compare/c/nbody.c": String::encode_utf8(#"int main() { return 0; }"#),
         "/repo/benches/compare/rust/nbody.rs": String::encode_utf8(#"fn main() {}"#),
         "/repo/benches/compare/python/nbody.py": bytes"pass",
         "/repo/base.json": String::encode_utf8(
-            #"{"benchmarks": [{"name": "nbody", "ril_median_ms": 20.0}]}"#,
+            #"{"benchmarks": [{"name": "gc/nbody", "ril_median_ms": 20.0}]}"#,
         ),
     ]
     let mut mem = Fs::memory_fs(init_files)
@@ -94,7 +94,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     Testing::eq(captured.stderr, "")
     Testing::contains(
         captured.stdout,
-        "| `nbody` | 5.00 | 4.00x | 5.00 | 5.00 | 5.00 | 1.0x | 100 | 0.25(1) |",
+        "| `gc/nbody` | 5.00 | - | - | 4.00x | 5.00 | 5.00 | 5.00 | 1.0x | 100 | 0.25(1) |",
     )
     let raw_bytes = Testing::some(final_files?["/out/report.json"])
     let raw_json = Testing::some(String::decode_utf8(raw_bytes))
@@ -128,7 +128,7 @@ meta(Testing::Test)
 fn test_compare_missing_compilers_and_ril_only() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
-        "/repo/benches/sieve.ril": String::encode_utf8(#"fn main() -> () {}"#),
+        "/repo/benches/nogc/sieve.ril": String::encode_utf8(#"fn main() -> () {}"#),
         "/repo/benches/compare/c/sieve.c": String::encode_utf8(#"int main() { return 0; }"#),
     ]
     let mut invoked: []str = []
@@ -155,7 +155,7 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     }
     let captured = cap.finish()
     Testing::eq(code, 0)
-    Testing::contains(captured.stdout, "sieve")
+    Testing::contains(captured.stdout, "nogc/sieve")
     Testing::assert(!Array::contains(ref invoked, "gcc"))
     Testing::assert(!Array::contains(ref invoked, "rustc"))
     Testing::assert(!Array::contains(ref invoked, "python3"))
@@ -180,9 +180,9 @@ meta(Testing::Test)
 fn test_bench_cli_end_to_end_with_fakes() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
-        "/repo/benches/fib.ril": String::encode_utf8(#"fn main() -> () {}"#),
+        "/repo/benches/gc/fib.ril": String::encode_utf8(#"fn main() -> () {}"#),
         "/repo/base.json": String::encode_utf8(
-            #"[{"name": "fib", "compile_ms": 5.0, "median_ms": 10.0}]"#,
+            #"[{"name": "gc/fib", "compile_ms": 5.0, "median_ms": 10.0}]"#,
         ),
     ]
     let mut mem = Fs::memory_fs(init_files)
@@ -214,7 +214,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     let final_files = mem.snapshot()
     Testing::eq(code, 0)
     Testing::eq(cap_out.stderr, "")
-    Testing::contains(cap_out.stdout, "fib")
+    Testing::contains(cap_out.stdout, "gc/fib")
     Testing::contains(cap_out.stdout, "allocs=50")
     let raw_bytes = Testing::some(final_files?["/out/bench.json"])
     let raw_json = Testing::some(String::decode_utf8(raw_bytes))

@@ -131,7 +131,14 @@ impl Builder<'_, '_> {
             let (types, statics) = self.project_callee_env(id, span, metadata);
             let captures = self.named_captures(id);
             let environment = (!captures.is_empty()).then(|| self.environment(&captures));
-            let function = self.global.queue(Work::Named(id, types, captures, statics));
+            let alloc_mode = if self.arena_depth > 0 {
+                super::AllocMode::Arena
+            } else {
+                super::AllocMode::Gc
+            };
+            let function = self
+                .global
+                .queue(Work::Named(id, types, captures, statics, alloc_mode));
             let target = environment.map_or(Target::Function(function), |environment| {
                 Target::FunctionWithEnv {
                     function,
@@ -141,7 +148,61 @@ impl Builder<'_, '_> {
             Ok(self.invoke(target, values, false))
         } else if self.global.typed.hir.is_decl_fn(id) {
             let fid = self.global.register_foreign_fn(id);
-            Ok(self.invoke(Target::Foreign(fid), values, false))
+            let is_c = self
+                .global
+                .foreign_fns
+                .get(fid.0)
+                .is_some_and(|f| f.decl_target == "c");
+            if is_c {
+                let param_is_f64: Vec<bool> = self
+                    .global
+                    .foreign_fns
+                    .get(fid.0)
+                    .map(|f| {
+                        f.params
+                            .iter()
+                            .map(|p| matches!(p.schema, crate::FfiSchema::F64 { .. }))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ret_is_f64 = self
+                    .global
+                    .foreign_fns
+                    .get(fid.0)
+                    .is_some_and(|f| matches!(f.result, crate::FfiSchema::F64 { .. }));
+                let mut c_values = Vec::with_capacity(values.len());
+                for (idx, val) in values.into_iter().enumerate() {
+                    if param_is_f64.get(idx).copied().unwrap_or(false) {
+                        c_values.push(self.instruction(Instruction::UnboxF64(val)));
+                    } else {
+                        c_values.push(val);
+                    }
+                }
+                let ret_is_small_int = self.global.foreign_fns.get(fid.0).is_some_and(|f| {
+                    matches!(
+                        f.result,
+                        crate::FfiSchema::Int {
+                            min: Some(lo),
+                            max: Some(hi),
+                            ..
+                        } if i128::from(lo) >= -(1i128 << 62) && i128::from(hi) < (1i128 << 62)
+                    )
+                });
+                let res = self.invoke(Target::Foreign(fid), c_values, false);
+                if ret_is_f64 {
+                    if let Some(slot) = self.function.reg_types.get_mut(res.0) {
+                        *slot = crate::MirTy::RawF64;
+                    }
+                    Ok(self.instruction(Instruction::BoxF64(res)))
+                } else {
+                    if ret_is_small_int && let Some(slot) = self.function.reg_types.get_mut(res.0) {
+                        *slot = crate::MirTy::SmallInt;
+                    }
+                    Ok(res)
+                }
+            } else {
+                Ok(self.invoke(Target::Foreign(fid), values, false))
+            }
         } else {
             Err(self.unsupported(
                 span,

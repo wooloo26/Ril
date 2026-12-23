@@ -148,7 +148,7 @@
         },
         {
           "name": "storage.type.ril",
-          "match": "\\b(?:ctl|eff|fn|let|sub|type|var)\\b"
+          "match": "\\b(?:ctl|eff|fn|let|sub|type|var)\\b|\\bdecl\\b(?=\\s+[a-z][a-z0-9_/]*)"
         },
         {
           "name": "storage.modifier.ril",
@@ -164,7 +164,7 @@
         },
         {
           "name": "entity.other.attribute-name.effect.ril",
-          "match": "@(?:io|fn)\\b|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
+          "match": "@(?:io|fn|no)\\b|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
         }
       ]
     },

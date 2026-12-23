@@ -192,6 +192,14 @@ define_runtime_ops! {
     F64Unbox => { sym: "lrt_f64_unbox", takes_rt: true, params: [I64], ret: F64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
     ToF64Raw => { sym: "lrt_to_f64_raw", takes_rt: true, params: [I64], ret: F64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
     F64RemRaw => { sym: "lrt_f64_rem_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathRoundRaw => { sym: "lrt_math_round_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathPowRaw => { sym: "lrt_math_pow_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathExpRaw => { sym: "lrt_math_exp_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathLnRaw => { sym: "lrt_math_ln_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathSinRaw => { sym: "lrt_math_sin_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathCosRaw => { sym: "lrt_math_cos_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathTanRaw => { sym: "lrt_math_tan_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathAtan2Raw => { sym: "lrt_math_atan2_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     StringLit => { sym: "lrt_string", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     BytesLit => { sym: "lrt_bytes", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     StaticString => { sym: "lrt_static_string", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
@@ -402,10 +410,20 @@ define_runtime_ops! {
 
     // Zero-GC system programming (`std/sys`) manual buffers, bump arenas, bitops, and raw fd I/O
     SysBufAlloc => { sym: "lrt_sys_buf_alloc", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufAllocF64 => { sym: "lrt_sys_buf_alloc_f64", takes_rt: true, params: [I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufFree => { sym: "lrt_sys_buf_free", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufLen => { sym: "lrt_sys_buf_len", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: FastNoAlloc },
     SysBufGet => { sym: "lrt_sys_buf_get", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysBufSet => { sym: "lrt_sys_buf_set", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufGetF64 => { sym: "lrt_sys_buf_get_f64", takes_rt: true, params: [I64, I64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: FastNoAlloc },
+    SysBufSetF64 => { sym: "lrt_sys_buf_set_f64", takes_rt: true, params: [I64, I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: FastNoAlloc },
+    SysBufFill => { sym: "lrt_sys_buf_fill", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufFillF64 => { sym: "lrt_sys_buf_fill_f64", takes_rt: true, params: [I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufCopyFrom => { sym: "lrt_sys_buf_copy_from", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufCopyWithin => { sym: "lrt_sys_buf_copy_within", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufEqual => { sym: "lrt_sys_buf_equal", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysBufResize => { sym: "lrt_sys_buf_resize", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufResizeF64 => { sym: "lrt_sys_buf_resize_f64", takes_rt: true, params: [I64, I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysArenaNew => { sym: "lrt_sys_arena_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysArenaReset => { sym: "lrt_sys_arena_reset", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysArenaUsed => { sym: "lrt_sys_arena_used", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
@@ -419,10 +437,7 @@ define_runtime_ops! {
     SysPopcountU32 => { sym: "lrt_sys_popcount_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysExit => { sym: "lrt_sys_exit", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
 
-    // Non-GC local arrays & lexical bump-arena scopes (`FLAG_NON_GC` / `FLAG_ARENA`)
-    LocalArrayNew => { sym: "lrt_local_array_new", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    LocalF64ArrayNew => { sym: "lrt_local_f64_array_new", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    LocalFree => { sym: "lrt_local_free", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    // Lexical bump-arena scopes (`FLAG_NON_GC | FLAG_ARENA`)
     ArenaScopeEnter => { sym: "lrt_arena_scope_enter", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     ArenaScopeExit => { sym: "lrt_arena_scope_exit", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     ArenaScopeAbort => { sym: "lrt_arena_scope_abort", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
@@ -461,9 +476,6 @@ impl RuntimeOp {
                 | Self::Load
                 | Self::Store
                 | Self::IsTagId
-                | Self::LocalArrayNew
-                | Self::LocalF64ArrayNew
-                | Self::LocalFree
                 | Self::ArenaScopeEnter
                 | Self::ArenaScopeExit
                 | Self::ArenaScopeAbort
@@ -473,18 +485,29 @@ impl RuntimeOp {
                 | Self::ArenaTupleNew
                 | Self::ArenaTagNew
                 | Self::F64RemRaw
-                | Self::MathPow
-                | Self::MathExp
-                | Self::MathLn
-                | Self::MathSin
-                | Self::MathCos
-                | Self::MathTan
-                | Self::MathAtan2
+                | Self::MathRoundRaw
+                | Self::MathPowRaw
+                | Self::MathExpRaw
+                | Self::MathLnRaw
+                | Self::MathSinRaw
+                | Self::MathCosRaw
+                | Self::MathTanRaw
+                | Self::MathAtan2Raw
                 | Self::SysBufAlloc
+                | Self::SysBufAllocF64
                 | Self::SysBufFree
                 | Self::SysBufLen
                 | Self::SysBufGet
                 | Self::SysBufSet
+                | Self::SysBufGetF64
+                | Self::SysBufSetF64
+                | Self::SysBufFill
+                | Self::SysBufFillF64
+                | Self::SysBufCopyFrom
+                | Self::SysBufCopyWithin
+                | Self::SysBufEqual
+                | Self::SysBufResize
+                | Self::SysBufResizeF64
                 | Self::SysArenaNew
                 | Self::SysArenaReset
                 | Self::SysArenaUsed
@@ -497,6 +520,8 @@ impl RuntimeOp {
                 | Self::SysCtzU32
                 | Self::SysPopcountU32
                 | Self::SysExit
+                | Self::FfiSameHandle
+                | Self::Panic
         )
     }
 }

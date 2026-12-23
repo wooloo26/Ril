@@ -1,14 +1,29 @@
 -- Standard Ffi module: target-scoped foreign function boundary handles, structured
 -- runtime validation errors, async host suspension effect, and symbol/module metadata.
 
+use std/core::(Eff, I32, U32)
 use std/meta
 
 -- Sealed opaque host object reference (`SharedObject`, non-clonable, non-derivable,
--- non-equatable). Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
-pub type Handle(sub .{ opaque: int })
+-- non-equatable) backed by a generation-checked handle table `(slot, gen)`.
+-- Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
+pub type Handle(sub .{ slot |> U32, gen |> U32 })
 
 -- Reports whether `a` and `b` reference the same underlying host object identity.
-pub fn same_handle(ref a: Handle, ref b: Handle) -> bool
+pub fn same_handle(ref a: Handle, ref b: Handle) @no(Eff::Runtime) -> bool
+
+-- Zero-GC flat structured boundary fault returned by fallible `decl c` functions
+-- (`-> new !<T, Ffi::Fault>`). Captures range/float/tag/handle/length/OOM boundary
+-- violations and host error codes as values without introducing implicit `@panic`.
+pub let type Fault {
+    OutOfRange
+    NonFinite
+    InvalidTag
+    InvalidHandle
+    LengthMismatch
+    OutOfMemory
+    HostError(I32)
+}
 
 -- Structured boundary validation mismatch reported when a host value violates a `decl` contract.
 pub let type Mismatch(.{

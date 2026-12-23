@@ -33,14 +33,18 @@ pub type Orderable = int | f64 | str | bytes
 -- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
 pub type Set<T>(pkg [T: ()])
 
+-- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
+-- Re-exported by `std/sys` as `Sys::Buffer<T>`; supports `len` / `Len`, with operations in `Sys::Buf`.
+pub linear type Buffer<T>(pkg I64)
+
 pkg meta fn compile_error_code(code: str, message: str) -> never
 
--- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, and maps.
+-- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, `Buffer<T>`, arrays, and maps.
 pub type LenTarget = \T -> match <T> {
-    <str> | <bytes> | <Set<_>> -> true
+    <str> | <bytes> | <Set<_>> | <Buffer<_>> -> true
     <[]_> -> true
     <[_: _]> -> true
-    _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
+    _ -> compile_error_code("E0301", "len requires text, bytes, a collection, or a Sys::Buffer")
 }
 
 -- Static type function extracting the key/element type of a map or `Set<T>`.
@@ -201,8 +205,8 @@ pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarg
     if ok { AtLeastLen<a, b> } else { true }
 
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
--- or element/entry count for arrays, maps, `Set<T>`, and `Derived` collections.
--- Accepts plain or `ref` access on collections (`E0401` on `ref str` / `ref bytes`).
+-- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
+-- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
 pub fn len<T |> LenTarget>(via item: T) -> int
 
 -- Delimited continuation control helpers for one-shot `ctl(...)` handlers.

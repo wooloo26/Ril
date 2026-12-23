@@ -78,6 +78,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
         opt::optimize_functions(lowered, &fn_dirty);
         inline::inline_program(lowered);
     }
+    opt::unbox_f64_functions(lowered);
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;
     }
@@ -377,6 +378,10 @@ pub struct Function {
     pub symbol: String,
     pub source_loc: Option<u32>,
     pub arity: usize,
+    #[serde(default)]
+    pub param_f64: Vec<bool>,
+    #[serde(default)]
+    pub ret_f64: bool,
     pub registers: usize,
     pub reg_types: Vec<MirTy>,
     pub stack_slots: Vec<MirTy>,
@@ -471,6 +476,12 @@ pub enum Instruction {
         slot: usize,
         value: Register,
     },
+    /// Allocates a fixed-size non-escaping scalar array (`NogcRawVec` header + inline data)
+    /// directly in the function's native stack frame (`FLAG_NON_GC`, zero heap, zero GC).
+    StackArrayInit {
+        count: usize,
+        is_f64: bool,
+    },
     RuntimeCall {
         op: RuntimeOp,
         arguments: Vec<Register>,
@@ -512,7 +523,8 @@ impl Instruction {
             | Self::Bytes(_)
             | Self::StaticText(_)
             | Self::StaticBytes(_)
-            | Self::StackLoad(_) => {}
+            | Self::StackLoad(_)
+            | Self::StackArrayInit { .. } => {}
         }
     }
 
@@ -550,7 +562,8 @@ impl Instruction {
             | Self::Bytes(_)
             | Self::StaticText(_)
             | Self::StaticBytes(_)
-            | Self::StackLoad(_) => {}
+            | Self::StackLoad(_)
+            | Self::StackArrayInit { .. } => {}
         }
     }
 }

@@ -250,6 +250,7 @@ enum Owner {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BKind {
     Gc,
+    GcAlloc,
     Panic,
     Abort,
     Diverge,
@@ -389,7 +390,7 @@ type CallSiteHandlers = (
 
 struct Collector<'a> {
     program: &'a TypedProgram,
-    local_nogc_arrays: lang_ty::LocalNogcArrays,
+    stack_arrays: lang_ty::StackArrays,
     analysis: &'a Analysis,
     imports: &'a crate::ImportedAccess,
     rules: Vec<horn::Rule<BFact>>,
@@ -426,7 +427,7 @@ pub fn analyze_with_runtime(
 ) -> BehaviorAnalysis {
     let mut collector = Collector {
         program,
-        local_nogc_arrays: program.compute_local_nogc_arrays(),
+        stack_arrays: program.compute_stack_arrays(),
         analysis,
         imports,
         rules: Vec::new(),

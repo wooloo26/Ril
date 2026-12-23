@@ -991,6 +991,9 @@ impl TypedProgram {
                 }
                 match adt.kind {
                     AdtKind::Nominal => {
+                        if self.hir.is_ffi_handle(adt.definition) {
+                            return Some(Some((8, 8)));
+                        }
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(Some((0, 1)));
                         }

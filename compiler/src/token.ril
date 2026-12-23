@@ -494,6 +494,23 @@ pub fn contextual_type_modifier_at(
     None
 }
 
+-- Reports whether `idx` starts a contextual `decl <target> { ... }` block.
+pub fn contextual_decl_at(
+    via tokens: []Token,
+    source: SourceFile,
+    idx: int,
+) -> bool {
+    let n = len(tokens)
+    if !in(idx, 0..n) || idx + 1 >= n {
+        return false
+    }
+    let tok = tokens[idx]
+    if tok.kind != Kind::Ident(IdentKind::Value) || token_text(source, tok) != "decl" {
+        return false
+    }
+    tokens[idx + 1].kind == Kind::Ident(IdentKind::Value)
+}
+
 fn amp_sigil_modifier_at(
     via tokens: []Token,
     source: SourceFile,

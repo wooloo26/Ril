@@ -35,7 +35,7 @@ pub use model::{
     ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom, SharedObjectKind,
     StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember, nested_type_argument,
 };
-pub use nogc::LocalNogcArrays;
+pub use nogc::{MAX_STACK_ARRAY_LEN, StackArrays};
 pub use pattern::text_slice_fragment;
 pub use program::{
     AdtTables, EffectTables, ImportedTables, NarrowDrop, NarrowDropCause, ProofTables,

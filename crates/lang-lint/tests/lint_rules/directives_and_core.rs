@@ -643,3 +643,51 @@ fn redundant_parens_flags_where_and_pipe_predicates_but_exempts_angle_gt_and_rec
     );
     Ok(())
 }
+
+#[test]
+fn prefer_eff_alias_flags_bare_runtime_and_trap_sets_with_safe_fixes() -> Result<(), String> {
+    let src = concat!(
+        "pub fn bare_runtime() @no(gc, panic, abort, diverge) -> int { 1 }\n",
+        "pub fn bare_trap() @no(panic, abort, diverge) -> int { 2 }\n",
+        "pub fn composite(via f: fn() @ -> int) @no(io, gc, panic, abort, diverge) -> int {\n",
+        "    f()\n",
+        "}\n",
+        "pub sub Kernel @no(gc, panic, abort, diverge) {\n",
+        "    pub fn step() -> int { 3 }\n",
+        "}\n",
+        "pub fn partial() @no(gc, panic) -> int { 4 }\n",
+        "pub fn aliased() @no(Eff::Runtime) -> int { 5 }\n",
+        "pub fn aliased_trap() @no(Eff::Trap) -> int { 6 }\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_eff_alias")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        4,
+        "expected bare_runtime, bare_trap, composite, and Kernel sub to flag (not partial/aliased): {hits:?}"
+    );
+    let replacements: Vec<String> = hits
+        .iter()
+        .map(|d| {
+            assert_eq!(d.level, LintLevel::Warn);
+            assert_eq!(d.fixes.len(), 1, "expected 1 safe fix on {d:?}");
+            assert_eq!(d.fixes[0].safety, lang_source::fix::FixSafety::Safe);
+            assert_eq!(d.fixes[0].edits.len(), 1);
+            d.fixes[0].edits[0].replacement.clone()
+        })
+        .collect();
+    assert_eq!(
+        replacements,
+        vec![
+            "Eff::Runtime",
+            "Eff::Trap",
+            "io, Eff::Runtime",
+            "Eff::Runtime",
+        ]
+    );
+    Ok(())
+}

@@ -553,12 +553,22 @@ impl Checker<'_> {
             return true;
         }
         let def = self.hir.definition(id);
-        self.hir.is_stdlib_file(def.name.span.file)
-            && self.hir.primitive_module(id) == Some("Array")
-            && matches!(
+        if !self.hir.is_stdlib_file(def.name.span.file) {
+            return false;
+        }
+        match self.hir.primitive_module(id) {
+            Some("Array") => matches!(
                 def.name.value.as_str(),
                 "sort" | "sort_by" | "reverse" | "with_pair_mut"
-            )
+            ),
+            Some("Sys::Buf") => matches!(
+                def.name.value.as_str(),
+                "set" | "write" | "fill" | "copy_from" | "copy_within"
+            ),
+            Some("Sys::Endian") => def.name.value.starts_with("write_"),
+            Some("Sys::Fmt") => def.name.value == "u32_into_buf",
+            _ => false,
+        }
     }
 
     pub(crate) fn is_array_clear_callee(&self, id: DefinitionId) -> bool {

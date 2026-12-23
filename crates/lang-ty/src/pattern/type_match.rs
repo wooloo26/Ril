@@ -121,12 +121,40 @@ impl Checker<'_> {
                         && self.match_type_pattern_inner(env, *item, &target.ty, strict_eval)?)
                 }
             }
+            (Type::TypeSet(members), _) => {
+                let members = members.clone();
+                for member in members {
+                    let mut attempt = env.clone();
+                    if self.match_type_pattern_inner(&mut attempt, member, &target, strict_eval)? {
+                        *env = attempt;
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
             (pat_kind, Ty::Refined(base, _))
                 if !matches!(
                     pat_kind,
                     Type::Refined(..) | Type::SizedArray { .. } | Type::Range { .. }
                 ) =>
             {
+                // Named refined aliases such as `<U8>` or `<Sys::Size>` must match the full
+                // refined target rather than stripping `target` down to its unrefined base `int`.
+                if let Type::Named(path) = pat_kind
+                    && path
+                        .segments
+                        .last()
+                        .is_none_or(|seg| seg.arguments.is_empty())
+                {
+                    let prev = env.flags.allow_domain;
+                    env.flags.allow_domain = true;
+                    let pat_ty = self.type_expr(env, pattern);
+                    env.flags.allow_domain = prev;
+                    let pat_ty = self.normalize(&pat_ty);
+                    if matches!(pat_ty, Ty::Refined(..)) {
+                        return Ok(pat_ty == target);
+                    }
+                }
                 self.match_type_pattern_inner(env, pattern, base, strict_eval)
             }
             (Type::Map(key, storage, val), Ty::Map(tk, tv)) => {
@@ -460,17 +488,6 @@ impl Checker<'_> {
                     }
                 }
                 Ok(true)
-            }
-            (Type::TypeSet(members), _) => {
-                let members = members.clone();
-                for member in members {
-                    let mut attempt = env.clone();
-                    if self.match_type_pattern_inner(&mut attempt, member, &target, strict_eval)? {
-                        *env = attempt;
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
             }
             _ => {
                 let prev = env.flags.allow_domain;

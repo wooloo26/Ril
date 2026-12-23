@@ -252,9 +252,9 @@ fn default_port() -> Port {
 }
 ```
 
-### Zero-GC Systems Subset (`@no(...)` + `std/sys`)
+### Zero-GC Systems Subset (`@no(...)`, `std/sys`, `--target c` & Safe `decl c`)
 
-Hot paths and standalone native binaries can opt out of GC allocation, panics, aborts, divergence, or specific effects using `@no(Eff::Runtime)`, `@no(all)`, or `sub Kernel @no(Eff::Runtime)` without function coloring or lifetime annotations. Fixed-width range aliases (`U8`–`U64`, `I8`–`I64`), non-escaping local `[]T` arrays over immediate scalars, lexical `with Sys::Arena::scope(mut arena)` bump regions for temporary `[]T` and flat composites (`E0607` prevents escape), and packed linear `std/sys` buffers/arenas paired with `defer` compile without GC overhead, and setting `runtime = "nogc"` in `ril.toml` links the standalone GC-free runtime:
+Hot paths, standalone zero-GC native binaries (`runtime = "nogc"`), and portable C11 targets (`--target c`, which locks `runtime = "nogc"` and emits strict C11 paired with `ril_nogc_rt.h`) can opt out of GC allocation, panics, aborts, divergence, or specific effects using `@no(Eff::Runtime)`, `@no(all)`, or `sub Kernel @no(Eff::Runtime)` without function coloring or lifetime annotations. Fixed-width range aliases (`U8`–`U64`, `I8`–`I64`), fixed-size stack `[N]T` arrays over immediate scalars (`N <= 512`), explicit lexical `with Sys::Arena::scope(mut arena)` bump regions for dynamic `[]T` and flat composites (`E0607` prevents escape), packed linear `std/sys` buffers (unified with `len`/`Len`/`InBounds` + proved `at`/`write`) and arenas paired with `defer`, and safe zero-shortcut `decl c` FFI (`*.decl.h` + `*.ffi.c`, transactional `mut` rollback, `Ffi::Fault`, and generation-checked `Ffi::Handle`) compile with zero GC overhead:
 
 ```ril
 use std/sys

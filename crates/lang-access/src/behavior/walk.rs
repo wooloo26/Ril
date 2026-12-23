@@ -79,6 +79,9 @@ impl<'a> Collector<'a> {
 
     pub(super) fn link_all_in_ctx(&mut self, from: Owner, ctx: &WalkCtx, origin: RuleOrigin) {
         self.link_in_ctx(from, ctx, BKind::Gc, origin.clone());
+        if ctx.arena_depth == 0 {
+            self.link_in_ctx(from, ctx, BKind::GcAlloc, origin.clone());
+        }
         self.link_in_ctx(from, ctx, BKind::Panic, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Abort, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Diverge, origin);
@@ -112,6 +115,37 @@ impl<'a> Collector<'a> {
         });
     }
 
+    pub(super) fn seed_gc_alloc(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        cause: WitnessCause,
+        detail: impl Into<String>,
+    ) {
+        if ctx.arena_depth > 0 {
+            return;
+        }
+        let detail = detail.into();
+        self.seed_in_ctx(
+            ctx,
+            BKind::GcAlloc,
+            RuleOrigin {
+                at: Some(span),
+                call: None,
+                cause: Some(cause),
+                detail: Some(detail.clone()),
+                follow_premise: None,
+            },
+        );
+        self.direct_gcs.push(DirectBehaviorSite {
+            span,
+            enclosing_fn: ctx.enclosing_fn,
+            cause,
+            detail: Some(detail),
+            explicit: false,
+        });
+    }
+
     pub(super) fn expr_fits_machine_int(&self, span: Span) -> bool {
         const SMALL_INT_MIN: i128 = -(1i128 << 62);
         const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
@@ -120,35 +154,6 @@ impl<'a> Collector<'a> {
             .expr_int_bounds
             .get(&span)
             .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
-    }
-
-    fn is_const_flat_array_comp(&self, file: FileId, span: Span, source: ExprId) -> bool {
-        let ast = self.ast(file);
-        let const_range = match &ast.expr(source).value {
-            Expr::Range {
-                start: Some(lo_e),
-                end: Some(hi_e),
-                ..
-            } => {
-                matches!(ast.expr(*lo_e).value, Expr::Literal(_))
-                    && matches!(ast.expr(*hi_e).value, Expr::Literal(_))
-            }
-            _ => false,
-        };
-        if !const_range {
-            return false;
-        }
-        let Some(ty) = self.program.types.get(&span) else {
-            return false;
-        };
-        let mut base = ty;
-        while let Ty::Refined(inner, _) = base {
-            base = inner;
-        }
-        match base {
-            Ty::Array(elem) => self.program.is_flat_nogc_layout(&elem.ty) == Some(true),
-            _ => false,
-        }
     }
 
     pub(super) fn record_nogc_package_checks(&mut self) {
@@ -306,7 +311,8 @@ impl<'a> Collector<'a> {
         if function.body.is_none() {
             if self.program.hir.is_decl_fn(def_id) {
                 let name = display_def_name(&self.program.hir, def_id);
-                let returns_ffi_error = self.program.callables.get(&def_id).is_some_and(|call| {
+                let call = self.program.callables.get(&def_id);
+                let returns_ffi_error_or_fault = call.is_some_and(|call| {
                     let mut res = &call.result;
                     while let lang_ty::Ty::Refined(base, _) = res {
                         res = base;
@@ -320,10 +326,24 @@ impl<'a> Collector<'a> {
                         while let lang_ty::Ty::Refined(base, _) = err {
                             err = base;
                         }
-                        matches!(err, lang_ty::Ty::Adt(err_adt) if self.program.hir.is_ffi_error(err_adt.definition))
+                        matches!(
+                            err,
+                            lang_ty::Ty::Adt(err_adt)
+                                if self.program.hir.is_ffi_error(err_adt.definition)
+                                    || self.program.hir.is_ffi_fault(err_adt.definition)
+                        )
                     } else {
                         false
                     }
+                });
+                let vouched_no_abort = call.is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort)
+                });
+                let vouched_no_diverge = call.is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Diverge)
+                });
+                let vouched_no_panic = call.is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
                 });
                 let mk_origin = || RuleOrigin {
                     at: None,
@@ -332,20 +352,104 @@ impl<'a> Collector<'a> {
                     detail: None,
                     follow_premise: None,
                 };
-                self.seed(owner, BKind::Abort, mk_origin());
-                self.seed(owner, BKind::Diverge, mk_origin());
-                if !returns_ffi_error {
+                if !vouched_no_abort {
+                    self.seed(owner, BKind::Abort, mk_origin());
+                }
+                if !vouched_no_diverge {
+                    self.seed(owner, BKind::Diverge, mk_origin());
+                }
+                if !returns_ffi_error_or_fault && !vouched_no_panic {
                     self.seed(owner, BKind::Panic, mk_origin());
                 }
                 // Foreign FFI marshals GC heap objects if any param/return is non-flat.
-                let needs_gc_marshal = self.program.callables.get(&def_id).is_some_and(|call| {
-                    call.parameters
-                        .iter()
-                        .any(|p| self.program.is_flat_nogc_layout(&p.ty) != Some(true))
-                        || self.program.is_flat_nogc_layout(&call.result) != Some(true)
+                // Note: `x |> U32` / `-> |> U32` store their range proof in `param_int_bounds` /
+                // `exported_return_proofs` while keeping `Ty::Int` as the base type.
+                const SMALL_INT_MIN: i128 = -(1i128 << 62);
+                const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+                let param_defs: Vec<Option<DefinitionId>> = function
+                    .signature
+                    .params
+                    .iter()
+                    .filter(|p| !p.is_meta)
+                    .map(|p| {
+                        p.name
+                            .as_ref()
+                            .and_then(|n| self.program.hir.resolve(n.span))
+                            .and_then(Resolution::definition)
+                    })
+                    .collect();
+                let return_bounded_small_int = self
+                    .program
+                    .proofs
+                    .exported_return_proofs
+                    .get(&def_id)
+                    .is_some_and(|proofs| {
+                        use lang_ty::dbm::{ProofAtom, ProofPred};
+                        let is_subj = |a: &ProofAtom| {
+                            matches!(a, ProofAtom::Val(p) if p.param_idx == 0 && p.path.is_empty() && !p.is_entry)
+                        };
+                        let mut lo = i128::MIN;
+                        let mut hi = i128::MAX;
+                        fn walk_pred(
+                            pred: &ProofPred<ProofAtom>,
+                            is_subj: &dyn Fn(&ProofAtom) -> bool,
+                            lo: &mut i128,
+                            hi: &mut i128,
+                        ) {
+                            match pred {
+                                ProofPred::And(items) => {
+                                    for p in items {
+                                        walk_pred(p, is_subj, lo, hi);
+                                    }
+                                }
+                                ProofPred::DiffLe { lhs, rhs, bound } => {
+                                    if lhs.is_none() && rhs.as_ref().is_some_and(is_subj) {
+                                        *lo = (*lo).max(-*bound);
+                                    } else if lhs.as_ref().is_some_and(is_subj) && rhs.is_none() {
+                                        *hi = (*hi).min(*bound);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        for ep in proofs {
+                            if !ep.is_payload
+                                && let Some(pred) = &ep.pred
+                            {
+                                walk_pred(pred, &is_subj, &mut lo, &mut hi);
+                            }
+                        }
+                        lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
+                    });
+                let needs_gc_marshal = call.is_some_and(|call| {
+                    let params_non_flat = call.parameters.iter().enumerate().any(|(idx, p)| {
+                        if self.program.is_flat_nogc_layout(&p.ty) == Some(true) {
+                            return false;
+                        }
+                        if matches!(p.ty.base_ty(), Ty::Int)
+                            && let Some(Some(pid)) = param_defs.get(idx)
+                            && let Some(&(lo, hi)) = self.program.proofs.param_int_bounds.get(pid)
+                            && lo >= SMALL_INT_MIN
+                            && hi <= SMALL_INT_MAX
+                        {
+                            return false;
+                        }
+                        true
+                    });
+                    let ret_non_flat =
+                        if self.program.is_flat_nogc_layout(&call.result) == Some(true) {
+                            false
+                        } else {
+                            !(matches!(call.result.base_ty(), Ty::Int) && return_bounded_small_int)
+                        };
+                    params_non_flat || ret_non_flat
                 });
+                let returns_shared_obj = call
+                    .is_some_and(|call| self.program.is_shared_object(&call.result) == Some(true));
                 if needs_gc_marshal {
                     self.seed(owner, BKind::Gc, mk_origin());
+                } else if returns_shared_obj {
+                    self.seed(owner, BKind::GcAlloc, mk_origin());
                 }
                 return;
             }
@@ -1112,19 +1216,30 @@ impl<'a> Collector<'a> {
                 for arg in args {
                     self.walk_expr(ctx, arg.value, all_fns);
                 }
-                if self
-                    .program
-                    .types
-                    .get(&span)
-                    .and_then(|t| self.program.is_flat_nogc_layout(t))
-                    != Some(true)
-                {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        "constructing non-flat nominal wrapper allocates on the GC heap",
-                    );
+                if args.len() >= 2 {
+                    match self
+                        .program
+                        .types
+                        .get(&span)
+                        .and_then(|t| self.program.is_flat_nogc_layout(t))
+                    {
+                        Some(true) | None => {
+                            self.seed_gc_alloc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing multi-field nominal wrapper allocates on the GC heap outside Sys::Arena::scope",
+                            );
+                        }
+                        Some(false) => {
+                            self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing non-flat nominal wrapper allocates on the GC heap",
+                            );
+                        }
+                    }
                 }
             }
             Expr::Record { fields, spread, .. } => {
@@ -1136,19 +1251,28 @@ impl<'a> Collector<'a> {
                 if let Some(spread_id) = spread {
                     self.walk_expr(ctx, *spread_id, all_fns);
                 }
-                if self
+                match self
                     .program
                     .types
                     .get(&span)
                     .and_then(|t| self.program.is_flat_nogc_layout(t))
-                    != Some(true)
                 {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        "constructing non-flat record allocates on the GC heap",
-                    );
+                    Some(true) | None => {
+                        self.seed_gc_alloc(
+                            ctx,
+                            span,
+                            WitnessCause::GcAlloc,
+                            "constructing record allocates on the GC heap outside Sys::Arena::scope",
+                        );
+                    }
+                    Some(false) => {
+                        self.seed_gc(
+                            ctx,
+                            span,
+                            WitnessCause::GcAlloc,
+                            "constructing non-flat record allocates on the GC heap",
+                        );
+                    }
                 }
             }
             Expr::Array(items) => {
@@ -1166,48 +1290,60 @@ impl<'a> Collector<'a> {
                         self.check_callable_coercion(ctx, item, elem_ty, "array element type");
                     }
                 }
-                if self.local_nogc_arrays.init_spans.contains(&span) {
-                    // Layer 1: non-escaping local `[]T` with immediate scalar elements (`LocalArrayNew` + `FreeLocal`).
-                } else if ctx.arena_depth > 0
-                    && elem_expected
+                if self.stack_arrays.init_len.contains_key(&span) {
+                    // Fixed-size non-escaping compile-time scalar array (`Instruction::StackArrayInit`).
+                } else {
+                    match elem_expected
                         .as_ref()
                         .and_then(|et| self.program.is_flat_nogc_layout(et))
-                        == Some(true)
-                {
-                    // Layer 2: flat-element `[]T` bump-allocated inside `Sys::Arena::scope`.
-                } else if self
-                    .program
-                    .types
-                    .get(&span)
-                    .and_then(|t| self.program.is_flat_nogc_layout(t))
-                    != Some(true)
-                {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        "constructing dynamic or non-flat array allocates on the GC heap",
-                    );
+                    {
+                        Some(true) | None => {
+                            self.seed_gc_alloc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing array allocates on the GC heap outside Sys::Arena::scope",
+                            );
+                        }
+                        Some(false) => {
+                            self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing non-flat array allocates on the GC heap",
+                            );
+                        }
+                    }
                 }
             }
             Expr::Tuple(items) => {
                 for &item in items {
                     self.walk_expr(ctx, item, all_fns);
                 }
-                if !items.is_empty()
-                    && self
+                if !items.is_empty() {
+                    match self
                         .program
                         .types
                         .get(&span)
                         .and_then(|t| self.program.is_flat_nogc_layout(t))
-                        != Some(true)
-                {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        "constructing non-flat tuple allocates on the GC heap",
-                    );
+                    {
+                        Some(true) | None => {
+                            self.seed_gc_alloc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing tuple allocates on the GC heap outside Sys::Arena::scope",
+                            );
+                        }
+                        Some(false) => {
+                            self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing non-flat tuple allocates on the GC heap",
+                            );
+                        }
+                    }
                 }
             }
             Expr::Map(entries) => {
@@ -1293,26 +1429,35 @@ impl<'a> Collector<'a> {
             Expr::ArrayComp { source, body, .. } => {
                 self.walk_expr(ctx, *source, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
-                let elem_flat_in_arena = ctx.arena_depth > 0
-                    && self
-                        .program
-                        .types
-                        .get(&span)
-                        .and_then(|ty| match ty.base_ty() {
-                            Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty),
-                            _ => None,
-                        })
-                        == Some(true);
-                if !self.local_nogc_arrays.init_spans.contains(&span)
-                    && !elem_flat_in_arena
-                    && !self.is_const_flat_array_comp(ctx.file, span, *source)
-                {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        "dynamic or non-flat array comprehension allocates on the GC heap",
-                    );
+                if self.stack_arrays.init_len.contains_key(&span) {
+                    // Fixed-size non-escaping compile-time scalar array (`Instruction::StackArrayInit`).
+                } else {
+                    let elem_flat =
+                        self.program
+                            .types
+                            .get(&span)
+                            .and_then(|ty| match ty.base_ty() {
+                                Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty),
+                                _ => None,
+                            });
+                    match elem_flat {
+                        Some(true) | None => {
+                            self.seed_gc_alloc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "array comprehension allocates on the GC heap outside Sys::Arena::scope",
+                            );
+                        }
+                        Some(false) => {
+                            self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "non-flat array comprehension allocates on the GC heap",
+                            );
+                        }
+                    }
                 }
             }
             Expr::MapComp {
@@ -1886,10 +2031,20 @@ impl<'a> Collector<'a> {
                 | SumCases
                 | MetaDispatch
                 | SysBufAlloc
+                | SysBufAllocF64
+                | SysBufWrap
                 | SysBufFree
-                | SysBufLen
                 | SysBufGet
                 | SysBufSet
+                | SysBufGetF64
+                | SysBufSetF64
+                | SysBufFill
+                | SysBufFillF64
+                | SysBufCopyFrom
+                | SysBufCopyWithin
+                | SysBufEqual
+                | SysBufResize
+                | SysBufResizeF64
                 | SysArenaNew
                 | SysArenaReset
                 | SysArenaUsed

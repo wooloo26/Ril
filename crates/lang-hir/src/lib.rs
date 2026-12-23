@@ -175,10 +175,20 @@ pub enum Intrinsic {
     TimeNowNs,
     TimeSleepMs,
     SysBufAlloc,
+    SysBufAllocF64,
+    SysBufWrap,
     SysBufFree,
-    SysBufLen,
     SysBufGet,
     SysBufSet,
+    SysBufGetF64,
+    SysBufSetF64,
+    SysBufFill,
+    SysBufFillF64,
+    SysBufCopyFrom,
+    SysBufCopyWithin,
+    SysBufEqual,
+    SysBufResize,
+    SysBufResizeF64,
     SysArenaNew,
     SysArenaReset,
     SysArenaUsed,
@@ -205,7 +215,9 @@ impl Intrinsic {
             | FsRename | FsMakeTempDir | ProcRun | ProcExit | ProcSpawn | ProcWait
             | ProcTryWait | ProcKill => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
-            SysBufAlloc | SysBufFree | SysBufLen | SysBufGet | SysBufSet | SysArenaNew
+            SysBufAlloc | SysBufAllocF64 | SysBufWrap | SysBufFree | SysBufGet | SysBufSet
+            | SysBufGetF64 | SysBufSetF64 | SysBufFill | SysBufFillF64 | SysBufCopyFrom
+            | SysBufCopyWithin | SysBufEqual | SysBufResize | SysBufResizeF64 | SysArenaNew
             | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysArenaScope
             | SysWriteBuf | SysReadBuf | SysWriteByte | SysExit => TargetCapability::NativeSys,
             _ => TargetCapability::All,
@@ -250,7 +262,9 @@ pub enum StdType {
     All,
     FfiHandle,
     FfiError,
+    FfiFault,
     FfiAsync,
+    SysBuffer,
 }
 
 /// Metadata recorded for each bodyless foreign function declared inside a `decl <target> { ... }` block.
@@ -519,6 +533,14 @@ impl Program {
 
     pub fn is_ffi_error(&self, id: DefinitionId) -> bool {
         self.std_type(id) == Some(StdType::FfiError)
+    }
+
+    pub fn is_ffi_fault(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::FfiFault)
+    }
+
+    pub fn is_sys_buffer(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::SysBuffer)
     }
 
     pub fn is_embedded_stdlib_file(&self, file: FileId) -> bool {

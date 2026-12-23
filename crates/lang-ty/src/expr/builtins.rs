@@ -346,7 +346,7 @@ impl Checker<'_> {
                     && arg.mode != Mode::Plain
                 {
                     let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
-                    if self.is_value_ty(env, &first) {
+                    if self.is_value_ty(env, &first) && !self.is_linear_root_ty(env, &first) {
                         self.error(
                             Code::E0401,
                             arg_span,
@@ -357,15 +357,20 @@ impl Checker<'_> {
                     }
                 }
                 let len_target = first.erased_base();
+                let is_sys_buf = matches!(
+                    &len_target,
+                    Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition)
+                );
                 if !matches!(
                     &len_target,
                     Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..) | Ty::Unknown | Ty::Param(_)
                 ) && !len_target.is_set(self.hir)
+                    && !is_sys_buf
                 {
                     self.error(
                         Code::E0301,
                         span,
-                        "len requires text, bytes, or a collection",
+                        "len requires text, bytes, a collection, or a Sys::Buffer",
                     );
                 }
                 Ty::Int

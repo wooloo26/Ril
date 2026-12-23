@@ -904,6 +904,138 @@ pkg fn parse_effect() @Parser -> new !<StmtKind, Diagnostic> {
     Ok(StmtKind::Effect(name, generics, operations, spreads))
 }
 
+fn parse_decl_target_segment() @Parser -> new !<Name, Diagnostic> {
+    let name = State::parse_name(Some(Word::Value), false)?
+    if String::starts_with(name.value, "_") {
+        return Err(Diag::error(
+            Code::E0101,
+            name.span,
+            "target path segment must be snake_case without a leading underscore",
+        ))
+    }
+    Ok(name)
+}
+
+fn parse_decl_function() @Parser -> new !<Function, Diagnostic> {
+    let fn_span = State::require_text("fn")?
+    let name = State::parse_name(Some(Word::Value), false)?
+    if name.value == "main" {
+        return Err(Diag::error(
+            Code::E0904,
+            fn_span,
+            "main cannot be declared inside a 'decl' block",
+        ))
+    }
+    let generics = ParsePath::parse_generics()?
+    if len(ref generics) > 0 {
+        return Err(Diag::error(
+            Code::E0120,
+            name.span,
+            "generic parameters are not allowed on 'decl' functions",
+        ))
+    }
+    let base_sig = parse_signature(true, false, false)?
+    State::continue_lines(\idx -> {
+        State::is_token_kind_at(idx, Kind::Keyword(Kw::Where)) ||
+            State::is_token_kind_at(idx, Kind::LeftBrace)
+    })
+    let (helpers, where_proofs): ([]StmtId, []WhereProof) = if State::eat_text("where") {
+        parse_signature_where(true)?
+    } else {
+        ([], [])
+    }
+    let all_proofs = {
+        let mut merged: []WhereProof = []
+        recur in(let wp, base_sig.where_proofs) {
+            Array::push(mut merged, wp)
+        }
+        recur in(let wp, where_proofs) {
+            Array::push(mut merged, wp)
+        }
+        merged
+    }
+    let signature = Signature.{ where_proofs: all_proofs, ..base_sig }
+    if State::is_text("{{") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "'decl' functions cannot have a body",
+        ))
+    }
+    Ok(Function.{ name, is_meta: false, generics, signature, helpers, body: None })
+}
+
+-- Parses a `decl <target> { ... }` foreign declaration block.
+pkg fn parse_decl_block(context: DeclContext) @Parser -> new !<StmtKind, Diagnostic> {
+    let _ = State::bump_span()
+    let first = parse_decl_target_segment()?
+    var target_span = first.span
+    let mut target: []Name = [first]
+    recur @diverge {
+        if State::is_text("/") && State::current().tight_left {
+            let _ = State::bump_span()
+            if !State::current().tight_left {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "target path segments after '/' must be tightly attached",
+                ))
+            }
+            let seg = parse_decl_target_segment()?
+            target_span = Spans::join(target_span, seg.span)
+            Array::push(mut target, seg)
+            recur()
+        }
+    }
+    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    let mut items: []StmtId = []
+    let _ = State::separators()
+    recur @diverge {
+        if !State::is_text("}}") {
+            let start = State::cur_span()
+            let attrs = ParseStmt::parse_attributes()?
+            let visibility = match {
+                State::eat_text("pub") -> Visibility::Public
+                State::eat_text("pkg") -> Visibility::Package
+                _ -> Visibility::Private
+            }
+            if context == DeclContext::Module && Parser::kind() == FileKind::Executable &&
+                visibility != Visibility::Private {
+                return Err(Diag::error(
+                    Code::E0905,
+                    start,
+                    "executable root declarations are private",
+                ))
+            }
+            if State::is_text("meta") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "'meta fn' is not allowed inside a 'decl' block",
+                ))
+            }
+            if State::is_text("ctl") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "'ctl' is not allowed inside a 'decl' block; declare '@Ffi::Async' on 'fn'",
+                ))
+            }
+            let func = parse_decl_function()?
+            let stmt = Parser::add_stmt(
+                State::join_last(start),
+                Stmt.{ visibility, attrs, kind: StmtKind::Function(func) },
+            )
+            Array::push(mut items, stmt)
+            if State::separators() {
+                recur()
+            }
+        }
+    }
+    State::close_delim("}}")?
+    Ok(StmtKind::Decl(target, target_span, items))
+}
+
 fn has_escape_or_control(s: str) -> bool {
     let raw = String::encode_utf8(s)
     let n = len(raw)

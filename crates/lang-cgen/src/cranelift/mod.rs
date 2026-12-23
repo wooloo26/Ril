@@ -94,20 +94,58 @@ pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Resu
     module.finish().emit().map_err(diagnostic)
 }
 
-/// Returns `true` when every function reachable from `program.entry` performs zero GC
-/// allocations, zero BigInt/ctl/draft operations, and invokes only symbols provided by
-/// `lang-rt-nogc`, allowing AOT builds to strip Immix GC, `num-bigint`, and `corosensei`.
-pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
+/// Returns the bitset of `FunctionId`s reachable from `program.entry` (and any `program.exports`
+/// or `Instruction::FunctionAddress` references).
+fn reachable_functions(program: &lang_mir::Program) -> Vec<bool> {
     let mut visited = vec![false; program.functions.len()];
-    let mut stack = vec![program.entry.0];
+    let mut stack = Vec::new();
+    if program.entry.0 < program.functions.len() {
+        stack.push(program.entry.0);
+    }
+    for exp in &program.exports {
+        if exp.function.0 < program.functions.len() {
+            stack.push(exp.function.0);
+        }
+    }
     while let Some(idx) = stack.pop() {
         let Some(seen) = visited.get_mut(idx) else {
-            return false;
+            continue;
         };
         if *seen {
             continue;
         }
         *seen = true;
+        let Some(func) = program.functions.get(idx) else {
+            continue;
+        };
+        for block in &func.blocks {
+            for (_, inst) in &block.instructions {
+                if let Instruction::FunctionAddress(fid) = inst {
+                    stack.push(fid.0);
+                }
+            }
+            if let Some(Terminator::Invoke { target, .. }) = &block.terminator
+                && let Target::Function(callee)
+                | Target::FunctionWithEnv {
+                    function: callee, ..
+                } = target
+            {
+                stack.push(callee.0);
+            }
+        }
+    }
+    visited
+}
+
+/// Returns `true` when every function reachable from `program.entry` performs zero GC
+/// allocations, zero BigInt/ctl/draft operations, and invokes only symbols provided by
+/// `lang-rt-nogc`, allowing AOT builds to strip Immix GC, `num-bigint`, and `corosensei`.
+pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
+    let reachable = reachable_functions(program);
+    for (idx, is_live) in reachable.into_iter().enumerate() {
+        if !is_live {
+            continue;
+        }
         let Some(func) = program.functions.get(idx) else {
             return false;
         };
@@ -117,12 +155,16 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
                     Instruction::Float(_)
                     | Instruction::BoxF64(_)
                     | Instruction::UnboxF64(_)
-                    | Instruction::IntToF64(_)
                     | Instruction::Integer(_)
                     | Instruction::Text(_)
                     | Instruction::Bytes(_)
                     | Instruction::StaticText(_)
                     | Instruction::StaticBytes(_) => return false,
+                    Instruction::IntToF64(arg)
+                        if func.reg_types.get(arg.0) != Some(&lang_mir::MirTy::SmallInt) =>
+                    {
+                        return false;
+                    }
                     Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. }
                         if !liveness::int_op_is_nogc_inline(func, *dst, inst) =>
                     {
@@ -134,10 +176,7 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
             }
             if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
                 match target {
-                    Target::Function(callee)
-                    | Target::FunctionWithEnv {
-                        function: callee, ..
-                    } => stack.push(callee.0),
+                    Target::Function(_) | Target::FunctionWithEnv { .. } | Target::Foreign(_) => {}
                     Target::Runtime(op) if op.is_nogc_safe() => {}
                     _ => return false,
                 }
@@ -235,6 +274,10 @@ pub fn cgu_fingerprint(
         h.update(func.symbol.as_bytes());
         h.update([0]);
         h.update((func.arity as u64).to_le_bytes());
+        for &is_f64 in &func.param_f64 {
+            h.update([u8::from(is_f64)]);
+        }
+        h.update([u8::from(func.ret_f64)]);
         h.update((func.registers as u64).to_le_bytes());
         h.update((func.stack_slots.len() as u64).to_le_bytes());
         for ty in &func.stack_slots {
@@ -371,6 +414,10 @@ pub fn cgu_fingerprint(
                         h.update([25]);
                         h.update((*slot as u64).to_le_bytes());
                         h.update((value.0 as u64).to_le_bytes());
+                    }
+                    Instruction::StackArrayInit { count, is_f64 } => {
+                        h.update([27, u8::from(*is_f64)]);
+                        h.update((*count as u64).to_le_bytes());
                     }
                     Instruction::RuntimeCall { op, arguments } => {
                         h.update([26]);
@@ -734,7 +781,7 @@ pub fn jit_captured_with_opt_and_args(
 
 struct MirToClifTranslator<'a, M> {
     module: &'a mut M,
-    functions: Vec<FuncId>,
+    functions: Vec<Option<FuncId>>,
     fn_nounwind: Vec<bool>,
     fn_may_alloc: Vec<bool>,
     data_pool: HashMap<Box<[u8]>, DataId>,
@@ -760,6 +807,10 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
     ) -> Result<(FuncId, String, Vec<FuncId>)> {
         let (entry, ir, functions) = Self::compile_unit(module, program, None, emit_text, false)?;
         let entry = entry.ok_or_else(|| diagnostic("missing executable entry wrapper"))?;
+        let functions = functions
+            .into_iter()
+            .map(|f| f.ok_or_else(|| diagnostic("missing compiled JIT function ID")))
+            .collect::<Result<Vec<_>>>()?;
         Ok((entry, ir, functions))
     }
 
@@ -780,7 +831,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         cgu_partition: Option<(&[usize], usize)>,
         emit_text: bool,
         use_nogc_wrapper: bool,
-    ) -> Result<(Option<FuncId>, String, Vec<FuncId>)> {
+    ) -> Result<(Option<FuncId>, String, Vec<Option<FuncId>>)> {
         let mut compiler = MirToClifTranslator {
             module,
             functions: Vec::new(),
@@ -834,11 +885,22 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             };
             compiler.rodata_ids.push((id, blob.bytes.len()));
         }
+        let reachable = use_nogc_wrapper.then(|| reachable_functions(program));
+        let is_live = |index: usize| {
+            reachable
+                .as_ref()
+                .is_none_or(|r| r.get(index).copied().unwrap_or(false))
+        };
         let owned = |index: usize| {
             cgu_partition.is_none_or(|(owners, cgu)| owners.get(index).copied() == Some(cgu))
+                && is_live(index)
         };
         for (index, function) in program.functions.iter().enumerate() {
-            let signature = compiler.signature(function.arity + 2, Some(types::I64));
+            if !is_live(index) {
+                compiler.functions.push(None);
+                continue;
+            }
+            let signature = compiler.mir_function_signature(function);
             let linkage = match cgu_partition {
                 None => Linkage::Local,
                 Some(_) if owned(index) => Linkage::Export,
@@ -848,7 +910,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
                 .module
                 .declare_function(&function.symbol, linkage, &signature)
                 .map_err(diagnostic)?;
-            compiler.functions.push(id);
+            compiler.functions.push(Some(id));
         }
         let mut ir = String::new();
         for (index, function) in program.functions.iter().enumerate() {

@@ -11,7 +11,7 @@ fn err(function: &Function, detail: impl std::fmt::Display) -> Diagnostic {
 
 /// Verifies structural, CFG, SSA dominance, stack-slot, runtime-op ABI, and GC-type invariants.
 pub(crate) fn verify(program: &Program) -> Result<(), Diagnostic> {
-    if program.entry.0 >= program.functions.len() {
+    if !program.functions.is_empty() && program.entry.0 >= program.functions.len() {
         return Err(Diagnostic::unsupported(format!(
             "MIR verifier error: entry function {:?} out of bounds ({})",
             program.entry,
@@ -19,14 +19,25 @@ pub(crate) fn verify(program: &Program) -> Result<(), Diagnostic> {
         )));
     }
     for function in &program.functions {
-        verify_function(function, program.functions.len())?;
+        verify_function(function, &program.functions)?;
     }
     Ok(())
 }
 
-fn verify_function(function: &Function, function_count: usize) -> Result<(), Diagnostic> {
+fn verify_function(function: &Function, all_functions: &[Function]) -> Result<(), Diagnostic> {
+    let function_count = all_functions.len();
     if function.blocks.is_empty() {
         return Err(err(function, "function has no basic blocks"));
+    }
+    if function.param_f64.len() != function.arity {
+        return Err(err(
+            function,
+            format!(
+                "param_f64 length {} does not match arity {}",
+                function.param_f64.len(),
+                function.arity
+            ),
+        ));
     }
     if function.reg_types.len() != function.registers {
         return Err(err(
@@ -50,6 +61,19 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                 function.arity
             ),
         ));
+    }
+    for (idx, &param) in entry.params.iter().enumerate() {
+        let expect_f64 = function.param_f64.get(idx).copied().unwrap_or(false);
+        let actual_f64 = function.reg_types.get(param.0) == Some(&MirTy::RawF64);
+        if actual_f64 != expect_f64 {
+            return Err(err(
+                function,
+                format!(
+                    "entry param #{idx} {:?} (RawF64={actual_f64}) mismatches param_f64={expect_f64}",
+                    param
+                ),
+            ));
+        }
     }
 
     // Collect reachable blocks in reverse post-order.
@@ -398,10 +422,15 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                 Terminator::Unreachable => {}
                 Terminator::Return(r) => {
                     check_use(*r, id, usize::MAX)?;
-                    if is_raw_f64(*r) {
+                    if is_raw_f64(*r) != function.ret_f64 {
                         return Err(err(
                             function,
-                            format!("Return value {:?} must not be MirTy::RawF64", r),
+                            format!(
+                                "Return value {:?} (RawF64={}) mismatches ret_f64={}",
+                                r,
+                                is_raw_f64(*r),
+                                function.ret_f64
+                            ),
                         ));
                     }
                 }
@@ -462,24 +491,54 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                     }
                     match target {
                         Target::Function(fid) => {
-                            if fid.0 >= function_count {
+                            let Some(callee) = all_functions.get(fid.0) else {
                                 return Err(err(
                                     function,
                                     format!("invoke target {:?} out of bounds", fid),
                                 ));
+                            };
+                            for (idx, &arg) in arguments.iter().enumerate() {
+                                let expect_f64 =
+                                    callee.param_f64.get(idx).copied().unwrap_or(false);
+                                if is_raw_f64(arg) != expect_f64 {
+                                    return Err(err(
+                                        function,
+                                        format!(
+                                            "call {} arg #{idx} {:?} (RawF64={}) mismatches param_f64={expect_f64}",
+                                            callee.name,
+                                            arg,
+                                            is_raw_f64(arg)
+                                        ),
+                                    ));
+                                }
                             }
                         }
                         Target::FunctionWithEnv {
                             function: fid,
                             environment,
                         } => {
-                            if fid.0 >= function_count {
+                            let Some(callee) = all_functions.get(fid.0) else {
                                 return Err(err(
                                     function,
                                     format!("invoke target {:?} out of bounds", fid),
                                 ));
-                            }
+                            };
                             check_use(*environment, id, usize::MAX)?;
+                            for (idx, &arg) in arguments.iter().enumerate() {
+                                let expect_f64 =
+                                    callee.param_f64.get(idx).copied().unwrap_or(false);
+                                if is_raw_f64(arg) != expect_f64 {
+                                    return Err(err(
+                                        function,
+                                        format!(
+                                            "call {} arg #{idx} {:?} (RawF64={}) mismatches param_f64={expect_f64}",
+                                            callee.name,
+                                            arg,
+                                            is_raw_f64(arg)
+                                        ),
+                                    ));
+                                }
+                            }
                         }
                         Target::Indirect {
                             address,
@@ -549,6 +608,22 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                                 ),
                             ));
                         }
+                    } else if let Target::Function(fid)
+                    | Target::FunctionWithEnv { function: fid, .. } = target
+                        && let Some(callee) = all_functions.get(fid.0)
+                        && let Some(&res) = normal_block.params.first()
+                        && is_raw_f64(res) != callee.ret_f64
+                    {
+                        return Err(err(
+                            function,
+                            format!(
+                                "call {} result {:?} (RawF64={}) mismatches ret_f64={}",
+                                callee.name,
+                                res,
+                                is_raw_f64(res),
+                                callee.ret_f64
+                            ),
+                        ));
                     }
                     let unwind_block = function.blocks.get(unwind.0).ok_or_else(|| {
                         err(function, format!("invalid unwind block {:?}", unwind))

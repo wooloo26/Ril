@@ -44,9 +44,32 @@ impl Builder<'_, '_> {
             TirPat::Binding { .. } | TirPat::Wildcard | TirPat::Unit | TirPat::Rest(None) => {
                 self.terminate(Terminator::Jump(yes, Vec::new()));
             }
-            TirPat::Lit(expected) => {
-                let expected = self.constant(expected, node.span)?;
-                let equal = self.runtime(RuntimeOp::Equal, vec![value, expected]);
+            TirPat::Lit(lit) => {
+                let equal = match lit {
+                    Value::Unit => self.instruction(Instruction::EqConst { value, constant: 0 }),
+                    Value::Bool(b) => self.instruction(Instruction::EqConst {
+                        value,
+                        constant: if *b { 6 } else { 2 },
+                    }),
+                    Value::Int(big) => {
+                        if let Some(n) = num_traits::ToPrimitive::to_i128(big)
+                            && (-(1i128 << 62)..(1i128 << 62)).contains(&n)
+                        {
+                            let tagged = (((n as i64) as u64) << 1) | 1;
+                            self.instruction(Instruction::EqConst {
+                                value,
+                                constant: tagged,
+                            })
+                        } else {
+                            let expected = self.constant(lit, node.span)?;
+                            self.runtime(RuntimeOp::Equal, vec![value, expected])
+                        }
+                    }
+                    _ => {
+                        let expected = self.constant(lit, node.span)?;
+                        self.runtime(RuntimeOp::Equal, vec![value, expected])
+                    }
+                };
                 self.terminate(Terminator::Branch {
                     condition: equal,
                     yes,

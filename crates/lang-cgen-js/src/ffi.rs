@@ -1,4 +1,4 @@
-//! FFI schema JS serialization, companion host module resolution, and `*.ffi.contract.d.ts` emission.
+//! FFI schema JS serialization, companion host module resolution, and `*.decl.d.ts` emission.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -38,11 +38,11 @@ pub(crate) fn resolve_ffi_specifier(ffn: &ForeignFn, ffi_module_base: Option<&st
     format!("./{stem}.ffi.js")
 }
 
-/// Returns the companion TypeScript contract filename (e.g. `window.ffi.contract.d.ts`).
+/// Returns the companion TypeScript contract filename (e.g. `window.decl.d.ts`).
 pub(crate) fn contract_file_name(ffn: &ForeignFn) -> String {
     let src = Path::new(&ffn.source_file);
     let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
-    format!("{stem}.ffi.contract.d.ts")
+    format!("{stem}.decl.d.ts")
 }
 
 /// Serializes an `FfiSchema` into a JS literal expression consumed by `@ril/runtime/ffi`.
@@ -119,10 +119,14 @@ pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
             emit_schema_js(inner, out);
             out.push_str(" }");
         }
+        FfiSchema::Buffer { .. } => {
+            out.push_str("{ kind: \"opaque\", name: \"Sys::Buffer\" }");
+        }
         FfiSchema::Result {
             ok,
             err,
             is_ffi_error,
+            ..
         } => {
             let _ = write!(out, "{{ kind: \"result\", isFfiError: {is_ffi_error}, ok: ");
             emit_schema_js(ok, out);
@@ -334,10 +338,12 @@ pub(crate) fn schema_to_ts(schema: &FfiSchema, mode: FfiMode, for_return: bool) 
                 )
             }
         }
+        FfiSchema::Buffer { .. } => "RilOpaque<\"Sys::Buffer\">".to_owned(),
         FfiSchema::Result {
             ok,
             err,
             is_ffi_error,
+            ..
         } => {
             let ok_ts = schema_to_ts(ok, FfiMode::Plain, for_return);
             if *is_ffi_error && for_return {
@@ -444,7 +450,7 @@ pub(crate) fn schema_to_ts(schema: &FfiSchema, mode: FfiMode, for_return: bool) 
     }
 }
 
-/// Generates `*.ffi.contract.d.ts` files grouped by companion source module.
+/// Generates `*.decl.d.ts` files grouped by companion source module.
 pub(crate) fn emit_ffi_contracts(foreign_fns: &[ForeignFn]) -> Vec<(String, String)> {
     let mut grouped: BTreeMap<String, Vec<&ForeignFn>> = BTreeMap::new();
     for ffn in foreign_fns {

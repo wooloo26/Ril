@@ -100,10 +100,6 @@ enum CandidateUse {
         index: usize,
         value: Register,
     },
-    InstNoop {
-        block: BlockId,
-        inst_idx: usize,
-    },
     IndexLoad {
         block: BlockId,
         index: usize,
@@ -313,7 +309,6 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         | RuntimeOp::Tuple4
                         | RuntimeOp::TupleNew
                         | RuntimeOp::ArrayNew
-                        | RuntimeOp::LocalArrayNew
                         | RuntimeOp::Tag1
                         | RuntimeOp::Tag2
                         | RuntimeOp::Tag3
@@ -466,7 +461,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         init: Vec::new(),
                     }
                 }
-                (RuntimeOp::ArrayNew | RuntimeOp::LocalArrayNew, []) => AllocKind::Array,
+                (RuntimeOp::ArrayNew, []) => AllocKind::Array,
                 (RuntimeOp::Tag1, [id_reg, v0]) => {
                     let Some(&tag) = const_u64.get(id_reg) else {
                         continue;
@@ -697,28 +692,6 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             inst_idx,
                             index,
                             value: *val_reg,
-                        });
-                    } else {
-                        cand.valid = false;
-                    }
-                }
-                continue;
-            }
-            if let Instruction::RuntimeCall {
-                op: RuntimeOp::LocalFree,
-                arguments,
-            } = inst
-                && let [arr] = arguments.as_slice()
-            {
-                if let Origin::Single(id) = origin_of(*arr)
-                    && let Some(cand) = candidates.get_mut(id)
-                {
-                    if matches!(cand.kind, AllocKind::Array)
-                        && cfg.dominates(cand.def_block, block_id)
-                    {
-                        cand.uses.push(CandidateUse::InstNoop {
-                            block: block_id,
-                            inst_idx,
                         });
                     } else {
                         cand.valid = false;
@@ -972,7 +945,6 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         CandidateUse::Append { .. }
                         | CandidateUse::InstIndexLoad { .. }
                         | CandidateUse::InstIndexStore { .. }
-                        | CandidateUse::InstNoop { .. }
                         | CandidateUse::Len { .. }
                         | CandidateUse::IsTag { .. } => {}
                     }
@@ -1061,8 +1033,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         }
                         CandidateUse::Append { .. }
                         | CandidateUse::InstIndexLoad { .. }
-                        | CandidateUse::InstIndexStore { .. }
-                        | CandidateUse::InstNoop { .. } => {}
+                        | CandidateUse::InstIndexStore { .. } => {}
                     }
                 }
                 promoted_any = true;
@@ -1176,13 +1147,6 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                                 };
                             }
                         }
-                        CandidateUse::InstNoop { block, inst_idx } => {
-                            if let Some(b) = function.blocks.get_mut(block.0)
-                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
-                            {
-                                *inst = Instruction::Handle(0);
-                            }
-                        }
                     }
                 }
                 promoted_any = true;
@@ -1276,8 +1240,7 @@ fn validate_sequence(
             }
             CandidateUse::Len { block, .. }
             | CandidateUse::IsTag { block, .. }
-            | CandidateUse::EqConstFalse { block, .. }
-            | CandidateUse::InstNoop { block, .. } => {
+            | CandidateUse::EqConstFalse { block, .. } => {
                 if !cfg.dominates(init_end, *block) {
                     return None;
                 }

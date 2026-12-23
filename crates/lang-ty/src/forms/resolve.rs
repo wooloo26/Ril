@@ -709,7 +709,9 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError
                     | StdType::FfiHandle
-                    | StdType::FfiError => {}
+                    | StdType::FfiError
+                    | StdType::FfiFault
+                    | StdType::SysBuffer => {}
                     StdType::FfiAsync => {
                         self.error(
                             Code::E0306,
