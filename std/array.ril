@@ -456,7 +456,7 @@ pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?int |> InB
 pub fn count<T>(via xs: []T, via pred: fn(T) @& -> bool) -> int |> Nat {
     recur 0..Core::len(xs) as i, 0 as n
     where
-        0 <= n
+        0 <= n && n <= i
     {
         let next = if pred(xs[i]) { n + 1 } else { n }
         recur(i + 1, next)

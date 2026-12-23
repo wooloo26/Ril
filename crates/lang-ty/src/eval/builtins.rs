@@ -437,6 +437,37 @@ impl Checker<'_> {
                     _ => Ok(Value::Bool(self.is_must_consume_ty(env, &target))),
                 }
             }
+            (ReflectIsFlat, [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match self.flat_layout_info_ty(env, &target) {
+                    Some(opt) => Ok(Value::Bool(opt.is_some())),
+                    None => Err(Signal::Dependent(span)),
+                }
+            }
+            (ReflectSizeOf, [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match self.flat_layout_info_ty(env, &target) {
+                    Some(Some((size, _))) => Ok(Value::Int(BigInt::from(size))),
+                    Some(None) => Err(Signal::Error(
+                        Code::E0301,
+                        span,
+                        "Meta::size_of requires a flat zero-GC type",
+                    )),
+                    None => Err(Signal::Dependent(span)),
+                }
+            }
+            (ReflectAlignOf, [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match self.flat_layout_info_ty(env, &target) {
+                    Some(Some((_, align))) => Ok(Value::Int(BigInt::from(align))),
+                    Some(None) => Err(Signal::Error(
+                        Code::E0301,
+                        span,
+                        "Meta::align_of requires a flat zero-GC type",
+                    )),
+                    None => Err(Signal::Dependent(span)),
+                }
+            }
             (SumCases, [Value::Type(ty)]) => match self.normalize(ty) {
                 Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
                     Err(Signal::Dependent(span))

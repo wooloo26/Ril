@@ -31,6 +31,7 @@ impl<'a> Collector<'a> {
             }
         };
         BehaviorWitnesses {
+            may_gc: get(summary.may_gc, BKind::Gc),
             may_panic: get(summary.may_panic, BKind::Panic),
             may_abort: get(summary.may_abort, BKind::Abort),
             may_diverge: get(summary.may_diverge, BKind::Diverge),
@@ -41,6 +42,7 @@ impl<'a> Collector<'a> {
         let (facts, derived_by) = horn::solve_with_witnesses(&self.rules);
 
         let mut out = BehaviorAnalysis {
+            direct_gcs: self.direct_gcs.clone(),
             direct_aborts: self.direct_aborts.clone(),
             direct_diverges: self.direct_diverges.clone(),
             with_sites: self.with_sites.clone(),
@@ -91,6 +93,10 @@ impl<'a> Collector<'a> {
                 returned_fields.insert(
                     field_name,
                     FieldBehavior {
+                        may_gc: facts.contains(&BFact {
+                            owner: target_owner,
+                            kind: BKind::Gc,
+                        }),
                         may_panic: facts.contains(&BFact {
                             owner: target_owner,
                             kind: BKind::Panic,
@@ -107,6 +113,10 @@ impl<'a> Collector<'a> {
                 );
             }
             let summary = BehaviorSummary {
+                may_gc: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Gc,
+                }),
                 may_panic: facts.contains(&BFact {
                     owner,
                     kind: BKind::Panic,
@@ -146,6 +156,10 @@ impl<'a> Collector<'a> {
         {
             let owner = Owner::Closure(*span);
             let behavior = BehaviorSummary {
+                may_gc: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Gc,
+                }),
                 may_panic: facts.contains(&BFact {
                     owner,
                     kind: BKind::Panic,
@@ -230,6 +244,41 @@ impl<'a> Collector<'a> {
                     detail: Some("panicking callback invoked in callee defer".into()),
                     explicit: false,
                 });
+            }
+        }
+
+        // Evaluate `@no(...)` contracts and `runtime = "nogc"` package requirements.
+        for check in &self.forbid_checks {
+            let kind = BKind::from_forbidden(check.behavior);
+            match check.target {
+                super::ForbidTarget::OpaqueMissing => {
+                    out.forbid_violations.push(super::ForbidViolation {
+                        span: check.span,
+                        behavior: check.behavior,
+                        message: check.message.clone(),
+                        witness: Vec::new(),
+                        is_coercion: check.is_coercion,
+                    });
+                }
+                super::ForbidTarget::Owner(owner) => {
+                    let fact = BFact { owner, kind };
+                    if facts.contains(&fact) {
+                        let witness = extract_witness(
+                            self.program,
+                            fact,
+                            &self.rules,
+                            &self.origins,
+                            &derived_by,
+                        );
+                        out.forbid_violations.push(super::ForbidViolation {
+                            span: check.span,
+                            behavior: check.behavior,
+                            message: check.message.clone(),
+                            witness,
+                            is_coercion: check.is_coercion,
+                        });
+                    }
+                }
             }
         }
 

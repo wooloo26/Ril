@@ -63,11 +63,23 @@ impl SmallRat {
             return Some(self);
         }
         let g = gcd_u128(self.den.unsigned_abs(), other.den.unsigned_abs()) as i128;
-        let a = self.num.checked_mul(other.den / g)?;
-        let b = other.num.checked_mul(self.den / g)?;
-        let num = a.checked_add(b)?;
-        let den = (self.den / g).checked_mul(other.den)?;
-        Self::new(num, den)
+        let sd = self.den / g;
+        let od = other.den / g;
+        if let (Some(a), Some(b), Some(den)) = (
+            self.num.checked_mul(od),
+            other.num.checked_mul(sd),
+            sd.checked_mul(other.den),
+        ) && let Some(num) = a.checked_add(b)
+        {
+            return Self::new(num, den);
+        }
+        // Wide u256 fallback so U64-magnitude coefficients (~1.84e19) do not falsely
+        // bail out when their reduced rational result still fits in i128.
+        let (a_neg, a_hi, a_lo) = mul_i128_wide(self.num, od);
+        let (b_neg, b_hi, b_lo) = mul_i128_wide(other.num, sd);
+        let (n_neg, n_hi, n_lo) = add_signed_u256(a_neg, a_hi, a_lo, b_neg, b_hi, b_lo)?;
+        let (_, d_hi, d_lo) = mul_i128_wide(sd, other.den);
+        reduce_wide_rat(n_neg, n_hi, n_lo, d_hi, d_lo)
     }
 
     fn sub(self, other: Self) -> Option<Self> {
@@ -83,9 +95,16 @@ impl SmallRat {
         }
         let g1 = gcd_u128(self.num.unsigned_abs(), other.den.unsigned_abs()) as i128;
         let g2 = gcd_u128(other.num.unsigned_abs(), self.den.unsigned_abs()) as i128;
-        let num = (self.num / g1).checked_mul(other.num / g2)?;
-        let den = (self.den / g2).checked_mul(other.den / g1)?;
-        Self::new(num, den)
+        let sn = self.num / g1;
+        let on = other.num / g2;
+        let sd = self.den / g2;
+        let od = other.den / g1;
+        if let (Some(num), Some(den)) = (sn.checked_mul(on), sd.checked_mul(od)) {
+            return Self::new(num, den);
+        }
+        let (n_neg, n_hi, n_lo) = mul_i128_wide(sn, on);
+        let (_, d_hi, d_lo) = mul_i128_wide(sd, od);
+        reduce_wide_rat(n_neg, n_hi, n_lo, d_hi, d_lo)
     }
 
     fn div(self, other: Self) -> Option<Self> {
@@ -1017,4 +1036,159 @@ fn add_term(row: &mut Vec<(usize, SmallRat)>, var: usize, coeff: SmallRat) -> bo
         row.push((var, coeff));
     }
     true
+}
+
+fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    let a_lo = a as u64 as u128;
+    let a_hi = a >> 64;
+    let b_lo = b as u64 as u128;
+    let b_hi = b >> 64;
+
+    let ll = a_lo * b_lo;
+    let lh = a_lo * b_hi;
+    let hl = a_hi * b_lo;
+    let hh = a_hi * b_hi;
+
+    let (mid1, c1) = lh.overflowing_add(hl);
+    let (lo, c2) = ll.overflowing_add(mid1 << 64);
+    let hi = hh + (mid1 >> 64) + ((c1 as u128) << 64) + (c2 as u128);
+    (hi, lo)
+}
+
+fn mul_i128_wide(a: i128, b: i128) -> (bool, u128, u128) {
+    let neg = (a < 0) ^ (b < 0);
+    let (hi, lo) = mul_u128_wide(a.unsigned_abs(), b.unsigned_abs());
+    (neg && (hi != 0 || lo != 0), hi, lo)
+}
+
+fn add_signed_u256(
+    a_neg: bool,
+    a_hi: u128,
+    a_lo: u128,
+    b_neg: bool,
+    b_hi: u128,
+    b_lo: u128,
+) -> Option<(bool, u128, u128)> {
+    if a_neg == b_neg {
+        let (lo, c1) = a_lo.overflowing_add(b_lo);
+        let (hi1, c2) = a_hi.overflowing_add(b_hi);
+        let (hi, c3) = hi1.overflowing_add(c1 as u128);
+        if c2 || c3 {
+            return None;
+        }
+        Some((a_neg && (hi != 0 || lo != 0), hi, lo))
+    } else if (a_hi, a_lo) >= (b_hi, b_lo) {
+        let (lo, borrow) = a_lo.overflowing_sub(b_lo);
+        let hi = a_hi - b_hi - (borrow as u128);
+        Some((a_neg && (hi != 0 || lo != 0), hi, lo))
+    } else {
+        let (lo, borrow) = b_lo.overflowing_sub(a_lo);
+        let hi = b_hi - a_hi - (borrow as u128);
+        Some((b_neg && (hi != 0 || lo != 0), hi, lo))
+    }
+}
+
+fn u256_shr1(hi: u128, lo: u128) -> (u128, u128) {
+    (hi >> 1, (lo >> 1) | (hi << 127))
+}
+
+fn u256_sub(a_hi: u128, a_lo: u128, b_hi: u128, b_lo: u128) -> (u128, u128) {
+    let (lo, borrow) = a_lo.overflowing_sub(b_lo);
+    (a_hi - b_hi - (borrow as u128), lo)
+}
+
+fn gcd_u256(mut a: (u128, u128), mut b: (u128, u128)) -> (u128, u128) {
+    if a == (0, 0) {
+        return b;
+    }
+    if b == (0, 0) {
+        return a;
+    }
+    let mut shift = 0u32;
+    while ((a.1 | b.1) & 1) == 0 {
+        a = u256_shr1(a.0, a.1);
+        b = u256_shr1(b.0, b.1);
+        shift += 1;
+    }
+    while (a.1 & 1) == 0 {
+        a = u256_shr1(a.0, a.1);
+    }
+    while b != (0, 0) {
+        while (b.1 & 1) == 0 {
+            b = u256_shr1(b.0, b.1);
+        }
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b = u256_sub(b.0, b.1, a.0, a.1);
+    }
+    if shift == 0 {
+        a
+    } else if shift >= 128 {
+        (a.1 << (shift - 128), 0)
+    } else {
+        ((a.0 << shift) | (a.1 >> (128 - shift)), a.1 << shift)
+    }
+}
+
+fn u256_div_exact(num: (u128, u128), den: (u128, u128)) -> Option<u128> {
+    if den == (0, 0) {
+        return None;
+    }
+    if num.0 == 0 && den.0 == 0 {
+        return Some(num.1 / den.1);
+    }
+    // Binary long division producing a u128 quotient (returns None if quotient >= 2^128).
+    let mut rem = (0u128, 0u128);
+    let mut q_hi = 0u128;
+    let mut q_lo = 0u128;
+    for bit in (0..256).rev() {
+        let top = if bit >= 128 {
+            (num.0 >> (bit - 128)) & 1
+        } else {
+            (num.1 >> bit) & 1
+        };
+        rem = ((rem.0 << 1) | (rem.1 >> 127), (rem.1 << 1) | top);
+        if rem >= den {
+            rem = u256_sub(rem.0, rem.1, den.0, den.1);
+            if bit >= 128 {
+                q_hi |= 1u128 << (bit - 128);
+            } else {
+                q_lo |= 1u128 << bit;
+            }
+        }
+    }
+    if q_hi != 0 {
+        return None;
+    }
+    Some(q_lo)
+}
+
+fn reduce_wide_rat(
+    n_neg: bool,
+    n_hi: u128,
+    n_lo: u128,
+    d_hi: u128,
+    d_lo: u128,
+) -> Option<SmallRat> {
+    if d_hi == 0 && d_lo == 0 {
+        return None;
+    }
+    if n_hi == 0 && n_lo == 0 {
+        return Some(SmallRat::ZERO);
+    }
+    let g = gcd_u256((n_hi, n_lo), (d_hi, d_lo));
+    let n_abs = u256_div_exact((n_hi, n_lo), g)?;
+    let d_abs = u256_div_exact((d_hi, d_lo), g)?;
+    let den = i128::try_from(d_abs).ok()?;
+    let num = if n_neg {
+        if n_abs == (i128::MAX as u128) + 1 {
+            i128::MIN
+        } else {
+            -i128::try_from(n_abs).ok()?
+        }
+    } else {
+        i128::try_from(n_abs).ok()?
+    };
+    Some(SmallRat { num, den })
 }

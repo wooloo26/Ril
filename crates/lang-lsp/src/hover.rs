@@ -123,7 +123,11 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
             markdown.push_str("\n\n");
             markdown.push_str(&details.join(" · "));
         }
-        if let Some(line) = format_panic_line(&typed, &closure.witnesses.may_panic) {
+        if let Some(line) = format_witness_line(&typed, "GC", &closure.witnesses.may_gc) {
+            markdown.push_str("\n\n");
+            markdown.push_str(&line);
+        }
+        if let Some(line) = format_witness_line(&typed, "Panic", &closure.witnesses.may_panic) {
             markdown.push_str("\n\n");
             markdown.push_str(&line);
         }
@@ -202,10 +206,13 @@ pub(crate) fn render_definition_hover(
                 extra_sections.push(meta_parts.join(" · "));
             }
 
-            if let Some(witnesses) = analysis.behavior.witnesses.get(&id)
-                && let Some(line) = format_panic_line(typed, &witnesses.may_panic)
-            {
-                extra_sections.push(line);
+            if let Some(witnesses) = analysis.behavior.witnesses.get(&id) {
+                if let Some(line) = format_witness_line(typed, "GC", &witnesses.may_gc) {
+                    extra_sections.push(line);
+                }
+                if let Some(line) = format_witness_line(typed, "Panic", &witnesses.may_panic) {
+                    extra_sections.push(line);
+                }
             }
         }
         sig
@@ -367,7 +374,11 @@ fn attach_inline_behavior_tags(
     sig: &str,
     behavior: &lang_access::behavior::BehaviorSummary,
 ) -> String {
-    let tags = implicit_behavior_tags(behavior);
+    let mut tags = Vec::new();
+    if behavior.may_gc {
+        tags.push("@gc");
+    }
+    tags.extend(implicit_behavior_tags(behavior));
     if tags.is_empty() {
         return sig.to_owned();
     }
@@ -438,12 +449,16 @@ pub(crate) fn effect_row_insert_offset(header: &str) -> Option<usize> {
     None
 }
 
-fn format_panic_line(typed: &TypedProgram, may_panic: &[WitnessStep]) -> Option<String> {
-    if may_panic.is_empty() {
+fn format_witness_line(
+    typed: &TypedProgram,
+    label_kind: &str,
+    steps: &[WitnessStep],
+) -> Option<String> {
+    if steps.is_empty() {
         return None;
     }
     let mut parts = Vec::new();
-    for step in may_panic.iter().take(4) {
+    for step in steps.iter().take(4) {
         let mut label = String::new();
         if let Some(call) = &step.call {
             label.push('`');
@@ -488,8 +503,8 @@ fn format_panic_line(typed: &TypedProgram, may_panic: &[WitnessStep]) -> Option<
     if parts.is_empty() {
         return None;
     }
-    let suffix = if may_panic.len() > 4 { " → …" } else { "" };
-    Some(format!("⚠ **Panic** {}{suffix}", parts.join(" → ")))
+    let suffix = if steps.len() > 4 { " → …" } else { "" };
+    Some(format!("⚠ **{label_kind}** {}{suffix}", parts.join(" → ")))
 }
 
 /// Pipeline-aware `textDocument/signatureHelp`.

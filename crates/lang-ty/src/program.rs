@@ -153,6 +153,12 @@ pub struct ProofTables {
     pub exported_type_invariants: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub disjoint_index_pairs: HashSet<(Span, Span)>,
     pub via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
+    /// Proven integer interval `(lo, hi)` for runtime `int` expressions, used by `@gc` analysis
+    /// and MIR unboxed machine-width lowering.
+    pub expr_int_bounds: HashMap<Span, (i128, i128)>,
+    /// Proven entry integer interval `(lo, hi)` for runtime `int` parameters after seeding
+    /// parameter `|>` refinements and signature `where` invariants.
+    pub param_int_bounds: HashMap<DefinitionId, (i128, i128)>,
 }
 
 /// Flattened operation binding recorded for a whole-effect handler (`with Eff = record`).
@@ -734,6 +740,361 @@ impl TypedProgram {
 
     pub fn is_ctl_ty(&self, ty: &Ty) -> bool {
         matches!(self.unwrap_wrapper(ty), Ty::Callable(c) if c.is_ctl)
+    }
+
+    /// Computes `(byte_size, byte_align)` if `ty` has a deterministic zero-GC flat value/inline
+    /// layout, or `Some(None)` if `ty` is non-flat (GC-allocated / dynamic / recursive), or
+    /// `None` if `ty` contains unresolved type parameters or inference variables.
+    ///
+    /// Decoupled from surface `is_shared_object` / `-> new` so all existing `-> new ?T` /
+    /// `-> new !<T, E>` signatures, generic `via`, and `derive` on `let type` remain unchanged.
+    pub fn flat_layout_info(&self, ty: &Ty) -> Option<Option<(u64, u64)>> {
+        let mut active: Vec<DefinitionId> = Vec::new();
+        self.flat_layout_info_inner(ty, &mut active)
+    }
+
+    pub fn is_flat_nogc_layout(&self, ty: &Ty) -> Option<bool> {
+        self.flat_layout_info(ty).map(|opt| opt.is_some())
+    }
+
+    fn int_refinement_fits_machine_width(refs: &[crate::TypeRefinement]) -> Option<(u64, u64)> {
+        let mut lo = i128::MIN;
+        let mut hi = i128::MAX;
+        let mut bounded = false;
+        for r in refs {
+            match r {
+                crate::TypeRefinement::IntRange {
+                    lo: rlo,
+                    hi: rhi,
+                    inclusive,
+                } => {
+                    if let Some(crate::BoundExpr::Const(v)) = rlo {
+                        lo = lo.max(*v);
+                        bounded = true;
+                    }
+                    if let Some(crate::BoundExpr::Const(v)) = rhi {
+                        let bound = if *inclusive { *v } else { v.saturating_sub(1) };
+                        hi = hi.min(bound);
+                        bounded = true;
+                    }
+                }
+                crate::TypeRefinement::ValueUnion(members) => {
+                    let mut u_lo = i128::MAX;
+                    let mut u_hi = i128::MIN;
+                    let mut all_int = !members.is_empty();
+                    for m in members {
+                        match m {
+                            crate::ValueUnionMember::Literal(crate::Value::Int(n))
+                                if let Some(v) = num_traits::ToPrimitive::to_i128(n) =>
+                            {
+                                u_lo = u_lo.min(v);
+                                u_hi = u_hi.max(v);
+                            }
+                            crate::ValueUnionMember::IntRange {
+                                lo: Some(crate::BoundExpr::Const(rl)),
+                                hi: Some(crate::BoundExpr::Const(rh)),
+                                inclusive,
+                            } => {
+                                u_lo = u_lo.min(*rl);
+                                u_hi = u_hi.max(if *inclusive {
+                                    *rh
+                                } else {
+                                    rh.saturating_sub(1)
+                                });
+                            }
+                            _ => {
+                                all_int = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_int {
+                        lo = lo.max(u_lo);
+                        hi = hi.min(u_hi);
+                        bounded = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !bounded || lo > hi {
+            return None;
+        }
+        if (lo >= 0 && hi <= u8::MAX as i128) || (lo >= i8::MIN as i128 && hi <= i8::MAX as i128) {
+            Some((1, 1))
+        } else if (lo >= 0 && hi <= u16::MAX as i128)
+            || (lo >= i16::MIN as i128 && hi <= i16::MAX as i128)
+        {
+            Some((2, 2))
+        } else if (lo >= 0 && hi <= u32::MAX as i128)
+            || (lo >= i32::MIN as i128 && hi <= i32::MAX as i128)
+        {
+            Some((4, 4))
+        } else if (lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+            || (lo >= 0 && hi <= u64::MAX as i128)
+        {
+            Some((8, 8))
+        } else {
+            None
+        }
+    }
+
+    fn array_const_len(refs: &[crate::TypeRefinement]) -> Option<u64> {
+        for r in refs {
+            if let crate::TypeRefinement::ArrayLen {
+                lo: Some(crate::BoundExpr::Const(lo)),
+                hi: Some(crate::BoundExpr::Const(hi)),
+                inclusive,
+            } = r
+            {
+                let hi_inc = if *inclusive {
+                    *hi
+                } else {
+                    hi.saturating_sub(1)
+                };
+                if *lo == hi_inc && *lo >= 0 {
+                    return u64::try_from(*lo).ok();
+                }
+            }
+        }
+        None
+    }
+
+    fn align_up(offset: u64, align: u64) -> Option<u64> {
+        let a = align.max(1);
+        offset.checked_add(a - 1).map(|v| (v / a) * a)
+    }
+
+    fn flat_fields_layout<'a>(
+        &self,
+        tys: impl Iterator<Item = &'a Ty>,
+        active: &mut Vec<DefinitionId>,
+    ) -> Option<Option<(u64, u64)>> {
+        let mut size = 0u64;
+        let mut max_align = 1u64;
+        for fty in tys {
+            let Some((fsz, fal)) = self.flat_layout_info_inner(fty, active)? else {
+                return Some(None);
+            };
+            max_align = max_align.max(fal);
+            let Some(aligned) = Self::align_up(size, fal) else {
+                return Some(None);
+            };
+            let Some(next) = aligned.checked_add(fsz) else {
+                return Some(None);
+            };
+            size = next;
+        }
+        let Some(total) = Self::align_up(size, max_align) else {
+            return Some(None);
+        };
+        Some(Some((total, max_align)))
+    }
+
+    fn flat_layout_info_inner(
+        &self,
+        ty: &Ty,
+        active: &mut Vec<DefinitionId>,
+    ) -> Option<Option<(u64, u64)>> {
+        match ty {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
+            Ty::Unit | Ty::Never => Some(Some((0, 1))),
+            Ty::Bool => Some(Some((1, 1))),
+            Ty::F64 => Some(Some((8, 8))),
+            Ty::Literal(lit) => match lit {
+                crate::Value::Bool(_) => Some(Some((1, 1))),
+                crate::Value::Int(n) => {
+                    if let Some(v) = num_traits::ToPrimitive::to_i128(n) {
+                        if (0..=u8::MAX as i128).contains(&v)
+                            || (i8::MIN as i128..=i8::MAX as i128).contains(&v)
+                        {
+                            Some(Some((1, 1)))
+                        } else if (0..=u16::MAX as i128).contains(&v)
+                            || (i16::MIN as i128..=i16::MAX as i128).contains(&v)
+                        {
+                            Some(Some((2, 2)))
+                        } else if (0..=u32::MAX as i128).contains(&v)
+                            || (i32::MIN as i128..=i32::MAX as i128).contains(&v)
+                        {
+                            Some(Some((4, 4)))
+                        } else if (i64::MIN as i128..=i64::MAX as i128).contains(&v)
+                            || (0..=u64::MAX as i128).contains(&v)
+                        {
+                            Some(Some((8, 8)))
+                        } else {
+                            Some(None)
+                        }
+                    } else {
+                        Some(None)
+                    }
+                }
+                _ => Some(None),
+            },
+            Ty::Int
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Map(..)
+            | Ty::Callable(_)
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_) => Some(None),
+            Ty::Refined(base, refs) => {
+                if matches!(base.as_ref(), Ty::Int) {
+                    return Some(Self::int_refinement_fits_machine_width(refs));
+                }
+                if let Ty::Array(elem) = base.as_ref() {
+                    if elem.mode.mode != lang_syntax::syntax::Mode::Plain || elem.mode.variable {
+                        return Some(None);
+                    }
+                    let Some(cap) = Self::array_const_len(refs) else {
+                        return Some(None);
+                    };
+                    let Some((esz, eal)) = self.flat_layout_info_inner(&elem.ty, active)? else {
+                        return Some(None);
+                    };
+                    let Some(stride) = Self::align_up(esz, eal) else {
+                        return Some(None);
+                    };
+                    let Some(total) = stride.checked_mul(cap) else {
+                        return Some(None);
+                    };
+                    return Some(Some((total, eal)));
+                }
+                self.flat_layout_info_inner(base, active)
+            }
+            Ty::Array(_) => Some(None),
+            Ty::Tuple(items) => {
+                if items.is_empty() {
+                    return Some(Some((0, 1)));
+                }
+                if items
+                    .iter()
+                    .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                {
+                    return Some(None);
+                }
+                self.flat_fields_layout(items.iter().map(|m| &m.ty), active)
+            }
+            Ty::Record(fields, open) => {
+                if *open
+                    || fields
+                        .values()
+                        .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                {
+                    return Some(None);
+                }
+                self.flat_fields_layout(fields.values().map(|m| &m.ty), active)
+            }
+            Ty::Adt(adt) => {
+                if active.contains(&adt.definition) {
+                    // Recursive ADT has infinite inline size -> heap-allocated.
+                    return Some(None);
+                }
+                match adt.kind {
+                    AdtKind::Nominal => {
+                        if self.hir.unit_constructor(adt.definition) {
+                            return Some(Some((0, 1)));
+                        }
+                        if let Some(rep) = self.nominal_layout(adt) {
+                            // Pure value wrappers, `let type`, `linear type`, and mutable
+                            // stack-container nominals (e.g. `FrameBuf` over `[256]U8`) with
+                            // flat inline fields all have deterministic flat layout.
+                            active.push(adt.definition);
+                            let res = self.flat_layout_info_inner_nominal_rep(&rep, active);
+                            active.pop();
+                            res
+                        } else {
+                            Some(None)
+                        }
+                    }
+                    AdtKind::Sum => {
+                        if self.is_pure_tag_sum(adt.definition) {
+                            let n = self
+                                .adts
+                                .sum_variant_payloads
+                                .get(&adt.definition)
+                                .map_or(1, BTreeMap::len);
+                            return Some(Some(if n <= 256 { (1, 1) } else { (2, 2) }));
+                        }
+                        let is_option_or_result = matches!(
+                            self.hir.std_type(adt.definition),
+                            Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
+                        );
+                        if !adt.is_let && !is_option_or_result {
+                            return Some(None);
+                        }
+                        let Some(variants) = self.sum_variants_instantiated(adt) else {
+                            return Some(None);
+                        };
+                        active.push(adt.definition);
+                        let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };
+                        let mut max_payload_sz = 0u64;
+                        let mut max_align = tag_sz;
+                        for payloads in variants.values() {
+                            match self.flat_fields_layout(payloads.iter(), active) {
+                                None => {
+                                    active.pop();
+                                    return None;
+                                }
+                                Some(None) => {
+                                    active.pop();
+                                    return Some(None);
+                                }
+                                Some(Some((psz, pal))) => {
+                                    max_payload_sz = max_payload_sz.max(psz);
+                                    max_align = max_align.max(pal);
+                                }
+                            }
+                        }
+                        active.pop();
+                        let Some(payload_off) = Self::align_up(tag_sz, max_align) else {
+                            return Some(None);
+                        };
+                        let Some(raw_total) = payload_off.checked_add(max_payload_sz) else {
+                            return Some(None);
+                        };
+                        let Some(total) = Self::align_up(raw_total, max_align) else {
+                            return Some(None);
+                        };
+                        Some(Some((total, max_align)))
+                    }
+                }
+            }
+        }
+    }
+
+    fn flat_layout_info_inner_nominal_rep(
+        &self,
+        rep: &Ty,
+        active: &mut Vec<DefinitionId>,
+    ) -> Option<Option<(u64, u64)>> {
+        // Inside a nominal record like `FrameBuf(.{ sub mut data: [256]U8, sub var len: int = 0 })`
+        // or `Sys::Buf<T>(sub .{ ptr: I64, len: I64 })`, `var` / `mut` on inline flat fields does
+        // not require GC indirection (only `ref` / `^mut` live references forbid flat inline layout).
+        match rep {
+            Ty::Record(fields, false) => {
+                if fields.values().any(|m| {
+                    matches!(
+                        m.mode.mode,
+                        lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                    )
+                }) {
+                    return Some(None);
+                }
+                self.flat_fields_layout(fields.values().map(|m| &m.ty), active)
+            }
+            Ty::Tuple(items) => {
+                if items.iter().any(|m| {
+                    matches!(
+                        m.mode.mode,
+                        lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                    )
+                }) {
+                    return Some(None);
+                }
+                self.flat_fields_layout(items.iter().map(|m| &m.ty), active)
+            }
+            other => self.flat_layout_info_inner(other, active),
+        }
     }
 
     pub fn is_linear_root(&self, ty: &Ty) -> bool {

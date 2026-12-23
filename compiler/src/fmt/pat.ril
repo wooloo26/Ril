@@ -103,7 +103,7 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
             start,
             end,
             inclusive,
-        ) -> FmtExpr::print_range_parts(start, end, inclusive)
+        ) -> FmtExpr::print_type_range_parts(start, end, inclusive)
         Pattern::RangeBind(lo, hi, inclusive) -> {
             let l = Context::text(lo.value)
             let op = Context::text(if inclusive { "..=" } else { ".." })

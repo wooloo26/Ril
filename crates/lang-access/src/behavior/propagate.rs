@@ -12,6 +12,19 @@ impl<'a> Collector<'a> {
         for (&def_id, imported) in &self.imports.behaviors {
             let name = self.program.hir.export_name(def_id);
             let owner = Owner::Fn(def_id);
+            if imported.may_gc {
+                self.seed(
+                    owner,
+                    BKind::Gc,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
             if imported.may_panic {
                 self.seed(
                     owner,
@@ -131,6 +144,52 @@ impl<'a> Collector<'a> {
         let mut recorded_defer_handlers = BTreeSet::new();
         let call_sites = std::mem::take(&mut self.call_site_handlers);
         for (caller_opt, callee_id, call_span, active_handlers) in call_sites {
+            // Cross-function `with` handler behavior linking: when `callee_id` performs an
+            // effect handled by an active `with` handler in `caller_opt`, link that handler's
+            // behaviors (including `BKind::Gc`) into `caller_opt`!
+            if let Some(caller_id) = caller_opt
+                && !active_handlers.is_empty()
+            {
+                let mut eff_heads: BTreeSet<String> = BTreeSet::new();
+                if let Some(callable) = self.program.callables.get(&callee_id) {
+                    for head in callable.effect_heads() {
+                        eff_heads.insert(head.to_string());
+                    }
+                }
+                if let Some(callee_summary) = self.analysis.summaries.get(&callee_id) {
+                    for eff in &callee_summary.effects {
+                        let stripped = eff.strip_prefix('@').unwrap_or(eff.as_str());
+                        let base = stripped.split('<').next().unwrap_or(stripped);
+                        let head = base.rsplit("::").next().unwrap_or(base);
+                        eff_heads.insert(head.to_string());
+                    }
+                }
+                for eff_head in eff_heads {
+                    if eff_head == "io" {
+                        continue;
+                    }
+                    let mut seen_ops = BTreeSet::new();
+                    for (op_key, _, handler_owner) in active_handlers.iter().rev() {
+                        if op_key.effect_head() == eff_head
+                            && seen_ops.insert(op_key.op.as_str())
+                            && let Some(owner) = *handler_owner
+                        {
+                            let op_label = op_key.label();
+                            let origin = RuleOrigin {
+                                at: Some(call_span),
+                                call: Some(op_label),
+                                cause: None,
+                                detail: None,
+                                follow_premise: Some(0),
+                            };
+                            self.link(owner, Owner::Fn(caller_id), BKind::Gc, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Panic, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Abort, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Diverge, origin);
+                        }
+                    }
+                }
+            }
             let Some(callee_ops) = self.defer_effects.get(&callee_id).cloned() else {
                 continue;
             };

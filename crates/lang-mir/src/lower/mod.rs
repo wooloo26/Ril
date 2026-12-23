@@ -78,6 +78,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
     }
     Ok(Program {
         target: typed.hir.target,
+        runtime: lang_source::target::RuntimeProfile::Gc,
         entry,
         functions,
         source_locs: lowering.source_locs,
@@ -134,6 +135,7 @@ pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
     let entry = FunctionId(0);
     Ok(Program {
         target: typed.hir.target,
+        runtime: lang_source::target::RuntimeProfile::Gc,
         entry,
         functions,
         source_locs: lowering.source_locs,
@@ -169,6 +171,7 @@ pub(super) fn lower_tests(
     Ok(super::LoweredTestSuite {
         program: Program {
             target: typed.hir.target,
+            runtime: lang_source::target::RuntimeProfile::Gc,
             entry,
             functions,
             source_locs: lowering.source_locs,
@@ -298,14 +301,14 @@ enum Work {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum ScopeAction {
     PopHandler,
     LeaveFnHandler,
     AbortDraft(Register),
     Defer {
         function: FunctionId,
-        environment: Register,
+        capture_args: Vec<Register>,
     },
 }
 
@@ -559,7 +562,24 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::Tuple3
                 | RuntimeOp::Tuple4
                 | RuntimeOp::TupleNew => MirTy::Obj,
-                RuntimeOp::Print | RuntimeOp::Eprint | RuntimeOp::TimeSleepMs => MirTy::Unit,
+                RuntimeOp::Print
+                | RuntimeOp::Eprint
+                | RuntimeOp::TimeSleepMs
+                | RuntimeOp::SysBufFree
+                | RuntimeOp::SysBufSet
+                | RuntimeOp::SysArenaReset
+                | RuntimeOp::SysArenaFree => MirTy::Unit,
+                RuntimeOp::SysBufAlloc
+                | RuntimeOp::SysBufLen
+                | RuntimeOp::SysArenaNew
+                | RuntimeOp::SysArenaUsed
+                | RuntimeOp::SysArenaCap
+                | RuntimeOp::SysWriteBuf
+                | RuntimeOp::SysReadBuf
+                | RuntimeOp::SysWriteByte
+                | RuntimeOp::SysClzU32
+                | RuntimeOp::SysCtzU32
+                | RuntimeOp::SysPopcountU32 => MirTy::SmallInt,
                 _ => {
                     if op.meta().ret == AbiTy::F64 {
                         MirTy::RawF64
@@ -733,7 +753,7 @@ impl<'a> Builder<'_, 'a> {
         let mut next = end;
         for action in &scopes {
             let block = self.block(0);
-            let (target, arguments, cleanup) = match *action {
+            let (target, arguments, cleanup) = match action.clone() {
                 ScopeAction::PopHandler => {
                     (Target::Runtime(RuntimeOp::HandlerPop), Vec::new(), false)
                 }
@@ -747,15 +767,8 @@ impl<'a> Builder<'_, 'a> {
                 }
                 ScopeAction::Defer {
                     function,
-                    environment,
-                } => (
-                    Target::FunctionWithEnv {
-                        function,
-                        environment,
-                    },
-                    Vec::new(),
-                    true,
-                ),
+                    capture_args,
+                } => (Target::Function(function), capture_args, true),
             };
             self.term_at(
                 block,
@@ -789,16 +802,9 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::Defer {
                         function,
-                        environment,
+                        capture_args,
                     } => {
-                        self.invoke(
-                            Target::FunctionWithEnv {
-                                function,
-                                environment,
-                            },
-                            Vec::new(),
-                            false,
-                        );
+                        self.invoke(Target::Function(function), capture_args, false);
                     }
                 }
             }

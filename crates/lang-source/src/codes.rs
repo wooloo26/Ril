@@ -140,6 +140,7 @@ diagnostic_codes! {
     (E0625, UnconsumedLinearValueError),
     (E0626, UnusedEffectError),
     (E0627, DeferPanicProhibitedError),
+    (E0628, ForbiddenBehaviorViolationError),
     (E0701, ChainedAssignmentProhibitedError),
     (E0702, InvalidWhereItemError),
     (E0703, IllegalSequentialDeclarationError),

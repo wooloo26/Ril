@@ -395,6 +395,61 @@ define_runtime_ops! {
 
     // FFI handle identity comparison
     FfiSameHandle => { sym: "lrt_ffi_same_handle", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+
+    // Zero-GC system programming (`std/sys`) manual buffers, bump arenas, bitops, and raw fd I/O
+    SysBufAlloc => { sym: "lrt_sys_buf_alloc", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufFree => { sym: "lrt_sys_buf_free", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysBufLen => { sym: "lrt_sys_buf_len", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysBufGet => { sym: "lrt_sys_buf_get", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysBufSet => { sym: "lrt_sys_buf_set", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysArenaNew => { sym: "lrt_sys_arena_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysArenaReset => { sym: "lrt_sys_arena_reset", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysArenaUsed => { sym: "lrt_sys_arena_used", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysArenaCap => { sym: "lrt_sys_arena_cap", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysArenaFree => { sym: "lrt_sys_arena_free", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysWriteBuf => { sym: "lrt_sys_write_buf", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysReadBuf => { sym: "lrt_sys_read_buf", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysWriteByte => { sym: "lrt_sys_write_byte", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysClzU32 => { sym: "lrt_sys_clz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysCtzU32 => { sym: "lrt_sys_ctz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysPopcountU32 => { sym: "lrt_sys_popcount_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysExit => { sym: "lrt_sys_exit", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+}
+
+impl RuntimeOp {
+    /// Returns `true` if this runtime symbol is provided by the zero-GC `lang-rt-nogc` archive.
+    pub const fn is_nogc_safe(self) -> bool {
+        matches!(
+            self,
+            Self::CleanupEnter
+                | Self::CleanupLeave
+                | Self::F64RemRaw
+                | Self::MathPow
+                | Self::MathExp
+                | Self::MathLn
+                | Self::MathSin
+                | Self::MathCos
+                | Self::MathTan
+                | Self::MathAtan2
+                | Self::SysBufAlloc
+                | Self::SysBufFree
+                | Self::SysBufLen
+                | Self::SysBufGet
+                | Self::SysBufSet
+                | Self::SysArenaNew
+                | Self::SysArenaReset
+                | Self::SysArenaUsed
+                | Self::SysArenaCap
+                | Self::SysArenaFree
+                | Self::SysWriteBuf
+                | Self::SysReadBuf
+                | Self::SysWriteByte
+                | Self::SysClzU32
+                | Self::SysCtzU32
+                | Self::SysPopcountU32
+                | Self::SysExit
+        )
+    }
 }
 
 #[cfg(test)]

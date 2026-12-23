@@ -1,0 +1,16 @@
+[package]
+name = "lang-rt-nogc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+c-abi = []
+
+[dependencies]
+lang-abi.workspace = true
+
+[lints]
+workspace = true

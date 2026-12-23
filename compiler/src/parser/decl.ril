@@ -5,6 +5,7 @@
 
 use pkg/ast/ids::(
     ExprId,
+    ForbiddenBehavior,
     Mode,
     Name,
     RepVisibility,
@@ -330,6 +331,8 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
     let mut effect_spans: []Span = []
     var open_effects = false
     var direct_open_effects = false
+    let mut forbid_behaviors: []ForbiddenBehavior = []
+    let mut forbid_behavior_spans: []Span = []
     let mut state: []StateClause = []
     var open_state = false
     recur @diverge {
@@ -342,6 +345,68 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
             if State::text() == "fn" && cur_tok.tight_left {
                 let _ = State::bump_span()
                 direct_open_effects = true
+                recur()
+            }
+            if State::text() == "no" && cur_tok.tight_left &&
+                cur_tok.kind == Kind::Ident(IdentKind::Value) {
+                let no_span = State::bump_span()
+                if !State::tight_text("(") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        Spans::join(at_span, no_span),
+                        "expected '(' after '@no', e.g. '@no(gc)'",
+                    ))
+                }
+                let _ = State::open_delim("(", ")", Layout::List)?
+                let items: [](ForbiddenBehavior, Span) = State::parse_list(")", \-> {
+                    let tok = State::current()
+                    if tok.kind != Kind::Ident(IdentKind::Value) {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            tok.span,
+                            "expected behavior name ('gc', 'panic', 'abort', or 'diverge') in '@no(...)'",
+                        ))
+                    }
+                    let txt = State::text()
+                    let sp = State::bump_span()
+                    let behavior = match txt {
+                        "gc" -> ForbiddenBehavior::Gc
+                        "panic" -> ForbiddenBehavior::Panic
+                        "abort" -> ForbiddenBehavior::Abort
+                        "diverge" -> ForbiddenBehavior::Diverge
+                        _ ->
+                            return Err(Diag::error(
+                                Code::E0120,
+                                sp,
+                                "unknown behavior '${txt}' in '@no(...)'; expected 'gc', 'panic', 'abort', or 'diverge'",
+                            ))
+                    }
+                    Ok(behavior, sp)
+                })?
+                if len(items) == 0 {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::join_last(at_span),
+                        "empty '@no()' clause; expected one or more of 'gc', 'panic', 'abort', 'diverge'",
+                    ))
+                }
+                recur in(let (behavior, sp), items) {
+                    if Array::contains(ref forbid_behaviors, behavior) {
+                        let bname = match behavior {
+                            ForbiddenBehavior::Gc -> "gc"
+                            ForbiddenBehavior::Panic -> "panic"
+                            ForbiddenBehavior::Abort -> "abort"
+                            ForbiddenBehavior::Diverge -> "diverge"
+                        }
+                        return Err(Diag::error(
+                            Code::E0120,
+                            sp,
+                            "duplicate behavior '${bname}' in '@no(...)'",
+                        ))
+                    }
+                    Array::push(mut forbid_behaviors, behavior)
+                    Array::push(mut forbid_behavior_spans, sp)
+                }
                 recur()
             }
             if State::is_text("(") && cur_tok.tight_left {
@@ -424,6 +489,8 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
         effect_spans,
         open_effects,
         direct_open_effects,
+        forbid_behaviors,
+        forbid_behavior_spans,
         state,
         open_state,
     }))

@@ -281,7 +281,8 @@ impl Compiler {
             &must_consume_params,
             &type_meta,
         )?;
-        let analysis = access::check_with_imports(&typed, &imported_access)?;
+        let analysis =
+            access::check_with_imports_and_runtime(&typed, &imported_access, pkg.runtime)?;
         Ok((typed, analysis))
     }
 
@@ -527,8 +528,12 @@ impl Compiler {
                 .collect();
         }
         let (analysis, stage) = if !had_syntax_errors && !had_hir_errors && !had_type_errors {
-            let (analysis, access_diags) =
-                access::check_with_mode_and_imports(&typed, &imported_access, mode);
+            let (analysis, access_diags) = access::check_with_mode_and_imports_and_runtime(
+                &typed,
+                &imported_access,
+                mode,
+                pkg.runtime,
+            );
             diagnostics.extend(access_diags);
             (Some(Arc::new(analysis)), "access")
         } else if had_syntax_errors {
@@ -607,8 +612,8 @@ impl Compiler {
         {
             return hit;
         }
-        let result =
-            access::check_with_imports(&typed, imports).map(|analysis| (typed, Arc::new(analysis)));
+        let result = access::check_with_imports_and_runtime(&typed, imports, key.package.runtime)
+            .map(|analysis| (typed, Arc::new(analysis)));
         if let Some(cache) = &self.cache {
             cache.put_analysis(key, result.clone());
         }
@@ -628,7 +633,10 @@ impl Compiler {
             return hit;
         }
         let result = lang_mir::lower_with_options(&typed, self.options.lower_options())
-            .map(Arc::new)
+            .map(|mut prog| {
+                prog.runtime = key.access.package.runtime;
+                Arc::new(prog)
+            })
             .map_err(|err| vec![err]);
         if let Some(cache) = &self.cache {
             cache.put_mir(key, result.clone());
@@ -992,6 +1000,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         package_key: PackageKey::new(
             pkg.unit,
             pkg.target,
+            pkg.runtime,
             pkg.entry.clone(),
             fingerprints,
             pkg.allow_resources,

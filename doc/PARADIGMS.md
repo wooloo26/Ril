@@ -251,3 +251,24 @@ fn default_port() -> Port {
     Port::(8080)
 }
 ```
+
+### Zero-GC Systems Subset (`@no(gc)` + `std/sys`)
+
+Hot paths and standalone native binaries can opt out of GC allocation, panics, aborts, or divergence using `@no(gc, panic, abort, diverge)` without function coloring or lifetime annotations. Fixed-width range aliases (`U8`–`U64`, `I8`–`I64`), constant-length flat arrays (`[in(let _, 0..256) -> 0]`), and linear `std/sys` buffers/arenas paired with `defer` compile without GC overhead, and setting `runtime = "nogc"` in `ril.toml` links the standalone GC-free runtime:
+
+```ril
+use std/sys
+
+fn crc_step(acc |> U32, byte |> U8) @no(gc, panic, abort, diverge) -> int |> U32 {
+    Sys::Bits::wrapping_add_u32(Sys::Bits::rotl_u32(acc, 5), byte)
+}
+
+fn run_sys() @io @no(gc, panic, abort, diverge) -> () {
+    let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(buf)
+    let n = Sys::Fmt::u32_into_buf(mut buf, crc_step(1, 7))
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
+    }
+}
+```

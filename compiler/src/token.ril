@@ -151,6 +151,7 @@ pub type SigilModifier {
     StateReturn
     EffectIo
     EffectFn
+    NoBehavior
     EffectAndState
 }
 
@@ -552,10 +553,15 @@ pub fn sigil_modifier_at(
         Kind::At -> match next.kind {
             Kind::Keyword(Kw::Fn) -> Some(SigilModifier::EffectFn, 2)
             Kind::Ident(IdentKind::Value) -> {
-                if token_text(source, next) == "io" {
-                    Some(SigilModifier::EffectIo, 2)
-                } else {
-                    None
+                let name = token_text(source, next)
+                match {
+                    name == "io" -> Some(SigilModifier::EffectIo, 2)
+                    name == "no" && idx + 2 < n && tokens[idx + 2].tight_left &&
+                        tokens[idx + 2].kind == Kind::LeftParen -> Some(
+                        SigilModifier::NoBehavior,
+                        2,
+                    )
+                    _ -> None
                 }
             }
             Kind::Amp -> {

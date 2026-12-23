@@ -418,6 +418,7 @@ impl Checker<'_> {
             effect_infers: Vec::new(),
             open_effects,
             direct_open_effects,
+            forbid_behaviors: obligations.forbid_behaviors.clone(),
             state,
             preconditions: closure_preconditions,
             postconditions: closure_postconditions,

@@ -843,6 +843,7 @@ pub struct Callable {
     pub effect_infers: Vec<usize>,
     pub open_effects: bool,
     pub direct_open_effects: bool,
+    pub forbid_behaviors: Vec<lang_syntax::syntax::ForbiddenBehavior>,
     pub state: Vec<StateClause>,
     pub open_state: bool,
     pub preconditions: Vec<proofs::ExportProof>,
@@ -883,15 +884,20 @@ impl Callable {
     }
 
     pub fn effect_heads(&self) -> impl Iterator<Item = &str> {
-        self.effects
-            .iter()
-            .map(|eff| eff.split('<').next().unwrap_or(eff.as_str()))
+        self.effects.iter().map(|eff| {
+            let base = eff.split('<').next().unwrap_or(eff.as_str());
+            base.rsplit("::").next().unwrap_or(base)
+        })
     }
 
     pub fn has_open_effect_or_state_param(&self) -> bool {
         self.parameters
             .iter()
             .any(|param| param.ty.contains_open_effect_or_state_callable())
+    }
+
+    pub fn forbids_behavior(&self, b: lang_syntax::syntax::ForbiddenBehavior) -> bool {
+        self.forbid_behaviors.contains(&b)
     }
 }
 

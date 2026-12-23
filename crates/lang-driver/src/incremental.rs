@@ -9,7 +9,7 @@ use lang_access::{Analysis, iface::Interface};
 use lang_hir as hir;
 #[cfg(feature = "native")]
 use lang_mir as mir;
-use lang_pkg::{CheckResult, CompileTarget, Stage, Unit};
+use lang_pkg::{CheckResult, CompileTarget, RuntimeProfile, Stage, Unit};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, SourceMap, Span},
@@ -85,6 +85,7 @@ pub(crate) enum FileFingerprint {
 pub(crate) struct PackageKey {
     pub(crate) unit: String,
     pub(crate) target: CompileTarget,
+    pub(crate) runtime: RuntimeProfile,
     pub(crate) entry: PathBuf,
     pub(crate) files: Vec<FileFingerprint>,
     pub(crate) allow_resources: bool,
@@ -93,9 +94,11 @@ pub(crate) struct PackageKey {
 }
 
 impl PackageKey {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         unit: Unit,
         target: CompileTarget,
+        runtime: RuntimeProfile,
         entry: PathBuf,
         files: Vec<FileFingerprint>,
         allow_resources: bool,
@@ -110,6 +113,7 @@ impl PackageKey {
         Self {
             unit: unit.into(),
             target,
+            runtime,
             entry,
             files,
             allow_resources,

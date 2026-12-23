@@ -8,7 +8,7 @@ use std::{
 use clap::Args;
 use lang_driver::{JsEmitOptions, find_manifest_for, infer_unit, load_package};
 use lang_pkg::Unit;
-use lang_source::target::CompileTarget;
+use lang_source::target::{CompileTarget, RuntimeProfile};
 
 use crate::common::{
     Backend, IrFormat, MessageFormat, compiler_for, exit, parse_opt_level, render_compile_errors,
@@ -22,6 +22,8 @@ pub(crate) struct BuildArgs {
     pub(crate) output: Option<PathBuf>,
     #[arg(long, value_name = "native|js/node|js/browser")]
     pub(crate) target: Option<String>,
+    #[arg(long, value_name = "gc|nogc")]
+    pub(crate) runtime: Option<String>,
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_name = "DIR")]
@@ -59,6 +61,8 @@ pub(crate) struct RunArgs {
     pub(crate) path: PathBuf,
     #[arg(long, value_name = "native|js/node|js/browser")]
     pub(crate) target: Option<String>,
+    #[arg(long, value_name = "gc|nogc")]
+    pub(crate) runtime: Option<String>,
     #[arg(long, value_enum, default_value = "jit")]
     pub(crate) backend: Backend,
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
@@ -100,8 +104,13 @@ fn parse_target_flag(raw: Option<&str>) -> Result<Option<CompileTarget>, String>
     raw.map(str::parse::<CompileTarget>).transpose()
 }
 
+fn parse_runtime_flag(raw: Option<&str>) -> Result<Option<RuntimeProfile>, String> {
+    raw.map(str::parse::<RuntimeProfile>).transpose()
+}
+
 pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
     let target_override = parse_target_flag(args.target.as_deref())?;
+    let runtime_override = parse_runtime_flag(args.runtime.as_deref())?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
@@ -116,6 +125,10 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         if let Some(t) = target_override {
             package.target = t;
         }
+        if let Some(rt) = runtime_override {
+            package.runtime = rt;
+        }
+        package.target.validate_runtime(package.runtime)?;
         let t_load = t0.elapsed();
         let t1 = Instant::now();
 
@@ -231,6 +244,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 
 pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     let target_override = parse_target_flag(args.target.as_deref())?;
+    let runtime_override = parse_runtime_flag(args.runtime.as_deref())?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
@@ -242,6 +256,10 @@ pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     if let Some(t) = target_override {
         package.target = t;
     }
+    if let Some(rt) = runtime_override {
+        package.runtime = rt;
+    }
+    package.target.validate_runtime(package.runtime)?;
     if package.target.is_js() {
         let source_dir = if args.path.is_file() {
             args.path.parent()

@@ -4071,3 +4071,58 @@ fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let _c = open_raw()
 }
+
+-- @case forbid_behavior_empty_rejected_e0120 compile-fail E0120
+fn bad() @no() -> () { () }
+
+-- @case forbid_behavior_unknown_rejected_e0120 compile-fail E0120
+fn bad() @no(io) -> () { () }
+
+-- @case forbid_behavior_duplicate_rejected_e0120 compile-fail E0120
+fn bad() @no(gc, gc) -> () { () }
+
+-- @case forbid_behavior_gc_rejects_heap_alloc_e0628 compile-fail E0628
+fn bad() @no(gc) -> new []int { [1, 2, 3] }
+
+-- @case forbid_behavior_panic_rejects_panic_e0628 compile-fail E0628
+fn bad() @no(panic) -> never { panic("boom") }
+
+-- @case forbid_behavior_diverge_rejects_diverge_loop_e0628 compile-fail E0628
+fn bad() @no(diverge) -> never {
+    recur @diverge { recur() }
+}
+
+-- @case forbid_behavior_formal_callback_hole_closed_e0628 compile-fail E0628
+fn bad(f: fn(int) -> int) @no(gc) -> int { f(1) }
+
+-- @case forbid_behavior_all_four_passes_on_bounded_u32 compile-pass
+use std/sys
+fn add_wrap(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    Sys::Bits::wrapping_add_u32(a, b)
+}
+fn main() -> () {
+    let _ = add_wrap(1, 2)
+}
+
+-- @case forbid_behavior_zero_coloring_eff_handler_checked_at_with_site compile-fail E0628
+eff Tick {
+    fn step(x |> U32) -> int |> U32
+}
+fn run_tick(x |> U32) @Tick @no(gc) -> int |> U32 { Tick::step(x) }
+fn bad() @no(gc) -> int |> U32 {
+    with Tick::step = \x -> {
+        let _s = "${x}"
+        x
+    }
+    run_tick(1)
+}
+
+-- @case meta_is_flat_and_size_of_work compile-pass
+let type Pair(.{ a: int |> U32, b: int |> U32 })
+meta let _ = Meta::assert(Meta::is_flat(<U8>))
+meta let _ = Meta::assert(Meta::is_flat(<Pair>))
+meta let _ = Meta::assert(Meta::is_flat(<[4]U8>))
+meta let _ = Meta::assert(!Meta::is_flat(<str>))
+meta let _ = Meta::assert(Meta::size_of(<Pair>) == 8)
+meta let _ = Meta::assert(Meta::align_of(<Pair>) == 4)
+fn main() -> () { () }

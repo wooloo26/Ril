@@ -339,7 +339,8 @@ fn collect_lexical_tokens(
                         }
                         SigilModifier::EffectIo
                         | SigilModifier::EffectFn
-                        | SigilModifier::RecurDiverge => {
+                        | SigilModifier::RecurDiverge
+                        | SigilModifier::NoBehavior => {
                             insert_token(tokens_by_start, text, merged, TT_MACRO, MOD_DEFAULT_LIB);
                         }
                         SigilModifier::EffectAndState => {

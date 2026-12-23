@@ -164,6 +164,9 @@ pub enum Intrinsic {
     ReflectTypeKind,
     ReflectIsSharedObject,
     ReflectIsLinear,
+    ReflectIsFlat,
+    ReflectSizeOf,
+    ReflectAlignOf,
     PlatformTargetOs,
     PlatformTargetArch,
     PlatformTargetName,
@@ -171,6 +174,23 @@ pub enum Intrinsic {
     TimeNowMs,
     TimeNowNs,
     TimeSleepMs,
+    SysBufAlloc,
+    SysBufFree,
+    SysBufLen,
+    SysBufGet,
+    SysBufSet,
+    SysArenaNew,
+    SysArenaReset,
+    SysArenaUsed,
+    SysArenaCap,
+    SysArenaFree,
+    SysWriteBuf,
+    SysReadBuf,
+    SysWriteByte,
+    SysClzU32,
+    SysCtzU32,
+    SysPopcountU32,
+    SysExit,
 }
 
 impl Intrinsic {
@@ -184,6 +204,9 @@ impl Intrinsic {
             | FsRename | FsMakeTempDir | ProcRun | ProcExit | ProcSpawn | ProcWait
             | ProcTryWait | ProcKill => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
+            SysBufAlloc | SysBufFree | SysBufLen | SysBufGet | SysBufSet | SysArenaNew
+            | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysWriteBuf
+            | SysReadBuf | SysWriteByte | SysExit => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }

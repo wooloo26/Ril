@@ -520,22 +520,44 @@ pub(super) fn analyze_with_mode(
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
 ) -> (Analysis, Vec<Diagnostic>) {
-    analyze_with_mode_impl(program, imports, mode, true)
+    analyze_with_mode_and_runtime(
+        program,
+        imports,
+        mode,
+        lang_source::target::RuntimeProfile::Gc,
+    )
 }
 
+pub(super) fn analyze_with_mode_and_runtime(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+    mode: super::AnalysisMode,
+    runtime: lang_source::target::RuntimeProfile,
+) -> (Analysis, Vec<Diagnostic>) {
+    analyze_with_mode_inner(program, imports, mode, runtime, true)
+}
+
+#[cfg(test)]
 fn analyze_with_mode_impl(
     program: &TypedProgram,
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
-    analyze_with_mode_inner(program, imports, mode, prune_unreachable_stdlib)
+    analyze_with_mode_inner(
+        program,
+        imports,
+        mode,
+        lang_source::target::RuntimeProfile::Gc,
+        prune_unreachable_stdlib,
+    )
 }
 
 fn analyze_with_mode_inner(
     program: &TypedProgram,
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
+    runtime: lang_source::target::RuntimeProfile,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
@@ -734,7 +756,7 @@ fn analyze_with_mode_inner(
     }
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
-    analysis.behavior = crate::behavior::analyze(program, &analysis, imports);
+    analysis.behavior = crate::behavior::analyze_with_runtime(program, &analysis, imports, runtime);
     for site in &analysis.behavior.defer_panics {
         let mut diag = Diagnostic::error(
             Code::E0627,
@@ -753,6 +775,40 @@ fn analyze_with_mode_inner(
                 (None, None) => "panic originates here".into(),
             };
             diag = diag.with_label(at, detail);
+        }
+        analyzer.error_diag(diag);
+    }
+    for violation in &analysis.behavior.forbid_violations {
+        let code = if violation.is_coercion {
+            Code::E0534
+        } else {
+            Code::E0628
+        };
+        let mut diag = Diagnostic::error(code, violation.span, violation.message.clone());
+        let label_name = violation.behavior.as_str();
+        if let Some(step) = violation.witness.first() {
+            let detail = match (&step.call, step.cause, &step.detail) {
+                (Some(call), Some(cause), _) => {
+                    format!(
+                        "`@{label_name}` originates via `{call}` ({})",
+                        cause.as_str()
+                    )
+                }
+                (Some(call), None, _) => format!("`@{label_name}` originates via `{call}`"),
+                (None, Some(cause), Some(d)) => {
+                    format!("`@{label_name}` originates here ({}: {d})", cause.as_str())
+                }
+                (None, Some(cause), None) => {
+                    format!("`@{label_name}` originates here ({})", cause.as_str())
+                }
+                (None, None, Some(d)) => format!("`@{label_name}` originates here ({d})"),
+                (None, None, None) => format!("`@{label_name}` originates here"),
+            };
+            if let Some(at) = step.at {
+                diag = diag.with_label(at, detail);
+            } else {
+                diag = diag.with_note(detail);
+            }
         }
         analyzer.error_diag(diag);
     }

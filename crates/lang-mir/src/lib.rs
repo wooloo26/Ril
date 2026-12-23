@@ -347,6 +347,8 @@ impl ConstBlob {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Program {
     pub target: lang_source::target::CompileTarget,
+    #[serde(default)]
+    pub runtime: lang_source::target::RuntimeProfile,
     pub functions: Vec<Function>,
     pub entry: FunctionId,
     pub source_locs: Vec<SourceLocEntry>,

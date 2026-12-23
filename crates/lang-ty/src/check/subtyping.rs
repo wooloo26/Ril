@@ -745,10 +745,17 @@ impl Checker<'_> {
             }
             true
         } else {
+            let mut a_forbid = a.forbid_behaviors.clone();
+            a_forbid.sort();
+            a_forbid.dedup();
+            let mut b_forbid = b.forbid_behaviors.clone();
+            b_forbid.sort();
+            b_forbid.dedup();
             a.open_effects == b.open_effects
                 && a.direct_open_effects == b.direct_open_effects
                 && a.effects == b.effects
                 && a.effect_vars == b.effect_vars
+                && a_forbid == b_forbid
         };
         let param_modes: Vec<Mode> = a
             .parameters
@@ -920,6 +927,19 @@ impl Checker<'_> {
                 &actual.postconditions,
                 &expected.postconditions,
             );
+        let mut alpha_map: std::collections::HashMap<DefinitionId, DefinitionId> =
+            std::collections::HashMap::new();
+        for (a_param, b_param) in actual.parameters.iter().zip(&expected.parameters) {
+            Self::collect_erased_index_alpha_pairs(&a_param.ty, &b_param.ty, &mut alpha_map);
+        }
+        let rename_ty = |ty: &Ty| -> Ty {
+            if alpha_map.is_empty() {
+                ty.clone()
+            } else {
+                Self::alpha_rename_erased_indices_ty(ty, &alpha_map)
+            }
+        };
+        let actual_result = rename_ty(&actual.result);
         effects_ok
             && (expected.open_state
                 || !actual.open_state
@@ -940,19 +960,137 @@ impl Checker<'_> {
                     let mode_ok = Self::callable_param_mode_fits(env, am, bm, allow_via_coercion);
                     let is_writable_mode = matches!(am, Mode::Mut | Mode::Shared)
                         || (am == Mode::Via && !matches!(bm, Mode::Plain | Mode::Ref));
+                    let a_ty = rename_ty(&a.ty);
                     mode_ok
-                        && self.fits_nested(env, &b.ty, &a.ty)
+                        && self.fits_nested(env, &b.ty, &a_ty)
                         && (!is_writable_mode
                             || !self.violates_mutable_refinement_invariance(
                                 env,
                                 &b.ty,
-                                &a.ty,
+                                &a_ty,
                                 lang_syntax::syntax::Mode::Shared,
                             ))
                 })
-            && self.fits_nested(env, &actual.result, &expected.result)
+            && self.fits_nested(env, &actual_result, &expected.result)
             && pre_ok
             && post_ok
+    }
+
+    fn collect_erased_index_alpha_pairs(
+        actual: &Ty,
+        expected: &Ty,
+        out: &mut std::collections::HashMap<DefinitionId, DefinitionId>,
+    ) {
+        if let (Ty::Refined(a_base, a_refs), Ty::Refined(e_base, e_refs)) = (actual, expected) {
+            for (ar, er) in a_refs.iter().zip(e_refs) {
+                if let (
+                    crate::TypeRefinement::ArrayLen {
+                        lo: Some(crate::BoundExpr::Place(ap1, 0)),
+                        hi: Some(crate::BoundExpr::Place(ap2, 0)),
+                        inclusive: true,
+                    },
+                    crate::TypeRefinement::ArrayLen {
+                        lo: Some(crate::BoundExpr::Place(ep1, 0)),
+                        hi: Some(crate::BoundExpr::Place(ep2, 0)),
+                        inclusive: true,
+                    },
+                ) = (ar, er)
+                    && ap1 == ap2
+                    && ep1 == ep2
+                    && ap1.path.is_empty()
+                    && ep1.path.is_empty()
+                    && ap1.root != ep1.root
+                {
+                    out.entry(ap1.root).or_insert(ep1.root);
+                }
+            }
+            Self::collect_erased_index_alpha_pairs(a_base, e_base, out);
+        }
+    }
+
+    fn alpha_rename_bound(
+        b: &crate::BoundExpr,
+        map: &std::collections::HashMap<DefinitionId, DefinitionId>,
+    ) -> crate::BoundExpr {
+        match b {
+            crate::BoundExpr::Place(p, off) => {
+                let mut np = p.clone();
+                if let Some(&target) = map.get(&np.root) {
+                    np.root = target;
+                }
+                crate::BoundExpr::Place(np, *off)
+            }
+            crate::BoundExpr::Len(p, off) => {
+                let mut np = p.clone();
+                if let Some(&target) = map.get(&np.root) {
+                    np.root = target;
+                }
+                crate::BoundExpr::Len(np, *off)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn alpha_rename_erased_indices_ty(
+        ty: &Ty,
+        map: &std::collections::HashMap<DefinitionId, DefinitionId>,
+    ) -> Ty {
+        match ty {
+            Ty::Refined(base, refs) => Ty::Refined(
+                Box::new(Self::alpha_rename_erased_indices_ty(base, map)),
+                refs.iter()
+                    .map(|r| match r {
+                        crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            crate::TypeRefinement::ArrayLen {
+                                lo: lo.as_ref().map(|b| Self::alpha_rename_bound(b, map)),
+                                hi: hi.as_ref().map(|b| Self::alpha_rename_bound(b, map)),
+                                inclusive: *inclusive,
+                            }
+                        }
+                        crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            crate::TypeRefinement::IntRange {
+                                lo: lo.as_ref().map(|b| Self::alpha_rename_bound(b, map)),
+                                hi: hi.as_ref().map(|b| Self::alpha_rename_bound(b, map)),
+                                inclusive: *inclusive,
+                            }
+                        }
+                        crate::TypeRefinement::SingletonExpr(b) => {
+                            crate::TypeRefinement::SingletonExpr(Self::alpha_rename_bound(b, map))
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+            Ty::Array(m) => Ty::Array(Box::new(crate::Member {
+                mode: m.mode,
+                ty: Self::alpha_rename_erased_indices_ty(&m.ty, map),
+            })),
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .iter()
+                    .map(|m| crate::Member {
+                        mode: m.mode,
+                        ty: Self::alpha_rename_erased_indices_ty(&m.ty, map),
+                    })
+                    .collect(),
+            ),
+            Ty::Record(fields, open) => Ty::Record(
+                fields
+                    .iter()
+                    .map(|(k, m)| {
+                        (
+                            k.clone(),
+                            crate::Member {
+                                mode: m.mode,
+                                ty: Self::alpha_rename_erased_indices_ty(&m.ty, map),
+                            },
+                        )
+                    })
+                    .collect(),
+                *open,
+            ),
+            other => other.clone(),
+        }
     }
 
     fn callable_param_mode_fits(env: &Env, am: Mode, bm: Mode, allow_via_coercion: bool) -> bool {

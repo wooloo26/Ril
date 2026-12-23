@@ -339,6 +339,18 @@ impl Checker<'_> {
                 }
                 local.fn_ctx_mut().param_defs.insert(param_id);
                 self.seed_type_invariants(&mut local, &crate::dbm::Place::local(param_id), &ty.ty);
+                if local.ctx.phase == Phase::Runtime
+                    && self.normalize(&ty.ty).erased_base() == Ty::Int
+                {
+                    let atom = crate::dbm::Atom::Val(crate::dbm::Place::local(param_id));
+                    if let (Some(lo), Some(hi)) = (
+                        local.flow.refinements.dbm.lb(&atom),
+                        local.flow.refinements.dbm.ub(&atom),
+                    ) && lo <= hi
+                    {
+                        self.proofs.param_int_bounds.insert(param_id, (lo, hi));
+                    }
+                }
             }
         }
         let normalized = self.normalize(&call.result);
@@ -1500,6 +1512,7 @@ impl Checker<'_> {
                         effect_infers: Vec::new(),
                         open_effects: residual_open.0,
                         direct_open_effects: residual_open.1,
+                        forbid_behaviors: Vec::new(),
                         state: Vec::new(),
                         open_state: false,
                         preconditions: k_preconditions,

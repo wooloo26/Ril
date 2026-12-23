@@ -556,10 +556,217 @@ impl Checker<'_> {
         };
         let ty = self.apply_refinement(env, id, ty);
         self.types.insert(span, ty.clone());
+        if !env.flags.shadow
+            && env.ctx.phase == Phase::Runtime
+            && self.normalize(&ty).erased_base() == Ty::Int
+            && let Some(bounds) = self.compute_expr_int_bounds(env, id, &ty)
+        {
+            self.proofs.expr_int_bounds.insert(span, bounds);
+        }
         if ctx.check_tail && !ctx.tail_checked_inside {
             self.verify_fn_return_proofs(env, Some(id), span);
         }
         ty
+    }
+
+    fn compute_expr_int_bounds(&mut self, env: &Env, id: ExprId, ty: &Ty) -> Option<(i128, i128)> {
+        let mut lo = i128::MIN;
+        let mut hi = i128::MAX;
+        let mut has_lo = false;
+        let mut has_hi = false;
+        let mut tighten = |new_lo: Option<i128>, new_hi: Option<i128>| {
+            if let Some(l) = new_lo {
+                lo = if has_lo { lo.max(l) } else { l };
+                has_lo = true;
+            }
+            if let Some(h) = new_hi {
+                hi = if has_hi { hi.min(h) } else { h };
+                has_hi = true;
+            }
+        };
+
+        // 1. Static type refinements on `ty`
+        let norm = self.normalize(ty);
+        if let Ty::Refined(_, refs) = &norm {
+            for r in refs {
+                if let crate::TypeRefinement::IntRange {
+                    lo: rlo,
+                    hi: rhi,
+                    inclusive,
+                } = r
+                {
+                    let l = match rlo {
+                        Some(crate::BoundExpr::Const(v)) => Some(*v),
+                        _ => None,
+                    };
+                    let h = match rhi {
+                        Some(crate::BoundExpr::Const(v)) => {
+                            Some(if *inclusive { *v } else { v.saturating_sub(1) })
+                        }
+                        _ => None,
+                    };
+                    tighten(l, h);
+                }
+            }
+        } else if let Ty::Literal(crate::Value::Int(n)) = &norm
+            && let Some(v) = num_traits::ToPrimitive::to_i128(n)
+        {
+            tighten(Some(v), Some(v));
+        }
+
+        // 2. Exact literal
+        if let Some(lit) = self.literal_integer(env, id)
+            && let Some(v) = num_traits::ToPrimitive::to_i128(&lit)
+        {
+            tighten(Some(v), Some(v));
+        }
+
+        // 3. Direct DBM query for paths/places/len(...)
+        let dbm = &env.flow.refinements.dbm;
+        if let Some(place) = self.place(env, id) {
+            let atom = crate::dbm::Atom::Val(place);
+            tighten(dbm.lb(&atom), dbm.ub(&atom));
+        }
+
+        // 4. Sound interval arithmetic on subexpressions
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(id).value {
+            Expr::Unary { op, value } => {
+                let vsp = ast.expr(*value).span;
+                if let Some(&(vlo, vhi)) = self.proofs.expr_int_bounds.get(&vsp) {
+                    if op.value == "-" {
+                        if let (Some(nl), Some(nh)) = (vhi.checked_neg(), vlo.checked_neg()) {
+                            tighten(Some(nl), Some(nh));
+                        }
+                    } else if op.value == "~"
+                        && let (Some(nl), Some(nh)) = (
+                            vhi.checked_neg().and_then(|x| x.checked_sub(1)),
+                            vlo.checked_neg().and_then(|x| x.checked_sub(1)),
+                        )
+                    {
+                        tighten(Some(nl), Some(nh));
+                    }
+                }
+            }
+            Expr::Binary { op, left, right } => {
+                let lsp = ast.expr(*left).span;
+                let rsp = ast.expr(*right).span;
+                if let (Some(&(ll, lh)), Some(&(rl, rh))) = (
+                    self.proofs.expr_int_bounds.get(&lsp),
+                    self.proofs.expr_int_bounds.get(&rsp),
+                ) {
+                    match op.value.as_str() {
+                        "+" => {
+                            if let (Some(a), Some(b)) = (ll.checked_add(rl), lh.checked_add(rh)) {
+                                tighten(Some(a), Some(b));
+                            }
+                        }
+                        "-" => {
+                            if let (Some(a), Some(b)) = (ll.checked_sub(rh), lh.checked_sub(rl)) {
+                                tighten(Some(a), Some(b));
+                            }
+                        }
+                        "*" => {
+                            let prods = [
+                                ll.checked_mul(rl),
+                                ll.checked_mul(rh),
+                                lh.checked_mul(rl),
+                                lh.checked_mul(rh),
+                            ];
+                            if let [Some(p0), Some(p1), Some(p2), Some(p3)] = prods {
+                                tighten(
+                                    Some(p0.min(p1).min(p2).min(p3)),
+                                    Some(p0.max(p1).max(p2).max(p3)),
+                                );
+                            }
+                        }
+                        "/" if rl > 0 || rh < 0 => {
+                            let quots = [
+                                ll.checked_div(rl),
+                                ll.checked_div(rh),
+                                lh.checked_div(rl),
+                                lh.checked_div(rh),
+                            ];
+                            if let [Some(q0), Some(q1), Some(q2), Some(q3)] = quots {
+                                tighten(
+                                    Some(q0.min(q1).min(q2).min(q3)),
+                                    Some(q0.max(q1).max(q2).max(q3)),
+                                );
+                            }
+                        }
+                        "%" if rl > 0 => {
+                            let m = rh - 1;
+                            let r_lo = if ll >= 0 { 0 } else { -m };
+                            let r_hi = if lh <= 0 { 0 } else { m };
+                            tighten(Some(r_lo), Some(r_hi));
+                        }
+                        "&" if ll >= 0 && rl >= 0 => {
+                            tighten(Some(0), Some(lh.min(rh)));
+                        }
+                        "|" | "^" if ll >= 0 && rl >= 0 => {
+                            let max_v = lh.max(rh);
+                            let mask = if max_v == 0 {
+                                0
+                            } else {
+                                let bits = 128 - (max_v as u128).leading_zeros();
+                                if bits < 127 {
+                                    (1i128 << bits) - 1
+                                } else {
+                                    i128::MAX
+                                }
+                            };
+                            tighten(Some(0), Some(mask));
+                        }
+                        "<<" if rl >= 0 && rh <= 62 => {
+                            if let (Some(a), Some(b)) = (
+                                ll.checked_shl(if ll >= 0 { rl as u32 } else { rh as u32 }),
+                                lh.checked_shl(if lh >= 0 { rh as u32 } else { rl as u32 }),
+                            ) {
+                                // Only trust non-overflowing shifts
+                                if (ll >= 0 && lh <= (i128::MAX >> (rh as u32)))
+                                    || (ll >= (i128::MIN >> (rh as u32))
+                                        && lh <= (i128::MAX >> (rh as u32)))
+                                {
+                                    tighten(Some(a.min(b)), Some(a.max(b)));
+                                }
+                            }
+                        }
+                        ">>" if rl >= 0 && rh <= 126 => {
+                            let a = ll >> (if ll >= 0 { rh as u32 } else { rl as u32 });
+                            let b = lh >> (if lh >= 0 { rl as u32 } else { rh as u32 });
+                            tighten(Some(a.min(b)), Some(a.max(b)));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Expr::Call { callee, args } => {
+                // `len(xs)` always satisfies `0 <= len(xs) <= i64::MAX - 1`
+                if let Expr::Path(p) = &ast.expr(*callee).value
+                    && let Some(def) = self.resolve(p.span)
+                    && self.hir.intrinsic(def) == Some(lang_hir::Intrinsic::Len)
+                {
+                    tighten(Some(0), Some(i64::MAX as i128 - 1));
+                    if let Some(arg) = args.first()
+                        && let Some(arg_place) = self.place(env, arg.value)
+                    {
+                        let len_atom = crate::dbm::Atom::Len(arg_place);
+                        tighten(dbm.lb(&len_atom), dbm.ub(&len_atom));
+                    }
+                }
+            }
+            Expr::Block { statements, .. } => {
+                if let Some(&last_stmt) = statements.last()
+                    && let syntax::StmtKind::Expr(tail) = &ast.stmt(last_stmt).value.kind
+                    && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(*tail).span)
+                {
+                    tighten(Some(tl), Some(th));
+                }
+            }
+            _ => {}
+        }
+
+        (has_lo && has_hi && lo <= hi).then_some((lo, hi))
     }
 
     pub(super) fn strip_live_modes(ty: &Ty) -> Ty {

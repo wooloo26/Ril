@@ -82,6 +82,12 @@ impl<'a> Collector<'a> {
             if let Some(intrinsic) = self.program.hir.intrinsic(def_id) {
                 match intrinsic {
                     Intrinsic::RecoverPanic => {
+                        self.seed_gc(
+                            ctx,
+                            call_span,
+                            WitnessCause::GcBuiltin,
+                            "Panic::recover allocates recovery state on the GC heap",
+                        );
                         if let Some(&arg0) = args.first()
                             && let Some(cb_owner) = self.callable_owner(ctx, arg0)
                         {
@@ -92,6 +98,7 @@ impl<'a> Collector<'a> {
                                 detail: None,
                                 follow_premise: Some(0),
                             };
+                            self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
                             // Inside `defer`, `enter_cleanup` suspends the outer panic so
@@ -150,6 +157,36 @@ impl<'a> Collector<'a> {
                         .entry(fn_id)
                         .or_default()
                         .insert(formal_idx);
+                }
+                // Soundness check: if the enclosing function explicitly declares `@no(b)`,
+                // calling a formal callback `f` whose type does NOT carry `@no(b)` violates `@no(b)`!
+                if let Some(enclosing_id) = ctx.enclosing_fn
+                    && let Some(enclosing_call) = self.program.callables.get(&enclosing_id)
+                    && !enclosing_call.forbid_behaviors.is_empty()
+                {
+                    let formal_call = self.program.bindings.get(&def_id).and_then(|ty| match ty {
+                        lang_ty::Ty::Callable(c) => Some(c.as_ref()),
+                        _ => None,
+                    });
+                    let fname = self.program.hir.definition(def_id).name.value.clone();
+                    for &b in &enclosing_call.forbid_behaviors {
+                        if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::from_forbidden(b),
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some(fname.clone()),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: Some(format!(
+                                        "callback parameter `{fname}` does not declare `@no({})`",
+                                        b.as_str()
+                                    )),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                    }
                 }
                 return;
             }
@@ -250,6 +287,19 @@ impl<'a> Collector<'a> {
                         self.program.hir.definition(base_id).name.value,
                         field_name.value
                     ));
+                    if fb.may_gc {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Gc,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                    }
                     if fb.may_panic {
                         self.seed_in_ctx(
                             ctx,
@@ -312,35 +362,66 @@ impl<'a> Collector<'a> {
             .map(str::trim)
             .filter(|s| s.len() <= 32)
             .map(ToOwned::to_owned);
-        self.seed_in_ctx(
-            ctx,
-            BKind::Panic,
-            RuleOrigin {
-                at: Some(call_span),
-                call: None,
-                cause: Some(WitnessCause::IndirectCall),
-                detail: detail.clone(),
-                follow_premise: None,
-            },
-        );
-        self.seed_in_ctx(
-            ctx,
-            BKind::Diverge,
-            RuleOrigin {
-                at: Some(call_span),
-                call: None,
-                cause: Some(WitnessCause::IndirectCall),
-                detail: detail.clone(),
-                follow_premise: None,
-            },
-        );
-        self.direct_diverges.push(DirectBehaviorSite {
-            span: call_span,
-            enclosing_fn: ctx.enclosing_fn,
-            cause: WitnessCause::IndirectCall,
-            detail,
-            explicit: false,
-        });
+        let callee_call = self
+            .program
+            .types
+            .get(&callee_node.span)
+            .and_then(|ty| match ty {
+                lang_ty::Ty::Callable(c) => Some(c.as_ref()),
+                _ => None,
+            });
+        if !callee_call
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc))
+        {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Gc,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+        }
+        if !callee_call
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic))
+        {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Panic,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+        }
+        if !callee_call
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Diverge))
+        {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Diverge,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+            self.direct_diverges.push(DirectBehaviorSite {
+                span: call_span,
+                enclosing_fn: ctx.enclosing_fn,
+                cause: WitnessCause::IndirectCall,
+                detail,
+                explicit: false,
+            });
+        }
     }
 
     fn link_named_function_call(
@@ -364,12 +445,73 @@ impl<'a> Collector<'a> {
             def.name.value == "assert" && self.program.hir.is_stdlib_file(def.name.span.file);
         let origin = RuleOrigin {
             at: Some(call_span),
-            call: Some(callee_name),
+            call: Some(callee_name.clone()),
             cause: is_assert.then_some(WitnessCause::Assert),
             detail: None,
             follow_premise: Some(0),
         };
-        self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin);
+        // Call-site specialization for stdlib `Range::{each, each_inclusive, fold}`: when both
+        // range endpoints are proved within `I64` (`hi <= I64_MAX - 1`), the loop index `i + 1`
+        // never overflows to `BigInt`, so do not taint the caller with `Range::*`'s `BKind::Gc`
+        // (callback `BKind::Gc` is still linked polymorphically below).
+        let is_bounded_range_call = if let [lo_arg, hi_arg, ..] = args {
+            self.program.hir.is_stdlib_file(def.name.span.file)
+                && matches!(def.name.value.as_str(), "each" | "each_inclusive" | "fold")
+                && callee_name.contains("Range::")
+                && self.expr_fits_machine_int(self.ast(ctx.file).expr(*lo_arg).span)
+                && self
+                    .program
+                    .proofs
+                    .expr_int_bounds
+                    .get(&self.ast(ctx.file).expr(*hi_arg).span)
+                    .is_some_and(|&(lo, hi)| lo >= i64::MIN as i128 && hi < i64::MAX as i128)
+        } else {
+            false
+        };
+        if is_bounded_range_call {
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin);
+        } else {
+            self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin);
+        }
+        // Check `@no(...)` contracts required on callable parameters of `callee`.
+        if let Some(callee_sig) = self.program.callables.get(&def_id) {
+            for (idx, param) in callee_sig.parameters.iter().enumerate() {
+                let lang_ty::Ty::Callable(expected_cb) = &param.ty else {
+                    continue;
+                };
+                if expected_cb.forbid_behaviors.is_empty() {
+                    continue;
+                }
+                let Some(&arg_expr) = args.get(idx) else {
+                    continue;
+                };
+                let arg_span = self.ast(ctx.file).expr(arg_expr).span;
+                let cb_owner = self.callable_owner(ctx, arg_expr);
+                let actual_ty = self.program.types.get(&arg_span);
+                for &behavior in &expected_cb.forbid_behaviors {
+                    let target = if let Some(owner) = cb_owner {
+                        super::ForbidTarget::Owner(owner)
+                    } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
+                    {
+                        continue;
+                    } else {
+                        super::ForbidTarget::OpaqueMissing
+                    };
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span: arg_span,
+                        behavior,
+                        target,
+                        message: format!(
+                            "callable argument does not satisfy `@no({})` required by `{callee_name}`",
+                            behavior.as_str()
+                        ),
+                        is_coercion: true,
+                    });
+                }
+            }
+        }
         self.call_site_handlers
             .push((ctx.enclosing_fn, def_id, call_span, ctx.handlers.clone()));
         if ctx.in_defer

@@ -3,7 +3,7 @@
 -- Layer 1 of the standard library DAG.
 
 use std/array
-use std/core::(compile_error_code, len)
+use std/core::(Nat, Positive, compile_error_code, len)
 pub use std/core::KeyType
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
@@ -117,6 +117,25 @@ pub meta fn is_shared_object<T>(target: Type<T>) -> bool
 
 -- Reports whether `target` is must-consume linear (scope-invariant).
 pub meta fn is_linear<T>(target: Type<T>) -> bool
+
+-- Reports whether `target` has a zero-GC flat value/inline layout (scope-invariant).
+pub meta fn is_flat<T>(target: Type<T>) -> bool
+
+-- Static check accepting zero-GC flat layout types (value scalars, pure-tag sums,
+-- non-recursive flat `let type`s, constant-length flat arrays, and concrete flat
+-- `Option`/`Result` types).
+pub type FlatTarget = \T ->
+    if is_flat(<T>) {
+        true
+    } else {
+        compile_error_code("E0301", "type does not have a flat zero-GC layout")
+    }
+
+-- Returns the target-dependent byte size of a flat zero-GC type.
+pub meta fn size_of<T |> FlatTarget>(target: Type<T>) -> int |> Nat
+
+-- Returns the target-dependent byte alignment of a flat zero-GC type.
+pub meta fn align_of<T |> FlatTarget>(target: Type<T>) -> int |> Positive
 
 -- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
 -- arrays, maps, sums, and nominal wrappers over them).

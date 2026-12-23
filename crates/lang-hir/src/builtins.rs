@@ -669,6 +669,9 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(ReflectIsSharedObject),
         ),
         prim("Meta", "is_linear", Static, None, Some(ReflectIsLinear)),
+        prim("Meta", "is_flat", Static, None, Some(ReflectIsFlat)),
+        prim("Meta", "size_of", Static, None, Some(ReflectSizeOf)),
+        prim("Meta", "align_of", Static, None, Some(ReflectAlignOf)),
         prim("Meta", "type_attrs", Static, None, Some(ReflectTypeAttrs)),
         prim("Meta", "field_attrs", Static, None, Some(ReflectFieldAttrs)),
         prim("Meta", "sum_attrs", Static, None, Some(ReflectSumAttrs)),
@@ -702,6 +705,120 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(ReflectDefaultValue),
         ),
+        // Sys (zero-GC system primitives)
+        prim(
+            "Sys::Buf",
+            "raw_alloc",
+            Runtime,
+            Some("lrt_sys_buf_alloc"),
+            Some(SysBufAlloc),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_free",
+            Runtime,
+            Some("lrt_sys_buf_free"),
+            Some(SysBufFree),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_len",
+            Runtime,
+            Some("lrt_sys_buf_len"),
+            Some(SysBufLen),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_get",
+            Runtime,
+            Some("lrt_sys_buf_get"),
+            Some(SysBufGet),
+        ),
+        prim(
+            "Sys::Buf",
+            "raw_set",
+            Runtime,
+            Some("lrt_sys_buf_set"),
+            Some(SysBufSet),
+        ),
+        prim(
+            "Sys::Arena",
+            "raw_new",
+            Runtime,
+            Some("lrt_sys_arena_new"),
+            Some(SysArenaNew),
+        ),
+        prim(
+            "Sys::Arena",
+            "raw_reset",
+            Runtime,
+            Some("lrt_sys_arena_reset"),
+            Some(SysArenaReset),
+        ),
+        prim(
+            "Sys::Arena",
+            "raw_used",
+            Runtime,
+            Some("lrt_sys_arena_used"),
+            Some(SysArenaUsed),
+        ),
+        prim(
+            "Sys::Arena",
+            "raw_cap",
+            Runtime,
+            Some("lrt_sys_arena_cap"),
+            Some(SysArenaCap),
+        ),
+        prim(
+            "Sys::Arena",
+            "raw_free",
+            Runtime,
+            Some("lrt_sys_arena_free"),
+            Some(SysArenaFree),
+        ),
+        prim(
+            "Sys::Io",
+            "raw_write_buf",
+            Runtime,
+            Some("lrt_sys_write_buf"),
+            Some(SysWriteBuf),
+        ),
+        prim(
+            "Sys::Io",
+            "raw_read_buf",
+            Runtime,
+            Some("lrt_sys_read_buf"),
+            Some(SysReadBuf),
+        ),
+        prim(
+            "Sys::Io",
+            "raw_write_byte",
+            Runtime,
+            Some("lrt_sys_write_byte"),
+            Some(SysWriteByte),
+        ),
+        prim(
+            "Sys::Bits",
+            "clz_u32",
+            Runtime,
+            Some("lrt_sys_clz_u32"),
+            Some(SysClzU32),
+        ),
+        prim(
+            "Sys::Bits",
+            "ctz_u32",
+            Runtime,
+            Some("lrt_sys_ctz_u32"),
+            Some(SysCtzU32),
+        ),
+        prim(
+            "Sys::Bits",
+            "popcount_u32",
+            Runtime,
+            Some("lrt_sys_popcount_u32"),
+            Some(SysPopcountU32),
+        ),
+        prim("Sys", "exit", Runtime, Some("lrt_sys_exit"), Some(SysExit)),
     ]
 };
 
@@ -725,6 +842,9 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
         | ("Os", "with_host") => TargetCapability::OsHost,
         ("Io", "with_host") => TargetCapability::Stdin,
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
+        ("Sys::Buf", _) | ("Sys::Arena", _) | ("Sys::Io", _) | ("Sys", "exit") => {
+            TargetCapability::NativeSys
+        }
         _ => TargetCapability::All,
     }
 }
@@ -907,6 +1027,10 @@ pub(super) fn registered_type(
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
         ("Core", "Ctl") => Some("Core::Ctl"),
+        ("Sys", "Buf") => Some("Sys::Buf"),
+        ("Sys", "Arena") => Some("Sys::Arena"),
+        ("Sys", "Bits") => Some("Sys::Bits"),
+        ("Sys", "Io") => Some("Sys::Io"),
         _ => None,
     }
 }

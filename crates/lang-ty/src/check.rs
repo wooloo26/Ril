@@ -438,12 +438,16 @@ pub(super) struct CheckerProofTables<'a> {
     pub(super) exported_type_invariants: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
     pub(super) disjoint_index_pairs: HashSet<(Span, Span)>,
     pub(super) via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
+    pub(super) expr_int_bounds: CowMap<'a, Span, (i128, i128)>,
+    pub(super) param_int_bounds: CowMap<'a, DefinitionId, (i128, i128)>,
 }
 
 impl<'a> CheckerProofTables<'a> {
     fn borrowed(src: &'a ProofTables) -> Self {
         Self {
             narrowings: CowMap::borrowed(&src.narrowings),
+            expr_int_bounds: CowMap::borrowed(&src.expr_int_bounds),
+            param_int_bounds: CowMap::borrowed(&src.param_int_bounds),
             ..Self::default()
         }
     }
@@ -466,6 +470,8 @@ impl<'a> CheckerProofTables<'a> {
             exported_type_invariants: self.exported_type_invariants,
             disjoint_index_pairs: self.disjoint_index_pairs,
             via_non_shared_required: self.via_non_shared_required,
+            expr_int_bounds: self.expr_int_bounds.into_owned(),
+            param_int_bounds: self.param_int_bounds.into_owned(),
         }
     }
 }
@@ -1144,6 +1150,311 @@ impl<'a> Checker<'a> {
                     }
                 }
             },
+        }
+    }
+
+    pub(super) fn flat_layout_info_ty(&mut self, env: &Env, ty: &Ty) -> Option<Option<(u64, u64)>> {
+        let mut active: Vec<DefinitionId> = Vec::new();
+        self.flat_layout_info_ty_inner(env, ty, &mut active)
+    }
+
+    fn flat_fields_layout_ty(
+        &mut self,
+        env: &Env,
+        tys: &[Ty],
+        active: &mut Vec<DefinitionId>,
+    ) -> Option<Option<(u64, u64)>> {
+        let mut size = 0u64;
+        let mut max_align = 1u64;
+        for fty in tys {
+            let Some((fsz, fal)) = self.flat_layout_info_ty_inner(env, fty, active)? else {
+                return Some(None);
+            };
+            max_align = max_align.max(fal);
+            let a = fal.max(1);
+            let Some(aligned) = size.checked_add(a - 1).map(|v| (v / a) * a) else {
+                return Some(None);
+            };
+            let Some(next) = aligned.checked_add(fsz) else {
+                return Some(None);
+            };
+            size = next;
+        }
+        let a = max_align.max(1);
+        let Some(total) = size.checked_add(a - 1).map(|v| (v / a) * a) else {
+            return Some(None);
+        };
+        Some(Some((total, max_align)))
+    }
+
+    fn flat_layout_info_ty_inner(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        active: &mut Vec<DefinitionId>,
+    ) -> Option<Option<(u64, u64)>> {
+        let target = self.normalize(ty);
+        match &target {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
+            Ty::Unit | Ty::Never => Some(Some((0, 1))),
+            Ty::Bool => Some(Some((1, 1))),
+            Ty::F64 => Some(Some((8, 8))),
+            Ty::Literal(lit) => match lit {
+                crate::Value::Bool(_) => Some(Some((1, 1))),
+                crate::Value::Int(n) => {
+                    if let Some(v) = num_traits::ToPrimitive::to_i128(n) {
+                        if (0..=u8::MAX as i128).contains(&v)
+                            || (i8::MIN as i128..=i8::MAX as i128).contains(&v)
+                        {
+                            Some(Some((1, 1)))
+                        } else if (0..=u16::MAX as i128).contains(&v)
+                            || (i16::MIN as i128..=i16::MAX as i128).contains(&v)
+                        {
+                            Some(Some((2, 2)))
+                        } else if (0..=u32::MAX as i128).contains(&v)
+                            || (i32::MIN as i128..=i32::MAX as i128).contains(&v)
+                        {
+                            Some(Some((4, 4)))
+                        } else if (i64::MIN as i128..=i64::MAX as i128).contains(&v)
+                            || (0..=u64::MAX as i128).contains(&v)
+                        {
+                            Some(Some((8, 8)))
+                        } else {
+                            Some(None)
+                        }
+                    } else {
+                        Some(None)
+                    }
+                }
+                _ => Some(None),
+            },
+            Ty::Int
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Map(..)
+            | Ty::Callable(_)
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_) => Some(None),
+            Ty::Refined(base, refs) => {
+                if matches!(base.as_ref(), Ty::Int) {
+                    let mut lo = i128::MIN;
+                    let mut hi = i128::MAX;
+                    let mut bounded = false;
+                    for r in refs {
+                        if let crate::TypeRefinement::IntRange {
+                            lo: rlo,
+                            hi: rhi,
+                            inclusive,
+                        } = r
+                        {
+                            if let Some(crate::BoundExpr::Const(v)) = rlo {
+                                lo = lo.max(*v);
+                                bounded = true;
+                            }
+                            if let Some(crate::BoundExpr::Const(v)) = rhi {
+                                hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
+                                bounded = true;
+                            }
+                        }
+                    }
+                    if !bounded || lo > hi {
+                        return Some(None);
+                    }
+                    return Some(
+                        if (lo >= 0 && hi <= u8::MAX as i128)
+                            || (lo >= i8::MIN as i128 && hi <= i8::MAX as i128)
+                        {
+                            Some((1, 1))
+                        } else if (lo >= 0 && hi <= u16::MAX as i128)
+                            || (lo >= i16::MIN as i128 && hi <= i16::MAX as i128)
+                        {
+                            Some((2, 2))
+                        } else if (lo >= 0 && hi <= u32::MAX as i128)
+                            || (lo >= i32::MIN as i128 && hi <= i32::MAX as i128)
+                        {
+                            Some((4, 4))
+                        } else if (lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+                            || (lo >= 0 && hi <= u64::MAX as i128)
+                        {
+                            Some((8, 8))
+                        } else {
+                            None
+                        },
+                    );
+                }
+                if let Ty::Array(elem) = base.as_ref() {
+                    if elem.mode.mode != lang_syntax::syntax::Mode::Plain || elem.mode.variable {
+                        return Some(None);
+                    }
+                    let cap = refs.iter().find_map(|r| match r {
+                        crate::TypeRefinement::ArrayLen {
+                            lo: Some(crate::BoundExpr::Const(lo)),
+                            hi: Some(crate::BoundExpr::Const(hi)),
+                            inclusive,
+                        } => {
+                            let hi_inc = if *inclusive {
+                                *hi
+                            } else {
+                                hi.saturating_sub(1)
+                            };
+                            (*lo == hi_inc && *lo >= 0)
+                                .then(|| u64::try_from(*lo).ok())
+                                .flatten()
+                        }
+                        _ => None,
+                    });
+                    let Some(cap) = cap else {
+                        return Some(None);
+                    };
+                    let Some((esz, eal)) = self.flat_layout_info_ty_inner(env, &elem.ty, active)?
+                    else {
+                        return Some(None);
+                    };
+                    let a = eal.max(1);
+                    let Some(stride) = esz.checked_add(a - 1).map(|v| (v / a) * a) else {
+                        return Some(None);
+                    };
+                    let Some(total) = stride.checked_mul(cap) else {
+                        return Some(None);
+                    };
+                    return Some(Some((total, eal)));
+                }
+                self.flat_layout_info_ty_inner(env, base, active)
+            }
+            Ty::Array(_) => Some(None),
+            Ty::Tuple(items) => {
+                if items.is_empty() {
+                    return Some(Some((0, 1)));
+                }
+                if items
+                    .iter()
+                    .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                {
+                    return Some(None);
+                }
+                let tys: Vec<Ty> = items.iter().map(|m| m.ty.clone()).collect();
+                self.flat_fields_layout_ty(env, &tys, active)
+            }
+            Ty::Record(fields, open) => {
+                if *open
+                    || fields
+                        .values()
+                        .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                {
+                    return Some(None);
+                }
+                let tys: Vec<Ty> = fields.values().map(|m| m.ty.clone()).collect();
+                self.flat_fields_layout_ty(env, &tys, active)
+            }
+            Ty::Adt(adt) => {
+                if active.contains(&adt.definition) {
+                    return Some(None);
+                }
+                match adt.kind {
+                    super::AdtKind::Nominal => {
+                        if self.hir.unit_constructor(adt.definition) {
+                            return Some(Some((0, 1)));
+                        }
+                        let Some(rep) = self.representation(env, adt) else {
+                            return Some(None);
+                        };
+                        active.push(adt.definition);
+                        let rep_norm = self.normalize(&rep);
+                        let res = match &rep_norm {
+                            Ty::Record(fields, false) => {
+                                if fields.values().any(|m| {
+                                    matches!(
+                                        m.mode.mode,
+                                        lang_syntax::syntax::Mode::Ref
+                                            | lang_syntax::syntax::Mode::Shared
+                                    )
+                                }) {
+                                    Some(None)
+                                } else {
+                                    let tys: Vec<Ty> =
+                                        fields.values().map(|m| m.ty.clone()).collect();
+                                    self.flat_fields_layout_ty(env, &tys, active)
+                                }
+                            }
+                            Ty::Tuple(items) => {
+                                if items.iter().any(|m| {
+                                    matches!(
+                                        m.mode.mode,
+                                        lang_syntax::syntax::Mode::Ref
+                                            | lang_syntax::syntax::Mode::Shared
+                                    )
+                                }) {
+                                    Some(None)
+                                } else {
+                                    let tys: Vec<Ty> = items.iter().map(|m| m.ty.clone()).collect();
+                                    self.flat_fields_layout_ty(env, &tys, active)
+                                }
+                            }
+                            other => self.flat_layout_info_ty_inner(env, other, active),
+                        };
+                        active.pop();
+                        res
+                    }
+                    super::AdtKind::Sum => {
+                        if crate::program::is_pure_tag_sum_def(
+                            self.hir,
+                            &self.imported.type_meta,
+                            adt.definition,
+                        ) {
+                            let n = self
+                                .adts
+                                .sum_variant_payloads
+                                .get(&adt.definition)
+                                .map_or(1, std::collections::BTreeMap::len);
+                            return Some(Some(if n <= 256 { (1, 1) } else { (2, 2) }));
+                        }
+                        let is_option_or_result = matches!(
+                            self.hir.std_type(adt.definition),
+                            Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
+                        );
+                        if !adt.is_let && !is_option_or_result {
+                            return Some(None);
+                        }
+                        let variants = self.sum_variants(adt);
+                        if variants.is_empty() {
+                            return Some(None);
+                        }
+                        active.push(adt.definition);
+                        let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };
+                        let mut max_payload_sz = 0u64;
+                        let mut max_align = tag_sz;
+                        for payloads in variants.values() {
+                            match self.flat_fields_layout_ty(env, payloads, active) {
+                                None => {
+                                    active.pop();
+                                    return None;
+                                }
+                                Some(None) => {
+                                    active.pop();
+                                    return Some(None);
+                                }
+                                Some(Some((psz, pal))) => {
+                                    max_payload_sz = max_payload_sz.max(psz);
+                                    max_align = max_align.max(pal);
+                                }
+                            }
+                        }
+                        active.pop();
+                        let a = max_align.max(1);
+                        let Some(payload_off) = tag_sz.checked_add(a - 1).map(|v| (v / a) * a)
+                        else {
+                            return Some(None);
+                        };
+                        let Some(raw_total) = payload_off.checked_add(max_payload_sz) else {
+                            return Some(None);
+                        };
+                        let Some(total) = raw_total.checked_add(a - 1).map(|v| (v / a) * a) else {
+                            return Some(None);
+                        };
+                        Some(Some((total, max_align)))
+                    }
+                }
+            }
         }
     }
 

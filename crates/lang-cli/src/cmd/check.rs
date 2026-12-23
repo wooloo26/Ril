@@ -19,6 +19,8 @@ pub(crate) struct CheckArgs {
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_name = "native|js/node|js/browser")]
     pub(crate) target: Option<String>,
+    #[arg(long, value_name = "gc|nogc")]
+    pub(crate) runtime: Option<String>,
     #[arg(long)]
     pub(crate) emit_interface: Option<PathBuf>,
     #[arg(long)]
@@ -42,6 +44,10 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         Some(raw) => Some(raw.parse::<lang_source::target::CompileTarget>()?),
         None => None,
     };
+    let runtime_override = match args.runtime.as_deref() {
+        Some(raw) => Some(raw.parse::<lang_source::target::RuntimeProfile>()?),
+        None => None,
+    };
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(args.opt_stack_promote, OptLevel::None, cache_dir);
     let run_once = || -> Result<ExitCode, String> {
@@ -53,6 +59,10 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         if let Some(t) = target_override {
             package.target = t;
         }
+        if let Some(rt) = runtime_override {
+            package.runtime = rt;
+        }
+        package.target.validate_runtime(package.runtime)?;
         let t_load = t0.elapsed();
         let t1 = Instant::now();
         let checked = compiler.check(&package, args.stage);

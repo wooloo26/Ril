@@ -109,7 +109,16 @@ pub fn check_with_imports(
     program: &TypedProgram,
     imports: &ImportedAccess,
 ) -> Result<Analysis, Vec<Diagnostic>> {
-    let (analysis, diagnostics) = check::analyze_with_mode(program, imports, AnalysisMode::Check);
+    check_with_imports_and_runtime(program, imports, lang_source::target::RuntimeProfile::Gc)
+}
+
+pub fn check_with_imports_and_runtime(
+    program: &TypedProgram,
+    imports: &ImportedAccess,
+    runtime: lang_source::target::RuntimeProfile,
+) -> Result<Analysis, Vec<Diagnostic>> {
+    let (analysis, diagnostics) =
+        check::analyze_with_mode_and_runtime(program, imports, AnalysisMode::Check, runtime);
     if diagnostics.is_empty() {
         Ok(analysis)
     } else {
@@ -130,7 +139,21 @@ pub fn check_with_mode_and_imports(
     imports: &ImportedAccess,
     mode: AnalysisMode,
 ) -> (Analysis, Vec<Diagnostic>) {
-    check::analyze_with_mode(program, imports, mode)
+    check_with_mode_and_imports_and_runtime(
+        program,
+        imports,
+        mode,
+        lang_source::target::RuntimeProfile::Gc,
+    )
+}
+
+pub fn check_with_mode_and_imports_and_runtime(
+    program: &TypedProgram,
+    imports: &ImportedAccess,
+    mode: AnalysisMode,
+    runtime: lang_source::target::RuntimeProfile,
+) -> (Analysis, Vec<Diagnostic>) {
+    check::analyze_with_mode_and_runtime(program, imports, mode, runtime)
 }
 
 pub fn horn_rules(program: &TypedProgram) -> Vec<horn::Rule<usize>> {

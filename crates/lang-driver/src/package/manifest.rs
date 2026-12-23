@@ -81,6 +81,7 @@ pub struct PackageManifest {
     pub name: Option<String>,
     pub entry: Option<PathBuf>,
     pub target: Option<lang_source::target::CompileTarget>,
+    pub runtime: Option<lang_source::target::RuntimeProfile>,
     pub js_targets: BTreeMap<String, JsTargetConfig>,
     pub dependencies: BTreeMap<String, PathBuf>,
     pub dev_dependencies: BTreeMap<String, PathBuf>,
@@ -153,6 +154,15 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         .parse::<lang_source::target::CompileTarget>()
                         .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
                     manifest.target = Some(parsed);
+                }
+                "runtime" => {
+                    let raw = toml_lite::unquote_string(value).ok_or_else(|| {
+                        format!("ril.toml:{line_no}: expected string for `package.runtime`")
+                    })?;
+                    let parsed = raw
+                        .parse::<lang_source::target::RuntimeProfile>()
+                        .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
+                    manifest.runtime = Some(parsed);
                 }
                 "stdlib" => match value {
                     "true" => manifest.is_stdlib = true,
@@ -400,6 +410,18 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
         if pkg_name == "std" && !manifest.is_stdlib {
             return Err(
                 "ril.toml: package name `std` is reserved for the standard library".to_owned(),
+            );
+        }
+    }
+    if let Some(runtime) = manifest.runtime {
+        let effective_target = manifest.target.unwrap_or_default();
+        effective_target
+            .validate_runtime(runtime)
+            .map_err(|e| format!("ril.toml: {e}"))?;
+        if runtime.is_nogc() && manifest.test.gc_stress == Some(true) {
+            return Err(
+                "ril.toml: `test.gc_stress = true` cannot be used with `package.runtime = \"nogc\"`"
+                    .to_owned(),
             );
         }
     }

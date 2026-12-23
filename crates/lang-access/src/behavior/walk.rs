@@ -78,9 +78,140 @@ impl<'a> Collector<'a> {
     }
 
     pub(super) fn link_all_in_ctx(&mut self, from: Owner, ctx: &WalkCtx, origin: RuleOrigin) {
+        self.link_in_ctx(from, ctx, BKind::Gc, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Panic, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Abort, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Diverge, origin);
+    }
+
+    pub(super) fn seed_gc(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        cause: WitnessCause,
+        detail: impl Into<String>,
+    ) {
+        let detail = detail.into();
+        self.seed_in_ctx(
+            ctx,
+            BKind::Gc,
+            RuleOrigin {
+                at: Some(span),
+                call: None,
+                cause: Some(cause),
+                detail: Some(detail.clone()),
+                follow_premise: None,
+            },
+        );
+        self.direct_gcs.push(DirectBehaviorSite {
+            span,
+            enclosing_fn: ctx.enclosing_fn,
+            cause,
+            detail: Some(detail),
+            explicit: false,
+        });
+    }
+
+    pub(super) fn expr_fits_machine_int(&self, span: Span) -> bool {
+        self.program
+            .proofs
+            .expr_int_bounds
+            .get(&span)
+            .is_some_and(|&(lo, hi)| {
+                (lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+                    || (lo >= 0 && hi <= u64::MAX as i128)
+            })
+    }
+
+    fn is_const_flat_array_comp(&self, file: FileId, span: Span, source: ExprId) -> bool {
+        let ast = self.ast(file);
+        let const_range = match &ast.expr(source).value {
+            Expr::Range {
+                start: Some(lo_e),
+                end: Some(hi_e),
+                ..
+            } => {
+                matches!(ast.expr(*lo_e).value, Expr::Literal(_))
+                    && matches!(ast.expr(*hi_e).value, Expr::Literal(_))
+            }
+            _ => false,
+        };
+        if !const_range {
+            return false;
+        }
+        let Some(ty) = self.program.types.get(&span) else {
+            return false;
+        };
+        let mut base = ty;
+        while let Ty::Refined(inner, _) = base {
+            base = inner;
+        }
+        match base {
+            Ty::Array(elem) => self.program.is_flat_nogc_layout(&elem.ty) == Some(true),
+            _ => false,
+        }
+    }
+
+    pub(super) fn record_nogc_package_checks(&mut self) {
+        let mut has_main = false;
+        let mut pub_fns = Vec::new();
+        for file in self.program.hir.files() {
+            if self.program.hir.is_embedded_stdlib_file(file.id) {
+                continue;
+            }
+            self.collect_nogc_entry_fns(file.id, &file.ast.items, &mut has_main, &mut pub_fns);
+        }
+        if !has_main {
+            for (def_id, span, name) in pub_fns {
+                self.forbid_checks.push(super::ForbidCheck {
+                    span,
+                    behavior: lang_syntax::syntax::ForbiddenBehavior::Gc,
+                    target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
+                    message: format!(
+                        "public function `{name}` may allocate on the GC heap in a `runtime = \"nogc\"` library package"
+                    ),
+                    is_coercion: false,
+                });
+            }
+        }
+    }
+
+    fn collect_nogc_entry_fns(
+        &mut self,
+        file: FileId,
+        items: &[StmtId],
+        has_main: &mut bool,
+        pub_fns: &mut Vec<(DefinitionId, Span, String)>,
+    ) {
+        for &stmt_id in items {
+            let stmt = self.ast(file).stmt(stmt_id);
+            match &stmt.value.kind {
+                StmtKind::Function(function) if !function.is_meta => {
+                    if let Some(def_id) = self.resolve_def(function.name.span) {
+                        if function.name.value == "main" {
+                            *has_main = true;
+                            self.forbid_checks.push(super::ForbidCheck {
+                                span: function.name.span,
+                                behavior: lang_syntax::syntax::ForbiddenBehavior::Gc,
+                                target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
+                                message: "entrypoint `main` may allocate on the GC heap in a `runtime = \"nogc\"` package".into(),
+                                is_coercion: false,
+                            });
+                        } else if stmt.value.visibility == lang_syntax::syntax::Visibility::Public {
+                            pub_fns.push((
+                                def_id,
+                                function.name.span,
+                                display_def_name(&self.program.hir, def_id),
+                            ));
+                        }
+                    }
+                }
+                StmtKind::Sub { items, .. } => {
+                    self.collect_nogc_entry_fns(file, items, has_main, pub_fns);
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(super) fn walk_items(
@@ -128,6 +259,37 @@ impl<'a> Collector<'a> {
 
         let owner = Owner::Fn(def_id);
 
+        // Record explicit `@no(...)` behavior contracts on this function.
+        if !function.signature.obligations.forbid_behaviors.is_empty() && function.body.is_some() {
+            let fn_name = display_def_name(&self.program.hir, def_id);
+            for (idx, &behavior) in function
+                .signature
+                .obligations
+                .forbid_behaviors
+                .iter()
+                .enumerate()
+            {
+                let span = function
+                    .signature
+                    .obligations
+                    .forbid_behavior_spans
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(function.name.span);
+                self.forbid_checks.push(super::ForbidCheck {
+                    span,
+                    behavior,
+                    target: super::ForbidTarget::Owner(owner),
+                    message: format!(
+                        "function `{fn_name}` declares `@no({})` but may trigger `@{}`",
+                        behavior.as_str(),
+                        behavior.as_str()
+                    ),
+                    is_coercion: false,
+                });
+            }
+        }
+
         // Walk `where` helpers attached to the function first so helper functions are registered.
         self.walk_items(file, &function.helpers, user_file, None, all_fns);
 
@@ -166,10 +328,33 @@ impl<'a> Collector<'a> {
                 if !returns_ffi_error {
                     self.seed(owner, BKind::Panic, mk_origin());
                 }
+                // Foreign FFI marshals GC heap objects if any param/return is non-flat.
+                let needs_gc_marshal = self.program.callables.get(&def_id).is_some_and(|call| {
+                    call.parameters
+                        .iter()
+                        .any(|p| self.program.is_flat_nogc_layout(&p.ty) != Some(true))
+                        || self.program.is_flat_nogc_layout(&call.result) != Some(true)
+                });
+                if needs_gc_marshal {
+                    self.seed(owner, BKind::Gc, mk_origin());
+                }
                 return;
             }
             if let Some(intrinsic) = self.program.hir.intrinsic(def_id) {
                 let name = display_def_name(&self.program.hir, def_id);
+                if Self::intrinsic_may_gc(intrinsic) {
+                    self.seed(
+                        owner,
+                        BKind::Gc,
+                        RuleOrigin {
+                            at: None,
+                            call: Some(name.clone()),
+                            cause: Some(WitnessCause::GcBuiltin),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                }
                 match intrinsic {
                     Intrinsic::Panic => {
                         self.seed(
@@ -333,6 +518,7 @@ impl<'a> Collector<'a> {
                         detail: Some("defer cleanup".into()),
                         follow_premise: Some(0),
                     };
+                    self.link_in_ctx(defer_owner, ctx, BKind::Gc, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Panic, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Abort, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Diverge, defer_origin);
@@ -452,8 +638,46 @@ impl<'a> Collector<'a> {
         }
         let handler_owner = self.callable_owner(ctx, handler.value);
         let handler_key = HandlerKey::from_handler(handler);
+        let handler_span = self.ast(ctx.file).expr(handler.value).span;
+        if handler.is_ctl {
+            self.seed_gc(
+                ctx,
+                with_span,
+                WitnessCause::CtlStack,
+                format!(
+                    "`with ctl {}` handler requires coroutine stack",
+                    handler_key.op
+                ),
+            );
+        }
+        if let Some(op_id) = self.resolve_def(handler.operation.span)
+            && let Some(op_call) = self.program.callables.get(&op_id)
+            && !op_call.forbid_behaviors.is_empty()
+        {
+            let op_name = handler_key.label();
+            let actual_opaque = self.program.types.get(&handler_span);
+            for &behavior in &op_call.forbid_behaviors {
+                let target = if let Some(owner) = handler_owner {
+                    super::ForbidTarget::Owner(owner)
+                } else if matches!(actual_opaque, Some(Ty::Callable(c)) if c.forbids_behavior(behavior))
+                {
+                    continue;
+                } else {
+                    super::ForbidTarget::OpaqueMissing
+                };
+                self.forbid_checks.push(super::ForbidCheck {
+                    span: handler_span,
+                    behavior,
+                    target,
+                    message: format!(
+                        "handler for `{op_name}` must satisfy `@no({})` required by effect declaration",
+                        behavior.as_str()
+                    ),
+                    is_coercion: true,
+                });
+            }
+        }
         if ctx.user_file {
-            let handler_span = self.ast(ctx.file).expr(handler.value).span;
             self.with_sites.push(WithSiteFact {
                 span: with_span,
                 enclosing: ctx.enclosing_fn,
@@ -540,9 +764,20 @@ impl<'a> Collector<'a> {
         let node = self.ast(ctx.file).expr(expr_id);
         let span = node.span;
         match &node.value {
+            Expr::Literal(lit) => {
+                if lit.kind == lang_syntax::syntax::LiteralKind::Int
+                    && !self.expr_fits_machine_int(span)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::BigIntOverflow,
+                        "integer literal exceeds 64-bit machine width (requires BigInt)",
+                    );
+                }
+            }
             Expr::Path(_)
             | Expr::Unit
-            | Expr::Literal(_)
             | Expr::Quote(_)
             | Expr::Meta(_)
             | Expr::MetaBlock { .. }
@@ -554,6 +789,12 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, *inner, all_fns);
                     }
                 }
+                self.seed_gc(
+                    ctx,
+                    span,
+                    WitnessCause::GcAlloc,
+                    "string interpolation allocates on the GC heap",
+                );
             }
             Expr::Block {
                 statements,
@@ -576,9 +817,41 @@ impl<'a> Collector<'a> {
             Expr::Derive { base, body, .. } => {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
+                let is_flat = self
+                    .program
+                    .types
+                    .get(&span)
+                    .and_then(|t| self.program.is_flat_nogc_layout(t))
+                    == Some(true);
+                if !is_flat {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "`derive` on non-flat SharedObject allocates on the GC heap",
+                    );
+                }
             }
-            Expr::Unary { value, .. } => {
+            Expr::Unary { op, value } => {
                 self.walk_expr(ctx, *value, all_fns);
+                if matches!(op.value.as_str(), "-" | "~")
+                    && self
+                        .program
+                        .types
+                        .get(&span)
+                        .is_some_and(|t| t.erased_base() == Ty::Int)
+                    && !self.expr_fits_machine_int(span)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::BigIntOverflow,
+                        format!(
+                            "unary `{}` on `int` not proved within 64-bit bounds (may allocate BigInt)",
+                            op.value
+                        ),
+                    );
+                }
             }
             Expr::Binary { op, left, right } => {
                 let op_str = op.value.as_str();
@@ -651,6 +924,34 @@ impl<'a> Collector<'a> {
                     }
                     _ => {}
                 }
+                if matches!(
+                    op_str,
+                    "+" | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                        | "&"
+                        | "|"
+                        | "^"
+                        | "<<"
+                        | ">>"
+                        | "+="
+                        | "-="
+                        | "*="
+                        | "/="
+                        | "%="
+                ) && left_ty.is_some_and(|t| t.erased_base() == Ty::Int)
+                    && !self.expr_fits_machine_int(span)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::BigIntOverflow,
+                        format!(
+                            "integer `{op_str}` result not proved within 64-bit bounds (may allocate BigInt)"
+                        ),
+                    );
+                }
             }
             Expr::Cast { value, .. } => {
                 self.walk_expr(ctx, *value, all_fns);
@@ -682,6 +983,29 @@ impl<'a> Collector<'a> {
             Expr::Index { base, index, safe } => {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *index, all_fns);
+                let is_slice = matches!(self.ast(ctx.file).expr(*index).value, Expr::Range { .. });
+                if is_slice {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "slicing allocates a new GC array/str/bytes copy",
+                    );
+                } else if *safe
+                    && self
+                        .program
+                        .types
+                        .get(&span)
+                        .and_then(|t| self.program.is_flat_nogc_layout(t))
+                        != Some(true)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "safe index result allocates a non-flat Option on the GC heap",
+                    );
+                }
                 if !*safe && !self.program.proofs.proved_ops.contains(&span) {
                     self.seed_in_ctx(
                         ctx,
@@ -712,6 +1036,20 @@ impl<'a> Collector<'a> {
                 for arg in args {
                     self.walk_expr(ctx, arg.value, all_fns);
                 }
+                if self
+                    .program
+                    .types
+                    .get(&span)
+                    .and_then(|t| self.program.is_flat_nogc_layout(t))
+                    != Some(true)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "constructing non-flat nominal wrapper allocates on the GC heap",
+                    );
+                }
             }
             Expr::Record { fields, spread, .. } => {
                 for field in fields {
@@ -722,10 +1060,58 @@ impl<'a> Collector<'a> {
                 if let Some(spread_id) = spread {
                     self.walk_expr(ctx, *spread_id, all_fns);
                 }
+                if self
+                    .program
+                    .types
+                    .get(&span)
+                    .and_then(|t| self.program.is_flat_nogc_layout(t))
+                    != Some(true)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "constructing non-flat record allocates on the GC heap",
+                    );
+                }
             }
-            Expr::Array(items) | Expr::Tuple(items) => {
+            Expr::Array(items) => {
                 for &item in items {
                     self.walk_expr(ctx, item, all_fns);
+                }
+                if self
+                    .program
+                    .types
+                    .get(&span)
+                    .and_then(|t| self.program.is_flat_nogc_layout(t))
+                    != Some(true)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "constructing dynamic or non-flat array allocates on the GC heap",
+                    );
+                }
+            }
+            Expr::Tuple(items) => {
+                for &item in items {
+                    self.walk_expr(ctx, item, all_fns);
+                }
+                if !items.is_empty()
+                    && self
+                        .program
+                        .types
+                        .get(&span)
+                        .and_then(|t| self.program.is_flat_nogc_layout(t))
+                        != Some(true)
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "constructing non-flat tuple allocates on the GC heap",
+                    );
                 }
             }
             Expr::Map(entries) => {
@@ -733,6 +1119,12 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, k, all_fns);
                     self.walk_expr(ctx, v, all_fns);
                 }
+                self.seed_gc(
+                    ctx,
+                    span,
+                    WitnessCause::GcAlloc,
+                    "constructing map allocates on the GC heap",
+                );
             }
             Expr::If {
                 is_meta,
@@ -805,6 +1197,14 @@ impl<'a> Collector<'a> {
             Expr::ArrayComp { source, body, .. } => {
                 self.walk_expr(ctx, *source, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
+                if !self.is_const_flat_array_comp(ctx.file, span, *source) {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "dynamic or non-flat array comprehension allocates on the GC heap",
+                    );
+                }
             }
             Expr::MapComp {
                 source, key, value, ..
@@ -812,6 +1212,12 @@ impl<'a> Collector<'a> {
                 self.walk_expr(ctx, *source, all_fns);
                 self.walk_expr(ctx, *key, all_fns);
                 self.walk_expr(ctx, *value, all_fns);
+                self.seed_gc(
+                    ctx,
+                    span,
+                    WitnessCause::GcAlloc,
+                    "map comprehension allocates on the GC heap",
+                );
             }
             Expr::RecurJump { args } => {
                 for arg in args {
@@ -870,8 +1276,30 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            Expr::Closure { params, body, .. } => {
+            Expr::Closure {
+                params,
+                obligations,
+                body,
+            } => {
                 let closure_owner = Owner::Closure(span);
+                for (idx, &behavior) in obligations.forbid_behaviors.iter().enumerate() {
+                    let bspan = obligations
+                        .forbid_behavior_spans
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(span);
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span: bspan,
+                        behavior,
+                        target: super::ForbidTarget::Owner(closure_owner),
+                        message: format!(
+                            "closure declares `@no({})` but may trigger `@{}`",
+                            behavior.as_str(),
+                            behavior.as_str()
+                        ),
+                        is_coercion: false,
+                    });
+                }
                 let mut formal_indices = BTreeMap::new();
                 let mut parametric_formals = ctx.parametric_formals.clone();
                 for (idx, param) in params.iter().enumerate() {
@@ -941,6 +1369,12 @@ impl<'a> Collector<'a> {
             } => {
                 self.walk_expr(ctx, *iterable, all_fns);
                 self.walk_expr(ctx, *value, all_fns);
+                self.seed_gc(
+                    ctx,
+                    span,
+                    WitnessCause::GcAlloc,
+                    "mapped composite allocates on the GC heap",
+                );
             }
         }
     }
@@ -1262,6 +1696,76 @@ impl<'a> Collector<'a> {
             }
         }
         ops.into_iter().collect()
+    }
+
+    pub(super) fn intrinsic_may_gc(intrinsic: Intrinsic) -> bool {
+        use Intrinsic::*;
+        !matches!(
+            intrinsic,
+            Len | Panic
+                | UnwindCtl
+                | NumericToF64
+                | MathFloor
+                | MathCeil
+                | MathRound
+                | MathTrunc
+                | MathSqrt
+                | MathPow
+                | MathExp
+                | MathLn
+                | MathSin
+                | MathCos
+                | MathTan
+                | MathAtan2
+                | ArraySwap
+                | ArrayReverse
+                | ArraySort
+                | ProcExit
+                | FfiSameHandle
+                | TimeNowMs
+                | TimeNowNs
+                | TimeSleepMs
+                | ReflectTupleLen
+                | ReflectTypeAttrs
+                | ReflectFieldAttrs
+                | ReflectSumAttrs
+                | ReflectFnAttrs
+                | ReflectEffOps
+                | ReflectEffOpAttrs
+                | ReflectSubFnNames
+                | ReflectSubFnAttrs
+                | ReflectDefaultValue
+                | ReflectTypeKind
+                | ReflectIsSharedObject
+                | ReflectIsLinear
+                | ReflectIsFlat
+                | ReflectSizeOf
+                | ReflectAlignOf
+                | PlatformTargetOs
+                | PlatformTargetArch
+                | PlatformTargetName
+                | TypeName
+                | Fields
+                | SumCases
+                | MetaDispatch
+                | SysBufAlloc
+                | SysBufFree
+                | SysBufLen
+                | SysBufGet
+                | SysBufSet
+                | SysArenaNew
+                | SysArenaReset
+                | SysArenaUsed
+                | SysArenaCap
+                | SysArenaFree
+                | SysWriteBuf
+                | SysReadBuf
+                | SysWriteByte
+                | SysClzU32
+                | SysCtzU32
+                | SysPopcountU32
+                | SysExit
+        )
     }
 }
 

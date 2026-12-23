@@ -682,6 +682,7 @@ impl Checker<'_> {
             open_effects: signature.obligations.open_effects || effect_row.open,
             direct_open_effects: signature.obligations.direct_open_effects
                 || effect_row.direct_open,
+            forbid_behaviors: signature.obligations.forbid_behaviors.clone(),
             state,
             open_state: signature.obligations.open_state,
             preconditions,

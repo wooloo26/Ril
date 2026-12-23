@@ -322,6 +322,7 @@ pub(super) fn unknown_callable() -> Callable {
         effect_infers: Vec::new(),
         open_effects: false,
         direct_open_effects: false,
+        forbid_behaviors: Vec::new(),
         state: Vec::new(),
         open_state: false,
         preconditions: Vec::new(),

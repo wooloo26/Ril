@@ -836,6 +836,62 @@ impl Parser<'_> {
                     obligations.direct_open_effects = true;
                     continue;
                 }
+                if self.text() == "no"
+                    && self.current().tight_left
+                    && self.current().kind == Kind::Ident(IdentKind::Value)
+                {
+                    let no_span = self.bump().span;
+                    if !self.tight("(") {
+                        return Err(self.error(
+                            Code::E0120,
+                            at_span.join(no_span),
+                            "expected '(' after '@no', e.g. '@no(gc)'",
+                        ));
+                    }
+                    self.open("(", ")", Layout::List)?;
+                    let items = self.list(")", |p| {
+                        let tok = p.current();
+                        if tok.kind != Kind::Ident(IdentKind::Value) {
+                            return Err(p.error(
+                                Code::E0120,
+                                tok.span,
+                                "expected behavior name ('gc', 'panic', 'abort', or 'diverge') in '@no(...)'",
+                            ));
+                        }
+                        let text = p.text().to_owned();
+                        let sp = p.bump().span;
+                        let Some(behavior) = crate::syntax::ForbiddenBehavior::from_name(&text)
+                        else {
+                            return Err(p.error(
+                                Code::E0120,
+                                sp,
+                                format!(
+                                    "unknown behavior '{text}' in '@no(...)'; expected 'gc', 'panic', 'abort', or 'diverge'"
+                                ),
+                            ));
+                        };
+                        Ok((behavior, sp))
+                    })?;
+                    if items.is_empty() {
+                        return Err(self.error(
+                            Code::E0120,
+                            at_span.join(self.last),
+                            "empty '@no()' clause; expected one or more of 'gc', 'panic', 'abort', 'diverge'",
+                        ));
+                    }
+                    for (behavior, sp) in items {
+                        if obligations.forbid_behaviors.contains(&behavior) {
+                            return Err(self.error(
+                                Code::E0120,
+                                sp,
+                                format!("duplicate behavior '{}' in '@no(...)'", behavior.as_str()),
+                            ));
+                        }
+                        obligations.forbid_behaviors.push(behavior);
+                        obligations.forbid_behavior_spans.push(sp);
+                    }
+                    continue;
+                }
                 if self.is("(") && self.current().tight_left {
                     self.open("(", ")", Layout::List)?;
                     self.close(")")?;

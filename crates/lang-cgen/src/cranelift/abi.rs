@@ -196,6 +196,62 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .map_err(diagnostic)?;
         Ok((id, text))
     }
+
+    /// Minimal zero-GC `main` wrapper for `runtime = "nogc"` and auto-stripped `@no(gc)` AOT
+    /// binaries: stack-allocates a zeroed 32-byte `NogcRuntime`, skips `lrt_create`/tag/shape
+    /// registration, and links solely against `liblrt_nogc.a` (zero Immix/BigInt/corosensei).
+    pub(super) fn wrapper_nogc(&mut self, entry: FunctionId) -> Result<(FuncId, String)> {
+        let mut context = self.module.make_context();
+        context.func.signature = self.signature(0, Some(types::I32));
+        let id = self
+            .module
+            .declare_function("main", Linkage::Export, &context.func.signature)
+            .map_err(diagnostic)?;
+        let mut scratch = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut scratch);
+        let block = builder.create_block();
+        builder.switch_to_block(block);
+
+        // Stack-allocate 32-byte zeroed `NogcRuntime` (aligned to 8 bytes).
+        let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
+            ir::StackSlotKind::ExplicitSlot,
+            32,
+            3,
+        ));
+        let zero = builder.ins().iconst(types::I64, 0);
+        for off in [0i32, 8, 16, 24] {
+            builder.ins().stack_store(types::I64, zero, slot, off);
+        }
+        let rt = builder.ins().stack_addr(types::I64, slot, 0);
+        let null = builder.ins().iconst(types::I64, TAG_UNIT);
+        let function = self.function_id(entry)?;
+        let value = self
+            .call(&mut builder, function, &[rt, null])
+            .ok_or_else(|| diagnostic("entry has no return value"))?;
+        let exit = self
+            .native(
+                &mut builder,
+                "lrt_nogc_finish",
+                &[rt, value],
+                Some(types::I32),
+            )?
+            .ok_or_else(|| diagnostic("nogc runtime finish must return status"))?;
+        builder.ins().return_(&[exit]);
+        builder.seal_block(block);
+        builder.finalize(self.module.target_config());
+        if cfg!(debug_assertions) {
+            verify_function(&context.func, self.module.isa()).map_err(diagnostic)?;
+        }
+        let text = if self.emit_text {
+            context.func.display().to_string()
+        } else {
+            String::new()
+        };
+        self.module
+            .define_function(id, &mut context)
+            .map_err(diagnostic)?;
+        Ok((id, text))
+    }
 }
 
 pub(super) fn reg(registers: &BTreeMap<Register, Value>, register: Register) -> Result<Value> {

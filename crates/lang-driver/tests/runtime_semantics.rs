@@ -75,7 +75,7 @@ fn main() @io -> () {
         with Log::tag = \-> "outer"
         with Log::emit = \msg -> {
             if msg == "inner:7" {
-                panic("wrong handler")
+                recur @diverge { recur() }
             }
         }
         work(true)

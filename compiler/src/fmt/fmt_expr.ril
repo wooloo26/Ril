@@ -327,6 +327,31 @@ pkg fn print_range_parts(start: ?ExprId, end: ?ExprId, inclusive: bool) @Fmt -> 
     Context::concat(ref parts)
 }
 
+fn print_type_range_bound(id: ExprId) @Fmt -> DocId {
+    let spanned = Arena::expr(Fmt::ast(), id)
+    let doc = print_expr(id)
+    let pdepth = Tokens::paren_depth(Fmt::tokens(), spanned.span, false)
+    if pdepth > 0 {
+        return doc
+    }
+    match spanned.value {
+        Expr::Binary(..) -> Context::concat([Context::text("("), doc, Context::text(")")])
+        _ -> doc
+    }
+}
+
+pkg fn print_type_range_parts(start: ?ExprId, end: ?ExprId, inclusive: bool) @Fmt -> DocId {
+    let mut parts: []DocId = []
+    if let Some(s) = start {
+        Array::push(mut parts, print_type_range_bound(s))
+    }
+    Array::push(mut parts, Context::text(if inclusive { "..=" } else { ".." }))
+    if let Some(e) = end {
+        Array::push(mut parts, print_type_range_bound(e))
+    }
+    Context::concat(ref parts)
+}
+
 fn print_expr_literal(lit: Literal, sp: Span) @Fmt -> DocId {
     match lit.kind {
         LiteralKind::RawString | LiteralKind::RawBytes -> {

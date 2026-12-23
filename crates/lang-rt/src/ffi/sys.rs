@@ -52,4 +52,55 @@ crate::__define_runtime_functions! {
         rt.gc.int_i64(idx)
     }
     fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value { Value::boolean(a == b) }
+    fn lrt_sys_buf_alloc(_rt, count: Value, init: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_alloc(count.0, init.0))
+    }
+    fn lrt_sys_buf_free(_rt, handle: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_free(handle.0))
+    }
+    fn lrt_sys_buf_len(_rt, handle: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_len(handle.0))
+    }
+    fn lrt_sys_buf_get(_rt, handle: Value, idx: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_get(handle.0, idx.0))
+    }
+    fn lrt_sys_buf_set(_rt, handle: Value, idx: Value, val: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_set(handle.0, idx.0, val.0))
+    }
+    fn lrt_sys_arena_new(_rt, cap: Value) -> Value {
+        Value(lang_rt_nogc::sys_arena_new(cap.0))
+    }
+    fn lrt_sys_arena_reset(_rt, handle: Value) -> Value {
+        Value(lang_rt_nogc::sys_arena_reset(handle.0))
+    }
+    fn lrt_sys_arena_used(_rt, handle: Value) -> Value {
+        Value(lang_rt_nogc::sys_arena_used(handle.0))
+    }
+    fn lrt_sys_arena_cap(_rt, handle: Value) -> Value {
+        Value(lang_rt_nogc::sys_arena_cap(handle.0))
+    }
+    fn lrt_sys_arena_free(_rt, handle: Value) -> Value {
+        Value(lang_rt_nogc::sys_arena_free(handle.0))
+    }
+    fn lrt_sys_write_buf(_rt, fd: Value, handle: Value, off: Value, count: Value) -> Value {
+        Value(lang_rt_nogc::sys_write_buf(fd.0, handle.0, off.0, count.0))
+    }
+    fn lrt_sys_read_buf(_rt, fd: Value, handle: Value, off: Value, count: Value) -> Value {
+        Value(lang_rt_nogc::sys_read_buf(fd.0, handle.0, off.0, count.0))
+    }
+    fn lrt_sys_write_byte(_rt, fd: Value, byte: Value) -> Value {
+        Value(lang_rt_nogc::sys_write_byte(fd.0, byte.0))
+    }
+    fn lrt_sys_clz_u32(_rt, val: Value) -> Value {
+        Value(lang_rt_nogc::sys_clz_u32(val.0))
+    }
+    fn lrt_sys_ctz_u32(_rt, val: Value) -> Value {
+        Value(lang_rt_nogc::sys_ctz_u32(val.0))
+    }
+    fn lrt_sys_popcount_u32(_rt, val: Value) -> Value {
+        Value(lang_rt_nogc::sys_popcount_u32(val.0))
+    }
+    fn lrt_sys_exit(_rt, code: Value) -> Value {
+        Value(lang_rt_nogc::sys_exit(code.0))
+    }
 }

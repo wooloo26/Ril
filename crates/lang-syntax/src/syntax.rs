@@ -326,12 +326,43 @@ pub struct Parameter {
     pub default: Option<ExprId>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum ForbiddenBehavior {
+    Gc,
+    Panic,
+    Abort,
+    Diverge,
+}
+
+impl ForbiddenBehavior {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "gc" => Some(Self::Gc),
+            "panic" => Some(Self::Panic),
+            "abort" => Some(Self::Abort),
+            "diverge" => Some(Self::Diverge),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gc => "gc",
+            Self::Panic => "panic",
+            Self::Abort => "abort",
+            Self::Diverge => "diverge",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Obligations {
     pub effects: Vec<Path>,
     pub effect_spans: Vec<Span>,
     pub open_effects: bool,
     pub direct_open_effects: bool,
+    pub forbid_behaviors: Vec<ForbiddenBehavior>,
+    pub forbid_behavior_spans: Vec<Span>,
     pub state: Vec<StateClause>,
     pub open_state: bool,
 }

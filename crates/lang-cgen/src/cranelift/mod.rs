@@ -55,6 +55,9 @@ fn target(pic: bool, opt_level: OptLevel) -> Result<isa::OwnedTargetIsa> {
         .map_err(diagnostic)?;
     flags.set("unwind_info", "true").map_err(diagnostic)?;
     flags
+        .set("probestack_strategy", "inline")
+        .map_err(diagnostic)?;
+    flags
         .set(
             "enable_verifier",
             if cfg!(debug_assertions) {
@@ -86,8 +89,61 @@ pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Resu
             .map_err(diagnostic)?;
     object.unwind_info(!cfg!(target_os = "macos"));
     let mut module = ObjectModule::new(object);
-    MirToClifTranslator::compile(&mut module, program, false)?;
+    let use_nogc = program_uses_nogc_runtime(program);
+    let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc)?;
     module.finish().emit().map_err(diagnostic)
+}
+
+/// Returns `true` when every function reachable from `program.entry` performs zero GC
+/// allocations, zero BigInt/ctl/draft operations, and invokes only symbols provided by
+/// `lang-rt-nogc`, allowing AOT builds to strip Immix GC, `num-bigint`, and `corosensei`.
+pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
+    let fn_may_alloc = liveness::compute_fn_may_alloc(program);
+    let mut visited = vec![false; program.functions.len()];
+    let mut stack = vec![program.entry.0];
+    while let Some(idx) = stack.pop() {
+        let Some(seen) = visited.get_mut(idx) else {
+            return false;
+        };
+        if *seen {
+            continue;
+        }
+        *seen = true;
+        if fn_may_alloc.get(idx).copied().unwrap_or(true) {
+            return false;
+        }
+        let Some(func) = program.functions.get(idx) else {
+            return false;
+        };
+        for block in &func.blocks {
+            for (_, inst) in &block.instructions {
+                match inst {
+                    Instruction::Float(_)
+                    | Instruction::BoxF64(_)
+                    | Instruction::UnboxF64(_)
+                    | Instruction::IntToF64(_)
+                    | Instruction::Integer(_)
+                    | Instruction::Text(_)
+                    | Instruction::Bytes(_)
+                    | Instruction::StaticText(_)
+                    | Instruction::StaticBytes(_) => return false,
+                    Instruction::RuntimeCall { op, .. } if !op.is_nogc_safe() => return false,
+                    _ => {}
+                }
+            }
+            if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
+                match target {
+                    Target::Function(callee)
+                    | Target::FunctionWithEnv {
+                        function: callee, ..
+                    } => stack.push(callee.0),
+                    Target::Runtime(op) if op.is_nogc_safe() => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Deterministic CGU partition mapping each function index to its owning CGU index `0..count`.
@@ -699,7 +755,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         program: &lang_mir::Program,
         emit_text: bool,
     ) -> Result<(FuncId, String, Vec<FuncId>)> {
-        let (entry, ir, functions) = Self::compile_unit(module, program, None, emit_text)?;
+        let (entry, ir, functions) = Self::compile_unit(module, program, None, emit_text, false)?;
         let entry = entry.ok_or_else(|| diagnostic("missing executable entry wrapper"))?;
         Ok((entry, ir, functions))
     }
@@ -710,7 +766,8 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         owners: &[usize],
         cgu: usize,
     ) -> Result<()> {
-        let _ = Self::compile_unit(module, program, Some((owners, cgu)), false)?;
+        let use_nogc = program_uses_nogc_runtime(program);
+        let _ = Self::compile_unit(module, program, Some((owners, cgu)), false, use_nogc)?;
         Ok(())
     }
 
@@ -719,6 +776,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         program: &lang_mir::Program,
         cgu_partition: Option<(&[usize], usize)>,
         emit_text: bool,
+        use_nogc_wrapper: bool,
     ) -> Result<(Option<FuncId>, String, Vec<FuncId>)> {
         let mut compiler = MirToClifTranslator {
             module,
@@ -806,8 +864,11 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             }
         }
         let entry = if cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
-            let (entry, wrapper) =
-                compiler.wrapper(program.entry, &program.tag_names, &program.record_shapes)?;
+            let (entry, wrapper) = if use_nogc_wrapper {
+                compiler.wrapper_nogc(program.entry)?
+            } else {
+                compiler.wrapper(program.entry, &program.tag_names, &program.record_shapes)?
+            };
             if emit_text {
                 use std::fmt::Write as _;
                 writeln!(ir, "\n; executable entry\n{wrapper}").map_err(diagnostic)?;

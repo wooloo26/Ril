@@ -186,7 +186,7 @@ impl RootLayout {
                     inst.visit_reads(|r| {
                         live.insert(r);
                     });
-                    if inst_safepoint_kind(function, inst) != SafepointKind::None {
+                    if inst_safepoint_kind(function, *dst, inst) != SafepointKind::None {
                         scratch.clear();
                         scratch.extend(live.iter().filter_map(|r| reg_to_idx.get(r).copied()));
                         add_clique(&mut adj, &scratch);
@@ -320,8 +320,8 @@ pub(super) fn compute_fn_may_alloc(program: &lang_mir::Program) -> Vec<bool> {
     for (idx, func) in program.functions.iter().enumerate() {
         let mut allocs = false;
         for block in &func.blocks {
-            for (_, inst) in &block.instructions {
-                if inst_safepoint_kind(func, inst) != SafepointKind::None {
+            for (dst, inst) in &block.instructions {
+                if inst_safepoint_kind(func, *dst, inst) != SafepointKind::None {
                     allocs = true;
                 }
             }
@@ -412,7 +412,11 @@ fn target_safepoint_kind(
     }
 }
 
-fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> SafepointKind {
+fn inst_safepoint_kind(
+    function: &lang_mir::Function,
+    dst: Register,
+    inst: &Instruction,
+) -> SafepointKind {
     match inst {
         Instruction::Float(_)
         | Instruction::BoxF64(_)
@@ -424,13 +428,18 @@ fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> Saf
         Instruction::IntBinOp { op, left, right } => {
             let both_small = function.reg_types.get(left.0) == Some(&MirTy::SmallInt)
                 && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
+            let res_small = function.reg_types.get(dst.0) == Some(&MirTy::SmallInt);
             match op {
                 lang_mir::IntBinOp::Eq
                 | lang_mir::IntBinOp::Ne
                 | lang_mir::IntBinOp::Lt
                 | lang_mir::IntBinOp::Le
                 | lang_mir::IntBinOp::Gt
-                | lang_mir::IntBinOp::Ge => SafepointKind::None,
+                | lang_mir::IntBinOp::Ge
+                    if both_small =>
+                {
+                    SafepointKind::None
+                }
                 lang_mir::IntBinOp::BitAnd
                 | lang_mir::IntBinOp::BitOr
                 | lang_mir::IntBinOp::BitXor
@@ -439,6 +448,26 @@ fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> Saf
                     SafepointKind::None
                 }
                 lang_mir::IntBinOp::Add
+                | lang_mir::IntBinOp::Sub
+                | lang_mir::IntBinOp::Mul
+                | lang_mir::IntBinOp::Shl
+                | lang_mir::IntBinOp::Shr
+                    if both_small && res_small =>
+                {
+                    SafepointKind::None
+                }
+                lang_mir::IntBinOp::Div | lang_mir::IntBinOp::Rem
+                    if both_small && res_small && is_nonzero_smallint_const(function, *right) =>
+                {
+                    SafepointKind::None
+                }
+                lang_mir::IntBinOp::Eq
+                | lang_mir::IntBinOp::Ne
+                | lang_mir::IntBinOp::Lt
+                | lang_mir::IntBinOp::Le
+                | lang_mir::IntBinOp::Gt
+                | lang_mir::IntBinOp::Ge
+                | lang_mir::IntBinOp::Add
                 | lang_mir::IntBinOp::Sub
                 | lang_mir::IntBinOp::Mul
                 | lang_mir::IntBinOp::Div
@@ -450,7 +479,15 @@ fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> Saf
                 | lang_mir::IntBinOp::Shr => SafepointKind::Cold,
             }
         }
-        Instruction::IntUnaryOp { .. } => SafepointKind::Cold,
+        Instruction::IntUnaryOp { op, value } => {
+            let arg_small = function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
+            let res_small = function.reg_types.get(dst.0) == Some(&MirTy::SmallInt);
+            match op {
+                lang_mir::IntUnaryOp::BitNot if arg_small => SafepointKind::None,
+                lang_mir::IntUnaryOp::Neg if arg_small && res_small => SafepointKind::None,
+                _ => SafepointKind::Cold,
+            }
+        }
         Instruction::RuntimeCall { op, .. } => {
             if op.may_alloc() {
                 SafepointKind::Hot
@@ -460,6 +497,17 @@ fn inst_safepoint_kind(function: &lang_mir::Function, inst: &Instruction) -> Saf
         }
         _ => SafepointKind::None,
     }
+}
+
+fn is_nonzero_smallint_const(function: &lang_mir::Function, reg: Register) -> bool {
+    for block in &function.blocks {
+        for &(dst, ref inst) in &block.instructions {
+            if dst == reg {
+                return matches!(inst, Instruction::ConstSmallInt(k) if *k != 0);
+            }
+        }
+    }
+    false
 }
 
 struct SafepointLiveness {
@@ -639,7 +687,7 @@ fn compute_safepoint_liveness(
             inst.visit_reads(|r| {
                 live.insert(r);
             });
-            match inst_safepoint_kind(function, inst) {
+            match inst_safepoint_kind(function, *dst, inst) {
                 SafepointKind::Hot => hot_at_safepoint.extend(live.iter().copied()),
                 SafepointKind::Cold => {
                     cold_at_safepoint.extend(live.iter().copied());

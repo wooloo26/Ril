@@ -86,6 +86,19 @@ pub fn format_expanded_signature(
         out.push_str(" @");
         out.push_str(eff);
     }
+    if !callable.forbid_behaviors.is_empty() {
+        let mut ordered = callable.forbid_behaviors.clone();
+        ordered.sort();
+        ordered.dedup();
+        out.push_str(" @no(");
+        for (idx, b) in ordered.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(b.as_str());
+        }
+        out.push(')');
+    }
 
     // State (expand `&mut` and `&^mut` using `Summary` when available!)
     if callable.open_state {
@@ -196,6 +209,7 @@ pub(super) fn build_symbol_fact(
             shared_mut: Vec::new(),
             captures: false,
             effect_ops: Vec::new(),
+            may_gc: Vec::new(),
             may_panic: Vec::new(),
             may_abort: Vec::new(),
             may_diverge: Vec::new(),
@@ -257,15 +271,17 @@ pub(super) fn build_symbol_fact(
 
     let pure = is_pure(callable, &summary);
     let total = is_total(callable, &summary, &behavior);
-    let (may_panic, may_abort, may_diverge) =
+    let (may_gc, may_panic, may_abort, may_diverge) =
         if let Some(w) = analysis.behavior.witnesses.get(&def_id) {
             (
+                convert_witnesses(index, &w.may_gc),
                 convert_witnesses(index, &w.may_panic),
                 convert_witnesses(index, &w.may_abort),
                 convert_witnesses(index, &w.may_diverge),
             )
         } else {
             (
+                default_witness_if(behavior.may_gc),
                 default_witness_if(behavior.may_panic),
                 default_witness_if(behavior.may_abort),
                 default_witness_if(behavior.may_diverge),
@@ -284,6 +300,7 @@ pub(super) fn build_symbol_fact(
         shared_mut: shared_params,
         captures: summary.captures,
         effect_ops: effect_ops.into_iter().collect(),
+        may_gc,
         may_panic,
         may_abort,
         may_diverge,

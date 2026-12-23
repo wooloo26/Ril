@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 lang-abi.workspace = true
+lang-rt-nogc.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 

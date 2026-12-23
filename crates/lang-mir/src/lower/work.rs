@@ -519,12 +519,14 @@ impl<'a> Lowering<'a> {
             ),
         };
         let params: Vec<_> = params.iter().filter(|param| !param.is_meta).collect();
+        let is_defer_thunk = kind_tag == "defer";
         let arity = match body {
             NativeBody::Accessor(_) => 1,
             NativeBody::CtlArmAdapter { .. } => 2,
             NativeBody::Constructor(_, arity)
             | NativeBody::Primitive(_, arity)
             | NativeBody::EffectOp(_, _, arity) => arity,
+            _ if is_defer_thunk => captures.len(),
             _ => params.len(),
         };
         let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
@@ -562,7 +564,11 @@ impl<'a> Lowering<'a> {
         let fail_value = builder.instruction_at(fail, Instruction::Handle(0));
         builder.term_at(fail, Terminator::Return(fail_value));
         builder.traps.push((0, fail));
-        if !captures.is_empty() {
+        if is_defer_thunk {
+            for (id, value) in captures.into_iter().zip(builder.params(entry)) {
+                builder.locals.insert(id, value);
+            }
+        } else if !captures.is_empty() {
             let environment = builder.instruction(Instruction::Environment);
             for (index, id) in captures.into_iter().enumerate() {
                 let index = builder.integer(&index.to_string());
@@ -571,6 +577,59 @@ impl<'a> Lowering<'a> {
             }
         }
         for (param, value) in params.iter().zip(builder.params(entry)) {
+            let param_def = param.def.or_else(|| {
+                let pat = param.pattern?;
+                match &builder.tir().pat(pat).kind {
+                    lang_ty::tir::TirPat::Binding { def, .. } => *def,
+                    _ => None,
+                }
+            });
+            const SMALL_INT_MIN: i128 = -(1i128 << 62);
+            const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+            if let Some(def) = param_def {
+                if let Some(&(lo, hi)) = builder.global.typed.proofs.param_int_bounds.get(&def)
+                    && lo <= hi
+                    && lo >= SMALL_INT_MIN
+                    && hi <= SMALL_INT_MAX
+                    && let Some(slot) = builder.function.reg_types.get_mut(value.0)
+                {
+                    *slot = MirTy::SmallInt;
+                } else if let Some(param_ty) = builder.global.typed.bindings.get(&def) {
+                    let concrete = builder.concrete(param_ty);
+                    if let Ty::Refined(base, refs) = &concrete
+                        && matches!(base.as_ref(), Ty::Int)
+                    {
+                        let mut lo = i128::MIN;
+                        let mut hi = i128::MAX;
+                        let mut bounded = false;
+                        for r in refs {
+                            if let lang_ty::TypeRefinement::IntRange {
+                                lo: rlo,
+                                hi: rhi,
+                                inclusive,
+                            } = r
+                            {
+                                if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
+                                    lo = lo.max(*v);
+                                    bounded = true;
+                                }
+                                if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
+                                    hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
+                                    bounded = true;
+                                }
+                            }
+                        }
+                        if bounded
+                            && lo <= hi
+                            && lo >= SMALL_INT_MIN
+                            && hi <= SMALL_INT_MAX
+                            && let Some(slot) = builder.function.reg_types.get_mut(value.0)
+                        {
+                            *slot = MirTy::SmallInt;
+                        }
+                    }
+                }
+            }
             if let Some(pattern) = param.pattern {
                 builder.bind(pattern, value)?;
             } else if let Some(def) = param.def {

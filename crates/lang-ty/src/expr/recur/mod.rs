@@ -1240,23 +1240,28 @@ impl Checker<'_> {
         body_env.frame.recur_frame = None;
         let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
         let out_ty = self.expr(&mut body_env, body, expected_elem.as_ref());
-        if !env.flags.shadow
-            && let Some(exp) = &expected_elem
+        let final_elem_ty = if let Some(exp) = &expected_elem
             && matches!(self.normalize(exp), Ty::Refined(..) | Ty::Literal(_))
+            && self.fits(&body_env, &out_ty, exp)
         {
-            let body_span = self.ast(env.ctx.file).expr(body).span;
-            self.verify_ty_refinements(
-                &mut body_env,
-                body,
-                exp,
-                body_span,
-                "comprehension element does not satisfy refined type",
-            );
-        }
+            if !env.flags.shadow {
+                let body_span = self.ast(env.ctx.file).expr(body).span;
+                self.verify_ty_refinements(
+                    &mut body_env,
+                    body,
+                    exp,
+                    body_span,
+                    "comprehension element does not satisfy refined type",
+                );
+            }
+            exp.clone()
+        } else {
+            out_ty
+        };
         env.merge_effects_from(&body_env);
         self.proofs.proved_terminating_loops.insert(span);
         self.invalidate_loop_mutations(env, body);
-        Ty::Array(Box::new(crate::Member::plain(out_ty)))
+        Ty::Array(Box::new(crate::Member::plain(final_elem_ty)))
     }
 
     pub(in crate::expr) fn check_map_comp(

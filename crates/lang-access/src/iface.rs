@@ -725,6 +725,12 @@ impl Interface {
                     } else {
                         baseline.domain.subsumes(&export.domain)
                     }
+                    && {
+                        let base_beh = self.behavior.get(name);
+                        let rev_beh = revision.behavior.get(name);
+                        // Adding GC allocation to a previously zero-GC exported function is a breaking change.
+                        base_beh.is_none_or(|b| b.may_gc || rev_beh.is_none_or(|r| !r.may_gc))
+                    }
             });
             if !compatible {
                 let mut diag = Diagnostic::error(

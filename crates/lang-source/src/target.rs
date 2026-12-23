@@ -24,6 +24,61 @@ pub enum CompileTarget {
     JsBrowser,
 }
 
+/// Runtime memory profile for native compilation units (`runtime = "gc" | "nogc"`).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum RuntimeProfile {
+    /// Standard Ril garbage-collected runtime (Immix GC, BigInt, `ctl` coroutines).
+    #[default]
+    Gc,
+    /// Zero-GC system runtime (enforces `@no(gc)` on entrypoints/exports and links `lang-rt-nogc`).
+    NoGc,
+}
+
+impl RuntimeProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gc => "gc",
+            Self::NoGc => "nogc",
+        }
+    }
+
+    pub const fn is_nogc(self) -> bool {
+        matches!(self, Self::NoGc)
+    }
+}
+
+impl fmt::Display for RuntimeProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RuntimeProfile {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "gc" => Ok(Self::Gc),
+            "nogc" => Ok(Self::NoGc),
+            _ => Err(format!(
+                "unknown runtime {text:?} (expected 'gc' or 'nogc')"
+            )),
+        }
+    }
+}
+
 /// Host capability requirement for target-gated standard library primitives.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TargetCapability {
@@ -35,6 +90,8 @@ pub enum TargetCapability {
     SyncSleep,
     /// Requires synchronous standard input (`Io::Input` host bridge).
     Stdin,
+    /// Requires native system runtime capabilities (`std/sys` manual allocation & raw fd I/O).
+    NativeSys,
 }
 
 impl CompileTarget {
@@ -79,7 +136,19 @@ impl CompileTarget {
             TargetCapability::OsHost => self.has_os_host(),
             TargetCapability::SyncSleep => self.has_sync_sleep(),
             TargetCapability::Stdin => self.has_stdin(),
+            TargetCapability::NativeSys => matches!(self, Self::Native),
         }
+    }
+
+    /// Validates that `runtime` is supported on this compilation target.
+    pub fn validate_runtime(self, runtime: RuntimeProfile) -> Result<(), String> {
+        if runtime.is_nogc() && self.is_js() {
+            return Err(format!(
+                "runtime = \"nogc\" is only supported on target = \"native\" (got target = \"{}\")",
+                self.as_str()
+            ));
+        }
+        Ok(())
     }
 
     /// Returns `true` when a `decl <path> { ... }` block applies to this target.

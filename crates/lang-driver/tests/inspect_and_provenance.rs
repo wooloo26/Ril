@@ -274,8 +274,11 @@ fn cross_package_behavior_propagates_via_rili_without_changing_abi_hash() {
     );
     let iface_v1 = compiler.interface(&lib_v1).expect("iface v1");
     assert!(
-        iface_v1.behavior.is_empty(),
-        "total fn omits empty behavior"
+        iface_v1
+            .behavior
+            .values()
+            .all(|b| !b.may_panic && !b.may_abort && !b.may_diverge),
+        "total fn has no panic/abort/diverge behavior"
     );
 
     let mut lib_v2 = VirtualPackage::new(Unit::Lib);

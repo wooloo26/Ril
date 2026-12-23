@@ -367,8 +367,10 @@ impl<R: RootId> Dbm<R> {
         self.in_edges.push(Vec::new());
         self.pot.push(0);
         if is_len {
-            // Axiom: every collection/string/bytes length is >= 0 (`0 - len(p) <= 0`).
+            // Axiom: every collection/string/bytes length is >= 0 (`0 - len(p) <= 0`)
+            // and fits strictly below `i64::MAX` (`len(p) - 0 <= i64::MAX - 1`).
             self.add_le_idx(0, old_n, 0);
+            self.add_le_idx(old_n, 0, i64::MAX as i128 - 1);
         }
         if let Some(parent_atom) = inner_len_parent
             && let Some(parent_idx) = self.ensure_atom(parent_atom)

@@ -132,22 +132,40 @@ impl Checker<'_> {
         }
 
         let mut determined: HashSet<DefinitionId> = HashSet::new();
+        let mut sized_array_determined: HashSet<DefinitionId> = HashSet::new();
         for p in &sig.params {
             if let Some(ty) = p.ty {
-                self.collect_determined_indices(file, ty, &indices, &mut determined);
+                self.collect_determined_indices(
+                    file,
+                    ty,
+                    &indices,
+                    &mut determined,
+                    &mut sized_array_determined,
+                );
             }
             if let Some(name) = &p.name
                 && let Some(pid) = self.resolve(name.span)
                 && let Some(resolved_ty) = self.bindings.get(&pid).cloned()
             {
-                self.collect_determined_indices_ty(env, &resolved_ty, &indices, &mut determined);
+                self.collect_determined_indices_ty(
+                    env,
+                    &resolved_ty,
+                    &indices,
+                    &mut determined,
+                    &mut sized_array_determined,
+                );
             }
         }
 
         for id in indices {
             let uses = counts.get(&id).copied().unwrap_or(0);
             let is_det = determined.contains(&id);
-            if uses < 2 || !is_det {
+            let min_uses = if sized_array_determined.contains(&id) {
+                1
+            } else {
+                2
+            };
+            if uses < min_uses || !is_det {
                 let def = self.hir.definition(id);
                 let name = def.name.value.clone();
                 let span = def.name.span;
@@ -174,14 +192,16 @@ impl Checker<'_> {
         ty_id: syntax::TypeId,
         indices: &[DefinitionId],
         out: &mut HashSet<DefinitionId>,
+        sized_array_out: &mut HashSet<DefinitionId>,
     ) {
         let ast = self.ast(file);
         match &ast.ty(ty_id).value {
             Type::SizedArray { len, elem, .. } => {
                 if let syntax::ArrayLen::Expr(e) = len {
                     self.collect_linear_index_var(file, *e, indices, out);
+                    self.collect_linear_index_var(file, *e, indices, sized_array_out);
                 }
-                self.collect_determined_indices(file, *elem, indices, out);
+                self.collect_determined_indices(file, *elem, indices, out, sized_array_out);
             }
             Type::Named(path) => {
                 if let Some(id) = self.resolve(path.span)
@@ -191,16 +211,16 @@ impl Checker<'_> {
                 }
             }
             Type::Refined(Some(base), _) | Type::Option(base) | Type::Array(_, base) => {
-                self.collect_determined_indices(file, *base, indices, out);
+                self.collect_determined_indices(file, *base, indices, out, sized_array_out);
             }
             Type::Tuple(items) => {
                 for (_, item) in items {
-                    self.collect_determined_indices(file, *item, indices, out);
+                    self.collect_determined_indices(file, *item, indices, out, sized_array_out);
                 }
             }
             Type::Record { fields, .. } => {
                 for f in fields {
-                    self.collect_determined_indices(file, f.ty, indices, out);
+                    self.collect_determined_indices(file, f.ty, indices, out, sized_array_out);
                 }
             }
             _ => {}
@@ -242,6 +262,7 @@ impl Checker<'_> {
         ty: &Ty,
         indices: &[DefinitionId],
         out: &mut HashSet<DefinitionId>,
+        sized_array_out: &mut HashSet<DefinitionId>,
     ) {
         let norm = self.normalize(ty);
         match norm {
@@ -254,6 +275,7 @@ impl Checker<'_> {
                             inclusive: true,
                         } if p1 == p2 && p1.path.is_empty() && indices.contains(&p1.root) => {
                             out.insert(p1.root);
+                            sized_array_out.insert(p1.root);
                         }
                         crate::TypeRefinement::SingletonExpr(crate::BoundExpr::Place(p, _))
                             if p.path.is_empty() && indices.contains(&p.root) =>
@@ -272,17 +294,19 @@ impl Checker<'_> {
                         _ => {}
                     }
                 }
-                self.collect_determined_indices_ty(env, &base, indices, out);
+                self.collect_determined_indices_ty(env, &base, indices, out, sized_array_out);
             }
-            Ty::Array(m) => self.collect_determined_indices_ty(env, &m.ty, indices, out),
+            Ty::Array(m) => {
+                self.collect_determined_indices_ty(env, &m.ty, indices, out, sized_array_out);
+            }
             Ty::Tuple(items) => {
                 for m in items {
-                    self.collect_determined_indices_ty(env, &m.ty, indices, out);
+                    self.collect_determined_indices_ty(env, &m.ty, indices, out, sized_array_out);
                 }
             }
             Ty::Record(fields, _) => {
                 for m in fields.values() {
-                    self.collect_determined_indices_ty(env, &m.ty, indices, out);
+                    self.collect_determined_indices_ty(env, &m.ty, indices, out, sized_array_out);
                 }
             }
             _ => {}

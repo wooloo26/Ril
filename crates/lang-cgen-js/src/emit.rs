@@ -971,6 +971,35 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::TestIndex => "$rt.host.testIndex ? $rt.host.testIndex($rt) : 0n".to_owned(),
         RuntimeOp::FfiSameHandle => format!("$ops.ffiSameHandle($rt, {a0}, {a1})"),
 
+        // Pure portable `std/sys` bitops (native-only Sys ops are gated by TargetCapability::NativeSys)
+        RuntimeOp::SysClzU32 => format!("BigInt(Math.clz32(Number({a0}) >>> 0))"),
+        RuntimeOp::SysCtzU32 => {
+            format!("((x) => x === 0 ? 32n : BigInt(31 - Math.clz32(x & -x)))(Number({a0}) >>> 0)")
+        }
+        RuntimeOp::SysPopcountU32 => {
+            format!(
+                "((x) => {{ x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return BigInt((((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24); }})(Number({a0}) >>> 0)"
+            )
+        }
+        RuntimeOp::SysBufAlloc
+        | RuntimeOp::SysBufFree
+        | RuntimeOp::SysBufLen
+        | RuntimeOp::SysBufGet
+        | RuntimeOp::SysBufSet
+        | RuntimeOp::SysArenaNew
+        | RuntimeOp::SysArenaReset
+        | RuntimeOp::SysArenaUsed
+        | RuntimeOp::SysArenaCap
+        | RuntimeOp::SysArenaFree
+        | RuntimeOp::SysWriteBuf
+        | RuntimeOp::SysReadBuf
+        | RuntimeOp::SysWriteByte
+        | RuntimeOp::SysExit => {
+            format!(
+                "(() => {{ throw new Error('native-only std/sys op {op:?} is unsupported on JS targets'); }})()"
+            )
+        }
+
         // Trampoline ops (handled via emit_trampoline_runtime_cmd in Terminator::Invoke)
         RuntimeOp::CallFnHandler0
         | RuntimeOp::CallFnHandler1

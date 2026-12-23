@@ -227,12 +227,14 @@ impl Compiler {
                     .map_err(|err| failure(format!("{}: {err}", path.display())))
             })
             .collect::<Result<Vec<_>>>()?;
+        let compiled = self.lower_arc(package)?;
+        let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
         if cgu_count <= 1 {
             let object = self.compile_object(package)?;
-            link_objects(std::slice::from_ref(&*object), &links, output)
+            link_objects(std::slice::from_ref(&*object), &links, output, use_nogc)
         } else {
             let objects = self.compile_objects(package, cgu_count)?;
-            link_objects(&objects, &links, output)
+            link_objects(&objects, &links, output, use_nogc)
         }
     }
 
@@ -353,7 +355,12 @@ impl Driver {
     }
 }
 
-pub(crate) fn link_objects(objects: &[Vec<u8>], links: &[PathBuf], output: &Path) -> Result<()> {
+pub(crate) fn link_objects(
+    objects: &[Vec<u8>],
+    links: &[PathBuf],
+    output: &Path,
+    use_nogc: bool,
+) -> Result<()> {
     let tmp = tempfile::tempdir().map_err(failure)?;
     let mut object_paths = Vec::with_capacity(objects.len());
     for (idx, bytes) in objects.iter().enumerate() {
@@ -361,7 +368,11 @@ pub(crate) fn link_objects(objects: &[Vec<u8>], links: &[PathBuf], output: &Path
         fs::write(&object_path, bytes).map_err(failure)?;
         object_paths.push(object_path);
     }
-    let runtime = runtime_archive()?;
+    let runtime = if use_nogc {
+        runtime_nogc_archive()?
+    } else {
+        runtime_archive()?
+    };
     let mut command = if cfg!(target_env = "msvc") && std::env::var_os("CC").is_none() {
         let mut cmd = Command::new("link.exe");
         cmd.arg("/NOLOGO")
@@ -461,6 +472,100 @@ fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
 fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
     use std::os::windows::process::ExitStatusExt as _;
     std::process::ExitStatus::from_raw(code.cast_unsigned())
+}
+
+fn runtime_nogc_archive() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("RIL_RUNTIME_NOGC_ARCHIVE") {
+        return Ok(path.into());
+    }
+    static CACHED_NOGC_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = CACHED_NOGC_ARCHIVE.get() {
+        return Ok(path.clone());
+    }
+    let resolved = resolve_nogc_runtime_archive()?;
+    let _ = CACHED_NOGC_ARCHIVE.set(resolved.clone());
+    Ok(resolved)
+}
+
+fn resolve_nogc_runtime_archive() -> Result<PathBuf> {
+    let archive_name = if cfg!(target_env = "msvc") {
+        "lang_rt_nogc.lib"
+    } else {
+        "liblrt_nogc.a"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(archive_name);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let digest = runtime_nogc_source_digest(&root)?;
+    let cache_dir = root.join("target/rt-cache");
+    let cached = cache_dir.join(format!("{digest}-{archive_name}"));
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    fs::create_dir_all(&cache_dir).map_err(failure)?;
+    let lock_path = cache_dir.join(format!("{digest}.nogc.lock"));
+    let _lock = crate::file_lock::FileLock::acquire(&lock_path).map_err(failure)?;
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let manifest = root.join("runtime/lang-rt-nogc-static/Cargo.toml");
+    let target = root.join("target/rt-nogc-build");
+    let cargo = find_cargo();
+    let build = Command::new(cargo)
+        .args(["build", "--release", "--manifest-path"])
+        .arg(manifest)
+        .arg("--target-dir")
+        .arg(&target)
+        .output()
+        .map_err(failure)?;
+    if !build.status.success() {
+        return Err(failure(format!(
+            "nogc runtime archive build failed\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        )));
+    }
+    let built = target.join("release").join(archive_name);
+    let seq = ARCHIVE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache_dir.join(format!("{digest}.nogc.tmp.{}.{seq}", std::process::id()));
+    fs::copy(&built, &tmp).map_err(failure)?;
+    fs::rename(&tmp, &cached).map_err(failure)?;
+    Ok(cached)
+}
+
+fn runtime_nogc_source_digest(root: &Path) -> Result<String> {
+    use sha2::{Digest as _, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"nogc-");
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update(b"-");
+    hasher.update(std::env::consts::OS.as_bytes());
+    if let Ok(out) = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg("-vV")
+        .output()
+    {
+        hasher.update(&out.stdout);
+    }
+    let mut files = Vec::new();
+    collect_files(&root.join("crates/lang-abi"), &mut files);
+    collect_files(&root.join("crates/lang-rt-nogc"), &mut files);
+    collect_files(&root.join("runtime/lang-rt-nogc-static"), &mut files);
+    files.sort();
+    for path in files {
+        if let Ok(bytes) = fs::read(&path) {
+            hasher.update(path.to_string_lossy().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&bytes);
+        }
+    }
+    let hex = format!("{:x}", hasher.finalize());
+    Ok(hex.chars().take(16).collect())
 }
 
 fn runtime_archive() -> Result<PathBuf> {

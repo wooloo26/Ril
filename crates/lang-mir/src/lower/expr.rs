@@ -17,6 +17,17 @@ impl<'a> Builder<'_, 'a> {
             let zero = self.integer("0");
             value = self.runtime(RuntimeOp::Load, vec![value, zero]);
         }
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+        if depth == 0
+            && let Some(&(lo, hi)) = self.global.typed.proofs.expr_int_bounds.get(&node.span)
+            && lo >= SMALL_INT_MIN
+            && hi <= SMALL_INT_MAX
+            && let Some(slot) = self.function.reg_types.get_mut(value.0)
+            && matches!(*slot, MirTy::Any | MirTy::Int)
+        {
+            *slot = MirTy::SmallInt;
+        }
         Ok(value)
     }
 
@@ -472,7 +483,10 @@ impl<'a> Builder<'_, 'a> {
             TirStmt::Defer(defer_expr) => {
                 let defer_span = self.tir().expr(*defer_expr).span;
                 let captures = self.collect_captures_in_spans(std::iter::once(defer_span));
-                let environment = self.environment(&captures);
+                let capture_args: Vec<Register> = captures
+                    .iter()
+                    .map(|id| self.locals.get(id).copied().unwrap_or_else(|| self.unit()))
+                    .collect();
                 let function = self.global.queue(Work::DeferThunk {
                     expr: *defer_expr,
                     captures,
@@ -481,7 +495,7 @@ impl<'a> Builder<'_, 'a> {
                 });
                 self.scopes.push(ScopeAction::Defer {
                     function,
-                    environment,
+                    capture_args,
                 });
                 Ok(self.unit())
             }

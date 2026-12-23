@@ -5,7 +5,7 @@
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(Mode, Name, StateKind, TypeId)
+use pkg/ast/ids::(ForbiddenBehavior, Mode, Name, StateKind, TypeId)
 use pkg/ast/nodes
 use pkg/ast/nodes::(
     ArrayLen,
@@ -185,7 +185,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             start,
             end,
             inclusive,
-        ) -> FmtExpr::print_range_parts(start, end, inclusive)
+        ) -> FmtExpr::print_type_range_parts(start, end, inclusive)
         TypeNode::SizedArray(
             storage,
             arr_len,
@@ -294,14 +294,47 @@ pkg fn print_refinement_pred(pred: RefinementPred) @Fmt -> DocId {
             end,
             inclusive,
             _,
-        ) -> FmtExpr::print_range_parts(start, end, inclusive)
+        ) -> FmtExpr::print_type_range_parts(start, end, inclusive)
     }
+}
+
+fn print_forbid_behaviors(via items: []ForbiddenBehavior) @Fmt -> DocId {
+    let mut names: []DocId = []
+    let ordered: []ForbiddenBehavior = [
+        ForbiddenBehavior::Gc,
+        ForbiddenBehavior::Panic,
+        ForbiddenBehavior::Abort,
+        ForbiddenBehavior::Diverge,
+    ]
+    recur in(let b, ordered) {
+        if Array::contains(items, b) {
+            if len(ref names) > 0 {
+                Array::push(mut names, Context::text(", "))
+            }
+            let label = match b {
+                ForbiddenBehavior::Gc -> "gc"
+                ForbiddenBehavior::Panic -> "panic"
+                ForbiddenBehavior::Abort -> "abort"
+                ForbiddenBehavior::Diverge -> "diverge"
+            }
+            Array::push(mut names, Context::text(label))
+        }
+    }
+    let mut parts: []DocId = [Context::text("@no(")]
+    recur in(let n, names) {
+        Array::push(mut parts, n)
+    }
+    Array::push(mut parts, Context::text(")"))
+    Context::concat(ref parts)
 }
 
 pkg fn print_obligations(ob: Obligations, method_up_mode: Mode = Mode::Plain) @Fmt -> DocId {
     if ob.open_effects && !ob.direct_open_effects && ob.open_state && len(ob.effects) == 0 &&
         len(ob.state) == 0 {
-        return Context::text("@&")
+        if len(ob.forbid_behaviors) == 0 {
+            return Context::text("@&")
+        }
+        return Context::concat([Context::text("@& "), print_forbid_behaviors(ob.forbid_behaviors)])
     }
     let mut parts: []DocId = []
     recur in(let eff_path, ob.effects) {
@@ -314,6 +347,9 @@ pkg fn print_obligations(ob: Obligations, method_up_mode: Mode = Mode::Plain) @F
     }
     if ob.open_effects {
         push_spaced(mut parts, Context::text("@"))
+    }
+    if len(ob.forbid_behaviors) > 0 {
+        push_spaced(mut parts, print_forbid_behaviors(ob.forbid_behaviors))
     }
     if ob.open_state {
         push_spaced(mut parts, Context::text("&"))
@@ -684,7 +720,7 @@ fn print_sized_array_type(
             start,
             end,
             inclusive,
-        ) -> Array::push(mut parts, FmtExpr::print_range_parts(start, end, inclusive))
+        ) -> Array::push(mut parts, FmtExpr::print_type_range_parts(start, end, inclusive))
         ArrayLen::PatternBinding(name) -> {
             Array::push(mut parts, Context::text("let "))
             Array::push(mut parts, Context::text(name.value))

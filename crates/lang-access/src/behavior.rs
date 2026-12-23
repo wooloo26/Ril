@@ -10,8 +10,11 @@ mod witness;
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::DefinitionId;
-use lang_source::span::{FileId, Span};
-use lang_syntax::syntax::{Handler, Mode};
+use lang_source::{
+    span::{FileId, Span},
+    target::RuntimeProfile,
+};
+use lang_syntax::syntax::{ForbiddenBehavior, Handler, Mode};
 use lang_ty::{Callable, TypedProgram};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +22,8 @@ use crate::{Analysis, Summary, horn};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FieldBehavior {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -29,6 +34,8 @@ pub struct FieldBehavior {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BehaviorSummary {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -45,7 +52,8 @@ pub struct BehaviorSummary {
 
 impl BehaviorSummary {
     pub fn is_empty(&self) -> bool {
-        !self.may_panic
+        !self.may_gc
+            && !self.may_panic
             && !self.may_abort
             && !self.may_diverge
             && self.defer_invoked.is_empty()
@@ -57,6 +65,12 @@ impl BehaviorSummary {
 /// Static cause classification for shortest provenance witness steps.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum WitnessCause {
+    GcAlloc,
+    BigIntOverflow,
+    DynamicClosure,
+    CtlStack,
+    GcBuiltin,
+    StackEscape,
     Panic,
     Assert,
     IndexOob,
@@ -76,6 +90,12 @@ pub enum WitnessCause {
 impl WitnessCause {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::GcAlloc => "gc_alloc",
+            Self::BigIntOverflow => "bigint_overflow",
+            Self::DynamicClosure => "dynamic_closure",
+            Self::CtlStack => "ctl_stack",
+            Self::GcBuiltin => "gc_builtin",
+            Self::StackEscape => "stack_escape",
             Self::Panic => "panic",
             Self::Assert => "assert",
             Self::IndexOob => "index_oob",
@@ -105,9 +125,21 @@ pub struct WitnessStep {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BehaviorWitnesses {
+    pub may_gc: Vec<WitnessStep>,
     pub may_panic: Vec<WitnessStep>,
     pub may_abort: Vec<WitnessStep>,
     pub may_diverge: Vec<WitnessStep>,
+}
+
+/// Violation of an `@no(...)` contract or `runtime = "nogc"` package requirement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForbidViolation {
+    pub span: Span,
+    pub behavior: ForbiddenBehavior,
+    pub message: String,
+    pub witness: Vec<WitnessStep>,
+    /// `true` when passing a callable into a `@no(...)` target (`E0534`); `false` for `E0628`.
+    pub is_coercion: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -167,10 +199,12 @@ pub struct DirectBehaviorSite {
 pub struct BehaviorAnalysis {
     pub summaries: BTreeMap<DefinitionId, BehaviorSummary>,
     pub witnesses: BTreeMap<DefinitionId, BehaviorWitnesses>,
+    pub direct_gcs: Vec<DirectBehaviorSite>,
     pub direct_aborts: Vec<DirectBehaviorSite>,
     pub direct_diverges: Vec<DirectBehaviorSite>,
     pub defer_panics: Vec<DeferPanicSite>,
     pub defer_warnings: Vec<DeferDoublePanicWarning>,
+    pub forbid_violations: Vec<ForbidViolation>,
     pub closures: Vec<ClosureSiteFact>,
     pub with_sites: Vec<WithSiteFact>,
     pub effect_calls: Vec<EffectCallSiteFact>,
@@ -215,9 +249,36 @@ enum Owner {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BKind {
+    Gc,
     Panic,
     Abort,
     Diverge,
+}
+
+impl BKind {
+    fn from_forbidden(b: ForbiddenBehavior) -> Self {
+        match b {
+            ForbiddenBehavior::Gc => Self::Gc,
+            ForbiddenBehavior::Panic => Self::Panic,
+            ForbiddenBehavior::Abort => Self::Abort,
+            ForbiddenBehavior::Diverge => Self::Diverge,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ForbidTarget {
+    Owner(Owner),
+    OpaqueMissing,
+}
+
+#[derive(Clone, Debug)]
+struct ForbidCheck {
+    span: Span,
+    behavior: ForbiddenBehavior,
+    target: ForbidTarget,
+    message: String,
+    is_coercion: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -262,7 +323,12 @@ impl HandlerKey {
     }
 
     fn effect_head(&self) -> &str {
-        let eff = self.op.split("::").next().unwrap_or(&self.op);
+        let eff = self
+            .op
+            .rsplit_once("::")
+            .map_or(self.op.as_str(), |(prefix, _)| {
+                prefix.rsplit("::").next().unwrap_or(prefix)
+            });
         eff.split('<').next().unwrap_or(eff)
     }
 
@@ -332,8 +398,10 @@ struct Collector<'a> {
     call_site_handlers: Vec<CallSiteHandlers>,
     defer_records: Vec<(Span, Option<DefinitionId>, Owner, Owner, bool)>,
     defer_callback_records: Vec<(Span, Option<DefinitionId>, Owner)>,
+    direct_gcs: Vec<DirectBehaviorSite>,
     direct_aborts: Vec<DirectBehaviorSite>,
     direct_diverges: Vec<DirectBehaviorSite>,
+    forbid_checks: Vec<ForbidCheck>,
     closures_meta: Vec<ClosureMeta>,
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
@@ -344,6 +412,15 @@ pub fn analyze(
     program: &TypedProgram,
     analysis: &Analysis,
     imports: &crate::ImportedAccess,
+) -> BehaviorAnalysis {
+    analyze_with_runtime(program, analysis, imports, RuntimeProfile::Gc)
+}
+
+pub fn analyze_with_runtime(
+    program: &TypedProgram,
+    analysis: &Analysis,
+    imports: &crate::ImportedAccess,
+    runtime: RuntimeProfile,
 ) -> BehaviorAnalysis {
     let mut collector = Collector {
         program,
@@ -357,8 +434,10 @@ pub fn analyze(
         call_site_handlers: Vec::new(),
         defer_records: Vec::new(),
         defer_callback_records: Vec::new(),
+        direct_gcs: Vec::new(),
         direct_aborts: Vec::new(),
         direct_diverges: Vec::new(),
+        forbid_checks: Vec::new(),
         closures_meta: Vec::new(),
         with_sites: Vec::new(),
         effect_calls: Vec::new(),
@@ -381,7 +460,12 @@ pub fn analyze(
         collector.walk_items(file.id, &file.ast.items, user_file, filter, &mut all_fns);
     }
 
-    // 3. Tarjan SCC recursion + `defer_effects` interprocedural fixpoint.
+    // 2b. Package-level `runtime = "nogc"` enforcement on entrypoints (Bin) or public exports (Lib).
+    if runtime.is_nogc() {
+        collector.record_nogc_package_checks();
+    }
+
+    // 3. Tarjan SCC recursion + `defer_effects` & cross-function `with` handler fixpoint.
     collector.seed_recursion();
     collector.propagate_defer_effects();
 

@@ -298,6 +298,8 @@ pub struct SymbolFact {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effect_ops: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_gc: Vec<WitnessStepJson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_panic: Vec<WitnessStepJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_abort: Vec<WitnessStepJson>,
@@ -321,6 +323,8 @@ pub enum SiteFact {
         total: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         effect_ops: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        may_gc: Vec<WitnessStepJson>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         may_panic: Vec<WitnessStepJson>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -613,6 +617,7 @@ pub fn build_report(
                     let sort_key = index
                         .span_coords(closure.span)
                         .map_or((usize::MAX, 0, 0), |(f, l, c, _, _)| (f, l, c));
+                    let may_gc = convert_witnesses(&mut index, &closure.witnesses.may_gc);
                     let may_panic = convert_witnesses(&mut index, &closure.witnesses.may_panic);
                     let may_abort = convert_witnesses(&mut index, &closure.witnesses.may_abort);
                     let may_diverge = convert_witnesses(&mut index, &closure.witnesses.may_diverge);
@@ -626,6 +631,7 @@ pub fn build_report(
                             pure,
                             total,
                             effect_ops: closure.effect_ops.clone(),
+                            may_gc,
                             may_panic,
                             may_abort,
                             may_diverge,

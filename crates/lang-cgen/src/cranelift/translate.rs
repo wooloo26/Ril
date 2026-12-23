@@ -219,6 +219,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let both_known_small = function.reg_types.get(left.0)
                             == Some(&MirTy::SmallInt)
                             && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
+                        let result_known_small =
+                            function.reg_types.get(result.0) == Some(&MirTy::SmallInt);
                         let const_rhs = small_consts.get(right).copied();
                         let cold_spills = root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
                         let value = self.emit_int_binop(
@@ -228,6 +230,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             a,
                             b,
                             both_known_small,
+                            result_known_small,
                             const_rhs,
                             root_frame,
                             cold_spills,
@@ -238,12 +241,18 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     }
                     Instruction::IntUnaryOp { op, value } => {
                         let a = reg(&registers, *value)?;
+                        let arg_known_small =
+                            function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
+                        let result_known_small =
+                            function.reg_types.get(result.0) == Some(&MirTy::SmallInt);
                         let cold_spills = root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
                         let out = self.emit_int_unaryop(
                             &mut builder,
                             rt,
                             *op,
                             a,
+                            arg_known_small,
+                            result_known_small,
                             root_frame,
                             cold_spills,
                             &registers,
@@ -527,6 +536,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         a: Value,
         b: Value,
         both_known_small: bool,
+        result_known_small: bool,
         const_rhs: Option<i64>,
         root_frame: Option<ir::StackSlot>,
         cold_spills: &[(Register, i32)],
@@ -563,6 +573,81 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     let t = builder.ins().iconst(types::I64, TAG_TRUE);
                     let f = builder.ins().iconst(types::I64, TAG_FALSE);
                     return Ok(builder.ins().select(cmp, t, f));
+                }
+                IntBinOp::Add if result_known_small => {
+                    let a_even = builder.ins().bxor(a, one);
+                    return Ok(builder.ins().iadd(a_even, b));
+                }
+                IntBinOp::Sub if result_known_small => {
+                    let b_even = builder.ins().bxor(b, one);
+                    return Ok(builder.ins().isub(a, b_even));
+                }
+                IntBinOp::Mul if result_known_small => {
+                    let a_raw = builder.ins().sshr(a, one);
+                    let b_even = builder.ins().bxor(b, one);
+                    let prod_even = builder.ins().imul(a_raw, b_even);
+                    return Ok(builder.ins().bor(prod_even, one));
+                }
+                IntBinOp::Shl if result_known_small => {
+                    let a_raw = builder.ins().sshr(a, one);
+                    let b_raw = builder.ins().sshr(b, one);
+                    let shifted = builder.ins().ishl(a_raw, b_raw);
+                    let sh_even = builder.ins().ishl(shifted, one);
+                    return Ok(builder.ins().bor(sh_even, one));
+                }
+                IntBinOp::Shr if result_known_small => {
+                    let a_raw = builder.ins().sshr(a, one);
+                    let b_raw = builder.ins().sshr(b, one);
+                    let gt63 = builder
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThan, b_raw, 63);
+                    let c63 = builder.ins().iconst(types::I64, 63);
+                    let shift = builder.ins().select(gt63, c63, b_raw);
+                    let r = builder.ins().sshr(a_raw, shift);
+                    let r_even = builder.ins().ishl(r, one);
+                    return Ok(builder.ins().bor(r_even, one));
+                }
+                IntBinOp::Div if result_known_small => {
+                    if let Some(k) = const_rhs.filter(|&k| k != 0) {
+                        if k == 1 {
+                            return Ok(a);
+                        }
+                        let a_raw = builder.ins().sshr_imm_s(a, 1);
+                        let q = if k > 0 && (k & (k - 1)) == 0 {
+                            let shift = i64::from(k.trailing_zeros());
+                            let sign = builder.ins().sshr_imm_s(a_raw, 63);
+                            let bias = builder.ins().band_imm_s(sign, k - 1);
+                            let adj = builder.ins().iadd(a_raw, bias);
+                            builder.ins().sshr_imm_s(adj, shift)
+                        } else {
+                            let b_raw = builder.ins().iconst(types::I64, k);
+                            builder.ins().sdiv(a_raw, b_raw)
+                        };
+                        let q_even = builder.ins().ishl_imm_s(q, 1);
+                        return Ok(builder.ins().bor_imm_s(q_even, 1));
+                    }
+                }
+                IntBinOp::Rem if result_known_small => {
+                    if let Some(k) = const_rhs.filter(|&k| k != 0) {
+                        if k == 1 {
+                            return Ok(builder.ins().iconst(types::I64, 1));
+                        }
+                        let a_raw = builder.ins().sshr_imm_s(a, 1);
+                        let r = if k > 0 && (k & (k - 1)) == 0 {
+                            let shift = i64::from(k.trailing_zeros());
+                            let sign = builder.ins().sshr_imm_s(a_raw, 63);
+                            let bias = builder.ins().band_imm_s(sign, k - 1);
+                            let adj = builder.ins().iadd(a_raw, bias);
+                            let q = builder.ins().sshr_imm_s(adj, shift);
+                            let qk = builder.ins().ishl_imm_s(q, shift);
+                            builder.ins().isub(a_raw, qk)
+                        } else {
+                            let b_raw = builder.ins().iconst(types::I64, k);
+                            builder.ins().srem(a_raw, b_raw)
+                        };
+                        let r_even = builder.ins().ishl_imm_s(r, 1);
+                        return Ok(builder.ins().bor_imm_s(r_even, 1));
+                    }
                 }
                 _ => {}
             }
@@ -786,11 +871,28 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         rt: Value,
         op: IntUnaryOp,
         a: Value,
+        arg_known_small: bool,
+        result_known_small: bool,
         root_frame: Option<ir::StackSlot>,
         cold_spills: &[(Register, i32)],
         registers: &BTreeMap<Register, Value>,
     ) -> Result<Value> {
         let one = builder.ins().iconst(types::I64, 1);
+        if arg_known_small {
+            match op {
+                IntUnaryOp::BitNot => {
+                    let mask = builder.ins().iconst(types::I64, -2);
+                    return Ok(builder.ins().bxor(a, mask));
+                }
+                IntUnaryOp::Neg if result_known_small => {
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    let a_even = builder.ins().bxor(a, one);
+                    let neg_even = builder.ins().isub(zero, a_even);
+                    return Ok(builder.ins().bor(neg_even, one));
+                }
+                _ => {}
+            }
+        }
         let is_small = builder.ins().band(a, one);
 
         let fast_block = builder.create_block();

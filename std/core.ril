@@ -113,7 +113,31 @@ pub type Nat = 0..
 pub type Positive = 1..
 
 -- First-class unsigned 8-bit integer range type (`0 <= n && n <= 255`).
+pub type U8 = 0..=255
+
+-- Alias for unsigned 8-bit byte (`0 <= n && n <= 255`).
 pub type Byte = 0..=255
+
+-- First-class unsigned 16-bit integer range type (`0 <= n && n <= 65535`).
+pub type U16 = 0..=65535
+
+-- First-class unsigned 32-bit integer range type (`0 <= n && n <= 4294967295`).
+pub type U32 = 0..=4294967295
+
+-- First-class unsigned 64-bit integer range type (`0 <= n && n <= 18446744073709551615`).
+pub type U64 = 0..=18446744073709551615
+
+-- First-class signed 8-bit integer range type (`-128 <= n && n <= 127`).
+pub type I8 = -128..=127
+
+-- First-class signed 16-bit integer range type (`-32768 <= n && n <= 32767`).
+pub type I16 = -32768..=32767
+
+-- First-class signed 32-bit integer range type (`-2147483648 <= n && n <= 2147483647`).
+pub type I32 = -2147483648..=2147483647
+
+-- First-class signed 64-bit integer range type (`-9223372036854775808 <= n && n <= 9223372036854775807`).
+pub type I64 = -9223372036854775808..=9223372036854775807
 
 -- First-class Unicode scalar value type (`0..=0xD7FF` or `0xE000..=0x10FFFF`).
 pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=0x10FFFF>
