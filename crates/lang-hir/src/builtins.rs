@@ -407,21 +407,21 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Array", "push", Both, Some("lrt_append"), Some(ArrayPush)),
         prim("Array", "pop", Both, Some("lrt_array_pop"), Some(ArrayPop)),
         prim(
-            "Array",
+            "Array::NoGc",
             "swap",
             Both,
             Some("lrt_array_swap"),
             Some(ArraySwap),
         ),
         prim(
-            "Array",
+            "Array::NoGc",
             "reverse",
             Both,
             Some("lrt_array_reverse"),
             Some(ArrayReverse),
         ),
         prim(
-            "Array",
+            "Array::NoGc",
             "sort",
             Both,
             Some("lrt_array_sort"),
@@ -1223,6 +1223,7 @@ pub(super) fn registered_type(
 
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
+        ("Array", "NoGc") => Some("Array::NoGc"),
         ("Core", "Ctl") => Some("Core::Ctl"),
         ("Numeric", "NoGc") => Some("Numeric::NoGc"),
         ("Sys", "Buf") => Some("Sys::Buf"),

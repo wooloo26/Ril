@@ -1087,13 +1087,37 @@ pub fn query<T>(val: Value, pointer: str) -> new ?T {
     }
 }
 
--- Reports whether `val` is `Json::Null`.
-pub fn is_null(via val: Value) -> bool {
-    match val {
-        Null -> true
-        _ -> false
+-- Zero-GC scalar inspection helpers for `Json::Value`.
+pub sub NoGc {
+    use @no(gc)
+    use std/core::(None, Some)
+
+    -- Reports whether `val` is `Json::Null`.
+    pub fn is_null(via val: Super::Value) -> bool {
+        match val {
+            Super::Value::Null -> true
+            _ -> false
+        }
+    }
+
+    -- Extracts an `int` from `Json::Int`.
+    pub fn as_int(via val: Super::Value) -> new ?int {
+        match val {
+            Super::Value::Int(n) -> Some(n)
+            _ -> None
+        }
+    }
+
+    -- Extracts a `bool` from `Json::Bool`.
+    pub fn as_bool(via val: Super::Value) -> new ?bool {
+        match val {
+            Super::Value::Bool(v) -> Some(v)
+            _ -> None
+        }
     }
 }
+
+pub use NoGc::(as_bool, as_int, is_null)
 
 -- Extracts a `str` from `Json::Str`.
 pub fn as_str(via val: Value) -> new ?str {
@@ -1103,27 +1127,11 @@ pub fn as_str(via val: Value) -> new ?str {
     }
 }
 
--- Extracts an `int` from `Json::Int`.
-pub fn as_int(via val: Value) -> new ?int {
-    match val {
-        Int(n) -> Some(n)
-        _ -> None
-    }
-}
-
 -- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
 pub fn as_f64(via val: Value) -> new ?f64 {
     match val {
         Float(f) -> Some(f)
         Int(n) -> Some(Numeric::to_f64(n))
-        _ -> None
-    }
-}
-
--- Extracts a `bool` from `Json::Bool`.
-pub fn as_bool(via val: Value) -> new ?bool {
-    match val {
-        Bool(v) -> Some(v)
         _ -> None
     }
 }

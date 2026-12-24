@@ -118,7 +118,13 @@ impl TypedProgram {
                 }
                 match adt.kind {
                     AdtKind::Nominal => {
-                        if self.hir.unit_constructor(adt.definition) {
+                        if self.hir.unit_constructor(adt.definition)
+                            || self.hir.is_sys_buffer(adt.definition)
+                            || (self
+                                .hir
+                                .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
+                                && self.hir.definition(adt.definition).name.value == "Region")
+                        {
                             return true;
                         }
                         if adt.is_let {

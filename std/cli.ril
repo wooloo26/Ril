@@ -22,7 +22,7 @@ pub let type Parsed(.{
 })
 
 -- Reports whether boolean flag `name` (without leading `--`) was present in `p`.
-pub fn has_flag(p: Parsed, name: str) -> bool {
+pub fn has_flag(p: Parsed, name: str) @no(gc) -> bool {
     in(name, p.flags)
 }
 

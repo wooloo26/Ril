@@ -9,7 +9,6 @@ use std/core::(
     Nat,
     None,
     Ok,
-    Orderable,
     Ordering,
     SameLen,
     Some,
@@ -19,6 +18,37 @@ use std/core::(
 fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
     if a <= b { a } else { b }
 }
+
+-- Zero-GC in-place array operations and membership query.
+pub sub NoGc {
+    use @no(gc)
+    use std/core
+    use std/core::(InBounds, Orderable)
+
+    -- Swaps the elements at `i` and `j` in `xs` in place.
+    pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
+
+    -- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
+    pub fn reverse<T>(mut xs: [via]T) -> ()
+
+    -- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
+    pub fn sort<T: Orderable>(mut xs: []T) -> ()
+
+    -- Reports whether `xs` contains an element equal to `target`.
+    pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
+        recur 0..Core::len(xs) as i {
+            if xs[i] == target {
+                true
+            } else {
+                recur(i + 1)
+            }
+        } else {
+            false
+        }
+    }
+}
+
+pub use NoGc::(contains, reverse, sort, swap)
 
 -- Appends `item` to the end of `xs` in place.
 pub fn push<T>(mut xs: [via]T, via item: T) -> ()
@@ -36,9 +66,6 @@ pub fn pop_front<T>(mut xs: [via]T) -> new ?T {
         Some(remove(mut xs, 0))
     }
 }
-
--- Swaps the elements at `i` and `j` in `xs` in place.
-pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
 
 -- Inserts `item` at `index` in `xs`, shifting subsequent elements right.
 pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> () {
@@ -112,9 +139,6 @@ pub fn truncate<T>(mut xs: [via]T, new_len |> Nat) -> () {
     }
 }
 
--- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
-pub fn reverse<T>(mut xs: [via]T) -> ()
-
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     let n = Core::len(ref xs)
     let mut done: []bool = repeat(false, n)
@@ -138,9 +162,6 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
         recur(start + 1)
     }
 }
-
--- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
-pub fn sort<T: Orderable>(mut xs: []T) -> ()
 
 -- Sorts `xs` in place using comparator `cmp` (stable O(n log n) merge sort).
 pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
@@ -207,19 +228,6 @@ where
                 order[left + k] = merged[k]
             }
         }
-    }
-}
-
--- Reports whether `xs` contains an element equal to `target`.
-pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
-    recur 0..Core::len(xs) as i {
-        if xs[i] == target {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
     }
 }
 

@@ -311,6 +311,31 @@ impl<'a> Collector<'a> {
                 def.kind,
                 DefinitionKind::Variant(_) | DefinitionKind::Type | DefinitionKind::Sum(_)
             ) {
+                if matches!(def.kind, DefinitionKind::Variant(_))
+                    && !args.is_empty()
+                    && let Some(ty) = self.program.types.get(&call_span)
+                    && self.program.flat_sret_bytes(ty).is_none()
+                {
+                    match self.program.is_flat_nogc_layout(ty) {
+                        Some(true) => {
+                            self.seed_gc_alloc(
+                                ctx,
+                                call_span,
+                                WitnessCause::GcAlloc,
+                                "sum variant exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                            );
+                        }
+                        Some(false) => {
+                            self.seed_gc(
+                                ctx,
+                                call_span,
+                                WitnessCause::GcAlloc,
+                                "constructing non-flat sum variant allocates on the GC heap",
+                            );
+                        }
+                        None => {}
+                    }
+                }
                 return;
             }
         }

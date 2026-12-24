@@ -87,7 +87,7 @@ pub fn run_args(program: str, args: []str) @Runner -> new !<Output, str> {
 }
 
 -- Reports whether `out` completed normally with exit code `0`.
-pub fn is_ok(out: Output) -> bool {
+pub fn is_ok(out: Output) @no(gc) -> bool {
     !out.timed_out && out.signal == None && out.status == 0
 }
 

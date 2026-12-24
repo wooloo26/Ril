@@ -7,6 +7,7 @@ use std/core::(
     None,
     SameLen,
     Some,
+    U8,
     WithinLen,
     len,
 )
@@ -250,27 +251,27 @@ pub fn cursor_str(text: str) -> new Cursor {
 }
 
 -- Returns the current byte offset of `c` (`0 <= pos <= Len<c.data>`).
-pub fn pos(via c: Cursor) -> int |> WithinLen<c.data> {
+pub fn pos(via c: Cursor) @no(gc) -> int |> WithinLen<c.data> {
     c.pos
 }
 
 -- Sets the byte offset of `c` to `offset` (`0 <= offset <= Len<c.data>`).
-pub fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
+pub fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) @no(gc) -> () {
     c.pos = offset
 }
 
 -- Reports whether `c` has reached or passed the end of its underlying byte buffer.
-pub fn is_eof(via c: Cursor) -> bool {
+pub fn is_eof(via c: Cursor) @no(gc) -> bool {
     c.pos >= len(c.data)
 }
 
 -- Returns the number of unread bytes remaining in `c` (`>= 0`).
-pub fn remaining(via c: Cursor) -> int |> Nat {
+pub fn remaining(via c: Cursor) @no(gc) -> int |> Nat {
     len(c.data) - c.pos
 }
 
 -- Peeks the byte at `c.pos` without advancing, returning `None` at EOF.
-pub fn peek(via c: Cursor) -> new ?int {
+pub fn peek(via c: Cursor) @no(gc) -> new ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -281,7 +282,7 @@ pub fn peek(via c: Cursor) -> new ?int {
 }
 
 -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
-pub fn peek_at(via c: Cursor, offset |> Nat) -> new ?int {
+pub fn peek_at(via c: Cursor, offset |> Nat) @no(gc) -> new ?U8 {
     let data = c.data
     let n = len(data)
     if offset < n - c.pos {
@@ -292,7 +293,7 @@ pub fn peek_at(via c: Cursor, offset |> Nat) -> new ?int {
 }
 
 -- Reports whether `c.data` matches `prefix` starting at `c.pos`.
-pub fn peek_matches(via c: Cursor, prefix: bytes) -> bool {
+pub fn peek_matches(via c: Cursor, prefix: bytes) @no(gc) -> bool {
     matches_at(c.data, c.pos, prefix)
 }
 
@@ -307,7 +308,7 @@ pub fn slice_bytes_from(via c: Cursor, start: int) -> bytes {
 }
 
 -- Consumes and returns the byte at `c.pos`, advancing `c.pos` by 1 if not at EOF.
-pub fn next(mut c: Cursor) -> new ?int {
+pub fn next(mut c: Cursor) @no(gc) -> new ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -319,7 +320,7 @@ pub fn next(mut c: Cursor) -> new ?int {
 }
 
 -- Advances `c.pos` by `count` bytes (clamped to `len(c.data)`).
-pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
+pub fn advance(mut c: Cursor, count |> Nat = 1) @no(gc) -> () {
     let limit = len(c.data)
     if count >= limit - c.pos {
         c.pos = limit
@@ -329,7 +330,7 @@ pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
 }
 
 -- Consumes `expected` and returns `true` iff `c.pos` currently holds `expected`.
-pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
+pub fn eat_byte(mut c: Cursor, expected: int) @no(gc) -> bool {
     let data = c.data
     let cur = c.pos
     if cur < len(data) && data[cur] == expected {
@@ -341,7 +342,7 @@ pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
 }
 
 -- Consumes `prefix` and returns `true` iff `c.data` matches `prefix` at `c.pos`.
-pub fn eat(mut c: Cursor, prefix: bytes) -> bool {
+pub fn eat(mut c: Cursor, prefix: bytes) @no(gc) -> bool {
     if matches_at(c.data, c.pos, prefix) {
         c.pos = c.pos + len(prefix)
         true
@@ -372,7 +373,7 @@ pub fn take_while_utf8(mut c: Cursor, via pred: fn(int) @& -> bool) -> str {
 }
 
 -- Advances `c.pos` until reaching `target` (leaving `c.pos` on `target`) or EOF.
-pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
+pub fn skip_until_byte(mut c: Cursor, target: int) @no(gc) -> () {
     let data = c.data
     let n = len(data)
     recur c.pos as cur

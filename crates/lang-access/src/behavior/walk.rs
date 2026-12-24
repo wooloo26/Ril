@@ -1188,9 +1188,14 @@ impl<'a> Collector<'a> {
                         {
                             is_sys_buf_flat_assign = true;
                         }
-                        if !matches!(base_ty, Some(Ty::Map(..)))
-                            && !self.program.proofs.proved_ops.contains(&left_span)
-                        {
+                        if matches!(base_ty.map(|t| t.erased_base()), Some(Ty::Map(..))) {
+                            self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "map index assignment allocates on the GC heap",
+                            );
+                        } else if !self.program.proofs.proved_ops.contains(&left_span) {
                             self.seed_in_ctx(
                                 ctx,
                                 BKind::Panic,
@@ -2256,7 +2261,6 @@ impl<'a> Collector<'a> {
                 | ArraySwap
                 | ArrayReverse
                 | ArraySort
-                | ProcExit
                 | FfiSameHandle
                 | TimeNowMs
                 | TimeNowNs

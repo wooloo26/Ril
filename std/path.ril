@@ -174,7 +174,7 @@ pub fn relative_to(path: str, base: str) -> new ?str {
 }
 
 -- Returns the host platform path separator (`"\\"` on Windows, `"/"` elsewhere).
-pub fn separator() -> str {
+pub fn separator() @no(gc) -> str {
     if Platform::OS == "windows" {
         "\\"
     } else {

@@ -63,35 +63,43 @@ pub fn err<T, E>(via res: !<T, E>) &return(res) -> new ?E {
     }
 }
 
--- Returns the `Ok` payload of `res`, or `fallback` when `res` is `Err(_)`.
---
--- ```ril
--- use std/testing
--- let good: !<int, str> = Ok(42)
--- let bad: !<int, str> = Err("nope")
--- Testing::assert((good |> Results::unwrap_or(0)) == 42)
--- Testing::assert((bad |> Results::unwrap_or(99)) == 99)
--- ```
-pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) &return(res, fallback) -> infer T {
-    match res {
-        Ok(v) -> v
-        Err(_) -> fallback
+-- Zero-GC result unwrapping and unit-result discard helpers.
+pub sub NoGc {
+    use @no(gc)
+    use std/core::(Err, Ok)
+
+    -- Returns the `Ok` payload of `res`, or `fallback` when `res` is `Err(_)`.
+    --
+    -- ```ril
+    -- use std/testing
+    -- let good: !<int, str> = Ok(42)
+    -- let bad: !<int, str> = Err("nope")
+    -- Testing::assert((good |> Results::unwrap_or(0)) == 42)
+    -- Testing::assert((bad |> Results::unwrap_or(99)) == 99)
+    -- ```
+    pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) &return(res, fallback) -> infer T {
+        match res {
+            Ok(v) -> v
+            Err(_) -> fallback
+        }
+    }
+
+    -- Explicitly discards a unit-payload fallible result (useful for best-effort `defer` cleanup).
+    pub fn ignore<E>(via res: !<(), E>) -> () {
+        match res {
+            Ok() -> ()
+            Err(_) -> ()
+        }
     }
 }
+
+pub use NoGc::(ignore, unwrap_or)
 
 -- Returns the `Ok` payload of `res`, or lazily computes `f(e)` when `res` is `Err(e)`.
 pub fn unwrap_or_else<T, E>(via res: !<T, E>, via f: fn(E) @& -> T) &return(res) -> infer T {
     match res {
         Ok(v) -> v
         Err(e) -> f(e)
-    }
-}
-
--- Explicitly discards a unit-payload fallible result (useful for best-effort `defer` cleanup).
-pub fn ignore<E>(via res: !<(), E>) -> () {
-    match res {
-        Ok() -> ()
-        Err(_) -> ()
     }
 }
 

@@ -235,12 +235,12 @@ pub sub Ctl {
     --     "done"
     -- }
     -- ```
-    pub fn unwind<T>(k: T) -> ()
+    pub fn unwind<T>(k: T) @no(gc) -> ()
 }
 
 -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
 -- with `E0831`) and never completes normally.
-pub fn panic(message: str) -> never
+pub fn panic(message: str) @no(gc) -> never
 
 -- Integer range traversal combinators implemented via tail-recursive `recur`.
 pub sub Range {

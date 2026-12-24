@@ -270,7 +270,7 @@ pub fn temp_dir(prefix: str = "tmp-") @io -> new !<TempDir, str> {
 }
 
 -- Observes the path of a linear `TempDir` without consuming it.
-pub fn temp_dir_path(ref d: TempDir) -> str {
+pub fn temp_dir_path(ref d: TempDir) @no(gc) -> str {
     d._
 }
 
@@ -287,7 +287,7 @@ pub fn cleanup_temp_dir(d: TempDir) @io -> () {
 }
 
 -- Consumes `d` without deleting the directory and returns its path.
-pub fn keep_temp_dir(d: TempDir) -> str {
+pub fn keep_temp_dir(d: TempDir) @no(gc) -> str {
     let TempDir::(path) = d
     path
 }

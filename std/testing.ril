@@ -56,7 +56,7 @@ pub meta fn timeout_ms(ms: int) -> TimeoutMs {
 }
 
 -- Unconditionally fails the current test with `msg`.
-pub fn fail(msg: str) -> never {
+pub fn fail(msg: str) @no(gc) -> never {
     panic(msg)
 }
 

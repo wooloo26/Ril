@@ -88,36 +88,44 @@ pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     Set::(m)
 }
 
--- Reports whether every element of `a` is contained in `b`.
-pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
-    if len(a) > len(b) {
-        return false
-    }
-    recur in(let k, a) {
-        if !in(k, b) {
+-- Zero-GC read-only set relation queries.
+pub sub NoGc {
+    use @no(gc)
+    use std/core::(Set, len)
+
+    -- Reports whether every element of `a` is contained in `b`.
+    pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
+        if len(a) > len(b) {
             return false
         }
+        recur in(let k, a) {
+            if !in(k, b) {
+                return false
+            }
+        }
+        true
     }
-    true
-}
 
-fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
-    recur in(let k, small) {
-        if in(k, big) {
-            return false
+    fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
+        recur in(let k, small) {
+            if in(k, big) {
+                return false
+            }
+        }
+        true
+    }
+
+    -- Reports whether `a` and `b` share no elements.
+    pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
+        if len(a) <= len(b) {
+            none_in(a, b)
+        } else {
+            none_in(b, a)
         }
     }
-    true
 }
 
--- Reports whether `a` and `b` share no elements.
-pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
-    if len(a) <= len(b) {
-        none_in(a, b)
-    } else {
-        none_in(b, a)
-    }
-}
+pub use NoGc::(is_disjoint, is_subset)
 
 -- Returns a new `Set<T>` containing only elements for which `pred` returns `true`.
 pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> new Set<T> {

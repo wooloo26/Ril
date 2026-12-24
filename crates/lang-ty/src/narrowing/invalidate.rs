@@ -549,7 +549,10 @@ impl Checker<'_> {
     }
 
     pub(crate) fn is_length_preserving_callee(&self, id: DefinitionId) -> bool {
-        if matches!(self.hir.intrinsic(id), Some(Intrinsic::ArraySwap)) {
+        if matches!(
+            self.hir.intrinsic(id),
+            Some(Intrinsic::ArraySwap | Intrinsic::ArrayReverse | Intrinsic::ArraySort)
+        ) {
             return true;
         }
         let def = self.hir.definition(id);
@@ -557,7 +560,7 @@ impl Checker<'_> {
             return false;
         }
         match self.hir.primitive_module(id) {
-            Some("Array") => matches!(
+            Some("Array" | "Array::NoGc") => matches!(
                 def.name.value.as_str(),
                 "sort" | "sort_by" | "reverse" | "with_pair_mut"
             ),
