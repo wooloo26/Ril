@@ -573,14 +573,14 @@ use std/sys
 use std/time
 
 eff MotorBus {
-    fn stamp(cmd |> I32) -> |> Size
+    fn stamp(cmd |> I32) -> |> U62
 }
 
-fn control_step(cmd |> I32) @MotorBus @no(Eff::Runtime) -> |> Size {
+fn control_step(cmd |> I32) @MotorBus @no(Eff::Runtime) -> |> U62 {
     MotorBus::stamp(cmd)
 }
 
-fn hw_stamp(cmd |> I32) @Time::Clock @no(Eff::Runtime) -> |> Size {
+fn hw_stamp(cmd |> I32) @Time::Clock @no(Eff::Runtime) -> |> U62 {
     let t0 = Time::now_ns()
     let dt = Time::elapsed_ns(t0)
     if cmd > 0 && dt <= 1000000000000 { dt + 42 } else { 0 }
@@ -634,15 +634,15 @@ fn c_target_sys_buf_flat_record_ring_buffer() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-let type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> Size })
+let type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
 
 fn push_imu(
     mut ring: Sys::Buffer<ImuSample>,
-    idx |> Size,
+    idx |> U62,
     ax: f64,
     ay: f64,
     az: f64,
-    ts |> Size,
+    ts |> U62,
 ) @no(Eff::Runtime) -> ()
     where idx < len(ring) {
     ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
@@ -911,7 +911,7 @@ int main(void) {
     // Verify OS host ops are rejected when `freestanding: true`.
     let os_source = r#"
 use std/time
-pub fn bad_tick() @io @no(Eff::Runtime) -> |> Size {
+pub fn bad_tick() @io @no(Eff::Runtime) -> |> U62 {
     Time::with_clock_host(\-> Time::now_ns())
 }
 "#;

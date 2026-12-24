@@ -138,7 +138,7 @@ impl Checker<'_> {
                     Type::Refined(..) | Type::SizedArray { .. } | Type::Range { .. }
                 ) =>
             {
-                // Named refined aliases such as `<U8>` or `<Sys::Size>` must match the full
+                // Named refined aliases such as `<U8>` or `<U62>` must match the full
                 // refined target rather than stripping `target` down to its unrefined base `int`.
                 if let Type::Named(path) = pat_kind
                     && path

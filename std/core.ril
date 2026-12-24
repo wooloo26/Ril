@@ -134,6 +134,10 @@ pub type U16 = 0..=65535
 -- First-class unsigned 32-bit integer range type (`0 <= n && n <= 4294967295`).
 pub type U32 = 0..=4294967295
 
+-- First-class unsigned 62-bit integer range type (`0 <= n && n <= 4611686018427387903`),
+-- the exact non-negative domain of Ril's unboxed 63-bit machine `SmallInt`.
+pub type U62 = 0..=4611686018427387903
+
 -- First-class unsigned 64-bit integer range type (`0 <= n && n <= 18446744073709551615`).
 pub type U64 = 0..=18446744073709551615
 
@@ -148,9 +152,6 @@ pub type I32 = -2147483648..=2147483647
 
 -- First-class signed 64-bit integer range type (`-9223372036854775808 <= n && n <= 9223372036854775807`).
 pub type I64 = -9223372036854775808..=9223372036854775807
-
--- Non-negative index, byte count, or monotonic timestamp fitting in a 63-bit machine `SmallInt`.
-pub type Size = 0..=4611686018427387903
 
 -- First-class Unicode scalar value type (`0..=0xD7FF` or `0xE000..=0x10FFFF`).
 pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=0x10FFFF>

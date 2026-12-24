@@ -7,6 +7,8 @@ use std/core::(
     I64,
 )
 
+pkg use std/core::U62
+
 -- Error returned when a manual zero-GC allocation fails.
 pub type AllocErr {
     -- The host allocator could not satisfy the request.
@@ -33,10 +35,9 @@ pub let type IoErr {
     OsError(I32)
 }
 
--- Non-negative index or byte count fitting in a 63-bit machine `SmallInt`,
--- and must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
+-- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Release buffers with `Sys::Buf::free` (typically via `defer Sys::Buf::free(buf)`).
-pub use std/core::(Buffer, Size)
+pub use std/core::Buffer
 
 -- Standard input file descriptor (`0`).
 pub meta let STDIN_FD: int = 0
@@ -89,7 +90,7 @@ pub sub Buf @no(Eff::Runtime) {
                                             ((Meta::type_kind<F>(<F>) ==
                                                 Meta::TypeKind::Primitive &&
                                                 (Meta::size_of<F>(<F>) <= 4 || <F> == <f64> ||
-                                                    <F> == <Super::Size>)) ||
+                                                    <F> == <Super::U62>)) ||
                                                 (Meta::type_kind<F>(<F>) == Meta::TypeKind::Sum &&
                                                     Meta::size_of<F>(<F>) <= 4) ||
                                                 <F> == <()>)
@@ -113,7 +114,7 @@ pub sub Buf @no(Eff::Runtime) {
     pub type ElemTarget = \T ->
         if (Meta::is_flat<T>(<T>) &&
             ((Meta::type_kind<T>(<T>) == Meta::TypeKind::Primitive &&
-                (Meta::size_of<T>(<T>) <= 4 || <T> == <f64> || <T> == <Super::Size>)) ||
+                (Meta::size_of<T>(<T>) <= 4 || <T> == <f64> || <T> == <Super::U62>)) ||
                 (Meta::type_kind<T>(<T>) == Meta::TypeKind::Sum && Meta::size_of<T>(<T>) <= 4) ||
                 <T> == <()>)) ||
             is_flat_record_ty<T>() {
@@ -125,32 +126,32 @@ pub sub Buf @no(Eff::Runtime) {
             )
         }
 
-    fn raw_alloc<T>(count |> Super::Size, init: T, spec |> 1..=1088) -> |> I64
-    fn raw_alloc_f64(count |> Super::Size, init: f64) -> |> I64
-    fn raw_from_handle<T>(handle |> I64, count |> Super::Size) -> Super::Buffer<T> |> LenEq<count>
+    fn raw_alloc<T>(count |> Super::U62, init: T, spec |> 1..=1088) -> |> I64
+    fn raw_alloc_f64(count |> Super::U62, init: f64) -> |> I64
+    fn raw_from_handle<T>(handle |> I64, count |> Super::U62) -> Super::Buffer<T> |> LenEq<count>
     fn raw_free(handle |> I64) -> ()
-    fn raw_get<T>(handle |> I64, idx |> Super::Size) -> T
-    fn raw_set<T>(handle |> I64, idx |> Super::Size, val: T) -> ()
-    fn raw_get_f64(handle |> I64, idx |> Super::Size) -> f64
-    fn raw_set_f64(handle |> I64, idx |> Super::Size, val: f64) -> ()
+    fn raw_get<T>(handle |> I64, idx |> Super::U62) -> T
+    fn raw_set<T>(handle |> I64, idx |> Super::U62, val: T) -> ()
+    fn raw_get_f64(handle |> I64, idx |> Super::U62) -> f64
+    fn raw_set_f64(handle |> I64, idx |> Super::U62, val: f64) -> ()
     fn raw_fill<T>(handle |> I64, val: T) -> ()
     fn raw_fill_f64(handle |> I64, val: f64) -> ()
     fn raw_copy_from(
         dst |> I64,
-        dst_off |> Super::Size,
+        dst_off |> Super::U62,
         src |> I64,
-        src_off |> Super::Size,
-        count |> Super::Size,
+        src_off |> Super::U62,
+        count |> Super::U62,
     ) -> bool
     fn raw_copy_within(
         handle |> I64,
-        src_off |> Super::Size,
-        dst_off |> Super::Size,
-        count |> Super::Size,
+        src_off |> Super::U62,
+        dst_off |> Super::U62,
+        count |> Super::U62,
     ) -> bool
     fn raw_equal(a |> I64, b |> I64) -> bool
-    fn raw_resize<T>(handle |> I64, new_len |> Super::Size, fill_val: T) -> bool
-    fn raw_resize_f64(handle |> I64, new_len |> Super::Size, fill_val: f64) -> bool
+    fn raw_resize<T>(handle |> I64, new_len |> Super::U62, fill_val: T) -> bool
+    fn raw_resize_f64(handle |> I64, new_len |> Super::U62, fill_val: f64) -> bool
 
     meta fn flat_record_field_count<T>() -> |> 0..=64 {
         meta match <T> {
@@ -180,7 +181,7 @@ pub sub Buf @no(Eff::Runtime) {
         }
     }
 
-    fn raw_alloc_elem<T>(n |> Super::Size, init: T) -> |> I64 {
+    fn raw_alloc_elem<T>(n |> Super::U62, init: T) -> |> I64 {
         meta match <T> {
             <f64> -> raw_alloc_f64(n, init)
             _ -> raw_alloc(n, init, meta elem_spec<T>())
@@ -189,7 +190,7 @@ pub sub Buf @no(Eff::Runtime) {
 
     -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
     pub fn alloc<T |> ElemTarget>(
-        n |> Super::Size,
+        n |> Super::U62,
         init: T,
     ) -> new !<Super::Buffer<T>, Super::AllocErr> |> LenEq<n> {
         if n == 0 {
@@ -222,7 +223,7 @@ pub sub Buf @no(Eff::Runtime) {
     }
 
     -- Writes `val` to element `idx` of `buf`. Returns `true` if `idx` was in bounds.
-    pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::Size, val: T) -> bool {
+    pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::U62, val: T) -> bool {
         if idx >= len(ref buf) {
             return false
         }
@@ -242,10 +243,10 @@ pub sub Buf @no(Eff::Runtime) {
     -- Returns `false` without mutating `dst` if either range is out of bounds.
     pub fn copy_from<T>(
         mut dst: Super::Buffer<T>,
-        dst_off |> Super::Size,
+        dst_off |> Super::U62,
         ref src: Super::Buffer<T>,
-        src_off |> Super::Size,
-        count |> Super::Size,
+        src_off |> Super::U62,
+        count |> Super::U62,
     ) -> bool {
         raw_copy_from(dst._, dst_off, src._, src_off, count)
     }
@@ -254,9 +255,9 @@ pub sub Buf @no(Eff::Runtime) {
     -- Returns `false` without mutating `buf` if either range is out of bounds.
     pub fn copy_within<T>(
         mut buf: Super::Buffer<T>,
-        src_off |> Super::Size,
-        dst_off |> Super::Size,
-        count |> Super::Size,
+        src_off |> Super::U62,
+        dst_off |> Super::U62,
+        count |> Super::U62,
     ) -> bool {
         raw_copy_within(buf._, src_off, dst_off, count)
     }
@@ -270,7 +271,7 @@ pub sub Buf @no(Eff::Runtime) {
     -- Returns `false` leaving `buf` unchanged when `new_len == 0` or the host allocator fails.
     pub fn resize<T>(
         mut buf: Super::Buffer<T>,
-        new_len |> Super::Size,
+        new_len |> Super::U62,
         fill_val: T,
     ) -> bool {
         if new_len == 0 {
@@ -616,8 +617,8 @@ pub sub Fmt @no(all) {
     -- Returns the parsed `U32` value (`0..=4294967295`), or `-1` if empty, non-digit, or overflowing.
     pub fn parse_u32<B: ByteSeq>(
         via buf: B,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) -> |> -1..=4294967295 {
         let total = len(buf)
         if count == 0 || off >= total {
@@ -695,14 +696,14 @@ pub sub Io @no(Eff::Runtime) {
     fn raw_write_buf(
         fd |> I32,
         handle |> I64,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) @io -> |> I64
     fn raw_read_buf(
         fd |> I32,
         handle |> I64,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) @io -> |> I64
     fn raw_fd_open(path_handle |> I64, flags |> I32, mode |> U32) @io -> |> I32
     fn raw_fd_close(fd |> I32) @io -> |> I32
@@ -736,8 +737,8 @@ pub sub Io @no(Eff::Runtime) {
     pub fn write_fd(
         ref fd: Fd,
         ref buf: Super::Buffer<U8>,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) @io -> |> I64 {
         raw_write_buf(fd._, buf._, off, count)
     }
@@ -747,8 +748,8 @@ pub sub Io @no(Eff::Runtime) {
     pub fn read_fd(
         ref fd: Fd,
         mut buf: Super::Buffer<U8>,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) @io -> |> I64 {
         raw_read_buf(fd._, buf._, off, count)
     }
@@ -777,8 +778,8 @@ pub sub Io @no(Eff::Runtime) {
     pub fn write_buf(
         fd |> I32,
         ref buf: Super::Buffer<U8>,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) @io -> |> I64 {
         raw_write_buf(fd, buf._, off, count)
     }
@@ -788,8 +789,8 @@ pub sub Io @no(Eff::Runtime) {
     pub fn read_buf(
         fd |> I32,
         mut buf: Super::Buffer<U8>,
-        off |> Super::Size,
-        count |> Super::Size,
+        off |> Super::U62,
+        count |> Super::U62,
     ) @io -> |> I64 {
         raw_read_buf(fd, buf._, off, count)
     }

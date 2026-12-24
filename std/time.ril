@@ -1,23 +1,23 @@
 -- Standard Time module: capability-based monotonic clock (`Time::Clock`) and sleep (`Time::Sleep`).
--- Unifies GC, `@no(gc)`, `--target c`, and freestanding targets via bounded `Core::Size` timestamps.
+-- Unifies GC, `@no(gc)`, `--target c`, and freestanding targets via bounded `Core::U62` timestamps.
 
-use std/core::Size
+use std/core::U62
 
-fn now_ms_raw() @io -> |> Size
+fn now_ms_raw() @io -> |> U62
 
-fn now_ns_raw() @io -> |> Size
+fn now_ns_raw() @io -> |> U62
 
-fn sleep_ms_raw(ms |> Size) @io -> ()
+fn sleep_ms_raw(ms |> U62) @io -> ()
 
 -- Monotonic clock capability effect.
 pub eff Clock {
-    fn now_ms() -> |> Size
-    fn now_ns() -> |> Size
+    fn now_ms() -> |> U62
+    fn now_ns() -> |> U62
 }
 
 -- Thread sleep capability effect.
 pub eff Sleep {
-    fn sleep_ms(ms |> Size) -> ()
+    fn sleep_ms(ms |> U62) -> ()
 }
 
 -- Composite clock and sleep capability effect.
@@ -27,17 +27,17 @@ pub eff Timer {
 }
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ms() @Clock -> |> Size {
+pub fn now_ms() @Clock -> |> U62 {
     Clock::now_ms()
 }
 
 -- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ns() @Clock -> |> Size {
+pub fn now_ns() @Clock -> |> U62 {
     Clock::now_ns()
 }
 
 -- Blocks the current thread for at least `ms` milliseconds (`@Time::Sleep`).
-pub fn sleep_ms(ms |> Size) @Sleep -> () {
+pub fn sleep_ms(ms |> U62) @Sleep -> () {
     Sleep::sleep_ms(ms)
 }
 
@@ -48,7 +48,7 @@ pub fn sleep_s(s |> 0..=4611686018427387) @Sleep -> () {
 }
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ms(since_ms |> Size) @Clock -> |> Size {
+pub fn elapsed_ms(since_ms |> U62) @Clock -> |> U62 {
     let now = Clock::now_ms()
     if now <= since_ms {
         0
@@ -58,7 +58,7 @@ pub fn elapsed_ms(since_ms |> Size) @Clock -> |> Size {
 }
 
 -- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ns(since_ns |> Size) @Clock -> |> Size {
+pub fn elapsed_ns(since_ns |> U62) @Clock -> |> U62 {
     let now = Clock::now_ns()
     if now <= since_ns {
         0
@@ -77,14 +77,14 @@ pub fn elapsed_ns(since_ns |> Size) @Clock -> |> Size {
 --     Testing::assert(value == 42 && dt >= 0)
 -- }
 -- ```
-pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, Size) {
+pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, U62) {
     let start = Clock::now_ms()
     let out = action()
     (out, elapsed_ms(start))
 }
 
 -- Executes `action` and returns `(result, elapsed_ns)` (`@Time::Clock`).
-pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, Size) {
+pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, U62) {
     let start = Clock::now_ns()
     let out = action()
     (out, elapsed_ns(start))
@@ -114,21 +114,21 @@ pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer
 
 -- Stateful deterministic handler record for `Time::Clock`.
 pub type FakeClock = .{
-    fn now_ns() &up(^mut) -> |> Size,
-    fn now_ms() &up(^mut) -> |> Size,
+    fn now_ns() &up(^mut) -> |> U62,
+    fn now_ms() &up(^mut) -> |> U62,
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
-pub fn fake_clock(start_ns |> Size, step_ns |> Size) &capture -> new FakeClock {
+pub fn fake_clock(start_ns |> U62, step_ns |> U62) &capture -> new FakeClock {
     let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
         now_ms: ^mut next_ms,
     }
 where
-    type ClockState = .{ var current |> Size }
+    type ClockState = .{ var current |> U62 }
 
-    fn next_ns() &up(mut state) -> |> Size {
+    fn next_ns() &up(mut state) -> |> U62 {
         let now = state.current
         let max_size: int = 4611686018427387903
         if now <= max_size - step_ns {
@@ -139,7 +139,7 @@ where
         now
     }
 
-    fn next_ms() &up(mut state) -> |> Size {
+    fn next_ms() &up(mut state) -> |> U62 {
         let now = state.current
         let max_size: int = 4611686018427387903
         if now <= max_size - step_ns {
@@ -153,8 +153,8 @@ where
 
 -- Executes `action` with a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
 pub fn with_fake_clock<T, @E>(
-    start_ns |> Size,
-    step_ns |> Size,
+    start_ns |> U62,
+    step_ns |> U62,
     via action: fn() @Clock @E & -> infer T,
 ) @E -> infer T {
     with Clock = fake_clock(start_ns, step_ns)
@@ -169,8 +169,8 @@ pub fn with_fake_sleep<T, @E>(via action: fn() @Sleep @E & -> infer T) @E -> inf
 
 -- Executes `action` with both deterministic fake clock and instant no-op sleep (`@Time::Timer`, no `@io`).
 pub fn with_fake<T, @E>(
-    start_ns |> Size,
-    step_ns |> Size,
+    start_ns |> U62,
+    step_ns |> U62,
     via action: fn() @Timer @E & -> infer T,
 ) @E -> infer T {
     with Clock = fake_clock(start_ns, step_ns)

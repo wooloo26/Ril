@@ -741,7 +741,7 @@ impl Checker<'_> {
                 }
             }
             Expr::Call { callee, args } => {
-                // `len(xs)` always satisfies `0 <= len(xs) <= (1 << 62) - 1` (63-bit SmallInt / Sys::Size)
+                // `len(xs)` always satisfies `0 <= len(xs) <= (1 << 62) - 1` (63-bit SmallInt / U62)
                 if let Expr::Path(p) = &ast.expr(*callee).value
                     && let Some(def) = self.resolve(p.span)
                     && self.hir.intrinsic(def) == Some(lang_hir::Intrinsic::Len)
