@@ -1,14 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "composite": true,
     "types": ["node"],
     "rootDir": "src",
     "outDir": "dist"
   },
-  "references": [
-    { "path": "./tsconfig.core.json" }
-  ],
   "include": [
     "src/host_node.ts"
   ]

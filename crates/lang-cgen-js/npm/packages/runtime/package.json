@@ -21,9 +21,9 @@
     "dist/**"
   ],
   "scripts": {
-    "build": "tsc -b tsconfig.json && node scripts/sync_embedded.mjs",
+    "build": "tsc -p tsconfig.core.json && tsc -p tsconfig.node.json && node scripts/sync_embedded.mjs",
     "check:embedded": "node scripts/sync_embedded.mjs --check",
-    "typecheck": "tsc -b tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.core.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "node --test test/runtime.test.ts"
   },
   "engines": {
