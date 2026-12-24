@@ -123,10 +123,10 @@ fn try_import_path_completion(
             "insertTextFormat": 2
         }));
         items.push(json!({
-            "label": "@no(Eff::Runtime)",
+            "label": "@no(all)",
             "kind": 14,
-            "detail": "file-level zero-GC, panic, abort, diverge constraint",
-            "insertText": "@no(Eff::Runtime)"
+            "detail": "file-level pure constraint (no gc, io, panic, abort, diverge)",
+            "insertText": "@no(all)"
         }));
     }
     if rest.is_empty() || "std/".starts_with(rest) {

@@ -82,7 +82,7 @@ use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_all() @io @no(Eff::Runtime) -> |> I32 {
+fn run_all() @io @no(gc, panic, abort, diverge) -> |> I32 {
     -- Stack fixed-size array
     let mut arr: [4]f64 = [1.0, 2.0, 3.0, 4.0]
     arr[0] = 1.0
@@ -136,7 +136,7 @@ fn run_all() @io @no(Eff::Runtime) -> |> I32 {
     0
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let code = run_all()
     if code != 0 {
         Sys::exit(code)
@@ -185,11 +185,11 @@ fn c_target_unit_lib_header_integrates_with_c_caller() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-pub fn add_u32(a |> U32, b |> U32) @no(Eff::Runtime) -> |> U32 {
+pub fn add_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> |> U32 {
     Sys::Bits::wrapping_add_u32(a, b)
 }
 
-pub fn hypot_f64(a: f64, b: f64) @no(Eff::Runtime) -> f64 {
+pub fn hypot_f64(a: f64, b: f64) @no(gc, panic, abort, diverge) -> f64 {
     Math::sqrt(a * a + b * b)
 }
 "#;
@@ -306,21 +306,21 @@ use std/ffi
 use std/sys
 
 decl Host: c {
-    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(io, Eff::Runtime) -> |> U32
-    fn checked_score(mode |> U32) @no(io, Eff::Trap) -> new !<0..=100, Ffi::Fault>
-    fn checked_float(bad: bool) @no(io, Eff::Trap) -> new !<f64 |> Finite, Ffi::Fault>
-    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, Eff::Trap) -> new !<(), Ffi::Fault>
-    fn open_box(val |> I32) @io @no(Eff::Trap) -> new !<Ffi::Handle, Ffi::Fault>
-    fn read_box(ref h: Ffi::Handle) @io @no(Eff::Trap) -> new !<I32, Ffi::Fault>
-    fn close_box(ref h: Ffi::Handle) @io @no(Eff::Trap) -> new !<(), Ffi::Fault>
-    fn forged_handle() @no(io, Eff::Trap) -> new !<Ffi::Handle, Ffi::Fault>
+    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> |> U32
+    fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
+    fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> new !<f64 |> Finite, Ffi::Fault>
+    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
+    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<I32, Ffi::Fault>
+    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn forged_handle() @no(io, panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
 }
 
-fn bit(ok: bool, v |> U16) @no(Eff::Runtime) -> |> U16 {
+fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> |> U16 {
     if ok { v } else { 0 }
 }
 
-fn emit_u32(v |> U32) @io @no(Eff::Runtime) -> () {
+fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
     let n = Sys::Fmt::write_u32(mut b, v)
@@ -338,7 +338,7 @@ fn main() @io @no(gc) -> () {
         with Sys::Arena::scope(mut arena)
         let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
         defer Sys::Buf::free(buf)
-        -- 1. Pure @no(io, Eff::Runtime) C helper
+        -- 1. Pure @no(all) C helper
         let b1 = bit(Host::sum_bytes(ref buf) == 40, 1)
         -- 2. Valid score, OutOfRange guard, HostError
         let b2 = bit(match Host::checked_score(0) {
@@ -576,17 +576,17 @@ eff MotorBus {
     fn stamp(cmd |> I32) -> |> U62
 }
 
-fn control_step(cmd |> I32) @MotorBus @no(Eff::Runtime) -> |> U62 {
+fn control_step(cmd |> I32) @MotorBus @no(gc, panic, abort, diverge) -> |> U62 {
     MotorBus::stamp(cmd)
 }
 
-fn hw_stamp(cmd |> I32) @Time::Clock @no(Eff::Runtime) -> |> U62 {
+fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> |> U62 {
     let t0 = Time::now_ns()
     let dt = Time::elapsed_ns(t0)
     if cmd > 0 && dt <= 1000000000000 { dt + 42 } else { 0 }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let res = Time::with_clock_host(\-> {
         with MotorBus::stamp = \cmd -> hw_stamp(cmd)
         control_step(1)
@@ -643,12 +643,12 @@ fn push_imu(
     ay: f64,
     az: f64,
     ts |> U62,
-) @no(Eff::Runtime) -> ()
+) @no(gc, panic, abort, diverge) -> ()
     where idx < len(ring) {
     ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
 }
 
-fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(Eff::Runtime) -> |> U32 {
+fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> |> U32 {
     let n = len(ring)
     recur 0..n as i, 0 as total
     where 0 <= total && total <= 1000000 {
@@ -667,7 +667,7 @@ fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(Eff::Runtime) -> |> U32 {
     }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut arena = Sys::Arena::create_or_exit(4096)
     defer Sys::Arena::free(arena)
     with Sys::Arena::scope(mut arena)
@@ -736,7 +736,7 @@ fn c_target_std_crypto_crc_sha256_and_ed25519_verify() -> Result<(), String> {
 use std/crypto
 use std/sys
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let check: [9]U8 = [49, 50, 51, 52, 53, 54, 55, 56, 57]
     let crc16_ok = Crypto::crc16_ccitt(ref check) == 0x29B1
     let crc32_ok = Crypto::crc32(ref check) == 0xCBF43926
@@ -817,12 +817,12 @@ fn c_target_freestanding_compiles_with_ffreestanding_and_rejects_os_host() -> Re
 use std/crypto
 use std/math
 
-pub fn frame_crc16(b0 |> U8, b1 |> U8, b2 |> U8, b3 |> U8) @no(Eff::Runtime) -> |> U16 {
+pub fn frame_crc16(b0 |> U8, b1 |> U8, b2 |> U8, b3 |> U8) @no(gc, panic, abort, diverge) -> |> U16 {
     let frame: [4]U8 = [b0, b1, b2, b3]
     Crypto::crc16_ccitt(ref frame)
 }
 
-pub fn mcu_hypot(x: f64, y: f64) @no(Eff::Runtime) -> f64 {
+pub fn mcu_hypot(x: f64, y: f64) @no(gc, panic, abort, diverge) -> f64 {
     Math::floor(Math::sqrt(x * x + y * y) * 100.0)
 }
 "#;
@@ -911,7 +911,7 @@ int main(void) {
     // Verify OS host ops are rejected when `freestanding: true`.
     let os_source = r#"
 use std/time
-pub fn bad_tick() @io @no(Eff::Runtime) -> |> U62 {
+pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> |> U62 {
     Time::with_clock_host(\-> Time::now_ns())
 }
 "#;
@@ -943,7 +943,7 @@ pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     MotorCtrl::(.{ pos: start_pos, ticks: z })
 }
 
-pub fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(Eff::Runtime) -> f64 {
+pub fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(gc, panic, abort, diverge) -> f64 {
     ctrl._.pos = ctrl._.pos + vel * dt
     let t = ctrl._.ticks
     if t >= 0 && t < 1000000 {
@@ -952,7 +952,7 @@ pub fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(Eff::Runtime) -> f
     ctrl._.pos
 }
 
-pub fn motor_ticks(ref ctrl: MotorCtrl) @no(Eff::Runtime) -> |> U32 {
+pub fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> |> U32 {
     let t = ctrl._.ticks
     if t >= 0 && t <= 4294967295 { t } else { 0 }
 }
@@ -966,7 +966,7 @@ pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> new !<Vec2, Ffi::Fault> {
     Ok(Vec2::(.{ x: Numeric::to_f64(crc), y: Numeric::to_f64(n) }))
 }
 
-pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(Eff::Runtime) -> () {
+pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
     let n = len(samples)
     recur in(let i, 0..n) {
         samples[i] = samples[i] * gain
@@ -1609,7 +1609,7 @@ pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(Eff::Runtime) -> |> I32 {
+pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort, diverge) -> |> I32 {
     let sc = st._.step_count
     if sc >= 0 && sc < 4294967295 {
         st._.step_count = sc + 1
@@ -1618,7 +1618,7 @@ pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(Eff::Runtime) -> 
     if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
+pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> |> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
@@ -1633,7 +1633,7 @@ pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(Eff::Runtime) -> |> I32 {
+pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort, diverge) -> |> I32 {
     let sc = st._.step_count
     if sc >= 0 && sc < 4294967295 {
         st._.step_count = sc + 1
@@ -1642,12 +1642,12 @@ pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(Eff::Runtime) -> 
     if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
+pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> |> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
 
-pub fn v2_marker() @no(Eff::Runtime) -> |> I32 {
+pub fn v2_marker() @no(gc, panic, abort, diverge) -> |> I32 {
     2
 }
 "#;
@@ -1660,12 +1660,12 @@ pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(Eff::Runtime) -> |> I32 {
+pub fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, abort, diverge) -> |> I32 {
     st._.step_count = 0
     sensor
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
+pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> |> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }

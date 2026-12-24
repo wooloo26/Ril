@@ -1181,16 +1181,6 @@ pub const REDUNDANT_FORBID_EFFECT: LintDescriptor = LintDescriptor {
     tags: UNNECESSARY,
     is_pedantic: false,
 };
-pub const PREFER_EFF_ALIAS: LintDescriptor = LintDescriptor {
-    id: "prefer_eff_alias",
-    category: LintCategory::Idiom,
-    default_level: LintLevel::Warn,
-    stage: LintStage::Typed,
-    summary: "Prefer `Eff::Runtime` or `Eff::Trap` over listing all bare implicit behaviors in `@no(...)`",
-    fix_safety: Some(FixSafety::Safe),
-    tags: NO_TAGS,
-    is_pedantic: false,
-};
 pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
     id: "prefer_recur_in",
     category: LintCategory::Idiom,
@@ -1206,7 +1196,6 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
     &EXPLICIT_IMPLICIT_BEHAVIOR,
     &REDUNDANT_FORBID_EFFECT,
-    &PREFER_EFF_ALIAS,
     &UNKNOWN_LINT_RULE,
     &UNFULFILLED_EXPECT,
     &MALFORMED_LINT_DIRECTIVE,

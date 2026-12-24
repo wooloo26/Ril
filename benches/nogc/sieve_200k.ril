@@ -1,9 +1,10 @@
 -- Zero-GC Benchmark: Sieve of Eratosthenes up to 200,000.
 -- Exercises packed linear `Sys::Buffer<U8>` with statically proved zero-bounds-check `at`/`write`.
 
+use @no(gc, panic, abort, diverge)
 use std/sys
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io -> () {
     let mut is_prime = Sys::Buf::alloc_or_exit<U8>(200000, 1)
     defer Sys::Buf::free(is_prime)
     is_prime[0] = 0

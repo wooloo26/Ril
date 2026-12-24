@@ -1,15 +1,16 @@
 -- Zero-GC Benchmark: CLBG Spectral Norm (N = 200, 10 power iterations).
 -- Uses stack `[200]f64` arrays with zero heap allocations, unboxed f64 ABI, and zero bounds checks.
 
+use @no(gc, panic, abort, diverge)
 use std/sys
 
-fn eval_a(i |> 0..200, j |> 0..200) @no(Eff::Runtime) -> f64 {
+fn eval_a(i |> 0..200, j |> 0..200) -> f64 {
     let ij = i + j
     let denom = Numeric::to_f64((ij * (ij + 1)) / 2 + i + 1)
     1.0 / denom
 }
 
-fn mul_av(ref v: [200]f64, mut out: [200]f64) @no(Eff::Runtime) -> () {
+fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
     recur in(let i, 0..200) {
         let sum = recur 0..200 as j, 0.0 as acc {
             recur(j + 1, acc + eval_a(i, j) * v[j])
@@ -20,7 +21,7 @@ fn mul_av(ref v: [200]f64, mut out: [200]f64) @no(Eff::Runtime) -> () {
     }
 }
 
-fn mul_atv(ref v: [200]f64, mut out: [200]f64) @no(Eff::Runtime) -> () {
+fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
     recur in(let i, 0..200) {
         let sum = recur 0..200 as j, 0.0 as acc {
             recur(j + 1, acc + eval_a(j, i) * v[j])
@@ -31,7 +32,7 @@ fn mul_atv(ref v: [200]f64, mut out: [200]f64) @no(Eff::Runtime) -> () {
     }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io -> () {
     let mut u: [200]f64 = [in(let _, 0..200) -> 1.0]
     let mut v: [200]f64 = [in(let _, 0..200) -> 0.0]
     let mut tmp: [200]f64 = [in(let _, 0..200) -> 0.0]

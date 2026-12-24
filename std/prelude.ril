@@ -14,7 +14,6 @@ pub use std/core::(
     Byte,
     ByteSeq,
     Ctl,
-    Eff,
     Err,
     Finite,
     I8,

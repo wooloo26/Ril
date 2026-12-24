@@ -326,20 +326,12 @@ impl Compiler {
         let mut pkg = VirtualPackage::new(Unit::Lib);
         pkg.insert(pkg.entry.clone(), src.into_bytes());
         let prepared = prepare_inputs(&pkg, self.cache());
-        let (_, program, imports, behaviors, must_consume, must_consume_params, type_meta) =
+        let (_, program, _, _, _, _, _) =
             run_frontend_full(&pkg, Stage::Hir, prepared, self.cache())
                 .map_err(|diags| format!("stdlib frontend error: {diags:?}"))?;
         let program = program.ok_or_else(|| "missing stdlib frontend program".to_owned())?;
-        let (typed, _) = check_types(
-            program,
-            pkg.budget,
-            imports,
-            behaviors,
-            &must_consume,
-            &must_consume_params,
-            &type_meta,
-        )
-        .map_err(|diags| format!("stdlib type error: {diags:?}"))?;
+        let typed = ty::check_full_stdlib(program, pkg.budget)
+            .map_err(|diags| format!("stdlib type error: {diags:?}"))?;
         let (analysis, _) = access::check_stdlib_full(&typed);
         Ok(inspect::build_stdlib_report(
             &typed,

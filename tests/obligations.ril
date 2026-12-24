@@ -4096,7 +4096,7 @@ fn run_obs(x |> U32) @Obs -> () {
     Metrics::inc()
 }
 
-fn pure_fast(a |> U32, b |> U32) @no(Eff::Runtime) -> |> U32 {
+fn pure_fast(a |> U32, b |> U32) @no(all) -> |> U32 {
     (a + b) & 0xFFFFFFFF
 }
 
@@ -4124,7 +4124,8 @@ eff B = A
 fn main() -> () { () }
 
 -- @case eff_alias_implicit_behavior_in_callable_type_rejected_e0620 compile-fail E0620
-fn bad(f: fn() @Eff::Trap -> ()) -> () { f() }
+eff Trap = panic | abort | diverge
+fn bad(f: fn() @Trap -> ()) -> () { f() }
 
 -- @case explicit_implicit_behavior_passes_when_exercised compile-pass
 fn loud() @panic -> never { panic("boom") }
@@ -4137,7 +4138,8 @@ fn main() -> () { caller() }
 fn quiet() @panic -> int { 1 }
 
 -- @case explicit_implicit_behavior_conflicts_with_no_e0628 compile-fail E0628
-fn bad() @panic @no(Eff::Trap) -> never { panic("boom") }
+eff Trap = panic | abort | diverge
+fn bad() @panic @no(Trap) -> never { panic("boom") }
 
 -- @case sub_no_all_rejects_gc_inside_e0628 compile-fail E0628
 pub sub Tight {
@@ -4225,7 +4227,7 @@ eff Metrics {
     fn count(n: int) -> ()
 }
 eff Telemetry = Log | Metrics
-eff Strict = Eff::Runtime | io
+eff Strict = gc | panic | abort | diverge | io
 
 fn emit(x |> U32) @Telemetry -> () {
     Log::info(x)
@@ -4271,7 +4273,7 @@ fn main() -> () {
 
 -- @case sub_no_rejects_gc_inside_member_e0628 compile-fail E0628
 sub NoGcSub {
-    use @no(Eff::Runtime)
+    use @no(gc, panic, abort, diverge)
     pub fn bad(x: int) -> str { "${x}" }
 }
 

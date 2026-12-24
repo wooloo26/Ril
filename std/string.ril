@@ -8,7 +8,6 @@ use std/core::(
     Nat,
     NonEmpty,
     None,
-    Ordering,
     Some,
     len,
 )
@@ -76,39 +75,54 @@ pub fn from_scalar(ch: int) -> new ?str {
     from_scalars([ch])
 }
 
--- Reports whether scalar `ch` is an ASCII decimal digit (`'0'`..=`'9'`).
-pub fn is_ascii_digit(ch: int) -> bool {
-    in(ch, '0'..='9')
-}
+-- Zero-GC ASCII classification and lexicographic ordering helpers.
+pub sub NoGc {
+    use @no(all)
+    use std/core::Ordering
 
--- Reports whether scalar `ch` is an ASCII letter (`'A'`..=`'Z'` or `'a'`..=`'z'`).
-pub fn is_ascii_alpha(ch: int) -> bool {
-    in(ch, 'A'..='Z') || in(ch, 'a'..='z')
-}
+    -- Reports whether scalar `ch` is an ASCII decimal digit (`'0'`..=`'9'`).
+    pub fn is_ascii_digit(ch: int) -> bool {
+        in(ch, '0'..='9')
+    }
 
--- Reports whether scalar `ch` is an ASCII letter or decimal digit.
-pub fn is_ascii_alnum(ch: int) -> bool {
-    is_ascii_alpha(ch) || is_ascii_digit(ch)
-}
+    -- Reports whether scalar `ch` is an ASCII letter (`'A'`..=`'Z'` or `'a'`..=`'z'`).
+    pub fn is_ascii_alpha(ch: int) -> bool {
+        in(ch, 'A'..='Z') || in(ch, 'a'..='z')
+    }
 
--- Reports whether scalar `ch` is an ASCII hexadecimal digit.
-pub fn is_ascii_hex(ch: int) -> bool {
-    is_ascii_digit(ch) || in(ch, 'A'..='F') || in(ch, 'a'..='f')
-}
+    -- Reports whether scalar `ch` is an ASCII letter or decimal digit.
+    pub fn is_ascii_alnum(ch: int) -> bool {
+        is_ascii_alpha(ch) || is_ascii_digit(ch)
+    }
 
--- Reports whether scalar `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, `\x0b`, `\x0c`).
-pub fn is_ascii_whitespace(ch: int) -> bool {
-    ch == ' ' || in(ch, '\t'..='\r')
-}
+    -- Reports whether scalar `ch` is an ASCII hexadecimal digit.
+    pub fn is_ascii_hex(ch: int) -> bool {
+        is_ascii_digit(ch) || in(ch, 'A'..='F') || in(ch, 'a'..='f')
+    }
 
--- Lexicographic ordering on `str`.
-pub fn cmp(a: str, b: str) -> Ordering {
-    match {
-        a < b -> Ordering::Less
-        a > b -> Ordering::Greater
-        _ -> Ordering::Equal
+    -- Reports whether scalar `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, `\x0b`, `\x0c`).
+    pub fn is_ascii_whitespace(ch: int) -> bool {
+        ch == ' ' || in(ch, '\t'..='\r')
+    }
+
+    -- Lexicographic ordering on `str`.
+    pub fn cmp(a: str, b: str) -> Ordering {
+        match {
+            a < b -> Ordering::Less
+            a > b -> Ordering::Greater
+            _ -> Ordering::Equal
+        }
     }
 }
+
+pub use NoGc::(
+    cmp,
+    is_ascii_alnum,
+    is_ascii_alpha,
+    is_ascii_digit,
+    is_ascii_hex,
+    is_ascii_whitespace,
+)
 
 -- Concatenates `parts` into a single `str` separated by `separator`.
 pub fn join(via parts: []str, separator: str) -> str

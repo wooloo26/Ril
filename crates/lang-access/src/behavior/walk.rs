@@ -156,6 +156,31 @@ impl<'a> Collector<'a> {
             .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
     }
 
+    fn int_literal_fits_machine_int(text: &str) -> bool {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+        let clean: String = text.chars().filter(|&c| c != '_').collect();
+        let parsed = if let Some(hex) = clean
+            .strip_prefix("0x")
+            .or_else(|| clean.strip_prefix("0X"))
+        {
+            i128::from_str_radix(hex, 16).ok()
+        } else if let Some(bin) = clean
+            .strip_prefix("0b")
+            .or_else(|| clean.strip_prefix("0B"))
+        {
+            i128::from_str_radix(bin, 2).ok()
+        } else if let Some(oct) = clean
+            .strip_prefix("0o")
+            .or_else(|| clean.strip_prefix("0O"))
+        {
+            i128::from_str_radix(oct, 8).ok()
+        } else {
+            clean.parse::<i128>().ok()
+        };
+        parsed.is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v))
+    }
+
     pub(super) fn record_package_no_checks(&mut self, no: lang_source::target::NoProfile) {
         let mut main_fns = Vec::new();
         let mut pub_fns = Vec::new();
@@ -1048,6 +1073,7 @@ impl<'a> Collector<'a> {
             Expr::Literal(lit) => {
                 if lit.kind == lang_syntax::syntax::LiteralKind::Int
                     && !self.expr_fits_machine_int(span)
+                    && !Self::int_literal_fits_machine_int(&lit.text)
                 {
                     self.seed_gc(
                         ctx,

@@ -217,7 +217,7 @@ pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarg
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
 -- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
 -- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
-pub fn len<T |> LenTarget>(via item: T) @no(Eff::Runtime) -> int
+pub fn len<T |> LenTarget>(via item: T) @no(all) -> int
 
 -- Delimited continuation control helpers for one-shot `ctl(...)` handlers.
 pub sub Ctl {
@@ -236,15 +236,6 @@ pub sub Ctl {
     -- }
     -- ```
     pub fn unwind<T>(k: T) -> ()
-}
-
--- Built-in effect and implicit runtime behavior set aliases for `@no(...)` contracts.
-pub sub Eff {
-    -- The three implicit runtime traps (`panic`, `abort`, `diverge`); `@no(Eff::Trap)` asserts totality.
-    pub eff Trap = panic | abort | diverge
-
-    -- All four implicit runtime behaviors (`gc`, `panic`, `abort`, `diverge`).
-    pub eff Runtime = gc | panic | abort | diverge
 }
 
 -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation

@@ -1,7 +1,8 @@
 -- Standard Ffi module: target-scoped foreign function boundary handles, structured
 -- runtime validation errors, async host suspension effect, and symbol/module metadata.
 
-use std/core::(Eff, I32, U32)
+use @no(all)
+use std/core::(I32, U32)
 use std/meta
 
 -- Sealed opaque host object reference (`SharedObject`, non-clonable, non-derivable,
@@ -10,7 +11,7 @@ use std/meta
 pub type Handle(sub .{ slot |> U32, gen |> U32 })
 
 -- Reports whether `a` and `b` reference the same underlying host object identity.
-pub fn same_handle(ref a: Handle, ref b: Handle) @no(Eff::Runtime) -> bool
+pub fn same_handle(ref a: Handle, ref b: Handle) -> bool
 
 -- Zero-GC flat structured boundary fault returned by fallible `decl c` functions
 -- (`-> new !<T, Ffi::Fault>`). Captures range/float/tag/handle/length/OOM boundary

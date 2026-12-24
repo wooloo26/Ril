@@ -1,11 +1,12 @@
 -- Zero-GC Benchmark: 100,000 flat record allocations across 100 lexical `Sys::Arena::scope` frames.
 -- Exercises O(1) bump allocation of flat records and bulk scope-exit rewind with zero GC overhead.
 
+use @no(gc, panic, abort, diverge)
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_batch(mut arena: Sys::Region) @no(Eff::Runtime) -> |> U32 {
+fn run_batch(mut arena: Sys::Region) -> |> U32 {
     with Sys::Arena::scope<U32>(mut arena)
     let mut pts: []Pt = []
     recur in(let k, 0..1000) {
@@ -29,7 +30,7 @@ fn run_batch(mut arena: Sys::Region) @no(Eff::Runtime) -> |> U32 {
     }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io -> () {
     let mut arena = Sys::Arena::create_or_exit(65536)
     defer Sys::Arena::free(arena)
 

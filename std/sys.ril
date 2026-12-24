@@ -3,7 +3,6 @@
 
 use @no(gc)
 use std/core::(
-    Eff,
     I32,
     I64,
 )
@@ -58,9 +57,7 @@ pub fn exit(code |> I32) @io @no(gc, panic) -> never
 
 -- Manual non-GC heap buffer operations.
 pub sub Buf {
-    use @no(Eff::Runtime)
     use std/core::(
-        Eff,
         Err,
         I8,
         I16,
@@ -289,8 +286,7 @@ pub sub Buf {
 
 -- Manual non-GC bump arena operations.
 pub sub Arena {
-    use @no(Eff::Runtime)
-    use std/core::(Eff, Err, I64, Nat, Ok, Positive)
+    use std/core::(Err, I64, Nat, Ok, Positive)
     use std/meta
 
     fn raw_new(size: int) -> |> I64
@@ -663,8 +659,7 @@ pub sub Fmt {
 
 -- Zero-GC file-descriptor I/O primitives.
 pub sub Io {
-    use @no(Eff::Runtime)
-    use std/core::(Eff, Err, I32, I64, Ok, U32, U64, U8)
+    use std/core::(Err, I32, I64, Ok, U32, U64, U8)
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
@@ -736,7 +731,7 @@ pub sub Io {
     }
 
     -- Returns the raw OS file descriptor integer without consuming `fd`.
-    pub fn fd_raw(ref fd: Fd) @no(Eff::Runtime) -> |> I32 {
+    pub fn fd_raw(ref fd: Fd) -> |> I32 {
         fd._
     }
 

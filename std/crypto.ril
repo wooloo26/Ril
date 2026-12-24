@@ -1,14 +1,14 @@
 -- Standard Cryptography and Checksum primitives (`std/crypto`).
--- Pure, zero-GC (`@no(Eff::Runtime)`) implementations usable across all targets
+-- Pure, zero-GC (`@no(all)`) implementations usable across all targets
 -- (native GC/no-GC, C11, freestanding MCU, and JavaScript).
 
 use std/bytes
 use std/core::(ByteSeq, U8)
 
--- Zero-GC, trap-free cryptographic checksums, hashes, and signature verification.
-pub sub NoRuntime {
-    use @no(Eff::Runtime)
-    use std/core::(ByteSeq, Eff, Len, MutByteSeq, U8, U16, U32, len)
+-- Zero-GC cryptographic checksums, hashes, and signature verification.
+pub sub NoGc {
+    use @no(all)
+    use std/core::(ByteSeq, Len, MutByteSeq, U8, U16, U32, len)
 
     -- Field limb for reduced/active Curve25519 elements (`+-2^20`, product `<= 2^40 << 2^61`).
     type FeLimb = -1048576..=1048576
@@ -80,7 +80,7 @@ pub sub NoRuntime {
     }
 
     -- ============================================================================
-    -- SHA-256 (FIPS 180-4) — Pure zero-GC (`@no(Eff::Runtime)`)
+    -- SHA-256 (FIPS 180-4) — Pure zero-GC (`@no(all)`)
     -- ============================================================================
 
     fn add32(a |> U32, b |> U32) -> |> U32 {
@@ -290,7 +290,7 @@ pub sub NoRuntime {
     }
 
     -- ============================================================================
-    -- SHA-512 (FIPS 180-4) in 32-bit `(hi, lo)` limbs — Pure zero-GC (`@no(Eff::Runtime)`)
+    -- SHA-512 (FIPS 180-4) in 32-bit `(hi, lo)` limbs — Pure zero-GC (`@no(all)`)
     -- ============================================================================
 
     fn sha512_k_hi(idx |> 0..80) -> |> U32 {
@@ -740,7 +740,7 @@ pub sub NoRuntime {
     }
 
     -- ============================================================================
-    -- Ed25519 Signature Verification (RFC 8032) — Pure zero-GC (`@no(Eff::Runtime)`)
+    -- Ed25519 Signature Verification (RFC 8032) — Pure zero-GC (`@no(all)`)
     -- Uses TweetNaCl radix-2^16 signed field limbs (max intermediate < 2^43 << 2^61).
     -- ============================================================================
 
@@ -1369,7 +1369,7 @@ pub sub NoRuntime {
     }
 
     -- Verifies an RFC 8032 Ed25519 signature over `msg` using 32-byte `pubkey` and 64-byte `sig`.
-    -- Enforces canonical scalar `S < L` and runs completely zero-GC (`@no(Eff::Runtime)`).
+    -- Enforces canonical scalar `S < L` and runs completely zero-GC (`@no(all)`).
     pub fn ed25519_verify<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
         via pubkey: P,
         via msg: M,
@@ -1425,7 +1425,7 @@ pub sub NoRuntime {
     }
 }
 
-pub use NoRuntime::(constant_time_eq, crc16_ccitt, crc32, ed25519_verify, sha256_into)
+pub use NoGc::(constant_time_eq, crc16_ccitt, crc32, ed25519_verify, sha256_into)
 
 -- Computes the 32-byte SHA-256 digest of `data` and returns it as `bytes`.
 pub fn sha256<B: ByteSeq>(via data: B) -> bytes {

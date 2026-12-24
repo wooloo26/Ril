@@ -4,10 +4,10 @@ use std/core::(Finite, Implies, Nat, NonZero, None, Some)
 use std/math
 use std/string
 
--- Zero-GC, trap-free scalar conversions and ordering helpers.
-pub sub NoRuntime {
-    use @no(Eff::Runtime)
-    use std/core::(AtLeast, AtMost, Between, Eff, Ordering)
+-- Zero-GC scalar conversions and ordering helpers.
+pub sub NoGc {
+    use @no(all)
+    use std/core::(AtLeast, AtMost, Between, Ordering)
 
     -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).
     pub fn to_f64(n: int) -> f64
@@ -49,7 +49,7 @@ pub sub NoRuntime {
     }
 }
 
-pub use NoRuntime::(clamp, cmp, max, min, to_f64)
+pub use NoGc::(clamp, cmp, max, min, to_f64)
 
 -- Truncates finite `x` toward zero into `Some(int)`, returning `None` for `NaN` or `±inf`.
 pub fn to_int_trunc(x: f64) -> new ?int

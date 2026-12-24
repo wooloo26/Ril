@@ -1,8 +1,9 @@
 -- Zero-GC Benchmark: SmallInt tight arithmetic loop (1,000,000 iterations).
 
+use @no(gc, panic, abort, diverge)
 use std/sys
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io -> () {
     let total = recur 0..1000000 as i, 0 as acc
     where 0 <= acc && acc <= 4000000 {
         let step = (i & 7) - (i & 3)

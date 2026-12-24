@@ -8,7 +8,7 @@ use lang_source::{
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Expr, ExprId, Function, GuardArm, Mode, Path, Pattern, StmtId, StmtKind, Type, Visibility,
+    Ast, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type, Visibility,
 };
 use lang_ty::TypedProgram;
 
@@ -65,7 +65,6 @@ fn walk_stmt(
     }
     match &spanned.value.kind {
         StmtKind::Function(fun) => {
-            check_prefer_eff_alias(ctx, env, &fun.signature.obligations.forbids);
             if !in_effect {
                 check_function_effects(
                     ctx,
@@ -142,9 +141,6 @@ fn walk_stmt(
             for &op in operations {
                 walk_stmt(ctx, env, op, true, inherited_tag, ctl_handlers);
             }
-        }
-        StmtKind::ModuleForbids(forbids) => {
-            check_prefer_eff_alias(ctx, env, forbids);
         }
         StmtKind::Sub { items, .. } => {
             let sub_tagged =
@@ -237,105 +233,10 @@ fn walk_expr_for_nested_decls(
                 walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);
             }
         }
-        Expr::Closure {
-            obligations, body, ..
-        } => {
-            check_prefer_eff_alias(ctx, env, &obligations.forbids);
+        Expr::Closure { body, .. } => {
             walk_expr_for_nested_decls(ctx, env, *body, inherited_tag, ctl_handlers);
         }
         _ => {}
-    }
-}
-
-fn check_prefer_eff_alias(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, forbids: &[Path]) {
-    if !ctx.may_fire(&registry::PREFER_EFF_ALIAS) || forbids.len() < 3 {
-        return;
-    }
-    let mut has_gc = false;
-    let mut has_panic = false;
-    let mut has_abort = false;
-    let mut has_diverge = false;
-    for path in forbids {
-        if let [seg] = path.segments.as_slice()
-            && seg.arguments.is_empty()
-        {
-            match seg.name.value.as_str() {
-                "gc" => has_gc = true,
-                "panic" => has_panic = true,
-                "abort" => has_abort = true,
-                "diverge" => has_diverge = true,
-                _ => {}
-            }
-        }
-    }
-    let (alias_name, replace_gc) = if has_gc && has_panic && has_abort && has_diverge {
-        ("Eff::Runtime", true)
-    } else if !has_gc && has_panic && has_abort && has_diverge {
-        ("Eff::Trap", false)
-    } else {
-        return;
-    };
-
-    let Some(first_span) = forbids.first().map(|p| p.span) else {
-        return;
-    };
-    let Some(last_span) = forbids.last().map(|p| p.span) else {
-        return;
-    };
-    let list_span = Span::new(env.file_id, first_span.start, last_span.end);
-    let single_clause = env
-        .src
-        .get(list_span.start..list_span.end)
-        .is_some_and(|s| !s.contains(')'));
-
-    let is_replaced = |path: &Path| -> bool {
-        if let [seg] = path.segments.as_slice()
-            && seg.arguments.is_empty()
-        {
-            match seg.name.value.as_str() {
-                "panic" | "abort" | "diverge" => true,
-                "gc" => replace_gc,
-                _ => false,
-            }
-        } else {
-            false
-        }
-    };
-
-    let mut replacement_items: Vec<&str> = Vec::new();
-    let mut inserted_alias = false;
-    for path in forbids {
-        if is_replaced(path) {
-            if !inserted_alias {
-                replacement_items.push(alias_name);
-                inserted_alias = true;
-            }
-        } else if let Some(txt) = env.src.get(path.span.start..path.span.end) {
-            replacement_items.push(txt);
-        }
-    }
-    let replacement = replacement_items.join(", ");
-
-    let msg = if replace_gc {
-        "use `Eff::Runtime` instead of listing `gc, panic, abort, diverge` in `@no(...)`"
-    } else {
-        "use `Eff::Trap` instead of listing `panic, abort, diverge` in `@no(...)`"
-    };
-    let help = format!("replace with `@no({replacement})`");
-    let builder = ctx
-        .report(&registry::PREFER_EFF_ALIAS, list_span, msg)
-        .with_help(help);
-    if single_clause && !replacement.is_empty() {
-        let _ = builder.with_fix(Fix {
-            id: format!("prefer_eff_alias:{}:{}", env.file_id.0, list_span.start),
-            title: format!("Replace with `{replacement}`"),
-            safety: FixSafety::Safe,
-            kind: FixKind::Lint,
-            is_preferred: true,
-            is_organize_imports: false,
-            edits: vec![TextEdit::new(list_span, replacement)],
-            delta: None,
-        });
     }
 }
 

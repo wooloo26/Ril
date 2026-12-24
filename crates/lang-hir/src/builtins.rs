@@ -332,7 +332,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         // Numeric
         prim(
-            "Numeric::NoRuntime",
+            "Numeric::NoGc",
             "to_f64",
             Both,
             Some("lrt_to_f64"),
@@ -1245,7 +1245,7 @@ pub(super) fn registered_type(
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
         ("Core", "Ctl") => Some("Core::Ctl"),
-        ("Numeric", "NoRuntime") => Some("Numeric::NoRuntime"),
+        ("Numeric", "NoGc") => Some("Numeric::NoGc"),
         ("Sys", "Buf") => Some("Sys::Buf"),
         ("Sys", "Arena") => Some("Sys::Arena"),
         ("Sys", "Bits") => Some("Sys::Bits"),

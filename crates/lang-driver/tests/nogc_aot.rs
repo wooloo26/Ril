@@ -12,13 +12,13 @@ fn nogc_aot_binary_runs_and_strips_gc_runtime_symbols() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn compute(a |> U32, b |> U32) @no(Eff::Runtime) -> int |> U32 {
+fn compute(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
     let sum = Sys::Bits::wrapping_add_u32(a, b)
     let mul = Sys::Bits::wrapping_mul_u32(sum, 7)
     Sys::Bits::rotl_u32(mul, 3)
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(buf)
 
@@ -128,12 +128,12 @@ eff Gain {
     fn scale(x |> U32) -> int |> U32
 }
 
-fn process_signal(x |> U32) @Gain @no(Eff::Runtime) -> int |> U32 {
+fn process_signal(x |> U32) @Gain @no(gc, panic, abort, diverge) -> int |> U32 {
     let y = Gain::scale(x)
     Sys::Bits::wrapping_add_u32(y, 1)
 }
 
-fn fold_small(n |> 0..=100) @no(Eff::Runtime) -> int |> 0..=10000 {
+fn fold_small(n |> 0..=100) @no(gc, panic, abort, diverge) -> int |> 0..=10000 {
     recur 0..n as i, 0 as acc
     where
         0 <= acc && acc <= 10000
@@ -149,7 +149,7 @@ fn fold_small(n |> 0..=100) @no(Eff::Runtime) -> int |> 0..=10000 {
     }
 }
 
-fn check_flat_meta() @no(Eff::Runtime) -> bool {
+fn check_flat_meta() @no(gc, panic, abort, diverge) -> bool {
     let ok_u32 = meta Meta::is_flat(<U32>)
     let ok_arr = meta Meta::is_flat(<[4]U8>)
     let not_str = meta !Meta::is_flat(<str>)
@@ -160,7 +160,7 @@ fn check_flat_meta() @no(Eff::Runtime) -> bool {
     ok_u32 && ok_arr && not_str && sz_u32 == 4 && al_u32 == 4 && sz_u8 == 1 && sz_arr == 4
 }
 
-fn endian_roundtrip() @no(Eff::Runtime) -> int |> U32 {
+fn endian_roundtrip() @no(gc, panic, abort, diverge) -> int |> U32 {
     let mut buf: [4]U8 = [in(let _, 0..4) -> 0]
     Sys::Endian::write_u32_be(mut buf, 0, 0x12345678)
     Sys::Endian::read_u32_be(ref buf, 0)
@@ -234,7 +234,7 @@ fn packed_sys_buf_and_proved_ops_in_nogc_aot() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(Eff::Runtime) -> |> U32 {
+fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> |> U32 {
     recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 16000 {
         let v = xs[i]
@@ -253,7 +253,7 @@ fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(Eff::Runtime) -> |> U32 {
     }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut b_i8 = Sys::Buf::alloc_or_exit<I8>(4, -7)
     defer Sys::Buf::free(b_i8)
     let _ = Sys::Buf::set(mut b_i8, 1, 127)
@@ -338,7 +338,7 @@ fn make_grid(n |> 1..=64) -> new []U32 {
     Array::repeat<U32>(7, n)
 }
 
-fn compute_stack_and_arena() @io @no(Eff::Runtime) -> |> U32 {
+fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
     -- Compile-time fixed-size non-escaping scalar array -> true native stack slot (0 GC/malloc).
     let mut fixed: []U32 = [30, 10, 20]
     Array::sort(mut fixed)
@@ -370,7 +370,7 @@ fn compute_stack_and_arena() @io @no(Eff::Runtime) -> |> U32 {
     }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let res = compute_stack_and_arena()
@@ -461,7 +461,7 @@ use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_arena() @io @no(Eff::Runtime) -> |> U32 {
+fn run_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
     -- Small initial capacity (128 bytes) forces overflow chunk allocation and cleanup on rewind.
     let mut outer = Sys::Arena::create_or_exit(128)
     defer Sys::Arena::free(outer)
@@ -512,7 +512,7 @@ fn run_arena() @io @no(Eff::Runtime) -> |> U32 {
     if outer_after == 0 { total } else { 0 }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let res = run_arena()
@@ -684,7 +684,7 @@ fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), S
     let source = r#"
 use std/sys
 
-fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
+fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     let mut b = Sys::Buf::alloc_or_exit<f64>(4, 1.5)
     defer Sys::Buf::free(b)
     -- Proved bounds via LenEq<4> postcondition + direct indexing!
@@ -730,7 +730,7 @@ fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
     0
 }
 
-fn check_bits_and_endian() @io @no(Eff::Runtime) -> int |> I32 {
+fn check_bits_and_endian() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     if Sys::Bits::rotl_u8(0x81, 1) != 0x03 {
         return 10
     }
@@ -771,7 +771,7 @@ fn check_bits_and_endian() @io @no(Eff::Runtime) -> int |> I32 {
     0
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let e1 = check_f64_buf()
     if e1 != 0 {
         Sys::exit(e1)
@@ -871,19 +871,19 @@ use std/ffi
 use std/sys
 
 decl Host: c {
-    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(io, Eff::Runtime) -> |> U32
-    fn checked_score(mode |> U32) @no(io, Eff::Trap) -> new !<0..=100, Ffi::Fault>
-    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, Eff::Trap) -> new !<(), Ffi::Fault>
-    fn open_box(val |> I32) @io @no(Eff::Trap) -> new !<Ffi::Handle, Ffi::Fault>
-    fn read_box(ref h: Ffi::Handle) @io @no(Eff::Trap) -> new !<I32, Ffi::Fault>
-    fn close_box(ref h: Ffi::Handle) @io @no(Eff::Trap) -> new !<(), Ffi::Fault>
+    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> |> U32
+    fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
+    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
+    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<I32, Ffi::Fault>
+    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<(), Ffi::Fault>
 }
 
-fn bit(ok: bool, v |> U16) @no(Eff::Runtime) -> |> U16 {
+fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> |> U16 {
     if ok { v } else { 0 }
 }
 
-fn emit_u32(v |> U32) @io @no(Eff::Runtime) -> () {
+fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
     let n = Sys::Fmt::write_u32(mut b, v)
@@ -1080,7 +1080,7 @@ meta fn tag_of<T>() -> int {
     }
 }
 
-fn check_len(ref buf: Sys::Buffer<U8>) @no(Eff::Runtime) -> |> 0..=1000
+fn check_len(ref buf: Sys::Buffer<U8>) @no(gc, panic, abort, diverge) -> |> 0..=1000
 where
     Len<buf> == 4
 {
@@ -1090,7 +1090,7 @@ where
     n * 10 + checked
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io @no(gc, panic, abort, diverge) -> () {
     let a = meta tag_of<U8>()
     let b = meta tag_of<U16>()
     let c = meta tag_of<I16>()
@@ -1755,7 +1755,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     let m_all = lang_driver::parse_manifest("[package]\nname = \"p\"\nno = [\"all\"]\n")?;
     assert_eq!(m_all.no, NoProfile::ALL);
     assert!(
-        lang_driver::parse_manifest("[package]\nname = \"p\"\nno = [\"Eff::Runtime\"]\n").is_err(),
+        lang_driver::parse_manifest("[package]\nname = \"p\"\nno = [\"CustomAlias\"]\n").is_err(),
         "manifest `no` must reject Ril-level Eff aliases"
     );
     assert!(

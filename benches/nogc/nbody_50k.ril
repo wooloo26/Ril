@@ -2,14 +2,15 @@
 -- Uses a single packed Structure-of-Arrays stack `[35]f64` buffer:
 -- offsets 0..5 = x, 5..10 = y, 10..15 = z, 15..20 = vx, 20..25 = vy, 25..30 = vz, 30..35 = mass.
 
+use @no(gc, panic, abort, diverge)
 use std/sys
 
-fn solar_mass() @no(Eff::Runtime) -> f64 {
+fn solar_mass() -> f64 {
     let pi = 3.141592653589793
     4.0 * pi * pi
 }
 
-fn advance(mut s: [35]f64, dt: f64) @no(Eff::Runtime) -> () {
+fn advance(mut s: [35]f64, dt: f64) -> () {
     recur in(let i, 0..5) {
         let xi = s[i]
         let yi = s[5 + i]
@@ -44,7 +45,7 @@ fn advance(mut s: [35]f64, dt: f64) @no(Eff::Runtime) -> () {
     }
 }
 
-fn energy(ref s: [35]f64) @no(Eff::Runtime) -> f64 {
+fn energy(ref s: [35]f64) -> f64 {
     recur 0..5 as i, 0.0 as e {
         let mi = s[30 + i]
         let vxi = s[15 + i]
@@ -66,7 +67,7 @@ fn energy(ref s: [35]f64) @no(Eff::Runtime) -> f64 {
     }
 }
 
-fn main() @io @no(Eff::Runtime) -> () {
+fn main() @io -> () {
     let days_per_year = 365.24
     let sm = solar_mass()
     let mut s: [35]f64 = [
