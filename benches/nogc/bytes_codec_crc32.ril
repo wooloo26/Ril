@@ -28,7 +28,7 @@ fn crc32_read_round(
     recur 0..256 as i, init_crc as cur
     where 0 <= cur && cur <= 0xFFFFFFFF {
         let off = i * 4
-        let word = Sys::Endian::read_u32_be_buf(ref buf, off)
+        let word = Sys::Endian::read_u32_be(ref buf, off)
         recur(i + 1, crc32_step(cur, word))
     } else {
         cur
@@ -44,7 +44,7 @@ fn main() @io @no(Eff::Runtime) -> () {
         recur in(let i, 0..256) {
             let off = i * 4
             let val = Sys::Bits::wrapping_mul_u32(round * 256 + i + 1, 2654435761)
-            Sys::Endian::write_u32_be_buf(mut buf, off, val)
+            Sys::Endian::write_u32_be(mut buf, off, val)
         }
         recur(round + 1, crc32_read_round(ref buf, c0))
     } else {

@@ -563,10 +563,10 @@ impl Checker<'_> {
             ),
             Some("Sys::Buf") => matches!(
                 def.name.value.as_str(),
-                "set" | "write" | "fill" | "copy_from" | "copy_within"
+                "set" | "fill" | "copy_from" | "copy_within"
             ),
             Some("Sys::Endian") => def.name.value.starts_with("write_"),
-            Some("Sys::Fmt") => def.name.value == "u32_into_buf",
+            Some("Sys::Fmt") => def.name.value == "write_u32",
             _ => false,
         }
     }

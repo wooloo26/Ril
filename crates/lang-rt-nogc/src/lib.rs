@@ -155,7 +155,7 @@ const _: () = {
     assert!(std::mem::offset_of!(NogcRawVec<u64>, len) == layout::ARR_LEN_OFF);
     assert!(std::mem::offset_of!(NogcRawVec<u64>, cap) == layout::ARR_CAP_OFF);
     assert!(std::mem::offset_of!(NogcSeqHeader, len) == layout::REC_LEN_OFF);
-    assert!(std::mem::size_of::<NogcSeqHeader>() == layout::REC_FIELDS_OFF);
+    assert!(std::mem::size_of::<NogcSeqHeader>() == lang_abi::layout::REC_FIELDS_OFF);
     assert!(std::mem::offset_of!(NogcTag1, payload) == layout::TAG_PAYLOAD_OFF);
     assert!(std::mem::offset_of!(NogcTag2, a) == layout::TAG2_A_OFF);
     assert!(std::mem::offset_of!(NogcTag2, b) == layout::TAG2_B_OFF);
@@ -206,7 +206,12 @@ fn buf_data_layout(elem_size: u32, len: usize) -> Option<Layout> {
         1 => Layout::array::<u8>(len).ok(),
         2 => Layout::array::<u16>(len).ok(),
         4 => Layout::array::<u32>(len).ok(),
-        _ => Layout::array::<u64>(len).ok(),
+        8 => Layout::array::<u64>(len).ok(),
+        es if es >= 8 && es.is_multiple_of(8) => {
+            let total = (es as usize).checked_mul(len)?;
+            Layout::from_size_align(total, 8).ok()
+        }
+        _ => None,
     }
 }
 
@@ -222,13 +227,21 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
         return tag_small_int(0);
     }
     let spec = untag_small_int(elem_spec_val).unwrap_or(8);
-    let elem_size = match spec & 0xFF {
-        1 => 1u32,
-        2 => 2u32,
-        4 => 4u32,
-        _ => 8u32,
+    let (elem_size, elem_signed) = if spec >= 1024 {
+        let words = (spec - 1024) as u32;
+        if words == 0 || words > 64 {
+            return tag_small_int(0);
+        }
+        (words * 8, 3u32)
+    } else {
+        let sz = match spec & 0xFF {
+            1 => 1u32,
+            2 => 2u32,
+            4 => 4u32,
+            _ => 8u32,
+        };
+        (sz, u32::from((spec & 0x100) != 0))
     };
-    let elem_signed = u32::from((spec & 0x100) != 0);
     let len = count as usize;
     let Some(data_layout) = buf_data_layout(elem_size, len) else {
         return tag_small_int(0);
@@ -241,29 +254,37 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
     }
     // SAFETY: `data_ptr` is aligned and sized for `len` elements of `elem_size` bytes.
     unsafe {
-        match elem_size {
-            1 => {
-                let raw = untag_small_int(init).unwrap_or(0) as u8;
-                data_ptr.write_bytes(raw, len);
+        if elem_signed == 3 {
+            let src = (init as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
+            let stride = elem_size as usize;
+            for i in 0..len {
+                std::ptr::copy_nonoverlapping(src, data_ptr.add(i * stride), stride);
             }
-            2 => {
-                let raw = untag_small_int(init).unwrap_or(0) as u16;
-                let dst = data_ptr.cast::<u16>();
-                for i in 0..len {
-                    dst.add(i).write(raw);
+        } else {
+            match elem_size {
+                1 => {
+                    let raw = untag_small_int(init).unwrap_or(0) as u8;
+                    data_ptr.write_bytes(raw, len);
                 }
-            }
-            4 => {
-                let raw = untag_small_int(init).unwrap_or(0) as u32;
-                let dst = data_ptr.cast::<u32>();
-                for i in 0..len {
-                    dst.add(i).write(raw);
+                2 => {
+                    let raw = untag_small_int(init).unwrap_or(0) as u16;
+                    let dst = data_ptr.cast::<u16>();
+                    for i in 0..len {
+                        dst.add(i).write(raw);
+                    }
                 }
-            }
-            _ => {
-                let dst = data_ptr.cast::<u64>();
-                for i in 0..len {
-                    dst.add(i).write(init);
+                4 => {
+                    let raw = untag_small_int(init).unwrap_or(0) as u32;
+                    let dst = data_ptr.cast::<u32>();
+                    for i in 0..len {
+                        dst.add(i).write(raw);
+                    }
+                }
+                _ => {
+                    let dst = data_ptr.cast::<u64>();
+                    for i in 0..len {
+                        dst.add(i).write(init);
+                    }
                 }
             }
         }
@@ -392,23 +413,85 @@ pub fn sys_buf_set(handle: u64, idx_val: u64, val: u64) -> u64 {
         let hdr = &*hdr_ptr;
         let i = idx as usize;
         if i < hdr.len {
-            match hdr.elem_size {
-                1 => {
-                    let raw = untag_small_int(val).unwrap_or(0) as u8;
-                    hdr.ptr.add(i).write(raw);
-                }
-                2 => {
-                    let raw = untag_small_int(val).unwrap_or(0) as u16;
-                    hdr.ptr.cast::<u16>().add(i).write(raw);
-                }
-                4 => {
-                    let raw = untag_small_int(val).unwrap_or(0) as u32;
-                    hdr.ptr.cast::<u32>().add(i).write(raw);
-                }
-                _ => {
-                    hdr.ptr.cast::<u64>().add(i).write(val);
+            if hdr.elem_signed == 3 {
+                let src = (val as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
+                let stride = hdr.elem_size as usize;
+                std::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
+            } else {
+                match hdr.elem_size {
+                    1 => {
+                        let raw = untag_small_int(val).unwrap_or(0) as u8;
+                        hdr.ptr.add(i).write(raw);
+                    }
+                    2 => {
+                        let raw = untag_small_int(val).unwrap_or(0) as u16;
+                        hdr.ptr.cast::<u16>().add(i).write(raw);
+                    }
+                    4 => {
+                        let raw = untag_small_int(val).unwrap_or(0) as u32;
+                        hdr.ptr.cast::<u32>().add(i).write(raw);
+                    }
+                    _ => {
+                        hdr.ptr.cast::<u64>().add(i).write(val);
+                    }
                 }
             }
+        }
+    }
+    TAG_UNIT
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reads a single u64 field word from a flat-record Sys::Buf element within bounds"
+)]
+pub fn sys_buf_get_word(handle: u64, idx_val: u64, word_idx: u64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    let Some(idx) = untag_small_int(idx_val) else {
+        return 0;
+    };
+    if hdr_ptr.is_null() || idx < 0 {
+        return 0;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` and element/word indices are bounds-checked.
+    unsafe {
+        let hdr = &*hdr_ptr;
+        let i = idx as usize;
+        let w = word_idx as usize;
+        let words = (hdr.elem_size as usize) / 8;
+        if i >= hdr.len || w >= words {
+            return 0;
+        }
+        let slot = hdr.ptr.add(i * hdr.elem_size as usize).cast::<u64>();
+        slot.add(w).read()
+    }
+}
+
+pub fn sys_buf_get_word_f64(handle: u64, idx_val: u64, word_idx: u64) -> f64 {
+    f64::from_bits(sys_buf_get_word(handle, idx_val, word_idx))
+}
+
+#[allow(
+    unsafe_code,
+    reason = "writes a single u64 field word into a flat-record Sys::Buf element within bounds"
+)]
+pub fn sys_buf_set_word(handle: u64, idx_val: u64, word_idx: u64, val: u64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    let Some(idx) = untag_small_int(idx_val) else {
+        return TAG_UNIT;
+    };
+    if hdr_ptr.is_null() || idx < 0 {
+        return TAG_UNIT;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut` and indices are bounds-checked.
+    unsafe {
+        let hdr = &*hdr_ptr;
+        let i = idx as usize;
+        let w = word_idx as usize;
+        let words = (hdr.elem_size as usize) / 8;
+        if i < hdr.len && w < words {
+            let slot = hdr.ptr.add(i * hdr.elem_size as usize).cast::<u64>();
+            slot.add(w).write(val);
         }
     }
     TAG_UNIT
@@ -519,29 +602,37 @@ pub fn sys_buf_fill(handle: u64, val: u64) -> u64 {
     // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
     unsafe {
         let hdr = &*hdr_ptr;
-        match hdr.elem_size {
-            1 => {
-                let raw = untag_small_int(val).unwrap_or(0) as u8;
-                hdr.ptr.write_bytes(raw, hdr.len);
+        if hdr.elem_signed == 3 {
+            let src = (val as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
+            let stride = hdr.elem_size as usize;
+            for i in 0..hdr.len {
+                std::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
             }
-            2 => {
-                let raw = untag_small_int(val).unwrap_or(0) as u16;
-                let dst = hdr.ptr.cast::<u16>();
-                for i in 0..hdr.len {
-                    dst.add(i).write(raw);
+        } else {
+            match hdr.elem_size {
+                1 => {
+                    let raw = untag_small_int(val).unwrap_or(0) as u8;
+                    hdr.ptr.write_bytes(raw, hdr.len);
                 }
-            }
-            4 => {
-                let raw = untag_small_int(val).unwrap_or(0) as u32;
-                let dst = hdr.ptr.cast::<u32>();
-                for i in 0..hdr.len {
-                    dst.add(i).write(raw);
+                2 => {
+                    let raw = untag_small_int(val).unwrap_or(0) as u16;
+                    let dst = hdr.ptr.cast::<u16>();
+                    for i in 0..hdr.len {
+                        dst.add(i).write(raw);
+                    }
                 }
-            }
-            _ => {
-                let dst = hdr.ptr.cast::<u64>();
-                for i in 0..hdr.len {
-                    dst.add(i).write(val);
+                4 => {
+                    let raw = untag_small_int(val).unwrap_or(0) as u32;
+                    let dst = hdr.ptr.cast::<u32>();
+                    for i in 0..hdr.len {
+                        dst.add(i).write(raw);
+                    }
+                }
+                _ => {
+                    let dst = hdr.ptr.cast::<u64>();
+                    for i in 0..hdr.len {
+                        dst.add(i).write(val);
+                    }
                 }
             }
         }
@@ -684,29 +775,37 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
         hdr.len = new_len;
         if new_len > old_len {
             let extra = new_len - old_len;
-            match hdr.elem_size {
-                1 => {
-                    let raw = untag_small_int(fill).unwrap_or(0) as u8;
-                    new_ptr.add(old_len).write_bytes(raw, extra);
+            if hdr.elem_signed == 3 {
+                let src = (fill as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
+                let stride = hdr.elem_size as usize;
+                for i in old_len..new_len {
+                    std::ptr::copy_nonoverlapping(src, new_ptr.add(i * stride), stride);
                 }
-                2 => {
-                    let raw = untag_small_int(fill).unwrap_or(0) as u16;
-                    let dst = new_ptr.cast::<u16>();
-                    for i in old_len..new_len {
-                        dst.add(i).write(raw);
+            } else {
+                match hdr.elem_size {
+                    1 => {
+                        let raw = untag_small_int(fill).unwrap_or(0) as u8;
+                        new_ptr.add(old_len).write_bytes(raw, extra);
                     }
-                }
-                4 => {
-                    let raw = untag_small_int(fill).unwrap_or(0) as u32;
-                    let dst = new_ptr.cast::<u32>();
-                    for i in old_len..new_len {
-                        dst.add(i).write(raw);
+                    2 => {
+                        let raw = untag_small_int(fill).unwrap_or(0) as u16;
+                        let dst = new_ptr.cast::<u16>();
+                        for i in old_len..new_len {
+                            dst.add(i).write(raw);
+                        }
                     }
-                }
-                _ => {
-                    let dst = new_ptr.cast::<u64>();
-                    for i in old_len..new_len {
-                        dst.add(i).write(fill);
+                    4 => {
+                        let raw = untag_small_int(fill).unwrap_or(0) as u32;
+                        let dst = new_ptr.cast::<u32>();
+                        for i in old_len..new_len {
+                            dst.add(i).write(raw);
+                        }
+                    }
+                    _ => {
+                        let dst = new_ptr.cast::<u64>();
+                        for i in old_len..new_len {
+                            dst.add(i).write(fill);
+                        }
                     }
                 }
             }
@@ -2396,6 +2495,37 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_get_word(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        idx: u64,
+        word_idx: u64,
+    ) -> u64 {
+        sys_buf_get_word(handle, idx, word_idx)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_get_word_f64(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        idx: u64,
+        word_idx: u64,
+    ) -> f64 {
+        sys_buf_get_word_f64(handle, idx, word_idx)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_buf_set_word(
+        _rt: *mut NogcRuntime,
+        handle: u64,
+        idx: u64,
+        word_idx: u64,
+        val: u64,
+    ) -> u64 {
+        sys_buf_set_word(handle, idx, word_idx, val)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn lrt_sys_buf_fill(_rt: *mut NogcRuntime, handle: u64, val: u64) -> u64 {
         sys_buf_fill(handle, val)
     }
@@ -2523,6 +2653,38 @@ pub mod c_abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_sys_exit(_rt: *mut NogcRuntime, code: u64) -> u64 {
         sys_exit(code)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_time_now_ms(_rt: *mut NogcRuntime) -> u64 {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = ORIGIN
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis();
+        let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
+        tag_small_int(clamped)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_time_now_ns(_rt: *mut NogcRuntime) -> u64 {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = ORIGIN
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos();
+        let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
+        tag_small_int(clamped)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_time_sleep_ms(_rt: *mut NogcRuntime, ms_val: u64) -> u64 {
+        if let Some(ms) = untag_small_int(ms_val)
+            && ms > 0
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+        }
+        TAG_UNIT
     }
 
     #[unsafe(no_mangle)]

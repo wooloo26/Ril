@@ -1096,14 +1096,14 @@ fn main() -> () {
 
 -- @case tuple_payload_accepts_tuple_or_separate_arguments run-pass backend=both
 type Shape { Rect(int, int) }
-type Size(int, int)
+type Dims(int, int)
 type Empty
 meta let STATIC_RECT = Shape::Rect((9, 2))
 fn main() -> () {
     let pair = (9, 2)
     assert(Shape::Rect(pair) == STATIC_RECT)
     assert(Shape::Rect(9, 2) == STATIC_RECT)
-    assert(Size::(pair)._ == pair)
+    assert(Dims::(pair)._ == pair)
     assert(Empty._ == ())
 }
 

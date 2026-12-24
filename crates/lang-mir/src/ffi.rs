@@ -131,11 +131,13 @@ pub struct ForeignParam {
     pub schema: FfiSchema,
 }
 
-/// Complete lowered descriptor of a `decl <target> { fn ... }` external function.
+/// Complete lowered descriptor of a `decl Name: <target> { fn ... }` external function.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ForeignFn {
     pub id: ForeignFnId,
     pub ril_name: String,
+    #[serde(default)]
+    pub decl_namespace: String,
     pub symbol: String,
     pub module_override: Option<String>,
     pub source_file: String,

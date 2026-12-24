@@ -14,11 +14,13 @@ use super::{
     },
 };
 
+type SpecOpEntry = (u64, FunctionId, usize, Option<usize>, Vec<usize>);
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct SpecKey {
     callee: FunctionId,
-    /// Sorted `(op_id, handler_fn_id, handler_arity, env_slot)`.
-    ops: Vec<(u64, FunctionId, usize, Option<usize>)>,
+    /// Sorted `(op_id, handler_fn_id, handler_arity, env_slot, extra_arg_slots)`.
+    ops: Vec<SpecOpEntry>,
     num_env_slots: usize,
 }
 
@@ -35,18 +37,58 @@ impl SpecKey {
         mix(self.callee.0 as u64);
         mix(self.num_env_slots as u64);
         mix(self.ops.len() as u64);
-        for &(op_id, fid, arity, slot) in &self.ops {
-            mix(op_id);
+        for (op_id, fid, arity, slot, extra_slots) in &self.ops {
+            mix(*op_id);
             mix(fid.0 as u64);
-            mix(arity as u64);
+            mix(*arity as u64);
             mix(slot.map_or(u64::MAX, |s| s as u64));
+            mix(extra_slots.len() as u64);
+            for &es in extra_slots {
+                mix(es as u64);
+            }
         }
         h
     }
 }
 
+fn build_spec_key(
+    callee: FunctionId,
+    relevant: Vec<(u64, LocalHandler)>,
+    known: &KnownValues,
+) -> (SpecKey, Vec<Register>) {
+    let mut dedup_slots: HashMap<EnvDedupKey, usize> = HashMap::new();
+    let mut slot_regs: Vec<Register> = Vec::new();
+    let mut alloc_slot = |r: Register| -> usize {
+        let dk = known.env_dedup_key(r);
+        if let Some(&existing) = dedup_slots.get(&dk) {
+            existing
+        } else {
+            let idx = slot_regs.len();
+            slot_regs.push(r);
+            dedup_slots.insert(dk, idx);
+            idx
+        }
+    };
+    let mut key_ops = Vec::with_capacity(relevant.len());
+    for (op_id, h) in relevant {
+        let slot = match h.env {
+            HandlerEnv::Unit => None,
+            HandlerEnv::Reg(r) => Some(alloc_slot(r)),
+        };
+        let extra_slots: Vec<usize> = h.extra_args.into_iter().map(&mut alloc_slot).collect();
+        key_ops.push((op_id, h.fn_id, h.arity, slot, extra_slots));
+    }
+    let spec_key = SpecKey {
+        callee,
+        ops: key_ops,
+        num_env_slots: slot_regs.len(),
+    };
+    (spec_key, slot_regs)
+}
+
 pub(super) struct SpecContext<'a> {
     summary: &'a EffectSummary,
+    is_nogc: bool,
     orig_count: usize,
     memo: HashMap<SpecKey, FunctionId>,
     specs_per_fn: HashMap<FunctionId, usize>,
@@ -61,16 +103,23 @@ pub(super) struct SpecContext<'a> {
 
 impl<'a> SpecContext<'a> {
     pub(super) fn new(program: &Program, summary: &'a EffectSummary) -> Self {
+        let is_nogc = program.runtime.is_nogc();
         let orig_blocks: usize = program.functions.iter().map(|f| f.blocks.len()).sum();
         let used_symbols = program.functions.iter().map(|f| f.symbol.clone()).collect();
+        let max_added_blocks = if is_nogc {
+            (orig_blocks * 8).max(32_768)
+        } else {
+            (orig_blocks * 2).max(MIN_ADDED_BLOCKS_BUDGET)
+        };
         Self {
             summary,
+            is_nogc,
             orig_count: program.functions.len(),
             memo: HashMap::new(),
             specs_per_fn: HashMap::new(),
             used_symbols,
             added_blocks: 0,
-            max_added_blocks: (orig_blocks * 2).max(MIN_ADDED_BLOCKS_BUDGET),
+            max_added_blocks,
             worklist: VecDeque::new(),
             ev_shapes: HashMap::new(),
             dirty: BTreeSet::new(),
@@ -98,9 +147,145 @@ impl<'a> SpecContext<'a> {
             return;
         };
         let known = KnownValues::analyze(func);
-        let in_states = analyze_stack_states(func, &known, self.summary);
         let order = func.rpo();
         let pred_counts = compute_pred_counts(func, &order);
+        let mut nested_overrides: HashMap<(BlockId, u64), LocalHandler> = HashMap::new();
+        let mut handler_push_rewrites: Vec<(BlockId, FunctionId, usize, Register)> = Vec::new();
+
+        // Pre-pass: specialize nested `with` handlers whose bodies invoke ops
+        // already provided by an enclosing pure `active` frame.
+        {
+            let initial_states =
+                analyze_stack_states(func, &known, self.summary, &nested_overrides);
+            struct NestedCandidate {
+                bid: BlockId,
+                op_id: u64,
+                is_single_push: bool,
+                h_arity: usize,
+                h_env_r: Register,
+                fully_local_pure: bool,
+                spec_key: SpecKey,
+                slot_regs: Vec<Register>,
+            }
+            let mut candidates: Vec<NestedCandidate> = Vec::new();
+            for &bid in &order {
+                let Some(state) = initial_states.get(bid.0) else {
+                    continue;
+                };
+                let active = active_handlers_at(state, entry_frame);
+                if active.is_empty() {
+                    continue;
+                }
+                let Some(Terminator::Invoke {
+                    target:
+                        Target::Runtime(op @ (RuntimeOp::HandlerPushFn | RuntimeOp::HandlerPushFnFrame)),
+                    arguments,
+                    ..
+                }) = func.blocks.get(bid.0).and_then(|b| b.terminator.as_ref())
+                else {
+                    continue;
+                };
+                let mut pushed_ops: Vec<(u64, Register, bool)> = Vec::new();
+                match (*op, arguments.as_slice()) {
+                    (RuntimeOp::HandlerPushFn, [key_r, clos_r]) => {
+                        if let Some(&op_id) = known.const_u64.get(key_r) {
+                            pushed_ops.push((op_id, *clos_r, true));
+                        }
+                    }
+                    (RuntimeOp::HandlerPushFnFrame, [entries_r]) => {
+                        if let Some(items) = known.array_items.get(entries_r)
+                            && items.len() % 3 == 0
+                        {
+                            for chunk in items.chunks_exact(3) {
+                                if let &[key_r, _is_ctl_r, clos_r] = chunk
+                                    && let Some(&op_id) = known.const_u64.get(&key_r)
+                                {
+                                    pushed_ops.push((op_id, clos_r, false));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                for (op_id, clos_r, is_single_push) in pushed_ops {
+                    let Some(&(h_fn, h_arity, h_env_r)) = known.known_closures.get(&clos_r) else {
+                        continue;
+                    };
+                    if self.summary.is_pure_handler(h_fn)
+                        || h_fn.0 >= self.orig_count
+                        || h_fn == program.entry
+                    {
+                        continue;
+                    }
+                    let Some(callee_ops) = self.summary.direct_fn_ops.get(h_fn.0) else {
+                        continue;
+                    };
+                    if callee_ops.is_empty() {
+                        continue;
+                    }
+                    let relevant: Vec<(u64, LocalHandler)> = active
+                        .iter()
+                        .filter(|(outer_op, _)| callee_ops.contains(outer_op))
+                        .map(|(&outer_op, h)| (outer_op, h.clone()))
+                        .collect();
+                    if relevant.is_empty() || relevant.len() > MAX_HANDLED_OPS {
+                        continue;
+                    }
+                    let covers_all = relevant.len() == callee_ops.len();
+                    let fully_local_pure = covers_all
+                        && self
+                            .summary
+                            .local_only_direct_ops
+                            .get(h_fn.0)
+                            .copied()
+                            .unwrap_or(false);
+                    let (spec_key, slot_regs) = build_spec_key(h_fn, relevant, &known);
+                    if !slot_regs.is_empty()
+                        && (!fully_local_pure
+                            || (!self.is_nogc && slot_regs.len() > MAX_DIRECT_ENV_PARAMS))
+                    {
+                        continue;
+                    }
+                    if slot_regs.is_empty() && !is_single_push && !fully_local_pure {
+                        continue;
+                    }
+                    candidates.push(NestedCandidate {
+                        bid,
+                        op_id,
+                        is_single_push,
+                        h_arity,
+                        h_env_r,
+                        fully_local_pure,
+                        spec_key,
+                        slot_regs,
+                    });
+                }
+            }
+            for cand in candidates {
+                let Some(spec_id) = self.get_or_create_spec(program, &cand.spec_key) else {
+                    continue;
+                };
+                if cand.slot_regs.is_empty() && cand.is_single_push {
+                    handler_push_rewrites.push((cand.bid, spec_id, cand.h_arity, cand.h_env_r));
+                }
+                if cand.fully_local_pure {
+                    nested_overrides.insert(
+                        (cand.bid, cand.op_id),
+                        LocalHandler {
+                            fn_id: spec_id,
+                            arity: cand.h_arity,
+                            env: known.classify_env(cand.h_env_r),
+                            extra_args: cand.slot_regs,
+                        },
+                    );
+                }
+            }
+        }
+
+        let Some(func) = program.functions.get(fid.0) else {
+            return;
+        };
+        let in_states = analyze_stack_states(func, &known, self.summary, &nested_overrides);
 
         // Collect all planned rewrites before mutating `program.functions[fid]`.
         let mut arity02_rewrites: Vec<(BlockId, LocalHandler, Vec<Register>)> = Vec::new();
@@ -138,10 +323,10 @@ impl<'a> SpecContext<'a> {
                 ) => {
                     if let Some((key_r, call_args)) = arguments.split_first()
                         && let Some(&op_id) = known.const_u64.get(key_r)
-                        && let Some(&h) = active.get(&op_id)
+                        && let Some(h) = active.get(&op_id)
                         && h.arity == call_args.len()
                     {
-                        arity02_rewrites.push((bid, h, call_args.to_vec()));
+                        arity02_rewrites.push((bid, h.clone(), call_args.to_vec()));
                     }
                 }
                 Target::Runtime(RuntimeOp::HandlerEnterFn) => {
@@ -175,38 +360,12 @@ impl<'a> SpecContext<'a> {
                     let relevant: Vec<(u64, LocalHandler)> = active
                         .iter()
                         .filter(|(op_id, _)| callee_ops.contains(op_id))
-                        .map(|(&op_id, &h)| (op_id, h))
+                        .map(|(&op_id, h)| (op_id, h.clone()))
                         .collect();
                     if relevant.is_empty() || relevant.len() > MAX_HANDLED_OPS {
                         continue;
                     }
-                    // Deduplicate environments for the relevant handlers.
-                    let mut dedup_slots: HashMap<EnvDedupKey, usize> = HashMap::new();
-                    let mut slot_regs: Vec<Register> = Vec::new();
-                    let mut key_ops = Vec::with_capacity(relevant.len());
-                    for (op_id, h) in relevant {
-                        let slot = match h.env {
-                            HandlerEnv::Unit => None,
-                            HandlerEnv::Reg(r) => {
-                                let dk = known.env_dedup_key(r);
-                                let idx = if let Some(&existing) = dedup_slots.get(&dk) {
-                                    existing
-                                } else {
-                                    let idx = slot_regs.len();
-                                    slot_regs.push(r);
-                                    dedup_slots.insert(dk, idx);
-                                    idx
-                                };
-                                Some(idx)
-                            }
-                        };
-                        key_ops.push((op_id, h.fn_id, h.arity, slot));
-                    }
-                    let spec_key = SpecKey {
-                        callee: *callee_id,
-                        ops: key_ops,
-                        num_env_slots: slot_regs.len(),
-                    };
+                    let (spec_key, slot_regs) = build_spec_key(*callee_id, relevant, &known);
                     callee_rewrites.push(CalleeSpecRewrite {
                         call_block: bid,
                         spec_key,
@@ -225,7 +384,34 @@ impl<'a> SpecContext<'a> {
 
         // Apply intra-procedural rewrites directly on `program.functions[fid]`.
         if let Some(func) = program.functions.get_mut(fid.0) {
-            for (bid, h, call_args) in arity02_rewrites {
+            for (bid, spec_id, h_arity, h_env_r) in handler_push_rewrites {
+                let addr_r = alloc_reg(func, MirTy::RawU64);
+                let arity_r = alloc_reg(func, MirTy::RawU64);
+                let new_clos_r = alloc_reg(func, MirTy::Closure);
+                if let Some(block) = func.blocks.get_mut(bid.0) {
+                    block
+                        .instructions
+                        .push((addr_r, Instruction::FunctionAddress(spec_id)));
+                    block
+                        .instructions
+                        .push((arity_r, Instruction::RawU64(h_arity as u64)));
+                    block.instructions.push((
+                        new_clos_r,
+                        Instruction::RuntimeCall {
+                            op: RuntimeOp::Closure,
+                            arguments: vec![addr_r, arity_r, h_env_r],
+                        },
+                    ));
+                    if let Some(Terminator::Invoke { arguments, .. }) = block.terminator.as_mut()
+                        && let Some(clos_slot) = arguments.get_mut(1)
+                    {
+                        *clos_slot = new_clos_r;
+                    }
+                    self.dirty.insert(fid);
+                }
+            }
+            for (bid, h, mut call_args) in arity02_rewrites {
+                call_args.extend_from_slice(&h.extra_args);
                 if let Some(Terminator::Invoke {
                     target, arguments, ..
                 }) = func
@@ -244,7 +430,8 @@ impl<'a> SpecContext<'a> {
                     self.dirty.insert(fid);
                 }
             }
-            for rw in arity3p_rewrites {
+            for mut rw in arity3p_rewrites {
+                rw.call_args.extend_from_slice(&rw.handler.extra_args);
                 if let Some(b0) = func.blocks.get_mut(rw.enter_block.0)
                     && let Some(Terminator::Invoke {
                         target,
@@ -283,7 +470,7 @@ impl<'a> SpecContext<'a> {
                 },
                 _ => continue,
             };
-            if rw.slot_regs.len() <= MAX_DIRECT_ENV_PARAMS {
+            if self.is_nogc || rw.slot_regs.len() <= MAX_DIRECT_ENV_PARAMS {
                 if let Some(Terminator::Invoke {
                     target, arguments, ..
                 }) = program
@@ -322,11 +509,12 @@ impl<'a> SpecContext<'a> {
             return Some(existing);
         }
         let existing_count = self.specs_per_fn.get(&key.callee).copied().unwrap_or(0);
-        if existing_count >= MAX_SPECS_PER_FN {
+        let max_specs = if self.is_nogc { 32 } else { MAX_SPECS_PER_FN };
+        if existing_count >= max_specs {
             return None;
         }
         let orig = program.functions.get(key.callee.0)?;
-        let extra_blocks = if key.num_env_slots > MAX_DIRECT_ENV_PARAMS {
+        let extra_blocks = if !self.is_nogc && key.num_env_slots > MAX_DIRECT_ENV_PARAMS {
             key.num_env_slots + 3
         } else {
             0
@@ -346,7 +534,7 @@ impl<'a> SpecContext<'a> {
         spec.symbol = sym;
         spec.name = format!("{}[effspec]", orig.name);
 
-        let entry_frame = wire_spec_entry_evidence(&mut spec, key);
+        let entry_frame = wire_spec_entry_evidence(&mut spec, key, self.is_nogc);
 
         let spec_id = FunctionId(program.functions.len());
         self.added_blocks += spec.blocks.len();
@@ -417,7 +605,7 @@ fn match_arity3_plus_chain(
         return None;
     };
     let &op_id = known.const_u64.get(key_r)?;
-    let &handler = active.get(&op_id)?;
+    let handler = active.get(&op_id)?.clone();
 
     // B1: lrt_closure_address(handler_r, arity_r) -> B2
     if pred_counts.get(&b1_id).copied().unwrap_or(0) != 1 {
@@ -577,9 +765,13 @@ fn push_block(func: &mut Function, block: Block) -> BlockId {
     id
 }
 
-fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64, LocalHandler> {
+fn wire_spec_entry_evidence(
+    spec: &mut Function,
+    key: &SpecKey,
+    is_nogc: bool,
+) -> BTreeMap<u64, LocalHandler> {
     let mut entry_frame = BTreeMap::new();
-    if key.num_env_slots <= MAX_DIRECT_ENV_PARAMS {
+    if is_nogc || key.num_env_slots <= MAX_DIRECT_ENV_PARAMS {
         let mut slot_regs = Vec::with_capacity(key.num_env_slots);
         for _ in 0..key.num_env_slots {
             let ev_param = alloc_reg(spec, MirTy::Any);
@@ -590,12 +782,24 @@ fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64,
             }
             slot_regs.push(ev_param);
         }
-        for &(op_id, fn_id, arity, slot) in &key.ops {
+        for (op_id, fn_id, arity, slot, extra_slots) in &key.ops {
             let env = match slot.and_then(|idx| slot_regs.get(idx).copied()) {
                 Some(reg) => HandlerEnv::Reg(reg),
                 None => HandlerEnv::Unit,
             };
-            entry_frame.insert(op_id, LocalHandler { fn_id, arity, env });
+            let extra_args = extra_slots
+                .iter()
+                .filter_map(|&idx| slot_regs.get(idx).copied())
+                .collect();
+            entry_frame.insert(
+                *op_id,
+                LocalHandler {
+                    fn_id: *fn_id,
+                    arity: *arity,
+                    env,
+                    extra_args,
+                },
+            );
         }
         return entry_frame;
     }
@@ -692,12 +896,24 @@ fn wire_spec_entry_evidence(spec: &mut Function, key: &SpecKey) -> BTreeMap<u64,
             b.terminator = Some(Terminator::Jump(body_block, fresh_params));
         }
 
-        for &(op_id, fn_id, arity, slot) in &key.ops {
+        for (op_id, fn_id, arity, slot, extra_slots) in &key.ops {
             let env = match slot.and_then(|idx| slot_regs.get(idx).copied()) {
                 Some(reg) => HandlerEnv::Reg(reg),
                 None => HandlerEnv::Unit,
             };
-            entry_frame.insert(op_id, LocalHandler { fn_id, arity, env });
+            let extra_args = extra_slots
+                .iter()
+                .filter_map(|&idx| slot_regs.get(idx).copied())
+                .collect();
+            entry_frame.insert(
+                *op_id,
+                LocalHandler {
+                    fn_id: *fn_id,
+                    arity: *arity,
+                    env,
+                    extra_args,
+                },
+            );
         }
     }
     entry_frame

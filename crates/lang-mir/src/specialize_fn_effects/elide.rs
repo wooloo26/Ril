@@ -28,7 +28,8 @@ pub(super) fn elide_dead_frames(
 
 fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -> bool {
     let known = KnownValues::analyze(func);
-    let in_states = analyze_stack_states(func, &known, summary);
+    let empty_overrides = HashMap::new();
+    let in_states = analyze_stack_states(func, &known, summary, &empty_overrides);
     let order = func.rpo();
 
     // Collect candidate push blocks (known non-empty frame pushes).
@@ -55,7 +56,7 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
             continue;
         }
         if let FrameKind::Known { ops, .. } =
-            decode_pushed_frame(bid, *op, arguments, &known, summary)
+            decode_pushed_frame(bid, *op, arguments, &known, summary, &empty_overrides)
             && !ops.is_empty()
         {
             push_candidates.push((bid, ops.keys().copied().collect(), *normal, *keep_result));
@@ -107,7 +108,14 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                     ) => match state {
                         StackState::Known(stack) => {
                             let mut next = stack.clone();
-                            next.push(decode_pushed_frame(bid, *op, arguments, &known, summary));
+                            next.push(decode_pushed_frame(
+                                bid,
+                                *op,
+                                arguments,
+                                &known,
+                                summary,
+                                &empty_overrides,
+                            ));
                             StackState::Known(next)
                         }
                         other => other.clone(),

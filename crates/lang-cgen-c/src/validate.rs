@@ -67,13 +67,16 @@ pub(crate) fn validate_program(program: &Program) -> Result<Vec<bool>, Diagnosti
         let Some(func) = program.functions.get(idx) else {
             continue;
         };
-        validate_function(func)?;
+        validate_function(program, func)?;
     }
     Ok(reachable)
 }
 
-fn validate_function(func: &Function) -> Result<(), Diagnostic> {
-    for block in &func.blocks {
+fn validate_function(program: &Program, func: &Function) -> Result<(), Diagnostic> {
+    for bid in crate::emit::live_rpo(program, func) {
+        let Some(block) = func.blocks.get(bid.0) else {
+            continue;
+        };
         for (dst, inst) in &block.instructions {
             match inst {
                 Instruction::Integer(_) => {

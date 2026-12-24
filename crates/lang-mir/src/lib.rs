@@ -78,6 +78,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
         opt::optimize_functions(lowered, &fn_dirty);
         inline::inline_program(lowered);
     }
+    opt::propagate_interprocedural_return_small_int(lowered);
     opt::unbox_f64_functions(lowered);
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;

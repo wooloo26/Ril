@@ -149,7 +149,7 @@ export type CallFrame =
       readonly name: string | null;
       readonly loc: string | null;
     }
-  | { readonly kind: typeof FRAME_LEAVE_FN_HANDLER }
+  | { readonly kind: typeof FRAME_LEAVE_FN_HANDLER; readonly saved: HandlerFrame[] }
   | { readonly kind: typeof FRAME_CTL_PROMPT; readonly promptId: number; handlerBase: number }
   | { readonly kind: typeof FRAME_UNWIND_STOP }
   | { readonly kind: typeof FRAME_CLEANUP_GUARD };
@@ -233,11 +233,7 @@ export interface RilRuntimeOptions {
   readonly host?: RilHostAdapter;
 }
 
-export interface RilRuntime extends RilRuntimeBase {
-  readonly tagNames: string[];
-  readonly recordShapes: [string, boolean][][];
-  readonly rodata: Uint8Array[];
-  readonly host: RilHostAdapter;
+export interface RilFiber {
   readonly callStack: CallFrame[];
   readonly handlerStack: HandlerFrame[];
   readonly detachedHandlers: HandlerFrame[][];
@@ -248,7 +244,39 @@ export interface RilRuntime extends RilRuntimeBase {
   ctlAbortTarget: CtlAbortTarget | null;
   readonly suspendedUnwinds: SuspendedUnwind[];
   readonly activeDrafts: Map<RilObject, RilDraft>;
-  pendingUnwind: PendingUnwind | null;
+}
+
+export function createFiber(): RilFiber {
+  return {
+    callStack: [],
+    handlerStack: [],
+    detachedHandlers: [],
+    unwindState: UNWIND_NONE,
+    panicMessage: null,
+    panicTrace: null,
+    exitCode: 0,
+    ctlAbortTarget: null,
+    suspendedUnwinds: [],
+    activeDrafts: new Map(),
+  };
+}
+
+export interface RilRuntime extends RilRuntimeBase {
+  readonly tagNames: string[];
+  readonly recordShapes: [string, boolean][][];
+  readonly rodata: Uint8Array[];
+  readonly host: RilHostAdapter;
+  activeFiber: RilFiber;
+  readonly callStack: CallFrame[];
+  readonly handlerStack: HandlerFrame[];
+  readonly detachedHandlers: HandlerFrame[][];
+  unwindState: UnwindState;
+  panicMessage: string | null;
+  panicTrace: string | null;
+  exitCode: number;
+  ctlAbortTarget: CtlAbortTarget | null;
+  readonly suspendedUnwinds: SuspendedUnwind[];
+  readonly activeDrafts: Map<RilObject, RilDraft>;
   nextPromptId: number;
   readonly sharedProxies: WeakMap<object, unknown>;
   raise(message: string): void;
@@ -266,66 +294,107 @@ export class RilAbortError extends Error {
 }
 
 export function createRuntime(options: RilRuntimeOptions = {}): RilRuntime {
+  const rootFiber = createFiber();
   const rt: RilRuntime = {
     tagNames: options.tagNames ?? [],
     recordShapes: options.recordShapes ?? [],
     rodata: options.rodata ?? [],
     host: options.host ?? {},
-    callStack: [],
-    handlerStack: [],
-    detachedHandlers: [],
-    unwindState: UNWIND_NONE,
-    panicMessage: null,
-    panicTrace: null,
-    exitCode: 0,
-    ctlAbortTarget: null,
-    suspendedUnwinds: [],
-    activeDrafts: new Map(),
-    pendingUnwind: null,
+    activeFiber: rootFiber,
+    get callStack(): CallFrame[] {
+      return this.activeFiber.callStack;
+    },
+    get handlerStack(): HandlerFrame[] {
+      return this.activeFiber.handlerStack;
+    },
+    get detachedHandlers(): HandlerFrame[][] {
+      return this.activeFiber.detachedHandlers;
+    },
+    get unwindState(): UnwindState {
+      return this.activeFiber.unwindState;
+    },
+    set unwindState(v: UnwindState) {
+      this.activeFiber.unwindState = v;
+    },
+    get panicMessage(): string | null {
+      return this.activeFiber.panicMessage;
+    },
+    set panicMessage(v: string | null) {
+      this.activeFiber.panicMessage = v;
+    },
+    get panicTrace(): string | null {
+      return this.activeFiber.panicTrace;
+    },
+    set panicTrace(v: string | null) {
+      this.activeFiber.panicTrace = v;
+    },
+    get exitCode(): number {
+      return this.activeFiber.exitCode;
+    },
+    set exitCode(v: number) {
+      this.activeFiber.exitCode = v;
+    },
+    get ctlAbortTarget(): CtlAbortTarget | null {
+      return this.activeFiber.ctlAbortTarget;
+    },
+    set ctlAbortTarget(v: CtlAbortTarget | null) {
+      this.activeFiber.ctlAbortTarget = v;
+    },
+    get suspendedUnwinds(): SuspendedUnwind[] {
+      return this.activeFiber.suspendedUnwinds;
+    },
+    get activeDrafts(): Map<RilObject, RilDraft> {
+      return this.activeFiber.activeDrafts;
+    },
     nextPromptId: 1,
     sharedProxies: new WeakMap(),
     raise(message: string): void {
+      const f = this.activeFiber;
       if (
-        this.unwindState === UNWIND_PANIC ||
-        this.suspendedUnwinds.some((s) => s.state === UNWIND_PANIC)
+        f.unwindState === UNWIND_PANIC ||
+        f.suspendedUnwinds.some((s) => s.state === UNWIND_PANIC)
       ) {
         throw new RilAbortError(`double panic during unwind: ${message}`);
       }
-      this.unwindState = UNWIND_PANIC;
-      this.panicMessage = String(message);
-      this.panicTrace = this.formatStackTrace();
+      f.unwindState = UNWIND_PANIC;
+      f.panicMessage = String(message);
+      f.panicTrace = this.formatStackTrace();
     },
     setExit(code: number | bigint): void {
-      this.unwindState = UNWIND_EXIT;
-      this.exitCode = Number(code);
+      const f = this.activeFiber;
+      f.unwindState = UNWIND_EXIT;
+      f.exitCode = Number(code);
     },
     enterCleanup(): void {
-      this.suspendedUnwinds.push({
-        state: this.unwindState,
-        panicMessage: this.panicMessage,
-        panicTrace: this.panicTrace,
-        exitCode: this.exitCode,
-        ctlAbortTarget: this.ctlAbortTarget,
+      const f = this.activeFiber;
+      f.suspendedUnwinds.push({
+        state: f.unwindState,
+        panicMessage: f.panicMessage,
+        panicTrace: f.panicTrace,
+        exitCode: f.exitCode,
+        ctlAbortTarget: f.ctlAbortTarget,
       });
-      this.unwindState = UNWIND_NONE;
-      this.panicMessage = null;
-      this.panicTrace = null;
-      this.ctlAbortTarget = null;
+      f.unwindState = UNWIND_NONE;
+      f.panicMessage = null;
+      f.panicTrace = null;
+      f.ctlAbortTarget = null;
     },
     leaveCleanup(): void {
-      const prev = this.suspendedUnwinds.pop();
-      if (prev && this.unwindState === UNWIND_NONE) {
-        this.unwindState = prev.state;
-        this.panicMessage = prev.panicMessage;
-        this.panicTrace = prev.panicTrace;
-        this.exitCode = prev.exitCode;
-        this.ctlAbortTarget = prev.ctlAbortTarget;
+      const f = this.activeFiber;
+      const prev = f.suspendedUnwinds.pop();
+      if (prev && f.unwindState === UNWIND_NONE) {
+        f.unwindState = prev.state;
+        f.panicMessage = prev.panicMessage;
+        f.panicTrace = prev.panicTrace;
+        f.exitCode = prev.exitCode;
+        f.ctlAbortTarget = prev.ctlAbortTarget;
       }
     },
     formatStackTrace(): string {
+      const stack = this.activeFiber.callStack;
       const lines: string[] = [];
-      for (let i = this.callStack.length - 1; i >= 0; i--) {
-        const f = this.callStack[i]!;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        const f = stack[i]!;
         if (f.kind === FRAME_FN && f.name) {
           const loc = f.loc ? ` (${f.loc})` : "";
           lines.push(`  at ${f.name}${loc}`);
@@ -391,286 +460,291 @@ export function drive(
   onAwait: OnAwaitCallback | null,
   initialInput: StepInput = { u: false, v: undefined },
   stopDepth = 0,
+  fiber: RilFiber = rt.activeFiber,
 ): StepInput | SuspendedSignal {
-  let input: StepInput = initialInput;
-  while (rt.callStack.length > stopDepth) {
-    if (rt.callStack.length > MAX_FRAMES) {
-      throw new RilAbortError("Ril call stack limit exceeded (@abort)");
-    }
-    const top = rt.callStack[rt.callStack.length - 1]!;
+  const prevFiber = rt.activeFiber;
+  rt.activeFiber = fiber;
+  try {
+    let input: StepInput = initialInput;
+    while (fiber.callStack.length > stopDepth) {
+      if (fiber.callStack.length > MAX_FRAMES) {
+        throw new RilAbortError("Ril call stack limit exceeded (@abort)");
+      }
+      const top = fiber.callStack[fiber.callStack.length - 1]!;
 
-    if (top.kind !== FRAME_FN) {
-      rt.callStack.pop();
-      if (top.kind === FRAME_LEAVE_FN_HANDLER) {
-        const saved = rt.detachedHandlers.pop();
-        if (saved) rt.handlerStack.push(...saved);
+      if (top.kind !== FRAME_FN) {
+        fiber.callStack.pop();
+        if (top.kind === FRAME_LEAVE_FN_HANDLER) {
+          if (top.saved.length > 0) fiber.handlerStack.push(...top.saved);
+          continue;
+        }
+        if (top.kind === FRAME_CLEANUP_GUARD) {
+          rt.leaveCleanup();
+          continue;
+        }
+        if (top.kind === FRAME_UNWIND_STOP) {
+          if (input.u && fiber.unwindState === UNWIND_ABORT) {
+            fiber.unwindState = UNWIND_NONE;
+            input = { u: false, v: $UNIT };
+          }
+          continue;
+        }
+        if (top.kind === FRAME_CTL_PROMPT) {
+          while (fiber.handlerStack.length > top.handlerBase) {
+            fiber.handlerStack.pop();
+          }
+          if (
+            input.u &&
+            fiber.unwindState === UNWIND_CTL_ABORT &&
+            fiber.ctlAbortTarget &&
+            fiber.ctlAbortTarget.promptId === top.promptId
+          ) {
+            const { closure, packedArgs } = fiber.ctlAbortTarget;
+            fiber.unwindState = UNWIND_NONE;
+            fiber.ctlAbortTarget = null;
+            fiber.callStack.push({
+              kind: FRAME_FN,
+              gen: closure.fn(rt, closure.env, packedArgs, $UNIT),
+              name: closure.fn.$rilName ?? "ctl_abort_arm",
+              loc: closure.fn.$rilLoc ?? null,
+            });
+            input = { u: false, v: undefined };
+          }
+          continue;
+        }
         continue;
       }
-      if (top.kind === FRAME_CLEANUP_GUARD) {
-        rt.leaveCleanup();
-        continue;
-      }
-      if (top.kind === FRAME_UNWIND_STOP) {
-        if (input.u && rt.unwindState === UNWIND_ABORT) {
-          rt.unwindState = UNWIND_NONE;
-          input = { u: false, v: $UNIT };
-        }
-        continue;
-      }
-      if (top.kind === FRAME_CTL_PROMPT) {
-        while (rt.handlerStack.length > top.handlerBase) {
-          rt.handlerStack.pop();
-        }
-        if (
-          input.u &&
-          rt.unwindState === UNWIND_CTL_ABORT &&
-          rt.ctlAbortTarget &&
-          rt.ctlAbortTarget.promptId === top.promptId
-        ) {
-          const { closure, packedArgs } = rt.ctlAbortTarget;
-          rt.unwindState = UNWIND_NONE;
-          rt.ctlAbortTarget = null;
-          rt.callStack.push({
-            kind: FRAME_FN,
-            gen: closure.fn(rt, closure.env, packedArgs, $UNIT),
-            name: closure.fn.$rilName ?? "ctl_abort_arm",
-            loc: closure.fn.$rilLoc ?? null,
-          });
-          input = { u: false, v: undefined };
-        }
-        continue;
-      }
-      continue;
-    }
 
-    const step = top.gen.next(input);
-    if (step.done) {
-      rt.callStack.pop();
-      if ((step.value as unknown) === $UNWIND_PROPAGATE || rt.unwindState !== UNWIND_NONE) {
-        input = { u: true, v: undefined };
-      } else {
-        input = { u: false, v: step.value };
-      }
-      continue;
-    }
-
-    const cmd = step.value;
-    if (cmd.cleanup) {
-      rt.enterCleanup();
-      rt.callStack.push({ kind: FRAME_CLEANUP_GUARD });
-    }
-
-    switch (cmd.op) {
-      case OP_CALL: {
-        const fn = cmd.fn as RilGeneratorFn;
-        rt.callStack.push({
-          kind: FRAME_FN,
-          gen: fn(rt, cmd.env, ...cmd.args),
-          name: fn.$rilName ?? fn.name,
-          loc: fn.$rilLoc ?? null,
-        });
-        input = { u: false, v: undefined };
-        break;
-      }
-      case OP_CALL_CLOSURE: {
-        const clo = $unwrapDraft(cmd.closure);
-        if (!$isRilObj(clo) || clo.k !== K_CLO) {
-          rt.raise("attempted to call non-closure value");
-          input = { u: true, v: undefined };
-          break;
-        }
-        rt.callStack.push({
-          kind: FRAME_FN,
-          gen: clo.fn(rt, clo.env, ...cmd.args),
-          name: clo.fn.$rilName ?? clo.fn.name,
-          loc: clo.fn.$rilLoc ?? null,
-        });
-        input = { u: false, v: undefined };
-        break;
-      }
-      case OP_CALL_FN_HANDLER: {
-        const found = findHandler(rt, cmd.opId);
-        if (!found) {
-          rt.raise(`unhandled fn effect op ${String(cmd.opId)}`);
-          input = { u: true, v: undefined };
-          break;
-        }
-        const detached = rt.handlerStack.splice(found.idx);
-        rt.detachedHandlers.push(detached);
-        rt.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER });
-        const clo = found.arm.closure;
-        rt.callStack.push({
-          kind: FRAME_FN,
-          gen: clo.fn(rt, clo.env, ...cmd.args),
-          name: clo.fn.$rilName ?? "fn_handler",
-          loc: clo.fn.$rilLoc ?? null,
-        });
-        input = { u: false, v: undefined };
-        break;
-      }
-      case OP_WITH_CTL: {
-        const promptId = rt.nextPromptId++;
-        const arms = decodeArmEntries(cmd.entries);
-        const handlerBase = rt.handlerStack.length;
-        rt.handlerStack.push({ promptId, arms });
-        rt.callStack.push({ kind: FRAME_CTL_PROMPT, promptId, handlerBase });
-        const body = $unwrapDraft(cmd.body) as RilClosure;
-        rt.callStack.push({
-          kind: FRAME_FN,
-          gen: body.fn(rt, body.env),
-          name: body.fn.$rilName ?? "with_ctl_body",
-          loc: body.fn.$rilLoc ?? null,
-        });
-        input = { u: false, v: undefined };
-        break;
-      }
-      case OP_PERFORM_CTL: {
-        const found = findHandler(rt, cmd.opId);
-        if (!found) {
-          rt.raise(`unhandled ctl effect op ${String(cmd.opId)}`);
-          input = { u: true, v: undefined };
-          break;
-        }
-        const { idx, frame, arm } = found;
-        const clo = arm.closure;
-        const rawArgs: RilValue[] = cmd.args;
-        const packArgs = (): RilValue => {
-          if (cmd.packed) return rawArgs[0] ?? $UNIT;
-          if (rawArgs.length === 0) return $UNIT;
-          return $mkTup(rawArgs);
-        };
-        if (arm.kind === ARM_CTL_TAIL_DIRECT_0) {
-          const detached = rt.handlerStack.splice(idx);
-          rt.detachedHandlers.push(detached);
-          rt.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER });
-          rt.callStack.push({
-            kind: FRAME_FN,
-            gen: clo.fn(rt, clo.env, $UNIT),
-            name: "ctl_tail0",
-            loc: null,
-          });
-          input = { u: false, v: undefined };
-        } else if (arm.kind === ARM_CTL_TAIL_DIRECT_1) {
-          const detached = rt.handlerStack.splice(idx);
-          rt.detachedHandlers.push(detached);
-          rt.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER });
-          rt.callStack.push({
-            kind: FRAME_FN,
-            gen: clo.fn(rt, clo.env, rawArgs[0]!, $UNIT),
-            name: "ctl_tail1",
-            loc: null,
-          });
-          input = { u: false, v: undefined };
-        } else if (arm.kind === ARM_CTL_TAIL_DIRECT_2) {
-          const detached = rt.handlerStack.splice(idx);
-          rt.detachedHandlers.push(detached);
-          rt.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER });
-          rt.callStack.push({
-            kind: FRAME_FN,
-            gen: clo.fn(rt, clo.env, rawArgs[0]!, rawArgs[1]!, $UNIT),
-            name: "ctl_tail2",
-            loc: null,
-          });
-          input = { u: false, v: undefined };
-        } else if (arm.kind === ARM_CTL_TAIL) {
-          const detached = rt.handlerStack.splice(idx);
-          rt.detachedHandlers.push(detached);
-          rt.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER });
-          rt.callStack.push({
-            kind: FRAME_FN,
-            gen: clo.fn(rt, clo.env, packArgs(), $UNIT),
-            name: "ctl_tail",
-            loc: null,
-          });
-          input = { u: false, v: undefined };
-        } else if (arm.kind === ARM_CTL_ABORT) {
-          rt.unwindState = UNWIND_CTL_ABORT;
-          rt.ctlAbortTarget = { promptId: frame.promptId, closure: clo, packedArgs: packArgs() };
+      const step = top.gen.next(input);
+      if (step.done) {
+        fiber.callStack.pop();
+        if ((step.value as unknown) === $UNWIND_PROPAGATE || fiber.unwindState !== UNWIND_NONE) {
           input = { u: true, v: undefined };
         } else {
-          let promptCallIdx = -1;
-          for (let j = rt.callStack.length - 1; j >= 0; j--) {
-            const cf = rt.callStack[j]!;
-            if (cf.kind === FRAME_CTL_PROMPT && cf.promptId === frame.promptId) {
-              promptCallIdx = j;
-              break;
-            }
-          }
-          if (promptCallIdx < 0) {
-            rt.raise("internal error: missing ctl prompt frame");
+          input = { u: false, v: step.value };
+        }
+        continue;
+      }
+
+      const cmd = step.value;
+      if (cmd.cleanup) {
+        rt.enterCleanup();
+        fiber.callStack.push({ kind: FRAME_CLEANUP_GUARD });
+      }
+
+      switch (cmd.op) {
+        case OP_CALL: {
+          const fn = cmd.fn as RilGeneratorFn;
+          fiber.callStack.push({
+            kind: FRAME_FN,
+            gen: fn(rt, cmd.env, ...cmd.args),
+            name: fn.$rilName ?? fn.name,
+            loc: fn.$rilLoc ?? null,
+          });
+          input = { u: false, v: undefined };
+          break;
+        }
+        case OP_CALL_CLOSURE: {
+          const clo = $unwrapDraft(cmd.closure);
+          if (!$isRilObj(clo) || clo.k !== K_CLO) {
+            rt.raise("attempted to call non-closure value");
             input = { u: true, v: undefined };
             break;
           }
-          const capturedCalls = rt.callStack.splice(promptCallIdx);
-          const capturedHandlers = rt.handlerStack.splice(idx);
-          const k = $mkCtl(capturedCalls, capturedHandlers, frame.promptId);
-          rt.callStack.push({
+          fiber.callStack.push({
             kind: FRAME_FN,
-            gen: clo.fn(rt, clo.env, packArgs(), k),
-            name: clo.fn.$rilName ?? "ctl_coro_arm",
+            gen: clo.fn(rt, clo.env, ...cmd.args),
+            name: clo.fn.$rilName ?? clo.fn.name,
             loc: clo.fn.$rilLoc ?? null,
           });
           input = { u: false, v: undefined };
-        }
-        break;
-      }
-      case OP_RESUME_CTL: {
-        const k = $unwrapDraft(cmd.k);
-        if (!$isRilObj(k) || k.k !== K_CTL || k.consumed) {
-          rt.raise("continuation already consumed");
-          input = { u: true, v: undefined };
           break;
         }
-        k.consumed = true;
-        shiftPromptBases(k.callFrames, rt.handlerStack.length);
-        rt.handlerStack.push(...k.handlerFrames);
-        rt.callStack.push(...k.callFrames);
-        input = { u: false, v: cmd.val };
-        break;
-      }
-      case OP_ABORT_CTL: {
-        const k = $unwrapDraft(cmd.k);
-        if (!$isRilObj(k) || k.k !== K_CTL || k.consumed) {
-          rt.raise("continuation already consumed");
-          input = { u: true, v: undefined };
-          break;
-        }
-        k.consumed = true;
-        shiftPromptBases(k.callFrames, rt.handlerStack.length);
-        rt.callStack.push({ kind: FRAME_UNWIND_STOP });
-        rt.handlerStack.push(...k.handlerFrames);
-        rt.callStack.push(...k.callFrames);
-        rt.unwindState = UNWIND_ABORT;
-        input = { u: true, v: undefined };
-        break;
-      }
-      case OP_AWAIT: {
-        if (!onAwait) {
-          rt.raise("async operation attempted inside synchronous execution");
-          input = { u: true, v: undefined };
-          break;
-        }
-        return onAwait(cmd.promise, cmd.onResolve, cmd.onReject);
-      }
-      case OP_FOREIGN: {
-        const res = cmd.invoke(rt, ...cmd.args);
-        if (isAwaitSignal(res)) {
-          if (!onAwait) {
-            rt.raise("async foreign call attempted inside synchronous execution");
+        case OP_CALL_FN_HANDLER: {
+          const found = findHandler(rt, cmd.opId);
+          if (!found) {
+            rt.raise(`unhandled fn effect op ${String(cmd.opId)}`);
             input = { u: true, v: undefined };
             break;
           }
-          return onAwait(res.promise, res.onResolve, res.onReject);
+          const detached = fiber.handlerStack.splice(found.idx);
+          fiber.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER, saved: detached });
+          const clo = found.arm.closure;
+          fiber.callStack.push({
+            kind: FRAME_FN,
+            gen: clo.fn(rt, clo.env, ...cmd.args),
+            name: clo.fn.$rilName ?? "fn_handler",
+            loc: clo.fn.$rilLoc ?? null,
+          });
+          input = { u: false, v: undefined };
+          break;
         }
-        input = { u: rt.unwindState !== UNWIND_NONE, v: res };
-        break;
+        case OP_WITH_CTL: {
+          const promptId = rt.nextPromptId++;
+          const arms = decodeArmEntries(cmd.entries);
+          const handlerBase = fiber.handlerStack.length;
+          fiber.handlerStack.push({ promptId, arms });
+          fiber.callStack.push({ kind: FRAME_CTL_PROMPT, promptId, handlerBase });
+          const body = $unwrapDraft(cmd.body) as RilClosure;
+          fiber.callStack.push({
+            kind: FRAME_FN,
+            gen: body.fn(rt, body.env),
+            name: body.fn.$rilName ?? "with_ctl_body",
+            loc: body.fn.$rilLoc ?? null,
+          });
+          input = { u: false, v: undefined };
+          break;
+        }
+        case OP_PERFORM_CTL: {
+          const found = findHandler(rt, cmd.opId);
+          if (!found) {
+            rt.raise(`unhandled ctl effect op ${String(cmd.opId)}`);
+            input = { u: true, v: undefined };
+            break;
+          }
+          const { idx, frame, arm } = found;
+          const clo = arm.closure;
+          const rawArgs: RilValue[] = cmd.args;
+          const packArgs = (): RilValue => {
+            if (cmd.packed) return rawArgs[0] ?? $UNIT;
+            if (rawArgs.length === 0) return $UNIT;
+            return $mkTup(rawArgs);
+          };
+          if (arm.kind === ARM_CTL_TAIL_DIRECT_0) {
+            const detached = fiber.handlerStack.splice(idx);
+            fiber.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER, saved: detached });
+            fiber.callStack.push({
+              kind: FRAME_FN,
+              gen: clo.fn(rt, clo.env, $UNIT),
+              name: "ctl_tail0",
+              loc: null,
+            });
+            input = { u: false, v: undefined };
+          } else if (arm.kind === ARM_CTL_TAIL_DIRECT_1) {
+            const detached = fiber.handlerStack.splice(idx);
+            fiber.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER, saved: detached });
+            fiber.callStack.push({
+              kind: FRAME_FN,
+              gen: clo.fn(rt, clo.env, rawArgs[0]!, $UNIT),
+              name: "ctl_tail1",
+              loc: null,
+            });
+            input = { u: false, v: undefined };
+          } else if (arm.kind === ARM_CTL_TAIL_DIRECT_2) {
+            const detached = fiber.handlerStack.splice(idx);
+            fiber.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER, saved: detached });
+            fiber.callStack.push({
+              kind: FRAME_FN,
+              gen: clo.fn(rt, clo.env, rawArgs[0]!, rawArgs[1]!, $UNIT),
+              name: "ctl_tail2",
+              loc: null,
+            });
+            input = { u: false, v: undefined };
+          } else if (arm.kind === ARM_CTL_TAIL) {
+            const detached = fiber.handlerStack.splice(idx);
+            fiber.callStack.push({ kind: FRAME_LEAVE_FN_HANDLER, saved: detached });
+            fiber.callStack.push({
+              kind: FRAME_FN,
+              gen: clo.fn(rt, clo.env, packArgs(), $UNIT),
+              name: "ctl_tail",
+              loc: null,
+            });
+            input = { u: false, v: undefined };
+          } else if (arm.kind === ARM_CTL_ABORT) {
+            fiber.unwindState = UNWIND_CTL_ABORT;
+            fiber.ctlAbortTarget = {
+              promptId: frame.promptId,
+              closure: clo,
+              packedArgs: packArgs(),
+            };
+            input = { u: true, v: undefined };
+          } else {
+            let promptCallIdx = -1;
+            for (let j = fiber.callStack.length - 1; j >= 0; j--) {
+              const cf = fiber.callStack[j]!;
+              if (cf.kind === FRAME_CTL_PROMPT && cf.promptId === frame.promptId) {
+                promptCallIdx = j;
+                break;
+              }
+            }
+            if (promptCallIdx < 0) {
+              rt.raise("internal error: missing ctl prompt frame");
+              input = { u: true, v: undefined };
+              break;
+            }
+            const capturedCalls = fiber.callStack.splice(promptCallIdx);
+            const capturedHandlers = fiber.handlerStack.splice(idx);
+            const k = $mkCtl(capturedCalls, capturedHandlers, frame.promptId);
+            fiber.callStack.push({
+              kind: FRAME_FN,
+              gen: clo.fn(rt, clo.env, packArgs(), k),
+              name: clo.fn.$rilName ?? "ctl_coro_arm",
+              loc: clo.fn.$rilLoc ?? null,
+            });
+            input = { u: false, v: undefined };
+          }
+          break;
+        }
+        case OP_RESUME_CTL: {
+          const k = $unwrapDraft(cmd.k);
+          if (!$isRilObj(k) || k.k !== K_CTL || k.consumed) {
+            rt.raise("continuation already consumed");
+            input = { u: true, v: undefined };
+            break;
+          }
+          k.consumed = true;
+          shiftPromptBases(k.callFrames, fiber.handlerStack.length);
+          fiber.handlerStack.push(...k.handlerFrames);
+          fiber.callStack.push(...k.callFrames);
+          input = { u: false, v: cmd.val };
+          break;
+        }
+        case OP_ABORT_CTL: {
+          const k = $unwrapDraft(cmd.k);
+          if (!$isRilObj(k) || k.k !== K_CTL || k.consumed) {
+            rt.raise("continuation already consumed");
+            input = { u: true, v: undefined };
+            break;
+          }
+          k.consumed = true;
+          shiftPromptBases(k.callFrames, fiber.handlerStack.length);
+          fiber.callStack.push({ kind: FRAME_UNWIND_STOP });
+          fiber.handlerStack.push(...k.handlerFrames);
+          fiber.callStack.push(...k.callFrames);
+          fiber.unwindState = UNWIND_ABORT;
+          input = { u: true, v: undefined };
+          break;
+        }
+        case OP_AWAIT: {
+          if (!onAwait) {
+            rt.raise("async operation attempted inside synchronous execution");
+            input = { u: true, v: undefined };
+            break;
+          }
+          return onAwait(cmd.promise, cmd.onResolve, cmd.onReject);
+        }
+        case OP_FOREIGN: {
+          const res = cmd.invoke(rt, ...cmd.args);
+          if (isAwaitSignal(res)) {
+            if (!onAwait) {
+              rt.raise("async foreign call attempted inside synchronous execution");
+              input = { u: true, v: undefined };
+              break;
+            }
+            return onAwait(res.promise, res.onResolve, res.onReject);
+          }
+          input = { u: fiber.unwindState !== UNWIND_NONE, v: res };
+          break;
+        }
+        default:
+          rt.raise(`unknown trampoline op ${String(cmd.op)}`);
+          input = { u: true, v: undefined };
       }
-      default:
-        rt.raise(`unknown trampoline op ${String(cmd.op)}`);
-        input = { u: true, v: undefined };
     }
+    return input;
+  } finally {
+    rt.activeFiber = prevFiber;
   }
-  return input;
 }
 
 export function runSync(
@@ -678,15 +752,16 @@ export function runSync(
   fn: RilGeneratorFn,
   env: RilValue,
   args: RilValue[],
+  fiber: RilFiber = createFiber(),
 ): RilValue {
-  const stopDepth = rt.callStack.length;
-  rt.callStack.push({
+  const stopDepth = fiber.callStack.length;
+  fiber.callStack.push({
     kind: FRAME_FN,
     gen: fn(rt, env, ...args),
     name: fn.$rilName ?? fn.name,
     loc: fn.$rilLoc ?? null,
   });
-  const res = drive(rt, null, { u: false, v: undefined }, stopDepth);
+  const res = drive(rt, null, { u: false, v: undefined }, stopDepth, fiber);
   return "$suspended" in res ? $UNIT : (res.v ?? $UNIT);
 }
 
@@ -695,9 +770,10 @@ export function runAsync(
   fn: RilGeneratorFn,
   env: RilValue,
   args: RilValue[],
+  fiber: RilFiber = createFiber(),
 ): Promise<RilValue> {
-  const stopDepth = rt.callStack.length;
-  rt.callStack.push({
+  const stopDepth = fiber.callStack.length;
+  fiber.callStack.push({
     kind: FRAME_FN,
     gen: fn(rt, env, ...args),
     name: fn.$rilName ?? fn.name,
@@ -712,22 +788,35 @@ export function runAsync(
             Promise.resolve(promise).then(
               (raw) => {
                 try {
-                  const v = onResolve ? onResolve(raw) : (raw as RilValue);
-                  pump({ u: rt.unwindState !== UNWIND_NONE, v });
+                  const prevFiber = rt.activeFiber;
+                  rt.activeFiber = fiber;
+                  let v: RilValue;
+                  try {
+                    v = onResolve ? onResolve(raw) : (raw as RilValue);
+                  } finally {
+                    rt.activeFiber = prevFiber;
+                  }
+                  pump({ u: fiber.unwindState !== UNWIND_NONE, v });
                 } catch (e) {
                   reject(e);
                 }
               },
               (err) => {
                 try {
+                  const prevFiber = rt.activeFiber;
+                  rt.activeFiber = fiber;
                   let v: RilValue;
-                  if (onReject) {
-                    v = onReject(err);
-                  } else {
-                    rt.raise(String(err));
-                    v = $UNIT;
+                  try {
+                    if (onReject) {
+                      v = onReject(err);
+                    } else {
+                      rt.raise(String(err));
+                      v = $UNIT;
+                    }
+                  } finally {
+                    rt.activeFiber = prevFiber;
                   }
-                  pump({ u: rt.unwindState !== UNWIND_NONE, v });
+                  pump({ u: fiber.unwindState !== UNWIND_NONE, v });
                 } catch (e) {
                   reject(e);
                 }
@@ -737,6 +826,7 @@ export function runAsync(
           },
           nextInput,
           stopDepth,
+          fiber,
         );
         if ("$suspended" in res) return;
         resolve(res.v ?? $UNIT);

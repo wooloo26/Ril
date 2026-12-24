@@ -33,8 +33,10 @@ pub let type IoErr {
     OsError(I32)
 }
 
--- Non-negative index or byte count fitting in a 63-bit machine `SmallInt`.
-pub type Size = 0..=4611686018427387903
+-- Non-negative index or byte count fitting in a 63-bit machine `SmallInt`,
+-- and must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
+-- Release buffers with `Sys::Buf::free` (typically via `defer Sys::Buf::free(buf)`).
+pub use std/core::(Buffer, Size)
 
 -- Standard input file descriptor (`0`).
 pub meta let STDIN_FD: int = 0
@@ -44,10 +46,6 @@ pub meta let STDOUT_FD: int = 1
 
 -- Standard error file descriptor (`2`).
 pub meta let STDERR_FD: int = 2
-
--- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
--- Release with `Sys::Buf::free` (typically via `defer Sys::Buf::free(buf)`).
-pub use std/core::Buffer
 
 -- Must-consume linear handle to a manually managed, non-GC bump arena.
 -- Release with `Sys::Arena::free` (typically via `defer Sys::Arena::free(arena)`).
@@ -64,7 +62,6 @@ pub sub Buf @no(Eff::Runtime) {
         I16,
         I32,
         I64,
-        InBounds,
         LenEq,
         Ok,
         U8,
@@ -75,20 +72,60 @@ pub sub Buf @no(Eff::Runtime) {
     )
     use std/meta
 
-    -- Static check accepting packed scalar element types supported by `Sys::Buffer<T>`.
-    -- Rejects `SharedObject` composites and heap-allocated scalars so manual buffers never hold pointers.
+    meta fn is_flat_record_ty<T>() -> bool {
+        meta match <T> {
+            <.{ .. }> ->
+                Meta::is_flat<T>(<T>) &&
+                    {
+                        let n = len(Meta::fields<T>(<T>))
+                        if n == 0 || n > 64 {
+                            false
+                        } else {
+                            var ok = true
+                            let _ = .{ in(let f, Meta::fields<T>(<T>)) -> (f.key): {
+                                meta match <T.(f.key)> {
+                                    <let F> -> {
+                                        let f_ok = Meta::is_flat<F>(<F>) &&
+                                            ((Meta::type_kind<F>(<F>) ==
+                                                Meta::TypeKind::Primitive &&
+                                                (Meta::size_of<F>(<F>) <= 4 || <F> == <f64> ||
+                                                    <F> == <Super::Size>)) ||
+                                                (Meta::type_kind<F>(<F>) == Meta::TypeKind::Sum &&
+                                                    Meta::size_of<F>(<F>) <= 4) ||
+                                                <F> == <()>)
+                                        if !f_ok {
+                                            ok = false
+                                        }
+                                    }
+                                }
+                                ()
+                            } }
+                            ok
+                        }
+                    }
+            <_::(let Payload)> -> is_flat_record_ty<Payload>()
+            _ -> false
+        }
+    }
+
+    -- Static check accepting packed scalar or flat single-level record element types
+    -- supported by `Sys::Buffer<T>`. Rejects heap-allocated types and pointers.
     pub type ElemTarget = \T ->
-        if (Meta::type_kind(<T>) == Meta::TypeKind::Primitive && Meta::is_flat(<T>) &&
-            (Meta::size_of(<T>) <= 4 || <T> == <f64> || <T> == <Super::Size>)) {
+        if (Meta::is_flat<T>(<T>) &&
+            ((Meta::type_kind<T>(<T>) == Meta::TypeKind::Primitive &&
+                (Meta::size_of<T>(<T>) <= 4 || <T> == <f64> || <T> == <Super::Size>)) ||
+                (Meta::type_kind<T>(<T>) == Meta::TypeKind::Sum && Meta::size_of<T>(<T>) <= 4) ||
+                <T> == <()>)) ||
+            is_flat_record_ty<T>() {
             true
         } else {
             compile_error_code(
                 "E0301",
-                "Sys::Buffer<T> requires a flat scalar element type (bool, f64, U8/I8/U16/I16/U32/I32, or Sys::Size)",
+                "Sys::Buffer<T> requires a flat scalar or flat single-level record element type",
             )
         }
 
-    fn raw_alloc<T>(count |> Super::Size, init: T, spec |> 1..=512) -> |> I64
+    fn raw_alloc<T>(count |> Super::Size, init: T, spec |> 1..=1088) -> |> I64
     fn raw_alloc_f64(count |> Super::Size, init: f64) -> |> I64
     fn raw_from_handle<T>(handle |> I64, count |> Super::Size) -> Super::Buffer<T> |> LenEq<count>
     fn raw_free(handle |> I64) -> ()
@@ -115,15 +152,31 @@ pub sub Buf @no(Eff::Runtime) {
     fn raw_resize<T>(handle |> I64, new_len |> Super::Size, fill_val: T) -> bool
     fn raw_resize_f64(handle |> I64, new_len |> Super::Size, fill_val: f64) -> bool
 
-    meta fn elem_spec<T>() -> |> 1..=512 {
-        match <T> {
-            <U8> -> 1
-            <I8> -> 257
-            <U16> -> 2
-            <I16> -> 258
-            <U32> -> 4
-            <I32> -> 260
-            _ -> 8
+    meta fn flat_record_field_count<T>() -> |> 0..=64 {
+        meta match <T> {
+            <.{ .. }> -> {
+                let n = len(Meta::fields(<T>))
+                if n <= 64 { n } else { 0 }
+            }
+            <_::(let Payload)> -> flat_record_field_count<Payload>()
+            _ -> 0
+        }
+    }
+
+    meta fn elem_spec<T>() -> |> 1..=1088 {
+        let rc = flat_record_field_count<T>()
+        if rc > 0 {
+            1024 + rc
+        } else {
+            match <T> {
+                <U8> -> 1
+                <I8> -> 257
+                <U16> -> 2
+                <I16> -> 258
+                <U32> -> 4
+                <I32> -> 260
+                _ -> 8
+            }
         }
     }
 
@@ -168,42 +221,12 @@ pub sub Buf @no(Eff::Runtime) {
         raw_free(h)
     }
 
-    -- Reads element `idx` of `buf` with statically proved bounds (zero runtime bounds check).
-    pub fn at<T>(ref buf: Super::Buffer<T>, idx |> InBounds<buf>) -> T {
-        meta match <T> {
-            <f64> -> raw_get_f64(buf._, idx)
-            _ -> raw_get(buf._, idx)
-        }
-    }
-
-    -- Writes `val` to element `idx` of `buf` with statically proved bounds (zero runtime bounds check).
-    pub fn write<T>(mut buf: Super::Buffer<T>, idx |> InBounds<buf>, val: T) -> () {
-        meta match <T> {
-            <f64> -> raw_set_f64(buf._, idx, val)
-            _ -> raw_set(buf._, idx, val)
-        }
-    }
-
-    -- Reads element `idx` of `buf`, returning `fallback` when `idx` is out of bounds.
-    pub fn get_or<T>(ref buf: Super::Buffer<T>, idx |> Super::Size, fallback: T) -> T {
-        if idx >= len(ref buf) {
-            return fallback
-        }
-        meta match <T> {
-            <f64> -> raw_get_f64(buf._, idx)
-            _ -> raw_get(buf._, idx)
-        }
-    }
-
     -- Writes `val` to element `idx` of `buf`. Returns `true` if `idx` was in bounds.
     pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::Size, val: T) -> bool {
         if idx >= len(ref buf) {
             return false
         }
-        meta match <T> {
-            <f64> -> raw_set_f64(buf._, idx, val)
-            _ -> raw_set(buf._, idx, val)
-        }
+        buf[idx] = val
         true
     }
 
@@ -485,43 +508,44 @@ pub sub Bits @no(all) {
 }
 
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
+-- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Endian @no(all) {
-    use std/core::(Len, Nat, U8, U16, U32)
+    use std/core::(ByteSeq, Len, MutByteSeq, U16, U32)
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_be(via buf: []U8, off |> 0..=(Len<buf> - 2)) -> |> U16 {
+    pub fn read_u16_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 2)) -> |> U16 {
         (buf[off] << 8) | buf[off + 1]
     }
 
     -- Reads a little-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_le(via buf: []U8, off |> 0..=(Len<buf> - 2)) -> |> U16 {
+    pub fn read_u16_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 2)) -> |> U16 {
         buf[off] | (buf[off + 1] << 8)
     }
 
     -- Reads a big-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_be(via buf: []U8, off |> 0..=(Len<buf> - 4)) -> |> U32 {
+    pub fn read_u32_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> |> U32 {
         (buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]
     }
 
     -- Reads a little-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_le(via buf: []U8, off |> 0..=(Len<buf> - 4)) -> |> U32 {
+    pub fn read_u32_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> |> U32 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)
     }
 
     -- Writes a big-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_be(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 2), val |> U16) -> () {
+    pub fn write_u16_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 2), val |> U16) -> () {
         buf[off] = (val >> 8) & 0xFF
         buf[off + 1] = val & 0xFF
     }
 
     -- Writes a little-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_le(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 2), val |> U16) -> () {
+    pub fn write_u16_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 2), val |> U16) -> () {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
     }
 
     -- Writes a big-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_be(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 4), val |> U32) -> () {
+    pub fn write_u32_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val |> U32) -> () {
         buf[off] = (val >> 24) & 0xFF
         buf[off + 1] = (val >> 16) & 0xFF
         buf[off + 2] = (val >> 8) & 0xFF
@@ -529,105 +553,18 @@ pub sub Endian @no(all) {
     }
 
     -- Writes a little-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_le(n |> Nat, mut buf: [n]U8, off |> 0..=(n - 4), val |> U32) -> () {
+    pub fn write_u32_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val |> U32) -> () {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
         buf[off + 2] = (val >> 16) & 0xFF
         buf[off + 3] = (val >> 24) & 0xFF
     }
-
-    -- Reads a big-endian `U16` at `buf[off..off + 2]` from a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn read_u16_be_buf(
-        ref buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 2),
-    ) -> |> U16 {
-        let b0 = Super::Buf::at(ref buf, off)
-        let b1 = Super::Buf::at(ref buf, off + 1)
-        (b0 << 8) | b1
-    }
-
-    -- Reads a little-endian `U16` at `buf[off..off + 2]` from a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn read_u16_le_buf(
-        ref buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 2),
-    ) -> |> U16 {
-        let b0 = Super::Buf::at(ref buf, off)
-        let b1 = Super::Buf::at(ref buf, off + 1)
-        b0 | (b1 << 8)
-    }
-
-    -- Reads a big-endian `U32` at `buf[off..off + 4]` from a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn read_u32_be_buf(
-        ref buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 4),
-    ) -> |> U32 {
-        let b0 = Super::Buf::at(ref buf, off)
-        let b1 = Super::Buf::at(ref buf, off + 1)
-        let b2 = Super::Buf::at(ref buf, off + 2)
-        let b3 = Super::Buf::at(ref buf, off + 3)
-        (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
-    }
-
-    -- Reads a little-endian `U32` at `buf[off..off + 4]` from a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn read_u32_le_buf(
-        ref buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 4),
-    ) -> |> U32 {
-        let b0 = Super::Buf::at(ref buf, off)
-        let b1 = Super::Buf::at(ref buf, off + 1)
-        let b2 = Super::Buf::at(ref buf, off + 2)
-        let b3 = Super::Buf::at(ref buf, off + 3)
-        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-    }
-
-    -- Writes a big-endian `U16` into `buf[off..off + 2]` of a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn write_u16_be_buf(
-        mut buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 2),
-        val |> U16,
-    ) -> () {
-        Super::Buf::write(mut buf, off, (val >> 8) & 0xFF)
-        Super::Buf::write(mut buf, off + 1, val & 0xFF)
-    }
-
-    -- Writes a little-endian `U16` into `buf[off..off + 2]` of a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn write_u16_le_buf(
-        mut buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 2),
-        val |> U16,
-    ) -> () {
-        Super::Buf::write(mut buf, off, val & 0xFF)
-        Super::Buf::write(mut buf, off + 1, (val >> 8) & 0xFF)
-    }
-
-    -- Writes a big-endian `U32` into `buf[off..off + 4]` of a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn write_u32_be_buf(
-        mut buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 4),
-        val |> U32,
-    ) -> () {
-        Super::Buf::write(mut buf, off, (val >> 24) & 0xFF)
-        Super::Buf::write(mut buf, off + 1, (val >> 16) & 0xFF)
-        Super::Buf::write(mut buf, off + 2, (val >> 8) & 0xFF)
-        Super::Buf::write(mut buf, off + 3, val & 0xFF)
-    }
-
-    -- Writes a little-endian `U32` into `buf[off..off + 4]` of a `Sys::Buffer<U8>` (zero bounds checks).
-    pub fn write_u32_le_buf(
-        mut buf: Super::Buffer<U8>,
-        off |> 0..=(Len<buf> - 4),
-        val |> U32,
-    ) -> () {
-        Super::Buf::write(mut buf, off, val & 0xFF)
-        Super::Buf::write(mut buf, off + 1, (val >> 8) & 0xFF)
-        Super::Buf::write(mut buf, off + 2, (val >> 16) & 0xFF)
-        Super::Buf::write(mut buf, off + 3, (val >> 24) & 0xFF)
-    }
 }
 
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
+-- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Fmt @no(all) {
-    use std/core::(U8, U32, len)
+    use std/core::(ByteSeq, MutByteSeq, U32, len)
 
     fn count_digits_u32(x |> U32) -> |> 1..=10 {
         recur x as v, 1 as d
@@ -645,13 +582,13 @@ pub sub Fmt @no(all) {
 
     -- Formats `x` in base 10 into `dst[0..count]` and returns the number of ASCII bytes written,
     -- or `-1` if `dst` does not have enough capacity.
-    pub fn u32_into_buf(mut dst: Super::Buffer<U8>, x |> U32) -> |> -1..=10 {
+    pub fn write_u32<B: MutByteSeq>(mut dst: B, x |> U32) -> |> -1..=10 {
         let cap = len(ref dst)
         if cap == 0 {
             return -1
         }
         if x == 0 {
-            let _ = Super::Buf::set(mut dst, 0, 48)
+            dst[0] = 48
             return 1
         }
         let digits = count_digits_u32(x)
@@ -668,7 +605,7 @@ pub sub Fmt @no(all) {
                 ()
             } else {
                 let digit = (v % 10) + 48
-                let _ = Super::Buf::set(mut dst, pos - 1, digit)
+                dst[pos - 1] = digit
                 recur(v / 10, pos - 1)
             }
         }
@@ -677,12 +614,12 @@ pub sub Fmt @no(all) {
 
     -- Parses an unsigned base-10 ASCII integer from `buf[off..off + count]`.
     -- Returns the parsed `U32` value (`0..=4294967295`), or `-1` if empty, non-digit, or overflowing.
-    pub fn parse_u32_buf(
-        ref buf: Super::Buffer<U8>,
+    pub fn parse_u32<B: ByteSeq>(
+        via buf: B,
         off |> Super::Size,
         count |> Super::Size,
     ) -> |> -1..=4294967295 {
-        let total = len(ref buf)
+        let total = len(buf)
         if count == 0 || off >= total {
             return -1
         }
@@ -699,7 +636,7 @@ pub sub Fmt @no(all) {
                 rem == 0 -> acc
                 idx > max_idx -> -1
                 _ -> {
-                    let b = Super::Buf::get_or(ref buf, idx, 0)
+                    let b = buf[idx]
                     if !in(b, 48..=57) {
                         -1
                     } else {

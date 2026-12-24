@@ -222,13 +222,6 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         Parser::pos(),
     )
     let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_decl_block
-    if is_decl_block && visibility != Visibility::Private {
-        return Err(Diag::error(
-            Code::E0120,
-            start,
-            "visibility modifier belongs on functions inside a 'decl' block, not on 'decl' itself",
-        ))
-    }
     if is_decl_block && is_meta {
         return Err(Diag::error(
             Code::E0120,
@@ -309,7 +302,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             StmtKind::Sub(name, forbids, items)
         }
         cur_t == "eff" -> Decl::parse_effect()?
-        is_decl_block -> Decl::parse_decl_block(context)?
+        is_decl_block -> Decl::parse_decl_block()?
         cur_t == "use" -> {
             let is_res = match State::peek_token(1) {
                 Some(t) ->

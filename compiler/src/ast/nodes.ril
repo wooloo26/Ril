@@ -279,7 +279,7 @@ pub type StmtKind {
     Effect(Name, []GenericParam, []StmtId, []TypeId)
     EffectAlias(Name, []GenericParam, []Path)
     Sub(Name, []Path, []StmtId)
-    Decl([]Name, Span, []StmtId)
+    Decl(Name, []Name, Span, []StmtId)
     Import(Import)
     Resource(ResourceDecl)
     Binding(Binding)

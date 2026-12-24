@@ -3,19 +3,30 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { $ffiCall, $ffiMaterialize, type FfiSchema } from "../src/ffi.ts";
+import {
+  $ffiCall,
+  $ffiEncode,
+  $ffiMaterialize,
+  $wrapRilExport,
+  type FfiSchema,
+  transferBytes,
+} from "../src/ffi.ts";
 import {
   $draftBegin,
   $draftChild,
   $draftCommit,
   $eq,
   $mkArr,
+  $mkMap,
   $mkRec,
   $mkStr,
   $UNIT,
+  type RilBytes,
+  type RilGeneratorFn,
   type RilRecord,
+  type RilValue,
 } from "../src/values.ts";
-import { $ops, createRuntime } from "../src/vm.ts";
+import { $ops, createRuntime, OP_AWAIT, runSync } from "../src/vm.ts";
 
 describe("@ril/runtime core & FFI proxy soundness", () => {
   it("isolates diamond siblings under edge-independent CoW derive drafts", () => {
@@ -126,6 +137,109 @@ describe("@ril/runtime core & FFI proxy soundness", () => {
     const invalid = $ops.bytesFromArray(rt, $mkArr([256n]));
     assert.equal($ops.isTagId(rt, invalid, 0n), true);
     assert.equal($eq(rt, $UNIT, $UNIT), true);
+  });
+
+  it("isolates concurrent async fibers and sync re-entrancy without corrupting stacks or unwind state", async () => {
+    const rt = createRuntime();
+    let resolveA!: (v: RilValue) => void;
+    let resolveB!: (v: RilValue) => void;
+    const pA = new Promise<RilValue>((r) => {
+      resolveA = r;
+    });
+    const pB = new Promise<RilValue>((r) => {
+      resolveB = r;
+    });
+
+    const asyncA: RilGeneratorFn = function* (_rt, _env) {
+      const inp = yield { op: OP_AWAIT, promise: pA };
+      return ((inp.v as bigint) ?? 0n) + 10n;
+    };
+    const asyncB: RilGeneratorFn = function* (r, _env) {
+      const inp = yield { op: OP_AWAIT, promise: pB };
+      if (inp.v === 0n) {
+        r.raise("fiber B boom");
+        return $UNIT;
+      }
+      return (inp.v as bigint) + 20n;
+    };
+    const syncC: RilGeneratorFn = function* (_rt, _env, x: RilValue) {
+      if ((x as bigint) < 0n) yield { op: OP_AWAIT, promise: pA };
+      return (x as bigint) * 3n;
+    };
+
+    const expA = $wrapRilExport(rt, asyncA, {
+      name: "asyncA",
+      isAsync: true,
+      params: [],
+      result: { kind: "int", min: null, max: null, safeJsNumber: true },
+    });
+    const expB = $wrapRilExport(rt, asyncB, {
+      name: "asyncB",
+      isAsync: true,
+      params: [],
+      result: { kind: "int", min: null, max: null, safeJsNumber: true },
+    });
+
+    const futA = expA() as Promise<number>;
+    const futB = expB() as Promise<number>;
+
+    // Run a synchronous fiber while both async fibers are suspended.
+    assert.equal(runSync(rt, syncC, $UNIT, [7n]), 21n);
+
+    // Panic in fiber B must reject B's Promise WITHOUT poisoning fiber A!
+    resolveB(0n);
+    await assert.rejects(futB, /Ril panic in 'asyncB': fiber B boom/);
+
+    resolveA(5n);
+    assert.equal(await futA, 15);
+  });
+
+  it("transfers owned Uint8Array zero-copy via transferBytes and guards edge cases", () => {
+    const rt = createRuntime();
+    const owned = new Uint8Array([10, 20, 30, 40]);
+    const token = transferBytes(owned);
+    assert.equal(owned.buffer.detached, true, "full unshared buffer must detach on transfer");
+
+    const mat1 = $ffiMaterialize(rt, token, { kind: "bytes" }, "$");
+    assert.equal(mat1.ok, true);
+    if (mat1.ok) {
+      assert.deepEqual(Array.from((mat1.val as RilBytes).b), [10, 20, 30, 40]);
+    }
+    // Single-use token: second use must fail.
+    const mat2 = $ffiMaterialize(rt, token, { kind: "bytes" }, "$");
+    assert.equal(mat2.ok, false);
+
+    // Already detached buffer must throw TypeError.
+    assert.throws(() => transferBytes(owned), TypeError);
+
+    // Subarray / Node pooled Buffer must copy safely without detaching the underlying slab.
+    const slab = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const sub = slab.subarray(2, 5);
+    const subTok = transferBytes(sub);
+    assert.equal(slab.buffer.detached, false, "subarray must not detach parent slab");
+    const matSub = $ffiMaterialize(rt, subTok, { kind: "bytes" }, "$");
+    assert.equal(matSub.ok, true);
+    if (matSub.ok) {
+      assert.deepEqual(Array.from((matSub.val as RilBytes).b), [3, 4, 5]);
+    }
+
+    // Forged token must be rejected.
+    const forged = $ffiMaterialize(rt, { __rilTransferredBytes: true }, { kind: "bytes" }, "$");
+    assert.equal(forged.ok, false);
+  });
+
+  it("caches ^mut Map proxies in rt.sharedProxies for identity preservation", () => {
+    const rt = createRuntime();
+    const m = $mkMap([[$mkStr("k"), 1n]]);
+    const schema: FfiSchema = {
+      kind: "map",
+      valMode: "plain",
+      key: { kind: "str" },
+      val: { kind: "int", min: null, max: null, safeJsNumber: true },
+    };
+    const p1 = $ffiEncode(rt, m, schema, "shared", null, null, null);
+    const p2 = $ffiEncode(rt, m, schema, "shared", null, null, null);
+    assert.equal(p1, p2, "^mut Map proxy must preserve JS identity via rt.sharedProxies");
   });
 
   it("keeps Rust embedded runtime modules synced with compiled dist/", () => {

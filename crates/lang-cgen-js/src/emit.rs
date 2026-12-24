@@ -152,7 +152,7 @@ pub(crate) fn emit_program(
     // 6. Emit executable entry point OR library exports.
     if options.is_executable {
         w.line(&format!(
-            "const $mainRes = await runAsync($rt, $fn_{}, $UNIT, []);",
+            "const $mainRes = await runAsync($rt, $fn_{}, $UNIT, [], $rt.activeFiber);",
             program.entry.0
         ));
         w.line("const $exitCode = $ops.finish($rt, $mainRes);");
@@ -1009,6 +1009,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysBufSet
         | RuntimeOp::SysBufGetF64
         | RuntimeOp::SysBufSetF64
+        | RuntimeOp::SysBufGetWord
+        | RuntimeOp::SysBufGetWordF64
+        | RuntimeOp::SysBufSetWord
         | RuntimeOp::SysBufFill
         | RuntimeOp::SysBufFillF64
         | RuntimeOp::SysBufCopyFrom

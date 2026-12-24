@@ -237,11 +237,11 @@ fn main() @io -> () {
     );
 
     let bad_decl = r#"
-decl js/node {
+decl NodeHost: js/node {
     fn host_only() @io -> ()
 }
 fn main() @io -> () {
-    host_only()
+    NodeHost::host_only()
 }
 "#;
     let err2 = compile_ril_to_js(bad_decl, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
@@ -291,7 +291,7 @@ use std/panic
 type Config = .{ var score: int |> 0..=100, name: str }
 type Counter = .{ var n: int }
 
-decl js/node {
+decl Host: js/node {
     fn try_mutate_let(cfg: Config) @io -> bool
     fn escape_ref(ref cfg: Config) @io -> ()
     fn probe_escaped_ref() @io -> bool
@@ -309,19 +309,19 @@ fn main() @io @Ffi::Async -> () {
     Io::with_host(\ -> {
         -- 1. `let` frozen immutable argument rejects host mutation
         let c1 = Config.{ score: 50, name: "ro" }
-        let let_blocked = try_mutate_let(c1)
+        let let_blocked = Host::try_mutate_let(c1)
         Io::println("let_blocked={let_blocked} score={c1.score}")
 
         -- 2. `ref` is revoked immediately when host call returns
         let mut c2 = Config.{ score: 10, name: "ref" }
-        escape_ref(ref c2)
-        let ref_revoked = probe_escaped_ref()
+        Host::escape_ref(ref c2)
+        let ref_revoked = Host::probe_escaped_ref()
         Io::println("ref_revoked={ref_revoked}")
 
         -- 3. `mut` applies live update on success AND rolls back atomically on host throw
-        mut_ok(mut c2)
+        Host::mut_ok(mut c2)
         Io::println("mut_ok={c2.score}")
-        let throw_res = mut_throw(mut c2)
+        let throw_res = Host::mut_throw(mut c2)
         match throw_res {
             Err(Ffi::Error::HostThrow(e)) -> Io::println("mut_rollback={c2.score} err={e.name}:{e.message}")
             _ -> Io::println("unexpected mut_throw")
@@ -329,25 +329,25 @@ fn main() @io @Ffi::Async -> () {
 
         -- 4. `^mut` persistent live validating proxy enforces 0..=100 across calls!
         let mut c3 = Config.{ score: 20, name: "shared" }
-        register_shared(^mut c3)
-        let ok_write = write_shared(77)
-        let bad_write = write_shared(999)
+        Host::register_shared(^mut c3)
+        let ok_write = Host::write_shared(77)
+        let bad_write = Host::write_shared(999)
         Io::println("shared_ok={ok_write} shared_bad_rejected={bad_write} score={c3.score}")
 
         -- 5. Return type mismatch caught as `Ffi::Error::TypeMismatch`
-        match bad_return() {
+        match Host::bad_return() {
             Err(Ffi::Error::TypeMismatch(m)) -> Io::println("mismatch={m.path}:{m.expected}")
             _ -> Io::println("unexpected bad_return")
         }
 
         -- 6. Escaped call-scoped callback rejected after call returns
         let mut counter = Counter.{ n: 0 }
-        escape_cb(\ -> { counter.n = counter.n + 1 })
-        let cb_escaped_blocked = call_escaped_cb()
+        Host::escape_cb(\ -> { counter.n = counter.n + 1 })
+        let cb_escaped_blocked = Host::call_escaped_cb()
         Io::println("cb_escaped={cb_escaped_blocked} counter={counter.n}")
 
         -- 7. `@Ffi::Async` Promise suspension + return validation
-        let async_sum = async_add(12, 30)
+        let async_sum = Host::async_add(12, 30)
         Io::println("async={async_sum}")
     })
 }
@@ -442,7 +442,8 @@ export async function async_add(a, b) {
     let (contract_name, contract_ts) = &out.ffi_contracts[0];
     assert_eq!(contract_name, "ffi_test.decl.d.ts");
     assert!(
-        contract_ts.contains("async_add(a: number, b: number): Promise<bigint>;"),
+        contract_ts.contains("export interface HostContract {")
+            && contract_ts.contains("async_add(a: number, b: number): Promise<bigint>;"),
         "contract_ts:\n{contract_ts}"
     );
 
@@ -469,14 +470,14 @@ fn js_e2e_ffi_callback_pending_unwind_cannot_be_swallowed() {
     let ril_src = r#"
 use std/io
 
-decl js/node {
+decl Host: js/node {
     fn run_cb_and_swallow(cb: fn(int) -> int) @io -> ()
 }
 
 fn main() @io -> () {
     Io::with_host(\ -> {
         defer Io::println("defer_ran_on_pending_unwind")
-        run_cb_and_swallow(\x -> {
+        Host::run_cb_and_swallow(\x -> {
             if x > 0 { panic("cb_boom") }
             0
         })

@@ -177,9 +177,10 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                 }));
             }
             StmtKind::Decl {
+                name,
                 target,
-                target_span,
                 items,
+                ..
             } => {
                 let target_name = target
                     .iter()
@@ -187,11 +188,11 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                     .collect::<Vec<_>>()
                     .join("/");
                 let sel =
-                    span_to_file_range(source, *target_span).unwrap_or_else(|| full_range.clone());
+                    span_to_file_range(source, name.span).unwrap_or_else(|| full_range.clone());
                 let children = collect_stmt_symbols(source, ast, items);
                 out.push(json!({
-                    "name": format!("decl {target_name}"),
-                    "detail": "decl",
+                    "name": name.value,
+                    "detail": format!("decl {target_name}"),
                     "kind": 3, // Namespace
                     "range": full_range,
                     "selectionRange": sel,

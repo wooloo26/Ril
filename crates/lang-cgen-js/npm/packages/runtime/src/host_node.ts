@@ -35,10 +35,6 @@ interface ChildState {
   waitResolve: (() => void) | null;
 }
 
-const startHr: bigint = process.hrtime.bigint();
-const children: Map<bigint, ChildState> = new Map();
-let nextChildId = 1n;
-
 function mapSignal(sig: NodeJS.Signals | null): RilSum {
   if (!sig) return $NONE;
   const code = (os.constants.signals as Record<string, number | undefined>)[sig];
@@ -50,6 +46,10 @@ function errMsg(e: unknown): string {
 }
 
 export function createNodeHost(): RilHostAdapter {
+  const startHr: bigint = process.hrtime.bigint();
+  const children: Map<bigint, ChildState> = new Map();
+  let nextChildId = 1n;
+
   return {
     printRaw(text: string): void {
       process.stdout.write(text);

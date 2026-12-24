@@ -193,7 +193,7 @@ impl Checker<'_> {
                 let ty = self.index(env, Some(*base), base_ty.clone(), *index, false, span);
                 if !env.flags.shadow
                     && self.normalize(&base_ty) == Ty::Bytes
-                    && self.normalize(&ty) == Ty::Int
+                    && self.normalize(&ty).erased_base() == Ty::Int
                     && let Some(place) = self.resolve_place(env, id)
                 {
                     env.flow.refinements.dbm.add_le(

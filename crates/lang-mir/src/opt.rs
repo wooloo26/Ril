@@ -23,6 +23,93 @@ pub(crate) fn optimize(program: &mut Program) {
     for function in &mut program.functions {
         optimize_function_with_abis(function, &abis);
     }
+    propagate_interprocedural_return_small_int(program);
+}
+
+fn function_returns_small_int(func: &Function) -> bool {
+    if func.blocks.is_empty() {
+        return false;
+    }
+    let mut visited = vec![false; func.blocks.len()];
+    let mut stack = vec![BlockId(0)];
+    let mut saw_ret = false;
+    while let Some(bid) = stack.pop() {
+        let Some(slot) = visited.get_mut(bid.0) else {
+            continue;
+        };
+        if *slot {
+            continue;
+        }
+        *slot = true;
+        let Some(block) = func.blocks.get(bid.0) else {
+            continue;
+        };
+        match &block.terminator {
+            Some(Terminator::Return(reg)) => {
+                saw_ret = true;
+                if func.reg_types.get(reg.0) != Some(&MirTy::SmallInt) {
+                    return false;
+                }
+            }
+            Some(Terminator::Jump(target, _)) => stack.push(*target),
+            Some(Terminator::Branch { yes, no, .. }) => {
+                stack.push(*yes);
+                stack.push(*no);
+            }
+            Some(Terminator::Invoke { normal, .. }) => stack.push(*normal),
+            Some(Terminator::Unreachable) | None => {}
+        }
+    }
+    saw_ret
+}
+
+pub(crate) fn propagate_interprocedural_return_small_int(program: &mut Program) {
+    let abis: Vec<Vec<bool>> = program
+        .functions
+        .iter()
+        .map(|f| f.param_f64.clone())
+        .collect();
+    for _ in 0..12 {
+        let returns_small: Vec<bool> = program
+            .functions
+            .iter()
+            .map(function_returns_small_int)
+            .collect();
+        let mut any_changed = false;
+        for func in &mut program.functions {
+            let mut refined = false;
+            let mut to_mark = Vec::new();
+            for block in &func.blocks {
+                if let Some(Terminator::Invoke {
+                    target:
+                        crate::Target::Function(cid)
+                        | crate::Target::FunctionWithEnv { function: cid, .. },
+                    normal,
+                    keep_result: true,
+                    ..
+                }) = &block.terminator
+                    && returns_small.get(cid.0).copied().unwrap_or(false)
+                    && let Some(&dst) = func.blocks.get(normal.0).and_then(|b| b.params.first())
+                    && func.reg_types.get(dst.0) != Some(&MirTy::SmallInt)
+                {
+                    to_mark.push(dst);
+                }
+            }
+            for dst in to_mark {
+                if let Some(slot) = func.reg_types.get_mut(dst.0) {
+                    *slot = MirTy::SmallInt;
+                    refined = true;
+                }
+            }
+            if refined {
+                optimize_function_with_abis(func, &abis);
+                any_changed = true;
+            }
+        }
+        if !any_changed {
+            break;
+        }
+    }
 }
 
 /// Runs intra-procedural SSA optimizations only on the specified dirty `FunctionId`s.
@@ -1153,6 +1240,17 @@ fn propagate_mir_types(function: &mut Function) -> bool {
                     *slot = MirTy::SmallInt;
                     changed = true;
                 }
+                if let Instruction::IntUnaryOp {
+                    op: IntUnaryOp::BitNot,
+                    value,
+                } = inst
+                    && function.reg_types.get(dst.0) != Some(&MirTy::SmallInt)
+                    && function.reg_types.get(value.0) == Some(&MirTy::SmallInt)
+                    && let Some(slot) = function.reg_types.get_mut(dst.0)
+                {
+                    *slot = MirTy::SmallInt;
+                    changed = true;
+                }
             }
         }
     }
@@ -1909,9 +2007,10 @@ pub(super) fn eliminate_dead_instructions(function: &mut Function) -> bool {
 }
 
 fn resolve_reg(map: &HashMap<Register, Register>, mut reg: Register) -> Register {
+    let max_steps = map.len();
     let mut steps = 0;
     while let Some(&next) = map.get(&reg) {
-        if next == reg || steps > 64 {
+        if next == reg || steps >= max_steps {
             break;
         }
         reg = next;

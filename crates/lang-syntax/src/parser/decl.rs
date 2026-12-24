@@ -184,13 +184,6 @@ impl Parser<'_> {
             crate::lexer::contextual_decl_at(self.tokens, self.file.text(), self.pos);
         let declaration =
             matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl || is_decl_block;
-        if is_decl_block && visibility != Visibility::Private {
-            return Err(self.error(
-                Code::E0120,
-                start,
-                "visibility modifier belongs on functions inside a 'decl' block, not on 'decl' itself",
-            ));
-        }
         if is_decl_block && meta {
             return Err(self.error(
                 Code::E0120,
@@ -283,7 +276,7 @@ impl Parser<'_> {
                 }
             }
             "eff" => self.effect()?,
-            "decl" if is_decl_block => self.decl_block(context)?,
+            "decl" if is_decl_block => self.decl_block()?,
             "use" => {
                 let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
                 if matches!(
@@ -1506,8 +1499,10 @@ impl Parser<'_> {
         })
     }
 
-    fn decl_block(&mut self, context: Context) -> Result<StmtKind> {
+    fn decl_block(&mut self) -> Result<StmtKind> {
         self.bump(); // contextual "decl"
+        let name = self.name(Some(Word::Pascal), false)?;
+        self.require(":")?;
         let first = self.decl_target_segment()?;
         let mut target_span = first.span;
         let mut target = vec![first];
@@ -1530,21 +1525,11 @@ impl Parser<'_> {
         while !self.is("}") {
             let start = self.current().span;
             let attrs = self.attributes()?;
-            let visibility = if self.eat("pub") {
-                Visibility::Public
-            } else if self.eat("pkg") {
-                Visibility::Package
-            } else {
-                Visibility::Private
-            };
-            if context == Context::Module
-                && self.kind == FileKind::Executable
-                && visibility != Visibility::Private
-            {
+            if self.eat("pub") || self.eat("pkg") {
                 return Err(self.error(
-                    Code::E0905,
+                    Code::E0120,
                     start,
-                    "executable root declarations are private",
+                    "visibility modifier belongs on the 'decl' header, not on functions inside a 'decl' block",
                 ));
             }
             if self.is("meta") {
@@ -1565,7 +1550,7 @@ impl Parser<'_> {
             items.push(self.ast.add_stmt(
                 start.join(self.last),
                 Stmt {
-                    visibility,
+                    visibility: Visibility::Public,
                     attrs,
                     kind: StmtKind::Function(Box::new(function)),
                 },
@@ -1576,6 +1561,7 @@ impl Parser<'_> {
         }
         self.close("}")?;
         Ok(StmtKind::Decl {
+            name,
             target,
             target_span,
             items,

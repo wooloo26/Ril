@@ -360,6 +360,7 @@ impl<'a> Lowering<'a> {
 
     pub(super) fn function(&mut self, work: Work) -> Result<Function> {
         let mut tail_resume_k = None;
+        let mut named_def: Option<DefinitionId> = None;
         let (kind_tag, fn_span, name, body, params, captures, types, statics) = match work {
             Work::Constructor(id, arity) => {
                 let def = self.typed.hir.definition(id);
@@ -401,6 +402,7 @@ impl<'a> Lowering<'a> {
                 )
             }
             Work::Named(id, types, captures, statics, alloc_mode) => {
+                named_def = Some(id);
                 let f = self
                     .declaration(id)
                     .ok_or_else(|| Diagnostic::unsupported("missing native function definition"))?;
@@ -688,6 +690,59 @@ impl<'a> Lowering<'a> {
         };
         if builder.current.is_some() {
             builder.return_value(result)?;
+        }
+        if let Some(def_id) = named_def
+            && let Some(call) = builder.global.typed.callables.get(&def_id)
+        {
+            const SMALL_INT_MIN: i128 = -(1i128 << 62);
+            const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+            let concrete_ret = builder.concrete(&call.result);
+            let ret_is_small = match &concrete_ret {
+                Ty::Literal(Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
+                    .is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v)),
+                Ty::Refined(base, refs) if matches!(base.as_ref(), Ty::Int) => {
+                    let mut lo = i128::MIN;
+                    let mut hi = i128::MAX;
+                    let mut bounded = false;
+                    for r in refs {
+                        if let lang_ty::TypeRefinement::IntRange {
+                            lo: rlo,
+                            hi: rhi,
+                            inclusive,
+                        } = r
+                        {
+                            if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
+                                lo = lo.max(*v);
+                                bounded = true;
+                            }
+                            if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
+                                hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
+                                bounded = true;
+                            }
+                        }
+                    }
+                    bounded && lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
+                }
+                _ => false,
+            };
+            if ret_is_small {
+                let ret_regs: Vec<Register> = builder
+                    .function
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b.terminator {
+                        Some(Terminator::Return(r)) => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                for r in ret_regs {
+                    if let Some(slot) = builder.function.reg_types.get_mut(r.0)
+                        && matches!(*slot, MirTy::Any | MirTy::Int)
+                    {
+                        *slot = MirTy::SmallInt;
+                    }
+                }
+            }
         }
         Ok(builder.function)
     }

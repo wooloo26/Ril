@@ -280,7 +280,7 @@ fn run_sys() @io @no(Eff::Runtime) -> () {
 
     let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(buf)
-    let n = Sys::Fmt::u32_into_buf(mut buf, total)
+    let n = Sys::Fmt::write_u32(mut buf, total)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
     }

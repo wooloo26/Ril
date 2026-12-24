@@ -1,0 +1,1432 @@
+-- Standard Cryptography and Checksum primitives (`std/crypto`).
+-- Pure, zero-GC (`@no(Eff::Runtime)`) implementations usable across all targets
+-- (native GC/no-GC, C11, freestanding MCU, and JavaScript).
+
+use std/bytes
+use std/core::(ByteSeq, Eff, Len, MutByteSeq, U8, U16, U32, len)
+
+-- Field limb for reduced/active Curve25519 elements (`+-2^20`, product `<= 2^40 << 2^61`).
+type FeLimb = -1048576..=1048576
+
+-- Wide intermediate accumulator limb for `fe_mul` (`+-2^47`, well inside 62-bit `SmallInt`).
+type FeWide = -140737488355328..=140737488355328
+
+fn crc16_byte(crc |> U16, b |> U8) @no(Eff::Runtime) -> |> U16 {
+    let x0 = crc ^ (b << 8)
+    recur 0..8 as bit, x0 as c
+    where 0 <= c && c <= 0xFFFF {
+        let shifted = (c & 0x7FFF) << 1
+        let c1 = if (c & 0x8000) != 0 { shifted ^ 0x1021 } else { shifted }
+        recur(bit + 1, c1)
+    } else {
+        c
+    }
+}
+
+-- Computes CRC-16/CCITT-FALSE (polynomial `0x1021`, default seed `0xFFFF`).
+-- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
+pub fn crc16_ccitt<B: ByteSeq>(via data: B, init |> U16 = 0xFFFF) @no(Eff::Runtime) -> |> U16 {
+    let n = len(data)
+    recur 0..n as i, init as crc
+    where 0 <= crc && crc <= 0xFFFF {
+        recur(i + 1, crc16_byte(crc, data[i]))
+    } else {
+        crc
+    }
+}
+
+fn crc32_byte(crc |> U32, b |> U8) @no(Eff::Runtime) -> |> U32 {
+    let x0 = crc ^ b
+    recur 0..8 as bit, x0 as c
+    where 0 <= c && c <= 0xFFFFFFFF {
+        let c1 = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
+        recur(bit + 1, c1)
+    } else {
+        c
+    }
+}
+
+-- Computes standard IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`, default seed `0`).
+-- (`crc32(bytes"123456789") == 0xCBF43926`).
+pub fn crc32<B: ByteSeq>(via data: B, init |> U32 = 0) @no(Eff::Runtime) -> |> U32 {
+    let n = len(data)
+    let seed = init ^ 0xFFFFFFFF
+    recur 0..n as i, seed as crc
+    where 0 <= crc && crc <= 0xFFFFFFFF {
+        recur(i + 1, crc32_byte(crc, data[i]))
+    } else {
+        crc ^ 0xFFFFFFFF
+    }
+}
+
+-- Compares two byte sequences in constant time over equal lengths without early exit.
+pub fn constant_time_eq<A: ByteSeq, B: ByteSeq>(via a: A, via b: B) @no(Eff::Runtime) -> bool {
+    let n = len(a)
+    if n != len(b) {
+        return false
+    }
+    let diff = recur 0..n as i, 0 as acc
+    where 0 <= acc && acc <= 255 {
+        recur(i + 1, acc | (a[i] ^ b[i]))
+    } else {
+        acc
+    }
+    diff == 0
+}
+
+-- ============================================================================
+-- SHA-256 (FIPS 180-4) — Pure zero-GC (`@no(Eff::Runtime)`)
+-- ============================================================================
+
+fn add32(a |> U32, b |> U32) @no(Eff::Runtime) -> |> U32 {
+    (a + b) & 0xFFFFFFFF
+}
+
+fn xor32(a |> U32, b |> U32) @no(Eff::Runtime) -> |> U32 {
+    a ^ b
+}
+
+fn rotr32(x |> U32, n |> 1..32) @no(Eff::Runtime) -> |> U32 {
+    let mask = ((1 << n) - 1) & 0x7FFFFFFF
+    let hi = ((x & mask) << (32 - n)) & 0xFFFFFFFF
+    (x >> n) | hi
+}
+
+fn sha256_k(idx |> 0..64) @no(Eff::Runtime) -> |> U32 {
+    match idx {
+        0 -> 0x428a2f98
+        1 -> 0x71374491
+        2 -> 0xb5c0fbcf
+        3 -> 0xe9b5dba5
+        4 -> 0x3956c25b
+        5 -> 0x59f111f1
+        6 -> 0x923f82a4
+        7 -> 0xab1c5ed5
+        8 -> 0xd807aa98
+        9 -> 0x12835b01
+        10 -> 0x243185be
+        11 -> 0x550c7dc3
+        12 -> 0x72be5d74
+        13 -> 0x80deb1fe
+        14 -> 0x9bdc06a7
+        15 -> 0xc19bf174
+        16 -> 0xe49b69c1
+        17 -> 0xefbe4786
+        18 -> 0x0fc19dc6
+        19 -> 0x240ca1cc
+        20 -> 0x2de92c6f
+        21 -> 0x4a7484aa
+        22 -> 0x5cb0a9dc
+        23 -> 0x76f988da
+        24 -> 0x983e5152
+        25 -> 0xa831c66d
+        26 -> 0xb00327c8
+        27 -> 0xbf597fc7
+        28 -> 0xc6e00bf3
+        29 -> 0xd5a79147
+        30 -> 0x06ca6351
+        31 -> 0x14292967
+        32 -> 0x27b70a85
+        33 -> 0x2e1b2138
+        34 -> 0x4d2c6dfc
+        35 -> 0x53380d13
+        36 -> 0x650a7354
+        37 -> 0x766a0abb
+        38 -> 0x81c2c92e
+        39 -> 0x92722c85
+        40 -> 0xa2bfe8a1
+        41 -> 0xa81a664b
+        42 -> 0xc24b8b70
+        43 -> 0xc76c51a3
+        44 -> 0xd192e819
+        45 -> 0xd6990624
+        46 -> 0xf40e3585
+        47 -> 0x106aa070
+        48 -> 0x19a4c116
+        49 -> 0x1e376c08
+        50 -> 0x2748774c
+        51 -> 0x34b0bcb5
+        52 -> 0x391c0cb3
+        53 -> 0x4ed8aa4a
+        54 -> 0x5b9cca4f
+        55 -> 0x682e6ff3
+        56 -> 0x748f82ee
+        57 -> 0x78a5636f
+        58 -> 0x84c87814
+        59 -> 0x8cc70208
+        60 -> 0x90befffa
+        61 -> 0xa4506ceb
+        62 -> 0xbef9a3f7
+        _ -> 0xc67178f2
+    }
+}
+
+fn sha256_compress(mut h: [8]U32, ref block: [64]U8) @no(Eff::Runtime) -> () {
+    let mut w: [64]U32 = [in(let _, 0..64) -> 0]
+    recur in(let i, 0..16) {
+        let off = i * 4
+        w[i] = (block[off] << 24) | (block[off + 1] << 16) | (block[off + 2] << 8) | block[off + 3]
+    }
+    recur in(let i, 16..64) {
+        let w15 = w[i - 15]
+        let w2 = w[i - 2]
+        let s0 = xor32(xor32(rotr32(w15, 7), rotr32(w15, 18)), w15 >> 3)
+        let s1 = xor32(xor32(rotr32(w2, 17), rotr32(w2, 19)), w2 >> 10)
+        w[i] = add32(add32(w[i - 16], s0), add32(w[i - 7], s1))
+    }
+
+    let mut st: [8]U32 = [in(let i, 0..8) -> h[i]]
+    recur in(let i, 0..64) {
+        let a = st[0]
+        let b = st[1]
+        let c = st[2]
+        let d = st[3]
+        let e = st[4]
+        let f = st[5]
+        let g = st[6]
+        let hh = st[7]
+        let s1 = xor32(xor32(rotr32(e, 6), rotr32(e, 11)), rotr32(e, 25))
+        let ch = xor32(e & f, (e ^ 0xFFFFFFFF) & g)
+        let t1 = add32(add32(add32(hh, s1), ch), add32(sha256_k(i), w[i]))
+        let s0 = xor32(xor32(rotr32(a, 2), rotr32(a, 13)), rotr32(a, 22))
+        let maj = xor32(xor32(a & b, a & c), b & c)
+        let t2 = add32(s0, maj)
+        st[7] = g
+        st[6] = f
+        st[5] = e
+        st[4] = add32(d, t1)
+        st[3] = c
+        st[2] = b
+        st[1] = a
+        st[0] = add32(t1, t2)
+    }
+
+    recur in(let i, 0..8) {
+        h[i] = add32(h[i], st[i])
+    }
+}
+
+fn sha256_absorb<B: ByteSeq>(via data: B, mut h: [8]U32, mut block: [64]U8)
+    @no(Eff::Runtime)
+    -> |> 0..64 {
+    let n = len(data)
+    recur 0..n as i, 0 as pos
+    where 0 <= pos && pos < 64 {
+        block[pos] = data[i]
+        let next_pos = pos + 1
+        if next_pos == 64 {
+            sha256_compress(mut h, ref block)
+            recur(i + 1, 0)
+        }
+        recur(i + 1, next_pos)
+    } else {
+        pos
+    }
+}
+
+-- Computes the 32-byte SHA-256 digest of `data` directly into `out[0..32]` with zero GC allocation.
+pub fn sha256_into<B: ByteSeq, D: MutByteSeq>(
+    via data: B,
+    mut out: D,
+) @no(Eff::Runtime) -> ()
+where
+    Len<out> >= 32
+    -> Len<out> >= 32
+{
+    let mut h: [8]U32 = [
+        0x6a09e667,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19,
+    ]
+    let mut block: [64]U8 = [in(let _, 0..64) -> 0]
+    let n = len(data)
+    let rem = sha256_absorb(data, mut h, mut block)
+
+    block[rem] = 0x80
+    let pad_start = rem + 1
+    let zero_from = if pad_start > 56 {
+        recur in(let j, pad_start..64) {
+            block[j] = 0
+        }
+        sha256_compress(mut h, ref block)
+        0
+    } else {
+        pad_start
+    }
+    recur in(let j, zero_from..56) {
+        block[j] = 0
+    }
+
+    -- Bit length (`n * 8`) split into big-endian 64-bit `(hi32, lo32)` safely inside `SmallInt`.
+    let bit_lo = ((n & 0x1FFFFFFF) << 3) & 0xFFFFFFFF
+    let bit_hi = (n >> 29) & 0xFFFFFFFF
+    block[56] = (bit_hi >> 24) & 0xFF
+    block[57] = (bit_hi >> 16) & 0xFF
+    block[58] = (bit_hi >> 8) & 0xFF
+    block[59] = bit_hi & 0xFF
+    block[60] = (bit_lo >> 24) & 0xFF
+    block[61] = (bit_lo >> 16) & 0xFF
+    block[62] = (bit_lo >> 8) & 0xFF
+    block[63] = bit_lo & 0xFF
+    sha256_compress(mut h, ref block)
+
+    recur in(let i, 0..8) {
+        let word = h[i]
+        let off = i * 4
+        out[off] = (word >> 24) & 0xFF
+        out[off + 1] = (word >> 16) & 0xFF
+        out[off + 2] = (word >> 8) & 0xFF
+        out[off + 3] = word & 0xFF
+    }
+}
+
+-- Computes the 32-byte SHA-256 digest of `data` and returns it as `bytes`.
+pub fn sha256<B: ByteSeq>(via data: B) -> bytes {
+    let mut out: [32]U8 = [in(let _, 0..32) -> 0]
+    sha256_into(data, mut out)
+    Bytes::from_array(ref out) ?? bytes""
+}
+
+-- ============================================================================
+-- SHA-512 (FIPS 180-4) in 32-bit `(hi, lo)` limbs — Pure zero-GC (`@no(Eff::Runtime)`)
+-- ============================================================================
+
+fn sha512_k_hi(idx |> 0..80) @no(Eff::Runtime) -> |> U32 {
+    match idx {
+        0 -> 0x428a2f98
+        1 -> 0x71374491
+        2 -> 0xb5c0fbcf
+        3 -> 0xe9b5dba5
+        4 -> 0x3956c25b
+        5 -> 0x59f111f1
+        6 -> 0x923f82a4
+        7 -> 0xab1c5ed5
+        8 -> 0xd807aa98
+        9 -> 0x12835b01
+        10 -> 0x243185be
+        11 -> 0x550c7dc3
+        12 -> 0x72be5d74
+        13 -> 0x80deb1fe
+        14 -> 0x9bdc06a7
+        15 -> 0xc19bf174
+        16 -> 0xe49b69c1
+        17 -> 0xefbe4786
+        18 -> 0x0fc19dc6
+        19 -> 0x240ca1cc
+        20 -> 0x2de92c6f
+        21 -> 0x4a7484aa
+        22 -> 0x5cb0a9dc
+        23 -> 0x76f988da
+        24 -> 0x983e5152
+        25 -> 0xa831c66d
+        26 -> 0xb00327c8
+        27 -> 0xbf597fc7
+        28 -> 0xc6e00bf3
+        29 -> 0xd5a79147
+        30 -> 0x06ca6351
+        31 -> 0x14292967
+        32 -> 0x27b70a85
+        33 -> 0x2e1b2138
+        34 -> 0x4d2c6dfc
+        35 -> 0x53380d13
+        36 -> 0x650a7354
+        37 -> 0x766a0abb
+        38 -> 0x81c2c92e
+        39 -> 0x92722c85
+        40 -> 0xa2bfe8a1
+        41 -> 0xa81a664b
+        42 -> 0xc24b8b70
+        43 -> 0xc76c51a3
+        44 -> 0xd192e819
+        45 -> 0xd6990624
+        46 -> 0xf40e3585
+        47 -> 0x106aa070
+        48 -> 0x19a4c116
+        49 -> 0x1e376c08
+        50 -> 0x2748774c
+        51 -> 0x34b0bcb5
+        52 -> 0x391c0cb3
+        53 -> 0x4ed8aa4a
+        54 -> 0x5b9cca4f
+        55 -> 0x682e6ff3
+        56 -> 0x748f82ee
+        57 -> 0x78a5636f
+        58 -> 0x84c87814
+        59 -> 0x8cc70208
+        60 -> 0x90befffa
+        61 -> 0xa4506ceb
+        62 -> 0xbef9a3f7
+        63 -> 0xc67178f2
+        64 -> 0xca273ece
+        65 -> 0xd186b8c7
+        66 -> 0xeada7dd6
+        67 -> 0xf57d4f7f
+        68 -> 0x06f067aa
+        69 -> 0x0a637dc5
+        70 -> 0x113f9804
+        71 -> 0x1b710b35
+        72 -> 0x28db77f5
+        73 -> 0x32caab7b
+        74 -> 0x3c9ebe0a
+        75 -> 0x431d67c4
+        76 -> 0x4cc5d4be
+        77 -> 0x597f299c
+        78 -> 0x5fcb6fab
+        _ -> 0x6c44198c
+    }
+}
+
+fn sha512_k_lo(idx |> 0..80) @no(Eff::Runtime) -> |> U32 {
+    match idx {
+        0 -> 0xd728ae22
+        1 -> 0x23ef65cd
+        2 -> 0xec4d3b2f
+        3 -> 0x8189dbbc
+        4 -> 0xf348b538
+        5 -> 0xb605d019
+        6 -> 0xaf194f9b
+        7 -> 0xda6d8118
+        8 -> 0xa3030242
+        9 -> 0x45706fbe
+        10 -> 0x4ee4b28c
+        11 -> 0xd5ffb4e2
+        12 -> 0xf27b896f
+        13 -> 0x3b1696b1
+        14 -> 0x25c71235
+        15 -> 0xcf692694
+        16 -> 0x9ef14ad2
+        17 -> 0x384f25e3
+        18 -> 0x8b8cd5b5
+        19 -> 0x77ac9c65
+        20 -> 0x592b0275
+        21 -> 0x6ea6e483
+        22 -> 0xbd41fbd4
+        23 -> 0x831153b5
+        24 -> 0xee66dfab
+        25 -> 0x2db43210
+        26 -> 0x98fb213f
+        27 -> 0xbeef0ee4
+        28 -> 0x3da88fc2
+        29 -> 0x930aa725
+        30 -> 0xe003826f
+        31 -> 0x0a0e6e70
+        32 -> 0x46d22ffc
+        33 -> 0x5c26c926
+        34 -> 0x5ac42aed
+        35 -> 0x9d95b3df
+        36 -> 0x8baf63de
+        37 -> 0x3c77b2a8
+        38 -> 0x47edaee6
+        39 -> 0x1482353b
+        40 -> 0x4cf10364
+        41 -> 0xbc423001
+        42 -> 0xd0f89791
+        43 -> 0x0654be30
+        44 -> 0xd6ef5218
+        45 -> 0x5565a910
+        46 -> 0x5771202a
+        47 -> 0x32bbd1b8
+        48 -> 0xb8d2d0c8
+        49 -> 0x5141ab53
+        50 -> 0xdf8eeb99
+        51 -> 0xe19b48a8
+        52 -> 0xc5c95a63
+        53 -> 0xe3418acb
+        54 -> 0x7763e373
+        55 -> 0xd6b2b8a3
+        56 -> 0x5defb2fc
+        57 -> 0x43172f60
+        58 -> 0xa1f0ab72
+        59 -> 0x1a6439ec
+        60 -> 0x23631e28
+        61 -> 0xde82bde9
+        62 -> 0xb2c67915
+        63 -> 0xe372532b
+        64 -> 0xea26619c
+        65 -> 0x21c0c207
+        66 -> 0xcde0eb1e
+        67 -> 0xee6ed178
+        68 -> 0x72176fba
+        69 -> 0xa2c898a6
+        70 -> 0xbef90dae
+        71 -> 0x131c471b
+        72 -> 0x23047d84
+        73 -> 0x40c72493
+        74 -> 0x15c9bebc
+        75 -> 0x9c100d4c
+        76 -> 0xcb3e42b6
+        77 -> 0xfc657e2a
+        78 -> 0x3ad6faec
+        _ -> 0x4a475817
+    }
+}
+
+fn rotr64_hi(hi |> U32, lo |> U32, n |> 1..64) @no(Eff::Runtime) -> |> U32 {
+    match {
+        n < 32 -> {
+            let mask = ((1 << n) - 1) & 0x7FFFFFFF
+            let top = ((lo & mask) << (32 - n)) & 0xFFFFFFFF
+            (hi >> n) | top
+        }
+        n == 32 -> lo
+        _ -> {
+            let k = n - 32
+            let mask = ((1 << k) - 1) & 0x7FFFFFFF
+            let top = ((hi & mask) << (32 - k)) & 0xFFFFFFFF
+            (lo >> k) | top
+        }
+    }
+}
+
+fn rotr64_lo(hi |> U32, lo |> U32, n |> 1..64) @no(Eff::Runtime) -> |> U32 {
+    match {
+        n < 32 -> {
+            let mask = ((1 << n) - 1) & 0x7FFFFFFF
+            let top = ((hi & mask) << (32 - n)) & 0xFFFFFFFF
+            (lo >> n) | top
+        }
+        n == 32 -> hi
+        _ -> {
+            let k = n - 32
+            let mask = ((1 << k) - 1) & 0x7FFFFFFF
+            let top = ((lo & mask) << (32 - k)) & 0xFFFFFFFF
+            (hi >> k) | top
+        }
+    }
+}
+
+fn shr64_hi(hi |> U32, n |> 1..32) @no(Eff::Runtime) -> |> U32 {
+    hi >> n
+}
+
+fn shr64_lo(hi |> U32, lo |> U32, n |> 1..32) @no(Eff::Runtime) -> |> U32 {
+    let mask = ((1 << n) - 1) & 0x7FFFFFFF
+    let top = ((hi & mask) << (32 - n)) & 0xFFFFFFFF
+    (lo >> n) | top
+}
+
+fn sha512_compress(mut h_hi: [8]U32, mut h_lo: [8]U32, ref block: [128]U8) @no(Eff::Runtime) -> () {
+    let mut w_hi: [80]U32 = [in(let _, 0..80) -> 0]
+    let mut w_lo: [80]U32 = [in(let _, 0..80) -> 0]
+    recur in(let i, 0..16) {
+        let off = i * 8
+        w_hi[i] =
+            (block[off] << 24) | (block[off + 1] << 16) | (block[off + 2] << 8) | block[off + 3]
+        w_lo[i] =
+            (block[off + 4] << 24) | (block[off + 5] << 16) | (block[off + 6] << 8) | block[off + 7]
+    }
+    recur in(let i, 16..80) {
+        let a_hi = w_hi[i - 15]
+        let a_lo = w_lo[i - 15]
+        let s0_hi = xor32(
+            xor32(rotr64_hi(a_hi, a_lo, 1), rotr64_hi(a_hi, a_lo, 8)),
+            shr64_hi(a_hi, 7),
+        )
+        let s0_lo = xor32(
+            xor32(rotr64_lo(a_hi, a_lo, 1), rotr64_lo(a_hi, a_lo, 8)),
+            shr64_lo(a_hi, a_lo, 7),
+        )
+
+        let b_hi = w_hi[i - 2]
+        let b_lo = w_lo[i - 2]
+        let s1_hi = xor32(
+            xor32(rotr64_hi(b_hi, b_lo, 19), rotr64_hi(b_hi, b_lo, 61)),
+            shr64_hi(b_hi, 6),
+        )
+        let s1_lo = xor32(
+            xor32(rotr64_lo(b_hi, b_lo, 19), rotr64_lo(b_hi, b_lo, 61)),
+            shr64_lo(b_hi, b_lo, 6),
+        )
+
+        let sum_lo = w_lo[i - 16] + s0_lo + w_lo[i - 7] + s1_lo
+        let carry = sum_lo >> 32
+        let sum_hi = w_hi[i - 16] + s0_hi + w_hi[i - 7] + s1_hi + carry
+        w_lo[i] = sum_lo & 0xFFFFFFFF
+        w_hi[i] = sum_hi & 0xFFFFFFFF
+    }
+
+    let mut st_hi: [8]U32 = [in(let i, 0..8) -> h_hi[i]]
+    let mut st_lo: [8]U32 = [in(let i, 0..8) -> h_lo[i]]
+
+    recur in(let i, 0..80) {
+        let a_hi = st_hi[0]
+        let a_lo = st_lo[0]
+        let b_hi = st_hi[1]
+        let b_lo = st_lo[1]
+        let c_hi = st_hi[2]
+        let c_lo = st_lo[2]
+        let d_hi = st_hi[3]
+        let d_lo = st_lo[3]
+        let e_hi = st_hi[4]
+        let e_lo = st_lo[4]
+        let f_hi = st_hi[5]
+        let f_lo = st_lo[5]
+        let g_hi = st_hi[6]
+        let g_lo = st_lo[6]
+        let hh_hi = st_hi[7]
+        let hh_lo = st_lo[7]
+
+        let s1_hi = xor32(
+            xor32(rotr64_hi(e_hi, e_lo, 14), rotr64_hi(e_hi, e_lo, 18)),
+            rotr64_hi(e_hi, e_lo, 41),
+        )
+        let s1_lo = xor32(
+            xor32(rotr64_lo(e_hi, e_lo, 14), rotr64_lo(e_hi, e_lo, 18)),
+            rotr64_lo(e_hi, e_lo, 41),
+        )
+        let ch_hi = xor32(e_hi & f_hi, (e_hi ^ 0xFFFFFFFF) & g_hi)
+        let ch_lo = xor32(e_lo & f_lo, (e_lo ^ 0xFFFFFFFF) & g_lo)
+
+        let k_lo = sha512_k_lo(i)
+        let k_hi = sha512_k_hi(i)
+        let wi_lo = w_lo[i]
+        let wi_hi = w_hi[i]
+        let t1_lo_a = hh_lo + s1_lo
+        let t1_lo_b = ch_lo + k_lo
+        let t1_lo_sum = t1_lo_a + t1_lo_b + wi_lo
+        let t1_carry = t1_lo_sum >> 32
+        let t1_hi_a = hh_hi + s1_hi
+        let t1_hi_b = ch_hi + k_hi
+        let t1_hi_c = wi_hi + t1_carry
+        let t1_hi = (t1_hi_a + t1_hi_b + t1_hi_c) & 0xFFFFFFFF
+        let t1_lo = t1_lo_sum & 0xFFFFFFFF
+
+        let s0_hi = xor32(
+            xor32(rotr64_hi(a_hi, a_lo, 28), rotr64_hi(a_hi, a_lo, 34)),
+            rotr64_hi(a_hi, a_lo, 39),
+        )
+        let s0_lo = xor32(
+            xor32(rotr64_lo(a_hi, a_lo, 28), rotr64_lo(a_hi, a_lo, 34)),
+            rotr64_lo(a_hi, a_lo, 39),
+        )
+        let maj_hi = xor32(xor32(a_hi & b_hi, a_hi & c_hi), b_hi & c_hi)
+        let maj_lo = xor32(xor32(a_lo & b_lo, a_lo & c_lo), b_lo & c_lo)
+
+        let t2_lo_sum = s0_lo + maj_lo
+        let t2_carry = t2_lo_sum >> 32
+        let t2_hi = (s0_hi + maj_hi + t2_carry) & 0xFFFFFFFF
+        let t2_lo = t2_lo_sum & 0xFFFFFFFF
+
+        let ne_lo_sum = d_lo + t1_lo
+        let ne_hi = (d_hi + t1_hi + (ne_lo_sum >> 32)) & 0xFFFFFFFF
+        let ne_lo = ne_lo_sum & 0xFFFFFFFF
+
+        let na_lo_sum = t1_lo + t2_lo
+        let na_hi = (t1_hi + t2_hi + (na_lo_sum >> 32)) & 0xFFFFFFFF
+        let na_lo = na_lo_sum & 0xFFFFFFFF
+
+        st_hi[7] = g_hi
+        st_lo[7] = g_lo
+        st_hi[6] = f_hi
+        st_lo[6] = f_lo
+        st_hi[5] = e_hi
+        st_lo[5] = e_lo
+        st_hi[4] = ne_hi
+        st_lo[4] = ne_lo
+        st_hi[3] = c_hi
+        st_lo[3] = c_lo
+        st_hi[2] = b_hi
+        st_lo[2] = b_lo
+        st_hi[1] = a_hi
+        st_lo[1] = a_lo
+        st_hi[0] = na_hi
+        st_lo[0] = na_lo
+    }
+
+    recur in(let i, 0..8) {
+        let lo_sum = h_lo[i] + st_lo[i]
+        h_lo[i] = lo_sum & 0xFFFFFFFF
+        h_hi[i] = (h_hi[i] + st_hi[i] + (lo_sum >> 32)) & 0xFFFFFFFF
+    }
+}
+
+-- Streams `sig[0..32] || pubkey[0..32] || msg` into SHA-512 with zero heap allocation.
+fn sha512_ed25519_hash<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
+    via sig: S,
+    via pubkey: P,
+    via msg: M,
+    mut out: [64]U8,
+) @no(Eff::Runtime) -> ()
+where
+    Len<sig> == 64
+    Len<pubkey> == 32
+{
+    let mut h_hi: [8]U32 = [
+        0x6a09e667,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19,
+    ]
+    let mut h_lo: [8]U32 = [
+        0xf3bcc908,
+        0x84caa73b,
+        0xfe94f82b,
+        0x5f1d36f1,
+        0xade682d1,
+        0x2b3e6c1f,
+        0xfb41bd6b,
+        0x137e2179,
+    ]
+    let mut block: [128]U8 = [in(let _, 0..128) -> 0]
+    recur in(let i, 0..32) {
+        block[i] = sig[i]
+    }
+    recur in(let i, 0..32) {
+        block[32 + i] = pubkey[i]
+    }
+    let n = len(msg)
+    let rem_raw = recur 0..n as i, 64 as pos
+    where 0 <= pos && pos < 128 {
+        block[pos] = msg[i]
+        let next_pos = pos + 1
+        if next_pos == 128 {
+            sha512_compress(mut h_hi, mut h_lo, ref block)
+            recur(i + 1, 0)
+        }
+        recur(i + 1, next_pos)
+    } else {
+        pos
+    }
+    let rem = if in(rem_raw, 0..128) { rem_raw } else { 0 }
+
+    block[rem] = 0x80
+    let pad_start = rem + 1
+    let zero_from = if pad_start > 112 {
+        recur in(let j, pad_start..128) {
+            block[j] = 0
+        }
+        sha512_compress(mut h_hi, mut h_lo, ref block)
+        0
+    } else {
+        pad_start
+    }
+    recur in(let j, zero_from..120) {
+        block[j] = 0
+    }
+
+    -- Total byte length = 64 + n; bit length = (64 + n) * 8 = 512 + n * 8.
+    let total_lo = ((n & 0x1FFFFFFF) << 3) + 512
+    let bit_lo = total_lo & 0xFFFFFFFF
+    let bit_hi = ((n >> 29) + (total_lo >> 32)) & 0xFFFFFFFF
+    block[120] = (bit_hi >> 24) & 0xFF
+    block[121] = (bit_hi >> 16) & 0xFF
+    block[122] = (bit_hi >> 8) & 0xFF
+    block[123] = bit_hi & 0xFF
+    block[124] = (bit_lo >> 24) & 0xFF
+    block[125] = (bit_lo >> 16) & 0xFF
+    block[126] = (bit_lo >> 8) & 0xFF
+    block[127] = bit_lo & 0xFF
+    sha512_compress(mut h_hi, mut h_lo, ref block)
+
+    recur in(let i, 0..8) {
+        let hi = h_hi[i]
+        let lo = h_lo[i]
+        let off = i * 8
+        out[off] = (hi >> 24) & 0xFF
+        out[off + 1] = (hi >> 16) & 0xFF
+        out[off + 2] = (hi >> 8) & 0xFF
+        out[off + 3] = hi & 0xFF
+        out[off + 4] = (lo >> 24) & 0xFF
+        out[off + 5] = (lo >> 16) & 0xFF
+        out[off + 6] = (lo >> 8) & 0xFF
+        out[off + 7] = lo & 0xFF
+    }
+}
+
+-- ============================================================================
+-- Ed25519 Signature Verification (RFC 8032) — Pure zero-GC (`@no(Eff::Runtime)`)
+-- Uses TweetNaCl radix-2^16 signed field limbs (max intermediate < 2^43 << 2^61).
+-- ============================================================================
+
+-- Clamp bound `+-10^16` (well inside 62-bit `SmallInt` `+-4.6e18`).
+type FeSafe = -10000000000000000..=10000000000000000
+
+fn fe_clamp(v |> FeSafe) @no(Eff::Runtime) -> |> FeLimb {
+    match {
+        v < -1048576 -> -1048576
+        v > 1048576 -> 1048576
+        _ -> v
+    }
+}
+
+fn fe_wide_clamp(v |> FeSafe) @no(Eff::Runtime) -> |> FeWide {
+    match {
+        v < -140737488355328 -> -140737488355328
+        v > 140737488355328 -> 140737488355328
+        _ -> v
+    }
+}
+
+-- Exact mathematical `floor(v / 65536)` over `FeWide` without signed bit ops.
+fn floor_div_65536(v |> FeWide) @no(Eff::Runtime) -> |> -2147483648..=2147483648 {
+    let shifted = v + 140737488355328
+    (shifted / 65536) - 2147483648
+}
+
+-- Exact mathematical `floor(v / 256)` over `[-2^28, 2^28]` without signed bit ops.
+fn floor_div_256(v |> -268435456..=268435456) @no(Eff::Runtime) -> |> -1048576..=1048576 {
+    let shifted = v + 268435456
+    (shifted / 256) - 1048576
+}
+
+-- Exact mathematical `floor(v / 16)` over `FeLimb` without signed bit ops.
+fn floor_div_16(v |> FeLimb) @no(Eff::Runtime) -> |> -65536..=65536 {
+    let shifted = v + 1048576
+    (shifted / 16) - 65536
+}
+
+fn fe_zero(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..16) {
+        o[i] = 0
+    }
+}
+
+fn fe_one(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    fe_zero(mut o)
+    o[0] = 1
+}
+
+fn fe_copy(mut o: [16]FeLimb, ref a: [16]FeLimb) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..16) {
+        o[i] = a[i]
+    }
+}
+
+fn fe_add(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..16) {
+        o[i] = fe_clamp(a[i] + b[i])
+    }
+}
+
+fn fe_sub(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..16) {
+        o[i] = fe_clamp(a[i] - b[i])
+    }
+}
+
+fn fe_carry_wide(mut o: [16]FeWide) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..16) {
+        let oi = o[i]
+        let v = fe_wide_clamp(oi + 65536)
+        let c = floor_div_65536(v)
+        o[i] = fe_wide_clamp(v - c * 65536)
+        let delta = c - 1
+        if i == 15 {
+            let o0 = o[0]
+            o[0] = fe_wide_clamp(o0 + delta * 38)
+        } else {
+            let next = o[i + 1]
+            o[i + 1] = fe_wide_clamp(next + delta)
+        }
+    }
+}
+
+fn fe_carry(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..16) {
+        let oi = o[i]
+        let v = oi + 65536
+        let c = floor_div_65536(v)
+        o[i] = fe_clamp(v - c * 65536)
+        let delta = c - 1
+        if i == 15 {
+            let o0 = o[0]
+            o[0] = fe_clamp(o0 + delta * 38)
+        } else {
+            let next = o[i + 1]
+            o[i + 1] = fe_clamp(next + delta)
+        }
+    }
+}
+
+fn fe_mul(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) @no(Eff::Runtime) -> () {
+    let mut t: [31]FeWide = [in(let _, 0..31) -> 0]
+    recur in(let i, 0..16) {
+        let ai = a[i]
+        recur in(let j, 0..16) {
+            t[i + j] = fe_wide_clamp(t[i + j] + ai * b[j])
+        }
+    }
+    recur in(let i, 0..15) {
+        t[i] = fe_wide_clamp(t[i] + 38 * t[i + 16])
+    }
+    let mut w: [16]FeWide = [in(let i, 0..16) -> t[i]]
+    fe_carry_wide(mut w)
+    fe_carry_wide(mut w)
+    recur in(let i, 0..16) {
+        o[i] = fe_clamp(w[i])
+    }
+}
+
+fn fe_inv(mut o: [16]FeLimb, ref i_val: [16]FeLimb) @no(Eff::Runtime) -> () {
+    let mut c: [16]FeLimb = [in(let k, 0..16) -> i_val[k]]
+    let mut tmp: [16]FeLimb = [in(let _, 0..16) -> 0]
+    recur in(let step, 0..254) {
+        let a = 253 - step
+        fe_mul(mut tmp, ref c, ref c)
+        fe_copy(mut c, ref tmp)
+        if a != 2 && a != 4 {
+            fe_mul(mut tmp, ref c, ref i_val)
+            fe_copy(mut c, ref tmp)
+        }
+    }
+    fe_copy(mut o, ref c)
+}
+
+fn fe_pow2523(mut o: [16]FeLimb, ref i_val: [16]FeLimb) @no(Eff::Runtime) -> () {
+    let mut c: [16]FeLimb = [in(let k, 0..16) -> i_val[k]]
+    let mut tmp: [16]FeLimb = [in(let _, 0..16) -> 0]
+    recur in(let step, 0..251) {
+        let a = 250 - step
+        fe_mul(mut tmp, ref c, ref c)
+        fe_copy(mut c, ref tmp)
+        if a != 1 {
+            fe_mul(mut tmp, ref c, ref i_val)
+            fe_copy(mut c, ref tmp)
+        }
+    }
+    fe_copy(mut o, ref c)
+}
+
+fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b |> 0..=1) @no(Eff::Runtime) -> () {
+    if b == 1 {
+        recur in(let i, 0..16) {
+            let t = p[i]
+            p[i] = q[i]
+            q[i] = t
+        }
+    }
+}
+
+fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) @no(Eff::Runtime) -> () {
+    let mut t: [16]FeLimb = [in(let i, 0..16) -> n[i]]
+    let mut m: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_carry(mut t)
+    fe_carry(mut t)
+    fe_carry(mut t)
+    recur in(let _, 0..2) {
+        let t0 = t[0]
+        m[0] = fe_clamp(t0 - 0xFFED)
+        recur in(let i, 1..15) {
+            let prev = m[i - 1]
+            let prev_c = floor_div_65536(prev)
+            let borrow = if prev < 0 { 1 } else { 0 }
+            m[i - 1] = fe_clamp(prev - prev_c * 65536)
+            let ti = t[i]
+            m[i] = fe_clamp(ti - 0xFFFF - borrow)
+        }
+        let prev14 = m[14]
+        let prev14_c = floor_div_65536(prev14)
+        let borrow14 = if prev14 < 0 { 1 } else { 0 }
+        m[14] = fe_clamp(prev14 - prev14_c * 65536)
+        let t15 = t[15]
+        let m15 = fe_clamp(t15 - 0x7FFF - borrow14)
+        let neg = if m15 < 0 { 1 } else { 0 }
+        let m15_c = floor_div_65536(m15)
+        m[15] = fe_clamp(m15 - m15_c * 65536)
+        fe_cswap(mut t, mut m, 1 - neg)
+    }
+    recur in(let i, 0..16) {
+        let ti = t[i]
+        let c = floor_div_65536(ti)
+        let u = ti - c * 65536
+        let v = if in(u, 0..=65535) { u } else { 0 }
+        o[2 * i] = v & 0xFF
+        o[2 * i + 1] = (v >> 8) & 0xFF
+    }
+}
+
+fn fe_par(ref a: [16]FeLimb) @no(Eff::Runtime) -> |> 0..=1 {
+    let mut d: [32]U8 = [in(let _, 0..32) -> 0]
+    fe_pack(mut d, ref a)
+    d[0] & 1
+}
+
+fn fe_unpack<B: ByteSeq>(mut o: [16]FeLimb, via n: B) @no(Eff::Runtime) -> ()
+where Len<n> == 32 {
+    recur in(let i, 0..15) {
+        o[i] = n[2 * i] + (n[2 * i + 1] << 8)
+    }
+    let lo15 = n[30]
+    let hi15 = n[31] & 0x7F
+    o[15] = lo15 + (hi15 << 8)
+}
+
+fn fe_const_d(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    o[0] = 0x78a3
+    o[1] = 0x1359
+    o[2] = 0x4dca
+    o[3] = 0x75eb
+    o[4] = 0xd8ab
+    o[5] = 0x4141
+    o[6] = 0x0a4d
+    o[7] = 0x0070
+    o[8] = 0xe898
+    o[9] = 0x7779
+    o[10] = 0x4079
+    o[11] = 0x8cc7
+    o[12] = 0xfe73
+    o[13] = 0x2b6f
+    o[14] = 0x6cee
+    o[15] = 0x5203
+}
+
+fn fe_const_d2(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    o[0] = 0xf159
+    o[1] = 0x26b2
+    o[2] = 0x9b94
+    o[3] = 0xebd6
+    o[4] = 0xb156
+    o[5] = 0x8283
+    o[6] = 0x149a
+    o[7] = 0x00e0
+    o[8] = 0xd130
+    o[9] = 0xeef3
+    o[10] = 0x80f2
+    o[11] = 0x198e
+    o[12] = 0xfce7
+    o[13] = 0x56df
+    o[14] = 0xd9dc
+    o[15] = 0x2406
+}
+
+fn fe_const_sqrt_m1(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    o[0] = 0xa0b0
+    o[1] = 0x4a0e
+    o[2] = 0x1b27
+    o[3] = 0xc4ee
+    o[4] = 0xe478
+    o[5] = 0xad2f
+    o[6] = 0x1806
+    o[7] = 0x2f43
+    o[8] = 0xd7a7
+    o[9] = 0x3dfb
+    o[10] = 0x0099
+    o[11] = 0x2b4d
+    o[12] = 0xdf0b
+    o[13] = 0x4fc1
+    o[14] = 0x2480
+    o[15] = 0x2b83
+}
+
+fn fe_const_bx(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    o[0] = 0xd51a
+    o[1] = 0x8f25
+    o[2] = 0x2d60
+    o[3] = 0xc956
+    o[4] = 0xa7b2
+    o[5] = 0x9525
+    o[6] = 0xc760
+    o[7] = 0x692c
+    o[8] = 0xdc5c
+    o[9] = 0xfdd6
+    o[10] = 0xe231
+    o[11] = 0xc0a4
+    o[12] = 0x53fe
+    o[13] = 0xcd6e
+    o[14] = 0x36d3
+    o[15] = 0x2169
+}
+
+fn fe_const_by(mut o: [16]FeLimb) @no(Eff::Runtime) -> () {
+    o[0] = 0x6658
+    recur in(let i, 1..16) {
+        o[i] = 0x6666
+    }
+}
+
+-- Extended Edwards point `(X, Y, Z, T)` packed into a flat `[64]FeLimb`:
+-- `0..16 = X`, `16..32 = Y`, `32..48 = Z`, `48..64 = T`.
+fn pt_get_fe(ref pt: [64]FeLimb, slot |> 0..4, mut out: [16]FeLimb) @no(Eff::Runtime) -> () {
+    let base = slot * 16
+    recur in(let i, 0..16) {
+        out[i] = pt[base + i]
+    }
+}
+
+fn pt_set_fe(mut pt: [64]FeLimb, slot |> 0..4, ref src: [16]FeLimb) @no(Eff::Runtime) -> () {
+    let base = slot * 16
+    recur in(let i, 0..16) {
+        pt[base + i] = src[i]
+    }
+}
+
+fn pt_set_neutral(mut pt: [64]FeLimb) @no(Eff::Runtime) -> () {
+    recur in(let i, 0..64) {
+        pt[i] = 0
+    }
+    pt[16] = 1
+    pt[32] = 1
+}
+
+fn pt_cswap(mut p: [64]FeLimb, mut q: [64]FeLimb, b |> 0..=1) @no(Eff::Runtime) -> () {
+    if b == 1 {
+        recur in(let i, 0..64) {
+            let t = p[i]
+            p[i] = q[i]
+            q[i] = t
+        }
+    }
+}
+
+fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) @no(Eff::Runtime) -> () {
+    let mut px: [16]FeLimb = [in(let i, 0..16) -> p[i]]
+    let mut py: [16]FeLimb = [in(let i, 0..16) -> p[16 + i]]
+    let mut pz: [16]FeLimb = [in(let i, 0..16) -> p[32 + i]]
+    let mut pt: [16]FeLimb = [in(let i, 0..16) -> p[48 + i]]
+    let qx: [16]FeLimb = [in(let i, 0..16) -> q[i]]
+    let qy: [16]FeLimb = [in(let i, 0..16) -> q[16 + i]]
+    let qz: [16]FeLimb = [in(let i, 0..16) -> q[32 + i]]
+    let qt: [16]FeLimb = [in(let i, 0..16) -> q[48 + i]]
+
+    let mut a: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut b: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut c: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut d: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut t: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut e: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut f: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut g: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut h: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut d2: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_const_d2(mut d2)
+
+    fe_sub(mut a, ref py, ref px)
+    fe_sub(mut t, ref qy, ref qx)
+    fe_mul(mut b, ref a, ref t)
+    fe_copy(mut a, ref b)
+
+    fe_add(mut b, ref px, ref py)
+    fe_add(mut t, ref qx, ref qy)
+    fe_mul(mut c, ref b, ref t)
+    fe_copy(mut b, ref c)
+
+    fe_mul(mut c, ref pt, ref qt)
+    fe_mul(mut t, ref c, ref d2)
+    fe_copy(mut c, ref t)
+
+    fe_mul(mut d, ref pz, ref qz)
+    fe_add(mut t, ref d, ref d)
+    fe_copy(mut d, ref t)
+
+    fe_sub(mut e, ref b, ref a)
+    fe_sub(mut f, ref d, ref c)
+    fe_add(mut g, ref d, ref c)
+    fe_add(mut h, ref b, ref a)
+
+    fe_mul(mut px, ref e, ref f)
+    fe_mul(mut py, ref h, ref g)
+    fe_mul(mut pz, ref g, ref f)
+    fe_mul(mut pt, ref e, ref h)
+
+    recur in(let i, 0..16) {
+        p[i] = px[i]
+        p[16 + i] = py[i]
+        p[32 + i] = pz[i]
+        p[48 + i] = pt[i]
+    }
+}
+
+fn pt_double(mut p: [64]FeLimb) @no(Eff::Runtime) -> () {
+    let q: [64]FeLimb = [in(let i, 0..64) -> p[i]]
+    pt_add(mut p, ref q)
+}
+
+fn pt_scalarmult(mut out: [64]FeLimb, ref base: [64]FeLimb, ref scalar: [32]U8)
+    @no(Eff::Runtime)
+    -> () {
+    pt_set_neutral(mut out)
+    let mut q: [64]FeLimb = [in(let i, 0..64) -> base[i]]
+    recur in(let step, 0..256) {
+        let i = 255 - step
+        let byte_idx = i >> 3
+        let bit_idx = i & 7
+        let b = (scalar[byte_idx] >> bit_idx) & 1
+        pt_cswap(mut out, mut q, b)
+        pt_add(mut q, ref out)
+        pt_double(mut out)
+        pt_cswap(mut out, mut q, b)
+    }
+}
+
+fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) @no(Eff::Runtime) -> () {
+    let mut px: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut py: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut pz: [16]FeLimb = [in(let _, 0..16) -> 0]
+    pt_get_fe(ref p, 0, mut px)
+    pt_get_fe(ref p, 1, mut py)
+    pt_get_fe(ref p, 2, mut pz)
+
+    let mut zi: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut tx: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut ty: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_inv(mut zi, ref pz)
+    fe_mul(mut tx, ref px, ref zi)
+    fe_mul(mut ty, ref py, ref zi)
+    fe_pack(mut r, ref ty)
+    let parity = fe_par(ref tx)
+    r[31] = (r[31] ^ (parity << 7)) & 0xFF
+}
+
+fn pt_unpack_neg<B: ByteSeq>(mut out: [64]FeLimb, via pk: B) @no(Eff::Runtime) -> bool
+where Len<pk> == 32 {
+    let zero: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut one: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_one(mut one)
+    let mut d: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_const_d(mut d)
+    let mut sqrt_m1: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_const_sqrt_m1(mut sqrt_m1)
+
+    let mut py: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_unpack(mut py, pk)
+
+    let mut num: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut den: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut den2: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut den4: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut den6: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut t: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut px: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut chk: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut chk2: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut pt: [16]FeLimb = [in(let _, 0..16) -> 0]
+
+    fe_mul(mut num, ref py, ref py)
+    fe_mul(mut den, ref num, ref d)
+    fe_sub(mut t, ref num, ref one)
+    fe_copy(mut num, ref t)
+    fe_add(mut t, ref den, ref one)
+    fe_copy(mut den, ref t)
+
+    fe_mul(mut den2, ref den, ref den)
+    fe_mul(mut den4, ref den2, ref den2)
+    fe_mul(mut den6, ref den4, ref den2)
+    fe_mul(mut t, ref den6, ref num)
+    fe_mul(mut px, ref t, ref den)
+
+    fe_pow2523(mut t, ref px)
+    fe_mul(mut px, ref t, ref num)
+    fe_mul(mut t, ref px, ref den)
+    fe_mul(mut px, ref t, ref den)
+    fe_mul(mut t, ref px, ref den)
+    fe_copy(mut px, ref t)
+
+    let mut num_bytes: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut chk_bytes: [32]U8 = [in(let _, 0..32) -> 0]
+    fe_pack(mut num_bytes, ref num)
+
+    fe_mul(mut chk, ref px, ref px)
+    fe_mul(mut chk2, ref chk, ref den)
+    fe_pack(mut chk_bytes, ref chk2)
+    if !constant_time_eq(ref chk_bytes, ref num_bytes) {
+        fe_mul(mut t, ref px, ref sqrt_m1)
+        fe_copy(mut px, ref t)
+    }
+    fe_mul(mut chk, ref px, ref px)
+    fe_mul(mut chk2, ref chk, ref den)
+    fe_pack(mut chk_bytes, ref chk2)
+    if !constant_time_eq(ref chk_bytes, ref num_bytes) {
+        return false
+    }
+
+    let expected_sign = (pk[31] >> 7) & 1
+    if fe_par(ref px) == expected_sign {
+        fe_sub(mut t, ref zero, ref px)
+        fe_copy(mut px, ref t)
+    }
+    fe_mul(mut pt, ref px, ref py)
+
+    pt_set_fe(mut out, 0, ref px)
+    pt_set_fe(mut out, 1, ref py)
+    pt_set_fe(mut out, 2, ref one)
+    pt_set_fe(mut out, 3, ref pt)
+    true
+}
+
+fn ed25519_order_byte(idx |> 0..32) @no(Eff::Runtime) -> |> U8 {
+    match idx {
+        0 -> 0xed
+        1 -> 0xd3
+        2 -> 0xf5
+        3 -> 0x5c
+        4 -> 0x1a
+        5 -> 0x63
+        6 -> 0x12
+        7 -> 0x58
+        8 -> 0xd6
+        9 -> 0x9c
+        10 -> 0xf7
+        11 -> 0xa2
+        12 | 14 -> 0xde
+        13 -> 0xf9
+        15 -> 0x14
+        31 -> 0x10
+        _ -> 0
+    }
+}
+
+-- Checks canonical RFC 8032 scalar bound `S < L` on `sig[32..64]`.
+fn scalar_s_is_canonical<S: ByteSeq>(via sig: S) @no(Eff::Runtime) -> bool
+where Len<sig> == 64 {
+    recur in(let step, 0..32) {
+        let i = 31 - step
+        let sb = sig[32 + i]
+        let lb = ed25519_order_byte(i)
+        if sb < lb {
+            return true
+        }
+        if sb > lb {
+            return false
+        }
+    }
+    false
+}
+
+fn modl_clamp28(v |> -2199023255552..=2199023255552)
+    @no(Eff::Runtime)
+    -> |> -268435456..=268435456 {
+    match {
+        v < -268435456 -> -268435456
+        v > 268435456 -> 268435456
+        _ -> v
+    }
+}
+
+fn modl_pass1_step(
+    mut x: [64]FeLimb,
+    start |> 0..32,
+    k_end |> 20..52,
+    xi |> FeLimb,
+) @no(Eff::Runtime) -> |> FeLimb
+where start <= k_end && k_end - start == 20 {
+    let xi16 = 16 * xi
+    recur start..k_end as j, 0 as carry
+    where -1048576 <= carry && carry <= 1048576 {
+        let lb = ed25519_order_byte(j - start)
+        let prod = xi16 * lb
+        let xj = x[j]
+        let v = modl_clamp28(xj + carry - prod)
+        let c = floor_div_256(modl_clamp28(v + 128))
+        x[j] = fe_clamp(v - c * 256)
+        recur(j + 1, c)
+    } else {
+        carry
+    }
+}
+
+fn modl_pass2(mut x: [64]FeLimb) @no(Eff::Runtime) -> |> FeLimb {
+    recur 0..32 as j, 0 as carry
+    where -1048576 <= carry && carry <= 1048576 {
+        let x31 = x[31]
+        let q = floor_div_16(x31)
+        let lb = ed25519_order_byte(j)
+        let prod = q * lb
+        let xj = x[j]
+        let v = modl_clamp28(xj + carry - prod)
+        let c = floor_div_256(v)
+        x[j] = fe_clamp(v - c * 256)
+        recur(j + 1, c)
+    } else {
+        carry
+    }
+}
+
+-- Reduces a 64-byte little-endian integer modulo the Ed25519 group order `L`.
+fn reduce_mod_l(ref hash: [64]U8, mut out: [32]U8) @no(Eff::Runtime) -> () {
+    let mut x: [64]FeLimb = [in(let i, 0..64) -> hash[i]]
+    recur in(let step, 0..32) {
+        let i = 63 - step
+        let start = i - 32
+        let k_end = i - 12
+        let xi = x[i]
+        let final_carry = modl_pass1_step(mut x, start, k_end, xi)
+        let xk = x[k_end]
+        x[k_end] = fe_clamp(xk + final_carry)
+        x[i] = 0
+    }
+
+    let fc = modl_pass2(mut x)
+    recur in(let j, 0..32) {
+        let lb = ed25519_order_byte(j)
+        let prod = fc * lb
+        let xj = x[j]
+        x[j] = fe_clamp(xj - prod)
+    }
+    recur in(let j, 0..31) {
+        let v = x[j]
+        let c = floor_div_256(v)
+        x[j] = fe_clamp(v - c * 256)
+        x[j + 1] = fe_clamp(x[j + 1] + c)
+    }
+    recur in(let j, 0..32) {
+        let v = x[j]
+        let c = floor_div_256(v)
+        let u = v - c * 256
+        out[j] = if in(u, 0..=255) { u } else { 0 }
+    }
+}
+
+-- Verifies an RFC 8032 Ed25519 signature over `msg` using 32-byte `pubkey` and 64-byte `sig`.
+-- Enforces canonical scalar `S < L` and runs completely zero-GC (`@no(Eff::Runtime)`).
+pub fn ed25519_verify<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
+    via pubkey: P,
+    via msg: M,
+    via sig: S,
+) @no(Eff::Runtime) -> bool
+where
+    Len<pubkey> == 32
+    Len<sig> == 64
+{
+    if !scalar_s_is_canonical(sig) {
+        return false
+    }
+
+    let mut neg_a: [64]FeLimb = [in(let _, 0..64) -> 0]
+    if !pt_unpack_neg(mut neg_a, pubkey) {
+        return false
+    }
+
+    let mut h_raw: [64]U8 = [in(let _, 0..64) -> 0]
+    sha512_ed25519_hash(sig, pubkey, msg, mut h_raw)
+
+    let mut h_scalar: [32]U8 = [in(let _, 0..32) -> 0]
+    reduce_mod_l(ref h_raw, mut h_scalar)
+
+    let s_scalar: [32]U8 = [in(let i, 0..32) -> sig[32 + i]]
+
+    -- Build extended basepoint `B = (BX, BY, 1, BX * BY)`.
+    let mut bx: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut by: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut one: [16]FeLimb = [in(let _, 0..16) -> 0]
+    let mut bt: [16]FeLimb = [in(let _, 0..16) -> 0]
+    fe_const_bx(mut bx)
+    fe_const_by(mut by)
+    fe_one(mut one)
+    fe_mul(mut bt, ref bx, ref by)
+    let mut base_pt: [64]FeLimb = [in(let _, 0..64) -> 0]
+    pt_set_fe(mut base_pt, 0, ref bx)
+    pt_set_fe(mut base_pt, 1, ref by)
+    pt_set_fe(mut base_pt, 2, ref one)
+    pt_set_fe(mut base_pt, 3, ref bt)
+
+    let mut p: [64]FeLimb = [in(let _, 0..64) -> 0]
+    let mut q: [64]FeLimb = [in(let _, 0..64) -> 0]
+    pt_scalarmult(mut p, ref neg_a, ref h_scalar)
+    pt_scalarmult(mut q, ref base_pt, ref s_scalar)
+    pt_add(mut p, ref q)
+
+    let mut check_r: [32]U8 = [in(let _, 0..32) -> 0]
+    pt_pack(mut check_r, ref p)
+
+    let sig_r: [32]U8 = [in(let i, 0..32) -> sig[i]]
+    constant_time_eq(ref check_r, ref sig_r)
+}

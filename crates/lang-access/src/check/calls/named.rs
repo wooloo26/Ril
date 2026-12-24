@@ -308,7 +308,9 @@ impl<'program> Analyzer<'program> {
     ) -> Datum {
         if let Some(id) = self.definition(fun.name.span) {
             if !fun.generics.is_empty() && ctx.reachable && !ctx.probing_defer {
-                self.generic_linear_calls.push((id, span));
+                let arg_modes: Vec<(usize, Mode)> =
+                    values.iter().map(|&(idx, mode, _)| (idx, mode)).collect();
+                self.generic_linear_calls.push((id, span, arg_modes));
             }
             if fun.body.is_none() {
                 if let Some(export) = self.imports.functions.get(&id) {

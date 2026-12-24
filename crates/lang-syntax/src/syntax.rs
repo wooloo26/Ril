@@ -587,6 +587,7 @@ pub enum StmtKind {
         items: Vec<StmtId>,
     },
     Decl {
+        name: Name,
         target: Vec<Name>,
         target_span: Span,
         items: Vec<StmtId>,

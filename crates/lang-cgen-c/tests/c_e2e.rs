@@ -91,14 +91,14 @@ fn run_all() @io @no(Eff::Runtime) -> |> I32 {
         return 1
     }
 
-    -- Manual linear f64 buffer + proved at/write + resize
+    -- Manual linear f64 buffer + direct indexing + resize
     let mut fbuf = Sys::Buf::alloc_or_exit<f64>(3, 1.5)
     defer Sys::Buf::free(fbuf)
-    Sys::Buf::write(mut fbuf, 0, 2.5)
+    fbuf[0] = 2.5
     if !Sys::Buf::resize(mut fbuf, 5, 4.0) || len(ref fbuf) != 5 {
         return 2
     }
-    let fsum = Sys::Buf::get_or(ref fbuf, 0, 0.0) + Sys::Buf::get_or(ref fbuf, 4, 0.0)
+    let fsum = fbuf[0] + fbuf[4]
     if fsum < 6.49 || fsum > 6.51 {
         return 3
     }
@@ -126,8 +126,8 @@ fn run_all() @io @no(Eff::Runtime) -> |> I32 {
     -- Bitops and endian buffer codec
     let mut raw = Sys::Buf::alloc_or_exit<U8>(8, 0)
     defer Sys::Buf::free(raw)
-    Sys::Endian::write_u32_be_buf(mut raw, 0, 0x12345678)
-    if Sys::Endian::read_u32_be_buf(ref raw, 0) != 0x12345678 {
+    Sys::Endian::write_u32_be(mut raw, 0, 0x12345678)
+    if Sys::Endian::read_u32_be(ref raw, 0) != 0x12345678 {
         return 5
     }
     if Sys::Bits::popcount_u32(0xF0F0) != 8 || Sys::Bits::clz_u32(1) != 31 {
@@ -143,7 +143,7 @@ fn main() @io @no(Eff::Runtime) -> () {
     }
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
-    let n = Sys::Fmt::u32_into_buf(mut out, 42)
+    let n = Sys::Fmt::write_u32(mut out, 42)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
         let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -302,7 +302,7 @@ fn c_target_safe_decl_c_boundary_guards_rollback_and_handle_table() -> Result<()
 use std/ffi
 use std/sys
 
-decl c {
+decl Host: c {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(io, Eff::Runtime) -> |> U32
     fn checked_score(mode |> U32) @no(io, Eff::Trap) -> new !<0..=100, Ffi::Fault>
     fn checked_float(bad: bool) @no(io, Eff::Trap) -> new !<f64 |> Finite, Ffi::Fault>
@@ -320,7 +320,7 @@ fn bit(ok: bool, v |> U16) @no(Eff::Runtime) -> |> U16 {
 fn emit_u32(v |> U32) @io @no(Eff::Runtime) -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::u32_into_buf(mut b, v)
+    let n = Sys::Fmt::write_u32(mut b, v)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
         let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -336,53 +336,53 @@ fn main() @io @no(gc) -> () {
         let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
         defer Sys::Buf::free(buf)
         -- 1. Pure @no(io, Eff::Runtime) C helper
-        let b1 = bit(sum_bytes(ref buf) == 40, 1)
+        let b1 = bit(Host::sum_bytes(ref buf) == 40, 1)
         -- 2. Valid score, OutOfRange guard, HostError
-        let b2 = bit(match checked_score(0) {
+        let b2 = bit(match Host::checked_score(0) {
             Ok(v) -> v == 42
             Err(_) -> false
         }, 2)
-        let b4 = bit(match checked_score(1) {
+        let b4 = bit(match Host::checked_score(1) {
             Err(Ffi::Fault::OutOfRange) -> true
             _ -> false
         }, 4)
-        let b8 = bit(match checked_score(2) {
+        let b8 = bit(match Host::checked_score(2) {
             Err(Ffi::Fault::HostError(c)) -> c == -7
             _ -> false
         }, 8)
         -- 3. NonFinite f64 boundary guard
-        let b16 = bit(match checked_float(true) {
+        let b16 = bit(match Host::checked_float(true) {
             Err(Ffi::Fault::NonFinite) -> true
             _ -> false
         }, 16)
-        let b32 = bit(match checked_float(false) {
+        let b32 = bit(match Host::checked_float(false) {
             Ok(x) -> x > 3.0 && x < 4.0
             Err(_) -> false
         }, 32)
         -- 4. Transactional mut Sys::Buffer rollback & commit
-        let b64 = bit(match mutate_buf(mut buf, true) {
+        let b64 = bit(match Host::mutate_buf(mut buf, true) {
             Err(Ffi::Fault::HostError(5)) ->
-                len(ref buf) > 0 && Sys::Buf::at(ref buf, 0) == 10
+                len(ref buf) > 0 && buf[0] == 10
             _ -> false
         }, 64)
-        let b128 = bit(match mutate_buf(mut buf, false) {
+        let b128 = bit(match Host::mutate_buf(mut buf, false) {
             Ok(()) ->
-                len(ref buf) > 0 && Sys::Buf::at(ref buf, 0) == 99
+                len(ref buf) > 0 && buf[0] == 99
             Err(_) -> false
         }, 128)
         -- 5. Generation-checked Ffi::Handle lifecycle & forged handle rejection
-        let b_handle = match open_box(123) {
+        let b_handle = match Host::open_box(123) {
             Ok(h) -> {
                 let h1 = bit(Ffi::same_handle(ref h, ref h), 256)
-                let h2 = bit(match read_box(ref h) {
+                let h2 = bit(match Host::read_box(ref h) {
                     Ok(v) -> v == 123
                     Err(_) -> false
                 }, 512)
-                let h_close = bit(match close_box(ref h) {
+                let h_close = bit(match Host::close_box(ref h) {
                     Ok(()) -> true
                     Err(_) -> false
                 }, 0)
-                let h3 = bit(match read_box(ref h) {
+                let h3 = bit(match Host::read_box(ref h) {
                     Err(Ffi::Fault::InvalidHandle) -> true
                     _ -> false
                 }, 1024)
@@ -390,7 +390,7 @@ fn main() @io @no(gc) -> () {
             }
             Err(_) -> 0
         }
-        let b2048 = bit(match forged_handle() {
+        let b2048 = bit(match Host::forged_handle() {
             Err(Ffi::Fault::InvalidHandle) -> true
             _ -> false
         }, 2048)
@@ -408,7 +408,7 @@ fn main() @io @no(gc) -> () {
 
 #define BOX_TAG UINT32_C(0xCAFE)
 
-uint32_t sum_bytes(RilSlice_u8 buf) {
+uint32_t host_sum_bytes(RilSlice_u8 buf) {
     uint32_t acc = 0;
     for (size_t i = 0; i < buf.len; i++) {
         acc += buf.ptr[i];
@@ -416,7 +416,7 @@ uint32_t sum_bytes(RilSlice_u8 buf) {
     return acc;
 }
 
-RilResult_i64 checked_score(uint32_t mode) {
+RilResult_i64 host_checked_score(uint32_t mode) {
     RilResult_i64 r;
     r.ok = true;
     r.value = 42;
@@ -433,7 +433,7 @@ RilResult_i64 checked_score(uint32_t mode) {
     return r;
 }
 
-RilResult_f64 checked_float(bool bad) {
+RilResult_f64 host_checked_float(bool bad) {
     RilResult_f64 r;
     r.ok = true;
     r.value = bad ? (double)NAN : 3.5;
@@ -442,7 +442,7 @@ RilResult_f64 checked_float(bool bad) {
     return r;
 }
 
-RilResult_unit mutate_buf(RilMutSlice_u8 buf, bool fail) {
+RilResult_unit host_mutate_buf(RilMutSlice_u8 buf, bool fail) {
     RilResult_unit r;
     r.ok = !fail;
     r.value = 0;
@@ -454,7 +454,7 @@ RilResult_unit mutate_buf(RilMutSlice_u8 buf, bool fail) {
     return r;
 }
 
-RilResult_handle open_box(int32_t val) {
+RilResult_handle host_open_box(int32_t val) {
     RilResult_handle r;
     r.ok = false;
     r.value.slot = 0u;
@@ -476,7 +476,7 @@ RilResult_handle open_box(int32_t val) {
     return r;
 }
 
-RilResult_i32 read_box(RilFfiHandle h) {
+RilResult_i32 host_read_box(RilFfiHandle h) {
     RilResult_i32 r;
     int32_t *p = (int32_t *)ril_ffi_handle_get(h, BOX_TAG);
     if (p == NULL) {
@@ -493,7 +493,7 @@ RilResult_i32 read_box(RilFfiHandle h) {
     return r;
 }
 
-RilResult_unit close_box(RilFfiHandle h) {
+RilResult_unit host_close_box(RilFfiHandle h) {
     RilResult_unit r;
     int32_t *p = (int32_t *)ril_ffi_handle_take(h, BOX_TAG);
     if (p == NULL) {
@@ -511,7 +511,7 @@ RilResult_unit close_box(RilFfiHandle h) {
     return r;
 }
 
-RilResult_handle forged_handle(void) {
+RilResult_handle host_forged_handle(void) {
     RilResult_handle r;
     r.ok = true;
     r.value.slot = 999u;
@@ -559,5 +559,247 @@ RilResult_handle forged_handle(void) {
     }
     // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 + 2048 = 4095
     assert_eq!(out.stdout, b"4095\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_monomorphizes_nested_with_effects_and_std_time() -> Result<(), String> {
+    let source = r#"
+use std/sys
+use std/time
+
+eff MotorBus {
+    fn stamp(cmd |> I32) -> |> Size
+}
+
+fn control_step(cmd |> I32) @MotorBus @no(Eff::Runtime) -> |> Size {
+    MotorBus::stamp(cmd)
+}
+
+fn hw_stamp(cmd |> I32) @Time::Clock @no(Eff::Runtime) -> |> Size {
+    let t0 = Time::now_ns()
+    let dt = Time::elapsed_ns(t0)
+    if cmd > 0 && dt <= 1000000000000 { dt + 42 } else { 0 }
+}
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let res = Time::with_clock_host(\-> {
+        with MotorBus::stamp = \cmd -> hw_stamp(cmd)
+        control_step(1)
+    })
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    let clamped = if res >= 42 { 42 } else { 0 }
+    let n = Sys::Fmt::write_u32(mut out, clamped)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        module_stem: "nested_eff_time".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("C nested eff + std/time emit failed: {diags:#?}"))?;
+
+    let out = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "nested_eff_time")?;
+    if !out.status.success() {
+        return Err(format!(
+            "nested_eff_time failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    assert_eq!(out.stdout, b"42\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_sys_buf_flat_record_ring_buffer() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+let type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> Size })
+
+fn push_imu(
+    mut ring: Sys::Buffer<ImuSample>,
+    idx |> Size,
+    ax: f64,
+    ay: f64,
+    az: f64,
+    ts |> Size,
+) @no(Eff::Runtime) -> ()
+    where idx < len(ring) {
+    ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
+}
+
+fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(Eff::Runtime) -> |> U32 {
+    let n = len(ring)
+    recur 0..n as i, 0 as total
+    where 0 <= total && total <= 1000000 {
+        let ts = ring[i]._.ts
+        let ax = ring[i]._.ax
+        let ay = ring[i]._.ay
+        let az = ring[i]._.az
+        let next = if ax + ay + az > 5.0 && ts <= 1000 && total <= 100000 {
+            total + ts
+        } else {
+            total
+        }
+        recur(i + 1, next)
+    } else {
+        total
+    }
+}
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+    with Sys::Arena::scope(mut arena)
+
+    let mut ring =
+        Sys::Buf::alloc_or_exit<ImuSample>(4, ImuSample::(.{ ax: 0.0, ay: 0.0, az: 0.0, ts: 0 }))
+    defer Sys::Buf::free(ring)
+
+    push_imu(mut ring, 0, 1.0, 2.0, 3.0, 100)
+    push_imu(mut ring, 1, 0.5, 0.5, 0.5, 200)
+    push_imu(mut ring, 2, 2.0, 2.0, 2.0, 300)
+
+    -- Copy slot 0 into slot 3 via full-record arena read + write.
+    let copy_ok = if len(ring) >= 4 {
+        let s0 = ring[0]
+        ring[3] = s0
+        ring[3]._.ts == 100
+    } else {
+        false
+    }
+
+    let total = read_sum(ref ring)
+    let ans = if copy_ok && total <= 10000 { total + 1 } else { 0 }
+
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    let n = Sys::Fmt::write_u32(mut out, ans)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        module_stem: "flat_record_buf".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("C flat record buf emit failed: {diags:#?}"))?;
+
+    let out = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "flat_record_buf")?;
+    if !out.status.success() {
+        return Err(format!(
+            "flat_record_buf failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    // slot 0 (100) + slot 2 (300) + slot 3 (100) = 500, + 1 = 501
+    assert_eq!(out.stdout, b"501\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_std_crypto_crc_sha256_and_ed25519_verify() -> Result<(), String> {
+    let source = r#"
+use std/crypto
+use std/sys
+
+fn main() @io @no(Eff::Runtime) -> () {
+    let check: [9]U8 = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+    let crc16_ok = Crypto::crc16_ccitt(ref check) == 0x29B1
+    let crc32_ok = Crypto::crc32(ref check) == 0xCBF43926
+
+    let abc: [3]U8 = [97, 98, 99]
+    let mut digest: [32]U8 = [in(let _, 0..32) -> 0]
+    Crypto::sha256_into(ref abc, mut digest)
+    let sha_ok = digest[0] == 0xba && digest[1] == 0x78 && digest[31] == 0xad
+
+    -- RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72)
+    let pk2: [32]U8 = [
+        0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a,
+        0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc,
+        0x9c, 0x98, 0x2c, 0xcf, 0x2e, 0xc4, 0x96, 0x8c,
+        0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c,
+    ]
+    let sig2: [64]U8 = [
+        0x92, 0xa0, 0x09, 0xa9, 0xf0, 0xd4, 0xca, 0xb8,
+        0x72, 0x0e, 0x82, 0x0b, 0x5f, 0x64, 0x25, 0x40,
+        0xa2, 0xb2, 0x7b, 0x54, 0x16, 0x50, 0x3f, 0x8f,
+        0xb3, 0x76, 0x22, 0x23, 0xeb, 0xdb, 0x69, 0xda,
+        0x08, 0x5a, 0xc1, 0xe4, 0x3e, 0x15, 0x99, 0x6e,
+        0x45, 0x8f, 0x36, 0x13, 0xd0, 0xf1, 0x1d, 0x8c,
+        0x38, 0x7b, 0x2e, 0xae, 0xb4, 0x30, 0x2a, 0xee,
+        0xb0, 0x0d, 0x29, 0x16, 0x12, 0xbb, 0x0c, 0x00,
+    ]
+    let msg2: [1]U8 = [0x72]
+    let ed_ok = Crypto::ed25519_verify(ref pk2, ref msg2, ref sig2)
+    let ed_bad = !Crypto::ed25519_verify(ref pk2, ref abc, ref sig2)
+
+    let s0 |> 0..=1 = if crc16_ok { 1 } else { 0 }
+    let s1 |> 0..=2 = if crc32_ok { 2 } else { 0 }
+    let s2 |> 0..=4 = if sha_ok { 4 } else { 0 }
+    let s3 |> 0..=8 = if ed_ok { 8 } else { 0 }
+    let s4 |> 0..=16 = if ed_bad { 16 } else { 0 }
+    let score = s0 + s1 + s2 + s3 + s4
+
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    let n = Sys::Fmt::write_u32(mut out, score)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        module_stem: "std_crypto_nogc".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("C std/crypto emit failed: {diags:#?}"))?;
+
+    let out = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "std_crypto_nogc")?;
+    if !out.status.success() {
+        return Err(format!(
+            "std_crypto_nogc failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    assert_eq!(out.stdout, b"31\n");
     Ok(())
 }

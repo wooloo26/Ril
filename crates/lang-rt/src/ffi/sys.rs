@@ -80,6 +80,15 @@ crate::__define_runtime_functions! {
     fn lrt_sys_buf_set_f64(_rt, handle: Value, idx: Value, val: f64) -> Value {
         Value(lang_rt_nogc::sys_buf_set_f64(handle.0, idx.0, val))
     }
+    fn lrt_sys_buf_get_word(_rt, handle: Value, idx: Value, word_idx: u64) -> Value {
+        Value(lang_rt_nogc::sys_buf_get_word(handle.0, idx.0, word_idx))
+    }
+    fn lrt_sys_buf_get_word_f64(_rt, handle: Value, idx: Value, word_idx: u64) -> f64 {
+        lang_rt_nogc::sys_buf_get_word_f64(handle.0, idx.0, word_idx)
+    }
+    fn lrt_sys_buf_set_word(_rt, handle: Value, idx: Value, word_idx: u64, val: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_set_word(handle.0, idx.0, word_idx, val.0))
+    }
     fn lrt_sys_buf_fill(_rt, handle: Value, val: Value) -> Value {
         Value(lang_rt_nogc::sys_buf_fill(handle.0, val.0))
     }

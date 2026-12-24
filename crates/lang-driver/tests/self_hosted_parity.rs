@@ -640,11 +640,13 @@ impl AstHasher {
                 self.hash_expr(ast, *e);
             }
             StmtKind::Decl {
+                name,
                 target,
                 target_span,
                 items,
             } => {
                 self.mix(13);
+                self.mix_name(name);
                 self.mix_span(*target_span);
                 self.mix(target.len());
                 for seg in target {

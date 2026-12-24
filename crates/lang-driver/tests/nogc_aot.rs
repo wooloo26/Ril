@@ -23,7 +23,7 @@ fn main() @io @no(Eff::Runtime) -> () {
     defer Sys::Buf::free(buf)
 
     let val = compute(10, 5)
-    let n = Sys::Fmt::u32_into_buf(mut buf, val)
+    let n = Sys::Fmt::write_u32(mut buf, val)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
         let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -162,7 +162,7 @@ fn check_flat_meta() @no(Eff::Runtime) -> bool {
 
 fn endian_roundtrip() @no(Eff::Runtime) -> int |> U32 {
     let mut buf: [4]U8 = [in(let _, 0..4) -> 0]
-    Sys::Endian::write_u32_be(4, mut buf, 0, 0x12345678)
+    Sys::Endian::write_u32_be(mut buf, 0, 0x12345678)
     Sys::Endian::read_u32_be(ref buf, 0)
 }
 
@@ -172,6 +172,8 @@ fn main() -> () {
     assert(fold_small(10) == 45)
     assert(check_flat_meta())
     assert(endian_roundtrip() == 0x12345678)
+    let raw_bytes = bytes"\x12\x34\x56\x78"
+    assert(Sys::Endian::read_u32_be(raw_bytes, 0) == 0x12345678)
     assert(Sys::Bits::clz_u32(1) == 31)
     assert(Sys::Bits::ctz_u32(8) == 3)
     assert(Sys::Bits::popcount_u32(0xF0F0) == 8)
@@ -256,15 +258,15 @@ fn main() @io @no(Eff::Runtime) -> () {
     defer Sys::Buf::free(b_i8)
     let _ = Sys::Buf::set(mut b_i8, 1, 127)
     let _ = Sys::Buf::set(mut b_i8, 2, -128)
-    let v_i8_0 = Sys::Buf::get_or(ref b_i8, 0, 0)
-    let v_i8_1 = Sys::Buf::get_or(ref b_i8, 1, 0)
-    let v_i8_2 = Sys::Buf::get_or(ref b_i8, 2, 0)
+    let v_i8_0 = b_i8[0]
+    let v_i8_1 = b_i8[1]
+    let v_i8_2 = b_i8[2]
 
     let mut b_i32 = Sys::Buf::alloc_or_exit<I32>(2, -100000)
     defer Sys::Buf::free(b_i32)
     let _ = Sys::Buf::set(mut b_i32, 1, 500000)
-    let v_i32_0 = Sys::Buf::get_or(ref b_i32, 0, 0)
-    let v_i32_1 = Sys::Buf::get_or(ref b_i32, 1, 0)
+    let v_i32_0 = b_i32[0]
+    let v_i32_1 = b_i32[1]
 
     let mut b_u8 = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(b_u8)
@@ -274,7 +276,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 
     let total: int = arr_sum + (v_i8_1 + v_i8_2 - v_i8_0) + (v_i32_1 + v_i32_0)
     if total >= 0 && total <= 0xFFFFFFFF {
-        let n = Sys::Fmt::u32_into_buf(mut b_u8, total)
+        let n = Sys::Fmt::write_u32(mut b_u8, total)
         if n > 0 {
             let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b_u8, 0, n)
             let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -372,7 +374,7 @@ fn main() @io @no(Eff::Runtime) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let res = compute_stack_and_arena()
-    let n = Sys::Fmt::u32_into_buf(mut out, res)
+    let n = Sys::Fmt::write_u32(mut out, res)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
         let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -514,7 +516,7 @@ fn main() @io @no(Eff::Runtime) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let res = run_arena()
-    let n = Sys::Fmt::u32_into_buf(mut out, res)
+    let n = Sys::Fmt::write_u32(mut out, res)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
         let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -685,10 +687,10 @@ use std/sys
 fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
     let mut b = Sys::Buf::alloc_or_exit<f64>(4, 1.5)
     defer Sys::Buf::free(b)
-    -- Proved bounds via LenEq<4> postcondition + length-preserving write/fill!
-    Sys::Buf::write(mut b, 0, 2.25)
-    Sys::Buf::write(mut b, 1, 3.75)
-    let sum0 = Sys::Buf::at(ref b, 0) + Sys::Buf::at(ref b, 1) + Sys::Buf::at(ref b, 2)
+    -- Proved bounds via LenEq<4> postcondition + direct indexing!
+    b[0] = 2.25
+    b[1] = 3.75
+    let sum0 = b[0] + b[1] + b[2]
     -- sum0 = 2.25 + 3.75 + 1.5 = 7.5
     if sum0 < 7.4 || sum0 > 7.6 {
         return 1
@@ -705,7 +707,7 @@ fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
     if Sys::Buf::equal(ref b, ref b2) {
         return 4
     }
-    let v = Sys::Buf::at(ref b2, 3)
+    let v = b2[3]
     if v < 3.9 || v > 4.1 {
         return 5
     }
@@ -713,7 +715,7 @@ fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
     if !Sys::Buf::copy_within(mut b, 0, 1, 3) {
         return 6
     }
-    let shifted = Sys::Buf::at(ref b, 1) + Sys::Buf::at(ref b, 2)
+    let shifted = b[1] + b[2]
     if shifted < 5.9 || shifted > 6.1 {
         return 7
     }
@@ -721,7 +723,7 @@ fn check_f64_buf() @io @no(Eff::Runtime) -> int |> I32 {
     if !Sys::Buf::resize(mut b, 6, 9.0) || len(ref b) != 6 {
         return 8
     }
-    let tail = Sys::Buf::get_or(ref b, 5, 0.0)
+    let tail = b[5]
     if tail < 8.9 || tail > 9.1 {
         return 9
     }
@@ -758,12 +760,12 @@ fn check_bits_and_endian() @io @no(Eff::Runtime) -> int |> I32 {
     }
     let mut raw = Sys::Buf::alloc_or_exit<U8>(8, 0)
     defer Sys::Buf::free(raw)
-    Sys::Endian::write_u16_be_buf(mut raw, 0, 0xCAFE)
-    Sys::Endian::write_u32_le_buf(mut raw, 2, 0xDEADBEEF)
-    if Sys::Endian::read_u16_be_buf(ref raw, 0) != 0xCAFE {
+    Sys::Endian::write_u16_be(mut raw, 0, 0xCAFE)
+    Sys::Endian::write_u32_le(mut raw, 2, 0xDEADBEEF)
+    if Sys::Endian::read_u16_be(ref raw, 0) != 0xCAFE {
         return 19
     }
-    if Sys::Endian::read_u32_le_buf(ref raw, 2) != 0xDEADBEEF {
+    if Sys::Endian::read_u32_le(ref raw, 2) != 0xDEADBEEF {
         return 20
     }
     0
@@ -829,7 +831,12 @@ fn sys_buf_rejects_non_scalar_and_i64_elements() {
     for (label, ty_arg, init_val) in [
         ("str", "str", r#""""#),
         ("I64", "I64", "0"),
-        ("record", ".{ x |> U32 }", ".{ x: 0 }"),
+        ("non-flat record", ".{ name: str }", r#".{ name: "" }"#),
+        (
+            "nested record",
+            ".{ p: .{ x |> U32 } }",
+            ".{ p: .{ x: 0 } }",
+        ),
     ] {
         let source = format!(
             r#"
@@ -863,7 +870,7 @@ fn native_nogc_aot_safe_decl_c_and_compile_time_guards() -> Result<(), String> {
 use std/ffi
 use std/sys
 
-decl c {
+decl Host: c {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(io, Eff::Runtime) -> |> U32
     fn checked_score(mode |> U32) @no(io, Eff::Trap) -> new !<0..=100, Ffi::Fault>
     fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, Eff::Trap) -> new !<(), Ffi::Fault>
@@ -879,7 +886,7 @@ fn bit(ok: bool, v |> U16) @no(Eff::Runtime) -> |> U16 {
 fn emit_u32(v |> U32) @io @no(Eff::Runtime) -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::u32_into_buf(mut b, v)
+    let n = Sys::Fmt::write_u32(mut b, v)
     if n > 0 {
         let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
         let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
@@ -894,37 +901,37 @@ fn main() @io @no(gc) -> () {
         with Sys::Arena::scope(mut arena)
         let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
         defer Sys::Buf::free(buf)
-        let b1 = bit(sum_bytes(ref buf) == 40, 1)
-        let b2 = bit(match checked_score(0) {
+        let b1 = bit(Host::sum_bytes(ref buf) == 40, 1)
+        let b2 = bit(match Host::checked_score(0) {
             Ok(v) -> v == 42
             Err(_) -> false
         }, 2)
-        let b4 = bit(match checked_score(1) {
+        let b4 = bit(match Host::checked_score(1) {
             Err(Ffi::Fault::OutOfRange) -> true
             _ -> false
         }, 4)
-        let b8 = bit(match mutate_buf(mut buf, true) {
+        let b8 = bit(match Host::mutate_buf(mut buf, true) {
             Err(Ffi::Fault::HostError(5)) ->
-                len(ref buf) > 0 && Sys::Buf::at(ref buf, 0) == 10
+                len(ref buf) > 0 && buf[0] == 10
             _ -> false
         }, 8)
-        let b16 = bit(match mutate_buf(mut buf, false) {
+        let b16 = bit(match Host::mutate_buf(mut buf, false) {
             Ok(()) ->
-                len(ref buf) > 0 && Sys::Buf::at(ref buf, 0) == 99
+                len(ref buf) > 0 && buf[0] == 99
             Err(_) -> false
         }, 16)
-        let b_handle = match open_box(77) {
+        let b_handle = match Host::open_box(77) {
             Ok(h) -> {
                 let h1 = bit(Ffi::same_handle(ref h, ref h), 32)
-                let h2 = bit(match read_box(ref h) {
+                let h2 = bit(match Host::read_box(ref h) {
                     Ok(v) -> v == 77
                     Err(_) -> false
                 }, 64)
-                let h_close = bit(match close_box(ref h) {
+                let h_close = bit(match Host::close_box(ref h) {
                     Ok(()) -> true
                     Err(_) -> false
                 }, 0)
-                let h3 = bit(match read_box(ref h) {
+                let h3 = bit(match Host::read_box(ref h) {
                     Err(Ffi::Fault::InvalidHandle) -> true
                     _ -> false
                 }, 128)
@@ -944,24 +951,24 @@ fn main() @io @no(gc) -> () {
 
 #define BOX_TAG UINT32_C(0xBEEF)
 
-uint32_t sum_bytes(RilSlice_u8 buf) {
+uint32_t host_sum_bytes(RilSlice_u8 buf) {
     uint32_t acc = 0;
     for (size_t i = 0; i < buf.len; i++) acc += buf.ptr[i];
     return acc;
 }
 
-RilResult_i64 checked_score(uint32_t mode) {
+RilResult_i64 host_checked_score(uint32_t mode) {
     RilResult_i64 r = { true, mode == 1u ? 200 : 42, { RIL_FAULT_OUT_OF_RANGE, 0 } };
     return r;
 }
 
-RilResult_unit mutate_buf(RilMutSlice_u8 buf, bool fail) {
+RilResult_unit host_mutate_buf(RilMutSlice_u8 buf, bool fail) {
     RilResult_unit r = { !fail, 0, { RIL_FAULT_HOST_ERROR, 5 } };
     if (buf.len > 0u) buf.ptr[0] = 99u;
     return r;
 }
 
-RilResult_handle open_box(int32_t val) {
+RilResult_handle host_open_box(int32_t val) {
     RilResult_handle r = { false, { 0u, 0u }, { RIL_FAULT_OUT_OF_MEMORY, 0 } };
     int32_t *p = (int32_t *)malloc(sizeof(int32_t));
     if (p == NULL) return r;
@@ -973,7 +980,7 @@ RilResult_handle open_box(int32_t val) {
     return r;
 }
 
-RilResult_i32 read_box(RilFfiHandle h) {
+RilResult_i32 host_read_box(RilFfiHandle h) {
     int32_t *p = (int32_t *)ril_ffi_handle_get(h, BOX_TAG);
     if (p == NULL) {
         RilResult_i32 r = { false, 0, { RIL_FAULT_INVALID_HANDLE, 0 } };
@@ -983,7 +990,7 @@ RilResult_i32 read_box(RilFfiHandle h) {
     return r;
 }
 
-RilResult_unit close_box(RilFfiHandle h) {
+RilResult_unit host_close_box(RilFfiHandle h) {
     int32_t *p = (int32_t *)ril_ffi_handle_take(h, BOX_TAG);
     if (p == NULL) {
         RilResult_unit r = { false, 0, { RIL_FAULT_INVALID_HANDLE, 0 } };
@@ -1020,10 +1027,10 @@ RilResult_unit close_box(RilFfiHandle h) {
     // Verify negative compile-time guards on `decl c`:
     // 1. `@no(panic)` on refined non-Result return is rejected with E0628.
     let bad_no_panic = r#"
-decl c {
+decl Bad: c {
     fn bad() @no(io, panic) -> 0..=100
 }
-fn main() -> () { let _ = bad() }
+fn main() -> () { let _ = Bad::bad() }
 "#;
     let mut bad_pkg = VirtualPackage::new(Unit::Bin);
     bad_pkg.insert(bad_pkg.entry.clone(), bad_no_panic.as_bytes().to_vec());
@@ -1040,7 +1047,7 @@ fn main() -> () { let _ = bad() }
     // 2. `@Ffi::Async` on `decl c` is rejected with E0620.
     let bad_async = r#"
 use std/ffi
-decl c {
+decl Bad: c {
     fn bad() @io @Ffi::Async -> ()
 }
 fn main() -> () {}
@@ -1078,7 +1085,7 @@ where
     Len<buf> == 4
 {
     let n = len(ref buf)
-    let first = Sys::Buf::at(ref buf, 0)
+    let first = buf[0]
     let checked |> U8 = first
     n * 10 + checked
 }
@@ -1096,7 +1103,7 @@ fn main() @io @no(Eff::Runtime) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     if 0 <= total && total <= 4294967295 {
-        let n = Sys::Fmt::u32_into_buf(mut out, total)
+        let n = Sys::Fmt::write_u32(mut out, total)
         if n > 0 {
             let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
             let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)

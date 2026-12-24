@@ -2,10 +2,79 @@
 // persistent live `^mut` proxies, revocable `inFlight`-locked callbacks, `pendingUnwind` protection,
 // single-pass materialize-then-validate, and DFS cycle rejection for immutable ADTs.
 import { $eq, $err, $isRilObj, $mkArr, $mkBytes, $mkHandle, $mkMap, $mkRec, $mkStr, $mkSum, $mkTup, $NONE, $ok, $some, $UNIT, $unwrapDraft, K_ARR, K_HANDLE, K_MAP, K_REC, K_STR, TAG_NONE, TAG_OK, } from "./values.js";
-import { runAsync, runSync, UNWIND_NONE } from "./vm.js";
+import { createFiber, runAsync, runSync, UNWIND_NONE, } from "./vm.js";
 const ENV_GLOBAL = globalThis;
 const FFI_TRACE = ENV_GLOBAL.process?.env?.["RIL_FFI_TRACE"] === "1";
 const PROXY_META = new WeakMap();
+const TRANSFERRED_BYTES = new WeakMap();
+const AB_TRANSFER = typeof ArrayBuffer.prototype.transfer === "function"
+    ? ArrayBuffer.prototype
+        .transfer
+    : undefined;
+const AB_DETACHED_GET = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
+const AB_BYTE_LENGTH_GET = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get;
+const TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+const TA_BUFFER_GET = TA_PROTO
+    ? Object.getOwnPropertyDescriptor(TA_PROTO, "buffer")?.get
+    : undefined;
+const TA_OFFSET_GET = TA_PROTO
+    ? Object.getOwnPropertyDescriptor(TA_PROTO, "byteOffset")?.get
+    : undefined;
+const TA_LENGTH_GET = TA_PROTO
+    ? Object.getOwnPropertyDescriptor(TA_PROTO, "byteLength")?.get
+    : undefined;
+const SAB_CTOR = typeof SharedArrayBuffer === "function" ? SharedArrayBuffer : undefined;
+export function transferBytes(u8) {
+    if (!(u8 instanceof Uint8Array)) {
+        throw new TypeError("transferBytes expects a Uint8Array");
+    }
+    const buf = TA_BUFFER_GET ? TA_BUFFER_GET.call(u8) : u8.buffer;
+    const byteOffset = TA_OFFSET_GET ? TA_OFFSET_GET.call(u8) : u8.byteOffset;
+    const byteLength = TA_LENGTH_GET ? TA_LENGTH_GET.call(u8) : u8.byteLength;
+    const isShared = SAB_CTOR !== undefined && buf instanceof SAB_CTOR;
+    if (!isShared && AB_DETACHED_GET && AB_DETACHED_GET.call(buf)) {
+        throw new TypeError("transferBytes cannot transfer an already detached ArrayBuffer");
+    }
+    let owned;
+    const bufByteLength = !isShared && AB_BYTE_LENGTH_GET ? AB_BYTE_LENGTH_GET.call(buf) : buf.byteLength;
+    if (!isShared && AB_TRANSFER !== undefined && byteOffset === 0 && byteLength === bufByteLength) {
+        try {
+            const moved = AB_TRANSFER.call(buf);
+            owned = new Uint8Array(moved);
+        }
+        catch {
+            // Non-transferable backing store (e.g. WebAssembly.Memory): fall back to safe copy.
+            owned = new Uint8Array(u8);
+        }
+    }
+    else {
+        // SharedArrayBuffer, subarray / Node 8KB Buffer slab pool, or pre-ES2024 engine: copy safely.
+        owned = new Uint8Array(u8);
+    }
+    const token = Object.freeze({ __rilTransferredBytes: true });
+    TRANSFERRED_BYTES.set(token, owned);
+    return token;
+}
+const FIBER_PENDING_UNWIND = new WeakMap();
+function currentPendingBox(rt) {
+    const stack = FIBER_PENDING_UNWIND.get(rt.activeFiber);
+    return stack && stack.length > 0 ? stack[stack.length - 1] : undefined;
+}
+function pushPendingBox(rt) {
+    const box = { pending: null };
+    let stack = FIBER_PENDING_UNWIND.get(rt.activeFiber);
+    if (!stack) {
+        stack = [];
+        FIBER_PENDING_UNWIND.set(rt.activeFiber, stack);
+    }
+    stack.push(box);
+    return box;
+}
+function popPendingBox(rt) {
+    const stack = FIBER_PENDING_UNWIND.get(rt.activeFiber);
+    if (stack)
+        stack.pop();
+}
 function findOrRegisterTag(rt, name) {
     let id = rt.tagNames.indexOf(name);
     if (id < 0) {
@@ -112,6 +181,13 @@ export function $ffiMaterialize(rt, raw, schema, path = "$", active = new Set())
             return { ok: true, val: $mkStr(raw) };
         }
         case "bytes": {
+            if (raw !== null && typeof raw === "object") {
+                const transferred = TRANSFERRED_BYTES.get(raw);
+                if (transferred !== undefined) {
+                    TRANSFERRED_BYTES.delete(raw);
+                    return { ok: true, val: $mkBytes(transferred) };
+                }
+            }
             if (!(raw instanceof Uint8Array))
                 return failVal(path, "bytes (Uint8Array)", raw);
             return { ok: true, val: $mkBytes(new Uint8Array(raw)) };
@@ -701,6 +777,9 @@ function makeMapProxy(rt, rilMap, schema, mode, revokers, undoLog, callCache) {
     if (mode === "mut" && undoLog)
         snapshotUndo(rilMap, undoLog);
     const writable = mode === "mut" || mode === "shared";
+    const cacheKey = mode === "shared" ? rt.sharedProxies : callCache;
+    if (cacheKey?.has(rilMap))
+        return cacheKey.get(rilMap);
     let proxyRef;
     const view = {
         get size() {
@@ -768,6 +847,8 @@ function makeMapProxy(rt, rilMap, schema, mode, revokers, undoLog, callCache) {
             revokers.push(rev.revoke);
     }
     PROXY_META.set(proxyRef, { rilObj: rilMap, mode, schema });
+    if (cacheKey)
+        cacheKey.set(rilMap, proxyRef);
     return proxyRef;
 }
 function makeCallbackGuard(rt, rilClo, schema, mode, revokers) {
@@ -785,8 +866,9 @@ function makeCallbackGuard(rt, rilClo, schema, mode, revokers) {
         if (callScoped && inFlight) {
             throw new TypeError("Re-entrant invocation of exclusive call-scoped Ril callback is prohibited");
         }
-        if (rt.pendingUnwind)
-            throw rt.pendingUnwind.err;
+        const outerPendingBox = callScoped ? currentPendingBox(rt) : undefined;
+        if (outerPendingBox?.pending)
+            throw outerPendingBox.pending.err;
         const activeMutIds = new Set();
         const rilArgs = [];
         for (let i = 0; i < schema.params.length; i++) {
@@ -812,18 +894,26 @@ function makeCallbackGuard(rt, rilClo, schema, mode, revokers) {
         inFlight = true;
         try {
             const subRevokers = [];
+            const cbFiber = createFiber();
             if (schema.isAsync) {
-                return runAsync(rt, rilClo.fn, rilClo.env, rilArgs).then((ret) => $ffiEncode(rt, ret, schema.result, "plain", subRevokers, null, new Map()));
+                return runAsync(rt, rilClo.fn, rilClo.env, rilArgs, cbFiber).then((ret) => {
+                    if (cbFiber.unwindState !== UNWIND_NONE) {
+                        throw new Error(cbFiber.panicMessage ?? "Ril async callback unwound");
+                    }
+                    return $ffiEncode(rt, ret, schema.result, "plain", subRevokers, null, new Map());
+                });
             }
-            const ret = runSync(rt, rilClo.fn, rilClo.env, rilArgs);
-            if (rt.unwindState !== UNWIND_NONE) {
-                const err = new Error(rt.panicMessage ?? "Ril callback unwound");
-                rt.pendingUnwind = {
-                    state: rt.unwindState,
-                    msg: rt.panicMessage,
-                    exitCode: rt.exitCode,
-                    err,
-                };
+            const ret = runSync(rt, rilClo.fn, rilClo.env, rilArgs, cbFiber);
+            if (cbFiber.unwindState !== UNWIND_NONE) {
+                const err = new Error(cbFiber.panicMessage ?? "Ril callback unwound");
+                if (outerPendingBox) {
+                    outerPendingBox.pending = {
+                        state: cbFiber.unwindState,
+                        msg: cbFiber.panicMessage,
+                        exitCode: cbFiber.exitCode,
+                        err,
+                    };
+                }
                 throw err;
             }
             return $ffiEncode(rt, ret, schema.result, "plain", subRevokers, null, new Map());
@@ -863,10 +953,11 @@ export function $ffiCall(rt, meta, hostFn, rilArgs) {
     if (FFI_TRACE) {
         ENV_GLOBAL.console?.error(`[ril:ffi] -> ${meta.rilName}(${jsArgs.map(describeActual).join(", ")})`);
     }
+    const pendingBox = pushPendingBox(rt);
     const finishResult = (raw, thrown, isError) => {
-        if (rt.pendingUnwind) {
-            const pu = rt.pendingUnwind;
-            rt.pendingUnwind = null;
+        if (pendingBox.pending) {
+            const pu = pendingBox.pending;
+            pendingBox.pending = null;
             rollbackUndo(undoLog);
             rt.unwindState = pu.state;
             rt.panicMessage = pu.msg;
@@ -917,10 +1008,12 @@ export function $ffiCall(rt, meta, hostFn, rilArgs) {
         raw = hostFn(...jsArgs);
     }
     catch (err) {
+        popPendingBox(rt);
         for (let i = revokers.length - 1; i >= 0; i--)
             revokers[i]();
         return finishResult(undefined, err, true);
     }
+    popPendingBox(rt);
     for (let i = revokers.length - 1; i >= 0; i--)
         revokers[i]();
     if (meta.isAsync) {
@@ -947,15 +1040,19 @@ export function $wrapRilExport(rt, fn, meta) {
             }
             rilArgs.push(mat.val);
         }
+        const fiber = createFiber();
         if (meta.isAsync) {
-            return runAsync(rt, fn, $UNIT, rilArgs).then((ret) => $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map()));
+            return runAsync(rt, fn, $UNIT, rilArgs, fiber).then((ret) => {
+                if (fiber.unwindState !== UNWIND_NONE) {
+                    const msg = fiber.panicMessage ?? "Ril panic";
+                    throw new Error(`Ril panic in '${meta.name}': ${msg}`);
+                }
+                return $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map());
+            });
         }
-        const ret = runSync(rt, fn, $UNIT, rilArgs);
-        if (rt.unwindState !== UNWIND_NONE) {
-            const msg = rt.panicMessage ?? "Ril panic";
-            rt.unwindState = UNWIND_NONE;
-            rt.panicMessage = null;
-            rt.panicTrace = null;
+        const ret = runSync(rt, fn, $UNIT, rilArgs, fiber);
+        if (fiber.unwindState !== UNWIND_NONE) {
+            const msg = fiber.panicMessage ?? "Ril panic";
             throw new Error(`Ril panic in '${meta.name}': ${msg}`);
         }
         return $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map());

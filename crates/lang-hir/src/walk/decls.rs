@@ -176,8 +176,16 @@ impl Walk<'_> {
                 }
             }
             StmtKind::Decl { items, .. } => {
+                // Match `eff`: inner `decl` items inherit the `decl` header's visibility exposure
+                // and resolve signatures directly in the enclosing declaring scope.
                 for &item in items {
-                    self.statement(item);
+                    let decl_stmt = self.ast.stmt(item);
+                    for &attr in &decl_stmt.value.attrs {
+                        self.expr(attr);
+                    }
+                    if let StmtKind::Function(fun) = &decl_stmt.value.kind {
+                        self.function(fun);
+                    }
                 }
             }
             StmtKind::Binding(binding) => {

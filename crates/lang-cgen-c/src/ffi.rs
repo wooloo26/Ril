@@ -100,6 +100,58 @@ fn format_f64_c(v: f64) -> String {
     s
 }
 
+fn stable_record_tag(name: Option<&str>, fields: &[lang_mir::FfiField]) -> String {
+    if let Some(n) = name {
+        return sanitize_ident(n);
+    }
+    // Deterministic FNV-1a 64-bit hash over canonical field names and schemas (independent of whole-program shape_id).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for f in fields {
+        for b in f.name.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        let desc = format!("{:?}", f.schema);
+        for b in desc.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("anon_{h:016x}")
+}
+
+/// Returns `true` when post-call C validation can reject a value of `schema`.
+fn schema_needs_validation(schema: &FfiSchema) -> bool {
+    match schema {
+        FfiSchema::Unit | FfiSchema::Bool | FfiSchema::Handle { .. } => false,
+        FfiSchema::Int { min, max, .. } => match (*min, *max) {
+            (Some(lo), Some(hi)) => !matches!(
+                (lo, hi),
+                (0, 255)
+                    | (-128, 127)
+                    | (0, 65535)
+                    | (-32768, 32767)
+                    | (0, 4_294_967_295)
+                    | (-2_147_483_648, 2_147_483_647)
+            ),
+            _ => true,
+        },
+        FfiSchema::F64 {
+            finite,
+            non_nan,
+            min,
+            max,
+        } => *finite || *non_nan || min.is_some() || max.is_some(),
+        FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => schema_needs_validation(elem),
+        FfiSchema::Record { fields, .. } => {
+            fields.iter().any(|f| schema_needs_validation(&f.schema))
+        }
+        FfiSchema::Option { inner, .. } => schema_needs_validation(inner),
+        FfiSchema::Sum { .. } | FfiSchema::Result { .. } => true,
+        _ => true,
+    }
+}
+
 /// Tracks ordered C typedef definitions required by one or more `decl c` signatures.
 #[derive(Default)]
 struct CTypeRegistry {
@@ -121,12 +173,8 @@ impl CTypeRegistry {
             FfiSchema::Int { min, max, .. } => int_c_type(*min, *max).1.to_owned(),
             FfiSchema::F64 { .. } => "f64".to_owned(),
             FfiSchema::Handle { .. } => "handle".to_owned(),
-            FfiSchema::Record { shape_id, name, .. } => {
-                if let Some(n) = name {
-                    format!("rec_{}_{shape_id}", sanitize_ident(n))
-                } else {
-                    format!("rec_{shape_id}")
-                }
+            FfiSchema::Record { name, fields, .. } => {
+                format!("rec_{}", stable_record_tag(name.as_deref(), fields))
             }
             FfiSchema::Sum { name, .. } => format!("tag_{}", sanitize_ident(name)),
             FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => {
@@ -169,17 +217,8 @@ impl CTypeRegistry {
                 self.register_def(name.clone(), def);
                 Ok(name)
             }
-            FfiSchema::Record {
-                shape_id,
-                name,
-                fields,
-                ..
-            } => {
-                let rec_name = if let Some(n) = name {
-                    format!("RilRec_{}_{shape_id}", sanitize_ident(n))
-                } else {
-                    format!("RilRec_{shape_id}")
-                };
+            FfiSchema::Record { name, fields, .. } => {
+                let rec_name = format!("RilRec_{}", stable_record_tag(name.as_deref(), fields));
                 if !self.defined.contains(&rec_name) {
                     let mut body = format!("typedef struct {rec_name} {{\n");
                     if fields.is_empty() {
@@ -459,7 +498,11 @@ pub(crate) fn emit_c_target_wrappers(
         let _ = writeln!(out, "#include \"{fname}\"");
     }
     out.push('\n');
-    out.push_str("static RilNogcRuntime *ril_active_ffi_rt = NULL;\n\n");
+    out.push_str("#if !defined(__STDC_NO_THREADS__) && !defined(RIL_FREESTANDING)\n");
+    out.push_str("static _Thread_local RilNogcRuntime *ril_active_ffi_rt = NULL;\n");
+    out.push_str("#else\n");
+    out.push_str("static RilNogcRuntime *ril_active_ffi_rt = NULL;\n");
+    out.push_str("#endif\n\n");
     out.push_str("RilFfiHandle ril_ffi_handle_alloc(void *ptr, uint32_t type_tag) {\n");
     out.push_str("    RilFfiHandle inv = {0u, 0u};\n");
     out.push_str("    if (ril_active_ffi_rt == NULL) return inv;\n");
@@ -509,7 +552,7 @@ pub fn emit_native_decl_c_artifacts(
 #define RIL_TAG_TRUE UINT64_C(6)
 #define RIL_SMALL_INT_TAG UINT64_C(1)
 #define RIL_UNIT_TAG_BITS UINT64_C(4)
-#define RIL_KIND_FLOAT_ARRAY 9u
+#define RIL_KIND_FLOAT_ARRAY 6u
 
 typedef struct RilThunkSysBufHeader {
     uint8_t *ptr;
@@ -1010,16 +1053,20 @@ fn emit_c_to_ril(
                 let fv = format!("_fv_{depth}_{fi}");
                 let _ = writeln!(out, "{indent}    uint64_t {fv} = RIL_TAG_UNIT;");
                 let fexpr = format!("({src_expr}).{}", sanitize_ident(&f.name));
-                emit_c_to_ril(
-                    program,
-                    &f.schema,
-                    &fexpr,
-                    &fv,
-                    handle_shape,
-                    &next_indent,
-                    depth + 1,
-                    out,
-                )?;
+                if matches!(f.schema, FfiSchema::F64 { .. }) {
+                    let _ = writeln!(out, "{indent}    {fv} = ril_f64_to_u64({fexpr});");
+                } else {
+                    emit_c_to_ril(
+                        program,
+                        &f.schema,
+                        &fexpr,
+                        &fv,
+                        handle_shape,
+                        &next_indent,
+                        depth + 1,
+                        out,
+                    )?;
+                }
                 let _ = writeln!(
                     out,
                     "{indent}    ril_ffi_store_field(rt, _rec_{depth}, {fi}u, {fv});"
@@ -1142,15 +1189,22 @@ fn emit_ril_to_c(
                 );
                 let fdst = format!("{dst_var}.{}", sanitize_ident(&f.name));
                 let next_indent = format!("{indent}    ");
-                emit_ril_to_c(
-                    &f.schema,
-                    &format!("_rf_{depth}_{fi}"),
-                    &fdst,
-                    false,
-                    &next_indent,
-                    depth + 1,
-                    out,
-                )?;
+                if matches!(f.schema, FfiSchema::F64 { .. }) {
+                    let _ = writeln!(
+                        out,
+                        "{indent}    {fdst} = ril_u64_to_f64(_rf_{depth}_{fi});"
+                    );
+                } else {
+                    emit_ril_to_c(
+                        &f.schema,
+                        &format!("_rf_{depth}_{fi}"),
+                        &fdst,
+                        false,
+                        &next_indent,
+                        depth + 1,
+                        out,
+                    )?;
+                }
                 let _ = writeln!(out, "{indent}}}");
             }
         }
@@ -1251,13 +1305,23 @@ fn emit_one_wrapper(
     if matches!(target, WrapperTarget::CTarget) {
         let _ = writeln!(out, "    RilNogcRuntime *_prev_ffi_rt = ril_active_ffi_rt;");
     }
+    // Whether the entire call is statically infallible post-call (no fault channel, no post-call
+    // validation on return or any `mut` param), allowing zero-copy direct `mut Sys::Buffer<T>` views.
+    let call_infallible = !ffn.returns_ffi_fault
+        && !schema_needs_validation(&ffn.result)
+        && ffn
+            .params
+            .iter()
+            .filter(|p| p.mode == FfiMode::Mut)
+            .all(|p| !schema_needs_validation(&p.schema));
     // Pre-declare all heap shadow/temp pointers initialized to NULL before any `goto _ffi_fail`.
     for (i, p) in ffn.params.iter().enumerate() {
         if let FfiSchema::Buffer { elem } = &p.schema {
             let elem_c = reg.value_c_type(elem)?;
-            if p.mode == FfiMode::Mut {
+            let is_raw = buffer_elem_is_raw_c(elem);
+            if p.mode == FfiMode::Mut && !(call_infallible && is_raw) {
                 let _ = writeln!(out, "    {elem_c} *_buf_shadow_{i} = NULL;");
-            } else if !buffer_elem_is_raw_c(elem) {
+            } else if p.mode != FfiMode::Mut && !is_raw {
                 let _ = writeln!(out, "    {elem_c} *_buf_tmp_{i} = NULL;");
             }
         }
@@ -1293,7 +1357,14 @@ fn emit_one_wrapper(
                     "    size_t _buf_len_{i} = ({hdr_var} != NULL) ? {hdr_var}->len : 0u;"
                 );
 
-                if p.mode == FfiMode::Mut {
+                if p.mode == FfiMode::Mut && call_infallible && is_raw {
+                    let slice_ty = reg.mut_slice_c_type(elem)?;
+                    let _ = writeln!(
+                        out,
+                        "    {slice_ty} _c_arg_{i} = {{ ({hdr_var} != NULL) ? ({elem_c} *)(void *){hdr_var}->ptr : NULL, _buf_len_{i} }};"
+                    );
+                    call_args.push(format!("_c_arg_{i}"));
+                } else if p.mode == FfiMode::Mut {
                     let slice_ty = reg.mut_slice_c_type(elem)?;
                     let sh_var = format!("_buf_shadow_{i}");
                     uses_fail_label = true;
@@ -1605,16 +1676,22 @@ fn emit_one_wrapper(
                         for (fi, f) in fields.iter().enumerate() {
                             let fv = format!("_rc_{i}_{fi}");
                             let _ = writeln!(commit_code, "    uint64_t {fv} = RIL_TAG_UNIT;");
-                            emit_c_to_ril(
-                                program,
-                                &f.schema,
-                                &format!("_c_arg_{i}.{}", sanitize_ident(&f.name)),
-                                &fv,
-                                handle_shape,
-                                "    ",
-                                i * 10 + 3,
-                                &mut commit_code,
-                            )?;
+                            let fexpr = format!("_c_arg_{i}.{}", sanitize_ident(&f.name));
+                            if matches!(f.schema, FfiSchema::F64 { .. }) {
+                                let _ =
+                                    writeln!(commit_code, "    {fv} = ril_f64_to_u64({fexpr});");
+                            } else {
+                                emit_c_to_ril(
+                                    program,
+                                    &f.schema,
+                                    &fexpr,
+                                    &fv,
+                                    handle_shape,
+                                    "    ",
+                                    i * 10 + 3,
+                                    &mut commit_code,
+                                )?;
+                            }
                             let _ = writeln!(
                                 commit_code,
                                 "    ril_ffi_store_field(rt, {arg_expr}, {fi}u, {fv});"

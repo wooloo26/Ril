@@ -1028,6 +1028,7 @@ impl<'a> Collector<'a> {
                 let op_str = op.value.as_str();
                 // Assignment to `map[k] = v` inserts safely without panicking; array `xs[i] = v` panics OOB.
                 if op_str == "=" {
+                    let mut is_sys_buf_flat_assign = false;
                     if let Expr::Index {
                         base,
                         index,
@@ -1038,6 +1039,19 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, *index, all_fns);
                         let left_span = self.ast(ctx.file).expr(*left).span;
                         let base_ty = self.program.types.get(&self.ast(ctx.file).expr(*base).span);
+                        if let Some(bt) = base_ty
+                            && matches!(
+                                bt.erased_base(),
+                                Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
+                            )
+                            && self
+                                .program
+                                .types
+                                .get(&left_span)
+                                .is_some_and(|t| !self.program.is_immediate_nogc_scalar(t))
+                        {
+                            is_sys_buf_flat_assign = true;
+                        }
                         if !matches!(base_ty, Some(Ty::Map(..)))
                             && !self.program.proofs.proved_ops.contains(&left_span)
                         {
@@ -1056,7 +1070,37 @@ impl<'a> Collector<'a> {
                     } else {
                         self.walk_expr(ctx, *left, all_fns);
                     }
-                    self.walk_expr(ctx, *right, all_fns);
+                    // Direct literal write `buf[i] = .{ ... }` / `buf[i] = Nom::(.{ ... })`
+                    // stores field words directly without allocating a temporary record.
+                    let mut walked_direct_record = false;
+                    if is_sys_buf_flat_assign {
+                        let mut rhs_inner = *right;
+                        while let Expr::Wrap { args, .. } =
+                            &self.ast(ctx.file).expr(rhs_inner).value
+                        {
+                            if let [single] = args.as_slice() {
+                                rhs_inner = single.value;
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Expr::Record {
+                            fields,
+                            spread: None,
+                            ..
+                        } = &self.ast(ctx.file).expr(rhs_inner).value
+                        {
+                            let field_exprs: Vec<ExprId> =
+                                fields.iter().filter_map(|f| f.value).collect();
+                            for v in field_exprs {
+                                self.walk_expr(ctx, v, all_fns);
+                            }
+                            walked_direct_record = true;
+                        }
+                    }
+                    if !walked_direct_record {
+                        self.walk_expr(ctx, *right, all_fns);
+                    }
                     let left_span = self.ast(ctx.file).expr(*left).span;
                     if let Some(expected_ty) = self.program.types.get(&left_span).cloned() {
                         self.check_callable_coercion(
@@ -1154,8 +1198,58 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::Raw { base, .. } => self.walk_expr(ctx, *base, all_fns),
-            Expr::Member { base, member, .. } => {
-                self.walk_expr(ctx, *base, all_fns);
+            Expr::Member { base, member, safe } => {
+                // Direct field projection `buf[i].x` / `buf[i]._.ax` on `Sys::Buffer<FlatRecord>`
+                // reads only the single field word without allocating an intermediate record.
+                let mut direct_sys_buf_field = false;
+                if !*safe && matches!(member, lang_syntax::syntax::Member::Name(_)) {
+                    let mut inner = *base;
+                    while let Expr::Raw {
+                        base: next,
+                        safe: false,
+                    } = &self.ast(ctx.file).expr(inner).value
+                    {
+                        inner = *next;
+                    }
+                    let inner_node = self.ast(ctx.file).expr(inner);
+                    if let Expr::Index {
+                        base: buf_expr,
+                        index,
+                        safe: false,
+                    } = &inner_node.value
+                        && let Some(bt) = self
+                            .program
+                            .types
+                            .get(&self.ast(ctx.file).expr(*buf_expr).span)
+                        && matches!(
+                            bt.erased_base(),
+                            Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
+                        )
+                    {
+                        let inner_span = inner_node.span;
+                        let buf_expr = *buf_expr;
+                        let index = *index;
+                        self.walk_expr(ctx, buf_expr, all_fns);
+                        self.walk_expr(ctx, index, all_fns);
+                        if !self.program.proofs.proved_ops.contains(&inner_span) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Panic,
+                                RuleOrigin {
+                                    at: Some(inner_span),
+                                    call: None,
+                                    cause: Some(WitnessCause::IndexOob),
+                                    detail: None,
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        direct_sys_buf_field = true;
+                    }
+                }
+                if !direct_sys_buf_field {
+                    self.walk_expr(ctx, *base, all_fns);
+                }
                 if let lang_syntax::syntax::Member::Computed(idx) = member {
                     self.walk_expr(ctx, *idx, all_fns);
                 }
@@ -1164,6 +1258,16 @@ impl<'a> Collector<'a> {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *index, all_fns);
                 let is_slice = matches!(self.ast(ctx.file).expr(*index).value, Expr::Range { .. });
+                let is_sys_buf = self
+                    .program
+                    .types
+                    .get(&self.ast(ctx.file).expr(*base).span)
+                    .is_some_and(|bt| {
+                        matches!(
+                            bt.erased_base(),
+                            Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
+                        )
+                    });
                 if is_slice {
                     self.seed_gc(
                         ctx,
@@ -1184,6 +1288,20 @@ impl<'a> Collector<'a> {
                         span,
                         WitnessCause::GcAlloc,
                         "safe index result allocates a non-flat Option on the GC heap",
+                    );
+                } else if !*safe
+                    && is_sys_buf
+                    && self
+                        .program
+                        .types
+                        .get(&span)
+                        .is_some_and(|t| !self.program.is_immediate_nogc_scalar(t))
+                {
+                    self.seed_gc_alloc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "indexing composite Sys::Buffer<T> allocates a record copy outside Sys::Arena::scope",
                     );
                 }
                 if !*safe && !self.program.proofs.proved_ops.contains(&span) {

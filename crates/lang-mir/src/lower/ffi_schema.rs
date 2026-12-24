@@ -100,6 +100,26 @@ pub(super) const fn ffi_mode(mode: Mode) -> FfiMode {
     }
 }
 
+fn pascal_to_snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let chars: Vec<char> = name.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase() {
+            let prev = idx.checked_sub(1).and_then(|i| chars.get(i));
+            let prev_is_lower = prev.is_some_and(char::is_ascii_lowercase);
+            let prev_is_digit = prev.is_some_and(char::is_ascii_digit);
+            let next_is_lower = chars.get(idx + 1).is_some_and(char::is_ascii_lowercase);
+            if idx > 0 && (prev_is_lower || prev_is_digit || next_is_lower) {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 impl Lowering<'_> {
     pub(super) fn register_foreign_fn(&mut self, def_id: DefinitionId) -> ForeignFnId {
         if let Some(&fid) = self.foreign_index.get(&def_id) {
@@ -121,9 +141,17 @@ impl Lowering<'_> {
             .map(|d| d.target.clone())
             .unwrap_or_else(|| hir.target.as_str().to_owned());
 
+        let decl_namespace = decl_info.map(|d| d.namespace.clone()).unwrap_or_default();
+
         let symbol = self
             .extract_str_attr(def.name.span.file, def.stmt, "Symbol")
-            .unwrap_or_else(|| def.name.value.clone());
+            .unwrap_or_else(|| {
+                if decl_target == "c" && !decl_namespace.is_empty() {
+                    format!("{}_{}", pascal_to_snake(&decl_namespace), def.name.value)
+                } else {
+                    def.name.value.clone()
+                }
+            });
         let module_override = decl_info
             .and_then(|d| self.extract_str_attr(def.name.span.file, Some(d.decl_stmt), "Module"));
 
@@ -245,6 +273,7 @@ impl Lowering<'_> {
         self.foreign_fns.push(ForeignFn {
             id: fid,
             ril_name,
+            decl_namespace,
             symbol,
             module_override,
             source_file,

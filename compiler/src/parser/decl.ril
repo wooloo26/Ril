@@ -965,9 +965,11 @@ fn parse_decl_function() @Parser -> new !<Function, Diagnostic> {
     Ok(Function.{ name, is_meta: false, generics, signature, helpers, body: None })
 }
 
--- Parses a `decl <target> { ... }` foreign declaration block.
-pkg fn parse_decl_block(context: DeclContext) @Parser -> new !<StmtKind, Diagnostic> {
+-- Parses a `decl Name: <target> { ... }` foreign declaration block.
+pkg fn parse_decl_block() @Parser -> new !<StmtKind, Diagnostic> {
     let _ = State::bump_span()
+    let name = State::parse_name(Some(Word::Pascal), false)?
+    let _ = State::require_text(":")?
     let first = parse_decl_target_segment()?
     var target_span = first.span
     let mut target: []Name = [first]
@@ -994,17 +996,11 @@ pkg fn parse_decl_block(context: DeclContext) @Parser -> new !<StmtKind, Diagnos
         if !State::is_text("}}") {
             let start = State::cur_span()
             let attrs = ParseStmt::parse_attributes()?
-            let visibility = match {
-                State::eat_text("pub") -> Visibility::Public
-                State::eat_text("pkg") -> Visibility::Package
-                _ -> Visibility::Private
-            }
-            if context == DeclContext::Module && Parser::kind() == FileKind::Executable &&
-                visibility != Visibility::Private {
+            if State::eat_text("pub") || State::eat_text("pkg") {
                 return Err(Diag::error(
-                    Code::E0905,
+                    Code::E0120,
                     start,
-                    "executable root declarations are private",
+                    "visibility modifier belongs on the 'decl' header, not on functions inside a 'decl' block",
                 ))
             }
             if State::is_text("meta") {
@@ -1024,7 +1020,7 @@ pkg fn parse_decl_block(context: DeclContext) @Parser -> new !<StmtKind, Diagnos
             let func = parse_decl_function()?
             let stmt = Parser::add_stmt(
                 State::join_last(start),
-                Stmt.{ visibility, attrs, kind: StmtKind::Function(func) },
+                Stmt.{ visibility: Visibility::Public, attrs, kind: StmtKind::Function(func) },
             )
             Array::push(mut items, stmt)
             if State::separators() {
@@ -1033,7 +1029,7 @@ pkg fn parse_decl_block(context: DeclContext) @Parser -> new !<StmtKind, Diagnos
         }
     }
     State::close_delim("}}")?
-    Ok(StmtKind::Decl(target, target_span, items))
+    Ok(StmtKind::Decl(name, target, target_span, items))
 }
 
 fn has_escape_or_control(s: str) -> bool {

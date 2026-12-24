@@ -29,6 +29,12 @@ pub type Ordering {
 -- Closed type set of built-in totally ordered primitive types.
 pub type Orderable = int | f64 | str | bytes
 
+-- Closed type set of read-only indexable byte sequences (`bytes`, `[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
+pub type ByteSeq = bytes | []U8 | Buffer<U8>
+
+-- Closed type set of mutable indexable byte sequences (`[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
+pub type MutByteSeq = []U8 | Buffer<U8>
+
 -- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
 -- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
 pub type Set<T>(pkg [T: ()])
@@ -142,6 +148,9 @@ pub type I32 = -2147483648..=2147483647
 
 -- First-class signed 64-bit integer range type (`-9223372036854775808 <= n && n <= 9223372036854775807`).
 pub type I64 = -9223372036854775808..=9223372036854775807
+
+-- Non-negative index, byte count, or monotonic timestamp fitting in a 63-bit machine `SmallInt`.
+pub type Size = 0..=4611686018427387903
 
 -- First-class Unicode scalar value type (`0..=0xD7FF` or `0xE000..=0x10FFFF`).
 pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=0x10FFFF>

@@ -1,22 +1,23 @@
 -- Standard Time module: capability-based monotonic clock (`Time::Clock`) and sleep (`Time::Sleep`).
+-- Unifies GC, `@no(gc)`, `--target c`, and freestanding targets via bounded `Core::Size` timestamps.
 
-use std/core::Nat
+use std/core::Size
 
-fn now_ms_raw() @io -> int |> Nat
+fn now_ms_raw() @io -> |> Size
 
-fn now_ns_raw() @io -> int |> Nat
+fn now_ns_raw() @io -> |> Size
 
-fn sleep_ms_raw(ms |> Nat) @io -> ()
+fn sleep_ms_raw(ms |> Size) @io -> ()
 
 -- Monotonic clock capability effect.
 pub eff Clock {
-    fn now_ms() -> int |> Nat
-    fn now_ns() -> int |> Nat
+    fn now_ms() -> |> Size
+    fn now_ns() -> |> Size
 }
 
 -- Thread sleep capability effect.
 pub eff Sleep {
-    fn sleep_ms(ms |> Nat) -> ()
+    fn sleep_ms(ms |> Size) -> ()
 }
 
 -- Composite clock and sleep capability effect.
@@ -26,43 +27,43 @@ pub eff Timer {
 }
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ms() @Clock -> int |> Nat {
+pub fn now_ms() @Clock -> |> Size {
     Clock::now_ms()
 }
 
 -- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ns() @Clock -> int |> Nat {
+pub fn now_ns() @Clock -> |> Size {
     Clock::now_ns()
 }
 
 -- Blocks the current thread for at least `ms` milliseconds (`@Time::Sleep`).
-pub fn sleep_ms(ms |> Nat) @Sleep -> () {
+pub fn sleep_ms(ms |> Size) @Sleep -> () {
     Sleep::sleep_ms(ms)
 }
 
 -- Blocks the current thread for at least `s` seconds (`@Time::Sleep`).
-pub fn sleep_s(s |> Nat) @Sleep -> () {
+pub fn sleep_s(s |> 0..=4611686018427387) @Sleep -> () {
     let ms = s * 1000
     Sleep::sleep_ms(ms)
 }
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ms(since_ms |> Nat) @Clock -> int |> Nat {
-    let diff = Clock::now_ms() - since_ms
-    if diff < 0 {
+pub fn elapsed_ms(since_ms |> Size) @Clock -> |> Size {
+    let now = Clock::now_ms()
+    if now <= since_ms {
         0
     } else {
-        diff
+        now - since_ms
     }
 }
 
 -- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ns(since_ns |> Nat) @Clock -> int |> Nat {
-    let diff = Clock::now_ns() - since_ns
-    if diff < 0 {
+pub fn elapsed_ns(since_ns |> Size) @Clock -> |> Size {
+    let now = Clock::now_ns()
+    if now <= since_ns {
         0
     } else {
-        diff
+        now - since_ns
     }
 }
 
@@ -76,26 +77,24 @@ pub fn elapsed_ns(since_ns |> Nat) @Clock -> int |> Nat {
 --     Testing::assert(value == 42 && dt >= 0)
 -- }
 -- ```
-pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {
+pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, Size) {
     let start = Clock::now_ms()
     let out = action()
     (out, elapsed_ms(start))
 }
 
 -- Executes `action` and returns `(result, elapsed_ns)` (`@Time::Clock`).
-pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {
+pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, Size) {
     let start = Clock::now_ns()
     let out = action()
     (out, elapsed_ns(start))
 }
 
 -- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
--- Available on all targets including `js/browser`.
+-- Available on hosted targets including `js/browser`, `native` (`gc`/`nogc`), and `--target c`.
 pub fn with_clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
-    with Clock = .{
-        now_ms: \-> now_ms_raw(),
-        now_ns: \-> now_ns_raw(),
-    }
+    with Clock::now_ms = \-> now_ms_raw()
+    with Clock::now_ns = \-> now_ns_raw()
     action()
 }
 
@@ -107,47 +106,55 @@ pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E ->
 
 -- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
-    with Timer = .{
-        now_ms: \-> now_ms_raw(),
-        now_ns: \-> now_ns_raw(),
-        sleep_ms: sleep_ms_raw,
-    }
+    with Clock::now_ms = \-> now_ms_raw()
+    with Clock::now_ns = \-> now_ns_raw()
+    with Sleep::sleep_ms = sleep_ms_raw
     action()
 }
 
 -- Stateful deterministic handler record for `Time::Clock`.
 pub type FakeClock = .{
-    fn now_ns() &up(^mut) -> int |> Nat,
-    fn now_ms() &up(^mut) -> int |> Nat,
+    fn now_ns() &up(^mut) -> |> Size,
+    fn now_ms() &up(^mut) -> |> Size,
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
-pub fn fake_clock(start_ns |> Nat, step_ns |> Nat) &capture -> new FakeClock {
+pub fn fake_clock(start_ns |> Size, step_ns |> Size) &capture -> new FakeClock {
     let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
         now_ms: ^mut next_ms,
     }
 where
-    type ClockState = .{ var current |> Nat }
+    type ClockState = .{ var current |> Size }
 
-    fn next_ns() &up(mut state) -> int |> Nat {
+    fn next_ns() &up(mut state) -> |> Size {
         let now = state.current
-        state.current += step_ns
+        let max_size: int = 4611686018427387903
+        if now <= max_size - step_ns {
+            state.current = now + step_ns
+        } else {
+            state.current = max_size
+        }
         now
     }
 
-    fn next_ms() &up(mut state) -> int |> Nat {
+    fn next_ms() &up(mut state) -> |> Size {
         let now = state.current
-        state.current += step_ns
+        let max_size: int = 4611686018427387903
+        if now <= max_size - step_ns {
+            state.current = now + step_ns
+        } else {
+            state.current = max_size
+        }
         now / 1000000
     }
 }
 
 -- Executes `action` with a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
 pub fn with_fake_clock<T, @E>(
-    start_ns |> Nat,
-    step_ns |> Nat,
+    start_ns |> Size,
+    step_ns |> Size,
     via action: fn() @Clock @E & -> infer T,
 ) @E -> infer T {
     with Clock = fake_clock(start_ns, step_ns)
@@ -162,8 +169,8 @@ pub fn with_fake_sleep<T, @E>(via action: fn() @Sleep @E & -> infer T) @E -> inf
 
 -- Executes `action` with both deterministic fake clock and instant no-op sleep (`@Time::Timer`, no `@io`).
 pub fn with_fake<T, @E>(
-    start_ns |> Nat,
-    step_ns |> Nat,
+    start_ns |> Size,
+    step_ns |> Size,
     via action: fn() @Timer @E & -> infer T,
 ) @E -> infer T {
     with Clock = fake_clock(start_ns, step_ns)

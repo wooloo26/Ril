@@ -327,7 +327,7 @@ impl Analyzer<'_> {
                     Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
                     _ => false,
                 },
-                Expr::Record { .. } | Expr::Tuple(_) | Expr::Wrap { .. } => {
+                Expr::Record { .. } | Expr::Tuple(_) | Expr::Wrap { .. } | Expr::Index { .. } => {
                     self.program.is_flat_nogc_layout(ty) == Some(true)
                 }
                 Expr::Call { .. } => match ty.base_ty() {
@@ -525,7 +525,20 @@ impl Analyzer<'_> {
                         arena_locals,
                         escapes,
                     );
-                    if let Some(lhs_root) = root_def_of_place(ast, *left)
+                    let is_sys_buf_copy_assign = matches!(
+                        &ast.expr(*left).value,
+                        Expr::Index { base, safe: false, .. }
+                            if this
+                                .program
+                                .types
+                                .get(&ast.expr(*base).span)
+                                .is_some_and(|bt| matches!(
+                                    bt.erased_base(),
+                                    Ty::Adt(adt) if this.program.hir.is_sys_buffer(adt.definition)
+                                ))
+                    );
+                    if !is_sys_buf_copy_assign
+                        && let Some(lhs_root) = root_def_of_place(ast, *left)
                         && is_outer_def(lhs_root)
                         && expr_mentions_arena(ast, *right, arena_locals)
                     {

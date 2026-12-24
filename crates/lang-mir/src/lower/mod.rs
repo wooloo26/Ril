@@ -592,6 +592,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysBufFree
                 | RuntimeOp::SysBufSet
                 | RuntimeOp::SysBufSetF64
+                | RuntimeOp::SysBufSetWord
                 | RuntimeOp::SysBufFill
                 | RuntimeOp::SysBufFillF64
                 | RuntimeOp::SysArenaReset
@@ -601,7 +602,9 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysBufEqual
                 | RuntimeOp::SysBufResize
                 | RuntimeOp::SysBufResizeF64 => MirTy::Bool,
-                RuntimeOp::SysBufAlloc
+                RuntimeOp::TimeNowMs
+                | RuntimeOp::TimeNowNs
+                | RuntimeOp::SysBufAlloc
                 | RuntimeOp::SysBufAllocF64
                 | RuntimeOp::SysBufLen
                 | RuntimeOp::SysArenaNew
@@ -715,8 +718,10 @@ impl<'a> Builder<'_, 'a> {
             && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::RawFnPtr;
-        } else if op == RuntimeOp::Len
-            && let Some(ty) = self.function.reg_types.get_mut(result.0)
+        } else if matches!(
+            op,
+            RuntimeOp::Len | RuntimeOp::TimeNowMs | RuntimeOp::TimeNowNs
+        ) && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::SmallInt;
         } else if op.meta().ret == AbiTy::F64
@@ -764,6 +769,36 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn is_generic_array_expr(&self, expr: TirExprId) -> bool {
         self.is_generic_array_ty(self.tir().expr(expr).ty.as_ref())
+    }
+
+    pub(super) fn sys_buf_elem_kind_ty(&self, ty: Option<&Ty>) -> Option<ops::SysBufElemKind> {
+        let ty = ty?;
+        match self.concrete(ty).erased_base() {
+            Ty::Adt(adt) if self.global.typed.hir.is_sys_buffer(adt.definition) => {
+                let Some(lang_ty::GenericValue::Type(elem_ty)) = adt.arguments.first() else {
+                    return Some(ops::SysBufElemKind::Scalar);
+                };
+                let concrete = self.concrete(elem_ty);
+                if concrete.erased_base() == Ty::F64 {
+                    return Some(ops::SysBufElemKind::F64);
+                }
+                if let Some((fields, false)) = self.unwrap_record_ty(&concrete)
+                    && !fields.is_empty()
+                {
+                    let spec = fields
+                        .iter()
+                        .map(|(k, m)| (k.clone(), self.concrete(&m.ty).erased_base() == Ty::F64))
+                        .collect();
+                    return Some(ops::SysBufElemKind::FlatRecord(spec));
+                }
+                Some(ops::SysBufElemKind::Scalar)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn sys_buf_elem_kind_expr(&self, expr: TirExprId) -> Option<ops::SysBufElemKind> {
+        self.sys_buf_elem_kind_ty(self.tir().expr(expr).ty.as_ref())
     }
 
     fn draft(&mut self, operation: DraftOp, arguments: Vec<Register>) -> Register {

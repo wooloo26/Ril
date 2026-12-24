@@ -227,9 +227,9 @@ define_runtime_ops! {
     BitNot => { sym: "lrt_bit_not", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
 
     // Time, stdio, env, fs, process
-    TimeNowMs => { sym: "lrt_time_now_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: ClobberAll, inline: None },
-    TimeNowNs => { sym: "lrt_time_now_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: ClobberAll, inline: None },
-    TimeSleepMs => { sym: "lrt_time_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: true, mem: ClobberAll, inline: None },
+    TimeNowMs => { sym: "lrt_time_now_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    TimeNowNs => { sym: "lrt_time_now_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    TimeSleepMs => { sym: "lrt_time_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     Eprint => { sym: "lrt_eprint", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     ReadStdinBytes => { sym: "lrt_read_stdin_bytes", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
     ReadStdinLine => { sym: "lrt_read_stdin_line", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
@@ -417,6 +417,9 @@ define_runtime_ops! {
     SysBufSet => { sym: "lrt_sys_buf_set", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufGetF64 => { sym: "lrt_sys_buf_get_f64", takes_rt: true, params: [I64, I64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: FastNoAlloc },
     SysBufSetF64 => { sym: "lrt_sys_buf_set_f64", takes_rt: true, params: [I64, I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: FastNoAlloc },
+    SysBufGetWord => { sym: "lrt_sys_buf_get_word", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysBufGetWordF64 => { sym: "lrt_sys_buf_get_word_f64", takes_rt: true, params: [I64, I64, I64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SysBufSetWord => { sym: "lrt_sys_buf_set_word", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufFill => { sym: "lrt_sys_buf_fill", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufFillF64 => { sym: "lrt_sys_buf_fill_f64", takes_rt: true, params: [I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufCopyFrom => { sym: "lrt_sys_buf_copy_from", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
@@ -501,6 +504,9 @@ impl RuntimeOp {
                 | Self::SysBufSet
                 | Self::SysBufGetF64
                 | Self::SysBufSetF64
+                | Self::SysBufGetWord
+                | Self::SysBufGetWordF64
+                | Self::SysBufSetWord
                 | Self::SysBufFill
                 | Self::SysBufFillF64
                 | Self::SysBufCopyFrom
@@ -520,6 +526,9 @@ impl RuntimeOp {
                 | Self::SysCtzU32
                 | Self::SysPopcountU32
                 | Self::SysExit
+                | Self::TimeNowMs
+                | Self::TimeNowNs
+                | Self::TimeSleepMs
                 | Self::FfiSameHandle
                 | Self::Panic
         )

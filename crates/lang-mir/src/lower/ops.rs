@@ -1,5 +1,30 @@
 use super::*;
 
+pub(super) enum IndexElemTarget {
+    SysBuf(SysBufElemKind),
+    FloatArray,
+    Array,
+    Generic,
+}
+
+impl IndexElemTarget {
+    pub(super) fn from_flags(
+        sys_buf: Option<SysBufElemKind>,
+        is_f64_arr: bool,
+        is_arr: bool,
+    ) -> Self {
+        if let Some(kind) = sys_buf {
+            Self::SysBuf(kind)
+        } else if is_f64_arr {
+            Self::FloatArray
+        } else if is_arr {
+            Self::Array
+        } else {
+            Self::Generic
+        }
+    }
+}
+
 impl Builder<'_, '_> {
     pub(super) fn assign(
         &mut self,
@@ -28,12 +53,66 @@ impl Builder<'_, '_> {
                 }
             }
             TirExpr::Index { base, index } => {
+                let sys_buf = self.sys_buf_elem_kind_expr(*base);
                 let is_f64_arr = self.is_f64_array_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
                 let proved = self.global.typed.proofs.proved_ops.contains(&node.span);
                 let base_reg = self.expr(*base)?;
                 let idx_reg = self.expr(*index)?;
-                if is_f64_arr {
+                if let Some(kind) = sys_buf {
+                    // Direct literal write `buf[i] = .{ ... }` / `buf[i] = Nom::(.{ ... })`
+                    // stores field words directly into the buffer with zero record allocation.
+                    if op == TirAssignOp::Assign
+                        && let SysBufElemKind::FlatRecord(ref field_spec) = kind
+                    {
+                        let mut rhs_inner = right;
+                        while let TirExpr::Wrap { args, .. } = &self.tir().expr(rhs_inner).kind {
+                            if let [single] = args.as_slice() {
+                                rhs_inner = *single;
+                            } else {
+                                break;
+                            }
+                        }
+                        if let TirExpr::Record {
+                            fields: lit_fields,
+                            spread: None,
+                            defaults_def,
+                        } = &self.tir().expr(rhs_inner).kind
+                        {
+                            let lit_fields = lit_fields.clone();
+                            let defaults_def = *defaults_def;
+                            let mut provided = BTreeMap::new();
+                            for field in &lit_fields {
+                                provided.insert(field.name.clone(), self.expr(field.value)?);
+                            }
+                            if let Some(def) = defaults_def {
+                                self.defaults(def, &mut provided)?;
+                            }
+                            for (slot, (name, is_f64)) in field_spec.iter().enumerate() {
+                                if let Some(&val) = provided.get(name) {
+                                    let word = if *is_f64 {
+                                        let raw = self.instruction(Instruction::UnboxF64(val));
+                                        self.instruction(Instruction::BitcastF64ToU64(raw))
+                                    } else {
+                                        val
+                                    };
+                                    let word_idx =
+                                        self.instruction(Instruction::RawU64(slot as u64));
+                                    self.runtime(
+                                        RuntimeOp::SysBufSetWord,
+                                        vec![base_reg, idx_reg, word_idx, word],
+                                    );
+                                }
+                            }
+                            return Ok(self.unit());
+                        }
+                    }
+                    Destination::SysBufElement(
+                        base_reg,
+                        idx_reg,
+                        matches!(kind, SysBufElemKind::F64),
+                    )
+                } else if is_f64_arr {
                     Destination::FloatArrayElement(base_reg, idx_reg, proved)
                 } else if is_arr {
                     Destination::ArrayElement(base_reg, idx_reg, proved)
@@ -55,6 +134,13 @@ impl Builder<'_, '_> {
                 Destination::RecordField(base, slot, false) => {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     self.runtime(RuntimeOp::RecordGet, vec![base, idx])
+                }
+                Destination::SysBufElement(base, idx, true) => {
+                    let raw = self.runtime(RuntimeOp::SysBufGetF64, vec![base, idx]);
+                    self.instruction(Instruction::BoxF64(raw))
+                }
+                Destination::SysBufElement(base, idx, false) => {
+                    self.runtime(RuntimeOp::SysBufGet, vec![base, idx])
                 }
                 Destination::FloatArrayElement(base, idx, proved) => {
                     let op = if proved {
@@ -128,6 +214,13 @@ impl Builder<'_, '_> {
             Destination::RecordField(base, slot, false) => {
                 let idx = self.instruction(Instruction::RawU64(slot as u64));
                 self.runtime(RuntimeOp::RecordSet, vec![base, idx, right]);
+            }
+            Destination::SysBufElement(base, idx, true) => {
+                let raw = self.instruction(Instruction::UnboxF64(right));
+                self.runtime(RuntimeOp::SysBufSetF64, vec![base, idx, raw]);
+            }
+            Destination::SysBufElement(base, idx, false) => {
+                self.runtime(RuntimeOp::SysBufSet, vec![base, idx, right]);
             }
             Destination::FloatArrayElement(base, idx, proved) => {
                 let raw = self.instruction(Instruction::UnboxF64(right));
@@ -365,41 +458,117 @@ impl Builder<'_, '_> {
         ))
     }
 
+    fn load_sys_buf_elem(
+        &mut self,
+        base: Register,
+        key: Register,
+        kind: &SysBufElemKind,
+    ) -> Register {
+        match kind {
+            SysBufElemKind::F64 => {
+                let raw = self.runtime(RuntimeOp::SysBufGetF64, vec![base, key]);
+                self.instruction(Instruction::BoxF64(raw))
+            }
+            SysBufElemKind::Scalar => self.runtime(RuntimeOp::SysBufGet, vec![base, key]),
+            SysBufElemKind::FlatRecord(fields) => {
+                let mut provided = BTreeMap::new();
+                let mut f64_fields = BTreeSet::new();
+                for (slot, (name, is_f64)) in fields.iter().enumerate() {
+                    let word_idx = self.instruction(Instruction::RawU64(slot as u64));
+                    let val = if *is_f64 {
+                        f64_fields.insert(name.clone());
+                        let raw =
+                            self.runtime(RuntimeOp::SysBufGetWordF64, vec![base, key, word_idx]);
+                        self.instruction(Instruction::BoxF64(raw))
+                    } else {
+                        self.runtime(RuntimeOp::SysBufGetWord, vec![base, key, word_idx])
+                    };
+                    provided.insert(name.clone(), val);
+                }
+                self.build_record_in(provided, &f64_fields, self.arena_depth > 0)
+            }
+        }
+    }
+
     pub(super) fn index_elem(
         &mut self,
         base: Register,
         index: TirExprId,
+        target: IndexElemTarget,
         safe: bool,
-        is_f64_arr: bool,
-        is_arr: bool,
         proved: bool,
     ) -> Result<Register> {
         let key = self.expr(index)?;
-        if !safe && is_f64_arr {
-            let op = if proved {
-                RuntimeOp::F64ArrayGetProved
-            } else {
-                RuntimeOp::F64ArrayGet
-            };
-            let raw = self.runtime(op, vec![base, key]);
-            return Ok(self.instruction(Instruction::BoxF64(raw)));
+        match target {
+            IndexElemTarget::SysBuf(kind) => {
+                if !safe {
+                    return Ok(self.load_sys_buf_elem(base, key, &kind));
+                }
+                let names: Vec<_> = self.locals.keys().copied().collect();
+                let zero = self.integer("0");
+                let ge0 = self.instruction(Instruction::IntBinOp {
+                    op: IntBinOp::Ge,
+                    left: key,
+                    right: zero,
+                });
+                let check_hi = self.block(0);
+                let in_bounds = self.block(0);
+                let oob = self.block(0);
+                let join = self.block(1 + names.len());
+                self.terminate(Terminator::Branch {
+                    condition: ge0,
+                    yes: check_hi,
+                    no: oob,
+                });
+                self.current = Some(check_hi);
+                let len_reg = self.runtime(RuntimeOp::SysBufLen, vec![base]);
+                let lt_len = self.instruction(Instruction::IntBinOp {
+                    op: IntBinOp::Lt,
+                    left: key,
+                    right: len_reg,
+                });
+                self.terminate(Terminator::Branch {
+                    condition: lt_len,
+                    yes: in_bounds,
+                    no: oob,
+                });
+                self.current = Some(in_bounds);
+                let elem = self.load_sys_buf_elem(base, key, &kind);
+                let some = self.tag("Some", vec![elem]);
+                self.join_with(join, &names, some);
+                self.current = Some(oob);
+                let none = self.tag("None", Vec::new());
+                self.join_with(join, &names, none);
+                Ok(self.join_result(join, &names))
+            }
+            IndexElemTarget::FloatArray if !safe => {
+                let op = if proved {
+                    RuntimeOp::F64ArrayGetProved
+                } else {
+                    RuntimeOp::F64ArrayGet
+                };
+                let raw = self.runtime(op, vec![base, key]);
+                Ok(self.instruction(Instruction::BoxF64(raw)))
+            }
+            IndexElemTarget::Array if !safe => {
+                let op = if proved {
+                    RuntimeOp::ArrayGetProved
+                } else {
+                    RuntimeOp::ArrayGet
+                };
+                Ok(self.runtime(op, vec![base, key]))
+            }
+            IndexElemTarget::FloatArray | IndexElemTarget::Array | IndexElemTarget::Generic => {
+                Ok(self.runtime(
+                    if safe {
+                        RuntimeOp::SafeLoad
+                    } else {
+                        RuntimeOp::Load
+                    },
+                    vec![base, key],
+                ))
+            }
         }
-        if !safe && is_arr {
-            let op = if proved {
-                RuntimeOp::ArrayGetProved
-            } else {
-                RuntimeOp::ArrayGet
-            };
-            return Ok(self.runtime(op, vec![base, key]));
-        }
-        Ok(self.runtime(
-            if safe {
-                RuntimeOp::SafeLoad
-            } else {
-                RuntimeOp::Load
-            },
-            vec![base, key],
-        ))
     }
 
     pub(super) fn navigation(
@@ -456,6 +625,7 @@ impl Builder<'_, '_> {
                     ty: step_ty,
                     span: step_span,
                 } => {
+                    let sys_buf = self.sys_buf_elem_kind_ty(receiver);
                     let is_f64_arr = !*safe && self.is_f64_array_ty(receiver);
                     let is_arr = !*safe && self.is_generic_array_ty(receiver);
                     let proved = !*safe && self.global.typed.proofs.proved_ops.contains(step_span);
@@ -468,7 +638,13 @@ impl Builder<'_, '_> {
                             last_was_safe_index_on_non_option = true;
                         }
                     }
-                    value = self.index_elem(value, *index, *safe, is_f64_arr, is_arr, proved)?;
+                    value = self.index_elem(
+                        value,
+                        *index,
+                        IndexElemTarget::from_flags(sys_buf, is_f64_arr, is_arr),
+                        *safe,
+                        proved,
+                    )?;
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
                     }
@@ -597,9 +773,16 @@ impl Builder<'_, '_> {
     }
 }
 
+pub(super) enum SysBufElemKind {
+    Scalar,
+    F64,
+    FlatRecord(Vec<(String, bool)>),
+}
+
 enum Destination {
     Local(lang_hir::DefinitionId),
     RecordField(Register, usize, bool),
+    SysBufElement(Register, Register, bool),
     FloatArrayElement(Register, Register, bool),
     ArrayElement(Register, Register, bool),
     Object(Register, Register),

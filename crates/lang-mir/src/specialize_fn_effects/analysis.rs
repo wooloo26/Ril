@@ -10,11 +10,14 @@ pub(super) enum HandlerEnv {
     Reg(Register),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct LocalHandler {
     pub(super) fn_id: FunctionId,
     pub(super) arity: usize,
     pub(super) env: HandlerEnv,
+    /// Additional evidence arguments appended after the normal call arguments
+    /// when `fn_id` is a specialized nested `with` handler.
+    pub(super) extra_args: Vec<Register>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -517,19 +520,23 @@ pub(super) fn decode_pushed_frame(
     arguments: &[Register],
     known: &KnownValues,
     summary: &EffectSummary,
+    nested_overrides: &HashMap<(BlockId, u64), LocalHandler>,
 ) -> FrameKind {
     match (op, arguments) {
         (RuntimeOp::HandlerPushFn, [key_r, clos_r]) => {
             if let Some(&op_id) = known.const_u64.get(key_r) {
-                let entry = known
-                    .known_closures
-                    .get(clos_r)
-                    .filter(|(fid, _, _)| summary.is_pure_handler(*fid))
-                    .map(|&(fn_id, arity, env_r)| LocalHandler {
-                        fn_id,
-                        arity,
-                        env: known.classify_env(env_r),
-                    });
+                let entry = nested_overrides.get(&(bid, op_id)).cloned().or_else(|| {
+                    known
+                        .known_closures
+                        .get(clos_r)
+                        .filter(|(fid, _, _)| summary.is_pure_handler(*fid))
+                        .map(|&(fn_id, arity, env_r)| LocalHandler {
+                            fn_id,
+                            arity,
+                            env: known.classify_env(env_r),
+                            extra_args: Vec::new(),
+                        })
+                });
                 let mut ops = BTreeMap::new();
                 ops.insert(op_id, entry);
                 FrameKind::Known {
@@ -555,15 +562,18 @@ pub(super) fn decode_pushed_frame(
                 let Some(&op_id) = known.const_u64.get(&key_r) else {
                     return FrameKind::Opaque { push_block: bid };
                 };
-                let entry = known
-                    .known_closures
-                    .get(&clos_r)
-                    .filter(|(fid, _, _)| summary.is_pure_handler(*fid))
-                    .map(|&(fn_id, arity, env_r)| LocalHandler {
-                        fn_id,
-                        arity,
-                        env: known.classify_env(env_r),
-                    });
+                let entry = nested_overrides.get(&(bid, op_id)).cloned().or_else(|| {
+                    known
+                        .known_closures
+                        .get(&clos_r)
+                        .filter(|(fid, _, _)| summary.is_pure_handler(*fid))
+                        .map(|&(fn_id, arity, env_r)| LocalHandler {
+                            fn_id,
+                            arity,
+                            env: known.classify_env(env_r),
+                            extra_args: Vec::new(),
+                        })
+                });
                 ops.insert(op_id, entry);
             }
             FrameKind::Known {
@@ -579,6 +589,7 @@ pub(super) fn analyze_stack_states(
     func: &Function,
     known: &KnownValues,
     summary: &EffectSummary,
+    nested_overrides: &HashMap<(BlockId, u64), LocalHandler>,
 ) -> Vec<StackState> {
     let n = func.blocks.len();
     let mut in_states = vec![StackState::Bottom; n];
@@ -636,7 +647,14 @@ pub(super) fn analyze_stack_states(
                     ) => match &state {
                         StackState::Known(stack) => {
                             let mut next = stack.clone();
-                            next.push(decode_pushed_frame(bid, *op, arguments, known, summary));
+                            next.push(decode_pushed_frame(
+                                bid,
+                                *op,
+                                arguments,
+                                known,
+                                summary,
+                                nested_overrides,
+                            ));
                             StackState::Known(next)
                         }
                         other => other.clone(),
@@ -674,10 +692,10 @@ pub(super) fn active_handlers_at(
         match frame {
             FrameKind::Opaque { .. } => active.clear(),
             FrameKind::Known { ops, .. } => {
-                for (&op_id, &maybe_h) in ops {
+                for (&op_id, maybe_h) in ops {
                     match maybe_h {
                         Some(h) => {
-                            active.insert(op_id, h);
+                            active.insert(op_id, h.clone());
                         }
                         None => {
                             active.remove(&op_id);

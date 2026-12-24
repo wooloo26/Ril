@@ -354,8 +354,10 @@ struct Analyzer<'a> {
     call_edges: Vec<CallEdge>,
     done: BTreeSet<DefinitionId>,
     checked_defers: BTreeSet<Span>,
-    generic_linear_calls: Vec<(DefinitionId, Span)>,
+    generic_linear_calls: Vec<GenericLinearCall>,
 }
+
+type GenericLinearCall = (DefinitionId, Span, Vec<(usize, Mode)>);
 
 struct AnalyzerCheckpoint {
     diagnostics: usize,
@@ -707,7 +709,7 @@ fn analyze_with_mode_inner(
             }
         }
     }
-    for (callee_id, call_span) in std::mem::take(&mut analyzer.generic_linear_calls) {
+    for (callee_id, call_span, arg_modes) in std::mem::take(&mut analyzer.generic_linear_calls) {
         let Some(summary) = analysis.summaries.get(&callee_id) else {
             continue;
         };
@@ -723,6 +725,34 @@ fn analyze_with_mode_inner(
         let Some(fun) = analyzer.function_syntax(callee_id) else {
             continue;
         };
+        let call_mode_for = |param_idx: usize| -> Option<Mode> {
+            arg_modes
+                .iter()
+                .find_map(|&(idx, mode)| (idx == param_idx).then_some(mode))
+        };
+        let callee_callable = program.callables.get(&callee_id);
+        fn ty_mentions_param(ty: &Ty, target: DefinitionId) -> bool {
+            match ty {
+                Ty::Param(id) => *id == target,
+                Ty::Refined(inner, _) => ty_mentions_param(inner, target),
+                Ty::Array(item) => ty_mentions_param(&item.ty, target),
+                Ty::Map(k, v) => ty_mentions_param(k, target) || ty_mentions_param(&v.ty, target),
+                Ty::Tuple(items) => items.iter().any(|i| ty_mentions_param(&i.ty, target)),
+                Ty::Record(fields, _) => fields.values().any(|f| ty_mentions_param(&f.ty, target)),
+                Ty::Adt(adt) => adt.arguments.iter().any(|a| match a {
+                    lang_ty::GenericValue::Type(t) => ty_mentions_param(t, target),
+                    _ => false,
+                }),
+                Ty::Callable(c) => {
+                    c.parameters
+                        .iter()
+                        .any(|p| ty_mentions_param(&p.ty, target))
+                        || ty_mentions_param(&c.result, target)
+                }
+                Ty::Domain(ms) => ms.iter().any(|m| ty_mentions_param(m, target)),
+                _ => false,
+            }
+        }
         for (idx, param) in fun.generics.iter().enumerate() {
             let Some(param_id) = analyzer.definition(param.name.span) else {
                 continue;
@@ -731,6 +761,40 @@ fn analyze_with_mode_inner(
                 continue;
             };
             if !program.is_must_consume(concrete) {
+                continue;
+            }
+            // If every runtime parameter mentioning `param_id` is borrowed (`ref`/`mut`,
+            // including a `via` parameter called with `ref`/`mut`) and the return type does
+            // not mention `param_id`, the callee never owns or consumes the linear value.
+            let borrowed_only = callee_callable.is_some_and(|call| {
+                let mut seen_param = false;
+                let mut all_borrowed = true;
+                for (pidx, cparam) in call.parameters.iter().enumerate() {
+                    if cparam.is_meta {
+                        continue;
+                    }
+                    if ty_mentions_param(&cparam.ty, param_id) {
+                        seen_param = true;
+                        let effective = match cparam.mode {
+                            Mode::Via => call_mode_for(pidx).unwrap_or(Mode::Plain),
+                            other => other,
+                        };
+                        let is_direct_param =
+                            matches!(cparam.ty.base_ty(), Ty::Param(id) if *id == param_id);
+                        let safe_borrow = match effective {
+                            Mode::Ref => true,
+                            Mode::Mut => is_direct_param,
+                            _ => false,
+                        };
+                        if !safe_borrow {
+                            all_borrowed = false;
+                            break;
+                        }
+                    }
+                }
+                seen_param && all_borrowed && !ty_mentions_param(&call.result, param_id)
+            });
+            if borrowed_only {
                 continue;
             }
             if summary.forbids_linear_dup.contains(&idx) {

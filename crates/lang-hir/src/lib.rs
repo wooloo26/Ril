@@ -267,9 +267,10 @@ pub enum StdType {
     SysBuffer,
 }
 
-/// Metadata recorded for each bodyless foreign function declared inside a `decl <target> { ... }` block.
+/// Metadata recorded for each bodyless foreign function declared inside a `decl Name: <target> { ... }` block.
 #[derive(Clone, Debug)]
 pub struct DeclFnInfo {
+    pub namespace: String,
     pub target: String,
     pub target_span: Span,
     pub decl_stmt: StmtId,

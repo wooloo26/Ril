@@ -502,11 +502,10 @@ pub fn contextual_type_modifier_at(
 }
 
 /// Returns `true` when `tokens[idx]` is the contextual `decl` keyword introducing a
-/// target-scoped foreign declaration block (`decl js/node { ... }`).
+/// named target-scoped foreign declaration block (`decl Sqlite: c { ... }`).
 ///
-/// Requires the following token on the same line (no intervening newline) to be a
-/// `Value` identifier so `decl` remains a normal identifier in bindings and expressions
-/// (`let decl = 1`, `decl / x`, or a bare `decl` statement followed by a newline).
+/// Requires the following token to be a `Pascal` identifier so `decl` remains a normal
+/// identifier in bindings and expressions (`let decl = 1`, `decl / x`, `decl(x)`).
 pub fn contextual_decl_at(tokens: &[Token], text: &str, idx: usize) -> bool {
     let Some(tok) = tokens.get(idx) else {
         return false;
@@ -516,7 +515,7 @@ pub fn contextual_decl_at(tokens: &[Token], text: &str, idx: usize) -> bool {
     }
     tokens
         .get(idx + 1)
-        .is_some_and(|next| next.kind == Kind::Ident(IdentKind::Value))
+        .is_some_and(|next| next.kind == Kind::Ident(IdentKind::Pascal))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

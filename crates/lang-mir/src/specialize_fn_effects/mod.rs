@@ -26,29 +26,45 @@ pub(super) const MIN_ADDED_BLOCKS_BUDGET: usize = 4096;
 ///   region has zero remaining dynamic lookups of the frame's ops, zero escaping indirect/ctl
 ///   calls, and no shared unwind pad ambiguity.
 pub(crate) fn specialize_program(program: &mut Program) -> BTreeSet<FunctionId> {
-    let summary = EffectSummary::compute(program);
-    let mut ctx = SpecContext::new(program, &summary);
+    let mut all_dirty = BTreeSet::new();
+    let max_rounds = if program.runtime.is_nogc() { 6 } else { 2 };
+    for _round in 0..max_rounds {
+        let summary = EffectSummary::compute(program);
+        let mut ctx = SpecContext::new(program, &summary);
 
-    let orig_count = program.functions.len();
-    for idx in 0..orig_count {
-        let fid = FunctionId(idx);
-        ctx.rewrite_function(program, fid, &BTreeMap::new());
+        let orig_count = program.functions.len();
+        for idx in 0..orig_count {
+            let fid = FunctionId(idx);
+            ctx.rewrite_function(program, fid, &BTreeMap::new());
+        }
+
+        while let Some((spec_id, entry_frame)) = ctx.worklist.pop_front() {
+            ctx.dirty.insert(spec_id);
+            ctx.rewrite_function(program, spec_id, &entry_frame);
+        }
+
+        let mut round_dirty = ctx.dirty;
+        if !round_dirty.is_empty() {
+            super::opt::optimize_functions(program, &round_dirty);
+        }
+
+        let post_summary = EffectSummary::compute(program);
+        let mut elided_dirty = BTreeSet::new();
+        elide_dead_frames(program, &post_summary, &mut elided_dirty);
+        if !elided_dirty.is_empty() {
+            super::opt::optimize_functions(program, &elided_dirty);
+            round_dirty.extend(elided_dirty);
+        }
+
+        if round_dirty.is_empty() {
+            break;
+        }
+        all_dirty.extend(round_dirty);
     }
-
-    while let Some((spec_id, entry_frame)) = ctx.worklist.pop_front() {
-        ctx.dirty.insert(spec_id);
-        ctx.rewrite_function(program, spec_id, &entry_frame);
+    if !all_dirty.is_empty() {
+        super::opt::propagate_interprocedural_return_small_int(program);
     }
-
-    let mut dirty = ctx.dirty;
-    if !dirty.is_empty() {
-        super::opt::optimize_functions(program, &dirty);
-    }
-
-    let post_summary = EffectSummary::compute(program);
-    elide_dead_frames(program, &post_summary, &mut dirty);
-
-    dirty
+    all_dirty
 }
 
 // ============================================================================
@@ -66,6 +82,10 @@ pub(super) struct EffectSummary {
     /// an active `fn` handler frame (`Target::Indirect`, `ctl`, `lrt_recover`, or non-const
     /// direct op key).
     has_unknown_fn_ops: Vec<bool>,
+    /// True if function touches `handler_stack` ONLY via direct `CallFnHandler0/1/2` with
+    /// constant `op_id`s inside its own body (no nested pushes, no `HandlerEnterFn`, no
+    /// unknown ops, and no callees touching `handler_stack`).
+    pub(super) local_only_direct_ops: Vec<bool>,
 }
 
 impl EffectSummary {
@@ -74,6 +94,7 @@ impl EffectSummary {
         let mut direct_fn_ops = vec![BTreeSet::new(); n];
         let mut touches_handler_stack = vec![false; n];
         let mut has_unknown_fn_ops = vec![false; n];
+        let mut has_non_direct_local_op = vec![false; n];
         let mut call_edges: Vec<BTreeSet<FunctionId>> = vec![BTreeSet::new(); n];
 
         for (idx, func) in program.functions.iter().enumerate() {
@@ -90,12 +111,17 @@ impl EffectSummary {
                 };
                 match target {
                     Target::Runtime(
-                        RuntimeOp::CallFnHandler0
+                        op @ (RuntimeOp::CallFnHandler0
                         | RuntimeOp::CallFnHandler1
                         | RuntimeOp::CallFnHandler2
-                        | RuntimeOp::HandlerEnterFn,
+                        | RuntimeOp::HandlerEnterFn),
                     ) => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {
+                            *slot = true;
+                        }
+                        if *op == RuntimeOp::HandlerEnterFn
+                            && let Some(slot) = has_non_direct_local_op.get_mut(idx)
+                        {
                             *slot = true;
                         }
                         if let Some(key_r) = arguments.first()
@@ -104,8 +130,13 @@ impl EffectSummary {
                             if let Some(ops) = direct_fn_ops.get_mut(idx) {
                                 ops.insert(op_id);
                             }
-                        } else if let Some(slot) = has_unknown_fn_ops.get_mut(idx) {
-                            *slot = true;
+                        } else {
+                            if let Some(slot) = has_unknown_fn_ops.get_mut(idx) {
+                                *slot = true;
+                            }
+                            if let Some(slot) = has_non_direct_local_op.get_mut(idx) {
+                                *slot = true;
+                            }
                         }
                     }
                     Target::Runtime(
@@ -115,6 +146,9 @@ impl EffectSummary {
                         | RuntimeOp::HandlerLeaveFn,
                     ) => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {
+                            *slot = true;
+                        }
+                        if let Some(slot) = has_non_direct_local_op.get_mut(idx) {
                             *slot = true;
                         }
                     }
@@ -131,6 +165,9 @@ impl EffectSummary {
                             *slot = true;
                         }
                         if let Some(slot) = has_unknown_fn_ops.get_mut(idx) {
+                            *slot = true;
+                        }
+                        if let Some(slot) = has_non_direct_local_op.get_mut(idx) {
                             *slot = true;
                         }
                     }
@@ -191,10 +228,22 @@ impl EffectSummary {
             }
         }
 
+        let local_only_direct_ops = (0..n)
+            .map(|idx| {
+                !has_non_direct_local_op.get(idx).copied().unwrap_or(true)
+                    && call_edges.get(idx).is_some_and(|callees| {
+                        callees
+                            .iter()
+                            .all(|c| !touches_handler_stack.get(c.0).copied().unwrap_or(true))
+                    })
+            })
+            .collect();
+
         Self {
             direct_fn_ops,
             touches_handler_stack,
             has_unknown_fn_ops,
+            local_only_direct_ops,
         }
     }
 

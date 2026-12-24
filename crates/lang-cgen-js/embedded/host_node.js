@@ -4,9 +4,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { $err, $mkArr, $mkBytes, $mkMap, $mkStr, $mkTup, $NONE, $ok, $some, $UNIT, $unwrapDraft, } from "./values.js";
-const startHr = process.hrtime.bigint();
-const children = new Map();
-let nextChildId = 1n;
 function mapSignal(sig) {
     if (!sig)
         return $NONE;
@@ -17,6 +14,9 @@ function errMsg(e) {
     return e instanceof Error ? e.message : String(e);
 }
 export function createNodeHost() {
+    const startHr = process.hrtime.bigint();
+    const children = new Map();
+    let nextChildId = 1n;
     return {
         printRaw(text) {
             process.stdout.write(text);

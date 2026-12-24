@@ -476,6 +476,32 @@ impl<'a> Builder<'_, 'a> {
                 Ok(map)
             }
             TirExpr::Member { base, member } => {
+                // Direct field projection on `Sys::Buffer<FlatRecord>` (`buf[i].x` / `buf[i]._.ax`)
+                // loads only the requested word with zero intermediate record allocation.
+                if let TirMember::Name(name) = member
+                    && let TirExpr::Index {
+                        base: buf_expr,
+                        index,
+                    } = &self.tir().expr(*base).kind
+                    && let Some(ops::SysBufElemKind::FlatRecord(fields)) =
+                        self.sys_buf_elem_kind_expr(*buf_expr)
+                    && let Some((slot, (_, is_f64))) =
+                        fields.iter().enumerate().find(|(_, (k, _))| k == name)
+                {
+                    let buf_reg = self.collection(*buf_expr)?;
+                    let idx_reg = self.expr(*index)?;
+                    let word_idx = self.instruction(Instruction::RawU64(slot as u64));
+                    if *is_f64 {
+                        let raw = self.runtime(
+                            RuntimeOp::SysBufGetWordF64,
+                            vec![buf_reg, idx_reg, word_idx],
+                        );
+                        return Ok(self.instruction(Instruction::BoxF64(raw)));
+                    }
+                    return Ok(
+                        self.runtime(RuntimeOp::SysBufGetWord, vec![buf_reg, idx_reg, word_idx])
+                    );
+                }
                 let base_ty = self.tir().expr(*base).ty.as_ref();
                 let base_reg = self.collection(*base)?;
                 if let TirMember::Name(name) = member
@@ -492,11 +518,18 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.runtime(RuntimeOp::Load, vec![base_reg, key]))
             }
             TirExpr::Index { base, index } => {
+                let sys_buf = self.sys_buf_elem_kind_expr(*base);
                 let is_f64_arr = self.is_f64_array_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
                 let proved = self.global.typed.proofs.proved_ops.contains(&span);
                 let base_reg = self.collection(*base)?;
-                self.index_elem(base_reg, *index, false, is_f64_arr, is_arr, proved)
+                self.index_elem(
+                    base_reg,
+                    *index,
+                    ops::IndexElemTarget::from_flags(sys_buf, is_f64_arr, is_arr),
+                    false,
+                    proved,
+                )
             }
             TirExpr::Slice {
                 base,
@@ -704,7 +737,10 @@ impl<'a> Builder<'_, 'a> {
         result
     }
 
-    fn unwrap_record_ty(&self, ty: &Ty) -> Option<(BTreeMap<String, lang_ty::Member>, bool)> {
+    pub(super) fn unwrap_record_ty(
+        &self,
+        ty: &Ty,
+    ) -> Option<(BTreeMap<String, lang_ty::Member>, bool)> {
         let mut concrete = self.concrete(ty).erased_base();
         let mut depth = 0usize;
         loop {

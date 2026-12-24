@@ -437,7 +437,10 @@ impl GenericLinearityWalker<'_> {
                     Ty::Array(item) | Ty::Map(_, item) => self.mark_dup(&item.ty),
                     _ => self.mark_dup(self.analyzer.ty(node.span)),
                 }
-                merge_read_sum(&mut reads, self.walk_expr(*base));
+                // Indexing observes `base` without consuming or duplicating a direct binding.
+                if !matches!(self.ast.expr(*base).value, Expr::Path(_)) {
+                    merge_read_sum(&mut reads, self.walk_expr(*base));
+                }
                 merge_read_sum(&mut reads, self.walk_expr(*index));
             }
             Expr::Tuple(items) | Expr::Array(items) => {

@@ -140,13 +140,11 @@ impl TypedProgram {
         }
     }
 
-    /// Computes all fixed-size non-escaping stack-slot scalar arrays across the program.
+    /// Computes all fixed-size non-escaping stack-slot scalar arrays across the program
+    /// (including embedded stdlib modules such as `std/crypto` and `std/sys`).
     pub fn compute_stack_arrays(&self) -> StackArrays {
         let mut out = StackArrays::default();
         for file in self.hir.files() {
-            if self.hir.is_embedded_stdlib_file(file.id) {
-                continue;
-            }
             self.scan_stmts_for_stack_arrays(file.id, &file.ast.items, &mut out);
         }
         out

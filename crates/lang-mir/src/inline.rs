@@ -431,6 +431,7 @@ fn should_inline_callee(
     caller_id: FunctionId,
     recursive: &BTreeSet<FunctionId>,
     passes_closure: bool,
+    is_nogc: bool,
 ) -> bool {
     if caller_id == callee_id || recursive.contains(&callee_id) {
         return false;
@@ -438,14 +439,20 @@ fn should_inline_callee(
     if callee.blocks.len() < 2 || !is_root_fail_block(callee) {
         return false;
     }
-    if caller.blocks.len() + callee.blocks.len() > MAX_CALLER_BLOCKS {
+    let max_caller_blocks = if is_nogc { 1600 } else { MAX_CALLER_BLOCKS };
+    if caller.blocks.len() + callee.blocks.len() > max_caller_blocks {
         return false;
     }
     if callee.inline_always {
         return callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS;
     }
     if passes_closure && callee_has_indirect_call(callee) {
-        return callee.blocks.len() <= CLOSURE_INLINE_MAX_BLOCKS;
+        let limit = if is_nogc {
+            256
+        } else {
+            CLOSURE_INLINE_MAX_BLOCKS
+        };
+        return callee.blocks.len() <= limit;
     }
     if callee.blocks.len() <= CLOSURE_FACTORY_MAX_BLOCKS && is_closure_record_factory(callee) {
         return true;
@@ -539,6 +546,7 @@ fn inline_pass(
                     caller_id,
                     recursive,
                     passes_closure,
+                    program.runtime.is_nogc(),
                 ) && callee.arity == arguments.len()
                     && (env_reg.is_some() || !function_uses_environment(callee))
                     && caller

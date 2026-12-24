@@ -570,8 +570,9 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_paths(ast, mut h, forbids)
             hash_stmts(ast, mut h, items)
         }
-        StmtKind::Decl(target, target_span, items) -> {
+        StmtKind::Decl(name, target, target_span, items) -> {
             mix(mut h, 13)
+            mix_name(mut h, name)
             mix_span(mut h, target_span)
             mix(mut h, len(target))
             recur in(let seg, target) {

@@ -401,6 +401,7 @@ impl Program {
                     result
                 }
                 StmtKind::Decl {
+                    name,
                     target,
                     target_span,
                     items,
@@ -420,21 +421,25 @@ impl Program {
                             ),
                         ));
                     }
+                    let namespace = self.child(scope, vis, false);
+                    let decl_ns_name = name.value.clone();
+                    let ns_res =
+                        self.register(scope, name, DefinitionKind::Namespace(namespace), id, vis);
                     for item_id in items {
                         let item_stmt = self.file(file).ast.stmt(item_id).clone();
-                        let item_vis = item_stmt.value.visibility;
                         if let StmtKind::Function(function) = item_stmt.value.kind {
                             match self.register(
-                                scope,
+                                namespace,
                                 function.name,
                                 DefinitionKind::Function,
                                 item_id,
-                                item_vis,
+                                Visibility::Public,
                             ) {
                                 Ok(def_id) => {
                                     self.decl_fns.insert(
                                         def_id,
                                         DeclFnInfo {
+                                            namespace: decl_ns_name.clone(),
                                             target: target_path.clone(),
                                             target_span,
                                             decl_stmt: id,
@@ -445,7 +450,7 @@ impl Program {
                             }
                         }
                     }
-                    continue;
+                    ns_res
                 }
                 StmtKind::Binding(binding) => {
                     let pattern = binding.pattern;

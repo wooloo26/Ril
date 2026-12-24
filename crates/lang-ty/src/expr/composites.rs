@@ -160,19 +160,93 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        let (key, value) = match &base {
-            Ty::Array(item) => (Ty::Int, item.ty.clone()),
-            Ty::Map(key, value) => ((**key).clone(), value.ty.clone()),
-            Ty::Bytes => (Ty::Int, Ty::Int),
-            Ty::Str => (Ty::Int, Ty::Unknown),
-            Ty::Unknown => (Ty::Unknown, Ty::Unknown),
-            _ => {
-                self.error(
-                    Code::E0352,
-                    span,
-                    "index target must be an array, map, str, or bytes",
-                );
-                (Ty::Unknown, Ty::Unknown)
+        let u8_ty = || {
+            Ty::Refined(
+                Box::new(Ty::Int),
+                vec![crate::TypeRefinement::IntRange {
+                    lo: Some(crate::BoundExpr::Const(0)),
+                    hi: Some(crate::BoundExpr::Const(255)),
+                    inclusive: true,
+                }],
+            )
+        };
+        let resolve_index_member = |member: &Ty| -> Option<(Ty, Ty, bool)> {
+            let mut m = self.normalize(member);
+            while let Ty::Refined(inner, _) = m {
+                m = self.normalize(&inner);
+            }
+            match m {
+                Ty::Array(item) => Some((Ty::Int, item.ty, true)),
+                Ty::Map(k, v) => Some((*k, v.ty, false)),
+                Ty::Bytes => Some((Ty::Int, u8_ty(), true)),
+                Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition) => {
+                    let elem = adt
+                        .arguments
+                        .first()
+                        .and_then(|arg| match arg {
+                            crate::GenericValue::Type(t) => Some(t.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or(Ty::Unknown);
+                    Some((Ty::Int, elem, true))
+                }
+                _ => None,
+            }
+        };
+        let (key, value, needs_bounds_proof) = match &base {
+            Ty::Str => (Ty::Int, Ty::Unknown, false),
+            Ty::Unknown => (Ty::Unknown, Ty::Unknown, false),
+            Ty::Param(id) => {
+                if let Some(domain) = env.generics.domains.get(id)
+                    && !domain.is_empty()
+                {
+                    let mut agreed: Option<(Ty, Ty, bool)> = None;
+                    let mut ok = true;
+                    for m in domain {
+                        let Some(info) = resolve_index_member(m) else {
+                            ok = false;
+                            break;
+                        };
+                        match &agreed {
+                            None => agreed = Some(info),
+                            Some(prev)
+                                if prev.0 == info.0 && prev.1 == info.1 && prev.2 == info.2 => {}
+                            Some(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && let Some(info) = agreed {
+                        info
+                    } else {
+                        self.error(
+                            Code::E0352,
+                            span,
+                            "index target must be an array, map, bytes, Sys::Buffer, or bounded byte sequence",
+                        );
+                        (Ty::Unknown, Ty::Unknown, false)
+                    }
+                } else {
+                    self.error(
+                        Code::E0352,
+                        span,
+                        "index target must be an array, map, bytes, Sys::Buffer, or bounded byte sequence",
+                    );
+                    (Ty::Unknown, Ty::Unknown, false)
+                }
+            }
+            other => {
+                if let Some(info) = resolve_index_member(other) {
+                    info
+                } else {
+                    self.error(
+                        Code::E0352,
+                        span,
+                        "index target must be an array, map, bytes, Sys::Buffer, or bounded byte sequence",
+                    );
+                    (Ty::Unknown, Ty::Unknown, false)
+                }
             }
         };
         if let Expr::Range { start, end, .. } = &self.ast(env.ctx.file).expr(index).value {
@@ -273,10 +347,7 @@ impl Checker<'_> {
                     self.proofs.proved_checked_ops.insert(span);
                 }
             }
-            if !env.flags.shadow
-                && matches!(base, Ty::Array(_) | Ty::Bytes)
-                && index_ty.erased_base() == Ty::Int
-            {
+            if !env.flags.shadow && needs_bounds_proof && index_ty.erased_base() == Ty::Int {
                 if !safe {
                     if self.is_proved_index(env, base_expr, index) {
                         self.proofs.proved_ops.insert(span);

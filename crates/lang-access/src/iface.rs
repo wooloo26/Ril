@@ -35,6 +35,10 @@ pub struct Interface {
     pub eval_items: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub codegen_abi_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runtime: String,
     pub functions: BTreeMap<String, Export>,
     pub declarations: BTreeMap<String, Declaration>,
     pub modules: BTreeMap<String, String>,
@@ -611,6 +615,8 @@ impl Interface {
             eval_hash: String::new(),
             eval_items,
             codegen_abi_hash: String::new(),
+            target: program.hir.target.as_str().to_owned(),
+            runtime: analysis.runtime.as_str().to_owned(),
             functions,
             declarations,
             modules,
@@ -917,6 +923,9 @@ fn declaration_source(
                 }
                 StmtKind::Sub { items, .. } => {
                     omit_bodies(file_text, ast, hir, items, replacements, blobs);
+                }
+                StmtKind::Decl { .. } if stmt.value.visibility != Visibility::Public => {
+                    replacements.push((stmt.span, String::new()));
                 }
                 _ => {}
             }

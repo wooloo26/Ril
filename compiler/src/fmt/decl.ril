@@ -887,21 +887,28 @@ pkg fn print_sub(
 }
 
 pkg fn print_decl(
+    vis: DocId,
+    name: Name,
     via target: []Name,
-    target_span: Span,
     via items: []StmtId,
     stmt_span: Span,
 ) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text("decl ")]
+    let mut parts: []DocId = [
+        vis,
+        Context::text("decl "),
+        Context::text(name.value),
+        Context::text(": "),
+    ]
     recur in(let idx, 0..len(target)) {
         if idx > 0 {
             Array::push(mut parts, Context::text("/"))
         }
         Array::push(mut parts, Context::text(target[idx].value))
     }
+    let target_end = if len(target) > 0 { target[len(target) - 1].span.end } else { name.span.end }
     let close_byte = match Tokens::find_bracket_span(
         Fmt::tokens(),
-        target_span.end,
+        target_end,
         stmt_span.end,
         "{{",
     ) {
@@ -909,21 +916,28 @@ pkg fn print_decl(
         None -> stmt_span.end
     }
     let ni = len(items)
-    if ni == 0 && !Fmt::has_comment_in(target_span.end, close_byte) {
+    if ni == 0 && !Fmt::has_comment_in(target_end, close_byte) {
         Array::push(mut parts, Context::text(" {{}}"))
         return Context::concat(ref parts)
     }
-    Array::push(mut parts, Context::text(" {{"))
-    let hl = Context::hard_line()
-    let body = Stmt::print_stmt_list(items, close_byte)
-    let (dangling, had_d) = Fmt::emit_dangling(close_byte, ni > 0)
-    let inner = if had_d {
-        Context::concat([hl, body, dangling])
-    } else {
-        Context::concat([hl, body])
+    let mut inner: []DocId = []
+    var prev_end: ?int = None
+    recur in(let idx, 0..ni) {
+        let item = items[idx]
+        let isp = Arena::stmt(Fmt::ast(), item).span
+        let next_lim = if idx + 1 < ni {
+            Arena::stmt(Fmt::ast(), items[idx + 1]).span.start
+        } else {
+            close_byte
+        }
+        Context::push_braced_entry_prefix(mut inner, isp.start, prev_end)
+        Array::push(mut inner, print_eff_op_stmt(item))
+        let end_line = Context::end_line_of(isp)
+        if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
+            Array::push(mut inner, trailing)
+        }
+        prev_end = Some(isp.end)
     }
-    Array::push(mut parts, Context::indent(inner))
-    Array::push(mut parts, Context::hard_line())
-    Array::push(mut parts, Context::text("}}"))
+    Array::push(mut parts, Context::finish_braced_block(mut inner, close_byte, ni > 0))
     Context::concat(ref parts)
 }

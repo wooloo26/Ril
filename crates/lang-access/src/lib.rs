@@ -99,6 +99,7 @@ pub struct Analysis {
     pub closure_captures: BTreeMap<lang_source::span::Span, Vec<(lang_source::span::Span, Mode)>>,
     pub fix_meta: FixMetadata,
     pub imported_functions: std::collections::BTreeSet<DefinitionId>,
+    pub runtime: lang_source::target::RuntimeProfile,
 }
 
 pub fn check(program: &TypedProgram) -> Result<Analysis, Vec<Diagnostic>> {
@@ -117,8 +118,9 @@ pub fn check_with_imports_and_runtime(
     imports: &ImportedAccess,
     runtime: lang_source::target::RuntimeProfile,
 ) -> Result<Analysis, Vec<Diagnostic>> {
-    let (analysis, diagnostics) =
+    let (mut analysis, diagnostics) =
         check::analyze_with_mode_and_runtime(program, imports, AnalysisMode::Check, runtime);
+    analysis.runtime = runtime;
     if diagnostics.is_empty() {
         Ok(analysis)
     } else {
@@ -153,7 +155,10 @@ pub fn check_with_mode_and_imports_and_runtime(
     mode: AnalysisMode,
     runtime: lang_source::target::RuntimeProfile,
 ) -> (Analysis, Vec<Diagnostic>) {
-    check::analyze_with_mode_and_runtime(program, imports, mode, runtime)
+    let (mut analysis, diagnostics) =
+        check::analyze_with_mode_and_runtime(program, imports, mode, runtime);
+    analysis.runtime = runtime;
+    (analysis, diagnostics)
 }
 
 pub fn horn_rules(program: &TypedProgram) -> Vec<horn::Rule<usize>> {

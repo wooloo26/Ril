@@ -6,14 +6,14 @@ use std/sys
 fn main() @io @no(Eff::Runtime) -> () {
     let mut is_prime = Sys::Buf::alloc_or_exit<U8>(200000, 1)
     defer Sys::Buf::free(is_prime)
-    Sys::Buf::write(mut is_prime, 0, 0)
-    Sys::Buf::write(mut is_prime, 1, 0)
+    is_prime[0] = 0
+    is_prime[1] = 0
 
     recur in(let p, 2..448) {
-        if Sys::Buf::at(ref is_prime, p) != 0 {
+        if is_prime[p] != 0 {
             let start = p * p
             recur start..200000 as m {
-                Sys::Buf::write(mut is_prime, m, 0)
+                is_prime[m] = 0
                 recur(m + p)
             }
         }
@@ -21,7 +21,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 
     let count = recur 0..200000 as i, 0 as acc
     where 0 <= acc && acc <= i {
-        let next = if Sys::Buf::at(ref is_prime, i) != 0 { acc + 1 } else { acc }
+        let next = if is_prime[i] != 0 { acc + 1 } else { acc }
         recur(i + 1, next)
     } else {
         acc

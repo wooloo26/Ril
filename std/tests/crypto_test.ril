@@ -1,0 +1,100 @@
+-- Native unit tests for `std/crypto` (CRC-16, CRC-32, SHA-256, and RFC 8032 Ed25519).
+
+use std/crypto
+use std/sys
+use std/testing
+
+fn hex_bytes(hex: str) -> bytes {
+    Bytes::from_hex(hex) ?? bytes""
+}
+
+meta(Testing::Test)
+fn crc16_and_crc32_match_standard_check_values() -> () {
+    let check = bytes"123456789"
+    Testing::eq(Crypto::crc16_ccitt(check), 0x29B1)
+    Testing::eq(Crypto::crc32(check), 0xCBF43926)
+    Testing::eq(Crypto::crc16_ccitt(bytes""), 0xFFFF)
+    Testing::eq(Crypto::crc32(bytes""), 0)
+
+    -- Polymorphic `ByteSeq` works over `[N]U8` and `Sys::Buffer<U8>` too.
+    let arr: [9]U8 = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+    Testing::eq(Crypto::crc16_ccitt(ref arr), 0x29B1)
+    Testing::eq(Crypto::crc32(ref arr), 0xCBF43926)
+}
+
+meta(Testing::Test)
+fn constant_time_eq_checks_equal_and_mismatched_sequences() -> () {
+    Testing::assert(Crypto::constant_time_eq(bytes"hello", bytes"hello"))
+    Testing::assert(!Crypto::constant_time_eq(bytes"hello", bytes"hellO"))
+    Testing::assert(!Crypto::constant_time_eq(bytes"hello", bytes"hell"))
+    Testing::assert(Crypto::constant_time_eq(bytes"", bytes""))
+}
+
+meta(Testing::Test)
+fn sha256_matches_nist_test_vectors() -> () {
+    Testing::eq(
+        Bytes::to_hex(Crypto::sha256(bytes"")),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    )
+    Testing::eq(
+        Bytes::to_hex(Crypto::sha256(bytes"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    )
+    -- 56-byte message forces a two-block padding boundary.
+    Testing::eq(
+        Bytes::to_hex(Crypto::sha256(
+            bytes"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+        )),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+    )
+
+    -- Zero-GC `sha256_into` directly into `Sys::Buffer<U8>`.
+    if let Ok(mut out) = Sys::Buf::alloc<U8>(32, 0) {
+        defer Sys::Buf::free(out)
+        Testing::assert(len(out) == 32)
+        Crypto::sha256_into(bytes"abc", mut out)
+        Testing::assert(len(out) == 32)
+        Testing::eq<int>(out[0], 0xba)
+        Testing::eq<int>(out[1], 0x78)
+        Testing::eq<int>(out[31], 0xad)
+    }
+}
+
+meta(Testing::Test)
+fn ed25519_verify_matches_rfc8032_test_vectors_and_rejects_forgeries() -> () {
+    -- RFC 8032 Section 7.1 TEST 1 (empty message)
+    let pk1 = hex_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let sig1 = hex_bytes(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    )
+    Testing::assert(len(pk1) == 32 && len(sig1) == 64)
+    Testing::assert(Crypto::ed25519_verify(pk1, bytes"", sig1))
+    -- Tampered message must fail.
+    Testing::assert(!Crypto::ed25519_verify(pk1, bytes"x", sig1))
+
+    -- RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72)
+    let pk2 = hex_bytes("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+    let sig2 = hex_bytes(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    )
+    let msg2 = hex_bytes("72")
+    Testing::assert(len(pk2) == 32 && len(sig2) == 64)
+    Testing::assert(Crypto::ed25519_verify(pk2, msg2, sig2))
+    -- Tampered signature must fail.
+    let mut bad_sig: [64]U8 = [in(let i, 0..64) -> sig2[i]]
+    bad_sig[0] = (bad_sig[0] ^ 1) & 0xFF
+    Testing::assert(!Crypto::ed25519_verify(pk2, msg2, ref bad_sig))
+    -- Non-canonical scalar S >= L must be rejected.
+    let mut non_canon: [64]U8 = [in(let i, 0..64) -> sig2[i]]
+    non_canon[63] = 0x10
+    Testing::assert(!Crypto::ed25519_verify(pk2, msg2, ref non_canon))
+
+    -- RFC 8032 Section 7.1 TEST 3 (2-byte message 0xaf82)
+    let pk3 = hex_bytes("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025")
+    let sig3 = hex_bytes(
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+    )
+    let msg3 = hex_bytes("af82")
+    Testing::assert(len(pk3) == 32 && len(sig3) == 64)
+    Testing::assert(Crypto::ed25519_verify(pk3, msg3, sig3))
+}

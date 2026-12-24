@@ -295,13 +295,8 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
         StmtKind::EffectAlias(name, generics, items) ->
             Decl::print_effect_alias(vis, name, generics, items, stmt_span)
         StmtKind::Sub(name, forbids, items) -> Decl::print_sub(vis, name, forbids, items, stmt_span)
-        StmtKind::Decl(target, target_span, items) ->
-            Decl::print_decl(
-                target,
-                target_span,
-                items,
-                stmt_span,
-            )
+        StmtKind::Decl(name, target, _, items) ->
+            Decl::print_decl(vis, name, target, items, stmt_span)
         StmtKind::Import(imp) -> print_import(vis, imp, stmt_span)
         StmtKind::Resource(res) -> print_resource(vis, res)
         StmtKind::Binding(binding) -> print_binding(vis, binding)
