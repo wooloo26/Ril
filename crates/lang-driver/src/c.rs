@@ -113,14 +113,20 @@ impl Compiler {
             decl_header_paths.push(p);
         }
 
+        let needed_ffi_names: std::collections::BTreeSet<String> = output
+            .decl_headers
+            .iter()
+            .filter_map(|(name, _)| name.strip_suffix(".decl.h").map(|s| format!("{s}.ffi.c")))
+            .collect();
         let mut ffi_c_paths = Vec::new();
-        if let Some(src_dir) = source_dir
+        if !needed_ffi_names.is_empty()
+            && let Some(src_dir) = source_dir
             && let Ok(entries) = fs::read_dir(src_dir)
         {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if let Some(fname) = p.file_name().and_then(|n| n.to_str())
-                    && fname.ends_with(".ffi.c")
+                    && needed_ffi_names.contains(fname)
                 {
                     let dst = out_dir.join(fname);
                     if dst != p {
@@ -222,6 +228,7 @@ impl Compiler {
             is_executable: true,
             emit_header: false,
             inline_runtime: true,
+            freestanding: false,
             module_stem: "main".to_owned(),
         };
         self.compile_c_binary(

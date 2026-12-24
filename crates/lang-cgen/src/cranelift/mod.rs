@@ -46,6 +46,14 @@ fn diagnostic(error: impl std::fmt::Display) -> Diagnostic {
 }
 
 fn target(pic: bool, opt_level: OptLevel) -> Result<isa::OwnedTargetIsa> {
+    target_for_triple(pic, opt_level, None)
+}
+
+fn target_for_triple(
+    pic: bool,
+    opt_level: OptLevel,
+    triple_str: Option<&str>,
+) -> Result<isa::OwnedTargetIsa> {
     let mut flags = settings::builder();
     flags
         .set("is_pic", if pic { "true" } else { "false" })
@@ -67,8 +75,24 @@ fn target(pic: bool, opt_level: OptLevel) -> Result<isa::OwnedTargetIsa> {
             },
         )
         .map_err(diagnostic)?;
-    let isa = cranelift_native::builder()
-        .map_err(diagnostic)?
+    let builder = if let Some(raw) = triple_str {
+        let triple: target_lexicon::Triple = raw
+            .parse()
+            .map_err(|err| diagnostic(format!("invalid target triple {raw:?}: {err}")))?;
+        if triple.pointer_width() != Ok(target_lexicon::PointerWidth::U64) {
+            return Err(diagnostic(format!(
+                "the Ril native Cranelift ABI requires a 64-bit target triple (got '{raw}'); use '--target c --freestanding' for 32-bit MCUs"
+            )));
+        }
+        cranelift_codegen::isa::lookup(triple).map_err(|err| {
+            diagnostic(format!(
+                "unsupported Cranelift target triple {raw:?}: {err}"
+            ))
+        })?
+    } else {
+        cranelift_native::builder().map_err(diagnostic)?
+    };
+    let isa = builder
         .finish(settings::Flags::new(flags))
         .map_err(diagnostic)?;
     if isa.pointer_type() != types::I64 {
@@ -79,15 +103,27 @@ fn target(pic: bool, opt_level: OptLevel) -> Result<isa::OwnedTargetIsa> {
     Ok(isa)
 }
 
+fn triple_is_macos(triple_str: Option<&str>) -> bool {
+    if let Some(raw) = triple_str {
+        raw.contains("darwin") || raw.contains("macos")
+    } else {
+        cfg!(target_os = "macos")
+    }
+}
+
 pub fn object(program: &lang_mir::Program) -> Result<Vec<u8>> {
     object_with_opt(program, OptLevel::None)
 }
 
 pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<Vec<u8>> {
-    let mut object =
-        ObjectBuilder::new(target(true, opt_level)?, "program", default_libcall_names())
-            .map_err(diagnostic)?;
-    object.unwind_info(!cfg!(target_os = "macos"));
+    let triple = program.target_triple.as_deref();
+    let mut object = ObjectBuilder::new(
+        target_for_triple(true, opt_level, triple)?,
+        "program",
+        default_libcall_names(),
+    )
+    .map_err(diagnostic)?;
+    object.unwind_info(!triple_is_macos(triple));
     let mut module = ObjectModule::new(object);
     let use_nogc = program_uses_nogc_runtime(program);
     let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc)?;
@@ -240,6 +276,10 @@ pub fn cgu_fingerprint(
     let fn_may_alloc = liveness::compute_fn_may_alloc(program);
     let mut h = Sha256::new();
     h.update(b"ril-cgu-v1\0");
+    if let Some(triple) = &program.target_triple {
+        h.update(triple.as_bytes());
+    }
+    h.update([0]);
     h.update(opt_level.as_cranelift().as_bytes());
     h.update([0]);
     h.update([u8::from(program_uses_nogc_runtime(program))]);
@@ -517,9 +557,14 @@ pub fn compile_cgu_object(
     opt_level: OptLevel,
 ) -> Result<Vec<u8>> {
     let name = format!("cgu.{cgu}");
-    let mut object = ObjectBuilder::new(target(true, opt_level)?, name, default_libcall_names())
-        .map_err(diagnostic)?;
-    object.unwind_info(!cfg!(target_os = "macos"));
+    let triple = program.target_triple.as_deref();
+    let mut object = ObjectBuilder::new(
+        target_for_triple(true, opt_level, triple)?,
+        name,
+        default_libcall_names(),
+    )
+    .map_err(diagnostic)?;
+    object.unwind_info(!triple_is_macos(triple));
     let mut module = ObjectModule::new(object);
     MirToClifTranslator::compile_cgu(&mut module, program, owners, cgu)?;
     module.finish().emit().map_err(diagnostic)
@@ -578,8 +623,12 @@ pub fn emit_clif(program: &lang_mir::Program) -> Result<String> {
 }
 
 pub fn emit_clif_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<String> {
-    let object = ObjectBuilder::new(target(true, opt_level)?, "program", default_libcall_names())
-        .map_err(diagnostic)?;
+    let object = ObjectBuilder::new(
+        target_for_triple(true, opt_level, program.target_triple.as_deref())?,
+        "program",
+        default_libcall_names(),
+    )
+    .map_err(diagnostic)?;
     let mut module = ObjectModule::new(object);
     let (_, text) = MirToClifTranslator::compile(&mut module, program, true)?;
     Ok(text)

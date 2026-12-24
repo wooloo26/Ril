@@ -80,6 +80,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
     Ok(Program {
         target: typed.hir.target,
         runtime: lang_source::target::RuntimeProfile::Gc,
+        target_triple: typed.hir.target_triple.clone(),
         entry,
         functions,
         source_locs: lowering.source_locs,
@@ -118,13 +119,18 @@ pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
         })
         .collect();
     pub_defs.sort();
+    let export_alloc = if typed.hir.target.is_c() {
+        AllocMode::Arena
+    } else {
+        AllocMode::Gc
+    };
     for def_id in pub_defs {
         let fn_id = lowering.queue(Work::Named(
             def_id,
             BTreeMap::new(),
             Vec::new(),
             BTreeMap::new(),
-            AllocMode::Gc,
+            export_alloc,
         ));
         if let Some(exp) = lowering.build_exported_fn(def_id, fn_id) {
             lowering.exports.push(exp);
@@ -138,6 +144,7 @@ pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
     Ok(Program {
         target: typed.hir.target,
         runtime: lang_source::target::RuntimeProfile::Gc,
+        target_triple: typed.hir.target_triple.clone(),
         entry,
         functions,
         source_locs: lowering.source_locs,
@@ -175,6 +182,7 @@ pub(super) fn lower_tests(
         program: Program {
             target: typed.hir.target,
             runtime: lang_source::target::RuntimeProfile::Gc,
+            target_triple: typed.hir.target_triple.clone(),
             entry,
             functions,
             source_locs: lowering.source_locs,

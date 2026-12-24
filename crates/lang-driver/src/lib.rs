@@ -494,6 +494,7 @@ impl Compiler {
 
         let had_syntax_errors = !diagnostics.is_empty();
         let (mut hir_prog, hir_diags) = hir::lower_partial_for_target(parsed, entry, pkg.target);
+        hir_prog.target_triple = pkg.triple.clone();
         let had_hir_errors = !hir_diags.is_empty();
         diagnostics.extend(hir_diags);
         diagnostics.extend(attach_resources_to_hir(
@@ -1008,6 +1009,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
             pkg.unit,
             pkg.target,
             pkg.runtime,
+            pkg.triple.clone(),
             pkg.entry.clone(),
             fingerprints,
             pkg.allow_resources,
@@ -1142,6 +1144,7 @@ fn run_frontend_full(
         )]);
     };
     let mut program = hir::lower_for_target(parsed, entry, pkg.target)?;
+    program.target_triple = pkg.triple.clone();
     let resource_diags = attach_resources_to_hir(pkg, &mut program, &interface_blobs);
     if !resource_diags.is_empty() {
         return Err(resource_diags);

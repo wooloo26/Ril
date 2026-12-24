@@ -21,6 +21,8 @@ pub(crate) struct CheckArgs {
     pub(crate) target: Option<String>,
     #[arg(long, value_name = "gc|nogc")]
     pub(crate) runtime: Option<String>,
+    #[arg(long, value_name = "TRIPLE")]
+    pub(crate) triple: Option<String>,
     #[arg(long)]
     pub(crate) emit_interface: Option<PathBuf>,
     #[arg(long)]
@@ -64,6 +66,10 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         }
         if let Some(rt) = runtime_override {
             package.runtime = rt;
+        }
+        if let Some(ref triple) = args.triple {
+            lang_source::target::parse_triple_os_arch(triple)?;
+            package.triple = Some(triple.clone());
         }
         package.target.validate_runtime(package.runtime)?;
         let t_load = t0.elapsed();

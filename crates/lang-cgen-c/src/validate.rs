@@ -57,8 +57,24 @@ pub(crate) fn reachable_functions(program: &Program) -> Vec<bool> {
     visited
 }
 
+fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
+    matches!(
+        op,
+        lang_abi::ops::RuntimeOp::TimeNowNs
+            | lang_abi::ops::RuntimeOp::TimeNowMs
+            | lang_abi::ops::RuntimeOp::TimeSleepMs
+            | lang_abi::ops::RuntimeOp::SysWriteByte
+            | lang_abi::ops::RuntimeOp::SysWriteBuf
+            | lang_abi::ops::RuntimeOp::SysReadBuf
+            | lang_abi::ops::RuntimeOp::SysExit
+    )
+}
+
 /// Validates that every reachable function in `program` is strictly zero-GC and supported by C11.
-pub(crate) fn validate_program(program: &Program) -> Result<Vec<bool>, Diagnostic> {
+pub(crate) fn validate_program(
+    program: &Program,
+    freestanding: bool,
+) -> Result<Vec<bool>, Diagnostic> {
     let reachable = reachable_functions(program);
     for (idx, &is_live) in reachable.iter().enumerate() {
         if !is_live {
@@ -67,12 +83,16 @@ pub(crate) fn validate_program(program: &Program) -> Result<Vec<bool>, Diagnosti
         let Some(func) = program.functions.get(idx) else {
             continue;
         };
-        validate_function(program, func)?;
+        validate_function(program, func, freestanding)?;
     }
     Ok(reachable)
 }
 
-fn validate_function(program: &Program, func: &Function) -> Result<(), Diagnostic> {
+fn validate_function(
+    program: &Program,
+    func: &Function,
+    freestanding: bool,
+) -> Result<(), Diagnostic> {
     for bid in crate::emit::live_rpo(program, func) {
         let Some(block) = func.blocks.get(bid.0) else {
             continue;
@@ -134,6 +154,12 @@ fn validate_function(program: &Program, func: &Function) -> Result<(), Diagnosti
                         )));
                     }
                 }
+                Instruction::RuntimeCall { op, .. } if freestanding && is_os_host_op(*op) => {
+                    return Err(Diagnostic::unsupported(format!(
+                        "freestanding C11 target forbids OS host operation `{op:?}` in `{}`",
+                        func.name
+                    )));
+                }
                 Instruction::RuntimeCall { op, .. } if !op.is_nogc_safe() => {
                     return Err(Diagnostic::unsupported(format!(
                         "C target forbids GC runtime op `{op:?}` in `{}`",
@@ -146,6 +172,12 @@ fn validate_function(program: &Program, func: &Function) -> Result<(), Diagnosti
         if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
             match target {
                 Target::Function(_) | Target::FunctionWithEnv { .. } | Target::Foreign(_) => {}
+                Target::Runtime(op) if freestanding && is_os_host_op(*op) => {
+                    return Err(Diagnostic::unsupported(format!(
+                        "freestanding C11 target forbids OS host call `{op:?}` in `{}`",
+                        func.name
+                    )));
+                }
                 Target::Runtime(op) if op.is_nogc_safe() => {}
                 Target::Runtime(op) => {
                     return Err(Diagnostic::unsupported(format!(

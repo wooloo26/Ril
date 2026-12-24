@@ -26,13 +26,13 @@ pub(crate) fn optimize(program: &mut Program) {
     propagate_interprocedural_return_small_int(program);
 }
 
-fn function_returns_small_int(func: &Function) -> bool {
+fn normal_reachable_blocks(func: &Function) -> Vec<BlockId> {
     if func.blocks.is_empty() {
-        return false;
+        return Vec::new();
     }
     let mut visited = vec![false; func.blocks.len()];
     let mut stack = vec![BlockId(0)];
-    let mut saw_ret = false;
+    let mut out = Vec::new();
     while let Some(bid) = stack.pop() {
         let Some(slot) = visited.get_mut(bid.0) else {
             continue;
@@ -41,23 +41,33 @@ fn function_returns_small_int(func: &Function) -> bool {
             continue;
         }
         *slot = true;
+        out.push(bid);
         let Some(block) = func.blocks.get(bid.0) else {
             continue;
         };
         match &block.terminator {
-            Some(Terminator::Return(reg)) => {
-                saw_ret = true;
-                if func.reg_types.get(reg.0) != Some(&MirTy::SmallInt) {
-                    return false;
-                }
-            }
             Some(Terminator::Jump(target, _)) => stack.push(*target),
             Some(Terminator::Branch { yes, no, .. }) => {
                 stack.push(*yes);
                 stack.push(*no);
             }
             Some(Terminator::Invoke { normal, .. }) => stack.push(*normal),
-            Some(Terminator::Unreachable) | None => {}
+            Some(Terminator::Return(_) | Terminator::Unreachable) | None => {}
+        }
+    }
+    out
+}
+
+fn function_returns_small_int(func: &Function) -> bool {
+    let mut saw_ret = false;
+    for bid in normal_reachable_blocks(func) {
+        if let Some(block) = func.blocks.get(bid.0)
+            && let Some(Terminator::Return(reg)) = &block.terminator
+        {
+            saw_ret = true;
+            if func.reg_types.get(reg.0) != Some(&MirTy::SmallInt) {
+                return false;
+            }
         }
     }
     saw_ret
@@ -229,7 +239,9 @@ pub(crate) fn unbox_f64_functions(program: &mut Program) {
     }
 
     let mut ineligible: BTreeSet<usize> = BTreeSet::new();
-    ineligible.insert(program.entry.0);
+    if program.exports.is_empty() || !program.target.is_c() {
+        ineligible.insert(program.entry.0);
+    }
     if !program.target.is_c() {
         for exp in &program.exports {
             ineligible.insert(exp.function.0);
@@ -308,10 +320,10 @@ pub(crate) fn unbox_f64_functions(program: &mut Program) {
                 continue;
             }
             let boxed = compute_boxed_f64_regs(func);
-            let order = func.rpo();
+            let normal_blocks = normal_reachable_blocks(func);
             let mut has_return = false;
             let mut all_f64 = true;
-            for &bid in &order {
+            for &bid in &normal_blocks {
                 if let Some(block) = func.blocks.get(bid.0)
                     && let Some(Terminator::Return(r)) = &block.terminator
                 {
@@ -330,6 +342,8 @@ pub(crate) fn unbox_f64_functions(program: &mut Program) {
         for fid in unbox_returns {
             if let Some(func) = program.functions.get_mut(fid) {
                 func.ret_f64 = true;
+                let normal_set: BTreeSet<BlockId> =
+                    normal_reachable_blocks(func).into_iter().collect();
                 let order = func.rpo();
                 for bid in order {
                     let ret_reg = func.blocks.get(bid.0).and_then(|b| match b.terminator {
@@ -342,8 +356,13 @@ pub(crate) fn unbox_f64_functions(program: &mut Program) {
                         let raw = Register(func.registers);
                         func.registers += 1;
                         func.reg_types.push(MirTy::RawF64);
+                        let inst = if normal_set.contains(&bid) {
+                            Instruction::UnboxF64(r)
+                        } else {
+                            Instruction::FloatConst(0)
+                        };
                         if let Some(block) = func.blocks.get_mut(bid.0) {
-                            block.instructions.push((raw, Instruction::UnboxF64(r)));
+                            block.instructions.push((raw, inst));
                             block.terminator = Some(Terminator::Return(raw));
                         }
                     }

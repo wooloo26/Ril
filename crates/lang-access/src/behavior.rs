@@ -270,6 +270,9 @@ impl BKind {
 #[derive(Clone, Debug)]
 enum ForbidTarget {
     Owner(Owner),
+    /// Allows arena-replaceable `BKind::GcAlloc` (for `--target c --unit lib` exports backed by a
+    /// wrapper-supplied stack scratch arena) while still rejecting real `BKind::Gc`.
+    OwnerAllowArena(Owner),
     OpaqueMissing,
 }
 

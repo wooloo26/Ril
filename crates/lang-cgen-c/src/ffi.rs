@@ -39,7 +39,7 @@ pub(crate) fn c_wrapper_returns_f64(ffn: &ForeignFn) -> bool {
     matches!(ffn.result, FfiSchema::F64 { .. })
 }
 
-fn sanitize_ident(raw: &str) -> String {
+pub(crate) fn sanitize_ident(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -54,7 +54,7 @@ fn sanitize_ident(raw: &str) -> String {
     out
 }
 
-fn int_c_type(min: Option<i64>, max: Option<i64>) -> (&'static str, &'static str) {
+pub(crate) fn int_c_type(min: Option<i64>, max: Option<i64>) -> (&'static str, &'static str) {
     match (min, max) {
         (Some(0), Some(255)) => ("uint8_t", "u8"),
         (Some(-128), Some(127)) => ("int8_t", "i8"),
@@ -67,7 +67,7 @@ fn int_c_type(min: Option<i64>, max: Option<i64>) -> (&'static str, &'static str
 }
 
 /// Returns `true` if a `Sys::Buffer<T>` element type is stored as raw C values (untagged) in memory.
-fn buffer_elem_is_raw_c(schema: &FfiSchema) -> bool {
+pub(crate) fn buffer_elem_is_raw_c(schema: &FfiSchema) -> bool {
     match schema {
         FfiSchema::F64 { .. } => true,
         FfiSchema::Int { min, max, .. } => {
@@ -152,29 +152,40 @@ fn schema_needs_validation(schema: &FfiSchema) -> bool {
     }
 }
 
-/// Tracks ordered C typedef definitions required by one or more `decl c` signatures.
+/// Tracks ordered C typedef definitions required by one or more C ABI signatures.
 #[derive(Default)]
-struct CTypeRegistry {
+pub(crate) struct CTypeRegistry {
     defined: BTreeSet<String>,
-    defs: Vec<(String, String)>,
+    pub(crate) defs: Vec<(String, String)>,
 }
 
 impl CTypeRegistry {
-    fn register_def(&mut self, name: String, def: String) {
+    pub(crate) fn register_def(&mut self, name: String, def: String) {
         if self.defined.insert(name.clone()) {
-            self.defs.push((name, def));
+            let guard = format!("RIL_TYPEDEF_{}", name.to_ascii_uppercase());
+            let guarded = format!("#ifndef {guard}\n#define {guard}\n{def}\n#endif");
+            self.defs.push((name, guarded));
         }
     }
 
-    fn type_suffix(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
+    pub(crate) fn type_suffix(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
         Ok(match schema {
             FfiSchema::Unit => "unit".to_owned(),
             FfiSchema::Bool => "bool".to_owned(),
             FfiSchema::Int { min, max, .. } => int_c_type(*min, *max).1.to_owned(),
             FfiSchema::F64 { .. } => "f64".to_owned(),
             FfiSchema::Handle { .. } => "handle".to_owned(),
-            FfiSchema::Record { name, fields, .. } => {
-                format!("rec_{}", stable_record_tag(name.as_deref(), fields))
+            FfiSchema::Record {
+                name,
+                fields,
+                sealed,
+                ..
+            } => {
+                if *sealed {
+                    format!("opaque_{}", stable_record_tag(name.as_deref(), fields))
+                } else {
+                    format!("rec_{}", stable_record_tag(name.as_deref(), fields))
+                }
             }
             FfiSchema::Sum { name, .. } => format!("tag_{}", sanitize_ident(name)),
             FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => {
@@ -188,14 +199,14 @@ impl CTypeRegistry {
             } => format!("res_{}", self.type_suffix(ok)?),
             other => {
                 return Err(Diagnostic::unsupported(format!(
-                    "unsupported FFI schema `{other:?}` in `decl c`"
+                    "unsupported FFI schema `{other:?}` in C11 ABI"
                 )));
             }
         })
     }
 
     /// Ensures C typedefs exist for `schema` and returns its C value type name.
-    fn value_c_type(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
+    pub(crate) fn value_c_type(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
         match schema {
             FfiSchema::Unit => Ok("uint8_t".to_owned()),
             FfiSchema::Bool => Ok("bool".to_owned()),
@@ -217,7 +228,22 @@ impl CTypeRegistry {
                 self.register_def(name.clone(), def);
                 Ok(name)
             }
-            FfiSchema::Record { name, fields, .. } => {
+            FfiSchema::Record {
+                name,
+                fields,
+                sealed,
+                ..
+            } => {
+                if *sealed {
+                    let op_name =
+                        format!("RilOpaque_{}", stable_record_tag(name.as_deref(), fields));
+                    let byte_size = fields.len().max(1) * 8;
+                    let def = format!(
+                        "typedef struct {op_name} {{\n    _Alignas(8) uint8_t _opaque[{byte_size}];\n}} {op_name};"
+                    );
+                    self.register_def(op_name.clone(), def);
+                    return Ok(op_name);
+                }
                 let rec_name = format!("RilRec_{}", stable_record_tag(name.as_deref(), fields));
                 if !self.defined.contains(&rec_name) {
                     let mut body = format!("typedef struct {rec_name} {{\n");
@@ -285,7 +311,7 @@ impl CTypeRegistry {
         }
     }
 
-    fn mut_slice_c_type(&mut self, elem: &FfiSchema) -> Result<String, Diagnostic> {
+    pub(crate) fn mut_slice_c_type(&mut self, elem: &FfiSchema) -> Result<String, Diagnostic> {
         let elem_ty = self.value_c_type(elem)?;
         let suf = self.type_suffix(elem)?;
         let name = format!("RilMutSlice_{suf}");
@@ -295,7 +321,11 @@ impl CTypeRegistry {
         Ok(name)
     }
 
-    fn param_c_type(&mut self, mode: FfiMode, schema: &FfiSchema) -> Result<String, Diagnostic> {
+    pub(crate) fn param_c_type(
+        &mut self,
+        mode: FfiMode,
+        schema: &FfiSchema,
+    ) -> Result<String, Diagnostic> {
         match schema {
             FfiSchema::Buffer { elem }
             | FfiSchema::Array {
@@ -321,7 +351,7 @@ impl CTypeRegistry {
         }
     }
 
-    fn return_c_type(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
+    pub(crate) fn return_c_type(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
         match schema {
             FfiSchema::Unit => Ok("void".to_owned()),
             _ => self.value_c_type(schema),
@@ -329,9 +359,10 @@ impl CTypeRegistry {
     }
 }
 
-const COMMON_DECL_PRELUDE: &str = r#"#ifndef RIL_DECL_COMMON_H
+pub(crate) const COMMON_DECL_PRELUDE: &str = r#"#ifndef RIL_DECL_COMMON_H
 #define RIL_DECL_COMMON_H
 
+#include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -612,6 +643,14 @@ static inline uint64_t ril_f64_to_u64(double d) {
 static inline double ril_u64_to_f64(uint64_t bits) {
     double d = 0.0;
     memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+
+static inline double ril_unbox_f64(uint64_t val) {
+    double d = 0.0;
+    if (val != 0 && (val & 7u) == 0) {
+        memcpy(&d, (const uint8_t *)(uintptr_t)val + 16u, sizeof(double));
+    }
     return d;
 }
 
@@ -1150,14 +1189,7 @@ fn emit_ril_to_c(
             if is_raw_f64 {
                 let _ = writeln!(out, "{indent}{dst_var} = ({src_expr});");
             } else {
-                let _ = writeln!(out, "{indent}{{");
-                let _ = writeln!(out, "{indent}    double _fd_{depth} = 0.0;");
-                let _ = writeln!(
-                    out,
-                    "{indent}    if (({src_expr}) != 0 && (({src_expr}) & 7u) == 0) memcpy(&_fd_{depth}, (const uint8_t *)(uintptr_t)({src_expr}) + 16u, sizeof(double));"
-                );
-                let _ = writeln!(out, "{indent}    {dst_var} = _fd_{depth};");
-                let _ = writeln!(out, "{indent}}}");
+                let _ = writeln!(out, "{indent}{dst_var} = ril_unbox_f64({src_expr});");
             }
         }
         FfiSchema::Handle { .. } => {

@@ -82,6 +82,7 @@ fn lower_impl(
         type_where_owner: HashMap::new(),
         decl_fns: HashMap::new(),
         target,
+        target_triple: None,
         entry,
         prelude: ScopeId(0),
         resources: HashMap::new(),
@@ -411,14 +412,17 @@ impl Program {
                         .map(|seg| seg.value.as_str())
                         .collect::<Vec<_>>()
                         .join("/");
-                    if !self.target.matches_decl_target(&target_path) {
+                    // Unknown `decl` target names fail eagerly; known cross-target `decl`
+                    // blocks defer `E0911` to `lang-ty` on live branches after `meta if`
+                    // pruning so multi-target packages can co-locate `decl` blocks.
+                    if !matches!(
+                        target_path.as_str(),
+                        "c" | "js" | "js/node" | "js/browser" | "py"
+                    ) {
                         errors.push(Diagnostic::error(
                             Code::E0911,
                             target_span,
-                            format!(
-                                "decl target '{target_path}' is incompatible with active target '{}'",
-                                self.target
-                            ),
+                            format!("unknown decl target '{target_path}'"),
                         ));
                     }
                     let namespace = self.child(scope, vis, false);

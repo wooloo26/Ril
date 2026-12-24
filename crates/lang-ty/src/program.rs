@@ -757,6 +757,14 @@ impl TypedProgram {
         self.flat_layout_info(ty).map(|opt| opt.is_some())
     }
 
+    /// Returns `Some(true)` if `ty` (including a record literal with inline `var`/`mut` flat fields,
+    /// such as a nominal constructor's payload) can be allocated inline inside `Sys::Arena`.
+    pub fn is_flat_arena_layout(&self, ty: &Ty) -> Option<bool> {
+        let mut active = Vec::new();
+        self.flat_layout_info_inner_nominal_rep(ty, &mut active)
+            .map(|opt| opt.is_some())
+    }
+
     fn int_refinement_fits_machine_width(refs: &[crate::TypeRefinement]) -> Option<(u64, u64)> {
         let mut lo = i128::MIN;
         let mut hi = i128::MAX;

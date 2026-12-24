@@ -1278,15 +1278,42 @@ impl Checker<'_> {
     }
 
     fn check_decl_fn_item(&mut self, env: &mut Env, target_name: &str, item: StmtId) {
+        #[derive(Clone, Copy)]
+        struct DeclTargetCaps {
+            is_c: bool,
+            allows_async: bool,
+            allows_shared_mut: bool,
+            allows_callables: bool,
+        }
+        let caps = match target_name {
+            "c" => DeclTargetCaps {
+                is_c: true,
+                allows_async: false,
+                allows_shared_mut: false,
+                allows_callables: false,
+            },
+            "py" => DeclTargetCaps {
+                is_c: false,
+                allows_async: true,
+                allows_shared_mut: false,
+                allows_callables: true,
+            },
+            _ => DeclTargetCaps {
+                is_c: false,
+                allows_async: true,
+                allows_shared_mut: true,
+                allows_callables: true,
+            },
+        };
         let node = self.ast(env.ctx.file).stmt(item);
         let StmtKind::Function(fun) = &node.value.kind else {
             return;
         };
         let sig = &fun.signature;
         let obl = &sig.obligations;
-        let is_c_decl = target_name == "c";
+        let is_c_decl = caps.is_c;
 
-        // 1. Only `@io` and (for non-C targets) `@Ffi::Async` are allowed as positive effects.
+        // 1. Only `@io` and (for targets supporting async) `@Ffi::Async` are allowed as positive effects.
         let mut has_io = false;
         let mut has_async = false;
         for eff in &obl.effects {
@@ -1297,11 +1324,11 @@ impl Checker<'_> {
                 .resolve(eff.span)
                 .is_some_and(|id| self.hir.is_ffi_async_effect(id))
             {
-                if is_c_decl {
+                if !caps.allows_async {
                     self.error(
                         Code::E0620,
                         eff.span,
-                        "decl c function forbids '@Ffi::Async'",
+                        format!("decl {target_name} function forbids '@Ffi::Async'"),
                     );
                 } else {
                     has_async = true;
@@ -1322,7 +1349,7 @@ impl Checker<'_> {
             );
         }
 
-        // 2. Forbid `via`, `infer`, `&up(...)`, `&capture`, `^mut` on `decl c`, and `ref`/`mut` on `@Ffi::Async`.
+        // 2. Forbid `via`, `infer`, `&up(...)`, `&capture`, `^mut` where unsupported, and `ref`/`mut` on `@Ffi::Async`.
         for clause in &obl.state {
             if matches!(
                 clause.kind,
@@ -1333,11 +1360,11 @@ impl Checker<'_> {
                     clause.span,
                     "capture and '&up' clauses are prohibited on decl functions",
                 );
-            } else if is_c_decl && clause.kind == syntax::StateKind::Share {
+            } else if !caps.allows_shared_mut && clause.kind == syntax::StateKind::Share {
                 self.error(
                     Code::E0538,
                     clause.span,
-                    "decl c function forbids '&^mut' shared retention",
+                    format!("decl {target_name} function forbids '&^mut' shared retention"),
                 );
             }
         }
@@ -1348,11 +1375,11 @@ impl Checker<'_> {
                 "'infer' return mode is prohibited on decl functions",
             );
         }
-        if is_c_decl && sig.result_mode == Mode::Shared {
+        if !caps.allows_shared_mut && sig.result_mode == Mode::Shared {
             self.error(
                 Code::E0546,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
-                "decl c function forbids '^mut' shared return mode",
+                format!("decl {target_name} function forbids '^mut' shared return mode"),
             );
         }
         if has_async && matches!(sig.result_mode, Mode::Ref | Mode::Shared) {
@@ -1370,11 +1397,11 @@ impl Checker<'_> {
                     "'via' parameter mode is prohibited on decl functions",
                 );
             }
-            if is_c_decl && param.mode == Mode::Shared {
+            if !caps.allows_shared_mut && param.mode == Mode::Shared {
                 self.error(
                     Code::E0401,
                     param.mode_span.unwrap_or(fun.name.span),
-                    "decl c function forbids '^mut' shared parameters",
+                    format!("decl {target_name} function forbids '^mut' shared parameters"),
                 );
             }
             if has_async && matches!(param.mode, Mode::Ref | Mode::Mut) {
@@ -1433,11 +1460,11 @@ impl Checker<'_> {
                     .get(idx)
                     .and_then(|p| p.name.as_ref().map(|n| n.span))
                     .unwrap_or(fun.name.span);
-                if is_c_decl && has_any_callable(&param.ty) {
+                if !caps.allows_callables && has_any_callable(&param.ty) {
                     self.error(
                         Code::E0301,
                         param_span,
-                        "decl c does not support callable/closure parameters",
+                        format!("decl {target_name} does not support callable/closure parameters"),
                     );
                 } else if has_ctl_ty(&param.ty) {
                     self.error(
@@ -1446,7 +1473,9 @@ impl Checker<'_> {
                         "ctl(...) continuations cannot cross a decl FFI boundary",
                     );
                 }
-                if !is_c_decl && let Ty::Callable(cb) = self.normalize(&param.ty) {
+                if caps.allows_callables
+                    && let Ty::Callable(cb) = self.normalize(&param.ty)
+                {
                     if cb.open_effects && !cb.direct_open_effects {
                         self.error(
                             Code::E0547,
@@ -1467,11 +1496,11 @@ impl Checker<'_> {
                     }
                 }
             }
-            if is_c_decl && has_any_callable(&callable.result) {
+            if !caps.allows_callables && has_any_callable(&callable.result) {
                 self.error(
                     Code::E0301,
                     sig.arrow_span,
-                    "decl c does not support returning callables/closures",
+                    format!("decl {target_name} does not support returning callables/closures"),
                 );
             } else if has_ctl_ty(&callable.result) {
                 self.error(

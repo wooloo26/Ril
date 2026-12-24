@@ -83,6 +83,7 @@ pub struct CTargetConfig {
     pub emit_bin: Option<bool>,
     pub emit_header: Option<bool>,
     pub inline_runtime: Option<bool>,
+    pub freestanding: Option<bool>,
 }
 
 /// Parsed subset of a `ril.toml` package or repository manifest.
@@ -418,6 +419,15 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         "inline_runtime" | "inlineRuntime" => match value {
                             "true" => entry.inline_runtime = Some(true),
                             "false" => entry.inline_runtime = Some(false),
+                            _ => {
+                                return Err(format!(
+                                    "ril.toml:{line_no}: expected boolean for `{key}`"
+                                ));
+                            }
+                        },
+                        "freestanding" => match value {
+                            "true" => entry.freestanding = Some(true),
+                            "false" => entry.freestanding = Some(false),
                             _ => {
                                 return Err(format!(
                                     "ril.toml:{line_no}: expected boolean for `{key}`"

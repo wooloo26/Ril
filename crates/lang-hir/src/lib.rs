@@ -455,6 +455,7 @@ pub struct Program {
     type_where_owner: HashMap<DefinitionId, DefinitionId>,
     decl_fns: HashMap<DefinitionId, DeclFnInfo>,
     pub target: CompileTarget,
+    pub target_triple: Option<String>,
     pub entry: FileId,
     prelude: ScopeId,
     resources: HashMap<Span, Arc<[u8]>>,
@@ -944,6 +945,11 @@ impl Program {
 
     pub fn ast_for(&self, defining: DefinitionId) -> &Ast {
         &self.file(self.definition(defining).name.span.file).ast
+    }
+
+    pub fn primitive_module_of(&self, id: DefinitionId) -> Option<&'static str> {
+        let def = self.definition(id);
+        self.scope(def.scope).primitive_module
     }
 
     fn scope(&self, id: ScopeId) -> &Scope {

@@ -119,6 +119,7 @@ pub struct VirtualPackage {
     pub allow_resources: bool,
     pub target: CompileTarget,
     pub runtime: RuntimeProfile,
+    pub triple: Option<String>,
 }
 
 impl VirtualPackage {
@@ -137,6 +138,7 @@ impl VirtualPackage {
             allow_resources: true,
             target: CompileTarget::Native,
             runtime: RuntimeProfile::Gc,
+            triple: None,
         }
     }
 

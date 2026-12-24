@@ -103,6 +103,7 @@ pub enum FfiSchema {
         name: Option<String>,
         fields: Vec<FfiField>,
         acyclic: bool,
+        sealed: bool,
     },
     Sum {
         name: String,

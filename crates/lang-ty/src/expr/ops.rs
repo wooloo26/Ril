@@ -11,6 +11,44 @@ use crate::{
 };
 
 impl Checker<'_> {
+    pub(in crate::expr) fn check_target_availability(
+        &mut self,
+        env: &Env,
+        id: DefinitionId,
+        span: Span,
+    ) {
+        if env.flags.shadow || self.hir.is_stdlib_file(env.ctx.file) {
+            return;
+        }
+        if let Some(info) = self.hir.decl_info(id)
+            && !self.hir.target.matches_decl_target(&info.target)
+        {
+            let target_path = info.target.clone();
+            let active = self.hir.target;
+            self.error(
+                Code::E0911,
+                span,
+                format!(
+                    "decl target '{target_path}' is incompatible with active target '{active}'"
+                ),
+            );
+            return;
+        }
+        if let Some(mod_name) = self.hir.primitive_module_of(id) {
+            let def = self.hir.definition(id);
+            let cap = lang_hir::public_std_target_capability(mod_name, &def.name.value);
+            if !self.hir.target.supports(cap) {
+                let name = def.name.value.clone();
+                let active = self.hir.target;
+                self.error(
+                    Code::E0911,
+                    span,
+                    format!("'{mod_name}::{name}' is unavailable on target '{active}'"),
+                );
+            }
+        }
+    }
+
     pub(super) fn path_expr(
         &mut self,
         env: &mut Env,
@@ -19,6 +57,7 @@ impl Checker<'_> {
         called: bool,
     ) -> Ty {
         if let Some(id) = self.resolve(path.span) {
+            self.check_target_availability(env, id, path.span);
             let def = self.hir.definition(id);
             if self.hir.is_erased_index(id) {
                 if env.ctx.phase == Phase::Runtime && !env.flags.shadow {

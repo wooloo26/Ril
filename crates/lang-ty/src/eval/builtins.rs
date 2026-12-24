@@ -353,8 +353,18 @@ impl Checker<'_> {
     ) -> Eval {
         use Intrinsic::*;
         match (intrinsic, args.as_slice()) {
-            (PlatformTargetOs, []) => Ok(Value::Str(self.hir.target.platform_os().to_owned())),
-            (PlatformTargetArch, []) => Ok(Value::Str(self.hir.target.platform_arch().to_owned())),
+            (PlatformTargetOs, []) => Ok(Value::Str(
+                self.hir
+                    .target
+                    .platform_os_for(self.hir.target_triple.as_deref())
+                    .to_owned(),
+            )),
+            (PlatformTargetArch, []) => Ok(Value::Str(
+                self.hir
+                    .target
+                    .platform_arch_for(self.hir.target_triple.as_deref())
+                    .to_owned(),
+            )),
             (PlatformTargetName, []) => Ok(Value::Str(self.hir.target.as_str().to_owned())),
             (PlatformTargetOs | PlatformTargetArch | PlatformTargetName, _) => Err(nonstatic(span)),
             (CompileErrorCode, [Value::Str(code), Value::Str(message)]) => {

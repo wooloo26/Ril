@@ -827,7 +827,7 @@ impl<'a> Builder<'_, 'a> {
                 .typed
                 .types
                 .get(&span)
-                .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
+                .and_then(|t| self.global.typed.is_flat_arena_layout(&self.concrete(t)))
                 == Some(true);
         Ok(self.build_record_in(provided, &f64_fields, use_arena))
     }

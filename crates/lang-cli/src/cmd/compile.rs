@@ -24,12 +24,16 @@ pub(crate) struct BuildArgs {
     pub(crate) target: Option<String>,
     #[arg(long, value_name = "gc|nogc")]
     pub(crate) runtime: Option<String>,
+    #[arg(long, value_name = "TRIPLE")]
+    pub(crate) triple: Option<String>,
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_name = "DIR")]
     pub(crate) out_dir: Option<PathBuf>,
     #[arg(long)]
     pub(crate) emit_bin: bool,
+    #[arg(long)]
+    pub(crate) emit_obj: bool,
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,
     #[arg(long)]
@@ -38,6 +42,8 @@ pub(crate) struct BuildArgs {
     pub(crate) no_emit_dts: bool,
     #[arg(long)]
     pub(crate) inline_runtime: bool,
+    #[arg(long)]
+    pub(crate) freestanding: bool,
     #[arg(long)]
     pub(crate) no_emit: bool,
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
@@ -137,6 +143,10 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         if let Some(rt) = runtime_override {
             package.runtime = rt;
         }
+        if let Some(ref triple) = args.triple {
+            lang_source::target::parse_triple_os_arch(triple)?;
+            package.triple = Some(triple.clone());
+        }
         package.target.validate_runtime(package.runtime)?;
         let t_load = t0.elapsed();
         let t1 = Instant::now();
@@ -169,6 +179,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 is_executable: package.unit != Unit::Lib,
                 emit_header: manifest_cfg.emit_header.unwrap_or(true),
                 inline_runtime: args.inline_runtime || manifest_cfg.inline_runtime.unwrap_or(false),
+                freestanding: args.freestanding || manifest_cfg.freestanding.unwrap_or(false),
                 module_stem,
             };
             let source_dir = if args.path.is_file() {
@@ -323,8 +334,37 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        if let Err(diags) = compiler.compile_aot_with_cgus(&package, &output, &args.link, args.cgus)
-        {
+        if args.emit_obj {
+            let obj_out = args
+                .output
+                .clone()
+                .unwrap_or_else(|| args.path.with_extension("o"));
+            if same_file(&args.path, &obj_out) {
+                return Err("output would overwrite the source file".into());
+            }
+            match compiler.compile_object(&package) {
+                Ok(bytes) => {
+                    std::fs::write(&obj_out, &*bytes)
+                        .map_err(|err| format!("{}: {err}", obj_out.display()))?;
+                }
+                Err(diags) => {
+                    return render_compile_errors(
+                        &diags,
+                        &compiler,
+                        &package,
+                        MessageFormat::Human,
+                    );
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let Err(diags) = compiler.compile_aot_with_cgus_and_cc(
+            &package,
+            &output,
+            &args.link,
+            args.cgus,
+            args.cc.as_deref(),
+        ) {
             return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
         }
         if args.timings {

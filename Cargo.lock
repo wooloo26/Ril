@@ -556,6 +556,7 @@ dependencies = [
  "lang-rt",
  "lang-source",
  "sha2",
+ "target-lexicon",
 ]
 
 [[package]]

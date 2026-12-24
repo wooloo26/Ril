@@ -27,6 +27,8 @@ pub struct CEmitOptions {
     pub emit_header: bool,
     /// Inline `ril_nogc_rt.h` directly inside the emitted `.c` file instead of `#include "ril_nogc_rt.h"`.
     pub inline_runtime: bool,
+    /// Emit bare-metal freestanding C11 (`#define RIL_FREESTANDING 1`, zero OS headers/libc).
+    pub freestanding: bool,
     /// Base module/package stem used for C header include guards and exported symbol prefixes.
     pub module_stem: String,
 }
@@ -37,6 +39,7 @@ impl Default for CEmitOptions {
             is_executable: true,
             emit_header: true,
             inline_runtime: false,
+            freestanding: false,
             module_stem: "ril_module".to_owned(),
         }
     }
@@ -57,7 +60,7 @@ pub struct COutput {
 
 /// Validates and lowers a zero-GC MIR `Program` into portable C11 source and headers.
 pub fn emit(program: &mir::Program, options: &CEmitOptions) -> Result<COutput, Diagnostic> {
-    let reachable = validate::validate_program(program)?;
+    let reachable = validate::validate_program(program, options.freestanding)?;
     let decl_headers = ffi::emit_decl_headers(program)?;
     let (c_source, header) = emit::emit_program(program, &reachable, &decl_headers, options)?;
     let runtime_header = if options.inline_runtime {

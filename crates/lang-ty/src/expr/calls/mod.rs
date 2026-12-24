@@ -627,6 +627,7 @@ impl Checker<'_> {
                     return ResolvedCallee::EarlyReturn(Ty::Unknown);
                 }
                 DefinitionKind::Function => {
+                    self.check_target_availability(env, id, callee.span);
                     let is_stdlib = self.hir.is_stdlib_file(def.name.span.file);
                     if !env.flags.shadow && self.is_meta_fn(id) && env.ctx.phase == Phase::Runtime {
                         self.emit_missing_meta_prefix_error(callee.span, span);

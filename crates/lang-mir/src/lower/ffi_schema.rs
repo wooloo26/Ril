@@ -461,6 +461,7 @@ impl Lowering<'_> {
                     name: None,
                     fields: ffi_fields,
                     acyclic,
+                    sealed: false,
                 }
             }
             Ty::Callable(sig) => {
@@ -572,9 +573,22 @@ impl Lowering<'_> {
                             if self.layout_is_ffi_handle(&layout, &mut HashSet::new()) {
                                 FfiSchema::Handle { name }
                             } else {
+                                let is_sealed = adt.is_sealed()
+                                    || self
+                                        .typed
+                                        .adts
+                                        .field_visibilities
+                                        .get(&def_id)
+                                        .is_some_and(|m| m.values().any(|v| v.is_sealed()));
                                 let mut inner = self.lower_ffi_schema(&layout, false, active);
-                                if let FfiSchema::Record { name: rec_name, .. } = &mut inner {
+                                if let FfiSchema::Record {
+                                    name: rec_name,
+                                    sealed,
+                                    ..
+                                } = &mut inner
+                                {
                                     *rec_name = Some(name);
+                                    *sealed = is_sealed;
                                 }
                                 inner
                             }

@@ -166,11 +166,17 @@ impl<'a> Collector<'a> {
             self.collect_nogc_entry_fns(file.id, &file.ast.items, &mut has_main, &mut pub_fns);
         }
         if !has_main {
+            let is_c = self.program.hir.target.is_c();
             for (def_id, span, name) in pub_fns {
+                let target = if is_c && self.is_c_lib_flat_composite_return(def_id) {
+                    super::ForbidTarget::OwnerAllowArena(Owner::Fn(def_id))
+                } else {
+                    super::ForbidTarget::Owner(Owner::Fn(def_id))
+                };
                 self.forbid_checks.push(super::ForbidCheck {
                     span,
                     behavior: lang_syntax::syntax::ForbiddenBehavior::Gc,
-                    target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
+                    target,
                     message: format!(
                         "public function `{name}` may allocate on the GC heap in a `runtime = \"nogc\"` library package"
                     ),
@@ -178,6 +184,13 @@ impl<'a> Collector<'a> {
                 });
             }
         }
+    }
+
+    fn is_c_lib_flat_composite_return(&self, def_id: DefinitionId) -> bool {
+        self.program.callables.get(&def_id).is_some_and(|call| {
+            self.program.is_flat_nogc_layout(&call.result) == Some(true)
+                && !self.program.is_immediate_nogc_scalar(&call.result)
+        })
     }
 
     fn collect_nogc_entry_fns(
@@ -1373,7 +1386,7 @@ impl<'a> Collector<'a> {
                     .program
                     .types
                     .get(&span)
-                    .and_then(|t| self.program.is_flat_nogc_layout(t))
+                    .and_then(|t| self.program.is_flat_arena_layout(t))
                 {
                     Some(true) | None => {
                         self.seed_gc_alloc(

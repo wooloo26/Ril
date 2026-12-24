@@ -535,3 +535,67 @@ console.log(`ok=${ok} blocked=${blocked}`);
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "ok=42 blocked=true");
 }
+
+#[test]
+fn multi_target_meta_if_prunes_inactive_decls_and_os_host_on_js_browser() {
+    let source = r#"
+use std/fs
+use std/io
+use std/platform
+
+decl NativeMod: c {
+    fn c_magic(x |> I32) @no(io) -> |> I32
+}
+
+decl WebMod: js/browser {
+    fn web_magic(x |> I32) @io -> |> I32
+    fn web_fallback() @io -> str
+}
+
+fn read_or_fallback() @io -> str {
+    meta if Platform::HAS_OS_HOST {
+        match Fs::with_host(\ -> Fs::read_text("unused.txt")) {
+            Ok(s) -> s
+            Err(_) -> "err"
+        }
+    } else {
+        WebMod::web_fallback()
+    }
+}
+
+fn compute(x |> I32) @io -> |> I32 {
+    meta if Platform::IS_C_FAMILY {
+        NativeMod::c_magic(x)
+    } else {
+        WebMod::web_magic(x)
+    }
+}
+
+fn main() @io -> () {
+    Io::with_output_host(\ -> {
+        let v = compute(19)
+        let msg = read_or_fallback()
+        Io::println("{v}:{msg}:{Platform::IS_JS}:{Platform::HAS_ASYNC_HOST}")
+    })
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsBrowser, Unit::Bin, "shared.ril")
+        .unwrap_or_else(|diags| panic!("multi-target js/browser compile failed: {diags:#?}"));
+    // Only WebMod should appear in emitted contracts (NativeMod was pruned).
+    assert_eq!(out.ffi_contracts.len(), 1);
+    assert!(out.ffi_contracts[0].1.contains("WebModContract"));
+    assert!(!out.ffi_contracts[0].1.contains("NativeMod"));
+    assert!(!out.js.contains("c_magic"));
+
+    let host_js = r#"
+export function web_magic(x) {
+  return x + 23;
+}
+export function web_fallback() {
+  return "no_os_host";
+}
+"#;
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[("shared.ffi.js", host_js)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "42:no_os_host:true:true");
+}

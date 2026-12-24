@@ -220,6 +220,17 @@ impl Compiler {
         links: &[PathBuf],
         cgu_count: usize,
     ) -> Result<()> {
+        self.compile_aot_with_cgus_and_cc(package, output, links, cgu_count, None)
+    }
+
+    pub fn compile_aot_with_cgus_and_cc(
+        &self,
+        package: &VirtualPackage,
+        output: &Path,
+        links: &[PathBuf],
+        cgu_count: usize,
+        cc_override: Option<&str>,
+    ) -> Result<()> {
         let mut links = links
             .iter()
             .map(|path| {
@@ -229,8 +240,10 @@ impl Compiler {
             .collect::<Result<Vec<_>>>()?;
         let compiled = self.lower_arc(package)?;
         let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
+        let triple = package.triple.as_deref();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) = compile_native_decl_c_objects(package, &compiled, use_nogc)?;
+            let (tmp, extra_objs) =
+                compile_native_decl_c_objects(package, &compiled, use_nogc, triple, cc_override)?;
             links.extend(extra_objs);
             Some(tmp)
         } else {
@@ -238,10 +251,17 @@ impl Compiler {
         };
         if cgu_count <= 1 {
             let object = self.compile_object(package)?;
-            link_objects(std::slice::from_ref(&*object), &links, output, use_nogc)
+            link_objects(
+                std::slice::from_ref(&*object),
+                &links,
+                output,
+                use_nogc,
+                triple,
+                cc_override,
+            )
         } else {
             let objects = self.compile_objects(package, cgu_count)?;
-            link_objects(&objects, &links, output, use_nogc)
+            link_objects(&objects, &links, output, use_nogc, triple, cc_override)
         }
     }
 
@@ -350,12 +370,62 @@ impl Compiler {
     }
 }
 
+fn resolve_cross_cc(
+    triple: Option<&str>,
+    cc_override: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    if let Some(explicit) = cc_override {
+        return Some((explicit.to_owned(), Vec::new()));
+    }
+    if let Some(env_cc) = std::env::var_os("CC").and_then(|v| v.into_string().ok()) {
+        return Some((env_cc, Vec::new()));
+    }
+    if let Some(t) = triple {
+        let candidates: &[&str] = match t {
+            "aarch64-unknown-linux-gnu" => {
+                &["aarch64-linux-gnu-gcc", "aarch64-unknown-linux-gnu-gcc"]
+            }
+            "aarch64-unknown-linux-musl" => {
+                &["aarch64-linux-musl-gcc", "aarch64-unknown-linux-musl-gcc"]
+            }
+            "riscv64gc-unknown-linux-gnu" | "riscv64-unknown-linux-gnu" => {
+                &["riscv64-linux-gnu-gcc", "riscv64-unknown-linux-gnu-gcc"]
+            }
+            "x86_64-unknown-linux-musl" => &["x86_64-linux-musl-gcc", "musl-gcc"],
+            _ => &[],
+        };
+        for cand in candidates {
+            if Command::new(cand)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return Some(((*cand).to_owned(), Vec::new()));
+            }
+        }
+        if Command::new("clang")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Some(("clang".to_owned(), vec![format!("--target={t}")]));
+        }
+    }
+    crate::c::find_c_compiler(None).map(|cc| (cc, Vec::new()))
+}
+
 fn compile_native_decl_c_objects(
     package: &VirtualPackage,
     compiled: &mir::Program,
     use_nogc: bool,
+    triple: Option<&str>,
+    cc_override: Option<&str>,
 ) -> Result<(tempfile::TempDir, Vec<PathBuf>)> {
-    let Some(cc) = crate::c::find_c_compiler(None) else {
+    let Some((cc, cc_extra_args)) = resolve_cross_cc(triple, cc_override) else {
         return Err(failure(
             "a C11 compiler (`cc`, `gcc`, or `clang`) is required to compile `decl c` bindings",
         ));
@@ -393,6 +463,12 @@ fn compile_native_decl_c_objects(
             search_dirs.push(p.to_path_buf());
         }
     }
+    let mut needed_stems: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (name, _) in &decl_headers {
+        if let Some(stem) = name.strip_suffix(".decl.h") {
+            needed_stems.insert(format!("{stem}.ffi.c"));
+        }
+    }
     let mut c_sources: Vec<PathBuf> = vec![thunk_c];
     let mut ffi_files: Vec<PathBuf> = Vec::new();
     for dir in &search_dirs {
@@ -400,7 +476,7 @@ fn compile_native_decl_c_objects(
             for entry in entries.flatten() {
                 let p = entry.path();
                 if let Some(fname) = p.file_name().and_then(|n| n.to_str())
-                    && fname.ends_with(".ffi.c")
+                    && needed_stems.contains(fname)
                     && !ffi_files.contains(&p)
                 {
                     ffi_files.push(p);
@@ -415,7 +491,8 @@ fn compile_native_decl_c_objects(
     for (idx, c_src) in c_sources.iter().enumerate() {
         let obj = tmp.path().join(format!("decl_c_{idx}.o"));
         let mut cmd = Command::new(&cc);
-        cmd.arg("-std=c11")
+        cmd.args(&cc_extra_args)
+            .arg("-std=c11")
             .arg("-O2")
             .arg("-c")
             .arg("-I")
@@ -483,6 +560,8 @@ pub(crate) fn link_objects(
     links: &[PathBuf],
     output: &Path,
     use_nogc: bool,
+    triple: Option<&str>,
+    cc_override: Option<&str>,
 ) -> Result<()> {
     let tmp = tempfile::tempdir().map_err(failure)?;
     let mut object_paths = Vec::with_capacity(objects.len());
@@ -492,11 +571,24 @@ pub(crate) fn link_objects(
         object_paths.push(object_path);
     }
     let runtime = if use_nogc {
-        runtime_nogc_archive()?
+        runtime_nogc_archive_for(triple)?
     } else {
-        runtime_archive()?
+        runtime_archive_for(triple)?
     };
-    let mut command = if cfg!(target_env = "msvc") && std::env::var_os("CC").is_none() {
+    let target_os = triple
+        .and_then(|t| {
+            lang_source::target::parse_triple_os_arch(t)
+                .ok()
+                .map(|(os, _)| os)
+        })
+        .unwrap_or(std::env::consts::OS);
+    let is_msvc_target = if let Some(t) = triple {
+        t.contains("msvc")
+    } else {
+        cfg!(target_env = "msvc")
+    };
+    let mut command = if is_msvc_target && cc_override.is_none() && std::env::var_os("CC").is_none()
+    {
         let mut cmd = Command::new("link.exe");
         cmd.arg("/NOLOGO")
             .arg("/OPT:REF")
@@ -513,11 +605,16 @@ pub(crate) fn link_objects(
             .arg(format!("/OUT:{}", output.display()));
         cmd
     } else {
-        let mut cmd = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()));
-        cmd.args(&object_paths).args(links).arg(&runtime);
-        if cfg!(target_os = "linux") {
+        let (linker, extra_args) =
+            resolve_cross_cc(triple, cc_override).unwrap_or_else(|| ("cc".to_owned(), Vec::new()));
+        let mut cmd = Command::new(&linker);
+        cmd.args(&extra_args)
+            .args(&object_paths)
+            .args(links)
+            .arg(&runtime);
+        if target_os == "linux" {
             cmd.args(["-Wl,--gc-sections", "-ldl", "-lpthread", "-lm"]);
-        } else if cfg!(target_os = "macos") {
+        } else if target_os == "macos" {
             cmd.arg("-Wl,-dead_strip");
         }
         cmd.arg("-o").arg(output);
@@ -597,21 +694,25 @@ fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
     std::process::ExitStatus::from_raw(code.cast_unsigned())
 }
 
-fn runtime_nogc_archive() -> Result<PathBuf> {
+fn runtime_nogc_archive_for(triple: Option<&str>) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("RIL_RUNTIME_NOGC_ARCHIVE") {
         return Ok(path.into());
     }
-    static CACHED_NOGC_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(path) = CACHED_NOGC_ARCHIVE.get() {
-        return Ok(path.clone());
+    if triple.is_none() {
+        static CACHED_NOGC_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
+        if let Some(path) = CACHED_NOGC_ARCHIVE.get() {
+            return Ok(path.clone());
+        }
+        let resolved = resolve_nogc_runtime_archive(None)?;
+        let _ = CACHED_NOGC_ARCHIVE.set(resolved.clone());
+        return Ok(resolved);
     }
-    let resolved = resolve_nogc_runtime_archive()?;
-    let _ = CACHED_NOGC_ARCHIVE.set(resolved.clone());
-    Ok(resolved)
+    resolve_nogc_runtime_archive(triple)
 }
 
-fn resolve_nogc_runtime_archive() -> Result<PathBuf> {
-    let archive_name = if cfg!(target_env = "msvc") {
+fn resolve_nogc_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
+    let is_msvc = triple.map_or(cfg!(target_env = "msvc"), |t| t.contains("msvc"));
+    let archive_name = if is_msvc {
         "lang_rt_nogc.lib"
     } else {
         "liblrt_nogc.a"
@@ -619,13 +720,17 @@ fn resolve_nogc_runtime_archive() -> Result<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join(archive_name);
+        let sibling = if let Some(t) = triple {
+            dir.join(t).join(archive_name)
+        } else {
+            dir.join(archive_name)
+        };
         if sibling.is_file() {
             return Ok(sibling);
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let digest = runtime_nogc_source_digest(&root)?;
+    let digest = runtime_nogc_source_digest(&root, triple)?;
     let cache_dir = root.join("target/rt-cache");
     let cached = cache_dir.join(format!("{digest}-{archive_name}"));
     if cached.is_file() {
@@ -640,20 +745,29 @@ fn resolve_nogc_runtime_archive() -> Result<PathBuf> {
     let manifest = root.join("runtime/lang-rt-nogc-static/Cargo.toml");
     let target = root.join("target/rt-nogc-build");
     let cargo = find_cargo();
-    let build = Command::new(cargo)
-        .args(["build", "--release", "--manifest-path"])
+    let mut cmd = Command::new(cargo);
+    cmd.args(["build", "--release", "--manifest-path"])
         .arg(manifest)
         .arg("--target-dir")
-        .arg(&target)
-        .output()
-        .map_err(failure)?;
+        .arg(&target);
+    if let Some(t) = triple {
+        cmd.arg("--target").arg(t);
+    }
+    let build = cmd.output().map_err(failure)?;
     if !build.status.success() {
+        let hint = triple
+            .map(|t| format!("\n(hint: ensure `rustup target add {t}` is installed or set RIL_RUNTIME_NOGC_ARCHIVE)"))
+            .unwrap_or_default();
         return Err(failure(format!(
-            "nogc runtime archive build failed\n{}",
+            "nogc runtime archive build failed{hint}\n{}",
             String::from_utf8_lossy(&build.stderr)
         )));
     }
-    let built = target.join("release").join(archive_name);
+    let built = if let Some(t) = triple {
+        target.join(t).join("release").join(archive_name)
+    } else {
+        target.join("release").join(archive_name)
+    };
     let seq = ARCHIVE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = cache_dir.join(format!("{digest}.nogc.tmp.{}.{seq}", std::process::id()));
     fs::copy(&built, &tmp).map_err(failure)?;
@@ -661,14 +775,18 @@ fn resolve_nogc_runtime_archive() -> Result<PathBuf> {
     Ok(cached)
 }
 
-fn runtime_nogc_source_digest(root: &Path) -> Result<String> {
+fn runtime_nogc_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
     use sha2::{Digest as _, Sha256};
 
     let mut hasher = Sha256::new();
     hasher.update(b"nogc-");
-    hasher.update(std::env::consts::ARCH.as_bytes());
-    hasher.update(b"-");
-    hasher.update(std::env::consts::OS.as_bytes());
+    if let Some(t) = triple {
+        hasher.update(t.as_bytes());
+    } else {
+        hasher.update(std::env::consts::ARCH.as_bytes());
+        hasher.update(b"-");
+        hasher.update(std::env::consts::OS.as_bytes());
+    }
     if let Ok(out) = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .arg("-vV")
         .output()
@@ -691,37 +809,41 @@ fn runtime_nogc_source_digest(root: &Path) -> Result<String> {
     Ok(hex.chars().take(16).collect())
 }
 
-fn runtime_archive() -> Result<PathBuf> {
+fn runtime_archive_for(triple: Option<&str>) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("RIL_RUNTIME_ARCHIVE") {
         return Ok(path.into());
     }
-    static CACHED_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(path) = CACHED_ARCHIVE.get() {
-        return Ok(path.clone());
+    if triple.is_none() {
+        static CACHED_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
+        if let Some(path) = CACHED_ARCHIVE.get() {
+            return Ok(path.clone());
+        }
+        let resolved = resolve_default_runtime_archive(None)?;
+        let _ = CACHED_ARCHIVE.set(resolved.clone());
+        return Ok(resolved);
     }
-    let resolved = resolve_default_runtime_archive()?;
-    let _ = CACHED_ARCHIVE.set(resolved.clone());
-    Ok(resolved)
+    resolve_default_runtime_archive(triple)
 }
 
-fn resolve_default_runtime_archive() -> Result<PathBuf> {
-    let archive_name = if cfg!(target_env = "msvc") {
-        "lang_rt.lib"
-    } else {
-        "liblrt.a"
-    };
+fn resolve_default_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
+    let is_msvc = triple.map_or(cfg!(target_env = "msvc"), |t| t.contains("msvc"));
+    let archive_name = if is_msvc { "lang_rt.lib" } else { "liblrt.a" };
     // 1. Check alongside the running `ril` executable (standalone distribution).
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join(archive_name);
+        let sibling = if let Some(t) = triple {
+            dir.join(t).join(archive_name)
+        } else {
+            dir.join(archive_name)
+        };
         if sibling.is_file() {
             return Ok(sibling);
         }
     }
-    // 2. Content-addressed cached build keyed on runtime sources + rustc version.
+    // 2. Content-addressed cached build keyed on runtime sources + rustc version + target triple.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let digest = runtime_source_digest(&root)?;
+    let digest = runtime_source_digest(&root, triple)?;
     let cache_dir = root.join("target/rt-cache");
     let cached = cache_dir.join(format!("{digest}-{archive_name}"));
     if cached.is_file() {
@@ -739,20 +861,29 @@ fn resolve_default_runtime_archive() -> Result<PathBuf> {
     let manifest = root.join("runtime/lang-rt-static/Cargo.toml");
     let target = root.join("target/rt-build");
     let cargo = find_cargo();
-    let build = Command::new(cargo)
-        .args(["build", "--release", "--locked", "--manifest-path"])
+    let mut cmd = Command::new(cargo);
+    cmd.args(["build", "--release", "--locked", "--manifest-path"])
         .arg(manifest)
         .arg("--target-dir")
-        .arg(&target)
-        .output()
-        .map_err(failure)?;
+        .arg(&target);
+    if let Some(t) = triple {
+        cmd.arg("--target").arg(t);
+    }
+    let build = cmd.output().map_err(failure)?;
     if !build.status.success() {
+        let hint = triple
+            .map(|t| format!("\n(hint: ensure `rustup target add {t}` is installed or set RIL_RUNTIME_ARCHIVE)"))
+            .unwrap_or_default();
         return Err(failure(format!(
-            "runtime archive build failed\n{}",
+            "runtime archive build failed{hint}\n{}",
             String::from_utf8_lossy(&build.stderr)
         )));
     }
-    let built = target.join("release").join(archive_name);
+    let built = if let Some(t) = triple {
+        target.join(t).join("release").join(archive_name)
+    } else {
+        target.join("release").join(archive_name)
+    };
     let seq = ARCHIVE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = cache_dir.join(format!("{digest}.tmp.{}.{seq}", std::process::id()));
     fs::copy(&built, &tmp).map_err(failure)?;
@@ -784,13 +915,17 @@ fn find_cargo() -> std::ffi::OsString {
 
 static ARCHIVE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn runtime_source_digest(root: &Path) -> Result<String> {
+fn runtime_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
     use sha2::{Digest as _, Sha256};
 
     let mut hasher = Sha256::new();
-    hasher.update(std::env::consts::ARCH.as_bytes());
-    hasher.update(b"-");
-    hasher.update(std::env::consts::OS.as_bytes());
+    if let Some(t) = triple {
+        hasher.update(t.as_bytes());
+    } else {
+        hasher.update(std::env::consts::ARCH.as_bytes());
+        hasher.update(b"-");
+        hasher.update(std::env::consts::OS.as_bytes());
+    }
     if let Ok(out) = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .arg("-vV")
         .output()
@@ -868,5 +1003,99 @@ mod tests {
         assert!(!package_safe_in_process(&pkg_with(
             "fn main() @Io::Console -> () { let _ = Console::read_stdin_bytes() }"
         )));
+    }
+
+    #[test]
+    fn cross_compile_emits_aarch64_elf_object_and_binds_platform_constants() {
+        // 1. GC program inspecting Platform::OS / Platform::ARCH at compile time via `meta if`.
+        let gc_src = r#"
+use std/io
+use std/platform
+
+fn arch_tag() -> str {
+    meta if Platform::ARCH == "aarch64" && Platform::OS == "linux" {
+        "arm64_linux"
+    } else {
+        "other"
+    }
+}
+
+fn main() @io -> () {
+    Io::with_host(\ -> {
+        let xs = [1, 2, 3]
+        Io::println("{arch_tag()}:{len(xs)}")
+    })
+}
+"#;
+        let mut gc_pkg = pkg_with(gc_src);
+        gc_pkg.triple = Some("aarch64-unknown-linux-gnu".to_owned());
+        let obj = Compiler::default()
+            .compile_object(&gc_pkg)
+            .expect("aarch64 GC object emission should succeed on any 64-bit host");
+        // Verify ELF64 little-endian header with e_machine == 183 (EM_AARCH64).
+        assert!(obj.len() >= 20, "object too small: {}", obj.len());
+        assert_eq!(&obj[0..4], b"\x7fELF", "expected ELF magic");
+        assert_eq!(obj[4], 2, "expected ELFCLASS64");
+        assert_eq!(obj[5], 1, "expected ELFDATA2LSB");
+        let e_machine = u16::from_le_bytes([obj[18], obj[19]]);
+        assert_eq!(e_machine, 183, "expected EM_AARCH64 (183), got {e_machine}");
+        assert!(
+            obj.windows(b"arm64_linux".len())
+                .any(|w| w == b"arm64_linux"),
+            "expected meta-if branch for aarch64/linux to be selected"
+        );
+        assert!(
+            !obj.windows(b"other".len()).any(|w| w == b"other"),
+            "inactive meta-if branch should be pruned"
+        );
+
+        // 2. NoGc program targeting aarch64-unknown-linux-musl.
+        let nogc_src = r#"
+use std/crypto
+use std/platform
+use std/sys
+
+fn main() @no(gc) -> () {
+    meta if Platform::ARCH == "aarch64" {
+        match Sys::Buf::alloc<U8>(4, 42) {
+            Ok(buf) -> {
+                defer Sys::Buf::free(buf)
+                let _ = Crypto::crc32(ref buf)
+            }
+            Err(_) -> ()
+        }
+    } else {
+        ()
+    }
+}
+"#;
+        let mut nogc_pkg = pkg_with(nogc_src);
+        nogc_pkg.runtime = lang_source::target::RuntimeProfile::NoGc;
+        nogc_pkg.triple = Some("aarch64-unknown-linux-musl".to_owned());
+        let nogc_obj = Compiler::default()
+            .compile_object(&nogc_pkg)
+            .expect("aarch64 musl NoGc object emission should succeed");
+        assert_eq!(&nogc_obj[0..4], b"\x7fELF");
+        assert_eq!(u16::from_le_bytes([nogc_obj[18], nogc_obj[19]]), 183);
+
+        // 3. 32-bit MCU triples are cleanly rejected for Cranelift native ABI.
+        for bad in [
+            "thumbv6m-none-eabi",
+            "riscv32imac-unknown-none-elf",
+            "i686-unknown-linux-gnu",
+        ] {
+            let err = lang_source::target::parse_triple_os_arch(bad)
+                .expect_err("32-bit triple must be rejected for native ABI");
+            assert!(
+                err.contains("--target c --freestanding"),
+                "expected freestanding guidance, got: {err}"
+            );
+            let mut bad_pkg = pkg_with("fn main() -> () { () }");
+            bad_pkg.triple = Some(bad.to_owned());
+            assert!(
+                Compiler::default().compile_object(&bad_pkg).is_err(),
+                "compile_object must reject 32-bit triple {bad}"
+            );
+        }
     }
 }

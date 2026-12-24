@@ -177,6 +177,7 @@ pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
             name,
             fields,
             acyclic,
+            ..
         } => {
             let name_json = match name {
                 Some(n) => serde_json::to_string(n).unwrap_or_else(|_| "null".to_owned()),

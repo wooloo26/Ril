@@ -160,6 +160,7 @@ fn main() @io @no(Eff::Runtime) -> () {
         is_executable: true,
         emit_header: false,
         inline_runtime: false,
+        freestanding: false,
         module_stem: "demo".to_owned(),
     };
     let artifacts = Compiler::default()
@@ -202,6 +203,7 @@ pub fn hypot_f64(a: f64, b: f64) @no(Eff::Runtime) -> f64 {
         is_executable: false,
         emit_header: true,
         inline_runtime: false,
+        freestanding: false,
         module_stem: "mymath".to_owned(),
     };
     let artifacts = Compiler::default()
@@ -279,6 +281,7 @@ fn c_target_compiles_and_runs_all_nogc_benchmarks_strict_c11() -> Result<(), Str
             is_executable: true,
             emit_header: false,
             inline_runtime: false,
+            freestanding: false,
             module_stem: stem.to_owned(),
         };
         let artifacts = Compiler::default()
@@ -536,6 +539,7 @@ RilResult_handle host_forged_handle(void) {
         is_executable: true,
         emit_header: false,
         inline_runtime: false,
+        freestanding: false,
         module_stem: "decl_c_prog".to_owned(),
     };
     let artifacts = Compiler::default()
@@ -607,6 +611,7 @@ fn main() @io @no(Eff::Runtime) -> () {
         is_executable: true,
         emit_header: false,
         inline_runtime: false,
+        freestanding: false,
         module_stem: "nested_eff_time".to_owned(),
     };
     let artifacts = Compiler::default()
@@ -706,6 +711,7 @@ fn main() @io @no(Eff::Runtime) -> () {
         is_executable: true,
         emit_header: false,
         inline_runtime: false,
+        freestanding: false,
         module_stem: "flat_record_buf".to_owned(),
     };
     let artifacts = Compiler::default()
@@ -787,6 +793,7 @@ fn main() @io @no(Eff::Runtime) -> () {
         is_executable: true,
         emit_header: false,
         inline_runtime: false,
+        freestanding: false,
         module_stem: "std_crypto_nogc".to_owned(),
     };
     let artifacts = Compiler::default()
@@ -801,5 +808,385 @@ fn main() @io @no(Eff::Runtime) -> () {
         ));
     }
     assert_eq!(out.stdout, b"31\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_freestanding_compiles_with_ffreestanding_and_rejects_os_host() -> Result<(), String> {
+    let source = r#"
+use std/crypto
+use std/math
+
+pub fn frame_crc16(b0 |> U8, b1 |> U8, b2 |> U8, b3 |> U8) @no(Eff::Runtime) -> |> U16 {
+    let frame: [4]U8 = [b0, b1, b2, b3]
+    Crypto::crc16_ccitt(ref frame)
+}
+
+pub fn mcu_hypot(x: f64, y: f64) @no(Eff::Runtime) -> f64 {
+    Math::floor(Math::sqrt(x * x + y * y) * 100.0)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "mcu_ctrl".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("freestanding C emit failed: {diags:#?}"))?;
+
+    // Compile the generated C translation unit with `-ffreestanding` (zero OS headers, zero libc/libm).
+    let cc = find_c_compiler(None).ok_or_else(|| "no C compiler found".to_owned())?;
+    let obj_path = dir.path().join("mcu_ctrl.o");
+    let cc_out = Command::new(&cc)
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg("-Wpedantic")
+        .arg("-ffreestanding")
+        .arg("-c")
+        .arg(&artifacts.c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
+    if !cc_out.status.success() {
+        return Err(format!(
+            "freestanding compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&cc_out.stdout),
+            String::from_utf8_lossy(&cc_out.stderr)
+        ));
+    }
+
+    // Link object file against a hosted test harness (without `-lm`!) to verify runtime output.
+    let caller_c = dir.path().join("caller.c");
+    std::fs::write(
+        &caller_c,
+        r#"
+#include <stdio.h>
+#include "mcu_ctrl.h"
+int main(void) {
+    uint16_t crc = mcu_ctrl_frame_crc16(49, 50, 51, 52);
+    double h = mcu_ctrl_mcu_hypot(3.0, 4.0);
+    printf("%u %.0f\n", (unsigned)crc, h);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let bin_path = dir.path().join("mcu_test_bin");
+    let link_out = Command::new(&cc)
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg(&caller_c)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to link: {e}"))?;
+    if !link_out.status.success() {
+        return Err(format!(
+            "freestanding link failed:\n{}",
+            String::from_utf8_lossy(&link_out.stderr)
+        ));
+    }
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run mcu_test_bin: {e}"))?;
+    assert!(run_out.status.success());
+    // CRC-16/CCITT-FALSE("1234") = 0x5349 = 21321, floor(sqrt(25)*100) = 500
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "21321 500\n");
+
+    // Verify OS host ops are rejected when `freestanding: true`.
+    let os_source = r#"
+use std/time
+pub fn bad_tick() @io @no(Eff::Runtime) -> |> Size {
+    Time::with_clock_host(\-> Time::now_ns())
+}
+"#;
+    let mut os_pkg = VirtualPackage::new(Unit::Lib);
+    os_pkg.target = CompileTarget::C;
+    os_pkg.runtime = RuntimeProfile::NoGc;
+    os_pkg.insert(os_pkg.entry.clone(), os_source.as_bytes().to_vec());
+    let os_res = Compiler::default().build_c_to_dir(&os_pkg, dir.path(), None, &opts);
+    assert!(
+        os_res.is_err(),
+        "freestanding C11 must reject OS Time::with_clock_host"
+    );
+    Ok(())
+}
+
+#[test]
+fn c_target_unit_lib_rich_exports_opaque_state_slices_option_and_result() -> Result<(), String> {
+    let source = r#"
+use std/crypto
+use std/ffi
+use std/sys
+
+pub type Vec2(.{ x: f64, y: f64 })
+
+pub type MotorCtrl(sub .{ var pos: f64, var ticks |> U32 })
+
+pub fn motor_init(start_pos: f64) -> new MotorCtrl {
+    let z |> U32 = 0
+    MotorCtrl::(.{ pos: start_pos, ticks: z })
+}
+
+pub fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(Eff::Runtime) -> f64 {
+    ctrl._.pos = ctrl._.pos + vel * dt
+    let t = ctrl._.ticks
+    if t >= 0 && t < 1000000 {
+        ctrl._.ticks = t + 1
+    }
+    ctrl._.pos
+}
+
+pub fn motor_ticks(ref ctrl: MotorCtrl) @no(Eff::Runtime) -> |> U32 {
+    let t = ctrl._.ticks
+    if t >= 0 && t <= 4294967295 { t } else { 0 }
+}
+
+pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> new !<Vec2, Ffi::Fault> {
+    let n = len(buf)
+    if n < 4 {
+        return Err(Ffi::Fault::LengthMismatch)
+    }
+    let crc = Crypto::crc16_ccitt(ref buf)
+    Ok(Vec2::(.{ x: Numeric::to_f64(crc), y: Numeric::to_f64(n) }))
+}
+
+pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(Eff::Runtime) -> () {
+    let n = len(samples)
+    recur in(let i, 0..n) {
+        samples[i] = samples[i] * gain
+    }
+}
+
+pub fn maybe_positive(x |> I32) -> new ?I32 {
+    if x > 0 { Some(x) } else { None }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "robot_fw".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("rich C lib emit failed: {diags:#?}"))?;
+
+    let hdr_path = artifacts
+        .header_path
+        .as_ref()
+        .ok_or_else(|| "missing generated robot_fw.h".to_owned())?;
+    let hdr_text = std::fs::read_to_string(hdr_path).map_err(|e| e.to_string())?;
+    assert!(
+        hdr_text.contains("typedef struct RilOpaque_MotorCtrl"),
+        "expected sub-sealed opaque state typedef, got:\n{hdr_text}"
+    );
+    assert!(
+        !hdr_text.contains("ticks;"),
+        "sub-sealed MotorCtrl must not leak private fields in header:\n{hdr_text}"
+    );
+    assert!(hdr_text.contains("RilSlice_u8"));
+    assert!(hdr_text.contains("RilMutSlice_f64"));
+    assert!(hdr_text.contains("RilResult_rec_Vec2"));
+    assert!(hdr_text.contains("RilOpt_i32"));
+
+    // Compile the generated library with `-ffreestanding -std=c11 -Wall -Wextra -Werror -Wpedantic`!
+    let cc = find_c_compiler(None).ok_or_else(|| "no C compiler found".to_owned())?;
+    let obj_path = dir.path().join("robot_fw.o");
+    let cc_out = Command::new(&cc)
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg("-Wpedantic")
+        .arg("-ffreestanding")
+        .arg("-c")
+        .arg(&artifacts.c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
+    if !cc_out.status.success() {
+        return Err(format!(
+            "freestanding rich lib compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&cc_out.stdout),
+            String::from_utf8_lossy(&cc_out.stderr)
+        ));
+    }
+
+    // Link with a C caller exercising persistent opaque state, zero-copy slices, Result, Option.
+    let caller_c = dir.path().join("fw_caller.c");
+    std::fs::write(
+        &caller_c,
+        r#"
+#include <stdio.h>
+#include "robot_fw.h"
+
+int main(void) {
+    RilOpaque_MotorCtrl ctrl = robot_fw_motor_init(10.0);
+    double p1 = robot_fw_motor_step(&ctrl, 2.5, 2.0);
+    double p2 = robot_fw_motor_step(&ctrl, 1.0, 3.0);
+    uint32_t ticks = robot_fw_motor_ticks(&ctrl);
+
+    uint8_t short_buf[2] = {1, 2};
+    RilSlice_u8 short_s = { short_buf, 2 };
+    RilResult_rec_Vec2 r_err = robot_fw_parse_crc_frame(short_s);
+
+    uint8_t ok_buf[4] = {49, 50, 51, 52};
+    RilSlice_u8 ok_s = { ok_buf, 4 };
+    RilResult_rec_Vec2 r_ok = robot_fw_parse_crc_frame(ok_s);
+
+    double samples[3] = {1.0, 2.0, 3.0};
+    RilMutSlice_f64 ms = { samples, 3 };
+    robot_fw_scale_inplace(ms, 4.0);
+
+    RilOpt_i32 o1 = robot_fw_maybe_positive(7);
+    RilOpt_i32 o0 = robot_fw_maybe_positive(-3);
+
+    printf("%.0f %.0f %u %d %d %d %.0f %.0f %.0f %d %d %d\n",
+        p1, p2, (unsigned)ticks,
+        (int)r_err.ok, (int)r_err.fault.tag,
+        (int)r_ok.ok, r_ok.value.x, r_ok.value.y,
+        samples[0] + samples[1] + samples[2],
+        (int)o1.has_value, (int)o1.value, (int)o0.has_value);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let bin_path = dir.path().join("fw_caller_bin");
+    let link_out = Command::new(&cc)
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg(&caller_c)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to link: {e}"))?;
+    if !link_out.status.success() {
+        return Err(format!(
+            "rich lib link failed:\n{}",
+            String::from_utf8_lossy(&link_out.stderr)
+        ));
+    }
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run fw_caller_bin: {e}"))?;
+    assert!(run_out.status.success());
+    // p1=15, p2=18, ticks=2, r_err.ok=0, fault=LengthMismatch(4), r_ok.ok=1, crc=21321, n=4, samples sum=24, o1=(1,7), o0=0
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout),
+        "15 18 2 0 4 1 21321 4 24 1 7 0\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn multi_target_meta_if_prunes_inactive_decls_on_c_target() -> Result<(), String> {
+    let source = r#"
+use std/platform
+use std/sys
+
+decl NativeLed: c {
+    fn c_led_value(v |> I32) @no(io) -> |> I32
+}
+
+decl WebLed: js/browser {
+    fn js_led_value(v |> I32) @io -> |> I32
+}
+
+fn led_step(v |> I32) @no(gc) -> |> I32 {
+    meta if Platform::IS_C_FAMILY {
+        NativeLed::c_led_value(v)
+    } else {
+        WebLed::js_led_value(v)
+    }
+}
+
+fn main() @io -> () {
+    let out = led_step(21)
+    let digit = out % 10
+    if digit >= 0 && digit <= 9 {
+        let _ = Sys::Io::write_byte(1, 48 + digit)
+    }
+}
+"#;
+    let ffi_c = r#"
+#include "main.decl.h"
+
+int32_t native_led_c_led_value(int32_t v) {
+    return v * 2;
+}
+"#;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let src_dir = dir.path().join("src");
+    std::fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    let entry_path = src_dir.join("main.ril");
+    std::fs::write(&entry_path, source).map_err(|e| e.to_string())?;
+    std::fs::write(src_dir.join("main.ffi.c"), ffi_c).map_err(|e| e.to_string())?;
+    // Also place an unrelated dead `*.ffi.c` that would fail compilation if mistakenly picked up!
+    std::fs::write(
+        src_dir.join("unused_web.ffi.c"),
+        "#error dead ffi.c must not be compiled\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let bin_path = dir.path().join("multi_c_bin");
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "main".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(
+            &pkg,
+            &bin_path,
+            Some(&src_dir),
+            &opts,
+            None,
+            &[],
+            &[],
+            false,
+        )
+        .map_err(|diags| format!("multi-target C build failed: {diags:#?}"))?;
+
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run multi_c_bin: {e}"))?;
+    assert!(run_out.status.success());
+    // 21 * 2 = 42 -> 48 + 2 = '2'
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "2");
     Ok(())
 }

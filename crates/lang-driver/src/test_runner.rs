@@ -419,7 +419,7 @@ fn build_temp_test_binary(
         "test_bin"
     };
     let test_bin = tmp_dir.path().join(exe_name);
-    link_objects(&[object], &[], &test_bin, false)?;
+    link_objects(&[object], &[], &test_bin, false, None, None)?;
     Ok((tmp_dir, test_bin))
 }
 

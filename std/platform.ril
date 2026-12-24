@@ -4,8 +4,23 @@ pkg meta fn target_os() -> str
 pkg meta fn target_arch() -> str
 pkg meta fn target_name() -> str
 
--- Canonical compilation target path (for example, "native", "js/node", or "js/browser").
+-- Canonical compilation target path (for example, "native", "c", "js/node", or "js/browser").
 pub meta let TARGET: str = target_name()
+
+-- Whether the active compilation target is C-family (`native` or `c`).
+pub meta let IS_C_FAMILY: bool = TARGET == "native" || TARGET == "c"
+
+-- Whether the active compilation target is JavaScript (`js/node` or `js/browser`).
+pub meta let IS_JS: bool = TARGET == "js/node" || TARGET == "js/browser"
+
+-- Whether the active compilation target is Python (`py`).
+pub meta let IS_PY: bool = TARGET == "py"
+
+-- Whether the active target provides OS host capabilities (`fs`, `env`, `process`, `os`).
+pub meta let HAS_OS_HOST: bool = TARGET == "native" || TARGET == "js/node" || TARGET == "py"
+
+-- Whether the active target supports host-native `@Ffi::Async` entrypoints.
+pub meta let HAS_ASYNC_HOST: bool = IS_JS || IS_PY
 
 -- Operating system identifier of the compilation target (for example, "linux", "macos", "windows", "js/node", or "js/browser").
 pub meta let OS: str = target_os()

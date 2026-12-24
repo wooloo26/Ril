@@ -189,21 +189,85 @@ impl CompileTarget {
     }
 
     /// Value reported by `Platform::OS` during compile-time evaluation.
-    pub const fn platform_os(self) -> &'static str {
+    pub fn platform_os(self) -> &'static str {
+        self.platform_os_for(None)
+    }
+
+    /// Value reported by `Platform::OS` for an optional explicit target triple.
+    pub fn platform_os_for(self, triple: Option<&str>) -> &'static str {
         match self {
-            Self::Native | Self::C => std::env::consts::OS,
+            Self::Native | Self::C => triple
+                .and_then(|t| parse_triple_os_arch(t).ok().map(|(os, _)| os))
+                .unwrap_or(std::env::consts::OS),
             Self::JsNode => "js/node",
             Self::JsBrowser => "js/browser",
         }
     }
 
     /// Value reported by `Platform::ARCH` during compile-time evaluation.
-    pub const fn platform_arch(self) -> &'static str {
+    pub fn platform_arch(self) -> &'static str {
+        self.platform_arch_for(None)
+    }
+
+    /// Value reported by `Platform::ARCH` for an optional explicit target triple.
+    pub fn platform_arch_for(self, triple: Option<&str>) -> &'static str {
         match self {
-            Self::Native | Self::C => std::env::consts::ARCH,
+            Self::Native | Self::C => triple
+                .and_then(|t| parse_triple_os_arch(t).ok().map(|(_, arch)| arch))
+                .unwrap_or(std::env::consts::ARCH),
             Self::JsNode | Self::JsBrowser => "js",
         }
     }
+}
+
+/// Parses a standard Rust/LLVM target triple (`<arch>-<vendor>-<os>(-<env>)?`) into canonical
+/// `(Platform::OS, Platform::ARCH)` values, rejecting 32-bit architectures for the 64-bit native ABI.
+pub fn parse_triple_os_arch(triple: &str) -> Result<(&'static str, &'static str), String> {
+    let parts: Vec<&str> = triple.split('-').collect();
+    let [arch_raw, _, os_raw, ..] = parts.as_slice() else {
+        return Err(format!(
+            "invalid target triple {triple:?} (expected '<arch>-<vendor>-<os>[-<env>]', e.g. 'aarch64-unknown-linux-gnu')"
+        ));
+    };
+    let arch = match *arch_raw {
+        "x86_64" | "x86_64h" | "amd64" => "x86_64",
+        "aarch64" | "arm64" | "aarch64_be" => "aarch64",
+        "riscv64" | "riscv64gc" | "riscv64imac" => "riscv64",
+        "s390x" => "s390x",
+        "i386" | "i586" | "i686" | "arm" | "armv6" | "armv7" | "armv7a" | "thumbv6m"
+        | "thumbv7em" | "thumbv7m" | "thumbv8m" | "riscv32" | "riscv32i" | "riscv32imac"
+        | "riscv32imc" | "wasm32" => {
+            return Err(format!(
+                "the Ril native Cranelift ABI requires a 64-bit target triple (got '{triple}'); use '--target c --freestanding' for 32-bit MCUs"
+            ));
+        }
+        other => {
+            return Err(format!(
+                "unsupported native architecture {other:?} in target triple {triple:?} (supported: x86_64, aarch64, riscv64, s390x)"
+            ));
+        }
+    };
+    let os_raw = *os_raw;
+    let os = if os_raw == "linux" || os_raw.starts_with("linux") {
+        "linux"
+    } else if os_raw == "darwin" || os_raw.starts_with("darwin") || os_raw == "macos" {
+        "macos"
+    } else if os_raw == "windows" || os_raw.starts_with("windows") {
+        "windows"
+    } else if os_raw == "freebsd" || os_raw.starts_with("freebsd") {
+        "freebsd"
+    } else if os_raw == "netbsd" || os_raw.starts_with("netbsd") {
+        "netbsd"
+    } else if os_raw == "openbsd" || os_raw.starts_with("openbsd") {
+        "openbsd"
+    } else if os_raw == "none" {
+        "none"
+    } else {
+        return Err(format!(
+            "unsupported operating system {os_raw:?} in target triple {triple:?}"
+        ));
+    };
+    Ok((os, arch))
 }
 
 impl fmt::Display for CompileTarget {
