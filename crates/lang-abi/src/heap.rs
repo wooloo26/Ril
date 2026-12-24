@@ -25,3 +25,5 @@ pub const FLAG_IMMIX: u8 = 0x04;
 pub const FLAG_REMEMBERED: u8 = 0x08;
 pub const FLAG_NON_GC: u8 = 0x10;
 pub const FLAG_ARENA: u8 = 0x20;
+/// Non-GC stack composite has an 8-byte `ptr_mask` stored at `ptr - 8` listing nested pointer fields.
+pub const FLAG_HAS_NESTED_PTRS: u8 = 0x40;

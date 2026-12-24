@@ -747,6 +747,187 @@ impl TypedProgram {
     /// `None` if `ty` contains unresolved type parameters or inference variables.
     ///
     /// Decoupled from surface `is_shared_object` / `-> new` so all existing `-> new ?T` /
+    /// Maximum byte budget for zero-GC stack/sret flat composite return & local values.
+    pub const MAX_FLAT_SRET_BYTES: u64 = 512;
+
+    /// Returns the total byte budget required to store `ty` as a flat zero-GC stack/`sret`
+    /// value graph (`Some(0)` for immediate 64-bit scalars/unit tags; `Some(1..=512)` for flat
+    /// `Record`/`Tuple`/`Nominal`/`Sum` graphs; `None` for non-flat types, boxed `f64` inside
+    /// `Tuple`/`Tag`, recursive ADTs, or composites exceeding `MAX_FLAT_SRET_BYTES`).
+    pub fn flat_sret_bytes(&self, ty: &Ty) -> Option<u64> {
+        let mut active = Vec::new();
+        let bytes = self.flat_sret_bytes_inner(ty, true, &mut active)?;
+        (bytes <= Self::MAX_FLAT_SRET_BYTES).then_some(bytes)
+    }
+
+    /// Returns a 64-bit bitmask for the fields of a flat composite (`Record`, `Tuple`, or
+    /// `Sum` variant payload) where bit `i` is `1` iff field `i` may hold a nested flat
+    /// composite pointer (non-immediate scalar).
+    pub fn flat_field_ptr_mask<'a>(&self, field_tys: impl Iterator<Item = &'a Ty>) -> u64 {
+        let mut mask = 0u64;
+        for (i, fty) in field_tys.enumerate().take(64) {
+            if !self.is_immediate_nogc_scalar(fty) {
+                mask |= 1u64 << i;
+            }
+        }
+        mask
+    }
+
+    fn flat_sret_bytes_inner(
+        &self,
+        ty: &Ty,
+        allow_unboxed_f64: bool,
+        active: &mut Vec<DefinitionId>,
+    ) -> Option<u64> {
+        match ty {
+            Ty::Param(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Unknown
+            | Ty::Domain(_)
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Array(_)
+            | Ty::Map(..)
+            | Ty::Callable(_)
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_) => None,
+            Ty::Unit | Ty::Never | Ty::Bool | Ty::Int => Some(0),
+            Ty::F64 => allow_unboxed_f64.then_some(0),
+            Ty::Literal(crate::Value::Bool(_)) => Some(0),
+            Ty::Literal(crate::Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
+                .filter(|v| (-(1i128 << 62)..=(1i128 << 62) - 1).contains(v))
+                .map(|_| 0),
+            Ty::Literal(_) => None,
+            Ty::Refined(base, refs) => {
+                if matches!(base.as_ref(), Ty::Int) {
+                    self.is_immediate_nogc_scalar(ty).then_some(0)
+                } else {
+                    let _ = refs;
+                    self.flat_sret_bytes_inner(base, allow_unboxed_f64, active)
+                }
+            }
+            Ty::Tuple(items) => {
+                if items.is_empty() {
+                    return Some(0);
+                }
+                if items.len() > 64
+                    || items
+                        .iter()
+                        .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                {
+                    return None;
+                }
+                let mut child_sum = 0u64;
+                let mut has_nested = false;
+                for m in items {
+                    let c = self.flat_sret_bytes_inner(&m.ty, false, active)?;
+                    if c > 0 {
+                        has_nested = true;
+                        child_sum = child_sum.checked_add(c)?;
+                    }
+                }
+                let hdr = if has_nested { 32u64 } else { 24u64 };
+                hdr.checked_add((items.len() as u64).checked_mul(8)?)?
+                    .checked_add(child_sum)
+            }
+            Ty::Record(fields, open) => {
+                if *open
+                    || fields.len() > 64
+                    || fields
+                        .values()
+                        .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain)
+                {
+                    return None;
+                }
+                let mut child_sum = 0u64;
+                let mut has_nested = false;
+                for m in fields.values() {
+                    // Record stores `f64` fields unboxed (`RecordSetF64`), so `allow_unboxed_f64 = true`.
+                    let c = self.flat_sret_bytes_inner(&m.ty, true, active)?;
+                    if c > 0 {
+                        has_nested = true;
+                        child_sum = child_sum.checked_add(c)?;
+                    }
+                }
+                let hdr = if has_nested { 32u64 } else { 24u64 };
+                hdr.checked_add((fields.len() as u64).checked_mul(8)?)?
+                    .checked_add(child_sum)
+            }
+            Ty::Adt(adt) => {
+                if active.contains(&adt.definition) {
+                    return None;
+                }
+                match adt.kind {
+                    AdtKind::Nominal => {
+                        if self.hir.unit_constructor(adt.definition) {
+                            return Some(0);
+                        }
+                        if self.hir.is_ffi_handle(adt.definition) {
+                            return Some(40);
+                        }
+                        let rep = self.nominal_layout(adt)?;
+                        active.push(adt.definition);
+                        let res = self.flat_sret_bytes_inner(&rep, allow_unboxed_f64, active);
+                        active.pop();
+                        res
+                    }
+                    AdtKind::Sum => {
+                        if self.is_pure_tag_sum(adt.definition) {
+                            return Some(0);
+                        }
+                        let variants = self.sum_variants_instantiated(adt)?;
+                        active.push(adt.definition);
+                        let mut max_bytes = 0u64;
+                        for payload_tys in variants.values() {
+                            if payload_tys.is_empty() {
+                                continue;
+                            }
+                            if payload_tys.len() > 64 {
+                                active.pop();
+                                return None;
+                            }
+                            let mut child_sum = 0u64;
+                            let mut has_nested = false;
+                            for pt in payload_tys {
+                                let Some(c) = self.flat_sret_bytes_inner(pt, false, active) else {
+                                    active.pop();
+                                    return None;
+                                };
+                                if c > 0 {
+                                    has_nested = true;
+                                    child_sum = match child_sum.checked_add(c) {
+                                        Some(v) => v,
+                                        None => {
+                                            active.pop();
+                                            return None;
+                                        }
+                                    };
+                                }
+                            }
+                            let node = match payload_tys.len() {
+                                1 => 24u64,
+                                2 => 32u64,
+                                n => 24u64 + (n as u64) * 8,
+                            };
+                            let prefix = if has_nested { 8u64 } else { 0u64 };
+                            let Some(total) = prefix
+                                .checked_add(node)
+                                .and_then(|v| v.checked_add(child_sum))
+                            else {
+                                active.pop();
+                                return None;
+                            };
+                            max_bytes = max_bytes.max(total);
+                        }
+                        active.pop();
+                        Some(max_bytes)
+                    }
+                }
+            }
+        }
+    }
+
     /// `-> new !<T, E>` signatures, generic `via`, and `derive` on `let type` remain unchanged.
     pub fn flat_layout_info(&self, ty: &Ty) -> Option<Option<(u64, u64)>> {
         let mut active: Vec<DefinitionId> = Vec::new();

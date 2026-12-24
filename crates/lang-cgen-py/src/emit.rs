@@ -439,6 +439,9 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             let init = if *is_f64 { "0.0" } else { "0" };
             let _ = writeln!(out, "            _r{d} = _mk_arr([{init}] * {count})");
         }
+        Instruction::StackCompositeInit { .. } | Instruction::StackSretBuf(_) => {
+            let _ = writeln!(out, "            _r{d} = _UNIT");
+        }
         Instruction::RuntimeCall { op, arguments } => {
             let expr = emit_sync_runtime_expr(*op, arguments);
             let _ = writeln!(out, "            _r{d} = {expr}");
@@ -861,6 +864,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetUdpRecvFrom => format!("_Ops.net_udp_recv_from(_rt, {a0}, {a1})"),
         RuntimeOp::NetUdpClose => format!("_Ops.net_udp_close(_rt, {a0})"),
         RuntimeOp::NetUdpLocalAddr => format!("_Ops.net_udp_local_addr(_rt, {a0})"),
+
+        RuntimeOp::SretCopy => a1.to_string(),
+        RuntimeOp::NogcToGc => a0.to_string(),
 
         RuntimeOp::CallFnHandler0
         | RuntimeOp::CallFnHandler1

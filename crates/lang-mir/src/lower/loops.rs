@@ -10,9 +10,11 @@ impl Builder<'_, '_> {
         enum InitShape {
             Value {
                 name: Option<String>,
+                sret_buf: Option<(Register, u32)>,
             },
             Tuple {
                 items: Vec<TirPatId>,
+                sret_bufs: Vec<Option<(Register, u32)>>,
             },
             Range {
                 single_cursor: bool,
@@ -74,33 +76,77 @@ impl Builder<'_, '_> {
                     });
                 }
                 (TirPat::Tuple(items), _) if items.len() >= 2 => {
+                    let mut raw_regs = Vec::with_capacity(items.len());
                     if let TirExpr::Tuple(exprs) = &init_expr_kind
                         && exprs.len() == items.len()
                     {
                         for &e in exprs {
-                            init_regs.push(self.expr(e)?);
+                            raw_regs.push(self.expr(e)?);
                         }
                     } else {
                         let tup = self.expr(init.value)?;
                         for idx in 0..items.len() {
                             let key = self.integer(&idx.to_string());
                             let elem = self.runtime(RuntimeOp::Load, vec![tup, key]);
-                            init_regs.push(elem);
+                            raw_regs.push(elem);
+                        }
+                    }
+                    let mut sret_bufs = Vec::with_capacity(items.len());
+                    for (&item_pat, reg) in items.iter().zip(raw_regs) {
+                        let flat_b = if self.use_stack_flat() {
+                            self.tir()
+                                .pat(item_pat)
+                                .ty
+                                .as_ref()
+                                .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                                .filter(|&b| b > 0)
+                                .map(|b| b as u32)
+                        } else {
+                            None
+                        };
+                        if let Some(b) = flat_b {
+                            let buf = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                            let copied = self.runtime(RuntimeOp::SretCopy, vec![buf, reg]);
+                            init_regs.push(copied);
+                            sret_bufs.push(Some((buf, b)));
+                        } else {
+                            init_regs.push(reg);
+                            sret_bufs.push(None);
                         }
                     }
                     shapes.push(InitShape::Tuple {
                         items: items.clone(),
+                        sret_bufs,
                     });
                 }
                 _ => {
-                    let val = self.expr(init.value)?;
+                    let mut val = self.expr(init.value)?;
+                    let flat_b = if self.use_stack_flat() {
+                        self.tir()
+                            .expr(init.value)
+                            .ty
+                            .as_ref()
+                            .or(self.tir().pat(init.pattern).ty.as_ref())
+                            .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                            .filter(|&b| b > 0)
+                            .map(|b| b as u32)
+                    } else {
+                        None
+                    };
+                    let sret_buf = if let Some(b) = flat_b {
+                        let buf = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                        val = self.runtime(RuntimeOp::SretCopy, vec![buf, val]);
+                        Some((buf, b))
+                    } else {
+                        None
+                    };
                     init_regs.push(val);
                     let name = if let TirPat::Binding { name, .. } = &pat_kind {
                         Some(name.clone())
                     } else {
                         None
                     };
-                    shapes.push(InitShape::Value { name });
+                    shapes.push(InitShape::Value { name, sret_buf });
                 }
             }
         }
@@ -183,7 +229,7 @@ impl Builder<'_, '_> {
                         hi_reg,
                     });
                 }
-                InitShape::Tuple { items } => {
+                InitShape::Tuple { items, sret_bufs } => {
                     let mut regs = Vec::with_capacity(items.len());
                     for item_pat in items {
                         let Some(reg) = state_iter.next() else {
@@ -192,12 +238,16 @@ impl Builder<'_, '_> {
                         self.bind(item_pat, reg)?;
                         regs.push(reg);
                     }
-                    frame_slots.push(super::RecurSlotKind::Tuple { regs });
+                    frame_slots.push(super::RecurSlotKind::Tuple { regs, sret_bufs });
                 }
-                InitShape::Value { name } => {
+                InitShape::Value { name, sret_buf } => {
                     if let Some(reg) = state_iter.next() {
                         self.bind(init.pattern, reg)?;
-                        frame_slots.push(super::RecurSlotKind::Value { name, reg });
+                        frame_slots.push(super::RecurSlotKind::Value {
+                            name,
+                            reg,
+                            sret_buf,
+                        });
                     }
                 }
             }
@@ -297,7 +347,7 @@ impl Builder<'_, '_> {
             .iter()
             .map(|slot| match slot {
                 super::RecurSlotKind::Value { reg, .. } => vec![*reg],
-                super::RecurSlotKind::Tuple { regs } => regs.clone(),
+                super::RecurSlotKind::Tuple { regs, .. } => regs.clone(),
                 super::RecurSlotKind::Range {
                     single_cursor: true,
                     lo_reg,
@@ -383,7 +433,7 @@ impl Builder<'_, '_> {
                             }
                         }
                     }
-                    super::RecurSlotKind::Tuple { regs } => {
+                    super::RecurSlotKind::Tuple { regs, .. } => {
                         let arity = regs.len();
                         let mut elem_regs = Vec::with_capacity(arity);
                         if let TirExpr::Tuple(exprs) = &arg_kind
@@ -420,6 +470,49 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         self.unwind_scopes_to(target.scopes);
+        // Double-buffer flat composite `recur` slots (stage -> canonical slot_buf) so
+        // simultaneous swaps like `recur(b, a)` never clobber live slot buffers.
+        let mut flat_targets: Vec<(usize, usize, Register, u32)> = Vec::new();
+        for (slot_idx, slot) in target.slots.iter().enumerate() {
+            match slot {
+                super::RecurSlotKind::Value {
+                    sret_buf: Some((slot_buf, b)),
+                    ..
+                } => {
+                    flat_targets.push((slot_idx, 0, *slot_buf, *b));
+                }
+                super::RecurSlotKind::Tuple { sret_bufs, .. } => {
+                    for (sub_idx, buf_opt) in sret_bufs.iter().enumerate() {
+                        if let Some((slot_buf, b)) = *buf_opt {
+                            flat_targets.push((slot_idx, sub_idx, slot_buf, b));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !flat_targets.is_empty() {
+            let mut staged = Vec::with_capacity(flat_targets.len());
+            for &(slot_idx, sub_idx, slot_buf, b) in &flat_targets {
+                if let Some(val) = slot_regs
+                    .get(slot_idx)
+                    .and_then(|v| v.get(sub_idx))
+                    .copied()
+                {
+                    let tmp = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                    let tmp_val = self.runtime(RuntimeOp::SretCopy, vec![tmp, val]);
+                    staged.push((slot_idx, sub_idx, slot_buf, tmp_val));
+                }
+            }
+            for (slot_idx, sub_idx, slot_buf, tmp_val) in staged {
+                let final_val = self.runtime(RuntimeOp::SretCopy, vec![slot_buf, tmp_val]);
+                if let Some(slot_vec) = slot_regs.get_mut(slot_idx)
+                    && let Some(cell) = slot_vec.get_mut(sub_idx)
+                {
+                    *cell = final_val;
+                }
+            }
+        }
         let mut jump_args: Vec<Register> = slot_regs.into_iter().flatten().collect();
         jump_args.extend(
             target

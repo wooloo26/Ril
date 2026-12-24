@@ -455,6 +455,26 @@ pub fn cgu_fingerprint(
                         h.update([27, u8::from(*is_f64)]);
                         h.update((*count as u64).to_le_bytes());
                     }
+                    Instruction::StackCompositeInit {
+                        kind,
+                        len,
+                        aux,
+                        ptr_mask,
+                    } => {
+                        let k = match kind {
+                            lang_mir::StackCompositeKind::Record => 0u8,
+                            lang_mir::StackCompositeKind::Tuple => 1u8,
+                            lang_mir::StackCompositeKind::Tag => 2u8,
+                        };
+                        h.update([28, k]);
+                        h.update((*len as u64).to_le_bytes());
+                        h.update(aux.to_le_bytes());
+                        h.update(ptr_mask.to_le_bytes());
+                    }
+                    Instruction::StackSretBuf(bytes) => {
+                        h.update([29]);
+                        h.update(bytes.to_le_bytes());
+                    }
                     Instruction::RuntimeCall { op, arguments } => {
                         h.update([26]);
                         h.update(op.symbol().as_bytes());

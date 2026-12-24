@@ -1154,6 +1154,63 @@ fn propagate_mir_types(function: &mut Function) -> bool {
         }
     }
     let mut changed = false;
+    // Greatest-fixed-point SmallInt phi-cycle refinement (handles loop-carried `var`s
+    // with inner `if`/`match` joins such as `header_sum <-> if_join_sum`).
+    {
+        let mut candidates: BTreeSet<Register> = BTreeSet::new();
+        let mut param_loc: HashMap<Register, (BlockId, usize)> = HashMap::new();
+        for &bid in &order {
+            if bid == BlockId(0) || invoke_targets.contains(&bid) {
+                continue;
+            }
+            if incoming.get(&bid).is_none_or(Vec::is_empty) {
+                continue;
+            }
+            if let Some(block) = function.blocks.get(bid.0) {
+                for (idx, &param) in block.params.iter().enumerate() {
+                    if matches!(
+                        function.reg_types.get(param.0),
+                        Some(MirTy::Any | MirTy::Int)
+                    ) {
+                        param_loc.insert(param, (bid, idx));
+                        candidates.insert(param);
+                    }
+                }
+            }
+        }
+        loop {
+            let mut to_remove = Vec::new();
+            for &param in &candidates {
+                let Some(&(bid, idx)) = param_loc.get(&param) else {
+                    continue;
+                };
+                let ok = incoming.get(&bid).is_some_and(|edges| {
+                    edges.iter().all(|edge| {
+                        edge.get(idx).is_some_and(|&arg| {
+                            arg == param
+                                || function.reg_types.get(arg.0) == Some(&MirTy::SmallInt)
+                                || candidates.contains(&arg)
+                        })
+                    })
+                });
+                if !ok {
+                    to_remove.push(param);
+                }
+            }
+            if to_remove.is_empty() {
+                break;
+            }
+            for p in to_remove {
+                candidates.remove(&p);
+            }
+        }
+        for param in candidates {
+            if let Some(slot) = function.reg_types.get_mut(param.0) {
+                *slot = MirTy::SmallInt;
+                changed = true;
+            }
+        }
+    }
     for &bid in &order {
         if let Some(block) = function.blocks.get(bid.0) {
             if bid != BlockId(0)

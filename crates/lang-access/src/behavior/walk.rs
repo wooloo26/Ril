@@ -281,6 +281,27 @@ impl<'a> Collector<'a> {
         if function.body.is_some()
             && let Some(call) = self.program.callables.get(&def_id)
         {
+            if let Ty::Callable(ret_call) = &call.result
+                && (ret_call.open_state
+                    || ret_call
+                        .state
+                        .iter()
+                        .any(|s| matches!(s, lang_ty::StateClause::Share) || s.has_writable_up()))
+            {
+                self.seed(
+                    owner,
+                    BKind::Gc,
+                    RuleOrigin {
+                        at: Some(function.name.span),
+                        call: None,
+                        cause: Some(WitnessCause::DynamicClosure),
+                        detail: Some(
+                            "returning an escaping mutable closure (`&up`/`&^mut`) allocates a heap-shared mutable cell; use a `sub`-sealed flat `mut` nominal type in `@no(gc)`".into(),
+                        ),
+                        follow_premise: None,
+                    },
+                );
+            }
             let forbids = call.effective_forbid_behaviors();
             if !forbids.is_empty() {
                 let fn_name = display_def_name(&self.program.hir, def_id);
@@ -569,6 +590,43 @@ impl<'a> Collector<'a> {
         let forbids = expected_cb.effective_forbid_behaviors();
         if forbids.is_empty() {
             return;
+        }
+        // Peel blocks and control-flow joins so returning `{ \x -> ... }` or
+        // `if flag { \x -> ... } else { \x -> ... }` checks every leaf closure!
+        let expr_val = self.ast(ctx.file).expr(expr_id).value.clone();
+        match expr_val {
+            Expr::Block { statements, .. } => {
+                if let Some(&last) = statements.last()
+                    && let StmtKind::Expr(inner) = self.ast(ctx.file).stmt(last).value.kind
+                {
+                    self.check_callable_coercion(ctx, inner, expected_ty, context);
+                    return;
+                }
+            }
+            Expr::If { yes, no, .. } => {
+                self.check_callable_coercion(ctx, yes, expected_ty, context);
+                if let Some(eb) = no {
+                    self.check_callable_coercion(ctx, eb, expected_ty, context);
+                }
+                return;
+            }
+            Expr::Match { arms, .. } => {
+                for arm in &arms {
+                    self.check_callable_coercion(ctx, arm.body, expected_ty, context);
+                }
+                return;
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in &arms {
+                    let body = match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(b)
+                        | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                    };
+                    self.check_callable_coercion(ctx, body, expected_ty, context);
+                }
+                return;
+            }
+            _ => {}
         }
         let expr_span = self.ast(ctx.file).expr(expr_id).span;
         let cb_owner = self.callable_owner(ctx, expr_id);
@@ -1002,18 +1060,18 @@ impl<'a> Collector<'a> {
             Expr::Derive { base, body, .. } => {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
-                let is_flat = self
+                let fits_stack = self
                     .program
                     .types
                     .get(&span)
-                    .and_then(|t| self.program.is_flat_nogc_layout(t))
-                    == Some(true);
-                if !is_flat {
+                    .and_then(|t| self.program.flat_sret_bytes(t))
+                    .is_some();
+                if !fits_stack {
                     self.seed_gc(
                         ctx,
                         span,
                         WitnessCause::GcAlloc,
-                        "`derive` on non-flat SharedObject allocates on the GC heap",
+                        "`derive` on non-flat or >512B SharedObject allocates on the GC heap",
                     );
                 }
             }
@@ -1294,8 +1352,8 @@ impl<'a> Collector<'a> {
                         .program
                         .types
                         .get(&span)
-                        .and_then(|t| self.program.is_flat_nogc_layout(t))
-                        != Some(true)
+                        .and_then(|t| self.program.flat_sret_bytes(t))
+                        .is_none()
                 {
                     self.seed_gc(
                         ctx,
@@ -1349,27 +1407,27 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, arg.value, all_fns);
                 }
                 if args.len() >= 2 {
-                    match self
-                        .program
-                        .types
-                        .get(&span)
-                        .and_then(|t| self.program.is_flat_nogc_layout(t))
-                    {
-                        Some(true) | None => {
-                            self.seed_gc_alloc(
-                                ctx,
-                                span,
-                                WitnessCause::GcAlloc,
-                                "constructing multi-field nominal wrapper allocates on the GC heap outside Sys::Arena::scope",
-                            );
-                        }
-                        Some(false) => {
-                            self.seed_gc(
-                                ctx,
-                                span,
-                                WitnessCause::GcAlloc,
-                                "constructing non-flat nominal wrapper allocates on the GC heap",
-                            );
+                    let ty = self.program.types.get(&span);
+                    if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some() {
+                        // Zero-GC flat stack/`sret` composite (`<= 512` bytes).
+                    } else {
+                        match ty.and_then(|t| self.program.is_flat_nogc_layout(t)) {
+                            Some(true) | None => {
+                                self.seed_gc_alloc(
+                                    ctx,
+                                    span,
+                                    WitnessCause::GcAlloc,
+                                    "multi-field nominal wrapper exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                                );
+                            }
+                            Some(false) => {
+                                self.seed_gc(
+                                    ctx,
+                                    span,
+                                    WitnessCause::GcAlloc,
+                                    "constructing non-flat nominal wrapper allocates on the GC heap",
+                                );
+                            }
                         }
                     }
                 }
@@ -1383,27 +1441,27 @@ impl<'a> Collector<'a> {
                 if let Some(spread_id) = spread {
                     self.walk_expr(ctx, *spread_id, all_fns);
                 }
-                match self
-                    .program
-                    .types
-                    .get(&span)
-                    .and_then(|t| self.program.is_flat_arena_layout(t))
-                {
-                    Some(true) | None => {
-                        self.seed_gc_alloc(
-                            ctx,
-                            span,
-                            WitnessCause::GcAlloc,
-                            "constructing record allocates on the GC heap outside Sys::Arena::scope",
-                        );
-                    }
-                    Some(false) => {
-                        self.seed_gc(
-                            ctx,
-                            span,
-                            WitnessCause::GcAlloc,
-                            "constructing non-flat record allocates on the GC heap",
-                        );
+                let ty = self.program.types.get(&span);
+                if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some() {
+                    // Zero-GC flat stack/`sret` record (`<= 512` bytes).
+                } else {
+                    match ty.and_then(|t| self.program.is_flat_arena_layout(t)) {
+                        Some(true) | None => {
+                            self.seed_gc_alloc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "record exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                            );
+                        }
+                        Some(false) => {
+                            self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "constructing non-flat record allocates on the GC heap",
+                            );
+                        }
                     }
                 }
             }
@@ -1453,27 +1511,27 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, item, all_fns);
                 }
                 if !items.is_empty() {
-                    match self
-                        .program
-                        .types
-                        .get(&span)
-                        .and_then(|t| self.program.is_flat_nogc_layout(t))
-                    {
-                        Some(true) | None => {
-                            self.seed_gc_alloc(
-                                ctx,
-                                span,
-                                WitnessCause::GcAlloc,
-                                "constructing tuple allocates on the GC heap outside Sys::Arena::scope",
-                            );
-                        }
-                        Some(false) => {
-                            self.seed_gc(
-                                ctx,
-                                span,
-                                WitnessCause::GcAlloc,
-                                "constructing non-flat tuple allocates on the GC heap",
-                            );
+                    let ty = self.program.types.get(&span);
+                    if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some() {
+                        // Zero-GC flat stack/`sret` tuple (`<= 512` bytes).
+                    } else {
+                        match ty.and_then(|t| self.program.is_flat_nogc_layout(t)) {
+                            Some(true) | None => {
+                                self.seed_gc_alloc(
+                                    ctx,
+                                    span,
+                                    WitnessCause::GcAlloc,
+                                    "tuple exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                                );
+                            }
+                            Some(false) => {
+                                self.seed_gc(
+                                    ctx,
+                                    span,
+                                    WitnessCause::GcAlloc,
+                                    "constructing non-flat tuple allocates on the GC heap",
+                                );
+                            }
                         }
                     }
                 }

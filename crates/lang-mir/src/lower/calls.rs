@@ -126,16 +126,23 @@ impl Builder<'_, '_> {
             .global
             .typed
             .static_arguments(span, &self.statics, &self.types)?;
-        let values = self.arguments(&function.params, args, &metadata, span)?;
+        let mut values = self.arguments(&function.params, args, &metadata, span)?;
         if function.body.is_some() {
             let (types, statics) = self.project_callee_env(id, span, metadata);
             let captures = self.named_captures(id);
             let environment = (!captures.is_empty()).then(|| self.environment(&captures));
             let alloc_mode = if self.arena_depth > 0 {
                 super::AllocMode::Arena
+            } else if self.global.fn_is_nogc(id, self.alloc_mode) {
+                super::AllocMode::Stack
             } else {
                 super::AllocMode::Gc
             };
+            let callee_sret = self.global.named_sret_bytes(id, &types, alloc_mode);
+            if callee_sret > 0 {
+                let sbuf = self.instruction(Instruction::StackSretBuf(callee_sret));
+                values.push(sbuf);
+            }
             let function = self
                 .global
                 .queue(Work::Named(id, types, captures, statics, alloc_mode));
@@ -145,7 +152,11 @@ impl Builder<'_, '_> {
                     environment,
                 }
             });
-            Ok(self.invoke(target, values, false))
+            let ret = self.invoke(target, values, false);
+            if callee_sret > 0 && self.alloc_mode == super::AllocMode::Gc && self.arena_depth == 0 {
+                return Ok(self.runtime(RuntimeOp::NogcToGc, vec![ret]));
+            }
+            Ok(ret)
         } else if self.global.typed.hir.is_decl_fn(id) {
             let fid = self.global.register_foreign_fn(id);
             let is_c = self

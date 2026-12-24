@@ -117,6 +117,7 @@ impl Builder<'_, '_> {
             types: self.types.clone(),
             statics,
             tail_resume_k,
+            alloc_mode: self.alloc_mode,
         };
         let function = self.global.queue(work);
         Ok(self.box_closure(function, arity, environment))

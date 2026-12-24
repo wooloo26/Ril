@@ -184,6 +184,20 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
             let kind = if *is_f64 { "f64" } else { "val" };
             let _ = write!(out, "stack_array_init {kind}[{count}]");
         }
+        Instruction::StackCompositeInit {
+            kind,
+            len,
+            aux,
+            ptr_mask,
+        } => {
+            let _ = write!(
+                out,
+                "stack_composite_init {kind:?}(len={len}, aux={aux}, mask=0x{ptr_mask:x})"
+            );
+        }
+        Instruction::StackSretBuf(bytes) => {
+            let _ = write!(out, "stack_sret_buf {bytes}");
+        }
         Instruction::RuntimeCall { op, arguments } => {
             let _ = write!(out, "call {}({})", op.symbol(), fmt_regs(arguments));
         }

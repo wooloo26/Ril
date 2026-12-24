@@ -115,6 +115,9 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         stack_slots: Vec::new(),
         inline_always: false,
         nounwind: false,
+        sret_bytes: 0,
+        pending_sret_bytes: 0,
+        is_nogc: false,
         blocks,
     }
 }
@@ -361,6 +364,8 @@ impl<'a> Lowering<'a> {
     pub(super) fn function(&mut self, work: Work) -> Result<Function> {
         let mut tail_resume_k = None;
         let mut named_def: Option<DefinitionId> = None;
+        let mut closure_expr_id: Option<TirExprId> = None;
+        let mut explicit_alloc_mode: Option<AllocMode> = None;
         let (kind_tag, fn_span, name, body, params, captures, types, statics) = match work {
             Work::Constructor(id, arity) => {
                 let def = self.typed.hir.definition(id);
@@ -417,6 +422,7 @@ impl<'a> Lowering<'a> {
                 let tag = match alloc_mode {
                     AllocMode::Gc => "fn",
                     AllocMode::Arena => "fn_arena",
+                    AllocMode::Stack => "fn_stack",
                 };
                 (
                     tag,
@@ -435,8 +441,11 @@ impl<'a> Lowering<'a> {
                 types,
                 statics,
                 tail_resume_k: tr_k,
+                alloc_mode,
             } => {
                 tail_resume_k = tr_k;
+                closure_expr_id = Some(expr);
+                explicit_alloc_mode = Some(alloc_mode);
                 let node = self.tir.expr(expr);
                 let (body, params) = match &node.kind {
                     TirExpr::Closure { params, body } => {
@@ -445,10 +454,12 @@ impl<'a> Lowering<'a> {
                     TirExpr::Accessor(path) => (NativeBody::Accessor(path), &[][..]),
                     _ => return Err(Diagnostic::unsupported("invalid closure body")),
                 };
-                let tag = if tr_k.is_some() {
-                    "tail_ctl_closure"
-                } else {
-                    "closure"
+                let tag = match (tr_k.is_some(), alloc_mode) {
+                    (true, AllocMode::Stack) => "tail_ctl_closure_stack",
+                    (true, _) => "tail_ctl_closure",
+                    (false, AllocMode::Stack) => "closure_stack",
+                    (false, AllocMode::Arena) => "closure_arena",
+                    (false, AllocMode::Gc) => "closure",
                 };
                 (
                     tag,
@@ -470,10 +481,16 @@ impl<'a> Lowering<'a> {
                 captures,
                 types,
                 statics,
+                alloc_mode,
             } => {
+                explicit_alloc_mode = Some(alloc_mode);
                 let span = self.tir.expr(expr).span;
                 (
-                    "defer",
+                    if alloc_mode == AllocMode::Stack {
+                        "defer_stack"
+                    } else {
+                        "defer"
+                    },
                     span,
                     format!(
                         "{}:defer@{}",
@@ -493,20 +510,28 @@ impl<'a> Lowering<'a> {
                 captures,
                 types,
                 statics,
-            } => (
-                "ctl_body",
-                span,
-                format!(
-                    "{}:ctl_body@{}",
-                    self.typed.hir.file(span.file).path.display(),
-                    span.start
-                ),
-                NativeBody::Statements(statements),
-                &[][..],
-                captures,
-                types,
-                statics,
-            ),
+                alloc_mode,
+            } => {
+                explicit_alloc_mode = Some(alloc_mode);
+                (
+                    if alloc_mode == AllocMode::Stack {
+                        "ctl_body_stack"
+                    } else {
+                        "ctl_body"
+                    },
+                    span,
+                    format!(
+                        "{}:ctl_body@{}",
+                        self.typed.hir.file(span.file).path.display(),
+                        span.start
+                    ),
+                    NativeBody::Statements(statements),
+                    &[][..],
+                    captures,
+                    types,
+                    statics,
+                )
+            }
             Work::CtlArmAdapter {
                 op_arity,
                 abort_k_first,
@@ -527,7 +552,7 @@ impl<'a> Lowering<'a> {
             ),
         };
         let params: Vec<_> = params.iter().filter(|param| !param.is_meta).collect();
-        let is_defer_thunk = kind_tag == "defer";
+        let is_defer_thunk = matches!(kind_tag, "defer" | "defer_stack");
         let arity = match body {
             NativeBody::Accessor(_) => 1,
             NativeBody::CtlArmAdapter { .. } => 2,
@@ -539,22 +564,66 @@ impl<'a> Lowering<'a> {
         };
         let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
         let source_loc = self.record_source_loc(fn_span);
-        let inline_always = matches!(kind_tag, "closure" | "ctl_arm");
-        let initial_arena_depth = usize::from(kind_tag == "fn_arena");
+        let inline_always = matches!(
+            kind_tag,
+            "closure" | "closure_stack" | "closure_arena" | "ctl_arm"
+        );
+        let fn_alloc_mode = match kind_tag {
+            "fn_arena" => AllocMode::Arena,
+            "fn_stack" => AllocMode::Stack,
+            _ => match explicit_alloc_mode {
+                Some(AllocMode::Stack) if self.supports_stack_flat() => AllocMode::Stack,
+                Some(AllocMode::Arena) => AllocMode::Arena,
+                _ if matches!(
+                    kind_tag,
+                    "closure"
+                        | "closure_stack"
+                        | "defer"
+                        | "defer_stack"
+                        | "ctl_body"
+                        | "ctl_body_stack"
+                ) && self.supports_stack_flat()
+                    && (self.runtime.is_nogc() || self.typed.hir.target.is_c()) =>
+                {
+                    AllocMode::Stack
+                }
+                _ => AllocMode::Gc,
+            },
+        };
+        let initial_arena_depth = usize::from(fn_alloc_mode == AllocMode::Arena);
+        let sret_bytes = named_def
+            .map(|id| self.named_sret_bytes(id, &types, fn_alloc_mode))
+            .unwrap_or(0);
+        let pending_sret_bytes = if fn_alloc_mode == AllocMode::Stack && named_def.is_none() {
+            closure_expr_id
+                .and_then(|eid| self.tir.expr(eid).ty.as_ref())
+                .and_then(|ty| match self.typed.specialize_ty(ty, &statics, &types) {
+                    Ty::Callable(c) => self.typed.flat_sret_bytes(&c.result),
+                    _ => None,
+                })
+                .filter(|&b| b > 0)
+                .map_or(0, |b| b as u32)
+        } else {
+            0
+        };
+        let total_arity = arity + usize::from(sret_bytes > 0);
         let mut builder = Builder {
             global: self,
             function: Function {
                 name,
                 symbol,
                 source_loc,
-                arity,
-                param_f64: vec![false; arity],
+                arity: total_arity,
+                param_f64: vec![false; total_arity],
                 ret_f64: false,
                 registers: 0,
                 reg_types: Vec::new(),
                 stack_slots: Vec::new(),
                 inline_always,
                 nounwind: false,
+                sret_bytes,
+                pending_sret_bytes,
+                is_nogc: fn_alloc_mode == AllocMode::Stack,
                 blocks: Vec::new(),
             },
             current: None,
@@ -569,8 +638,19 @@ impl<'a> Lowering<'a> {
             overlays: Vec::new(),
             inline_return: None,
             arena_depth: initial_arena_depth,
+            alloc_mode: fn_alloc_mode,
+            sret_param: None,
+            flat_var_bufs: HashMap::new(),
         };
-        let entry = builder.block(arity);
+        let entry = builder.block(total_arity);
+        if sret_bytes > 0
+            && let Some(&sret_reg) = builder.params(entry).get(arity)
+        {
+            if let Some(slot) = builder.function.reg_types.get_mut(sret_reg.0) {
+                *slot = MirTy::RawU64;
+            }
+            builder.sret_param = Some(sret_reg);
+        }
         builder.current = Some(entry);
         let fail = builder.block(0);
         let fail_value = builder.instruction_at(fail, Instruction::Handle(0));
@@ -578,6 +658,7 @@ impl<'a> Lowering<'a> {
         builder.traps.push((0, fail));
         if is_defer_thunk {
             for (id, value) in captures.into_iter().zip(builder.params(entry)) {
+                builder.mark_def_small_int(id, value);
                 builder.locals.insert(id, value);
             }
         } else if !captures.is_empty() {
@@ -585,6 +666,7 @@ impl<'a> Lowering<'a> {
             for (index, id) in captures.into_iter().enumerate() {
                 let index = builder.integer(&index.to_string());
                 let value = builder.runtime(RuntimeOp::Load, vec![environment, index]);
+                builder.mark_def_small_int(id, value);
                 builder.locals.insert(id, value);
             }
         }
@@ -596,51 +678,8 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 }
             });
-            const SMALL_INT_MIN: i128 = -(1i128 << 62);
-            const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
             if let Some(def) = param_def {
-                if let Some(&(lo, hi)) = builder.global.typed.proofs.param_int_bounds.get(&def)
-                    && lo <= hi
-                    && lo >= SMALL_INT_MIN
-                    && hi <= SMALL_INT_MAX
-                    && let Some(slot) = builder.function.reg_types.get_mut(value.0)
-                {
-                    *slot = MirTy::SmallInt;
-                } else if let Some(param_ty) = builder.global.typed.bindings.get(&def) {
-                    let concrete = builder.concrete(param_ty);
-                    if let Ty::Refined(base, refs) = &concrete
-                        && matches!(base.as_ref(), Ty::Int)
-                    {
-                        let mut lo = i128::MIN;
-                        let mut hi = i128::MAX;
-                        let mut bounded = false;
-                        for r in refs {
-                            if let lang_ty::TypeRefinement::IntRange {
-                                lo: rlo,
-                                hi: rhi,
-                                inclusive,
-                            } = r
-                            {
-                                if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
-                                    lo = lo.max(*v);
-                                    bounded = true;
-                                }
-                                if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
-                                    hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
-                                    bounded = true;
-                                }
-                            }
-                        }
-                        if bounded
-                            && lo <= hi
-                            && lo >= SMALL_INT_MIN
-                            && hi <= SMALL_INT_MAX
-                            && let Some(slot) = builder.function.reg_types.get_mut(value.0)
-                        {
-                            *slot = MirTy::SmallInt;
-                        }
-                    }
-                }
+                builder.mark_def_small_int(def, value);
             }
             if let Some(pattern) = param.pattern {
                 builder.bind(pattern, value)?;
@@ -745,5 +784,54 @@ impl<'a> Lowering<'a> {
             }
         }
         Ok(builder.function)
+    }
+}
+
+impl Builder<'_, '_> {
+    pub(super) fn mark_def_small_int(&mut self, def: DefinitionId, value: Register) {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+        if let Some(&(lo, hi)) = self.global.typed.proofs.param_int_bounds.get(&def)
+            && lo <= hi
+            && lo >= SMALL_INT_MIN
+            && hi <= SMALL_INT_MAX
+            && let Some(slot) = self.function.reg_types.get_mut(value.0)
+        {
+            *slot = MirTy::SmallInt;
+        } else if let Some(param_ty) = self.global.typed.bindings.get(&def) {
+            let concrete = self.concrete(param_ty);
+            if let Ty::Refined(base, refs) = &concrete
+                && matches!(base.as_ref(), Ty::Int)
+            {
+                let mut lo = i128::MIN;
+                let mut hi = i128::MAX;
+                let mut bounded = false;
+                for r in refs {
+                    if let lang_ty::TypeRefinement::IntRange {
+                        lo: rlo,
+                        hi: rhi,
+                        inclusive,
+                    } = r
+                    {
+                        if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
+                            lo = lo.max(*v);
+                            bounded = true;
+                        }
+                        if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
+                            hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
+                            bounded = true;
+                        }
+                    }
+                }
+                if bounded
+                    && lo <= hi
+                    && lo >= SMALL_INT_MIN
+                    && hi <= SMALL_INT_MAX
+                    && let Some(slot) = self.function.reg_types.get_mut(value.0)
+                {
+                    *slot = MirTy::SmallInt;
+                }
+            }
+        }
     }
 }

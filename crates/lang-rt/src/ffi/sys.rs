@@ -242,6 +242,20 @@ crate::__define_runtime_functions! {
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         Value(unsafe { lang_rt_nogc::arena_tag_new(rt.gc.active_arena as usize, tag_id, len) })
     }
+    fn lrt_sret_copy(_rt, dst_buf: u64, val: Value) -> Value {
+        // SAFETY: caller provides an 8-byte aligned `dst_buf` sized by `flat_sret_bytes`.
+        Value(unsafe { lang_rt_nogc::sret_copy(dst_buf as *mut u8, val.0) })
+    }
+    fn lrt_nogc_to_gc(rt, val: Value) -> Value {
+        if val.0 != 0 && (val.0 & 7) == 0 {
+            // SAFETY: aligned non-null pointer has valid header.
+            let flags = unsafe { *(val.0 as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF) };
+            if (flags & lang_abi::heap::FLAG_NON_GC) != 0 {
+                return rt.gc.clone_graph(val).unwrap_or(val);
+            }
+        }
+        val
+    }
 }
 
 #[unsafe(no_mangle)]

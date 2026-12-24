@@ -44,6 +44,17 @@ impl Checker<'_> {
                 let target = Place::local(id);
                 self.invalidate_place_proofs(env, &target);
                 self.seed_place_from_expr(env, &target, value_expr);
+                let expr_span = self.ast(env.ctx.file).expr(value_expr).span;
+                if let Some(&(lo, hi)) = self.proofs.expr_int_bounds.get(&expr_span) {
+                    let atom = Atom::Val(target);
+                    if let Some(neg_lo) = lo.checked_neg() {
+                        env.flow
+                            .refinements
+                            .dbm
+                            .add_le(Atom::Zero, atom.clone(), neg_lo);
+                    }
+                    env.flow.refinements.dbm.add_le(atom, Atom::Zero, hi);
+                }
             }
             Pattern::Slice { elements, .. } => {
                 let fixed = elements

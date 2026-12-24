@@ -182,6 +182,7 @@ static inline void ril_free_mem(void *p) {
 
 #define RIL_FLAG_NON_GC ((uint8_t)0x10)
 #define RIL_FLAG_ARENA ((uint8_t)0x20)
+#define RIL_FLAG_HAS_NESTED_PTRS ((uint8_t)0x40)
 
 /* --- Value tag/untag and UB-free integer helpers --- */
 static inline uint64_t ril_tag_int(int64_t n) {
@@ -1812,6 +1813,67 @@ static inline uint64_t ril_store(RilNogcRuntime *rt, uint64_t obj, uint64_t key_
     uint64_t *items = (uint64_t *)(void *)((uint8_t *)(uintptr_t)obj + sizeof(RilSeqHeader));
     items[(size_t)idx] = val;
     return RIL_TAG_UNIT;
+}
+
+static uint64_t ril_sret_copy_inner(uint8_t *dst_buf, size_t *cursor, uint64_t val) {
+    if (val == 0u || (val & 7u) != 0u) return val;
+    const RilHeader *hdr = (const RilHeader *)(uintptr_t)val;
+    if ((hdr->flags & RIL_FLAG_NON_GC) == 0u) return val;
+    bool has_nested = (hdr->flags & RIL_FLAG_HAS_NESTED_PTRS) != 0u;
+    uint64_t ptr_mask = 0u;
+    if (has_nested) {
+        ril_memcpy(&ptr_mask, (const uint8_t *)(uintptr_t)val - 8u, sizeof(uint64_t));
+    }
+    size_t node_bytes = 0u;
+    size_t fields_off = 0u;
+    size_t field_count = 0u;
+    if (hdr->kind == RIL_KIND_TAG1) {
+        node_bytes = sizeof(RilTag1);
+        fields_off = offsetof(RilTag1, payload);
+        field_count = 1u;
+    } else if (hdr->kind == RIL_KIND_TAG2) {
+        node_bytes = sizeof(RilTag2);
+        fields_off = offsetof(RilTag2, a);
+        field_count = 2u;
+    } else if (hdr->kind == RIL_KIND_F64) {
+        node_bytes = 24u;
+    } else if (hdr->kind == RIL_KIND_RECORD || hdr->kind == RIL_KIND_TUPLE ||
+               hdr->kind == RIL_KIND_TAG_N) {
+        size_t len = ((const RilSeqHeader *)(uintptr_t)val)->len;
+        node_bytes = sizeof(RilSeqHeader) + len * sizeof(uint64_t);
+        fields_off = sizeof(RilSeqHeader);
+        field_count = len;
+    } else {
+        return val;
+    }
+    if (has_nested) {
+        ril_memcpy(dst_buf + *cursor, &ptr_mask, sizeof(uint64_t));
+        *cursor += 8u;
+    }
+    uint8_t *dst_node = dst_buf + *cursor;
+    *cursor += node_bytes;
+    ril_memcpy(dst_node, (const void *)(uintptr_t)val, node_bytes);
+    RilHeader *dh = (RilHeader *)dst_node;
+    dh->flags = (uint8_t)(RIL_FLAG_NON_GC | (hdr->flags & RIL_FLAG_HAS_NESTED_PTRS));
+    dh->next = NULL;
+    if (ptr_mask != 0u && field_count > 0u) {
+        uint64_t *fields = (uint64_t *)(dst_node + fields_off);
+        size_t lim = field_count < 64u ? field_count : 64u;
+        for (size_t i = 0u; i < lim; ++i) {
+            if (((ptr_mask >> i) & 1u) != 0u) {
+                fields[i] = ril_sret_copy_inner(dst_buf, cursor, fields[i]);
+            }
+        }
+    }
+    return (uint64_t)(uintptr_t)dst_node;
+}
+
+static inline uint64_t ril_sret_copy(RilNogcRuntime *rt, uint64_t dst_buf, uint64_t val) {
+    (void)rt;
+    if (dst_buf == 0u || val == 0u || (val & 7u) != 0u) return val;
+    if (val == dst_buf || val == dst_buf + 8u) return val;
+    size_t cursor = 0u;
+    return ril_sret_copy_inner((uint8_t *)(uintptr_t)dst_buf, &cursor, val);
 }
 
 static inline uint64_t ril_is_tag_id(RilNogcRuntime *rt, uint64_t obj, uint64_t expected_tag) {

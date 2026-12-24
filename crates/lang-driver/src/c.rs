@@ -102,17 +102,16 @@ impl Compiler {
                 }
             }
         }
-        let mut mir_prog = match package.unit {
+        let mut lower_opts = self.options().lower_options();
+        lower_opts.runtime = package.runtime;
+        let mir_prog = match package.unit {
             Unit::Lib | Unit::Cdylib => {
-                mir::lower_library_with_options(&typed, self.options().lower_options())
-                    .map_err(|e| vec![e])?
+                mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?
             }
             Unit::Bin | Unit::Snippet => {
-                mir::lower_with_options(&typed, self.options().lower_options())
-                    .map_err(|e| vec![e])?
+                mir::lower_with_options(&typed, lower_opts).map_err(|e| vec![e])?
             }
         };
-        mir_prog.runtime = package.runtime;
         emit(&mir_prog, options).map_err(|e| vec![e])
     }
 

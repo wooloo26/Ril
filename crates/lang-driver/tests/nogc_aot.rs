@@ -1269,3 +1269,341 @@ fn ok() -> int { 1 }
     );
     Ok(())
 }
+
+#[test]
+fn flat_composites_sret_derive_recur_swap_and_mixed_gc_boundary() -> Result<(), String> {
+    let source = r#"
+@no(gc)
+
+use std/sys
+
+type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
+
+fn make_pair(a |> U32, b |> U8) -> new (int |> U32, int |> U8) {
+    let next = if a < 100000 { a + 1 } else { a }
+    (next, b)
+}
+
+fn maybe_double(v |> U32) -> new ?(int |> U32) {
+    if v < 1000 { Some(v * 2) } else { None }
+}
+
+fn parse_point(ok: bool, x |> U32, y |> U32) -> new !<Point, int |> U8> {
+    if ok {
+        Ok(.{ x, y, w: 2.5 })
+    } else {
+        Err(7)
+    }
+}
+
+fn nested_pt(ok: bool, x |> U32, y |> U32) -> new ?Point {
+    if ok {
+        Some(.{ x, y, w: 1.5 })
+    } else {
+        None
+    }
+}
+
+fn move_point(base: Point, dx |> U32) -> Point {
+    derive base {
+        base.x = if base.x <= 100000 && dx <= 100000 { base.x + dx } else { base.x }
+    }
+}
+
+fn swap_points(p1: Point, p2: Point, steps |> U8) -> Point {
+    recur p1 as a, p2 as b, steps as n {
+        if n == 0 {
+            a
+        } else {
+            recur(b, a, n - 1)
+        }
+    }
+}
+
+fn emit_u32(v |> U32) @io -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    let n = Sys::Fmt::write_u32(mut b, v)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+
+fn main() @io -> () {
+    let (pa, pb) = make_pair(9, 5)
+    let doubled = match maybe_double(15) {
+        Some(v) -> if 0 <= v && v <= 4294967295 { v } else { 0 }
+        None -> 0
+    }
+    let pt_ok = match parse_point(true, 10, 20) {
+        Ok(p) -> p.x + p.y + (if p.w == 2.5 { 1 } else { 0 })
+        Err(_) -> 0
+    }
+    let pt_err = match parse_point(false, 1, 2) {
+        Ok(_) -> 0
+        Err(code) -> if 0 <= code && code <= 255 { code } else { 0 }
+    }
+    let base = match nested_pt(true, 3, 4) {
+        Some(p) -> p
+        None -> .{ x: 0, y: 0, w: 0.0 }
+    }
+    let moved = move_point(base, 10)
+    let derive_ok = base.x + moved.x
+    let swapped = swap_points(.{ x: 11, y: 0, w: 0.0 }, .{ x: 22, y: 0, w: 0.0 }, 3)
+
+    var prev: Point = .{ x: 1, y: 0, w: 0.0 }
+    var sum = 0
+    recur in(let _, 0..3) {
+        let cur = move_point(prev, 2)
+        if in(sum, 0..=100000) {
+            sum += prev.x + cur.x
+        }
+        prev = cur
+    }
+
+    -- Expected: pa(10) + pb(5) + doubled(30) + pt_ok(31) + pt_err(7)
+    --   + derive_ok(3+13=16) + swapped.x(22) + sum((1+3)+(3+5)+(5+7)=24) = 145
+    let s1 = pa + pb + doubled
+    let s2 = pt_ok + pt_err + derive_ok
+    let total = if in(s1, 0..=100000) && in(s2, 0..=100000) && in(sum, 0..=100000) {
+        s1 + s2 + swapped.x + sum
+    } else {
+        0
+    }
+    if in(total, 0..=4294967295) {
+        emit_u32(total)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("flat_sret_nogc{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "binary failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    assert_eq!(output.stdout, b"145\n");
+    if cfg!(target_os = "linux") {
+        let nm = Command::new("nm")
+            .arg(&exe)
+            .output()
+            .map_err(|err| format!("nm failed: {err}"))?;
+        if nm.status.success() {
+            let syms = String::from_utf8_lossy(&nm.stdout);
+            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(!syms.contains("lrt_create"));
+        }
+    }
+
+    // Also verify mixed GC caller calling `@no(gc)` flat-sret helpers seamlessly!
+    let mixed_source = r#"
+use std/io
+
+type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
+
+fn make_pt(x |> U32, y |> U32) @no(gc) -> new Point {
+    .{ x, y, w: 3.5 }
+}
+
+fn opt_pt(ok: bool) @no(gc) -> new ?Point {
+    if ok { Some(make_pt(7, 8)) } else { None }
+}
+
+fn main() @io -> () {
+    let p1 = make_pt(10, 20)
+    let p2 = match opt_pt(true) {
+        Some(p) -> p
+        None -> .{ x: 0, y: 0, w: 0.0 }
+    }
+    let arr = [p1, p2]
+    let bonus = if p1.w == 3.5 && p2.w == 3.5 { 1 } else { 0 }
+    Io::with_host(\-> {
+        Io::println("{arr[0].x + arr[0].y + arr[1].x + arr[1].y + bonus}")
+    })
+}
+"#;
+    let mut gc_pkg = VirtualPackage::new(Unit::Bin);
+    gc_pkg.insert(gc_pkg.entry.clone(), mixed_source.as_bytes().to_vec());
+    let gc_exe = tmp.path().join(format!(
+        "flat_sret_mixed_gc{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    Driver
+        .compile_aot(&gc_pkg, &gc_exe)
+        .map_err(|diags| format!("mixed GC compile failed: {diags:#?}"))?;
+    let mut gc_cmd = Command::new(&gc_exe);
+    let out = run_worker(&mut gc_cmd).map_err(|err| err.to_string())?;
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"46\n");
+    Ok(())
+}
+
+#[test]
+fn zero_gc_escaping_closures_defunctionalize_and_eff_fn() -> Result<(), String> {
+    let source = r#"
+@no(gc)
+
+use std/sys
+
+type Point = .{ x: int |> U32, y: int |> U32 }
+
+eff Lookup {
+    fn find(k |> U32) -> new ?(int |> U32)
+}
+
+fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+    \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
+}
+
+fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+    if flag {
+        \x -> if x <= 10000 && a <= 10000 { x + a } else { 0 }
+    } else {
+        \x -> if x <= 1000 && a <= 1000 && b <= 1000 { x * a + b } else { 0 }
+    }
+}
+
+fn make_point_fn(x |> U32) &capture -> fn(int |> U32) @no(gc) -> new Point {
+    \y -> .{ x, y }
+}
+
+fn apply_u32(f: fn(int |> U32) @no(gc) -> |> U32, v |> U32) -> |> U32 {
+    f(v)
+}
+
+fn apply_mut(f: fn(int |> U32) @no(gc) & -> ()) -> () {
+    f(10)
+    f(20)
+}
+
+fn lookup_sum(k |> U32) @Lookup -> |> U32 {
+    match Lookup::find(k) {
+        Some(v) -> if in(v, 0..=4294967295) { v } else { 0 }
+        None -> 0
+    }
+}
+
+fn emit_u32(v |> U32) @io -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    let n = Sys::Fmt::write_u32(mut b, v)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+
+fn main() @io -> () {
+    let f = make_adder(10)
+    let g = pick(true, 3, 5)
+    let h = pick(false, 3, 5)
+    let mk = make_point_fn(7)
+
+    let r1 = apply_u32(f, 5)          -- 15
+    let r2 = g(4)                     -- 7
+    let r3 = h(4)                     -- 17
+    let pt = mk(9)                    -- {7, 9} -> 16
+
+    var acc = 0
+    apply_mut(\d -> {
+        if in(acc, 0..=100000) && d <= 1000 {
+            acc += d
+        }
+    })                                -- 30
+
+    let eff_val = {
+        with Lookup::find = \k -> if k < 100 { Some(k + 5) } else { None }
+        let e1 = lookup_sum(10)
+        let e2 = lookup_sum(200)
+        e1 + e2
+    }                                 -- 15
+
+    -- Expected: 15 + 7 + 17 + 16 + 30 + 15 = 100
+    let s1 = r1 + r2 + r3
+    let total = if in(s1, 0..=100000) && in(acc, 0..=100000) && in(eff_val, 0..=100000) {
+        s1 + pt.x + pt.y + acc + eff_val
+    } else {
+        0
+    }
+    if in(total, 0..=4294967295) {
+        emit_u32(total)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp.path().join(format!(
+        "defunc_closures_nogc{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "binary failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    assert_eq!(output.stdout, b"100\n");
+    if cfg!(target_os = "linux") {
+        let nm = Command::new("nm")
+            .arg(&exe)
+            .output()
+            .map_err(|err| format!("nm failed: {err}"))?;
+        if nm.status.success() {
+            let syms = String::from_utf8_lossy(&nm.stdout);
+            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(!syms.contains("lrt_create"));
+        }
+    }
+
+    // Negative check: escaping mutable closure factory must be rejected with E0628 in `@no(gc)`.
+    let bad_shared_closure = r#"
+@no(gc)
+
+fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
+    let ^mut box_n = .{ n: 0 }
+    \d -> {
+        if 0 <= box_n.n && box_n.n <= 1000 && d <= 1000 {
+            box_n.n += d
+        }
+        box_n.n
+    }
+}
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Lib);
+    bad_pkg.insert(
+        bad_pkg.entry.clone(),
+        bad_shared_closure.as_bytes().to_vec(),
+    );
+    let diags = Driver
+        .check(&bad_pkg, lang_pkg::Stage::Access)
+        .result
+        .diagnostics;
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "expected E0628 for escaping &^mut closure in @no(gc), got: {diags:#?}"
+    );
+    Ok(())
+}

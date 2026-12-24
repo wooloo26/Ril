@@ -1809,3 +1809,125 @@ int main(int argc, char **argv) {
     }
     Ok(())
 }
+
+#[test]
+fn c_target_flat_sret_escaping_closures_and_eff_fn() -> Result<(), String> {
+    let source = r#"
+@no(gc)
+
+use std/sys
+
+type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
+
+eff Lookup {
+    fn find(k |> U32) -> new ?Point
+}
+
+fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+    \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
+}
+
+fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+    if flag {
+        \x -> if x <= 10000 && a <= 10000 { x + a } else { 0 }
+    } else {
+        \x -> if x <= 1000 && a <= 1000 && b <= 1000 { x * a + b } else { 0 }
+    }
+}
+
+fn move_pt(p: Point, dx |> U32) -> Point {
+    derive p {
+        p.x = if p.x <= 10000 && dx <= 10000 { p.x + dx } else { p.x }
+    }
+}
+
+fn swap_pt(p1: Point, p2: Point, steps |> U8) -> Point {
+    recur p1 as a, p2 as b, steps as n {
+        if n == 0 {
+            a
+        } else {
+            recur(b, a, n - 1)
+        }
+    }
+}
+
+fn query(k |> U32) @Lookup -> |> U32 {
+    match Lookup::find(k) {
+        Some(p) -> {
+            let s = p.x + p.y + (if p.w == 2.5 { 1 } else { 0 })
+            if in(s, 0..=4294967295) { s } else { 0 }
+        }
+        None -> 0
+    }
+}
+
+fn emit_u32(v |> U32) @io -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    let n = Sys::Fmt::write_u32(mut b, v)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+
+fn main() @io -> () {
+    let f = make_adder(10)
+    let g = pick(true, 4, 9)
+    let h = pick(false, 4, 9)
+    let base = .{ x: 2, y: 3, w: 2.5 }
+    let moved = move_pt(base, 5)
+    let sw = swap_pt(base, moved, 1)
+    let q = {
+        with Lookup::find = \k -> if k < 50 { Some(.{ x: k, y: 1, w: 2.5 }) } else { None }
+        let q1 = query(10)
+        let q2 = query(99)
+        q1 + q2
+    }
+    -- Expected: f(3)=13, g(2)=6, h(2)=17, base.x=2, moved.x=7, sw.x=7, q=12 -> 64
+    let r1 = f(3)
+    let r2 = g(2)
+    let r3 = h(2)
+    let s1 = r1 + r2 + r3
+    let s2 = base.x + moved.x + sw.x
+    let total = if in(s1, 0..=100000) && in(s2, 0..=100000) && in(q, 0..=100000) {
+        s1 + s2 + q
+    } else {
+        0
+    }
+    if in(total, 0..=4294967295) {
+        emit_u32(total)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let exe_path = dir
+        .path()
+        .join(format!("c_flat_closures{}", std::env::consts::EXE_SUFFIX));
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "c_flat_closures".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(&pkg, &exe_path, None, &opts, None, &[], &[], false)
+        .map_err(|diags| format!("compile_c_binary failed: {diags:#?}"))?;
+    let out = Command::new(&exe_path)
+        .output()
+        .map_err(|e| format!("failed to run c_flat_closures: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "c_flat_closures failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    assert_eq!(out.stdout, b"64\n");
+    Ok(())
+}

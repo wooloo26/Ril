@@ -273,6 +273,7 @@ impl<'a> Builder<'_, 'a> {
             captures,
             types: self.types.clone(),
             statics: self.statics.clone(),
+            alloc_mode: self.alloc_mode,
         });
         let body_thunk = self.box_closure(body_fn, 0, body_env);
         let runtime_fn = if needs_coro_stack {

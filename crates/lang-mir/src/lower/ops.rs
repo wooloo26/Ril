@@ -183,11 +183,26 @@ impl Builder<'_, '_> {
             } else if let Some(iop) = IntBinOp::from_token(token)
                 && (iop != IntBinOp::Shl || proved_small_shift)
             {
-                self.instruction(Instruction::IntBinOp {
+                let res = self.instruction(Instruction::IntBinOp {
                     op: iop,
                     left: current,
                     right,
-                })
+                });
+                const SMALL_INT_MIN: i128 = -(1i128 << 62);
+                const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+                if self
+                    .global
+                    .typed
+                    .proofs
+                    .expr_int_bounds
+                    .get(&span)
+                    .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
+                    && let Some(slot) = self.function.reg_types.get_mut(res.0)
+                    && matches!(*slot, MirTy::Any | MirTy::Int)
+                {
+                    *slot = MirTy::SmallInt;
+                }
+                res
             } else {
                 let op = ManagedInt
                     .binary(token)
@@ -202,6 +217,19 @@ impl Builder<'_, '_> {
                 {
                     let key = self.integer("0");
                     self.runtime(RuntimeOp::Store, vec![cell, key, right]);
+                } else if self.use_stack_flat()
+                    && let Some(bytes) = self.flat_def_sret_bytes(slot)
+                {
+                    let buf = if let Some(&(existing, _)) = self.flat_var_bufs.get(&slot) {
+                        existing
+                    } else {
+                        let fresh =
+                            self.instruction_at(BlockId(0), Instruction::StackSretBuf(bytes));
+                        self.flat_var_bufs.insert(slot, (fresh, bytes));
+                        fresh
+                    };
+                    let copied = self.runtime(RuntimeOp::SretCopy, vec![buf, right]);
+                    self.locals.insert(slot, copied);
                 } else {
                     self.locals.insert(slot, right);
                 }

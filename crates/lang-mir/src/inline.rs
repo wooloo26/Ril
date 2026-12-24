@@ -593,6 +593,9 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         stack_slots: func.stack_slots.clone(),
         inline_always: func.inline_always,
         nounwind: func.nounwind,
+        sret_bytes: func.sret_bytes,
+        pending_sret_bytes: func.pending_sret_bytes,
+        is_nogc: func.is_nogc,
         blocks: func
             .blocks
             .iter()
@@ -665,6 +668,18 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
             count: *count,
             is_f64: *is_f64,
         },
+        Instruction::StackCompositeInit {
+            kind,
+            len,
+            aux,
+            ptr_mask,
+        } => Instruction::StackCompositeInit {
+            kind: *kind,
+            len: *len,
+            aux: *aux,
+            ptr_mask: *ptr_mask,
+        },
+        Instruction::StackSretBuf(bytes) => Instruction::StackSretBuf(*bytes),
         Instruction::RuntimeCall { op, arguments } => Instruction::RuntimeCall {
             op: *op,
             arguments: arguments.clone(),

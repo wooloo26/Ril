@@ -53,7 +53,10 @@ enum NativeBody<'a> {
     EffectOp(DefinitionId, String, usize),
 }
 
-pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
+pub(super) fn lower_with_runtime(
+    typed: &TypedProgram,
+    runtime: lang_source::target::RuntimeProfile,
+) -> Result<Program> {
     let file = typed.hir.entry;
     let entry = typed
         .hir
@@ -65,13 +68,18 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         })
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
-    let mut lowering = Lowering::new(typed);
+    let mut lowering = Lowering::new(typed, runtime);
+    let entry_mode = if lowering.fn_is_nogc(entry, AllocMode::Gc) {
+        AllocMode::Stack
+    } else {
+        AllocMode::Gc
+    };
     let entry = lowering.queue(Work::Named(
         entry,
         BTreeMap::new(),
         Vec::new(),
         BTreeMap::new(),
-        AllocMode::Gc,
+        entry_mode,
     ));
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
@@ -79,7 +87,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
     }
     Ok(Program {
         target: typed.hir.target,
-        runtime: lang_source::target::RuntimeProfile::Gc,
+        runtime,
         target_triple: typed.hir.target_triple.clone(),
         entry,
         functions,
@@ -93,8 +101,11 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
 }
 
 /// Lowers a library package (no `fn main`) by queuing all root `pub fn` items as exports.
-pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
-    let mut lowering = Lowering::new(typed);
+pub(super) fn lower_library_with_runtime(
+    typed: &TypedProgram,
+    runtime: lang_source::target::RuntimeProfile,
+) -> Result<Program> {
+    let mut lowering = Lowering::new(typed, runtime);
     let mut pub_defs: Vec<DefinitionId> = typed
         .hir
         .definitions()
@@ -143,7 +154,7 @@ pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
     let entry = FunctionId(0);
     Ok(Program {
         target: typed.hir.target,
-        runtime: lang_source::target::RuntimeProfile::Gc,
+        runtime,
         target_triple: typed.hir.target_triple.clone(),
         entry,
         functions,
@@ -156,11 +167,12 @@ pub(super) fn lower_library(typed: &TypedProgram) -> Result<Program> {
     })
 }
 
-pub(super) fn lower_tests(
+pub(super) fn lower_tests_with_runtime(
     typed: &TypedProgram,
     tests: &[DefinitionId],
+    runtime: lang_source::target::RuntimeProfile,
 ) -> Result<super::LoweredTestSuite> {
-    let mut lowering = Lowering::new(typed);
+    let mut lowering = Lowering::new(typed, runtime);
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
         let fn_id = lowering.queue(Work::Named(
@@ -181,7 +193,7 @@ pub(super) fn lower_tests(
     Ok(super::LoweredTestSuite {
         program: Program {
             target: typed.hir.target,
-            runtime: lang_source::target::RuntimeProfile::Gc,
+            runtime,
             target_triple: typed.hir.target_triple.clone(),
             entry,
             functions,
@@ -199,6 +211,7 @@ pub(super) fn lower_tests(
 struct Lowering<'a> {
     typed: &'a TypedProgram,
     tir: &'a TirProgram,
+    runtime: lang_source::target::RuntimeProfile,
     stack_arrays: lang_ty::StackArrays,
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
@@ -224,7 +237,7 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(typed: &'a TypedProgram) -> Self {
+    fn new(typed: &'a TypedProgram, runtime: lang_source::target::RuntimeProfile) -> Self {
         let tir = typed.tir();
         let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
             .into_iter()
@@ -238,6 +251,7 @@ impl<'a> Lowering<'a> {
         Self {
             typed,
             tir,
+            runtime,
             stack_arrays: typed.compute_stack_arrays(),
             queued: Vec::new(),
             named_index: HashMap::new(),
@@ -270,12 +284,51 @@ impl<'a> Lowering<'a> {
     pub(super) fn is_top_level(&self, id: DefinitionId) -> bool {
         self.tir.function(id).is_some_and(|f| f.is_top_level)
     }
+
+    pub(super) fn supports_stack_flat(&self) -> bool {
+        !self.typed.hir.target.is_js() && !self.typed.hir.target.is_py()
+    }
+
+    pub(super) fn fn_is_nogc(&self, id: DefinitionId, caller_alloc: AllocMode) -> bool {
+        self.supports_stack_flat()
+            && (self.runtime.is_nogc()
+                || self.typed.hir.target.is_c()
+                || caller_alloc == AllocMode::Stack
+                || self.typed.callables.get(&id).is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc)
+                }))
+    }
+
+    pub(super) fn named_sret_bytes(
+        &self,
+        id: DefinitionId,
+        types: &BTreeMap<DefinitionId, Ty>,
+        alloc_mode: AllocMode,
+    ) -> u32 {
+        if alloc_mode != AllocMode::Stack || !self.supports_stack_flat() {
+            return 0;
+        }
+        let Some(call) = self.typed.callables.get(&id) else {
+            return 0;
+        };
+        let ret_ty = if types.is_empty() {
+            call.result.clone()
+        } else {
+            self.typed
+                .specialize_ty(&call.result, &BTreeMap::new(), types)
+        };
+        match self.typed.flat_sret_bytes(&ret_ty) {
+            Some(b) if b > 0 => b as u32,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum AllocMode {
     Gc,
     Arena,
+    Stack,
 }
 
 #[derive(Clone, PartialEq)]
@@ -300,12 +353,14 @@ enum Work {
         types: BTreeMap<DefinitionId, Ty>,
         statics: BTreeMap<DefinitionId, Value>,
         tail_resume_k: Option<DefinitionId>,
+        alloc_mode: AllocMode,
     },
     DeferThunk {
         expr: TirExprId,
         captures: Vec<DefinitionId>,
         types: BTreeMap<DefinitionId, Ty>,
         statics: BTreeMap<DefinitionId, Value>,
+        alloc_mode: AllocMode,
     },
     StmtThunk {
         statements: Vec<TirStmtId>,
@@ -313,6 +368,7 @@ enum Work {
         captures: Vec<DefinitionId>,
         types: BTreeMap<DefinitionId, Ty>,
         statics: BTreeMap<DefinitionId, Value>,
+        alloc_mode: AllocMode,
     },
     CtlArmAdapter {
         op_arity: usize,
@@ -338,9 +394,11 @@ pub(super) enum RecurSlotKind {
     Value {
         name: Option<String>,
         reg: Register,
+        sret_buf: Option<(Register, u32)>,
     },
     Tuple {
         regs: Vec<Register>,
+        sret_bufs: Vec<Option<(Register, u32)>>,
     },
     Range {
         single_cursor: bool,
@@ -374,9 +432,16 @@ struct Builder<'b, 'a> {
     overlays: Vec<lang_ty::MappedIterationOverlay>,
     inline_return: Option<(BlockId, usize, Vec<DefinitionId>)>,
     arena_depth: usize,
+    alloc_mode: AllocMode,
+    sret_param: Option<Register>,
+    flat_var_bufs: HashMap<DefinitionId, (Register, u32)>,
 }
 
 impl<'a> Builder<'_, 'a> {
+    #[inline]
+    pub(super) fn use_stack_flat(&self) -> bool {
+        self.alloc_mode == AllocMode::Stack && self.arena_depth == 0
+    }
     #[inline]
     pub(super) fn tir(&self) -> &'a TirProgram {
         self.global.tir
@@ -558,6 +623,11 @@ impl<'a> Builder<'_, 'a> {
             Instruction::IntBinOp { op, .. } => op.result_ty(),
             Instruction::IntUnaryOp { .. } | Instruction::StackLoad(_) => MirTy::Any,
             Instruction::StackArrayInit { .. } => MirTy::Array,
+            Instruction::StackCompositeInit { kind, .. } => match kind {
+                crate::StackCompositeKind::Tag => MirTy::Sum,
+                crate::StackCompositeKind::Record | crate::StackCompositeKind::Tuple => MirTy::Obj,
+            },
+            Instruction::StackSretBuf(_) => MirTy::RawU64,
             Instruction::RuntimeCall { op, .. } => match op {
                 RuntimeOp::IsTagId
                 | RuntimeOp::StrStartsWith

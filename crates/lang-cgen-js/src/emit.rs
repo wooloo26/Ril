@@ -586,6 +586,9 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
                 "        $r{d} = $mkArr(new Array({count}).fill({init}));"
             ));
         }
+        Instruction::StackCompositeInit { .. } | Instruction::StackSretBuf(_) => {
+            w.line(&format!("        $r{d} = $UNIT;"));
+        }
         Instruction::RuntimeCall { op, arguments } => {
             let expr = emit_sync_runtime_expr(*op, arguments);
             w.line(&format!("        $r{d} = {expr};"));
@@ -1057,6 +1060,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetTcpClose
         | RuntimeOp::NetTcpListenerClose
         | RuntimeOp::NetUdpClose => "$UNIT".to_owned(),
+
+        RuntimeOp::SretCopy => a1.to_string(),
+        RuntimeOp::NogcToGc => a0.to_string(),
 
         // Trampoline ops (handled via emit_trampoline_runtime_cmd in Terminator::Invoke)
         RuntimeOp::CallFnHandler0

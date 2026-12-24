@@ -556,12 +556,20 @@ impl Checker<'_> {
         };
         let ty = self.apply_refinement(env, id, ty);
         self.types.insert(span, ty.clone());
-        if !env.flags.shadow
-            && env.ctx.phase == Phase::Runtime
-            && self.normalize(&ty).erased_base() == Ty::Int
-            && let Some(bounds) = self.compute_expr_int_bounds(env, id, &ty)
-        {
-            self.proofs.expr_int_bounds.insert(span, bounds);
+        if !env.flags.shadow && env.ctx.phase == Phase::Runtime {
+            let is_int_or_compound = self.normalize(&ty).erased_base() == Ty::Int
+                || matches!(
+                    &self.ast(env.ctx.file).expr(id).value,
+                    Expr::Binary { op, left, .. }
+                        if matches!(op.value.as_str(), "+=" | "-=" | "*=" | "/=" | "%=")
+                            && self
+                                .types
+                                .get(&self.ast(env.ctx.file).expr(*left).span)
+                                .is_some_and(|lt| self.normalize(lt).erased_base() == Ty::Int)
+                );
+            if is_int_or_compound && let Some(bounds) = self.compute_expr_int_bounds(env, id, &ty) {
+                self.proofs.expr_int_bounds.insert(span, bounds);
+            }
         }
         if ctx.check_tail && !ctx.tail_checked_inside {
             self.verify_fn_return_proofs(env, Some(id), span);
@@ -695,17 +703,17 @@ impl Checker<'_> {
                     self.proofs.expr_int_bounds.get(&rsp),
                 ) {
                     match op.value.as_str() {
-                        "+" => {
+                        "+" | "+=" => {
                             if let (Some(a), Some(b)) = (ll.checked_add(rl), lh.checked_add(rh)) {
                                 tighten(Some(a), Some(b));
                             }
                         }
-                        "-" => {
+                        "-" | "-=" => {
                             if let (Some(a), Some(b)) = (ll.checked_sub(rh), lh.checked_sub(rl)) {
                                 tighten(Some(a), Some(b));
                             }
                         }
-                        "*" => {
+                        "*" | "*=" => {
                             let prods = [
                                 ll.checked_mul(rl),
                                 ll.checked_mul(rh),
@@ -719,7 +727,7 @@ impl Checker<'_> {
                                 );
                             }
                         }
-                        "/" if rl > 0 || rh < 0 => {
+                        "/" | "/=" if rl > 0 || rh < 0 => {
                             let quots = [
                                 ll.checked_div(rl),
                                 ll.checked_div(rh),
@@ -794,8 +802,35 @@ impl Checker<'_> {
                     }
                 }
             }
-            Expr::Block { statements, .. } | Expr::With { statements, .. } => {
-                if let Some(&last_stmt) = statements.last()
+            Expr::Block { statements, .. } => {
+                let has_ctl = statements.iter().any(|s| {
+                    matches!(
+                        &ast.stmt(*s).value.kind,
+                        syntax::StmtKind::With(h) if h.is_ctl
+                    ) || matches!(&ast.stmt(*s).value.kind, syntax::StmtKind::WithExpr { .. })
+                });
+                if !has_ctl
+                    && let Some(&last_stmt) = statements.last()
+                    && let syntax::StmtKind::Expr(tail) = &ast.stmt(last_stmt).value.kind
+                    && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(*tail).span)
+                {
+                    tighten(Some(tl), Some(th));
+                }
+            }
+            Expr::With {
+                handlers,
+                statements,
+                ..
+            } => {
+                let has_ctl = handlers.iter().any(|h| h.is_ctl)
+                    || statements.iter().any(|s| {
+                        matches!(
+                            &ast.stmt(*s).value.kind,
+                            syntax::StmtKind::With(h) if h.is_ctl
+                        ) || matches!(&ast.stmt(*s).value.kind, syntax::StmtKind::WithExpr { .. })
+                    });
+                if !has_ctl
+                    && let Some(&last_stmt) = statements.last()
                     && let syntax::StmtKind::Expr(tail) = &ast.stmt(last_stmt).value.kind
                     && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(*tail).span)
                 {

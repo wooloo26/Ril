@@ -684,7 +684,7 @@ where
         block[32 + i] = pubkey[i]
     }
     let n = len(msg)
-    let rem_raw = recur 0..n as i, 64 as pos
+    let rem = recur 0..n as i, 64 as pos
     where 0 <= pos && pos < 128 {
         block[pos] = msg[i]
         let next_pos = pos + 1
@@ -696,7 +696,6 @@ where
     } else {
         pos
     }
-    let rem = if in(rem_raw, 0..128) { rem_raw } else { 0 }
 
     block[rem] = 0x80
     let pad_start = rem + 1

@@ -418,6 +418,11 @@ impl Builder<'_, '_> {
             self.join_with(target, &names, value);
             return Ok(());
         }
+        let value = if let Some(sret_param) = self.sret_param {
+            self.runtime(RuntimeOp::SretCopy, vec![sret_param, value])
+        } else {
+            value
+        };
         self.unwind_scopes_to(0);
         self.terminate(Terminator::Return(value));
         Ok(())

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod defunctionalize;
 pub mod ffi;
 mod fmt;
 mod inline;
@@ -24,6 +25,7 @@ pub use lang_abi::ops::RuntimeOp;
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct LowerOptions {
     pub stack_promote: bool,
+    pub runtime: lang_source::target::RuntimeProfile,
 }
 
 /// Lowered multi-test MIR program together with the `FunctionId` of each test in input order.
@@ -41,7 +43,7 @@ pub fn lower_with_options(
     program: &TypedProgram,
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower(program)?;
+    let mut lowered = lower::lower_with_runtime(program, options.runtime)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
@@ -50,7 +52,7 @@ pub fn lower_library_with_options(
     program: &TypedProgram,
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower_library(program)?;
+    let mut lowered = lower::lower_library_with_runtime(program, options.runtime)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
@@ -60,7 +62,7 @@ pub fn lower_tests_with_options(
     tests: &[DefinitionId],
     options: LowerOptions,
 ) -> Result<LoweredTestSuite, Diagnostic> {
-    let mut suite = lower::lower_tests(program, tests)?;
+    let mut suite = lower::lower_tests_with_runtime(program, tests, options.runtime)?;
     optimize_and_verify(&mut suite.program, options)?;
     Ok(suite)
 }
@@ -78,12 +80,25 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
         opt::optimize_functions(lowered, &fn_dirty);
         inline::inline_program(lowered);
     }
+    let defunc_dirty = defunctionalize::defunctionalize_program(lowered);
+    if !defunc_dirty.is_empty() {
+        opt::optimize_functions(lowered, &defunc_dirty);
+        let fn_dirty2 = specialize_fn_effects::specialize_program(lowered);
+        if !fn_dirty2.is_empty() {
+            opt::optimize_functions(lowered, &fn_dirty2);
+            inline::inline_program(lowered);
+        }
+    }
+    let sret_dirty = defunctionalize::apply_pending_sret(lowered);
+    if !sret_dirty.is_empty() {
+        opt::optimize_functions(lowered, &sret_dirty);
+    }
     opt::propagate_interprocedural_return_small_int(lowered);
     opt::unbox_f64_functions(lowered);
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;
     }
-    if options.stack_promote {
+    if options.stack_promote || options.runtime.is_nogc() {
         let promo_dirty = promote::promote_program(lowered);
         if !promo_dirty.is_empty() {
             opt::optimize_functions(lowered, &promo_dirty);
@@ -390,6 +405,12 @@ pub struct Function {
     pub stack_slots: Vec<MirTy>,
     pub inline_always: bool,
     pub nounwind: bool,
+    #[serde(default)]
+    pub sret_bytes: u32,
+    #[serde(default)]
+    pub pending_sret_bytes: u32,
+    #[serde(default)]
+    pub is_nogc: bool,
     pub blocks: Vec<Block>,
 }
 
@@ -426,6 +447,13 @@ pub struct Block {
     pub terminator: Option<Terminator>,
     /// Optional index into `Program::source_locs` for line-level Source Map emission.
     pub source_loc: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum StackCompositeKind {
+    Record,
+    Tuple,
+    Tag,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -485,6 +513,17 @@ pub enum Instruction {
         count: usize,
         is_f64: bool,
     },
+    /// Allocates a flat `Record`, `Tuple`, or `Tag` composite (`FLAG_NON_GC`) directly in the
+    /// function's native stack frame. When `ptr_mask != 0`, stores `ptr_mask` at `ptr - 8` and
+    /// sets `FLAG_HAS_NESTED_PTRS` so `lrt_sret_copy` copies only genuine nested pointers.
+    StackCompositeInit {
+        kind: StackCompositeKind,
+        len: usize,
+        aux: u32,
+        ptr_mask: u64,
+    },
+    /// Allocates an 8-byte-aligned scratch `sret` stack buffer of `bytes` bytes (`MirTy::RawU64`).
+    StackSretBuf(u32),
     RuntimeCall {
         op: RuntimeOp,
         arguments: Vec<Register>,
@@ -527,7 +566,9 @@ impl Instruction {
             | Self::StaticText(_)
             | Self::StaticBytes(_)
             | Self::StackLoad(_)
-            | Self::StackArrayInit { .. } => {}
+            | Self::StackArrayInit { .. }
+            | Self::StackCompositeInit { .. }
+            | Self::StackSretBuf(_) => {}
         }
     }
 
@@ -566,7 +607,9 @@ impl Instruction {
             | Self::StaticText(_)
             | Self::StaticBytes(_)
             | Self::StackLoad(_)
-            | Self::StackArrayInit { .. } => {}
+            | Self::StackArrayInit { .. }
+            | Self::StackCompositeInit { .. }
+            | Self::StackSretBuf(_) => {}
         }
     }
 }

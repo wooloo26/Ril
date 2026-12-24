@@ -125,6 +125,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::ArenaRecordNew => "ril_arena_record_new",
         RuntimeOp::ArenaTupleNew => "ril_arena_tuple_new",
         RuntimeOp::ArenaTagNew => "ril_arena_tag_new",
+        RuntimeOp::SretCopy => "ril_sret_copy",
         RuntimeOp::F64RemRaw => "ril_f64_rem_raw",
         RuntimeOp::MathRoundRaw => "ril_math_round_raw",
         RuntimeOp::MathPowRaw => "ril_math_pow_raw",
@@ -466,6 +467,30 @@ fn emit_function(
                         let _ = writeln!(out, "    uint64_t stk_data_{sid}[{slots}];");
                         let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
                     }
+                } else if let Instruction::StackCompositeInit {
+                    kind,
+                    len,
+                    ptr_mask,
+                    ..
+                } = inst
+                {
+                    let sid = next_stk;
+                    next_stk += 1;
+                    stack_arr_ids.insert((bid.0, iidx), sid);
+                    let prefix_words = usize::from(*ptr_mask != 0);
+                    let node_words = match kind {
+                        lang_mir::StackCompositeKind::Tag if *len == 1 => 3,
+                        lang_mir::StackCompositeKind::Tag if *len == 2 => 4,
+                        _ => 3 + *len,
+                    };
+                    let total_words = (prefix_words + node_words).max(1);
+                    let _ = writeln!(out, "    uint64_t stk_comp_{sid}[{total_words}];");
+                } else if let Instruction::StackSretBuf(bytes) = inst {
+                    let sid = next_stk;
+                    next_stk += 1;
+                    stack_arr_ids.insert((bid.0, iidx), sid);
+                    let words = ((*bytes as usize).div_ceil(8)).max(1);
+                    let _ = writeln!(out, "    uint64_t stk_sret_{sid}[{words}];");
                 }
             }
         }
@@ -681,6 +706,72 @@ fn emit_instruction(
             let _ = writeln!(out, "    stk_vec_{sid}.len = {count}u;");
             let _ = writeln!(out, "    stk_vec_{sid}.cap = {count}u;");
             assign(out, &format!("(uint64_t)(uintptr_t)&stk_vec_{sid}"));
+        }
+        Instruction::StackCompositeInit {
+            kind,
+            len,
+            aux,
+            ptr_mask,
+        } => {
+            let Some(&sid) = stack_arr_ids.get(&(bid, iidx)) else {
+                return Err(Diagnostic::unsupported(
+                    "missing stack composite declaration",
+                ));
+            };
+            let has_nested = *ptr_mask != 0;
+            let hdr_word = usize::from(has_nested);
+            let (kind_c, write_len) = match kind {
+                lang_mir::StackCompositeKind::Record => ("RIL_KIND_RECORD", true),
+                lang_mir::StackCompositeKind::Tuple => ("RIL_KIND_TUPLE", true),
+                lang_mir::StackCompositeKind::Tag => match len {
+                    1 => ("RIL_KIND_TAG1", false),
+                    2 => ("RIL_KIND_TAG2", false),
+                    _ => ("RIL_KIND_TAG_N", true),
+                },
+            };
+            if has_nested {
+                let _ = writeln!(out, "    stk_comp_{sid}[0] = {ptr_mask}ULL;");
+            }
+            let flags_c = if has_nested {
+                "(RIL_FLAG_NON_GC | RIL_FLAG_HAS_NESTED_PTRS)"
+            } else {
+                "RIL_FLAG_NON_GC"
+            };
+            let _ = writeln!(
+                out,
+                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->next = NULL;"
+            );
+            let _ = writeln!(
+                out,
+                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->kind = {kind_c};"
+            );
+            let _ = writeln!(
+                out,
+                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->flags = {flags_c};"
+            );
+            let _ = writeln!(
+                out,
+                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->age = 0u;"
+            );
+            let _ = writeln!(
+                out,
+                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->aux = {aux}u;"
+            );
+            if write_len {
+                let _ = writeln!(out, "    stk_comp_{sid}[{}] = {len}u;", hdr_word + 2);
+            }
+            assign(
+                out,
+                &format!("(uint64_t)(uintptr_t)&stk_comp_{sid}[{hdr_word}]"),
+            );
+        }
+        Instruction::StackSretBuf(_) => {
+            let Some(&sid) = stack_arr_ids.get(&(bid, iidx)) else {
+                return Err(Diagnostic::unsupported(
+                    "missing stack sret buffer declaration",
+                ));
+            };
+            assign(out, &format!("(uint64_t)(uintptr_t)stk_sret_{sid}"));
         }
         Instruction::StaticText(idx) | Instruction::StaticBytes(idx) => {
             assign(out, &format!("(uint64_t)(uintptr_t)&ril_rodata_{idx}"));

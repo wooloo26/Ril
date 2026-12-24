@@ -24,7 +24,9 @@ fn failure(error: impl ToString) -> Vec<Diagnostic> {
 impl Compiler {
     pub fn lower(&self, package: &VirtualPackage) -> Result<mir::Program> {
         let (typed, _, _, _) = self.analyze_arc(package)?;
-        mir::lower_with_options(&typed, self.options().lower_options()).map_err(|error| vec![error])
+        let mut lower_opts = self.options().lower_options();
+        lower_opts.runtime = package.runtime;
+        mir::lower_with_options(&typed, lower_opts).map_err(|error| vec![error])
     }
 
     pub fn lower_arc(&self, package: &VirtualPackage) -> Result<Arc<mir::Program>> {
@@ -45,7 +47,9 @@ impl Compiler {
         }
         let (typed, imports) = self.typed_with(package, prepared, access.clone())?;
         let (typed, _analysis) = self.analyze_with(typed, &imports, access)?;
-        let result = mir::lower_with_options(&typed, self.options().lower_options())
+        let mut lower_opts = self.options().lower_options();
+        lower_opts.runtime = package.runtime;
+        let result = mir::lower_with_options(&typed, lower_opts)
             .map(Arc::new)
             .map_err(|err| vec![err]);
         if let Some(cache) = self.cache() {

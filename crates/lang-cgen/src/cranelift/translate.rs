@@ -260,6 +260,86 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         registers.insert(*result, slot_addr);
                         store_root(&mut builder, root_frame, &root_layout, *result, slot_addr);
                     }
+                    Instruction::StackCompositeInit {
+                        kind,
+                        len,
+                        aux,
+                        ptr_mask,
+                    } => {
+                        let has_nested = *ptr_mask != 0;
+                        let hdr_off: i32 = if has_nested { 8 } else { 0 };
+                        let (kind_byte, node_bytes, write_len) = match kind {
+                            lang_mir::StackCompositeKind::Record => {
+                                (lang_abi::heap::KIND_RECORD, 24 + len * 8, true)
+                            }
+                            lang_mir::StackCompositeKind::Tuple => {
+                                (lang_abi::heap::KIND_TUPLE, 24 + len * 8, true)
+                            }
+                            lang_mir::StackCompositeKind::Tag => match len {
+                                1 => (lang_abi::heap::KIND_TAG1, 24, false),
+                                2 => (lang_abi::heap::KIND_TAG2, 32, false),
+                                _ => (lang_abi::heap::KIND_TAG_N, 24 + len * 8, true),
+                            },
+                        };
+                        let total_bytes =
+                            u32::try_from((hdr_off as usize) + node_bytes).map_err(diagnostic)?;
+                        let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
+                            ir::StackSlotKind::ExplicitSlot,
+                            total_bytes,
+                            3,
+                        ));
+                        if has_nested {
+                            let mask_val = builder.ins().iconst(types::I64, *ptr_mask as i64);
+                            builder.ins().stack_store(types::I64, mask_val, slot, 0);
+                        }
+                        let zero64 = builder.ins().iconst(types::I64, 0);
+                        let flags = lang_abi::heap::FLAG_NON_GC
+                            | if has_nested {
+                                lang_abi::heap::FLAG_HAS_NESTED_PTRS
+                            } else {
+                                0
+                            };
+                        let meta_word = i64::from(kind_byte)
+                            | (i64::from(flags) << 8)
+                            | (i64::from(*aux) << 32);
+                        let meta_val = builder.ins().iconst(types::I64, meta_word);
+                        builder.ins().stack_store(
+                            types::I64,
+                            zero64,
+                            slot,
+                            hdr_off + lang_abi::layout::HDR_NEXT_OFF as i32,
+                        );
+                        builder.ins().stack_store(
+                            types::I64,
+                            meta_val,
+                            slot,
+                            hdr_off + lang_abi::layout::HDR_KIND_OFF as i32,
+                        );
+                        if write_len {
+                            let len_val = builder
+                                .ins()
+                                .iconst(types::I64, i64::try_from(*len).map_err(diagnostic)?);
+                            builder.ins().stack_store(
+                                types::I64,
+                                len_val,
+                                slot,
+                                hdr_off + lang_abi::layout::REC_LEN_OFF as i32,
+                            );
+                        }
+                        let obj_addr = builder.ins().stack_addr(types::I64, slot, hdr_off);
+                        registers.insert(*result, obj_addr);
+                        store_root(&mut builder, root_frame, &root_layout, *result, obj_addr);
+                    }
+                    Instruction::StackSretBuf(bytes) => {
+                        let sz = (*bytes).max(8);
+                        let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
+                            ir::StackSlotKind::ExplicitSlot,
+                            sz,
+                            3,
+                        ));
+                        let addr = builder.ins().stack_addr(types::I64, slot, 0);
+                        registers.insert(*result, addr);
+                    }
                     Instruction::Environment => {
                         registers.insert(*result, incoming_environment);
                         store_root(
@@ -1942,6 +2022,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::StackLoad(_)
             | Instruction::StackStore { .. }
             | Instruction::StackArrayInit { .. }
+            | Instruction::StackCompositeInit { .. }
+            | Instruction::StackSretBuf(_)
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
             | Instruction::BoolNot(_)

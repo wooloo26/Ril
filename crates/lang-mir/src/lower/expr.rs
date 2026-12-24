@@ -112,6 +112,29 @@ impl<'a> Builder<'_, 'a> {
                 body,
             } => {
                 let base_val = self.expr(*base)?;
+                let flat_bytes = if self.use_stack_flat() {
+                    node.ty
+                        .as_ref()
+                        .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                        .filter(|&b| b > 0)
+                } else {
+                    None
+                };
+                if let Some(bytes) = flat_bytes {
+                    let sbuf = self.instruction(Instruction::StackSretBuf(bytes as u32));
+                    let copy = self.runtime(RuntimeOp::SretCopy, vec![sbuf, base_val]);
+                    let names: Vec<_> = self.locals.keys().copied().collect();
+                    if let Some(id) = *draft_def {
+                        self.locals.insert(id, copy);
+                    }
+                    let _ = self.expr(*body)?;
+                    let result = draft_def
+                        .and_then(|id| self.locals.get(&id).copied())
+                        .unwrap_or(copy);
+                    self.locals
+                        .retain(|&name, _| names.binary_search(&name).is_ok());
+                    return Ok(result);
+                }
                 let token = self.draft(DraftOp::Begin, vec![base_val]);
                 let copy = self.draft(DraftOp::Read, vec![token]);
                 let scope_depth = self.scopes.len();
@@ -641,6 +664,7 @@ impl<'a> Builder<'_, 'a> {
                     captures,
                     types: self.types.clone(),
                     statics: self.statics.clone(),
+                    alloc_mode: self.alloc_mode,
                 });
                 self.scopes.push(ScopeAction::Defer {
                     function,
@@ -859,6 +883,30 @@ impl<'a> Builder<'_, 'a> {
         if use_arena {
             let len = self.instruction(Instruction::RawU64(values.len() as u64));
             let record = self.runtime(RuntimeOp::ArenaRecordNew, vec![shape, len]);
+            for (i, (val, is_f64)) in values.into_iter().enumerate() {
+                let idx = self.instruction(Instruction::RawU64(i as u64));
+                if is_f64 {
+                    let raw = self.instruction(Instruction::UnboxF64(val));
+                    self.runtime(RuntimeOp::RecordSetF64, vec![record, idx, raw]);
+                } else {
+                    self.runtime(RuntimeOp::RecordSet, vec![record, idx, val]);
+                }
+            }
+            return record;
+        }
+        if self.use_stack_flat() && values.len() <= 64 {
+            let mut ptr_mask = 0u64;
+            for (i, &(val, is_f64)) in values.iter().enumerate() {
+                if !is_f64 && self.reg_may_be_nested_ptr(val) {
+                    ptr_mask |= 1u64 << i;
+                }
+            }
+            let record = self.instruction(Instruction::StackCompositeInit {
+                kind: crate::StackCompositeKind::Record,
+                len: values.len(),
+                aux: shape_id,
+                ptr_mask,
+            });
             for (i, (val, is_f64)) in values.into_iter().enumerate() {
                 let idx = self.instruction(Instruction::RawU64(i as u64));
                 if is_f64 {
@@ -1150,10 +1198,48 @@ impl<'a> Builder<'_, 'a> {
         self.build_tuple_in(items, false)
     }
 
+    pub(super) fn reg_may_be_nested_ptr(&self, reg: Register) -> bool {
+        let ty = self
+            .function
+            .reg_types
+            .get(reg.0)
+            .copied()
+            .unwrap_or(MirTy::Any);
+        !matches!(
+            ty,
+            MirTy::Unit
+                | MirTy::Bool
+                | MirTy::SmallInt
+                | MirTy::RawF64
+                | MirTy::RawU64
+                | MirTy::RawFnPtr
+                | MirTy::Never
+        )
+    }
+
     pub(super) fn build_tuple_in(&mut self, items: Vec<Register>, use_arena: bool) -> Register {
         if use_arena {
             let len = self.instruction(Instruction::RawU64(items.len() as u64));
             let tuple = self.runtime(RuntimeOp::ArenaTupleNew, vec![len]);
+            for (idx, item) in items.into_iter().enumerate() {
+                let key = self.integer(&idx.to_string());
+                self.runtime(RuntimeOp::Store, vec![tuple, key, item]);
+            }
+            return tuple;
+        }
+        if self.use_stack_flat() && !items.is_empty() && items.len() <= 64 {
+            let mut ptr_mask = 0u64;
+            for (i, &item) in items.iter().enumerate() {
+                if self.reg_may_be_nested_ptr(item) {
+                    ptr_mask |= 1u64 << i;
+                }
+            }
+            let tuple = self.instruction(Instruction::StackCompositeInit {
+                kind: crate::StackCompositeKind::Tuple,
+                len: items.len(),
+                aux: 0,
+                ptr_mask,
+            });
             for (idx, item) in items.into_iter().enumerate() {
                 let key = self.integer(&idx.to_string());
                 self.runtime(RuntimeOp::Store, vec![tuple, key, item]);
@@ -1187,6 +1273,25 @@ impl<'a> Builder<'_, 'a> {
             let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
             let len = self.instruction(Instruction::RawU64(args.len() as u64));
             let tag = self.runtime(RuntimeOp::ArenaTagNew, vec![id, len]);
+            for (idx, arg) in args.into_iter().enumerate() {
+                let key = self.integer(&idx.to_string());
+                self.runtime(RuntimeOp::Store, vec![tag, key, arg]);
+            }
+            return tag;
+        }
+        if self.use_stack_flat() && !args.is_empty() && args.len() <= 64 {
+            let mut ptr_mask = 0u64;
+            for (i, &arg) in args.iter().enumerate() {
+                if self.reg_may_be_nested_ptr(arg) {
+                    ptr_mask |= 1u64 << i;
+                }
+            }
+            let tag = self.instruction(Instruction::StackCompositeInit {
+                kind: crate::StackCompositeKind::Tag,
+                len: args.len(),
+                aux: tag_id,
+                ptr_mask,
+            });
             for (idx, arg) in args.into_iter().enumerate() {
                 let key = self.integer(&idx.to_string());
                 self.runtime(RuntimeOp::Store, vec![tag, key, arg]);

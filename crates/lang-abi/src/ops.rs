@@ -469,6 +469,8 @@ define_runtime_ops! {
     ArenaRecordNew => { sym: "lrt_arena_record_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     ArenaTupleNew => { sym: "lrt_arena_tuple_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     ArenaTagNew => { sym: "lrt_arena_tag_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    SretCopy => { sym: "lrt_sret_copy", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    NogcToGc => { sym: "lrt_nogc_to_gc", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
 }
 
 impl RuntimeOp {
@@ -507,6 +509,7 @@ impl RuntimeOp {
                 | Self::ArenaRecordNew
                 | Self::ArenaTupleNew
                 | Self::ArenaTagNew
+                | Self::SretCopy
                 | Self::F64RemRaw
                 | Self::MathRoundRaw
                 | Self::MathPowRaw

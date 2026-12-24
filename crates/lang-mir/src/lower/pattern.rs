@@ -377,9 +377,38 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    pub(super) fn flat_def_sret_bytes(&self, id: DefinitionId) -> Option<u32> {
+        let ty = self.global.typed.bindings.get(&id)?;
+        let concrete = self.concrete(ty);
+        self.global
+            .typed
+            .flat_sret_bytes(&concrete)
+            .filter(|&b| b > 0)
+            .map(|b| b as u32)
+    }
+
+    pub(super) fn is_fresh_stack_composite(&self, reg: Register) -> bool {
+        let Some(cur) = self.current else {
+            return false;
+        };
+        self.function.blocks.get(cur.0).is_some_and(|block| {
+            block.instructions.iter().any(|(r, inst)| {
+                *r == reg && matches!(inst, Instruction::StackCompositeInit { .. })
+            })
+        })
+    }
+
     pub(super) fn bind_def(&mut self, id: DefinitionId, value: Register) {
+        self.mark_def_small_int(id, value);
         let value = if self.global.is_boxed(id) {
             self.build_tuple(vec![value])
+        } else if self.use_stack_flat()
+            && !self.is_fresh_stack_composite(value)
+            && let Some(bytes) = self.flat_def_sret_bytes(id)
+        {
+            let buf = self.instruction_at(BlockId(0), Instruction::StackSretBuf(bytes));
+            self.flat_var_bufs.insert(id, (buf, bytes));
+            self.runtime(RuntimeOp::SretCopy, vec![buf, value])
         } else {
             value
         };

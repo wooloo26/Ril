@@ -121,6 +121,7 @@ impl CompileOptions {
     pub const fn lower_options(self) -> lang_mir::LowerOptions {
         lang_mir::LowerOptions {
             stack_promote: self.opt_stack_promote,
+            runtime: lang_source::target::RuntimeProfile::Gc,
         }
     }
 }
@@ -646,11 +647,10 @@ impl Compiler {
         {
             return hit;
         }
-        let result = lang_mir::lower_with_options(&typed, self.options.lower_options())
-            .map(|mut prog| {
-                prog.runtime = key.access.package.runtime;
-                Arc::new(prog)
-            })
+        let mut lower_opts = self.options.lower_options();
+        lower_opts.runtime = key.access.package.runtime;
+        let result = lang_mir::lower_with_options(&typed, lower_opts)
+            .map(Arc::new)
             .map_err(|err| vec![err]);
         if let Some(cache) = &self.cache {
             cache.put_mir(key, result.clone());

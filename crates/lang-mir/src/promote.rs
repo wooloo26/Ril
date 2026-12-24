@@ -296,26 +296,27 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
         block.instructions.iter().any(|(_, inst)| {
             matches!(
                 inst,
-                Instruction::RuntimeCall {
-                    op: RuntimeOp::Record0
-                        | RuntimeOp::Record1
-                        | RuntimeOp::Record2
-                        | RuntimeOp::Record3
-                        | RuntimeOp::Record4
-                        | RuntimeOp::RecordNew
-                        | RuntimeOp::Tuple1
-                        | RuntimeOp::Tuple2
-                        | RuntimeOp::Tuple3
-                        | RuntimeOp::Tuple4
-                        | RuntimeOp::TupleNew
-                        | RuntimeOp::ArrayNew
-                        | RuntimeOp::Tag1
-                        | RuntimeOp::Tag2
-                        | RuntimeOp::Tag3
-                        | RuntimeOp::Tag4
-                        | RuntimeOp::TagNNew,
-                    ..
-                }
+                Instruction::StackCompositeInit { .. }
+                    | Instruction::RuntimeCall {
+                        op: RuntimeOp::Record0
+                            | RuntimeOp::Record1
+                            | RuntimeOp::Record2
+                            | RuntimeOp::Record3
+                            | RuntimeOp::Record4
+                            | RuntimeOp::RecordNew
+                            | RuntimeOp::Tuple1
+                            | RuntimeOp::Tuple2
+                            | RuntimeOp::Tuple3
+                            | RuntimeOp::Tuple4
+                            | RuntimeOp::TupleNew
+                            | RuntimeOp::ArrayNew
+                            | RuntimeOp::Tag1
+                            | RuntimeOp::Tag2
+                            | RuntimeOp::Tag3
+                            | RuntimeOp::Tag4
+                            | RuntimeOp::TagNNew,
+                        ..
+                    }
             )
         })
     });
@@ -383,140 +384,171 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
             continue;
         };
         for (inst_idx, &(alloc_reg, ref inst)) in block.instructions.iter().enumerate() {
-            let Instruction::RuntimeCall { op, arguments } = inst else {
-                continue;
-            };
-            let kind = match (*op, arguments.as_slice()) {
-                (RuntimeOp::Record0, [shape_reg]) => {
-                    let Some(k) = resolve_record(shape_reg, &[]) else {
-                        continue;
-                    };
-                    k
-                }
-                (RuntimeOp::Record1, [shape_reg, v0]) => {
-                    let Some(k) = resolve_record(shape_reg, &[*v0]) else {
-                        continue;
-                    };
-                    k
-                }
-                (RuntimeOp::Record2, [shape_reg, v0, v1]) => {
-                    let Some(k) = resolve_record(shape_reg, &[*v0, *v1]) else {
-                        continue;
-                    };
-                    k
-                }
-                (RuntimeOp::Record3, [shape_reg, v0, v1, v2]) => {
-                    let Some(k) = resolve_record(shape_reg, &[*v0, *v1, *v2]) else {
-                        continue;
-                    };
-                    k
-                }
-                (RuntimeOp::Record4, [shape_reg, v0, v1, v2, v3]) => {
-                    let Some(k) = resolve_record(shape_reg, &[*v0, *v1, *v2, *v3]) else {
-                        continue;
-                    };
-                    k
-                }
-                (RuntimeOp::RecordNew, [shape_reg, len_reg]) => {
-                    let Some(&len) = const_u64.get(len_reg) else {
-                        continue;
-                    };
-                    let Ok(len) = usize::try_from(len) else {
-                        continue;
-                    };
-                    let Some(k) = resolve_record(shape_reg, &[]) else {
-                        continue;
-                    };
-                    if matches!(&k, AllocKind::Record { len: slen, .. } if *slen == len) {
-                        k
-                    } else {
-                        continue;
+            let kind = if let Instruction::StackCompositeInit { kind, len, aux, .. } = inst {
+                match kind {
+                    crate::StackCompositeKind::Record => {
+                        let Some(fields) = shapes.get(*aux as usize) else {
+                            continue;
+                        };
+                        if fields.len() != *len {
+                            continue;
+                        }
+                        let slot_types: Vec<MirTy> = fields
+                            .iter()
+                            .map(|(_, is_f64)| if *is_f64 { MirTy::RawF64 } else { MirTy::Any })
+                            .collect();
+                        AllocKind::Record {
+                            len: *len,
+                            slot_types,
+                            init: Vec::new(),
+                        }
                     }
-                }
-                (RuntimeOp::Tuple1, [v0]) => AllocKind::Tuple {
-                    len: 1,
-                    init: vec![*v0],
-                },
-                (RuntimeOp::Tuple2, [v0, v1]) => AllocKind::Tuple {
-                    len: 2,
-                    init: vec![*v0, *v1],
-                },
-                (RuntimeOp::Tuple3, [v0, v1, v2]) => AllocKind::Tuple {
-                    len: 3,
-                    init: vec![*v0, *v1, *v2],
-                },
-                (RuntimeOp::Tuple4, [v0, v1, v2, v3]) => AllocKind::Tuple {
-                    len: 4,
-                    init: vec![*v0, *v1, *v2, *v3],
-                },
-                (RuntimeOp::TupleNew, [len_reg]) => {
-                    let Some(&len) = const_u64.get(len_reg) else {
-                        continue;
-                    };
-                    let Ok(len) = usize::try_from(len) else {
-                        continue;
-                    };
-                    AllocKind::Tuple {
-                        len,
+                    crate::StackCompositeKind::Tuple => AllocKind::Tuple {
+                        len: *len,
                         init: Vec::new(),
-                    }
+                    },
+                    crate::StackCompositeKind::Tag => AllocKind::Tag {
+                        tag: u64::from(*aux),
+                        len: *len,
+                        init: Vec::new(),
+                    },
                 }
-                (RuntimeOp::ArrayNew, []) => AllocKind::Array,
-                (RuntimeOp::Tag1, [id_reg, v0]) => {
-                    let Some(&tag) = const_u64.get(id_reg) else {
-                        continue;
-                    };
-                    AllocKind::Tag {
-                        tag,
+            } else if let Instruction::RuntimeCall { op, arguments } = inst {
+                match (*op, arguments.as_slice()) {
+                    (RuntimeOp::Record0, [shape_reg]) => {
+                        let Some(k) = resolve_record(shape_reg, &[]) else {
+                            continue;
+                        };
+                        k
+                    }
+                    (RuntimeOp::Record1, [shape_reg, v0]) => {
+                        let Some(k) = resolve_record(shape_reg, &[*v0]) else {
+                            continue;
+                        };
+                        k
+                    }
+                    (RuntimeOp::Record2, [shape_reg, v0, v1]) => {
+                        let Some(k) = resolve_record(shape_reg, &[*v0, *v1]) else {
+                            continue;
+                        };
+                        k
+                    }
+                    (RuntimeOp::Record3, [shape_reg, v0, v1, v2]) => {
+                        let Some(k) = resolve_record(shape_reg, &[*v0, *v1, *v2]) else {
+                            continue;
+                        };
+                        k
+                    }
+                    (RuntimeOp::Record4, [shape_reg, v0, v1, v2, v3]) => {
+                        let Some(k) = resolve_record(shape_reg, &[*v0, *v1, *v2, *v3]) else {
+                            continue;
+                        };
+                        k
+                    }
+                    (RuntimeOp::RecordNew, [shape_reg, len_reg]) => {
+                        let Some(&len) = const_u64.get(len_reg) else {
+                            continue;
+                        };
+                        let Ok(len) = usize::try_from(len) else {
+                            continue;
+                        };
+                        let Some(k) = resolve_record(shape_reg, &[]) else {
+                            continue;
+                        };
+                        if matches!(&k, AllocKind::Record { len: slen, .. } if *slen == len) {
+                            k
+                        } else {
+                            continue;
+                        }
+                    }
+                    (RuntimeOp::Tuple1, [v0]) => AllocKind::Tuple {
                         len: 1,
                         init: vec![*v0],
-                    }
-                }
-                (RuntimeOp::Tag2, [id_reg, v0, v1]) => {
-                    let Some(&tag) = const_u64.get(id_reg) else {
-                        continue;
-                    };
-                    AllocKind::Tag {
-                        tag,
+                    },
+                    (RuntimeOp::Tuple2, [v0, v1]) => AllocKind::Tuple {
                         len: 2,
                         init: vec![*v0, *v1],
-                    }
-                }
-                (RuntimeOp::Tag3, [id_reg, v0, v1, v2]) => {
-                    let Some(&tag) = const_u64.get(id_reg) else {
-                        continue;
-                    };
-                    AllocKind::Tag {
-                        tag,
+                    },
+                    (RuntimeOp::Tuple3, [v0, v1, v2]) => AllocKind::Tuple {
                         len: 3,
                         init: vec![*v0, *v1, *v2],
-                    }
-                }
-                (RuntimeOp::Tag4, [id_reg, v0, v1, v2, v3]) => {
-                    let Some(&tag) = const_u64.get(id_reg) else {
-                        continue;
-                    };
-                    AllocKind::Tag {
-                        tag,
+                    },
+                    (RuntimeOp::Tuple4, [v0, v1, v2, v3]) => AllocKind::Tuple {
                         len: 4,
                         init: vec![*v0, *v1, *v2, *v3],
+                    },
+                    (RuntimeOp::TupleNew, [len_reg]) => {
+                        let Some(&len) = const_u64.get(len_reg) else {
+                            continue;
+                        };
+                        let Ok(len) = usize::try_from(len) else {
+                            continue;
+                        };
+                        AllocKind::Tuple {
+                            len,
+                            init: Vec::new(),
+                        }
                     }
-                }
-                (RuntimeOp::TagNNew, [id_reg, len_reg]) => {
-                    let (Some(&tag), Some(&len)) = (const_u64.get(id_reg), const_u64.get(len_reg))
-                    else {
-                        continue;
-                    };
-                    let Ok(len) = usize::try_from(len) else {
-                        continue;
-                    };
-                    AllocKind::Tag {
-                        tag,
-                        len,
-                        init: Vec::new(),
+                    (RuntimeOp::ArrayNew, []) => AllocKind::Array,
+                    (RuntimeOp::Tag1, [id_reg, v0]) => {
+                        let Some(&tag) = const_u64.get(id_reg) else {
+                            continue;
+                        };
+                        AllocKind::Tag {
+                            tag,
+                            len: 1,
+                            init: vec![*v0],
+                        }
                     }
+                    (RuntimeOp::Tag2, [id_reg, v0, v1]) => {
+                        let Some(&tag) = const_u64.get(id_reg) else {
+                            continue;
+                        };
+                        AllocKind::Tag {
+                            tag,
+                            len: 2,
+                            init: vec![*v0, *v1],
+                        }
+                    }
+                    (RuntimeOp::Tag3, [id_reg, v0, v1, v2]) => {
+                        let Some(&tag) = const_u64.get(id_reg) else {
+                            continue;
+                        };
+                        AllocKind::Tag {
+                            tag,
+                            len: 3,
+                            init: vec![*v0, *v1, *v2],
+                        }
+                    }
+                    (RuntimeOp::Tag4, [id_reg, v0, v1, v2, v3]) => {
+                        let Some(&tag) = const_u64.get(id_reg) else {
+                            continue;
+                        };
+                        AllocKind::Tag {
+                            tag,
+                            len: 4,
+                            init: vec![*v0, *v1, *v2, *v3],
+                        }
+                    }
+                    (RuntimeOp::TagNNew, [id_reg, len_reg]) => {
+                        let (Some(&tag), Some(&len)) =
+                            (const_u64.get(id_reg), const_u64.get(len_reg))
+                        else {
+                            continue;
+                        };
+                        let Ok(len) = usize::try_from(len) else {
+                            continue;
+                        };
+                        AllocKind::Tag {
+                            tag,
+                            len,
+                            init: Vec::new(),
+                        }
+                    }
+                    _ => continue,
                 }
-                _ => continue,
+            } else {
+                continue;
             };
             let id = candidates.len();
             alloc_reg_to_candidate.insert(alloc_reg, id);
@@ -1379,9 +1411,28 @@ fn simplify_stack_slots(function: &mut Function) -> bool {
 
     let mut replacements = HashMap::new();
     let mut dead_slots = BTreeSet::new();
+    let mut refined_any = false;
     for slot in 0..slot_count {
         let slot_loads = loads.get(slot).map_or(&[][..], Vec::as_slice);
         let slot_stores = stores.get(slot).map_or(&[][..], Vec::as_slice);
+        if !slot_stores.is_empty()
+            && function.stack_slots.get(slot) == Some(&MirTy::Any)
+            && slot_stores
+                .iter()
+                .all(|&(_, _, v)| function.reg_types.get(v.0) == Some(&MirTy::SmallInt))
+        {
+            if let Some(st) = function.stack_slots.get_mut(slot) {
+                *st = MirTy::SmallInt;
+            }
+            for &(_, _, lr) in slot_loads {
+                if let Some(rt) = function.reg_types.get_mut(lr.0)
+                    && matches!(*rt, MirTy::Any | MirTy::Int)
+                {
+                    *rt = MirTy::SmallInt;
+                    refined_any = true;
+                }
+            }
+        }
         if slot_loads.is_empty() {
             if !slot_stores.is_empty() {
                 dead_slots.insert(slot);
@@ -1402,7 +1453,7 @@ fn simplify_stack_slots(function: &mut Function) -> bool {
         }
     }
     if replacements.is_empty() && dead_slots.is_empty() {
-        return false;
+        return refined_any;
     }
     if !replacements.is_empty() {
         substitute_registers(function, &replacements);
