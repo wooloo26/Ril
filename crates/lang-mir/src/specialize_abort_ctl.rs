@@ -163,6 +163,8 @@ struct AbortCtlSite {
     body_env: Register,
     /// `op_id -> (adapter_fn, adapter_env)` for each abort-only handler (`kind_tag == 3`).
     handlers: BTreeMap<u64, (FunctionId, Register)>,
+    /// Dead `Append(entries, _)` blocks `(block_id, normal_id)` to elide once `WithCtlFast` is specialized.
+    dead_append_blocks: Vec<(BlockId, BlockId)>,
 }
 
 fn find_abort_ctl_site(
@@ -177,6 +179,8 @@ fn find_abort_ctl_site(
     let mut raw_u64s: HashMap<Register, u64> = HashMap::new();
     let mut known_closures: HashMap<Register, (FunctionId, usize, Register)> = HashMap::new();
     let mut array_appends: HashMap<Register, Vec<Register>> = HashMap::new();
+    let mut array_append_blocks: HashMap<Register, Vec<(BlockId, BlockId)>> = HashMap::new();
+    let mut reg_use_count: HashMap<Register, usize> = HashMap::new();
     let mut valid_arrays: BTreeSet<Register> = BTreeSet::new();
 
     for &bid in &order {
@@ -184,6 +188,9 @@ fn find_abort_ctl_site(
             continue;
         };
         for &(dst, ref inst) in &block.instructions {
+            inst.visit_reads(|r| {
+                *reg_use_count.entry(r).or_insert(0) += 1;
+            });
             match inst {
                 Instruction::FunctionAddress(fid) => {
                     fn_addrs.insert(dst, *fid);
@@ -213,6 +220,11 @@ fn find_abort_ctl_site(
                 _ => {}
             }
         }
+        if let Some(term) = &block.terminator {
+            term.visit_reads(|r| {
+                *reg_use_count.entry(r).or_insert(0) += 1;
+            });
+        }
         if let Some(Terminator::Invoke {
             target: Target::Runtime(op),
             arguments,
@@ -232,6 +244,10 @@ fn find_abort_ctl_site(
                 (RuntimeOp::Append, [arr_r, item_r], _) => {
                     if let Some(items) = array_appends.get_mut(arr_r) {
                         items.push(*item_r);
+                        array_append_blocks
+                            .entry(*arr_r)
+                            .or_default()
+                            .push((bid, *normal));
                     }
                 }
                 (RuntimeOp::Closure, [addr_r, arity_r, env_r], Some(clos_r)) => {
@@ -283,7 +299,12 @@ fn find_abort_ctl_site(
         if body_func.blocks.len() < 2 || !is_root_fail_block(body_func) {
             continue;
         }
-        if caller.blocks.len() + body_func.blocks.len() > 800 {
+        let max_blocks = if program.runtime.is_nogc() || caller.is_nogc {
+            1600
+        } else {
+            800
+        };
+        if caller.blocks.len() + body_func.blocks.len() > max_blocks {
             continue;
         }
 
@@ -315,6 +336,17 @@ fn find_abort_ctl_site(
             continue;
         }
 
+        let append_blocks = array_append_blocks
+            .get(entries_r)
+            .cloned()
+            .unwrap_or_default();
+        let dead_append_blocks =
+            if reg_use_count.get(entries_r).copied().unwrap_or(0) == append_blocks.len() + 1 {
+                append_blocks
+            } else {
+                Vec::new()
+            };
+
         return Some(AbortCtlSite {
             call_block: bid,
             normal: *normal,
@@ -323,6 +355,7 @@ fn find_abort_ctl_site(
             body_fn,
             body_env,
             handlers,
+            dead_append_blocks,
         });
     }
     None
@@ -541,6 +574,26 @@ fn apply_abort_ctl_specialization(
                 ));
                 block.terminator = Some(Terminator::Jump(cloned_entry, Vec::new()));
             }
+        }
+    }
+
+    // 4. Elide now-dead `Append(entries, _)` invokes so `ArrayNew` and handler closures
+    //    are completely eliminated by dead-instruction cleanup (essential for `@no(gc)` & C11).
+    for &(append_bid, append_normal) in &site.dead_append_blocks {
+        let param_count = caller
+            .blocks
+            .get(append_normal.0)
+            .map_or(0, |b| b.params.len());
+        let mut jump_args = Vec::with_capacity(param_count);
+        for _ in 0..param_count {
+            let u = alloc_reg(caller, MirTy::Unit);
+            if let Some(blk) = caller.blocks.get_mut(append_bid.0) {
+                blk.instructions.push((u, Instruction::Handle(0)));
+            }
+            jump_args.push(u);
+        }
+        if let Some(blk) = caller.blocks.get_mut(append_bid.0) {
+            blk.terminator = Some(Terminator::Jump(append_normal, jump_args));
         }
     }
 }

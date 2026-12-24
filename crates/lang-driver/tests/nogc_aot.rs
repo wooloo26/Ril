@@ -1607,3 +1607,126 @@ fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
     );
     Ok(())
 }
+
+#[test]
+fn abort_only_ctl_runs_zero_gc_with_lifo_defer_and_rejects_resumable_ctl() -> Result<(), String> {
+    let source = r#"
+@no(gc)
+
+use std/sys
+
+eff Bail {
+    ctl fail(code |> U8) -> never
+}
+
+fn check_val(v |> U8) @Bail -> () {
+    if v > 50 {
+        Bail::fail(v)
+    }
+}
+
+fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> |> U8 {
+    with ctl Bail::fail = \code -> code
+    let scratch = Sys::Buf::alloc_or_exit<U8>(4, 0)
+    defer Sys::Buf::free(scratch)
+    defer {
+        if len(ref trace) >= 2 {
+            trace[1] = 20
+        }
+    }
+    defer {
+        if len(ref trace) >= 2 {
+            trace[0] = 10
+        }
+    }
+    check_val(v)
+    v
+}
+
+fn emit_u32(v |> U32) @io -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    let n = Sys::Fmt::write_u32(mut b, v)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+
+fn main() @io -> () {
+    let mut tr1 = Sys::Buf::alloc_or_exit<U8>(2, 0)
+    defer Sys::Buf::free(tr1)
+    let r1 = run_case(77, mut tr1)
+
+    let mut tr2 = Sys::Buf::alloc_or_exit<U8>(2, 0)
+    defer Sys::Buf::free(tr2)
+    let r2 = run_case(12, mut tr2)
+
+    -- Expected: r1(77) + tr1[0](10) + tr1[1](20) + r2(12) + tr2[0](10) + tr2[1](20) = 149
+    let t1 = if len(ref tr1) >= 2 { tr1[0] + tr1[1] } else { 0 }
+    let t2 = if len(ref tr2) >= 2 { tr2[0] + tr2[1] } else { 0 }
+    let total = r1 + t1 + r2 + t2
+    if in(total, 0..=4294967295) {
+        emit_u32(total)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("abort_ctl_nogc{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "binary failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    assert_eq!(output.stdout, b"149\n");
+    if cfg!(target_os = "linux") {
+        let nm = Command::new("nm")
+            .arg(&exe)
+            .output()
+            .map_err(|err| format!("nm failed: {err}"))?;
+        if nm.status.success() {
+            let syms = String::from_utf8_lossy(&nm.stdout);
+            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(!syms.contains("lrt_create"));
+        }
+    }
+
+    // Negative check: resumable `ctl` MUST still fail E0628 in `@no(gc)`.
+    let resumable_ctl = r#"
+@no(gc)
+
+eff Yield {
+    ctl emit(x |> U8) -> |> U8
+}
+
+fn bad() -> |> U8 {
+    with ctl Yield::emit = \x, k -> k(x)
+    Yield::emit(5)
+}
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Lib);
+    bad_pkg.insert(bad_pkg.entry.clone(), resumable_ctl.as_bytes().to_vec());
+    let diags = Driver
+        .check(&bad_pkg, lang_pkg::Stage::Access)
+        .result
+        .diagnostics;
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "expected E0628 for resumable ctl in @no(gc), got: {diags:#?}"
+    );
+    Ok(())
+}

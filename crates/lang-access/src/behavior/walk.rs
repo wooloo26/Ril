@@ -880,18 +880,23 @@ impl<'a> Collector<'a> {
         let handler_owner = self.callable_owner(ctx, handler.value);
         let handler_key = HandlerKey::from_handler(handler);
         let handler_span = self.ast(ctx.file).expr(handler.value).span;
+        let resolved_op = self.resolve_def(handler.operation.span);
         if handler.is_ctl {
-            self.seed_gc(
-                ctx,
-                with_span,
-                WitnessCause::CtlStack,
-                format!(
-                    "`with ctl {}` handler requires coroutine stack",
-                    handler_key.op
-                ),
-            );
+            let is_abort_only = resolved_op
+                .is_some_and(|op_id| self.program.hir.is_abort_only_ctl_operation(op_id));
+            if !is_abort_only {
+                self.seed_gc(
+                    ctx,
+                    with_span,
+                    WitnessCause::CtlStack,
+                    format!(
+                        "`with ctl {}` handler requires coroutine stack (use abort-only `ctl ... -> never` in `@no(gc)`)",
+                        handler_key.op
+                    ),
+                );
+            }
         }
-        if let Some(op_id) = self.resolve_def(handler.operation.span)
+        if let Some(op_id) = resolved_op
             && let Some(op_call) = self.program.callables.get(&op_id)
         {
             let forbids = op_call.effective_forbid_behaviors();

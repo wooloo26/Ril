@@ -1931,3 +1931,85 @@ fn main() @io -> () {
     assert_eq!(out.stdout, b"64\n");
     Ok(())
 }
+
+#[test]
+fn c_target_abort_only_ctl_lowers_to_jump_and_lifo_defer() -> Result<(), String> {
+    let source = r#"
+@no(gc)
+
+use std/sys
+
+eff Bail {
+    ctl fail(code |> U8) -> never
+}
+
+fn guard_val(v |> U8) @Bail -> () {
+    if v >= 50 {
+        Bail::fail(v)
+    }
+}
+
+fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> |> U8 {
+    with ctl Bail::fail = \code -> code
+    defer {
+        if len(ref trace) >= 1 {
+            trace[0] = 33
+        }
+    }
+    guard_val(v)
+    v
+}
+
+fn emit_u32(v |> U32) @io -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    let n = Sys::Fmt::write_u32(mut b, v)
+    if n > 0 {
+        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
+        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    }
+}
+
+fn main() @io -> () {
+    let mut tr = Sys::Buf::alloc_or_exit<U8>(1, 0)
+    defer Sys::Buf::free(tr)
+    let r = run_case(66, mut tr)
+    let t = if len(ref tr) >= 1 { tr[0] } else { 0 }
+    -- Expected: 66 + 33 = 99
+    let total = r + t
+    if in(total, 0..=4294967295) {
+        emit_u32(total)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let exe_path = dir
+        .path()
+        .join(format!("c_abort_ctl{}", std::env::consts::EXE_SUFFIX));
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "c_abort_ctl".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(&pkg, &exe_path, None, &opts, None, &[], &[], false)
+        .map_err(|diags| format!("compile_c_binary failed: {diags:#?}"))?;
+    let out = Command::new(&exe_path)
+        .output()
+        .map_err(|e| format!("failed to run c_abort_ctl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "c_abort_ctl failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    assert_eq!(out.stdout, b"99\n");
+    Ok(())
+}

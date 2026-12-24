@@ -46,6 +46,8 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
     let mut known_closures: HashMap<Register, (FunctionId, usize, Register)> = HashMap::new();
     let mut addr_of: HashMap<Register, (Register, Option<usize>)> = HashMap::new();
     let mut env_of: HashMap<Register, Register> = HashMap::new();
+    let mut const_zero: BTreeSet<Register> = BTreeSet::new();
+    let mut tuple_slot0: HashMap<Register, Option<Register>> = HashMap::new();
 
     for &bid in &order {
         let Some(block) = function.blocks.get(bid.0) else {
@@ -58,6 +60,20 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
                 }
                 Instruction::RawU64(val) => {
                     raw_u64s.insert(dst, *val);
+                }
+                Instruction::ConstSmallInt(0) => {
+                    const_zero.insert(dst);
+                }
+                Instruction::Integer(b) if b.as_ref() == b"0" => {
+                    const_zero.insert(dst);
+                }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Tuple1,
+                    arguments,
+                } if arguments.len() == 1 => {
+                    if let Some(&v0) = arguments.first() {
+                        tuple_slot0.insert(dst, Some(v0));
+                    }
                 }
                 Instruction::RuntimeCall {
                     op: RuntimeOp::Closure,
@@ -92,6 +108,22 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
                         && let Ok(arity_usize) = usize::try_from(arity)
                     {
                         known_closures.insert(clos_r, (fid, arity_usize, *env_r));
+                    }
+                }
+                (RuntimeOp::Store, [obj_r, idx_r, val_r], _) => {
+                    if const_zero.contains(idx_r) {
+                        tuple_slot0
+                            .entry(*obj_r)
+                            .and_modify(|slot| *slot = None)
+                            .or_insert(Some(*val_r));
+                    }
+                }
+                (RuntimeOp::Load, [obj_r, idx_r], Some(out_r)) => {
+                    if const_zero.contains(idx_r)
+                        && let Some(Some(stored)) = tuple_slot0.get(obj_r)
+                        && let Some(&info) = known_closures.get(stored)
+                    {
+                        known_closures.insert(out_r, info);
                     }
                 }
                 (RuntimeOp::ClosureAddress, [clos_r, arity_r], Some(out_r)) => {
@@ -455,6 +487,20 @@ fn should_inline_callee(
         return callee.blocks.len() <= limit;
     }
     if callee.blocks.len() <= CLOSURE_FACTORY_MAX_BLOCKS && is_closure_record_factory(callee) {
+        return true;
+    }
+    if (is_nogc || caller.is_nogc)
+        && callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS
+        && callee.blocks.iter().any(|b| {
+            matches!(
+                b.terminator,
+                Some(Terminator::Invoke {
+                    target: Target::Runtime(RuntimeOp::PerformCtl),
+                    ..
+                })
+            )
+        })
+    {
         return true;
     }
     callee.blocks.len() <= SMALL_CALLEE_BLOCKS

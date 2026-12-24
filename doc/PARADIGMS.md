@@ -252,37 +252,48 @@ fn default_port() -> Port {
 }
 ```
 
-### Zero-GC Systems Subset (`@no(...)`, `std/sys`, `--target c` & Safe `decl c`)
+### Zero-GC Systems Subset (`@no(...)`, Flat `sret`, Closures, `eff`, `std/sys` & `--target c`)
 
-Hot paths, standalone zero-GC native binaries (`runtime = "nogc"`), and portable C11 targets (`--target c`, which locks `runtime = "nogc"` and emits strict C11 paired with `ril_nogc_rt.h`) can opt out of GC allocation, panics, aborts, divergence, or specific effects using `@no(Eff::Runtime)`, `@no(all)`, or `sub Kernel @no(Eff::Runtime)` without function coloring or lifetime annotations. Fixed-width range aliases (`U8`–`U64`, `I8`–`I64`), fixed-size stack `[N]T` arrays over immediate scalars (`N <= 512`), explicit lexical `with Sys::Arena::scope(mut arena)` bump regions for dynamic `[]T` and flat composites (`E0607` prevents escape), packed linear `std/sys` buffers (unified with `len`/`Len`/`InBounds` + proved `at`/`write`) and arenas paired with `defer`, and safe zero-shortcut `decl c` FFI (`*.decl.h` + `*.ffi.c`, transactional `mut` rollback, `Ffi::Fault`, and generation-checked `Ffi::Handle`) compile with zero GC overhead:
+Hot paths, standalone `#![no_std]` zero-GC native binaries (`runtime = "nogc"`), and portable C11 targets (`--target c`, which locks `runtime = "nogc"` and emits strict C11 paired with `ril_nogc_rt.h`) opt out of GC allocation, panics, aborts, divergence, or specific effects at four granularities — package (`ril.toml`), file header (`@no(gc)`), `sub Kernel @no(Eff::Runtime)`, or individual functions — without function coloring or lifetime annotations. Zero-GC code retains Ril's core paradigms: flat composites (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` up to 512 bytes) return via hidden stack `sret` buffers (evacuating transparently when called from GC code), non-escaping closures and closed pure escaping closures defunctionalize to stack tagged unions + static dispatch (while escaping mutable `&up`/`&^mut` closures stay GC-only), `eff fn` handlers and abort-only `ctl ... -> never` handlers specialize statically with LIFO `defer` cleanup, fixed-size stack `[N]T` arrays (`N <= 512`) and lexical `with Sys::Arena::scope(mut arena)` bump regions (`E0607` prevents escape) handle scratch storage, packed linear `std/sys` buffers (`len`/`Len`/`InBounds` + proved `at`/`write`) pair with `defer`, and safe zero-shortcut `decl c` FFI (`*.decl.h` + `*.ffi.c`, transactional `mut` rollback, `Ffi::Fault`, `Ffi::Handle`) crosses into C without GC overhead:
 
 ```ril
-use std/sys
-
-sub Kernel @no(all) {
+sub Kernel @no(gc) {
     use std/sys
 
-    pub fn crc_step(acc |> U32, byte |> U8) -> |> U32 {
-        Sys::Bits::wrapping_add_u32(Sys::Bits::rotl_u32(acc, 5), byte)
-    }
-}
+    type Point = .{ x: int |> U32, y: int |> U32 }
 
-fn run_sys() @io @no(Eff::Runtime) -> () {
-    let mut arena = Sys::Arena::create_or_exit(4096)
-    defer Sys::Arena::free(arena)
-
-    let total: int |> U32 = {
-        with Sys::Arena::scope<U32>(mut arena)
-        let mut xs: []U32 = []
-        Array::push(mut xs, Kernel::crc_step(1, 7))
-        if len(ref xs) == 1 { xs[0] } else { 0 }
+    eff Bail {
+        ctl fail(code |> U8) -> never
     }
 
-    let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
-    defer Sys::Buf::free(buf)
-    let n = Sys::Fmt::write_u32(mut buf, total)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
+    fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+        \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
+    }
+
+    fn shift_point(base: Point, dx |> U32) -> Point {
+        derive base {
+            base.x = if base.x <= 100000 && dx <= 100000 { base.x + dx } else { base.x }
+        }
+    }
+
+    pub fn run_sys() @io -> () {
+        let add10 = make_adder(10)
+        let moved = shift_point(.{ x: add10(5), y: 2 }, 7)
+
+        let code = {
+            with ctl Bail::fail = \c -> c
+            let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+            defer Sys::Buf::free(buf)
+            if moved.x > 20 {
+                Bail::fail(1)
+            }
+            let n = Sys::Fmt::write_u32(mut buf, moved.x)
+            if n > 0 {
+                let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
+            }
+            0
+        }
+        let _ = code
     }
 }
 ```
