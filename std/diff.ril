@@ -1,8 +1,9 @@
 -- Standard Diff module: pure-Ril line diffing and unified diff formatting.
 
 use std/array
-use std/core::len
+use std/core::(Ok, U32, len)
 use std/string
+use std/sys
 
 -- Single line edit operation produced by `Diff::lines`.
 pub type LineOp {
@@ -11,20 +12,73 @@ pub type LineOp {
     Insert(str)
 }
 
+fn fill_dp_buf(
+    mut dp: Sys::Buffer<U32>,
+    left: []str,
+    right: []str,
+    n |> 0..=1000000,
+    m |> 0..=1000000,
+) @no(gc) -> () {
+    let stride = m + 1
+    let cap = len(ref dp)
+    recur in(let ri, 0..n) {
+        let i = n - 1 - ri
+        let row_off = i * stride
+        let next_row_off = (i + 1) * stride
+        if row_off <= cap && next_row_off <= cap && i < len(left) {
+            let left_line = left[i]
+            recur in(let rj, 0..m) {
+                let j = m - 1 - rj
+                let idx = row_off + j
+                let diag = next_row_off + j + 1
+                let down = next_row_off + j
+                let right_i = row_off + j + 1
+                if idx < cap && diag < cap && down < cap && right_i < cap && j < len(right) {
+                    let val = if left_line == right[j] {
+                        let d = dp[diag]
+                        if d < 0xFFFFFFFF { d + 1 } else { d }
+                    } else {
+                        let dv = dp[down]
+                        let rv = dp[right_i]
+                        if dv >= rv { dv } else { rv }
+                    }
+                    dp[idx] = val
+                }
+            }
+        }
+    }
+}
+
 -- Computes a longest-common-subsequence line diff between `left` and `right`.
 pub fn lines(left: []str, right: []str) -> new []LineOp {
     let n = len(left)
     let m = len(right)
-    let stride = m + 1
-    let mut dp = Array::repeat(0, (n + 1) * stride)
-
-    recur (n - 1) as i {
-        if in(i, 0..n) {
-            fill_dp_row(left[i], i)
-            recur(i - 1)
+    if n == 0 || m == 0 || n > 1000000 || m > 1000000 {
+        let mut fallback: []LineOp = []
+        recur in(let l, left) {
+            Array::push(mut fallback, LineOp::Delete(l))
         }
+        recur in(let r, right) {
+            Array::push(mut fallback, LineOp::Insert(r))
+        }
+        return fallback
     }
+    let stride = m + 1
+    let total = (n + 1) * stride
+    let Ok(mut dp) = Sys::Buf::alloc<U32>(total, 0) else {
+        let mut fallback: []LineOp = []
+        recur in(let l, left) {
+            Array::push(mut fallback, LineOp::Delete(l))
+        }
+        recur in(let r, right) {
+            Array::push(mut fallback, LineOp::Insert(r))
+        }
+        return fallback
+    }
+    defer Sys::Buf::free(dp)
+    fill_dp_buf(mut dp, left, right, n, m)
 
+    let cap = len(ref dp)
     let mut ops: []LineOp = []
     recur 0 as a, 0 as b {
         if a >= 0 && b >= 0 && (a < n || b < m) {
@@ -40,8 +94,7 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
                     }
                     let down = (a + 1) * stride + b
                     let right_i = a * stride + (b + 1)
-                    if !in(down, 0..len(ref dp)) || !in(right_i, 0..len(ref dp)) ||
-                        dp[right_i] >= dp[down] {
+                    if !in(down, 0..cap) || !in(right_i, 0..cap) || dp[right_i] >= dp[down] {
                         Array::push(mut ops, LineOp::Insert(right[b]))
                         recur(a, b + 1)
                     }
@@ -57,28 +110,6 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
         }
     }
     ops
-where
-    fn fill_dp_row(left_line: str, i: int) &up(mut dp) -> () {
-        recur (m - 1) as j {
-            if in(j, 0..m) {
-                let idx = i * stride + j
-                let down = (i + 1) * stride + j
-                let right_i = i * stride + (j + 1)
-                let diag = (i + 1) * stride + (j + 1)
-                if in(idx, 0..len(ref dp)) && in(diag, 0..len(ref dp)) &&
-                    in(down, 0..len(ref dp)) &&
-                    in(right_i, 0..len(ref dp)) {
-                    dp[idx] =
-                        match {
-                            left_line == right[j] -> dp[diag] + 1
-                            dp[down] >= dp[right_i] -> dp[down]
-                            _ -> dp[right_i]
-                        }
-                }
-                recur(j - 1)
-            }
-        }
-    }
 }
 
 -- Renders a compact unified-style text diff between `expected` and `actual`.

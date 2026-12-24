@@ -1,5 +1,7 @@
 -- Compact 3-context-line unified diff generator matching `ril fmt --diff`.
 
+use std/sys
+
 type DiffOp {
     Equal(str)
     Delete(str)
@@ -16,10 +18,47 @@ fn split_rust_lines(text: str) -> new []str {
     String::split(stripped, "\n")
 }
 
+fn fill_lcs_dp(
+    mut dp: Sys::Buffer<U32>,
+    ref old_mid: []str,
+    ref new_mid: []str,
+    m |> 0..=250000,
+    n |> 0..=250000,
+) @no(gc) -> () {
+    let stride = n + 1
+    let cap = len(ref dp)
+    recur in(let ri, 0..m) {
+        let i = m - 1 - ri
+        let row_off = i * stride
+        let next_row_off = (i + 1) * stride
+        if row_off <= cap && next_row_off <= cap {
+            recur in(let rj, 0..n) {
+                let j = n - 1 - rj
+                let idx = row_off + j
+                let diag = next_row_off + j + 1
+                let down = next_row_off + j
+                let right = row_off + j + 1
+                if idx < cap && diag < cap && down < cap && right < cap && i < len(ref old_mid) &&
+                    j < len(ref new_mid) {
+                    let val = if old_mid[i] == new_mid[j] {
+                        let d = dp[diag]
+                        if d < 0xFFFFFFFF { d + 1 } else { d }
+                    } else {
+                        let dv = dp[down]
+                        let rv = dp[right]
+                        if dv >= rv { dv } else { rv }
+                    }
+                    dp[idx] = val
+                }
+            }
+        }
+    }
+}
+
 fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> () {
     let m = len(ref old_mid)
     let n = len(ref new_mid)
-    if m * n > 250000 {
+    if m == 0 || n == 0 || m > 250000 || n > 250000 || m * n > 250000 {
         recur in(let line, ref old_mid) {
             Array::push(mut ops, DiffOp::Delete(line))
         }
@@ -30,21 +69,18 @@ fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> ()
     }
     let stride = n + 1
     let total = (m + 1) * stride
-    let mut dp: []int = [in(let _, 0..total) -> 0]
-    recur in(let ri, 0..m) {
-        let i = m - 1 - ri
-        recur in(let rj, 0..n) {
-            let j = n - 1 - rj
-            let val = if old_mid[i] == new_mid[j] {
-                dp[(i + 1) * stride + (j + 1)] + 1
-            } else {
-                let down = dp[(i + 1) * stride + j]
-                let right = dp[i * stride + (j + 1)]
-                if down >= right { down } else { right }
-            }
-            dp[i * stride + j] = val
+    let Ok(mut dp) = Sys::Buf::alloc<U32>(total, 0) else {
+        recur in(let line, ref old_mid) {
+            Array::push(mut ops, DiffOp::Delete(line))
         }
+        recur in(let line, ref new_mid) {
+            Array::push(mut ops, DiffOp::Insert(line))
+        }
+        return ()
     }
+    defer Sys::Buf::free(dp)
+    fill_lcs_dp(mut dp, ref old_mid, ref new_mid, m, n)
+    let cap = len(ref dp)
     let max_steps = m + n
     let (end_i, end_j) = recur 0..max_steps as step, 0 as i, 0 as j {
         if i < m && j < n {
@@ -52,8 +88,10 @@ fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> ()
                 Array::push(mut ops, DiffOp::Equal(old_mid[i]))
                 recur(step + 1, i + 1, j + 1)
             }
-            let down = dp[(i + 1) * stride + j]
-            let right = dp[i * stride + (j + 1)]
+            let down_idx = (i + 1) * stride + j
+            let right_idx = i * stride + (j + 1)
+            let down = if in(down_idx, 0..cap) { dp[down_idx] } else { 0 }
+            let right = if in(right_idx, 0..cap) { dp[right_idx] } else { 0 }
             if down >= right {
                 Array::push(mut ops, DiffOp::Delete(old_mid[i]))
                 recur(step + 1, i + 1, j)

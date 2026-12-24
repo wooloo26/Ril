@@ -5,6 +5,8 @@
 -- - Indentation: 4 ASCII spaces
 -- - Line endings: LF only, single trailing newline, max 1 consecutive blank line
 
+use std/sys
+
 -- Maximum target line width in Unicode scalar columns.
 pub meta let MAX_WIDTH: int = 100
 
@@ -116,22 +118,29 @@ pub fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::ForceFlat(body))
 }
 
--- Concatenates `parts`, skipping `EMPTY` entries.
+-- Concatenates `parts`, skipping `EMPTY` entries without allocating a temporary array.
 pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
-    let mut non_empty: []DocId = []
+    var count = 0
+    var first = EMPTY
     recur in(let part, parts) {
         if part != EMPTY {
-            Array::push(mut non_empty, part)
+            if count == 0 {
+                first = part
+            }
+            count += 1
         }
     }
-    let m = len(ref non_empty)
-    match m {
+    match count {
         0 -> EMPTY
-        1 -> non_empty[0]
+        1 -> first
         _ -> {
             let start = len(ref arena._.items)
-            Array::extend(mut arena._.items, ref non_empty)
-            push_node(mut arena, Doc::Concat(start, m))
+            recur in(let part, parts) {
+                if part != EMPTY {
+                    Array::push(mut arena._.items, part)
+                }
+            }
+            push_node(mut arena, Doc::Concat(start, count))
         }
     }
 }
@@ -163,145 +172,89 @@ fn get_doc(ref arena: DocArena, id: DocId) -> Doc {
     }
 }
 
-type Mode {
-    Flat
-    Break
-    ForceFlat
+meta let MODE_FLAT: int = 0
+meta let MODE_BREAK: int = 1
+meta let MODE_FORCE_FLAT: int = 2
+
+-- Packs `(indent, mode, doc_id)` into a single 54-bit unboxed `U62` word:
+-- bits 0..28 = doc_id (up to 268M nodes), bits 28..30 = mode, bits 30..54 = indent.
+fn pack_cmd(ind_val: int, mode |> 0..=2, doc: int) @no(gc) -> |> U62 {
+    let ind = if in(ind_val, 0..=0xFFFFFF) { ind_val } else { 0 }
+    let d = if in(doc, 0..=0xFFFFFFF) { doc } else { 0 }
+    (ind << 30) | (mode << 28) | d
 }
 
-type Cmd = .{
-    indent: int,
-    mode: Mode,
-    doc: DocId,
+fn cmd_indent(c |> U62) @no(gc) -> |> 0..=0xFFFFFF {
+    (c >> 30) & 0xFFFFFF
 }
 
-type SuffixItem = .{
-    indent: int,
-    doc: DocId,
+fn cmd_mode(c |> U62) @no(gc) -> |> 0..=2 {
+    let m = (c >> 28) & 3
+    if m <= 2 { m } else { 1 }
 }
 
-fn push_concat_rev(
-    ref arena: DocArena,
-    mut stack: []Cmd,
-    start: int,
-    count: int,
-    cmd: Cmd,
-) -> () {
-    let total = len(ref arena._.items)
-    recur in(let offset, 0..count) {
-        let idx = start + (count - 1 - offset)
-        if in(idx, 0..total) {
-            Array::push(
-                mut stack,
-                Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: arena._.items[idx] },
-            )
-        }
+fn cmd_doc(c |> U62) @no(gc) -> |> 0..=0xFFFFFFF {
+    c & 0xFFFFFFF
+}
+
+fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> |> Nat {
+    if sp < 0 {
+        return 0
     }
-}
-
-fn copy_cmd(via c: Cmd) -> new Cmd {
-    let mode = match c.mode {
-        Mode::Flat -> Mode::Flat
-        Mode::Break -> Mode::Break
-        Mode::ForceFlat -> Mode::ForceFlat
+    let cap = len(ref buf)
+    if sp >= cap {
+        let next_cap = if in(cap, 1..=1073741824) { cap * 2 } else { 256 }
+        let _ = Sys::Buf::resize<U62>(mut buf, next_cap, 0)
     }
-    Cmd.{ indent: c.indent, mode, doc: c.doc }
-}
-
-fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd, int, bool) {
-    match Array::pop(mut stack) {
-        Some(cmd) -> Some(copy_cmd(cmd), next_outer, false)
-        None ->
-            if next_outer > 0 && in(next_outer - 1, 0..len(ref initial)) {
-                let next_i = next_outer - 1
-                Some(copy_cmd(initial[next_i]), next_i, true)
-            } else {
-                None
-            }
-    }
-}
-
-fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> bool {
-    let mut stack: []Cmd = [extra]
-    let max_steps = len(ref arena._.nodes) + len(ref arena._.items) + len(ref initial) + 1
-    recur
-        0..max_steps as step,
-        start_rem as remaining,
-        len(ref initial) as next_outer,
-        false as in_outer,
-    {
-        if remaining < 0 {
-            return false
-        }
-        let Some(cmd, outer_after, from_outer) = fits_pop(mut stack, ref initial, next_outer) else {
-            return true
-        }
-        let next_in_outer = in_outer || from_outer
-        match get_doc(ref arena, cmd.doc) {
-            Doc::Empty -> recur(step + 1, remaining, outer_after, next_in_outer)
-            Doc::Text(s) -> recur(step + 1, remaining - len(s), outer_after, next_in_outer)
-            Doc::RawText(s) -> match String::split_once(s, "\n") {
-                Some(prefix, _) -> {
-                    let rem_after = remaining - len(prefix)
-                    cmd.mode == Mode::ForceFlat && rem_after >= 0
-                }
-                None -> recur(step + 1, remaining - len(s), outer_after, next_in_outer)
-            }
-            Doc::Concat(start, count) -> {
-                push_concat_rev(ref arena, mut stack, start, count, cmd)
-                recur(step + 1, remaining, outer_after, next_in_outer)
-            }
-            Doc::Indent(inner) -> {
-                Array::push(
-                    mut stack,
-                    Cmd.{ indent: cmd.indent + INDENT_WIDTH, mode: cmd.mode, doc: inner },
-                )
-                recur(step + 1, remaining, outer_after, next_in_outer)
-            }
-            Doc::Line -> match cmd.mode {
-                Mode::Flat | Mode::ForceFlat ->
-                    recur(step + 1, remaining - 1, outer_after, next_in_outer)
-                Mode::Break -> true
-            }
-            Doc::SoftLine -> match cmd.mode {
-                Mode::Flat | Mode::ForceFlat ->
-                    recur(step + 1, remaining, outer_after, next_in_outer)
-                Mode::Break -> true
-            }
-            Doc::HardLine | Doc::BlankLine -> cmd.mode == Mode::Break
-            Doc::IfBreak(broken, flat) -> {
-                let target = if cmd.mode == Mode::Break { broken } else { flat }
-                Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: target })
-                recur(step + 1, remaining, outer_after, next_in_outer)
-            }
-            Doc::Group(body, force_break) -> {
-                if !next_in_outer && force_break && cmd.mode != Mode::ForceFlat {
-                    return false
-                }
-                let child_mode = match {
-                    cmd.mode == Mode::ForceFlat -> Mode::ForceFlat
-                    next_in_outer -> Mode::Break
-                    _ -> Mode::Flat
-                }
-                Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: child_mode, doc: body })
-                recur(step + 1, remaining, outer_after, next_in_outer)
-            }
-            Doc::LineSuffix(_) -> {
-                if cmd.mode == Mode::Flat {
-                    return false
-                }
-                recur(step + 1, remaining, outer_after, next_in_outer)
-            }
-            Doc::ForceFlat(inner) -> {
-                Array::push(
-                    mut stack,
-                    Cmd.{ indent: cmd.indent, mode: Mode::ForceFlat, doc: inner },
-                )
-                recur(step + 1, remaining, outer_after, next_in_outer)
-            }
-        }
+    if in(sp, 0..len(ref buf)) {
+        buf[sp] = val
+        if sp < 4611686018427387902 { sp + 1 } else { sp }
     } else {
-        false
+        sp
+    }
+}
+
+fn pack_range(start: int, count: int) @no(gc) -> |> U62 {
+    let s = if in(start, 0..=0xFFFFFFF) { start } else { 0 }
+    let c = if in(count, 0..=0xFFFFFFF) { count } else { 0 }
+    (s << 28) | c
+}
+
+fn push_concat_rev_buf(
+    ref arena: DocArena,
+    mut buf: Sys::Buffer<U62>,
+    sp: int,
+    range_u62 |> U62,
+    base_cmd |> U62,
+) @no(gc) -> int {
+    let start = (range_u62 >> 28) & 0xFFFFFFF
+    let count = range_u62 & 0xFFFFFFF
+    let total = len(ref arena._.items)
+    if sp < 0 || !in(count, 1..=total) || !in(start, 0..total) {
+        return sp
+    }
+    let header = base_cmd & (0x3FFFFFF << 28)
+    recur 0..count as offset, sp as cur_sp {
+        let rev_off = count - 1 - offset
+        let next_sp = if rev_off <= total - 1 - start {
+            let idx = start + rev_off
+            let doc_id = arena._.items[idx]._
+            let d = if in(doc_id, 0..=0xFFFFFFF) { doc_id } else { 0 }
+            buf_push_u62(mut buf, cur_sp, header | d)
+        } else {
+            cur_sp
+        }
+        recur(offset + 1, next_sp)
+    } else {
+        cur_sp
+    }
+}
+
+fn fits_raw_text(s: str, remaining: int, mode |> 0..=2) -> int {
+    match String::split_once(s, "\n") {
+        Some(prefix, _) ->
+            if mode == MODE_FORCE_FLAT && remaining - len(prefix) >= 0 { 1 } else { 0 }
+        None -> -1 - len(s)
     }
 }
 
@@ -345,7 +298,18 @@ fn strip_trailing_spaces(mut chunks: []str) -> () {
 }
 
 fn spaces_str(count: int) -> str {
-    if count <= 0 { "" } else { String::repeat(" ", count) }
+    match count {
+        0 -> ""
+        4 -> "    "
+        8 -> "        "
+        12 -> "            "
+        16 -> "                "
+        20 -> "                    "
+        24 -> "                        "
+        28 -> "                            "
+        32 -> "                                "
+        _ -> if count <= 0 { "" } else { String::repeat(" ", count) }
+    }
 }
 
 fn trim_end_spaces_and_newlines(s: str) -> str {
@@ -373,10 +337,24 @@ fn finalize_output(ref chunks: []str) -> str {
 
 -- Renders `root` from `arena` into canonical LF-terminated text.
 pub fn render(ref arena: DocArena, root: DocId) -> str {
+    let Ok(mut stack_buf) = Sys::Buf::alloc<U62>(256, 0) else {
+        return ""
+    }
+    defer Sys::Buf::free(stack_buf)
+    let Ok(mut fits_buf) = Sys::Buf::alloc<U62>(256, 0) else {
+        return ""
+    }
+    defer Sys::Buf::free(fits_buf)
+    let Ok(mut suffix_buf) = Sys::Buf::alloc<U62>(32, 0) else {
+        return ""
+    }
+    defer Sys::Buf::free(suffix_buf)
+
+    let init_sp = buf_push_u62(mut stack_buf, 0, pack_cmd(0, MODE_BREAK, root._))
     let mut st = RenderState.{
         chunks: [],
-        suffixes: [],
-        stack: [Cmd.{ indent: 0, mode: Mode::Break, doc: root }],
+        stack_len: init_sp,
+        suffix_len: 0,
         col: 0,
         emitted_any: false,
         pending_newlines: 0,
@@ -385,46 +363,72 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
     let max_steps = 2 * (len(ref arena._.nodes) + len(ref arena._.items)) + 2
 
     recur in(let _, 0..max_steps) {
-        if len(ref st.stack) == 0 && len(ref st.suffixes) > 0 {
-            requeue_suffixes()
+        if st.stack_len == 0 && st.suffix_len > 0 {
+            requeue_suffixes(mut stack_buf, ref suffix_buf)
         }
-        let Some(cmd) = Array::pop(mut st.stack) else {
+        if st.stack_len <= 0 {
             return finalize_output(ref st.chunks)
         }
-        match get_doc(ref arena, cmd.doc) {
+        let next_sp = st.stack_len - 1
+        st.stack_len = next_sp
+        if !in(next_sp, 0..len(ref stack_buf)) {
+            return finalize_output(ref st.chunks)
+        }
+        let cmd = stack_buf[next_sp]
+        let c_ind = cmd_indent(cmd)
+        let c_mode = cmd_mode(cmd)
+        let c_doc = cmd_doc(cmd)
+        match get_doc(ref arena, DocId::(c_doc)) {
             Doc::Empty -> ()
             Doc::Text(s) -> emit_text(s)
             Doc::RawText(s) -> emit_raw_text(s)
-            Doc::Concat(start, count) -> push_concat_rev(ref arena, mut st.stack, start, count, cmd)
-            Doc::Indent(inner) -> push_cmd(cmd.indent + INDENT_WIDTH, cmd.mode, inner)
-            Doc::Line -> match cmd.mode {
-                Mode::Flat | Mode::ForceFlat -> emit_text(" ")
-                Mode::Break -> schedule_break(cmd, 1)
-            }
-            Doc::SoftLine ->
-                if cmd.mode == Mode::Break {
-                    schedule_break(cmd, 1)
+            Doc::Concat(start, count) ->
+                st.stack_len =
+                    push_concat_rev_buf(
+                        ref arena,
+                        mut stack_buf,
+                        st.stack_len,
+                        pack_range(start, count),
+                        cmd,
+                    )
+            Doc::Indent(inner) -> push_cmd(mut stack_buf, c_ind + INDENT_WIDTH, c_mode, inner._)
+            Doc::Line ->
+                if c_mode == MODE_BREAK {
+                    schedule_break(mut stack_buf, ref suffix_buf, cmd, c_ind, 1)
+                } else {
+                    emit_text(" ")
                 }
-            Doc::HardLine -> schedule_break(cmd, 1)
-            Doc::BlankLine -> schedule_break(cmd, 2)
+            Doc::SoftLine ->
+                if c_mode == MODE_BREAK {
+                    schedule_break(mut stack_buf, ref suffix_buf, cmd, c_ind, 1)
+                }
+            Doc::HardLine -> schedule_break(mut stack_buf, ref suffix_buf, cmd, c_ind, 1)
+            Doc::BlankLine -> schedule_break(mut stack_buf, ref suffix_buf, cmd, c_ind, 2)
             Doc::IfBreak(broken, flat) ->
                 push_cmd(
-                    cmd.indent,
-                    cmd.mode,
-                    if cmd.mode == Mode::Break { broken } else { flat },
+                    mut stack_buf,
+                    c_ind,
+                    c_mode,
+                    if c_mode == MODE_BREAK { broken._ } else { flat._ },
                 )
-            Doc::Group(body, force_break) -> push_group(cmd, body, force_break)
+            Doc::Group(body, force_break) ->
+                push_group(mut stack_buf, mut fits_buf, cmd, body._, force_break)
             Doc::LineSuffix(suffix) ->
-                Array::push(mut st.suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
-            Doc::ForceFlat(inner) -> push_cmd(cmd.indent, Mode::ForceFlat, inner)
+                st.suffix_len =
+                    buf_push_u62(
+                        mut suffix_buf,
+                        st.suffix_len,
+                        pack_cmd(c_ind, MODE_FORCE_FLAT, suffix._),
+                    )
+            Doc::ForceFlat(inner) -> push_cmd(mut stack_buf, c_ind, MODE_FORCE_FLAT, inner._)
         }
     }
     finalize_output(ref st.chunks)
 where
     type RenderState = .{
         mut chunks: []str,
-        mut suffixes: []SuffixItem,
-        mut stack: []Cmd,
+        var stack_len: int,
+        var suffix_len: int,
         var col: int,
         var emitted_any: bool,
         var pending_newlines: int,
@@ -464,56 +468,190 @@ where
         st.emitted_any = true
     }
 
-    fn requeue_suffixes() &up(mut st) -> () {
-        let n = len(ref st.suffixes)
+    fn requeue_suffixes(mut sb: Sys::Buffer<U62>, ref sfx: Sys::Buffer<U62>) &up(mut st) -> () {
+        let n = st.suffix_len
+        let cap = len(ref sfx)
         recur in(let offset, 0..n) {
             let idx = n - 1 - offset
-            let item = st.suffixes[idx]
-            Array::push(
-                mut st.stack,
-                Cmd.{ indent: item.indent, mode: Mode::ForceFlat, doc: item.doc },
-            )
+            if in(idx, 0..cap) {
+                st.stack_len = buf_push_u62(mut sb, st.stack_len, sfx[idx])
+            }
         }
-        recur in(let _, 0..n) {
-            let _ = Array::pop(mut st.suffixes)
-        }
+        st.suffix_len = 0
     }
 
-    fn schedule_break(trigger: Cmd, min_newlines: int) &up(mut st) -> () {
+    fn schedule_break(
+        mut sb: Sys::Buffer<U62>,
+        ref sfx: Sys::Buffer<U62>,
+        trigger |> U62,
+        ind: int,
+        min_newlines: int,
+    ) &up(mut st) -> () {
         match {
-            len(ref st.suffixes) > 0 -> {
-                Array::push(mut st.stack, trigger)
-                requeue_suffixes()
+            st.suffix_len > 0 -> {
+                st.stack_len = buf_push_u62(mut sb, st.stack_len, trigger)
+                requeue_suffixes(mut sb, ref sfx)
             }
             st.emitted_any -> {
                 if st.pending_newlines < min_newlines {
                     st.pending_newlines = min_newlines
                 }
-                st.pending_indent = trigger.indent
+                st.pending_indent = ind
             }
             _ -> ()
         }
     }
 
-    fn push_cmd(ind: int, mode: Mode, doc: DocId) &up(mut st) -> () {
-        Array::push(mut st.stack, Cmd.{ indent: ind, mode, doc })
+    fn push_cmd(mut sb: Sys::Buffer<U62>, ind: int, mode |> 0..=2, doc: int) &up(mut st) -> () {
+        st.stack_len = buf_push_u62(mut sb, st.stack_len, pack_cmd(ind, mode, doc))
     }
 
-    fn push_group(cmd: Cmd, body: DocId, force_break: bool) &up(mut st, ref arena) -> () {
+    fn fits(
+        start_rem: int,
+        ref outer: Sys::Buffer<U62>,
+        outer_len: int,
+        mut fb: Sys::Buffer<U62>,
+        extra |> U62,
+    ) &up(ref arena) -> bool {
+        let init_sp = buf_push_u62(mut fb, 0, extra)
+        let init_outer = if outer_len >= 0 { outer_len } else { 0 }
+        let max_steps = len(ref arena._.nodes) + len(ref arena._.items) + init_outer + 1
+        recur
+            0..max_steps as step,
+            start_rem as remaining,
+            init_sp as sp,
+            init_outer as next_outer,
+            false as in_outer,
+        {
+            if remaining < 0 {
+                return false
+            }
+            let has_local = sp > 0 && in(sp - 1, 0..len(ref fb))
+            let sp_after = if has_local { sp - 1 } else { sp }
+            let outer_after = if has_local { next_outer } else { next_outer - 1 }
+            let from_outer = !has_local
+            let cmd = match {
+                has_local && in(sp_after, 0..len(ref fb)) -> fb[sp_after]
+                !has_local && in(outer_after, 0..len(ref outer)) -> outer[outer_after]
+                _ -> return true
+            }
+            let next_in_outer = in_outer || from_outer
+            let c_ind = cmd_indent(cmd)
+            let c_mode = cmd_mode(cmd)
+            let c_doc = cmd_doc(cmd)
+            match get_doc(ref arena, DocId::(c_doc)) {
+                Doc::Empty -> recur(step + 1, remaining, sp_after, outer_after, next_in_outer)
+                Doc::Text(s) ->
+                    recur(step + 1, remaining - len(s), sp_after, outer_after, next_in_outer)
+                Doc::RawText(s) -> {
+                    let r = fits_raw_text(s, remaining, c_mode)
+                    match {
+                        r == 1 -> true
+                        r == 0 -> false
+                        _ -> recur(
+                            step + 1,
+                            remaining + r + 1,
+                            sp_after,
+                            outer_after,
+                            next_in_outer,
+                        )
+                    }
+                }
+                Doc::Concat(start, count) -> {
+                    let next_sp = push_concat_rev_buf(
+                        ref arena,
+                        mut fb,
+                        sp_after,
+                        pack_range(start, count),
+                        cmd,
+                    )
+                    recur(step + 1, remaining, next_sp, outer_after, next_in_outer)
+                }
+                Doc::Indent(inner) -> {
+                    let next_sp = buf_push_u62(
+                        mut fb,
+                        sp_after,
+                        pack_cmd(c_ind + INDENT_WIDTH, c_mode, inner._),
+                    )
+                    recur(step + 1, remaining, next_sp, outer_after, next_in_outer)
+                }
+                Doc::Line ->
+                    if c_mode == MODE_BREAK {
+                        true
+                    } else {
+                        recur(step + 1, remaining - 1, sp_after, outer_after, next_in_outer)
+                    }
+                Doc::SoftLine ->
+                    if c_mode == MODE_BREAK {
+                        true
+                    } else {
+                        recur(step + 1, remaining, sp_after, outer_after, next_in_outer)
+                    }
+                Doc::HardLine | Doc::BlankLine -> c_mode == MODE_BREAK
+                Doc::IfBreak(broken, flat) -> {
+                    let target = if c_mode == MODE_BREAK { broken._ } else { flat._ }
+                    let next_sp = buf_push_u62(mut fb, sp_after, pack_cmd(c_ind, c_mode, target))
+                    recur(step + 1, remaining, next_sp, outer_after, next_in_outer)
+                }
+                Doc::Group(body, force_break) -> {
+                    if !next_in_outer && force_break && c_mode != MODE_FORCE_FLAT {
+                        return false
+                    }
+                    let child_mode = match {
+                        c_mode == MODE_FORCE_FLAT -> MODE_FORCE_FLAT
+                        next_in_outer -> MODE_BREAK
+                        _ -> MODE_FLAT
+                    }
+                    let next_sp = buf_push_u62(
+                        mut fb,
+                        sp_after,
+                        pack_cmd(c_ind, child_mode, body._),
+                    )
+                    recur(step + 1, remaining, next_sp, outer_after, next_in_outer)
+                }
+                Doc::LineSuffix(_) -> {
+                    if c_mode == MODE_FLAT {
+                        return false
+                    }
+                    recur(step + 1, remaining, sp_after, outer_after, next_in_outer)
+                }
+                Doc::ForceFlat(inner) -> {
+                    let next_sp = buf_push_u62(
+                        mut fb,
+                        sp_after,
+                        pack_cmd(c_ind, MODE_FORCE_FLAT, inner._),
+                    )
+                    recur(step + 1, remaining, next_sp, outer_after, next_in_outer)
+                }
+            }
+        } else {
+            false
+        }
+    }
+
+    fn push_group(
+        mut sb: Sys::Buffer<U62>,
+        mut fb: Sys::Buffer<U62>,
+        cmd |> U62,
+        body: int,
+        force_break: bool,
+    ) &up(mut st) -> () {
+        let ind = cmd_indent(cmd)
+        let c_mode = cmd_mode(cmd)
         let mode = match {
-            cmd.mode == Mode::ForceFlat -> Mode::ForceFlat
-            cmd.mode == Mode::Flat -> Mode::Flat
-            force_break -> Mode::Break
+            c_mode == MODE_FORCE_FLAT -> MODE_FORCE_FLAT
+            c_mode == MODE_FLAT -> MODE_FLAT
+            force_break -> MODE_BREAK
             _ -> {
                 let eff_col = if st.pending_newlines > 0 { st.pending_indent } else { st.col }
-                let probe = Cmd.{ indent: cmd.indent, mode: Mode::Flat, doc: body }
-                if fits(ref arena, MAX_WIDTH - eff_col, ref st.stack, probe) {
-                    Mode::Flat
+                let probe = pack_cmd(ind, MODE_FLAT, body)
+                if fits(MAX_WIDTH - eff_col, ref sb, st.stack_len, mut fb, probe) {
+                    MODE_FLAT
                 } else {
-                    Mode::Break
+                    MODE_BREAK
                 }
             }
         }
-        Array::push(mut st.stack, Cmd.{ indent: cmd.indent, mode, doc: body })
+        st.stack_len = buf_push_u62(mut sb, st.stack_len, pack_cmd(ind, mode, body))
     }
 }

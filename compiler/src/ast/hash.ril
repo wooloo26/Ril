@@ -56,26 +56,31 @@ use pkg/ast/nodes::(
 )
 use pkg/spans::Span
 
-type Hasher = .{ var h1: int, var h2: int }
+type Hasher = .{ var h1 |> U32, var h2 |> U32 }
 
-meta let HASH_MASK = 4294967295
-
-fn mix(mut h: Hasher, x: int) -> () {
-    let v = x & HASH_MASK
-    h.h1 = ((h.h1 ^ v) * 16777619) & HASH_MASK
-    h.h2 = ((h.h2 ^ v) * 33554467) & HASH_MASK
+fn mix_u32(mut h: Hasher, v |> U32) @no(gc) -> () {
+    h.h1 = ((h.h1 ^ v) * 16777619) & 0xFFFFFFFF
+    h.h2 = ((h.h2 ^ v) * 33554467) & 0xFFFFFFFF
 }
 
-fn mix_bool(mut h: Hasher, b: bool) -> () {
-    mix(mut h, if b { 1 } else { 0 })
+fn mix_bytes(mut h: Hasher, raw: bytes) @no(gc) -> () {
+    let n = len(raw)
+    mix_u32(mut h, n & 0xFFFFFFFF)
+    recur in(let b, raw) {
+        mix_u32(mut h, b)
+    }
+}
+
+fn mix(mut h: Hasher, x: int) -> () {
+    mix_u32(mut h, x & 0xFFFFFFFF)
+}
+
+fn mix_bool(mut h: Hasher, b: bool) @no(gc) -> () {
+    mix_u32(mut h, if b { 1 } else { 0 })
 }
 
 fn mix_str(mut h: Hasher, s: str) -> () {
-    let raw = String::encode_utf8(s)
-    mix(mut h, len(raw))
-    recur in(let b, raw) {
-        mix(mut h, b)
-    }
+    mix_bytes(mut h, String::encode_utf8(s))
 }
 
 fn mix_span(mut h: Hasher, sp: Span) -> () {

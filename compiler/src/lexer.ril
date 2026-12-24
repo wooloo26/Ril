@@ -26,24 +26,80 @@ type EscapeKind {
     Char
 }
 
--- Ambient scanner state scoped to a single `lex_with_recovery` invocation.
-eff Lexer {
-    fn source() -> SourceFile
-    fn pos() -> int
-    fn set_pos(p: int) -> ()
-    fn emit(kind: Kind, start: int) -> ()
-    fn emit_trivia(kind: TriviaKind, start: int) -> ()
-    fn emit_diag(diag: Diagnostic) -> ()
-    fn mode_tag() -> int
-    fn top_mode() -> new ?LexMode
-    fn push_mode(mode: LexMode) -> ()
-    fn pop_mode() -> new ?LexMode
-    fn set_top_mode(mode: LexMode) -> ()
+type LexerState = .{
+    source: SourceFile,
+    data: bytes,
+    n: int,
+    var pos: int,
+    mut tokens: []Token,
+    mut trivia: []Trivia,
+    mut diagnostics: []Diagnostic,
+    mut modes: []LexMode,
+}
+
+fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
+    let end = st.pos
+    let n = len(ref st.tokens)
+    let tight_left = if n > 0 {
+        let prev = st.tokens[n - 1]
+        prev.span.end == start && prev.kind != Kind::Newline
+    } else {
+        false
+    }
+    Array::push(
+        mut st.tokens,
+        Token::(.{
+            kind,
+            span: Spans::span(st.source, start, end),
+            tight_left,
+        }),
+    )
+}
+
+fn emit_trivia(mut st: LexerState, kind: TriviaKind, start: int) -> () {
+    Array::push(
+        mut st.trivia,
+        Trivia::(.{
+            kind,
+            span: Spans::span(st.source, start, st.pos),
+        }),
+    )
+}
+
+fn mode_tag(ref st: LexerState) @no(gc) -> int {
+    let n = len(ref st.modes)
+    if n > 0 {
+        match st.modes[n - 1] {
+            LexMode::String(_) -> 1
+            LexMode::Interpolation(..) -> 2
+        }
+    } else {
+        0
+    }
+}
+
+fn top_mode(ref st: LexerState) -> new ?LexMode {
+    let n = len(ref st.modes)
+    if n > 0 {
+        match st.modes[n - 1] {
+            LexMode::String(s) -> Some(LexMode::String(s))
+            LexMode::Interpolation(s, b, ne) -> Some(LexMode::Interpolation(s, b, ne))
+        }
+    } else {
+        None
+    }
+}
+
+fn set_top_mode(mut st: LexerState, mode: LexMode) -> () {
+    let n = len(ref st.modes)
+    if n > 0 {
+        st.modes[n - 1] = mode
+    }
 }
 
 -- Decodes one UTF-8 scalar at `pos` under `@no(gc)`, returning `width * 16777216 + cp`
 -- (`0` at EOF). Avoids allocating a `(cp, width)` tuple on every scanned character.
-fn decode_utf8_packed(data: bytes, pos: int) @no(gc) -> int {
+fn decode_utf8_packed(data: bytes, pos: int) @no(gc) -> |> 0..=69206015 {
     let n = len(data)
     if !in(pos, 0..n) {
         return 0
@@ -140,128 +196,128 @@ fn bytes_match_at(data: bytes, p: int, pat: bytes) @no(gc) -> bool {
     }
 }
 
-fn is_eof() @Lexer -> bool {
-    Lexer::pos() >= len(Lexer::source().data)
+fn scan_ws_end(data: bytes, start: int) @no(gc) -> int {
+    let n = len(data)
+    if !in(start, 0..n) {
+        return start
+    }
+    recur start..n as p {
+        if data[p] == ' ' || data[p] == '\t' {
+            recur(p + 1)
+        } else {
+            p
+        }
+    } else {
+        n
+    }
 }
 
-fn peek_byte_at_raw(offset: int) @Lexer -> int {
-    byte_at_raw(Lexer::source().data, Lexer::pos() + offset)
+fn scan_ident_end(data: bytes, start: int) @no(gc) -> int {
+    let n = len(data)
+    if !in(start, 0..n) {
+        return start
+    }
+    recur start..n as p {
+        if is_ident_continue(data[p]) {
+            recur(p + 1)
+        } else {
+            p
+        }
+    } else {
+        n
+    }
 }
 
-fn peek_byte_raw() @Lexer -> int {
-    byte_at_raw(Lexer::source().data, Lexer::pos())
+fn scan_until_byte_end(data: bytes, start: int, target: int) @no(gc) -> int {
+    let n = len(data)
+    if !in(start, 0..n) {
+        return start
+    }
+    recur start..n as p {
+        if data[p] != target {
+            recur(p + 1)
+        } else {
+            p
+        }
+    } else {
+        n
+    }
 }
 
-fn advance(n: int) @Lexer -> () {
-    let next = Lexer::pos() + n
-    let limit = len(Lexer::source().data)
-    Lexer::set_pos(if next < limit { next } else { limit })
+fn is_eof(ref st: LexerState) @no(gc) -> bool {
+    st.pos >= st.n
 }
 
-fn eat(pat: bytes) @Lexer -> bool {
-    let data = Lexer::source().data
-    let p = Lexer::pos()
-    if bytes_match_at(data, p, pat) {
-        Lexer::set_pos(p + len(pat))
+fn peek_byte_at_raw(ref st: LexerState, offset: int) -> int {
+    byte_at_raw(st.data, st.pos + offset)
+}
+
+fn peek_byte_raw(ref st: LexerState) @no(gc) -> int {
+    byte_at_raw(st.data, st.pos)
+}
+
+fn advance(mut st: LexerState, delta: int) -> () {
+    let next = st.pos + delta
+    st.pos = if next < st.n { next } else { st.n }
+}
+
+fn eat(mut st: LexerState, pat: bytes) -> bool {
+    let p = st.pos
+    if bytes_match_at(st.data, p, pat) {
+        st.pos = p + len(pat)
         true
     } else {
         false
     }
 }
 
-fn eat_byte(b: int) @Lexer -> bool {
-    let data = Lexer::source().data
-    let p = Lexer::pos()
-    if in(p, 0..len(data)) && data[p] == b {
-        Lexer::set_pos(p + 1)
+fn eat_byte(mut st: LexerState, b: int) -> bool {
+    let p = st.pos
+    if in(p, 0..len(st.data)) && st.data[p] == b {
+        st.pos = p + 1
         true
     } else {
         false
     }
 }
 
-fn skip_ws() @Lexer -> () {
-    let data = Lexer::source().data
-    let n = len(data)
-    let start = Lexer::pos()
-    let end = recur start..n as p {
-        if in(p, 0..n) && (data[p] == ' ' || data[p] == '\t') {
-            recur(p + 1)
-        } else {
-            p
-        }
-    } else {
-        n
-    }
-    Lexer::set_pos(end)
-}
-
-fn skip_ident_continue() @Lexer -> () {
-    let data = Lexer::source().data
-    let n = len(data)
-    let start = Lexer::pos()
-    let end = recur start..n as p {
-        if in(p, 0..n) && is_ident_continue(data[p]) {
-            recur(p + 1)
-        } else {
-            p
-        }
-    } else {
-        n
-    }
-    Lexer::set_pos(end)
-}
-
-fn skip_until_byte(target: int) @Lexer -> () {
-    let data = Lexer::source().data
-    let n = len(data)
-    let start = Lexer::pos()
-    let end = recur start..n as p {
-        if in(p, 0..n) && data[p] != target {
-            recur(p + 1)
-        } else {
-            p
-        }
-    } else {
-        n
-    }
-    Lexer::set_pos(end)
-}
-
-fn peek_cp_raw() @Lexer -> int {
-    let packed = decode_utf8_packed(Lexer::source().data, Lexer::pos())
+fn peek_cp_raw(ref st: LexerState) @no(gc) -> int {
+    let packed = decode_utf8_packed(st.data, st.pos)
     if packed == 0 { -1 } else { packed % 16777216 }
 }
 
-fn bump_scalar() @Lexer -> int {
-    let p = Lexer::pos()
-    let packed = decode_utf8_packed(Lexer::source().data, p)
+fn bump_scalar(mut st: LexerState) -> int {
+    let p = st.pos
+    let packed = decode_utf8_packed(st.data, p)
     if packed == 0 {
         return -1
     }
     let width = packed / 16777216
-    Lexer::set_pos(p + width)
+    st.pos = p + width
     packed % 16777216
 }
 
-fn emit_chunk(start: int) @Lexer -> () {
-    if start < Lexer::pos() {
-        Lexer::emit(Kind::StringChunk, start)
+fn emit_chunk(mut st: LexerState, start: int) -> () {
+    if start < st.pos {
+        emit(mut st, Kind::StringChunk, start)
     }
 }
 
-fn fail_err(code: Code, start: int, message: str) @Lexer -> bool {
-    Lexer::emit_diag(Diag::error(code, Spans::span(Lexer::source(), start, Lexer::pos()), message))
+fn fail_err(mut st: LexerState, code: Code, start: int, message: str) -> bool {
+    Array::push(
+        mut st.diagnostics,
+        Diag::error(code, Spans::span(st.source, start, st.pos), message),
+    )
     false
 }
 
-fn check_literal_newline() @Lexer -> bool {
-    if Lexer::mode_tag() != 2 {
+fn check_literal_newline(mut st: LexerState) -> bool {
+    if mode_tag(ref st) != 2 {
         return true
     }
-    match Lexer::top_mode() {
+    match top_mode(ref st) {
         Some(LexMode::Interpolation(start, ..)) ->
-            fail_err(Code::E0112, start, "interpolation crosses a line boundary")
+            fail_err(mut st, Code::E0112, start, "interpolation crosses a line boundary")
         _ -> true
     }
 }
@@ -284,10 +340,10 @@ fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> int |> Nat {
 }
 
 -- Returns: 1 = found digits, 0 = no digits, -1 = error emitted.
-fn scan_digits(base: int, start: int) @Lexer -> int {
-    let data = Lexer::source().data
+fn scan_digits(mut st: LexerState, base: int, start: int) -> int {
+    let data = st.data
     let n = len(data)
-    let start_pos = Lexer::pos()
+    let start_pos = st.pos
     var found = 0
     let end_pos = recur start_pos..n as p {
         if in(p, 0..n) && is_digit_in_base(data[p], base) {
@@ -295,8 +351,8 @@ fn scan_digits(base: int, start: int) @Lexer -> int {
             let next_p = p + 1
             if next_p < n && data[next_p] == '_' {
                 if !(next_p + 1 < n && is_digit_in_base(data[next_p + 1], base)) {
-                    Lexer::set_pos(next_p + 1)
-                    let _ = fail_err(Code::E0111, start, "underscore must separate digits")
+                    st.pos = next_p + 1
+                    let _ = fail_err(mut st, Code::E0111, start, "underscore must separate digits")
                     return -1
                 }
                 recur(next_p + 1)
@@ -308,66 +364,66 @@ fn scan_digits(base: int, start: int) @Lexer -> int {
     } else {
         n
     }
-    Lexer::set_pos(end_pos)
+    st.pos = end_pos
     found
 }
 
-fn scan_number(start: int) @Lexer -> bool {
-    let b0 = peek_byte_raw()
-    let b1 = peek_byte_at_raw(1)
+fn scan_number(mut st: LexerState, start: int) -> bool {
+    let b0 = peek_byte_raw(ref st)
+    let b1 = peek_byte_at_raw(ref st, 1)
     let base = match {
         b0 == '0' && (b1 == 'x' || b1 == 'X') -> {
-            advance(2)
+            advance(mut st, 2)
             16
         }
         b0 == '0' && (b1 == 'o' || b1 == 'O') -> {
-            advance(2)
+            advance(mut st, 2)
             8
         }
         b0 == '0' && (b1 == 'b' || b1 == 'B') -> {
-            advance(2)
+            advance(mut st, 2)
             2
         }
         _ -> 10
     }
-    let digits = scan_digits(base, start)
+    let digits = scan_digits(mut st, base, start)
     if digits < 0 {
         return false
     }
     var is_float = false
-    if base == 10 && peek_byte_raw() == '.' && is_ascii_digit(peek_byte_at_raw(1)) {
-        advance(1)
-        if scan_digits(10, start) < 0 {
+    if base == 10 && peek_byte_raw(ref st) == '.' && is_ascii_digit(peek_byte_at_raw(ref st, 1)) {
+        advance(mut st, 1)
+        if scan_digits(mut st, 10, start) < 0 {
             return false
         }
         is_float = true
     }
-    if base == 10 && (eat_byte('e') || eat_byte('E')) {
-        if !eat_byte('+') {
-            let _ = eat_byte('-')
+    if base == 10 && (eat_byte(mut st, 'e') || eat_byte(mut st, 'E')) {
+        if !eat_byte(mut st, '+') {
+            let _ = eat_byte(mut st, '-')
         }
-        let exp_ok = scan_digits(10, start)
+        let exp_ok = scan_digits(mut st, 10, start)
         if exp_ok < 0 {
             return false
         }
         if exp_ok == 0 {
-            return fail_err(Code::E0111, start, "missing exponent digits")
+            return fail_err(mut st, Code::E0111, start, "missing exponent digits")
         }
         is_float = true
     }
-    let next_b = peek_byte_raw()
+    let next_b = peek_byte_raw(ref st)
     let trailing = next_b >= 0 && is_ident_continue(next_b)
     if digits == 0 || trailing {
-        skip_ident_continue()
-        return fail_err(Code::E0111, start, "malformed numeric literal")
+        st.pos = scan_ident_end(st.data, st.pos)
+        return fail_err(mut st, Code::E0111, start, "malformed numeric literal")
     }
-    Lexer::emit(if is_float { Kind::Float } else { Kind::Int }, start)
+    emit(mut st, if is_float { Kind::Float } else { Kind::Int }, start)
     true
 }
 
-fn scan_escape(start: int, kind: EscapeKind) @Lexer -> bool {
+fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> bool {
     let code = if kind == EscapeKind::Bytes { Code::E0110 } else { Code::E0108 }
-    let cp = bump_scalar()
+    let cp = bump_scalar(mut st)
     if cp == '\\' || cp == '"' || cp == 'n' || cp == 'r' || cp == 't' || cp == '0' {
         return true
     }
@@ -376,24 +432,24 @@ fn scan_escape(start: int, kind: EscapeKind) @Lexer -> bool {
     }
     if cp == 'x' && kind == EscapeKind::Bytes {
         recur 0..2 as k {
-            let b = peek_byte_raw()
+            let b = peek_byte_raw(ref st)
             if b >= 0 && is_hex_digit(b) {
-                advance(1)
+                advance(mut st, 1)
                 recur(k + 1)
             }
-            return fail_err(code, start, "byte escape needs two hex digits")
+            return fail_err(mut st, code, start, "byte escape needs two hex digits")
         }
         return true
     }
-    if cp == 'u' && kind != EscapeKind::Bytes && eat_byte('{') {
+    if cp == 'u' && kind != EscapeKind::Bytes && eat_byte(mut st, '{') {
         return scan_unicode()
     }
-    fail_err(code, start, "invalid escape")
+    fail_err(mut st, code, start, "invalid escape")
 where
-    fn scan_unicode() @Lexer -> bool {
-        let data = Lexer::source().data
+    fn scan_unicode() &up(mut st) -> bool {
+        let data = st.data
         let n = len(data)
-        let start_pos = Lexer::pos()
+        let start_pos = st.pos
         var digits = 0
         var value = 0
         let end_pos = recur start_pos..n as p {
@@ -408,194 +464,198 @@ where
         } else {
             n
         }
-        Lexer::set_pos(end_pos)
-        let closed = eat_byte('}')
+        st.pos = end_pos
+        let closed = eat_byte(mut st, '}')
         if !closed || !in(digits, 1..=6) || String::from_scalar(value) == None {
-            return fail_err(Code::E0109, start, "invalid Unicode scalar escape")
+            return fail_err(mut st, Code::E0109, start, "invalid Unicode scalar escape")
         }
         true
     }
 }
 
-fn scan_raw(start: int, hashes |> Nat, is_bytes: bool) @Lexer -> bool {
+fn scan_raw(mut st: LexerState, start: int, hashes |> Nat, is_bytes: bool) -> bool {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
-    let max_steps = len(Lexer::source().data) - Lexer::pos() + 1
+    let max_steps = st.n - st.pos + 1
     recur in(let _, 0..max_steps) {
-        if is_eof() {
-            return fail_err(Code::E0107, start, "unterminated raw literal")
+        if is_eof(ref st) {
+            return fail_err(mut st, Code::E0107, start, "unterminated raw literal")
         }
-        if eat(end_pat) {
-            Lexer::emit(if is_bytes { Kind::RawBytes } else { Kind::RawString }, start)
+        if eat(mut st, end_pat) {
+            emit(mut st, if is_bytes { Kind::RawBytes } else { Kind::RawString }, start)
             return true
         }
-        let offset = Lexer::pos()
-        let cp = bump_scalar()
-        if cp == '\n' && !check_literal_newline() {
+        let offset = st.pos
+        let cp = bump_scalar(mut st)
+        if cp == '\n' && !check_literal_newline(mut st) {
             return false
         }
         if is_bytes && !(cp == '\t' || cp == '\n' || in(cp, ' '..='~')) {
-            return fail_err(Code::E0110, offset, "invalid raw byte character")
+            return fail_err(mut st, Code::E0110, offset, "invalid raw byte character")
         }
     }
-    fail_err(Code::E0107, start, "unterminated raw literal")
+    fail_err(mut st, Code::E0107, start, "unterminated raw literal")
 }
 
-fn scan_bytes(start: int) @Lexer -> bool {
-    let max_steps = len(Lexer::source().data) - Lexer::pos() + 1
+fn scan_bytes(mut st: LexerState, start: int) -> bool {
+    let max_steps = st.n - st.pos + 1
     recur 0..max_steps as step {
-        let offset = Lexer::pos()
-        if is_eof() {
-            return fail_err(Code::E0107, start, "unterminated byte literal")
+        let offset = st.pos
+        if is_eof(ref st) {
+            return fail_err(mut st, Code::E0107, start, "unterminated byte literal")
         }
-        let cp = bump_scalar()
+        let cp = bump_scalar(mut st)
         match {
             cp == '"' -> {
-                Lexer::emit(Kind::Bytes, start)
+                emit(mut st, Kind::Bytes, start)
                 return true
             }
             cp == '\n' || cp == '\r' -> return fail_err(
+                mut st,
                 Code::E0107,
                 start,
                 "unterminated byte literal",
             )
             cp == '\\' -> {
-                if !scan_escape(offset, EscapeKind::Bytes) {
+                if !scan_escape(mut st, offset, EscapeKind::Bytes) {
                     return false
                 }
                 recur(step + 1)
             }
             in(cp, ' '..='~') -> recur(step + 1)
-            _ -> return fail_err(Code::E0110, offset, "invalid byte character")
+            _ -> return fail_err(mut st, Code::E0110, offset, "invalid byte character")
         }
     }
-    fail_err(Code::E0107, start, "unterminated byte literal")
+    fail_err(mut st, Code::E0107, start, "unterminated byte literal")
 }
 
-fn scan_char_lit(start: int) @Lexer -> bool {
-    if is_eof() {
-        return fail_err(Code::E0107, start, "unterminated character literal")
+fn scan_char_lit(mut st: LexerState, start: int) -> bool {
+    if is_eof(ref st) {
+        return fail_err(mut st, Code::E0107, start, "unterminated character literal")
     }
-    let cp = peek_cp_raw()
+    let cp = peek_cp_raw(ref st)
     if cp == '\n' || cp == '\r' {
-        return fail_err(Code::E0107, start, "unterminated character literal")
+        return fail_err(mut st, Code::E0107, start, "unterminated character literal")
     }
     if cp == '\'' {
-        advance(1)
-        return fail_err(Code::E0107, start, "empty character literal")
+        advance(mut st, 1)
+        return fail_err(mut st, Code::E0107, start, "empty character literal")
     }
     match {
         cp == '\\' -> {
-            let offset = Lexer::pos()
-            advance(1)
-            if !scan_escape(offset, EscapeKind::Char) {
+            let offset = st.pos
+            advance(mut st, 1)
+            if !scan_escape(mut st, offset, EscapeKind::Char) {
                 return false
             }
         }
         is_disallowed_cp(cp) -> {
-            let offset = Lexer::pos()
-            let _ = bump_scalar()
-            return fail_err(Code::E0105, offset, "disallowed source character")
+            let offset = st.pos
+            let _ = bump_scalar(mut st)
+            return fail_err(mut st, Code::E0105, offset, "disallowed source character")
         }
         _ -> {
-            let _ = bump_scalar()
+            let _ = bump_scalar(mut st)
         }
     }
-    if eat_byte('\'') {
-        Lexer::emit(Kind::Char, start)
+    if eat_byte(mut st, '\'') {
+        emit(mut st, Kind::Char, start)
         return true
     }
-    let next_cp = peek_cp_raw()
+    let next_cp = peek_cp_raw(ref st)
     if next_cp < 0 || next_cp == '\n' || next_cp == '\r' {
-        return fail_err(Code::E0107, start, "unterminated character literal")
+        return fail_err(mut st, Code::E0107, start, "unterminated character literal")
     }
-    let max_steps = len(Lexer::source().data) - Lexer::pos() + 1
+    let max_steps = st.n - st.pos + 1
     recur 0..max_steps as step {
-        let c = peek_cp_raw()
+        let c = peek_cp_raw(ref st)
         if c < 0 || c == '\n' || c == '\r' {
             return fail_err(
+                mut st,
                 Code::E0107,
                 start,
                 "character literal must contain a single Unicode scalar",
             )
         }
-        let _ = bump_scalar()
+        let _ = bump_scalar(mut st)
         if c != '\'' {
             recur(step + 1)
         }
         return fail_err(
+            mut st,
             Code::E0107,
             start,
             "character literal must contain a single Unicode scalar",
         )
     }
     fail_err(
+        mut st,
         Code::E0107,
         start,
         "character literal must contain a single Unicode scalar",
     )
 }
 
-fn scan_string_mode() @Lexer -> bool {
-    let chunk = Lexer::pos()
-    let max_steps = len(Lexer::source().data) - chunk + 1
+fn scan_string_mode(mut st: LexerState) -> bool {
+    let chunk = st.pos
+    let max_steps = st.n - chunk + 1
     recur 0..max_steps as step {
-        if is_eof() {
-            let start = match Lexer::top_mode() {
+        if is_eof(ref st) {
+            let start = match top_mode(ref st) {
                 Some(LexMode::String(s)) -> s
                 _ -> chunk
             }
-            return fail_err(Code::E0107, start, "unterminated string")
+            return fail_err(mut st, Code::E0107, start, "unterminated string")
         }
-        let offset = Lexer::pos()
-        let cp = peek_cp_raw()
+        let offset = st.pos
+        let cp = peek_cp_raw(ref st)
         match {
             cp == '\n' || cp == '\r' -> {
-                let start = match Lexer::top_mode() {
+                let start = match top_mode(ref st) {
                     Some(LexMode::String(s)) -> s
                     _ -> chunk
                 }
-                return fail_err(Code::E0107, start, "unterminated string")
+                return fail_err(mut st, Code::E0107, start, "unterminated string")
             }
             cp == '"' -> {
-                emit_chunk(chunk)
-                advance(1)
-                Lexer::emit(Kind::StringEnd, offset)
-                let _ = Lexer::pop_mode()
+                emit_chunk(mut st, chunk)
+                advance(mut st, 1)
+                emit(mut st, Kind::StringEnd, offset)
+                let _ = Array::pop(mut st.modes)
                 return true
             }
             cp == '\\' -> {
-                advance(1)
-                if !scan_escape(offset, EscapeKind::String) {
+                advance(mut st, 1)
+                if !scan_escape(mut st, offset, EscapeKind::String) {
                     return false
                 }
                 recur(step + 1)
             }
             cp == '{' -> {
-                if peek_byte_at_raw(1) == '{' {
-                    advance(2)
+                if peek_byte_at_raw(ref st, 1) == '{' {
+                    advance(mut st, 2)
                     recur(step + 1)
                 }
-                emit_chunk(chunk)
-                advance(1)
-                Lexer::emit(Kind::InterpolationStart, offset)
-                Lexer::push_mode(LexMode::Interpolation(offset, 0, false))
+                emit_chunk(mut st, chunk)
+                advance(mut st, 1)
+                emit(mut st, Kind::InterpolationStart, offset)
+                Array::push(mut st.modes, LexMode::Interpolation(offset, 0, false))
                 return true
             }
             cp == '}' -> {
-                if peek_byte_at_raw(1) == '}' {
-                    advance(2)
+                if peek_byte_at_raw(ref st, 1) == '}' {
+                    advance(mut st, 2)
                     recur(step + 1)
                 }
-                advance(1)
-                return fail_err(Code::E0112, offset, "unmatched interpolation brace")
+                advance(mut st, 1)
+                return fail_err(mut st, Code::E0112, offset, "unmatched interpolation brace")
             }
             _ -> {
-                let _ = bump_scalar()
+                let _ = bump_scalar(mut st)
                 recur(step + 1)
             }
         }
     }
-    fail_err(Code::E0107, chunk, "unterminated string")
+    fail_err(mut st, Code::E0107, chunk, "unterminated string")
 }
 
 -- Zero-GC classification of `data[s..end)` into a compact tag:
@@ -764,30 +824,30 @@ fn word_tag_to_kind(tag: int) -> new Kind {
     }
 }
 
-fn scan_ident_or_bytes(start: int, cp: int) @Lexer -> bool {
-    let data = Lexer::source().data
+fn scan_ident_or_bytes(mut st: LexerState, start: int, cp: int) -> bool {
+    let data = st.data
     if cp == 'b' && bytes_match_at(data, start, bytes"bytes") {
         let hashes = leading_hashes_at(data, start + 5)
-        if peek_byte_at_raw(5 + hashes) == '"' {
-            advance(6 + hashes)
+        if peek_byte_at_raw(ref st, 5 + hashes) == '"' {
+            advance(mut st, 6 + hashes)
             if hashes == 0 {
-                return scan_bytes(start)
+                return scan_bytes(mut st, start)
             }
-            return scan_raw(start, hashes, true)
+            return scan_raw(mut st, start, hashes, true)
         }
     }
-    let _ = bump_scalar()
-    skip_ident_continue()
-    let tag = classify_word_bytes(data, start, Lexer::pos())
+    let _ = bump_scalar(mut st)
+    st.pos = scan_ident_end(data, st.pos)
+    let tag = classify_word_bytes(data, start, st.pos)
     if tag == 99 {
-        return fail_err(Code::E0102, start, "malformed identifier")
+        return fail_err(mut st, Code::E0102, start, "malformed identifier")
     }
-    Lexer::emit(word_tag_to_kind(tag), start)
+    emit(mut st, word_tag_to_kind(tag), start)
     true
 }
 
-fn try_multi_char(start: int, cp: int) @Lexer -> bool {
-    let data = Lexer::source().data
+fn try_multi_char(mut st: LexerState, start: int, cp: int) -> bool {
+    let data = st.data
     let b1 = byte_at_raw(data, start + 1)
     match cp {
         '.' -> match b1 {
@@ -795,133 +855,133 @@ fn try_multi_char(start: int, cp: int) @Lexer -> bool {
                 let b2 = byte_at_raw(data, start + 2)
                 match b2 {
                     '.' -> {
-                        Lexer::set_pos(start + 3)
-                        Lexer::emit(Kind::DotDotDot, start)
+                        st.pos = start + 3
+                        emit(mut st, Kind::DotDotDot, start)
                         true
                     }
                     '=' -> {
-                        Lexer::set_pos(start + 3)
-                        Lexer::emit(Kind::DotDotEq, start)
+                        st.pos = start + 3
+                        emit(mut st, Kind::DotDotEq, start)
                         true
                     }
                     _ -> {
-                        Lexer::set_pos(start + 2)
-                        Lexer::emit(Kind::DotDot, start)
+                        st.pos = start + 2
+                        emit(mut st, Kind::DotDot, start)
                         true
                     }
                 }
             }
             '{' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::DotLeftBrace, start)
+                st.pos = start + 2
+                emit(mut st, Kind::DotLeftBrace, start)
                 true
             }
             _ -> false
         }
         ':' ->
             if b1 == ':' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::ColonColon, start)
+                st.pos = start + 2
+                emit(mut st, Kind::ColonColon, start)
                 true
             } else {
                 false
             }
         '-' -> match b1 {
             '>' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::Arrow, start)
+                st.pos = start + 2
+                emit(mut st, Kind::Arrow, start)
                 true
             }
             '=' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::MinusEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::MinusEq, start)
                 true
             }
             _ -> false
         }
         '|' -> match b1 {
             '>' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::PipeGt, start)
+                st.pos = start + 2
+                emit(mut st, Kind::PipeGt, start)
                 true
             }
             '|' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::PipePipe, start)
+                st.pos = start + 2
+                emit(mut st, Kind::PipePipe, start)
                 true
             }
             '=' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::PipeEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::PipeEq, start)
                 true
             }
             _ -> false
         }
         '=' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::EqEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::EqEq, start)
                 true
             } else {
                 false
             }
         '!' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::BangEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::BangEq, start)
                 true
             } else {
                 false
             }
         '&' -> match b1 {
             '&' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::AmpAmp, start)
+                st.pos = start + 2
+                emit(mut st, Kind::AmpAmp, start)
                 true
             }
             '=' -> {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::AmpEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::AmpEq, start)
                 true
             }
             _ -> false
         }
         '+' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::PlusEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::PlusEq, start)
                 true
             } else {
                 false
             }
         '*' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::StarEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::StarEq, start)
                 true
             } else {
                 false
             }
         '/' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::SlashEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::SlashEq, start)
                 true
             } else {
                 false
             }
         '%' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::PercentEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::PercentEq, start)
                 true
             } else {
                 false
             }
         '^' ->
             if b1 == '=' {
-                Lexer::set_pos(start + 2)
-                Lexer::emit(Kind::CaretEq, start)
+                st.pos = start + 2
+                emit(mut st, Kind::CaretEq, start)
                 true
             } else {
                 false
@@ -963,63 +1023,63 @@ fn single_char_kind(cp: int) -> new Kind {
 }
 
 -- Returns: 1 = emitted InterpolationEnd, 0 = continue normal code scan, -1 = error emitted.
-fn update_interpolation_mode(start: int, cp: int) @Lexer -> int {
-    if Lexer::mode_tag() != 2 {
+fn update_interpolation_mode(mut st: LexerState, start: int, cp: int) -> int {
+    if mode_tag(ref st) != 2 {
         return 0
     }
-    let Some(LexMode::Interpolation(opening, braces, nonempty)) = Lexer::top_mode() else {
+    let Some(LexMode::Interpolation(opening, braces, nonempty)) = top_mode(ref st) else {
         return 0
     }
     if cp == '}' && braces == 0 {
-        advance(1)
+        advance(mut st, 1)
         if !nonempty {
-            let _ = fail_err(Code::E0112, opening, "empty interpolation")
+            let _ = fail_err(mut st, Code::E0112, opening, "empty interpolation")
             return -1
         }
-        let _ = Lexer::pop_mode()
-        Lexer::emit(Kind::InterpolationEnd, start)
+        let _ = Array::pop(mut st.modes)
+        emit(mut st, Kind::InterpolationEnd, start)
         return 1
     }
     let next_braces = match {
         cp == '}' -> braces - 1
         cp == '{' -> braces + 1
-        cp == '.' && peek_byte_at_raw(1) == '{' -> braces + 1
+        cp == '.' && peek_byte_at_raw(ref st, 1) == '{' -> braces + 1
         _ -> braces
     }
-    Lexer::set_top_mode(LexMode::Interpolation(opening, next_braces, true))
+    set_top_mode(mut st, LexMode::Interpolation(opening, next_braces, true))
     0
 }
 
-fn scan_code_mode() @Lexer -> bool {
-    let start = Lexer::pos()
-    if is_eof() {
+fn scan_code_mode(mut st: LexerState) -> bool {
+    let start = st.pos
+    if is_eof(ref st) {
         return true
     }
-    let cp = peek_cp_raw()
+    let cp = peek_cp_raw(ref st)
     if cp == ' ' || cp == '\t' {
-        skip_ws()
-        Lexer::emit_trivia(TriviaKind::Whitespace, start)
+        st.pos = scan_ws_end(st.data, start)
+        emit_trivia(mut st, TriviaKind::Whitespace, start)
         return true
     }
     if cp == '\n' {
-        if !check_literal_newline() {
+        if !check_literal_newline(mut st) {
             return false
         }
-        advance(1)
-        Lexer::emit(Kind::Newline, start)
+        advance(mut st, 1)
+        emit(mut st, Kind::Newline, start)
         return true
     }
-    if cp == '-' && peek_byte_at_raw(1) == '-' {
-        advance(2)
-        skip_until_byte('\n')
-        Lexer::emit_trivia(TriviaKind::LineComment, start)
+    if cp == '-' && peek_byte_at_raw(ref st, 1) == '-' {
+        advance(mut st, 2)
+        st.pos = scan_until_byte_end(st.data, st.pos, '\n')
+        emit_trivia(mut st, TriviaKind::LineComment, start)
         return true
     }
     if is_disallowed_cp(cp) {
-        let _ = bump_scalar()
-        return fail_err(Code::E0105, start, "disallowed source character")
+        let _ = bump_scalar(mut st)
+        return fail_err(mut st, Code::E0105, start, "disallowed source character")
     }
-    let interp = update_interpolation_mode(start, cp)
+    let interp = update_interpolation_mode(mut st, start, cp)
     if interp < 0 {
         return false
     }
@@ -1027,203 +1087,99 @@ fn scan_code_mode() @Lexer -> bool {
         return true
     }
     if is_ascii_digit(cp) {
-        return scan_number(start)
+        return scan_number(mut st, start)
     }
     if is_ascii_alpha(cp) || cp == '_' {
-        return scan_ident_or_bytes(start, cp)
+        return scan_ident_or_bytes(mut st, start, cp)
     }
     if cp == '#' {
-        let hashes = leading_hashes_at(Lexer::source().data, start)
-        if hashes > 0 && peek_byte_at_raw(hashes) == '"' {
-            advance(hashes + 1)
-            return scan_raw(start, hashes, false)
+        let hashes = leading_hashes_at(st.data, start)
+        if hashes > 0 && peek_byte_at_raw(ref st, hashes) == '"' {
+            advance(mut st, hashes + 1)
+            return scan_raw(mut st, start, hashes, false)
         }
     }
     if cp == '"' {
-        advance(1)
-        Lexer::emit(Kind::StringStart, start)
-        Lexer::push_mode(LexMode::String(start))
+        advance(mut st, 1)
+        emit(mut st, Kind::StringStart, start)
+        Array::push(mut st.modes, LexMode::String(start))
         return true
     }
     if cp == '\'' {
-        advance(1)
-        return scan_char_lit(start)
+        advance(mut st, 1)
+        return scan_char_lit(mut st, start)
     }
-    if try_multi_char(start, cp) {
+    if try_multi_char(mut st, start, cp) {
         return true
     }
-    let _ = bump_scalar()
-    Lexer::emit(single_char_kind(cp), start)
+    let _ = bump_scalar(mut st)
+    emit(mut st, single_char_kind(cp), start)
     true
 }
 
-fn recover_after_error(before: int) @Lexer -> () {
-    let cp = peek_cp_raw()
+fn recover_after_error(mut st: LexerState, before: int) -> () {
+    let cp = peek_cp_raw(ref st)
     let at_eol = cp < 0 || cp == '\n' || cp == '\r'
-    match Lexer::mode_tag() {
+    match mode_tag(ref st) {
         1 ->
             match {
                 at_eol -> {
-                    let _ = Lexer::pop_mode()
+                    let _ = Array::pop(mut st.modes)
                 }
-                Lexer::pos() == before -> {
-                    let _ = bump_scalar()
+                st.pos == before -> {
+                    let _ = bump_scalar(mut st)
                 }
                 _ -> ()
             }
         2 ->
             match {
                 at_eol -> {
-                    let _ = Lexer::pop_mode()
-                    if Lexer::mode_tag() == 1 {
-                        let _ = Lexer::pop_mode()
+                    let _ = Array::pop(mut st.modes)
+                    if mode_tag(ref st) == 1 {
+                        let _ = Array::pop(mut st.modes)
                     }
-                    let _ = bump_scalar()
+                    let _ = bump_scalar(mut st)
                 }
-                Lexer::pos() == before -> {
-                    let _ = bump_scalar()
+                st.pos == before -> {
+                    let _ = bump_scalar(mut st)
                 }
                 _ -> ()
             }
         _ -> {
-            if Lexer::pos() == before {
-                let _ = bump_scalar()
+            if st.pos == before {
+                let _ = bump_scalar(mut st)
             }
-            Lexer::emit(Kind::Unknown, before)
-        }
-    }
-}
-
-type LexerHandle = .{
-    fn source() &up(ref) -> SourceFile,
-    fn pos() &up(ref) -> int,
-    fn set_pos(p: int) &up(^mut) -> (),
-    fn emit(kind: Kind, start: int) &up(^mut) -> (),
-    fn emit_trivia(kind: TriviaKind, start: int) &up(^mut) -> (),
-    fn emit_diag(diag: Diagnostic) &up(^mut) -> (),
-    fn mode_tag() &up(ref) -> int,
-    fn top_mode() &up(ref) -> new ?LexMode,
-    fn push_mode(mode: LexMode) &up(^mut) -> (),
-    fn pop_mode() &up(^mut) -> new ?LexMode,
-    fn set_top_mode(mode: LexMode) &up(^mut) -> (),
-    fn finish() &up(ref) -> new ([]Token, []Trivia, []Diagnostic),
-}
-
-fn new_lexer(source: SourceFile) &capture -> new LexerHandle {
-    let mut st = LexerState.{
-        source,
-        pos: 0,
-        tokens: [],
-        trivia: [],
-        diagnostics: [],
-        modes: [],
-    }
-    LexerHandle.{
-        source: ref \-> st.source,
-        pos: ref \-> st.pos,
-        set_pos: ^mut \p -> st.pos = p,
-        emit: ^mut emit,
-        emit_trivia: ^mut emit_trivia,
-        emit_diag: ^mut \d -> Array::push(mut st.diagnostics, d),
-        mode_tag: ref mode_tag,
-        top_mode: ref top_mode,
-        push_mode: ^mut \mode -> Array::push(mut st.modes, mode),
-        pop_mode: ^mut \-> Array::pop(mut st.modes),
-        set_top_mode: ^mut set_top_mode,
-        finish: ref \->
-            (
-                st.tokens[0..len(ref st.tokens)],
-                st.trivia[0..len(ref st.trivia)],
-                st.diagnostics[0..len(ref st.diagnostics)],
-            ),
-    }
-where
-    type LexerState = .{
-        source: SourceFile,
-        var pos: int,
-        mut tokens: []Token,
-        mut trivia: []Trivia,
-        mut diagnostics: []Diagnostic,
-        mut modes: []LexMode,
-    }
-
-    fn emit(kind: Kind, start: int) &up(mut st) -> () {
-        let end = st.pos
-        let n = len(ref st.tokens)
-        let tight_left = if n > 0 {
-            let prev = st.tokens[n - 1]
-            prev.span.end == start && prev.kind != Kind::Newline
-        } else {
-            false
-        }
-        Array::push(
-            mut st.tokens,
-            Token::(.{
-                kind,
-                span: Spans::span(st.source, start, end),
-                tight_left,
-            }),
-        )
-    }
-
-    fn emit_trivia(kind: TriviaKind, start: int) &up(mut st) -> () {
-        Array::push(
-            mut st.trivia,
-            Trivia::(.{
-                kind,
-                span: Spans::span(st.source, start, st.pos),
-            }),
-        )
-    }
-
-    fn mode_tag() &up(ref st) -> int {
-        let n = len(ref st.modes)
-        if n > 0 {
-            match st.modes[n - 1] {
-                LexMode::String(_) -> 1
-                LexMode::Interpolation(..) -> 2
-            }
-        } else {
-            0
-        }
-    }
-
-    fn top_mode() &up(ref st) -> new ?LexMode {
-        let n = len(ref st.modes)
-        if n > 0 {
-            match st.modes[n - 1] {
-                LexMode::String(s) -> Some(LexMode::String(s))
-                LexMode::Interpolation(s, b, ne) -> Some(LexMode::Interpolation(s, b, ne))
-            }
-        } else {
-            None
-        }
-    }
-
-    fn set_top_mode(mode: LexMode) &up(mut st) -> () {
-        let n = len(ref st.modes)
-        if n > 0 {
-            st.modes[n - 1] = mode
+            emit(mut st, Kind::Unknown, before)
         }
     }
 }
 
 -- Lexes `source` with full error recovery, returning tokens, trivia, and diagnostics.
 pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
-    let max_steps = 2 * len(source.data) + 1
-    let mut scanner = new_lexer(source)
-    with {
-        Lexer = mut scanner
+    let data = source.data
+    let n = len(data)
+    let max_steps = 2 * n + 1
+    let done = {
+        let mut st = LexerState.{
+            source,
+            data,
+            n,
+            pos: 0,
+            tokens: [],
+            trivia: [],
+            diagnostics: [],
+            modes: [],
+        }
         recur 0..max_steps as step {
-            if !is_eof() {
-                let before = Lexer::pos()
-                let ok = if Lexer::mode_tag() == 1 {
-                    scan_string_mode()
+            if !is_eof(ref st) {
+                let before = st.pos
+                let ok = if mode_tag(ref st) == 1 {
+                    scan_string_mode(mut st)
                 } else {
-                    scan_code_mode()
+                    scan_code_mode(mut st)
                 }
                 if !ok {
-                    recover_after_error(before)
+                    recover_after_error(mut st, before)
                 }
                 recur(step + 1)
             }
@@ -1231,21 +1187,21 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
             ()
         }
         recur 0..max_steps as i {
-            if let Some(mode) = Lexer::pop_mode() {
+            if let Some(mode) = Array::pop(mut st.modes) {
                 let (code, start, msg) = match mode {
                     LexMode::String(s) -> (Code::E0107, s, "unterminated string")
                     LexMode::Interpolation(s, ..) -> (Code::E0112, s, "unclosed interpolation")
                 }
-                let _ = fail_err(code, start, msg)
+                let _ = fail_err(mut st, code, start, msg)
                 recur(i + 1)
             }
         } else {
             ()
         }
-        Lexer::emit(Kind::Eof, Lexer::pos())
+        emit(mut st, Kind::Eof, st.pos)
+        st
     }
-    let (tokens, trivia, diagnostics) = scanner.finish()
-    LexOutput::(.{ tokens, trivia, diagnostics })
+    LexOutput::(.{ tokens: done.tokens, trivia: done.trivia, diagnostics: done.diagnostics })
 }
 
 -- Lexes `source`, returning the first diagnostic on lexical failure.
