@@ -95,9 +95,20 @@ _build-tool name: _ensure-compiler
         mv -f "$tmp" "$bin"
     fi
 
-# Pre-build all pure-Ril repository tools (commit_msg, doc_check, spec_audit, formal_check, bench)
+# Pre-build all pure-Ril repository tools in parallel (commit_msg, doc_check, spec_audit, formal_check, bench)
 build-tools: _ensure-compiler
-    @for tool in commit_msg doc_check spec_audit formal_check bench; do just _build-tool "$tool"; done
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pids=()
+    for tool in commit_msg doc_check spec_audit formal_check bench; do
+        just compiler="{{compiler}}" _build-tool "$tool" &
+        pids+=($!)
+    done
+    status=0
+    for pid in "${pids[@]}"; do
+        wait "$pid" || status=1
+    done
+    exit "$status"
 
 # --- Named tool entrypoints ---
 

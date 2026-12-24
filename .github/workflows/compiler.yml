@@ -5,28 +5,77 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  compiler:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,nextest
+          tool: just
       - run: just fmt-rust-check
       - run: just clippy
       - run: just fuzz-check
+
+  compiler-test:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lld
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,nextest
       - run: just build-compiler
       - run: just fmt-lang-check
       - run: just lint-lang
       - run: just test-workspace
-      - run: just test-opt-speed
       - run: just test-lang
       - run: just verify-lang
       - run: just doc-check
       - run: just spec-audit
+
+  compiler-opt:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lld
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,nextest
+      - run: just test-opt-speed
       - run: just test-concurrency
+
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/lang-cgen-js/npm/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile && pnpm run check
+        working-directory: crates/lang-cgen-js/npm
 
   vscode:
     runs-on: ubuntu-latest
@@ -47,6 +96,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: runtime-miri
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -57,9 +109,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just
+          tool: just,nextest
       - uses: leanprover/lean-action@v1
         with:
           lake-package-directory: formal

@@ -69,29 +69,15 @@ semicolon_if_nothing_returned = "warn"
 cloned_instead_of_copied = "warn"
 manual_let_else = "warn"
 
-[profile.dev.package.cranelift-codegen]
-opt-level = 2
+[profile.dev]
+# Light workspace optimization + line-table debuginfo keeps incremental builds fast
+# while speeding up debug `ril` / self-hosted tests and cutting link times substantially.
+opt-level = 1
+debug = "line-tables-only"
 
-[profile.dev.package.cranelift-frontend]
+[profile.dev.package."*"]
 opt-level = 2
+debug = false
 
-[profile.dev.package.cranelift-module]
-opt-level = 2
-
-[profile.dev.package.cranelift-object]
-opt-level = 2
-
-[profile.dev.package.cranelift-jit]
-opt-level = 2
-
-[profile.dev.package.cranelift-native]
-opt-level = 2
-
-[profile.dev.package.regalloc2]
-opt-level = 2
-
-[profile.dev.package.num-bigint]
-opt-level = 2
-
-[profile.dev.package.sha2]
+[profile.dev.package.lang-dbm]
 opt-level = 2
