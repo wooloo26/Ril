@@ -25,7 +25,7 @@ pub use lang_abi::ops::RuntimeOp;
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct LowerOptions {
     pub stack_promote: bool,
-    pub runtime: lang_source::target::RuntimeProfile,
+    pub no: lang_source::target::NoProfile,
 }
 
 /// Lowered multi-test MIR program together with the `FunctionId` of each test in input order.
@@ -43,7 +43,7 @@ pub fn lower_with_options(
     program: &TypedProgram,
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower_with_runtime(program, options.runtime)?;
+    let mut lowered = lower::lower_with_no(program, options.no)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
@@ -52,7 +52,7 @@ pub fn lower_library_with_options(
     program: &TypedProgram,
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower_library_with_runtime(program, options.runtime)?;
+    let mut lowered = lower::lower_library_with_no(program, options.no)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
@@ -62,7 +62,7 @@ pub fn lower_tests_with_options(
     tests: &[DefinitionId],
     options: LowerOptions,
 ) -> Result<LoweredTestSuite, Diagnostic> {
-    let mut suite = lower::lower_tests_with_runtime(program, tests, options.runtime)?;
+    let mut suite = lower::lower_tests_with_no(program, tests, options.no)?;
     optimize_and_verify(&mut suite.program, options)?;
     Ok(suite)
 }
@@ -98,7 +98,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;
     }
-    if options.stack_promote || options.runtime.is_nogc() {
+    if options.stack_promote || options.no.is_nogc() {
         let promo_dirty = promote::promote_program(lowered);
         if !promo_dirty.is_empty() {
             opt::optimize_functions(lowered, &promo_dirty);
@@ -365,7 +365,7 @@ impl ConstBlob {
 pub struct Program {
     pub target: lang_source::target::CompileTarget,
     #[serde(default)]
-    pub runtime: lang_source::target::RuntimeProfile,
+    pub no: lang_source::target::NoProfile,
     #[serde(default)]
     pub target_triple: Option<String>,
     pub functions: Vec<Function>,

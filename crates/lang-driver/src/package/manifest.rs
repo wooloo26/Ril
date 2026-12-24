@@ -94,7 +94,7 @@ pub struct PackageManifest {
     pub name: Option<String>,
     pub entry: Option<PathBuf>,
     pub target: Option<lang_source::target::CompileTarget>,
-    pub runtime: Option<lang_source::target::RuntimeProfile>,
+    pub no: lang_source::target::NoProfile,
     pub js_targets: BTreeMap<String, JsTargetConfig>,
     pub c_target: Option<CTargetConfig>,
     pub dependencies: BTreeMap<String, PathBuf>,
@@ -169,14 +169,11 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
                     manifest.target = Some(parsed);
                 }
-                "runtime" => {
-                    let raw = toml_lite::unquote_string(value).ok_or_else(|| {
-                        format!("ril.toml:{line_no}: expected string for `package.runtime`")
-                    })?;
-                    let parsed = raw
-                        .parse::<lang_source::target::RuntimeProfile>()
+                "no" => {
+                    let atoms = toml_lite::parse_string_array(value, line_no, "package.no")?;
+                    let parsed = lang_source::target::NoProfile::from_atoms(&atoms)
                         .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
-                    manifest.runtime = Some(parsed);
+                    manifest.no = manifest.no.union(parsed);
                 }
                 "stdlib" => match value {
                     "true" => manifest.is_stdlib = true,
@@ -490,15 +487,13 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
         }
     }
     let effective_target = manifest.target.unwrap_or_default();
-    let effective_runtime = manifest
-        .runtime
-        .unwrap_or_else(|| effective_target.default_runtime());
+    let effective_no = manifest.no.union(effective_target.default_no());
     effective_target
-        .validate_runtime(effective_runtime)
+        .validate_no(effective_no)
         .map_err(|e| format!("ril.toml: {e}"))?;
-    if effective_runtime.is_nogc() && manifest.test.gc_stress == Some(true) {
+    if effective_no.is_nogc() && manifest.test.gc_stress == Some(true) {
         return Err(
-            "ril.toml: `test.gc_stress = true` cannot be used with `nogc` runtime".to_owned(),
+            "ril.toml: `test.gc_stress = true` cannot be used with `gc` in `package.no`".to_owned(),
         );
     }
     Ok(manifest)

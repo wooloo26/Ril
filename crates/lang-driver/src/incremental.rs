@@ -9,7 +9,7 @@ use lang_access::{Analysis, iface::Interface};
 use lang_hir as hir;
 #[cfg(feature = "native")]
 use lang_mir as mir;
-use lang_pkg::{CheckResult, CompileTarget, RuntimeProfile, Stage, Unit};
+use lang_pkg::{CheckResult, CompileTarget, NoProfile, Stage, Unit};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, SourceMap, Span},
@@ -85,7 +85,7 @@ pub(crate) enum FileFingerprint {
 pub(crate) struct PackageKey {
     pub(crate) unit: String,
     pub(crate) target: CompileTarget,
-    pub(crate) runtime: RuntimeProfile,
+    pub(crate) no: NoProfile,
     pub(crate) triple: Option<String>,
     pub(crate) entry: PathBuf,
     pub(crate) files: Vec<FileFingerprint>,
@@ -99,7 +99,7 @@ impl PackageKey {
     pub(crate) fn new(
         unit: Unit,
         target: CompileTarget,
-        runtime: RuntimeProfile,
+        no: NoProfile,
         triple: Option<String>,
         entry: PathBuf,
         files: Vec<FileFingerprint>,
@@ -116,7 +116,7 @@ impl PackageKey {
         Self {
             unit: unit.into(),
             target,
-            runtime,
+            no,
             triple,
             entry,
             files,

@@ -417,13 +417,8 @@ pub fn load_package_with_paths(
     if let Some((_, m)) = &manifest_info {
         if let Some(target) = m.target {
             package.target = target;
-            if m.runtime.is_none() {
-                package.runtime = target.default_runtime();
-            }
         }
-        if let Some(runtime) = m.runtime {
-            package.runtime = runtime;
-        }
+        package.no = m.no.union(package.target.default_no());
     }
     package.allow_resources = manifest_info.is_some();
     let entry_mount = if in_stdlib_internal { "std" } else { "pkg" };

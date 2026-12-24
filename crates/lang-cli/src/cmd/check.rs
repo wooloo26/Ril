@@ -19,8 +19,8 @@ pub(crate) struct CheckArgs {
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
-    #[arg(long, value_name = "gc|nogc")]
-    pub(crate) runtime: Option<String>,
+    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    pub(crate) no: Vec<String>,
     #[arg(long, value_name = "TRIPLE")]
     pub(crate) triple: Option<String>,
     #[arg(long)]
@@ -48,10 +48,10 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         Some(raw) => Some(raw.parse::<lang_source::target::CompileTarget>()?),
         None => None,
     };
-    let runtime_override = match args.runtime.as_deref() {
-        Some(raw) => Some(raw.parse::<lang_source::target::RuntimeProfile>()?),
-        None => None,
-    };
+    let mut no_override = lang_source::target::NoProfile::NONE;
+    for raw in &args.no {
+        no_override = no_override.union(lang_source::target::NoProfile::parse_csv(raw)?);
+    }
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(args.opt_stack_promote, OptLevel::None, cache_dir);
     let run_once = || -> Result<ExitCode, String> {
@@ -79,23 +79,17 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
         let mut package = load_package(&args.path, unit)?;
         if let Some(t) = target_override {
             package.target = t;
-            if runtime_override.is_none() {
-                package.runtime = t.default_runtime();
-            }
+            package.no = package.no.union(t.default_no());
         } else if unit == Unit::Cdylib {
             package.target = lang_source::target::CompileTarget::C;
-            if runtime_override.is_none() {
-                package.runtime = lang_source::target::RuntimeProfile::NoGc;
-            }
+            package.no = package.no.union(lang_source::target::NoProfile::NOGC);
         }
-        if let Some(rt) = runtime_override {
-            package.runtime = rt;
-        }
+        package.no = package.no.union(no_override);
         if let Some(ref triple) = args.triple {
             lang_source::target::parse_triple_os_arch(triple)?;
             package.triple = Some(triple.clone());
         }
-        package.target.validate_runtime(package.runtime)?;
+        package.target.validate_no(package.no)?;
         let t_load = t0.elapsed();
         let t1 = Instant::now();
         let checked = compiler.check(&package, args.stage);

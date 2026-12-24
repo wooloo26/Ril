@@ -592,7 +592,7 @@ fn inline_pass(
                     caller_id,
                     recursive,
                     passes_closure,
-                    program.runtime.is_nogc(),
+                    program.no.is_nogc(),
                 ) && callee.arity == arguments.len()
                     && (env_reg.is_some() || !function_uses_environment(callee))
                     && caller

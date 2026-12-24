@@ -4,7 +4,7 @@ use std::process::Command;
 
 use lang_driver::Driver;
 use lang_source::diag::Code;
-use lang_source::target::{CompileTarget, RuntimeProfile};
+use lang_source::target::{CompileTarget, NoProfile};
 use lang_test::{Stage, Unit, VirtualPackage, run_worker};
 
 #[test]
@@ -31,7 +31,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -95,7 +95,7 @@ fn main() @io -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let checked = Driver.check(&pkg, Stage::Access);
@@ -113,9 +113,9 @@ fn main() @io -> () {
 #[test]
 fn nogc_forbids_js_target() {
     let err = CompileTarget::JsNode
-        .validate_runtime(RuntimeProfile::NoGc)
-        .expect_err("js/node must reject runtime = nogc");
-    assert!(err.contains("nogc"));
+        .validate_no(NoProfile::NOGC)
+        .expect_err("js/node must reject gc in no");
+    assert!(err.contains("gc"));
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -382,7 +382,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -524,7 +524,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -786,7 +786,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -1003,7 +1003,7 @@ RilResult_unit host_close_box(RilFfiHandle h) {
 "#;
     std::fs::write(dir.path().join("main.ffi.c"), ffi_c).map_err(|e| e.to_string())?;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.entry = dir.path().join("main.ril");
     pkg.insert(pkg.entry.clone(), ril_src.as_bytes().to_vec());
 
@@ -1112,7 +1112,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -1142,7 +1142,7 @@ fn file_level_no_gc_proof_bridges_and_nostd_tiny_binary() -> Result<(), String> 
     let source = r#"
 use std/sys
 
-@no(gc)
+use @no(gc)
 
 meta let STEP: int = 2
 
@@ -1190,7 +1190,7 @@ fn main() @io -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -1231,7 +1231,7 @@ fn main() @io -> () {
 
     // Verify file-level `@no(gc)` rejects GC allocation inside a GC-mode package too.
     let bad_gc = r#"
-@no(gc)
+use @no(gc)
 
 fn oops(x: int) -> new []int {
     [x]
@@ -1253,7 +1253,7 @@ fn oops(x: int) -> new []int {
     // Verify misplaced file-level `@no(gc)` after a declaration fails E0120.
     let bad_pos = r#"
 fn ok() -> int { 1 }
-@no(gc)
+use @no(gc)
 "#;
     let mut pos_pkg = VirtualPackage::new(Unit::Lib);
     pos_pkg.insert(pos_pkg.entry.clone(), bad_pos.as_bytes().to_vec());
@@ -1273,7 +1273,7 @@ fn ok() -> int { 1 }
 #[test]
 fn flat_composites_sret_derive_recur_swap_and_mixed_gc_boundary() -> Result<(), String> {
     let source = r#"
-@no(gc)
+use @no(gc)
 
 use std/sys
 
@@ -1377,7 +1377,7 @@ fn main() @io -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -1454,7 +1454,7 @@ fn main() @io -> () {
 #[test]
 fn zero_gc_escaping_closures_defunctionalize_and_eff_fn() -> Result<(), String> {
     let source = r#"
-@no(gc)
+use @no(gc)
 
 use std/sys
 
@@ -1544,7 +1544,7 @@ fn main() @io -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -1578,7 +1578,7 @@ fn main() @io -> () {
 
     // Negative check: escaping mutable closure factory must be rejected with E0628 in `@no(gc)`.
     let bad_shared_closure = r#"
-@no(gc)
+use @no(gc)
 
 fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
     let ^mut box_n = .{ n: 0 }
@@ -1611,7 +1611,7 @@ fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
 #[test]
 fn abort_only_ctl_runs_zero_gc_with_lifo_defer_and_rejects_resumable_ctl() -> Result<(), String> {
     let source = r#"
-@no(gc)
+use @no(gc)
 
 use std/sys
 
@@ -1672,7 +1672,7 @@ fn main() @io -> () {
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -1705,7 +1705,7 @@ fn main() @io -> () {
 
     // Negative check: resumable `ctl` MUST still fail E0628 in `@no(gc)`.
     let resumable_ctl = r#"
-@no(gc)
+use @no(gc)
 
 eff Yield {
     ctl emit(x |> U8) -> |> U8
@@ -1727,6 +1727,109 @@ fn bad() -> |> U8 {
             .iter()
             .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
         "expected E0628 for resumable ctl in @no(gc), got: {diags:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
+    // 1. `pub use @no(gc)` must fail E0120.
+    let bad_vis = "pub use @no(gc)\nfn f() -> int { 1 }\n";
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.insert(pkg.entry.clone(), bad_vis.as_bytes().to_vec());
+    let diags = Driver
+        .check(&pkg, lang_pkg::Stage::Parse)
+        .result
+        .diagnostics;
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0120)),
+        "expected E0120 for `pub use @no(gc)`, got: {diags:#?}"
+    );
+
+    // 2. `ril.toml` `no = [...]` supports built-in lowercase atoms + `all`, rejects Ril aliases.
+    let m1 =
+        lang_driver::parse_manifest("[package]\nname = \"p\"\nno = [\"gc\", \"io\", \"panic\"]\n")?;
+    assert!(m1.no.gc && m1.no.io && m1.no.panic && !m1.no.abort && !m1.no.diverge);
+    let m_all = lang_driver::parse_manifest("[package]\nname = \"p\"\nno = [\"all\"]\n")?;
+    assert_eq!(m_all.no, NoProfile::ALL);
+    assert!(
+        lang_driver::parse_manifest("[package]\nname = \"p\"\nno = [\"Eff::Runtime\"]\n").is_err(),
+        "manifest `no` must reject Ril-level Eff aliases"
+    );
+    assert!(
+        lang_driver::parse_manifest(
+            "[package]\nname = \"p\"\nno = [\"gc\"]\n[test]\ngc_stress = true\n"
+        )
+        .is_err(),
+        "manifest must reject gc_stress when gc is in no"
+    );
+
+    // 3. Package-level `no = ["io"]` rejects `@io` on `main` with E0628.
+    let io_src =
+        "use std/io\nfn main() @io -> () {\n    with Io::with_host\n    Io::println(\"hi\")\n}\n";
+    let mut io_pkg = VirtualPackage::new(Unit::Bin);
+    io_pkg.no = NoProfile::parse_csv("io")?;
+    io_pkg.insert(io_pkg.entry.clone(), io_src.as_bytes().to_vec());
+    let io_diags = Driver
+        .check(&io_pkg, lang_pkg::Stage::Access)
+        .result
+        .diagnostics;
+    assert!(
+        io_diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "expected E0628 for @io in no = [\"io\"] package, got: {io_diags:#?}"
+    );
+
+    // 4. Package-level `no = ["diverge"]` rejects unproved `recur @diverge` on `main`.
+    let div_src = "fn main() -> () {\n    recur @diverge {\n        recur()\n    }\n}\n";
+    let mut div_pkg = VirtualPackage::new(Unit::Bin);
+    div_pkg.no = NoProfile::parse_csv("diverge")?;
+    div_pkg.insert(div_pkg.entry.clone(), div_src.as_bytes().to_vec());
+    let div_diags = Driver
+        .check(&div_pkg, lang_pkg::Stage::Access)
+        .result
+        .diagnostics;
+    assert!(
+        div_diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "expected E0628 for diverge in no = [\"diverge\"] package, got: {div_diags:#?}"
+    );
+
+    // 5. `no = ["io", "panic"]` is allowed on `js/node` (only `"gc"` is native/C-only).
+    assert!(
+        CompileTarget::JsNode
+            .validate_no(NoProfile::parse_csv("io,panic")?)
+            .is_ok()
+    );
+
+    // 6. `inspect_stdlib` classifies unconditionally zero-GC, polymorphic, and GC stdlib functions.
+    let compiler = lang_driver::Compiler::default();
+    let math_report = compiler.inspect_stdlib(Some("math"), NoProfile::NOGC, &[])?;
+    assert!(!math_report.functions.is_empty());
+    assert!(math_report.functions.iter().all(|f| f.gc_class == "no_gc"));
+    let numeric_nogc = compiler.inspect_stdlib(Some("numeric"), NoProfile::NOGC, &[])?;
+    assert!(
+        numeric_nogc
+            .functions
+            .iter()
+            .any(|f| f.sym == "Numeric::clamp" && f.gc_class == "no_gc")
+    );
+    assert!(
+        !numeric_nogc
+            .functions
+            .iter()
+            .any(|f| f.sym == "Numeric::parse_int")
+    );
+    let options_report = compiler.inspect_stdlib(Some("options"), NoProfile::NONE, &[])?;
+    assert!(
+        options_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Options::map" && f.gc_class == "poly")
     );
     Ok(())
 }

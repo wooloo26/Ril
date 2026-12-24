@@ -7,7 +7,7 @@ use lang_driver::{Compiler, Driver, c::find_c_compiler};
 use lang_pkg::{Stage, Unit, VirtualPackage};
 use lang_source::{
     diag::Code,
-    target::{CompileTarget, RuntimeProfile},
+    target::{CompileTarget, NoProfile},
 };
 
 fn strict_compile_and_run(
@@ -48,10 +48,10 @@ fn strict_compile_and_run(
 #[test]
 fn c_target_forbids_gc_runtime_and_gc_allocations() {
     let err = CompileTarget::C
-        .validate_runtime(RuntimeProfile::Gc)
-        .expect_err("target = c must reject runtime = gc");
-    assert!(err.contains("nogc"));
-    assert_eq!(CompileTarget::C.default_runtime(), RuntimeProfile::NoGc);
+        .validate_no(NoProfile::NONE)
+        .expect_err("target = c must reject empty no without gc");
+    assert!(err.contains("gc"));
+    assert_eq!(CompileTarget::C.default_no(), NoProfile::NOGC);
 
     let source = r#"
 fn main() -> () {
@@ -61,7 +61,7 @@ fn main() -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
     let checked = Driver.check(&pkg, Stage::Access);
     assert!(
@@ -152,7 +152,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -195,7 +195,7 @@ pub fn hypot_f64(a: f64, b: f64) @no(Eff::Runtime) -> f64 {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Lib);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -274,7 +274,7 @@ fn c_target_compiles_and_runs_all_nogc_benchmarks_strict_c11() -> Result<(), Str
         let src = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let mut pkg = VirtualPackage::new(Unit::Bin);
         pkg.target = CompileTarget::C;
-        pkg.runtime = RuntimeProfile::NoGc;
+        pkg.no = NoProfile::NOGC;
         pkg.insert(pkg.entry.clone(), src);
 
         let opts = CEmitOptions {
@@ -531,7 +531,7 @@ RilResult_handle host_forged_handle(void) {
 
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.entry = src_dir.path().join("main.ril");
     pkg.insert(pkg.entry.clone(), ril_src.as_bytes().to_vec());
 
@@ -603,7 +603,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -703,7 +703,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -785,7 +785,7 @@ fn main() @io @no(Eff::Runtime) -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -828,7 +828,7 @@ pub fn mcu_hypot(x: f64, y: f64) @no(Eff::Runtime) -> f64 {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Lib);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -917,7 +917,7 @@ pub fn bad_tick() @io @no(Eff::Runtime) -> |> U62 {
 "#;
     let mut os_pkg = VirtualPackage::new(Unit::Lib);
     os_pkg.target = CompileTarget::C;
-    os_pkg.runtime = RuntimeProfile::NoGc;
+    os_pkg.no = NoProfile::NOGC;
     os_pkg.insert(os_pkg.entry.clone(), os_source.as_bytes().to_vec());
     let os_res = Compiler::default().build_c_to_dir(&os_pkg, dir.path(), None, &opts);
     assert!(
@@ -979,7 +979,7 @@ pub fn maybe_positive(x |> I32) -> new ?I32 {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Lib);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1158,7 +1158,7 @@ int32_t native_led_c_led_value(int32_t v) {
 
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let bin_path = dir.path().join("multi_c_bin");
@@ -1413,7 +1413,7 @@ fn main() @io -> () {
 "#;
     let mut leak_pkg = VirtualPackage::new(Unit::Bin);
     leak_pkg.target = CompileTarget::C;
-    leak_pkg.runtime = RuntimeProfile::NoGc;
+    leak_pkg.no = NoProfile::NOGC;
     leak_pkg.insert(leak_pkg.entry.clone(), leak_src.as_bytes().to_vec());
     let leak_res = Compiler::default().check(&leak_pkg, lang_pkg::Stage::Access);
     assert!(
@@ -1499,7 +1499,7 @@ fn main() @io -> () {{
     // 2a. Verify `--target c --freestanding` rejects `Sys::Io::open`.
     let mut fs_pkg = VirtualPackage::new(Unit::Bin);
     fs_pkg.target = CompileTarget::C;
-    fs_pkg.runtime = RuntimeProfile::NoGc;
+    fs_pkg.no = NoProfile::NOGC;
     fs_pkg.insert(fs_pkg.entry.clone(), source.as_bytes().to_vec());
     let fs_opts = CEmitOptions {
         is_executable: true,
@@ -1535,7 +1535,7 @@ fn main() @io -> () {{
     // 2c. Verify native `--runtime nogc` round-trip.
     let mut native_pkg = VirtualPackage::new(Unit::Bin);
     native_pkg.target = CompileTarget::Native;
-    native_pkg.runtime = RuntimeProfile::NoGc;
+    native_pkg.no = NoProfile::NOGC;
     native_pkg.insert(native_pkg.entry.clone(), source.as_bytes().to_vec());
     let nat_bin = dir.path().join("fd_native_nogc_bin");
     Compiler::default()
@@ -1575,7 +1575,7 @@ pub fn bad_export(^mut c: Cell) -> () {
 "#;
     let mut bad_pkg = VirtualPackage::new(Unit::Cdylib);
     bad_pkg.target = CompileTarget::C;
-    bad_pkg.runtime = RuntimeProfile::NoGc;
+    bad_pkg.no = NoProfile::NOGC;
     bad_pkg.insert(bad_pkg.entry.clone(), bad_plugin.as_bytes().to_vec());
     let bad_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bad_opts = CEmitOptions {
@@ -1674,7 +1674,7 @@ pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
     let build_plugin = |src: &str, out_dir: &std::path::Path, stem: &str| {
         let mut pkg = VirtualPackage::new(Unit::Cdylib);
         pkg.target = CompileTarget::C;
-        pkg.runtime = RuntimeProfile::NoGc;
+        pkg.no = NoProfile::NOGC;
         pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
         let opts = CEmitOptions {
             is_executable: false,
@@ -1813,7 +1813,7 @@ int main(int argc, char **argv) {
 #[test]
 fn c_target_flat_sret_escaping_closures_and_eff_fn() -> Result<(), String> {
     let source = r#"
-@no(gc)
+use @no(gc)
 
 use std/sys
 
@@ -1902,7 +1902,7 @@ fn main() @io -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1935,7 +1935,7 @@ fn main() @io -> () {
 #[test]
 fn c_target_abort_only_ctl_lowers_to_jump_and_lifo_defer() -> Result<(), String> {
     let source = r#"
-@no(gc)
+use @no(gc)
 
 use std/sys
 
@@ -1984,7 +1984,7 @@ fn main() @io -> () {
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.target = CompileTarget::C;
-    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.no = NoProfile::NOGC;
     pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
 
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;

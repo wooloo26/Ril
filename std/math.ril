@@ -1,6 +1,7 @@
 -- Standard Math module: pure dual-phase `f64` constants, IEEE-754 primitives, and helpers.
 
-use std/core::(Finite, IffFinite, IffNaN, Implies, NonNaN, Ordering)
+use @no(Eff::Runtime)
+use std/core::(Eff, Finite, IffFinite, IffNaN, Implies, NonNaN, Ordering)
 
 -- Static postcondition asserting `res` is finite whenever `x` is finite.
 pub type FinitePreserving = \res: f64, x: f64 -> Implies<Finite<x>, Finite<res>>

@@ -156,32 +156,72 @@ impl<'a> Collector<'a> {
             .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
     }
 
-    pub(super) fn record_nogc_package_checks(&mut self) {
-        let mut has_main = false;
+    pub(super) fn record_package_no_checks(&mut self, no: lang_source::target::NoProfile) {
+        let mut main_fns = Vec::new();
         let mut pub_fns = Vec::new();
         for file in self.program.hir.files() {
             if self.program.hir.is_embedded_stdlib_file(file.id) {
                 continue;
             }
-            self.collect_nogc_entry_fns(file.id, &file.ast.items, &mut has_main, &mut pub_fns);
+            self.collect_package_entry_fns(file.id, &file.ast.items, &mut main_fns, &mut pub_fns);
         }
-        if !has_main {
+        let mut behaviors = Vec::new();
+        if no.gc {
+            behaviors.push((
+                lang_syntax::syntax::ForbiddenBehavior::Gc,
+                "may allocate on the GC heap",
+            ));
+        }
+        if no.panic {
+            behaviors.push((lang_syntax::syntax::ForbiddenBehavior::Panic, "may panic"));
+        }
+        if no.abort {
+            behaviors.push((lang_syntax::syntax::ForbiddenBehavior::Abort, "may abort"));
+        }
+        if no.diverge {
+            behaviors.push((
+                lang_syntax::syntax::ForbiddenBehavior::Diverge,
+                "may diverge",
+            ));
+        }
+        if !main_fns.is_empty() {
+            for (def_id, span) in main_fns {
+                for &(behavior, phrase) in &behaviors {
+                    let atom = behavior.as_str();
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span,
+                        behavior,
+                        target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
+                        message: format!(
+                            "entrypoint `main` {phrase} in a `no = [\"{atom}\"]` package"
+                        ),
+                        is_coercion: false,
+                    });
+                }
+            }
+        } else {
             let is_c = self.program.hir.target.is_c();
             for (def_id, span, name) in pub_fns {
-                let target = if is_c && self.is_c_lib_flat_composite_return(def_id) {
-                    super::ForbidTarget::OwnerAllowArena(Owner::Fn(def_id))
-                } else {
-                    super::ForbidTarget::Owner(Owner::Fn(def_id))
-                };
-                self.forbid_checks.push(super::ForbidCheck {
-                    span,
-                    behavior: lang_syntax::syntax::ForbiddenBehavior::Gc,
-                    target,
-                    message: format!(
-                        "public function `{name}` may allocate on the GC heap in a `runtime = \"nogc\"` library package"
-                    ),
-                    is_coercion: false,
-                });
+                for &(behavior, phrase) in &behaviors {
+                    let atom = behavior.as_str();
+                    let target = if behavior == lang_syntax::syntax::ForbiddenBehavior::Gc
+                        && is_c
+                        && self.is_c_lib_flat_composite_return(def_id)
+                    {
+                        super::ForbidTarget::OwnerAllowArena(Owner::Fn(def_id))
+                    } else {
+                        super::ForbidTarget::Owner(Owner::Fn(def_id))
+                    };
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span,
+                        behavior,
+                        target,
+                        message: format!(
+                            "public function `{name}` {phrase} in a `no = [\"{atom}\"]` library package"
+                        ),
+                        is_coercion: false,
+                    });
+                }
             }
         }
     }
@@ -193,11 +233,11 @@ impl<'a> Collector<'a> {
         })
     }
 
-    fn collect_nogc_entry_fns(
+    fn collect_package_entry_fns(
         &mut self,
         file: FileId,
         items: &[StmtId],
-        has_main: &mut bool,
+        main_fns: &mut Vec<(DefinitionId, Span)>,
         pub_fns: &mut Vec<(DefinitionId, Span, String)>,
     ) {
         for &stmt_id in items {
@@ -206,14 +246,7 @@ impl<'a> Collector<'a> {
                 StmtKind::Function(function) if !function.is_meta => {
                     if let Some(def_id) = self.resolve_def(function.name.span) {
                         if function.name.value == "main" {
-                            *has_main = true;
-                            self.forbid_checks.push(super::ForbidCheck {
-                                span: function.name.span,
-                                behavior: lang_syntax::syntax::ForbiddenBehavior::Gc,
-                                target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
-                                message: "entrypoint `main` may allocate on the GC heap in a `runtime = \"nogc\"` package".into(),
-                                is_coercion: false,
-                            });
+                            main_fns.push((def_id, function.name.span));
                         } else if stmt.value.visibility == lang_syntax::syntax::Visibility::Public {
                             pub_fns.push((
                                 def_id,
@@ -224,7 +257,7 @@ impl<'a> Collector<'a> {
                     }
                 }
                 StmtKind::Sub { items, .. } => {
-                    self.collect_nogc_entry_fns(file, items, has_main, pub_fns);
+                    self.collect_package_entry_fns(file, items, main_fns, pub_fns);
                 }
                 _ => {}
             }

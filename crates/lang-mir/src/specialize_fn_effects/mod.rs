@@ -27,7 +27,7 @@ pub(super) const MIN_ADDED_BLOCKS_BUDGET: usize = 8192;
 ///   calls, and no shared unwind pad ambiguity.
 pub(crate) fn specialize_program(program: &mut Program) -> BTreeSet<FunctionId> {
     let mut all_dirty = BTreeSet::new();
-    let max_rounds = if program.runtime.is_nogc() { 6 } else { 2 };
+    let max_rounds = if program.no.is_nogc() { 6 } else { 2 };
     for _round in 0..max_rounds {
         let summary = EffectSummary::compute(program);
         let mut ctx = SpecContext::new(program, &summary);

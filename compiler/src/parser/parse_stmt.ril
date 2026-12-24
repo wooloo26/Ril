@@ -69,7 +69,7 @@ fn check_module_forbid_order(
             let diag = Diag::error(
                 Code::E0120,
                 start,
-                "file-level '@no(...)' must appear before module declarations",
+                "file-level 'use @no(...)' must appear before module declarations",
             )
             if !Parser::recover() {
                 return Err(diag)
@@ -333,45 +333,18 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         }
         cur_t == "eff" -> Decl::parse_effect()?
         is_decl_block -> Decl::parse_decl_block()?
-        cur_t == "@" &&
-            match State::peek_token(1) {
-                Some(t) ->
-                    t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
-                        Token::token_text(Parser::source(), t) == "no"
-                None -> false
-            } -> {
-            if context != DeclContext::Module {
-                return Err(Diag::error(
-                    Code::E0120,
-                    start,
-                    "file-level '@no(...)' is only allowed at module top level",
-                ))
-            }
-            if visibility != Visibility::Private || is_meta {
-                return Err(Diag::error(
-                    Code::E0120,
-                    start,
-                    "visibility and meta modifiers cannot be applied to file-level '@no(...)'",
-                ))
-            }
-            let mut forbids: []Path = []
-            recur @diverge {
-                let at_span = State::bump_span()
-                Decl::parse_no_clause(at_span, mut forbids)?
-                let more = State::is_text("@") &&
-                    match State::peek_token(1) {
-                        Some(t) ->
-                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
-                                Token::token_text(Parser::source(), t) == "no"
-                        None -> false
-                    }
-                if more {
-                    recur()
-                }
-            }
-            StmtKind::ModuleForbids(forbids)
-        }
         cur_t == "use" -> {
+            let is_module_forbid = match State::peek_token(1) {
+                Some(t1) ->
+                    t1.kind == Kind::At &&
+                        match State::peek_token(2) {
+                            Some(t2) ->
+                                t2.tight_left && t2.kind == Kind::Ident(IdentKind::Value) &&
+                                    Token::token_text(Parser::source(), t2) == "no"
+                            None -> false
+                        }
+                None -> false
+            }
             let is_res = match State::peek_token(1) {
                 Some(t) ->
                     t.kind == Kind::StringStart || t.kind == Kind::RawString ||
@@ -379,18 +352,52 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
                         t.kind == Kind::RawBytes
                 None -> false
             }
-            if is_res {
-                if context != DeclContext::Module && context != DeclContext::Sub &&
-                    context != DeclContext::Snippet {
-                    return Err(Diag::error(
-                        Code::E0120,
-                        start,
-                        "declarative resource embedding is only allowed at module or sub level",
-                    ))
+            match {
+                is_module_forbid -> {
+                    if context != DeclContext::Module {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            start,
+                            "file-level 'use @no(...)' is only allowed at module top level",
+                        ))
+                    }
+                    if visibility != Visibility::Private || is_meta {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            start,
+                            "visibility and meta modifiers cannot be applied to file-level 'use @no(...)'",
+                        ))
+                    }
+                    let _ = State::bump_span()
+                    let mut forbids: []Path = []
+                    recur @diverge {
+                        let at_span = State::bump_span()
+                        Decl::parse_no_clause(at_span, mut forbids)?
+                        let more = State::is_text("@") &&
+                            match State::peek_token(1) {
+                                Some(t) ->
+                                    t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                                        Token::token_text(Parser::source(), t) == "no"
+                                None -> false
+                            }
+                        if more {
+                            recur()
+                        }
+                    }
+                    StmtKind::ModuleForbids(forbids)
                 }
-                StmtKind::Resource(Decl::parse_resource_decl()?)
-            } else {
-                StmtKind::Import(Decl::parse_import()?)
+                is_res -> {
+                    if context != DeclContext::Module && context != DeclContext::Sub &&
+                        context != DeclContext::Snippet {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            start,
+                            "declarative resource embedding is only allowed at module or sub level",
+                        ))
+                    }
+                    StmtKind::Resource(Decl::parse_resource_decl()?)
+                }
+                _ -> StmtKind::Import(Decl::parse_import()?)
             }
         }
         cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?

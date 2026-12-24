@@ -616,7 +616,7 @@ impl Interface {
             eval_items,
             codegen_abi_hash: String::new(),
             target: program.hir.target.as_str().to_owned(),
-            runtime: analysis.runtime.as_str().to_owned(),
+            runtime: analysis.no.runtime_abi_label().to_owned(),
             functions,
             declarations,
             modules,

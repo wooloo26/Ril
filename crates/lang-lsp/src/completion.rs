@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
+use lang_access::Analysis;
 use lang_hir::{DefinitionId, DefinitionKind, Program, Resolution, ScopeId};
 use lang_source::span::FileId;
-use lang_syntax::syntax::StmtKind;
+use lang_syntax::syntax::{ForbiddenBehavior, StmtKind};
 use lang_ty::{Ty, TypedProgram};
 use serde_json::{Value, json};
 
@@ -113,6 +114,21 @@ fn try_import_path_completion(
     }
 
     let mut items = Vec::new();
+    if rest.is_empty() || "@no(".starts_with(rest) {
+        items.push(json!({
+            "label": "@no(gc)",
+            "kind": 14, // Keyword / directive
+            "detail": "file-level zero-GC constraint",
+            "insertText": "@no(${1:gc})",
+            "insertTextFormat": 2
+        }));
+        items.push(json!({
+            "label": "@no(Eff::Runtime)",
+            "kind": 14,
+            "detail": "file-level zero-GC, panic, abort, diverge constraint",
+            "insertText": "@no(Eff::Runtime)"
+        }));
+    }
     if rest.is_empty() || "std/".starts_with(rest) {
         items.push(json!({
             "label": "std/",
@@ -202,7 +218,7 @@ fn try_effect_completion(
             }));
         }
     }
-    if let Some((ws, typed)) = state.best_typed(uri)
+    if let Some((ws, typed, _)) = state.best_analysis(uri)
         && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
     {
         let scope = typed.hir.module_scope(file.id);
@@ -248,7 +264,7 @@ fn try_namespace_completion(
     }
     let qual = before.get(seg_start..seg_end)?;
 
-    let (ws, typed) = state.best_typed(uri)?;
+    let (ws, typed, analysis) = state.best_analysis(uri)?;
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let viewer = typed.hir.module_scope(file.id);
 
@@ -295,7 +311,12 @@ fn try_namespace_completion(
         {
             continue;
         }
-        items.push(completion_item_for_resolution(&typed, &name, res));
+        items.push(completion_item_for_resolution(
+            &typed,
+            analysis.as_deref(),
+            &name,
+            res,
+        ));
     }
     Some(items)
 }
@@ -438,7 +459,7 @@ fn lexical_completions(state: &mut LspState, uri: &str, text: &str, offset: usiz
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
 
-    if let Some((ws, typed)) = state.best_typed(uri)
+    if let Some((ws, typed, analysis)) = state.best_analysis(uri)
         && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
     {
         let file_id = file.id;
@@ -489,7 +510,8 @@ fn lexical_completions(state: &mut LspState, uri: &str, text: &str, offset: usiz
                     continue;
                 }
                 if seen.insert(name.clone()) {
-                    let mut item = completion_item_for_resolution(&typed, &name, res);
+                    let mut item =
+                        completion_item_for_resolution(&typed, analysis.as_deref(), &name, res);
                     if let Some(obj) = item.as_object_mut() {
                         obj.insert("sortText".into(), json!(format!("{rank_prefix}_{name}")));
                     }
@@ -544,7 +566,12 @@ fn lexical_completions(state: &mut LspState, uri: &str, text: &str, offset: usiz
     items
 }
 
-fn completion_item_for_resolution(typed: &TypedProgram, name: &str, res: Resolution) -> Value {
+fn completion_item_for_resolution(
+    typed: &TypedProgram,
+    analysis: Option<&Analysis>,
+    name: &str,
+    res: Resolution,
+) -> Value {
     match res {
         Resolution::Module(_) => json!({
             "label": name,
@@ -552,7 +579,8 @@ fn completion_item_for_resolution(typed: &TypedProgram, name: &str, res: Resolut
             "detail": "module"
         }),
         Resolution::TypeAndModule(id, _) => {
-            let detail = summarize_def_detail(typed, id).unwrap_or_else(|| "type / module".into());
+            let detail = summarize_def_detail_with_analysis(typed, analysis, id)
+                .unwrap_or_else(|| "type / module".into());
             let mut item = json!({
                 "label": name,
                 "kind": 7, // Class/Type
@@ -600,7 +628,7 @@ fn completion_item_for_resolution(typed: &TypedProgram, name: &str, res: Resolut
             let detail = builtin
                 .as_ref()
                 .map(|info| info.detail.to_owned())
-                .or_else(|| summarize_def_detail(typed, id))
+                .or_else(|| summarize_def_detail_with_analysis(typed, analysis, id))
                 .unwrap_or_default();
             let doc = builtin
                 .as_ref()
@@ -639,16 +667,32 @@ fn definition_doc(typed: &TypedProgram, id: DefinitionId) -> Option<String> {
     extract_doc_comment(file.source_text(), decl_start)
 }
 
-pub(crate) fn summarize_def_detail(typed: &TypedProgram, id: DefinitionId) -> Option<String> {
+fn summarize_def_detail_with_analysis(
+    typed: &TypedProgram,
+    analysis: Option<&Analysis>,
+    id: DefinitionId,
+) -> Option<String> {
     let def = typed.hir.definition(id);
     if let Some(callable) = typed.callables.get(&id) {
         let ty = Ty::Callable(callable.clone())
             .display(&typed.hir)
             .to_string();
-        return Some(
-            ty.strip_prefix("fn")
-                .map_or_else(|| ty.clone(), |rest| format!("fn {}{rest}", def.name.value)),
-        );
+        let mut sig = ty
+            .strip_prefix("fn")
+            .map_or_else(|| ty.clone(), |rest| format!("fn {}{rest}", def.name.value));
+        let explicit_no_gc = callable.forbid_behaviors.contains(&ForbiddenBehavior::Gc);
+        if explicit_no_gc {
+            if !sig.contains("@no(") {
+                sig.push_str(" [no(gc)]");
+            }
+        } else if let Some(beh) = analysis.and_then(|a| a.behavior.summaries.get(&id)) {
+            if beh.may_gc {
+                sig.push_str(" [@gc]");
+            } else {
+                sig.push_str(" [no(gc)]");
+            }
+        }
+        return Some(sig);
     }
     if let Some(ty) = typed.bindings.get(&id) {
         return Some(ty.display(&typed.hir).to_string());

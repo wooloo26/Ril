@@ -1,6 +1,7 @@
 -- Standard Sys module: zero-GC system programming primitives for linear manual buffers,
 -- bump arenas, fixed-width bit manipulation, endian codecs, zero-alloc formatting, and raw fd I/O.
 
+use @no(gc)
 use std/core::(
     Eff,
     I32,

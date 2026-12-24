@@ -26,6 +26,13 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
     };
 
     let mut hints = Vec::new();
+    let file_in_nogc_context = analysis.as_deref().is_some_and(|a| a.no.is_nogc())
+        || file.ast.items.iter().any(|&sid| {
+            matches!(
+                &file.ast.stmt(sid).value.kind,
+                StmtKind::ModuleForbids(forbids) if !forbids.is_empty()
+            )
+        });
 
     // 1. Inferred types on unannotated `let` / `var` bindings (skip trivial literal RHS to cut noise).
     for stmt in file.ast.statements() {
@@ -59,7 +66,7 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                     }
                 }
             }
-            // 2. Implicit `@panic`/`@abort`/`@diverge` behavior tags.
+            // 2. Implicit `@gc` (in nogc contexts) and `@panic`/`@abort`/`@diverge` behavior tags.
             StmtKind::Function(function) => {
                 if let Some(analysis) = analysis.as_deref()
                     && let Some(def_id) = typed
@@ -71,7 +78,15 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                         .body
                         .map_or(stmt.span.end, |b| file.ast.expr(b).span.start);
                     if let Some(behavior) = analysis.behavior.summaries.get(&def_id) {
-                        let implicit = crate::hover::implicit_behavior_tags(behavior);
+                        let mut implicit = Vec::new();
+                        let fn_forbids_gc = typed.callables.get(&def_id).is_some_and(|c| {
+                            c.forbid_behaviors
+                                .contains(&lang_syntax::syntax::ForbiddenBehavior::Gc)
+                        });
+                        if behavior.may_gc && (file_in_nogc_context || fn_forbids_gc) {
+                            implicit.push("@gc");
+                        }
+                        implicit.extend(crate::hover::implicit_behavior_tags(behavior));
                         if !implicit.is_empty()
                             && let Some(header) = text.get(function.name.span.end..header_end)
                             && let Some((rel, label)) =

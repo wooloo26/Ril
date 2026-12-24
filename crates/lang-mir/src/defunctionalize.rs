@@ -1,6 +1,6 @@
 //! Flow-sensitive closure defunctionalization and unified `pending_sret_bytes` upgrade pass.
 //!
-//! For closures created inside `@no(gc)` / `--runtime nogc` / `--target c` functions whose
+//! For closures created inside `@no(gc)` / `--no gc` / `--target c` functions whose
 //! reaching closure-site sets at every call site are finite, closed, and non-cyclic:
 //! 1. Each creation site `RuntimeOp::Closure(FunctionAddress(target), arity, env)` is lowered
 //!    into a flat stack tagged union `StackCompositeInit { kind: Tag, len: 1, aux: tag_id, ptr_mask }`
@@ -832,7 +832,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             }
         }
         let any_bad = comp.iter().any(|s| bad_sites.contains(s));
-        let wants_nogc = program.runtime.is_nogc()
+        let wants_nogc = program.no.is_nogc()
             || comp.iter().any(|&s| {
                 sites
                     .get(s)

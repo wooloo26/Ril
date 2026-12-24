@@ -18,7 +18,7 @@ pub enum CompileTarget {
     /// Cranelift native executable/JIT target with full OS host capabilities.
     #[default]
     Native,
-    /// Portable C11 zero-GC target (requires `runtime = "nogc"`).
+    /// Portable C11 zero-GC target (implicitly includes `"gc"` in `no`).
     C,
     /// JavaScript ESM target for Node.js / Bun / Deno / Electron main process.
     JsNode,
@@ -28,7 +28,7 @@ pub enum CompileTarget {
     Py,
 }
 
-/// Runtime memory profile for native compilation units (`runtime = "gc" | "nogc"`).
+/// Built-in lowercase package/CLI forbidden behavior set (`no = ["gc", "io", ...]`).
 #[derive(
     Clone,
     Copy,
@@ -42,44 +42,156 @@ pub enum CompileTarget {
     serde::Serialize,
     serde::Deserialize,
 )]
-pub enum RuntimeProfile {
-    /// Standard Ril garbage-collected runtime (Immix GC, BigInt, `ctl` coroutines).
-    #[default]
-    Gc,
-    /// Zero-GC system runtime (enforces `@no(gc)` on entrypoints/exports and links `lang-rt-nogc`).
-    NoGc,
+pub struct NoProfile {
+    pub gc: bool,
+    pub io: bool,
+    pub panic: bool,
+    pub abort: bool,
+    pub diverge: bool,
 }
 
-impl RuntimeProfile {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Gc => "gc",
-            Self::NoGc => "nogc",
+impl NoProfile {
+    pub const NONE: Self = Self {
+        gc: false,
+        io: false,
+        panic: false,
+        abort: false,
+        diverge: false,
+    };
+
+    pub const NOGC: Self = Self {
+        gc: true,
+        io: false,
+        panic: false,
+        abort: false,
+        diverge: false,
+    };
+
+    pub const ALL: Self = Self {
+        gc: true,
+        io: true,
+        panic: true,
+        abort: true,
+        diverge: true,
+    };
+
+    pub const fn is_nogc(self) -> bool {
+        self.gc
+    }
+
+    pub const fn is_empty(self) -> bool {
+        !(self.gc || self.io || self.panic || self.abort || self.diverge)
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            gc: self.gc || other.gc,
+            io: self.io || other.io,
+            panic: self.panic || other.panic,
+            abort: self.abort || other.abort,
+            diverge: self.diverge || other.diverge,
         }
     }
 
-    pub const fn is_nogc(self) -> bool {
-        matches!(self, Self::NoGc)
+    pub fn parse_atom(atom: &str) -> Result<Self, String> {
+        match atom {
+            "gc" => Ok(Self {
+                gc: true,
+                ..Self::NONE
+            }),
+            "io" => Ok(Self {
+                io: true,
+                ..Self::NONE
+            }),
+            "panic" => Ok(Self {
+                panic: true,
+                ..Self::NONE
+            }),
+            "abort" => Ok(Self {
+                abort: true,
+                ..Self::NONE
+            }),
+            "diverge" => Ok(Self {
+                diverge: true,
+                ..Self::NONE
+            }),
+            "all" => Ok(Self::ALL),
+            _ => Err(format!(
+                "unknown built-in behavior {atom:?} in `no` (expected 'gc', 'io', 'panic', 'abort', 'diverge', or 'all')"
+            )),
+        }
+    }
+
+    pub fn parse_csv(raw: &str) -> Result<Self, String> {
+        let mut out = Self::NONE;
+        let mut any = false;
+        for item in raw.split(',').map(str::trim) {
+            if item.is_empty() {
+                return Err(format!(
+                    "empty entry in `--no {raw}` (expected 'gc', 'io', 'panic', 'abort', 'diverge', or 'all')"
+                ));
+            }
+            out = out.union(Self::parse_atom(item)?);
+            any = true;
+        }
+        if !any {
+            return Err(
+                "expected at least one built-in behavior in `--no` ('gc', 'io', 'panic', 'abort', 'diverge', or 'all')"
+                    .to_owned(),
+            );
+        }
+        Ok(out)
+    }
+
+    pub fn from_atoms<I, S>(atoms: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut out = Self::NONE;
+        for atom in atoms {
+            out = out.union(Self::parse_atom(atom.as_ref())?);
+        }
+        Ok(out)
+    }
+
+    pub fn names(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.gc {
+            out.push("gc");
+        }
+        if self.io {
+            out.push("io");
+        }
+        if self.panic {
+            out.push("panic");
+        }
+        if self.abort {
+            out.push("abort");
+        }
+        if self.diverge {
+            out.push("diverge");
+        }
+        out
+    }
+
+    /// Canonical runtime ABI label stored in `.rili` interfaces (`"nogc"` or `"gc"`).
+    pub const fn runtime_abi_label(self) -> &'static str {
+        if self.gc { "nogc" } else { "gc" }
     }
 }
 
-impl fmt::Display for RuntimeProfile {
+impl fmt::Display for NoProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        f.write_str(&self.names().join(", "))
     }
 }
 
-impl FromStr for RuntimeProfile {
+impl FromStr for NoProfile {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "gc" => Ok(Self::Gc),
-            "nogc" => Ok(Self::NoGc),
-            _ => Err(format!(
-                "unknown runtime {text:?} (expected 'gc' or 'nogc')"
-            )),
-        }
+        Self::parse_csv(text)
     }
 }
 
@@ -125,11 +237,11 @@ impl CompileTarget {
         matches!(self, Self::Py)
     }
 
-    /// Default runtime memory profile for this target (`nogc` for `c`, `gc` otherwise).
-    pub const fn default_runtime(self) -> RuntimeProfile {
+    /// Default forbidden behavior set for this target (`gc` for `c`, empty otherwise).
+    pub const fn default_no(self) -> NoProfile {
         match self {
-            Self::C => RuntimeProfile::NoGc,
-            Self::Native | Self::JsNode | Self::JsBrowser | Self::Py => RuntimeProfile::Gc,
+            Self::C => NoProfile::NOGC,
+            Self::Native | Self::JsNode | Self::JsBrowser | Self::Py => NoProfile::NONE,
         }
     }
 
@@ -164,17 +276,17 @@ impl CompileTarget {
         }
     }
 
-    /// Validates that `runtime` is supported on this compilation target.
-    pub fn validate_runtime(self, runtime: RuntimeProfile) -> Result<(), String> {
-        if self.is_c() && !runtime.is_nogc() {
+    /// Validates that `no` is supported on this compilation target.
+    pub fn validate_no(self, no: NoProfile) -> Result<(), String> {
+        if self.is_c() && !no.is_nogc() {
             return Err(
-                "target = \"c\" requires runtime = \"nogc\" (GC runtime is forbidden on C target)"
+                "target = \"c\" requires \"gc\" in `no` (GC runtime is forbidden on C target)"
                     .to_owned(),
             );
         }
-        if runtime.is_nogc() && (self.is_js() || self.is_py()) {
+        if no.is_nogc() && (self.is_js() || self.is_py()) {
             return Err(format!(
-                "runtime = \"nogc\" is only supported on target = \"native\" or \"c\" (got target = \"{}\")",
+                "\"gc\" in `no` is only supported on target = \"native\" or \"c\" (got target = \"{}\")",
                 self.as_str()
             ));
         }

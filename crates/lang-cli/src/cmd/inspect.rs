@@ -27,6 +27,8 @@ pub(crate) struct InspectArgs {
     pub(crate) incremental: Option<PathBuf>,
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
+    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    pub(crate) no: Vec<String>,
     #[arg(long)]
     pub(crate) pretty: bool,
     #[arg(long)]
@@ -42,6 +44,41 @@ fn emit_fatal(err: &str, pretty: bool) -> ExitCode {
 }
 
 pub(crate) fn run(args: InspectArgs) -> Result<ExitCode, String> {
+    let mut no_filter = lang_source::target::NoProfile::NONE;
+    for raw in &args.no {
+        match lang_source::target::NoProfile::parse_csv(raw) {
+            Ok(parsed) => no_filter = no_filter.union(parsed),
+            Err(err) => return Ok(emit_fatal(&err, args.pretty)),
+        }
+    }
+    let path_str = args.path.to_string_lossy().replace('\\', "/");
+    let stdlib_target = if path_str == "std" {
+        Some(None)
+    } else if let Some(stem) = path_str.strip_prefix("std/")
+        && !stem.is_empty()
+        && !stem.ends_with(".ril")
+        && !stem.contains('/')
+    {
+        Some(Some(stem.to_owned()))
+    } else {
+        None
+    };
+    if let Some(module) = stdlib_target {
+        let cache_dir = if args.no_incremental {
+            None
+        } else {
+            args.incremental
+        };
+        let compiler = compiler_for(false, OptLevel::None, cache_dir);
+        return match compiler.inspect_stdlib(module.as_deref(), no_filter, &args.symbols) {
+            Ok(report) => {
+                println!("{}", report.to_json(args.pretty));
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(err) => Ok(emit_fatal(&err, args.pretty)),
+        };
+    }
+
     let mut parsed_at = Vec::with_capacity(args.at.len());
     for raw in &args.at {
         match lang_driver::inspect::AtQuery::parse(raw) {

@@ -299,7 +299,7 @@ fn find_abort_ctl_site(
         if body_func.blocks.len() < 2 || !is_root_fail_block(body_func) {
             continue;
         }
-        let max_blocks = if program.runtime.is_nogc() || caller.is_nogc {
+        let max_blocks = if program.no.is_nogc() || caller.is_nogc {
             1600
         } else {
             800

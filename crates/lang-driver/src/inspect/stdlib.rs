@@ -1,0 +1,308 @@
+//! Static standard-library inspection (`ril inspect std` / `ril inspect std/<module>`).
+//!
+//! Produces a machine- and AI-readable classification of every public standard-library
+//! function's static `@no(...)` guarantees, GC behavior (`no_gc` / `poly` / `gc`),
+//! implicit traps, effects, and shortest GC witness directly from `lang-access`.
+
+use std::collections::BTreeSet;
+
+use lang_access::{Analysis, behavior::WitnessCause};
+use lang_hir::{DefinitionId, DefinitionKind};
+use lang_source::{span::FileId, target::NoProfile};
+use lang_syntax::syntax::{ForbiddenBehavior, StmtKind, Visibility};
+use lang_ty::{Callable, Ty, TypedProgram};
+use serde::Serialize;
+
+use super::{SCHEMA_VERSION, format::format_expanded_signature};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StdlibInspectReport {
+    pub schema_version: u32,
+    pub ok: bool,
+    pub modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_filter: Vec<&'static str>,
+    pub functions: Vec<StdlibFnFact>,
+}
+
+impl StdlibInspectReport {
+    pub fn to_json(&self, pretty: bool) -> String {
+        if pretty {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string(self)
+        }
+        .unwrap_or_else(|err| lang_source::ice!("stdlib inspect JSON serialization failed: {err}"))
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StdlibFnFact {
+    pub module: String,
+    pub sym: String,
+    pub sig: String,
+    /// `"no_gc"` (unconditionally zero-GC), `"poly"` (depends on generic type/callback instantiation),
+    /// or `"gc"` (unconditionally may allocate on the GC heap).
+    pub gc_class: &'static str,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explicit_no: Vec<&'static str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_gc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_panic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_abort: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_diverge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc_witness: Option<String>,
+}
+
+fn callable_has_open_callback(callable: &Callable) -> bool {
+    callable.parameters.iter().any(|p| {
+        matches!(
+            p.ty.base_ty(),
+            Ty::Callable(c) if !c.forbid_behaviors.contains(&ForbiddenBehavior::Gc)
+        )
+    })
+}
+
+fn classify_gc(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    def_id: DefinitionId,
+    callable: &Callable,
+) -> (&'static str, bool, Option<String>) {
+    let explicit_no_gc = callable.forbid_behaviors.contains(&ForbiddenBehavior::Gc);
+    let beh = analysis.behavior.summaries.get(&def_id);
+    let may_gc = !explicit_no_gc && beh.is_some_and(|b| b.may_gc);
+    let witnesses = analysis
+        .behavior
+        .witnesses
+        .get(&def_id)
+        .map(|w| w.may_gc.as_slice())
+        .unwrap_or(&[]);
+
+    let def = typed.hir.definition(def_id);
+    let is_generic = def.stmt.is_some_and(|s| {
+        matches!(
+            &typed.hir.file(def.name.span.file).ast.stmt(s).value.kind,
+            StmtKind::Function(f) if !f.generics.is_empty()
+        )
+    });
+    let has_cb = callable_has_open_callback(callable);
+
+    let witness_text = witnesses
+        .first()
+        .map(|step| match (&step.call, step.cause, &step.detail) {
+            (Some(call), Some(cause), _) => format!("via `{call}` ({})", cause.as_str()),
+            (Some(call), None, _) => format!("via `{call}`"),
+            (None, Some(cause), Some(d)) => format!("{}: {d}", cause.as_str()),
+            (None, Some(cause), None) => cause.as_str().to_owned(),
+            (None, None, Some(d)) => d.clone(),
+            (None, None, None) => "gc".to_owned(),
+        });
+
+    if explicit_no_gc {
+        return ("no_gc", false, None);
+    }
+    if !may_gc {
+        if has_cb || (is_generic && callable.result_mode == lang_syntax::syntax::Mode::New) {
+            return ("poly", false, None);
+        }
+        return ("no_gc", false, None);
+    }
+
+    // Generic combinators (e.g. `Options::map<T, U>`, `Results::and_then<T, U, E>`) whose
+    // uninstantiated template triggers GC only via generic composite allocation or an open
+    // callback parameter are classified as `"poly"` because concrete flat instantiations
+    // with `@no(gc)` callbacks run zero-GC via stack `sret` + defunctionalization.
+    let only_poly_witness = (is_generic || has_cb)
+        && !witnesses.is_empty()
+        && witnesses.iter().all(|step| {
+            matches!(
+                step.cause,
+                Some(
+                    WitnessCause::GcAlloc
+                        | WitnessCause::DynamicClosure
+                        | WitnessCause::IndirectCall
+                )
+            )
+        });
+    if only_poly_witness {
+        ("poly", true, witness_text)
+    } else {
+        ("gc", true, witness_text)
+    }
+}
+
+fn stdlib_qualified_name(typed: &TypedProgram, mod_pascal: &str, def_id: DefinitionId) -> String {
+    let def = typed.hir.definition(def_id);
+    let mut parts = vec![def.name.value.clone()];
+    let mut scope = def.scope;
+    let mod_scope = typed.hir.module_scope(def.name.span.file);
+    while scope != mod_scope {
+        if let Some(parent) = typed.hir.scope_parent(scope) {
+            for (name, res, _) in typed.hir.scope_entries(parent) {
+                if let Some(ns_id) = res.definition()
+                    && matches!(
+                        typed.hir.definition(ns_id).kind,
+                        DefinitionKind::Namespace(s) if s == scope
+                    )
+                {
+                    parts.push(name);
+                    break;
+                }
+            }
+            scope = parent;
+        } else {
+            break;
+        }
+    }
+    parts.push(mod_pascal.to_owned());
+    parts.reverse();
+    parts.join("::")
+}
+
+pub fn build_stdlib_report(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    selected_stems: &[(&'static str, &'static str)],
+    no_filter: NoProfile,
+    symbol_filters: &[String],
+) -> StdlibInspectReport {
+    let mut modules = Vec::new();
+    let mut functions = Vec::new();
+    let stem_map: std::collections::BTreeMap<String, &'static str> = selected_stems
+        .iter()
+        .map(|&(stem, pascal)| (format!("std/{stem}"), pascal))
+        .collect();
+    let mut seen_mods = BTreeSet::new();
+
+    for file in typed.hir.files() {
+        if !typed.hir.is_embedded_stdlib_file(file.id) {
+            continue;
+        }
+        let mod_key = lang_hir::module_key(&file.path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Some(&pascal) = stem_map.get(&mod_key) else {
+            continue;
+        };
+        if seen_mods.insert(mod_key.clone()) {
+            modules.push(mod_key.clone());
+        }
+        for (def_id, def) in typed.hir.definitions() {
+            if def.name.span.file != file.id || def.name.span.file == FileId::BUILTIN {
+                continue;
+            }
+            if def.kind != DefinitionKind::Function || def.visibility != Visibility::Public {
+                continue;
+            }
+            if typed.hir.operation_effect(def_id).is_some() {
+                continue;
+            }
+            let is_meta = def.stmt.is_some_and(|s| {
+                matches!(
+                    &file.ast.stmt(s).value.kind,
+                    StmtKind::Function(f) if f.is_meta
+                )
+            });
+            if is_meta {
+                continue;
+            }
+            let Some(callable) = typed.callables.get(&def_id) else {
+                continue;
+            };
+            let sym = stdlib_qualified_name(typed, pascal, def_id);
+            if !symbol_filters.is_empty()
+                && !symbol_filters
+                    .iter()
+                    .any(|f| sym == *f || def.name.value == *f || sym.ends_with(&format!("::{f}")))
+            {
+                continue;
+            }
+            let (gc_class, may_gc, gc_witness) = classify_gc(typed, analysis, def_id, callable);
+            let beh = analysis.behavior.summaries.get(&def_id);
+            let may_panic = !callable
+                .forbid_behaviors
+                .contains(&ForbiddenBehavior::Panic)
+                && beh.is_some_and(|b| b.may_panic);
+            let may_abort = !callable
+                .forbid_behaviors
+                .contains(&ForbiddenBehavior::Abort)
+                && beh.is_some_and(|b| b.may_abort);
+            let may_diverge = !callable
+                .forbid_behaviors
+                .contains(&ForbiddenBehavior::Diverge)
+                && beh.is_some_and(|b| b.may_diverge);
+            let has_io = callable.effects.iter().any(|e| e == "io")
+                || analysis
+                    .summaries
+                    .get(&def_id)
+                    .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
+
+            if no_filter.gc && gc_class == "gc" {
+                continue;
+            }
+            if no_filter.io && has_io {
+                continue;
+            }
+            if no_filter.panic && may_panic {
+                continue;
+            }
+            if no_filter.abort && may_abort {
+                continue;
+            }
+            if no_filter.diverge && may_diverge {
+                continue;
+            }
+
+            let mut explicit_no: Vec<&'static str> = callable
+                .forbid_behaviors
+                .iter()
+                .map(|b| b.as_str())
+                .collect();
+            explicit_no.sort_unstable();
+            explicit_no.dedup();
+
+            let mut effects = callable.effects.clone();
+            effects.sort();
+            effects.dedup();
+
+            let sig =
+                format_expanded_signature(typed, Some(analysis), def_id).unwrap_or_else(|| {
+                    Ty::Callable(callable.clone())
+                        .display(&typed.hir)
+                        .to_string()
+                });
+
+            functions.push(StdlibFnFact {
+                module: mod_key.clone(),
+                sym,
+                sig,
+                gc_class,
+                explicit_no,
+                effects,
+                may_gc,
+                may_panic,
+                may_abort,
+                may_diverge,
+                gc_witness,
+            });
+        }
+    }
+
+    modules.sort();
+    functions.sort_by(|a, b| a.module.cmp(&b.module).then_with(|| a.sym.cmp(&b.sym)));
+
+    StdlibInspectReport {
+        schema_version: SCHEMA_VERSION,
+        ok: true,
+        modules,
+        no_filter: no_filter.names(),
+        functions,
+    }
+}

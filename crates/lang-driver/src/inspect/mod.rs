@@ -12,11 +12,13 @@ use serde::Serialize;
 use crate::PartialAnalysis;
 
 mod format;
+mod stdlib;
 use format::{
     build_symbol_fact, convert_diagnostic, convert_witnesses, diag_matches_file,
     display_symbol_name, find_enclosing_fn, input_mode_str, symbol_matches_filter,
 };
 pub use format::{expanded_mut_params, format_expanded_signature, function_param_names};
+pub use stdlib::{StdlibFnFact, StdlibInspectReport, build_stdlib_report};
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Reserved `--include` section names for future AI-first deep queries.

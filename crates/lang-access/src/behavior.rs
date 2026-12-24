@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lang_hir::DefinitionId;
 use lang_source::{
     span::{FileId, Span},
-    target::RuntimeProfile,
+    target::NoProfile,
 };
 use lang_syntax::syntax::{ForbiddenBehavior, Handler, Mode};
 use lang_ty::{Callable, TypedProgram};
@@ -131,7 +131,7 @@ pub struct BehaviorWitnesses {
     pub may_diverge: Vec<WitnessStep>,
 }
 
-/// Violation of an `@no(...)` contract or `runtime = "nogc"` package requirement.
+/// Violation of an `@no(...)` contract or package `no = [...]` requirement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForbidViolation {
     pub span: Span,
@@ -419,14 +419,24 @@ pub fn analyze(
     analysis: &Analysis,
     imports: &crate::ImportedAccess,
 ) -> BehaviorAnalysis {
-    analyze_with_runtime(program, analysis, imports, RuntimeProfile::Gc)
+    analyze_with_no(program, analysis, imports, NoProfile::NONE)
 }
 
-pub fn analyze_with_runtime(
+pub fn analyze_with_no(
     program: &TypedProgram,
     analysis: &Analysis,
     imports: &crate::ImportedAccess,
-    runtime: RuntimeProfile,
+    no: NoProfile,
+) -> BehaviorAnalysis {
+    analyze_with_no_and_pruning(program, analysis, imports, no, true)
+}
+
+pub fn analyze_with_no_and_pruning(
+    program: &TypedProgram,
+    analysis: &Analysis,
+    imports: &crate::ImportedAccess,
+    no: NoProfile,
+    prune_unreachable_stdlib: bool,
 ) -> BehaviorAnalysis {
     let mut collector = Collector {
         program,
@@ -455,21 +465,21 @@ pub fn analyze_with_runtime(
     collector.seed_imported_behaviors();
 
     // 2. Walk every non-embedded file & reachable embedded stdlib body so stdlib combinators have exact facts.
-    let reachable_stdlib = program.hir.reachable_stdlib_defs();
+    let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let mut all_fns = Vec::new();
     for file in program.hir.files() {
         let user_file = !program.hir.is_embedded_stdlib_file(file.id);
         let filter = if user_file {
             None
         } else {
-            Some(&reachable_stdlib)
+            reachable_stdlib.as_ref()
         };
         collector.walk_items(file.id, &file.ast.items, user_file, filter, &mut all_fns);
     }
 
-    // 2b. Package-level `runtime = "nogc"` enforcement on entrypoints (Bin) or public exports (Lib).
-    if runtime.is_nogc() {
-        collector.record_nogc_package_checks();
+    // 2b. Package-level `no = [...]` enforcement on entrypoints (Bin) or public exports (Lib).
+    if no.gc || no.panic || no.abort || no.diverge {
+        collector.record_package_no_checks(no);
     }
 
     // 3. Tarjan SCC recursion + `defer_effects` & cross-function `with` handler fixpoint.

@@ -53,9 +53,9 @@ enum NativeBody<'a> {
     EffectOp(DefinitionId, String, usize),
 }
 
-pub(super) fn lower_with_runtime(
+pub(super) fn lower_with_no(
     typed: &TypedProgram,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
 ) -> Result<Program> {
     let file = typed.hir.entry;
     let entry = typed
@@ -68,7 +68,7 @@ pub(super) fn lower_with_runtime(
         })
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
-    let mut lowering = Lowering::new(typed, runtime);
+    let mut lowering = Lowering::new(typed, no);
     let entry_mode = if lowering.fn_is_nogc(entry, AllocMode::Gc) {
         AllocMode::Stack
     } else {
@@ -87,7 +87,7 @@ pub(super) fn lower_with_runtime(
     }
     Ok(Program {
         target: typed.hir.target,
-        runtime,
+        no,
         target_triple: typed.hir.target_triple.clone(),
         entry,
         functions,
@@ -101,11 +101,11 @@ pub(super) fn lower_with_runtime(
 }
 
 /// Lowers a library package (no `fn main`) by queuing all root `pub fn` items as exports.
-pub(super) fn lower_library_with_runtime(
+pub(super) fn lower_library_with_no(
     typed: &TypedProgram,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
 ) -> Result<Program> {
-    let mut lowering = Lowering::new(typed, runtime);
+    let mut lowering = Lowering::new(typed, no);
     let mut pub_defs: Vec<DefinitionId> = typed
         .hir
         .definitions()
@@ -154,7 +154,7 @@ pub(super) fn lower_library_with_runtime(
     let entry = FunctionId(0);
     Ok(Program {
         target: typed.hir.target,
-        runtime,
+        no,
         target_triple: typed.hir.target_triple.clone(),
         entry,
         functions,
@@ -167,12 +167,12 @@ pub(super) fn lower_library_with_runtime(
     })
 }
 
-pub(super) fn lower_tests_with_runtime(
+pub(super) fn lower_tests_with_no(
     typed: &TypedProgram,
     tests: &[DefinitionId],
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
 ) -> Result<super::LoweredTestSuite> {
-    let mut lowering = Lowering::new(typed, runtime);
+    let mut lowering = Lowering::new(typed, no);
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
         let fn_id = lowering.queue(Work::Named(
@@ -193,7 +193,7 @@ pub(super) fn lower_tests_with_runtime(
     Ok(super::LoweredTestSuite {
         program: Program {
             target: typed.hir.target,
-            runtime,
+            no,
             target_triple: typed.hir.target_triple.clone(),
             entry,
             functions,
@@ -211,7 +211,7 @@ pub(super) fn lower_tests_with_runtime(
 struct Lowering<'a> {
     typed: &'a TypedProgram,
     tir: &'a TirProgram,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
     stack_arrays: lang_ty::StackArrays,
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
@@ -237,7 +237,7 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(typed: &'a TypedProgram, runtime: lang_source::target::RuntimeProfile) -> Self {
+    fn new(typed: &'a TypedProgram, no: lang_source::target::NoProfile) -> Self {
         let tir = typed.tir();
         let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
             .into_iter()
@@ -251,7 +251,7 @@ impl<'a> Lowering<'a> {
         Self {
             typed,
             tir,
-            runtime,
+            no,
             stack_arrays: typed.compute_stack_arrays(),
             queued: Vec::new(),
             named_index: HashMap::new(),
@@ -291,7 +291,7 @@ impl<'a> Lowering<'a> {
 
     pub(super) fn fn_is_nogc(&self, id: DefinitionId, caller_alloc: AllocMode) -> bool {
         self.supports_stack_flat()
-            && (self.runtime.is_nogc()
+            && (self.no.is_nogc()
                 || self.typed.hir.target.is_c()
                 || caller_alloc == AllocMode::Stack
                 || self.typed.callables.get(&id).is_some_and(|c| {

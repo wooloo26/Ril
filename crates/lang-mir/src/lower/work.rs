@@ -583,7 +583,7 @@ impl<'a> Lowering<'a> {
                         | "ctl_body"
                         | "ctl_body_stack"
                 ) && self.supports_stack_flat()
-                    && (self.runtime.is_nogc() || self.typed.hir.target.is_c()) =>
+                    && (self.no.is_nogc() || self.typed.hir.target.is_c()) =>
                 {
                     AllocMode::Stack
                 }

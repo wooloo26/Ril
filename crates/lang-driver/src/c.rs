@@ -72,7 +72,7 @@ impl Compiler {
         package: &VirtualPackage,
         options: &CEmitOptions,
     ) -> Result<COutput, Vec<Diagnostic>> {
-        if let Err(msg) = package.target.validate_runtime(package.runtime) {
+        if let Err(msg) = package.target.validate_no(package.no) {
             return Err(vec![Diagnostic::unsupported(msg)]);
         }
         let (typed, _, _, _) = self.analyze_arc(package)?;
@@ -103,7 +103,7 @@ impl Compiler {
             }
         }
         let mut lower_opts = self.options().lower_options();
-        lower_opts.runtime = package.runtime;
+        lower_opts.no = package.no;
         let mir_prog = match package.unit {
             Unit::Lib | Unit::Cdylib => {
                 mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?

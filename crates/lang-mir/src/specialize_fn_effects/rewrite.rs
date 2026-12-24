@@ -103,7 +103,7 @@ pub(super) struct SpecContext<'a> {
 
 impl<'a> SpecContext<'a> {
     pub(super) fn new(program: &Program, summary: &'a EffectSummary) -> Self {
-        let is_nogc = program.runtime.is_nogc();
+        let is_nogc = program.no.is_nogc();
         let orig_blocks: usize = program.functions.iter().map(|f| f.blocks.len()).sum();
         let used_symbols = program.functions.iter().map(|f| f.symbol.clone()).collect();
         let max_added_blocks = if is_nogc {

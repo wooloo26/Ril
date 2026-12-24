@@ -25,7 +25,7 @@ impl Compiler {
     pub fn lower(&self, package: &VirtualPackage) -> Result<mir::Program> {
         let (typed, _, _, _) = self.analyze_arc(package)?;
         let mut lower_opts = self.options().lower_options();
-        lower_opts.runtime = package.runtime;
+        lower_opts.no = package.no;
         mir::lower_with_options(&typed, lower_opts).map_err(|error| vec![error])
     }
 
@@ -48,7 +48,7 @@ impl Compiler {
         let (typed, imports) = self.typed_with(package, prepared, access.clone())?;
         let (typed, _analysis) = self.analyze_with(typed, &imports, access)?;
         let mut lower_opts = self.options().lower_options();
-        lower_opts.runtime = package.runtime;
+        lower_opts.no = package.no;
         let result = mir::lower_with_options(&typed, lower_opts)
             .map(Arc::new)
             .map_err(|err| vec![err]);
@@ -1078,7 +1078,7 @@ fn main() @no(gc) -> () {
 }
 "#;
         let mut nogc_pkg = pkg_with(nogc_src);
-        nogc_pkg.runtime = lang_source::target::RuntimeProfile::NoGc;
+        nogc_pkg.no = lang_source::target::NoProfile::NOGC;
         nogc_pkg.triple = Some("aarch64-unknown-linux-musl".to_owned());
         let nogc_obj = Compiler::default()
             .compile_object(&nogc_pkg)

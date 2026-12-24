@@ -99,7 +99,7 @@ pub struct Analysis {
     pub closure_captures: BTreeMap<lang_source::span::Span, Vec<(lang_source::span::Span, Mode)>>,
     pub fix_meta: FixMetadata,
     pub imported_functions: std::collections::BTreeSet<DefinitionId>,
-    pub runtime: lang_source::target::RuntimeProfile,
+    pub no: lang_source::target::NoProfile,
 }
 
 pub fn check(program: &TypedProgram) -> Result<Analysis, Vec<Diagnostic>> {
@@ -110,17 +110,17 @@ pub fn check_with_imports(
     program: &TypedProgram,
     imports: &ImportedAccess,
 ) -> Result<Analysis, Vec<Diagnostic>> {
-    check_with_imports_and_runtime(program, imports, lang_source::target::RuntimeProfile::Gc)
+    check_with_imports_and_no(program, imports, lang_source::target::NoProfile::NONE)
 }
 
-pub fn check_with_imports_and_runtime(
+pub fn check_with_imports_and_no(
     program: &TypedProgram,
     imports: &ImportedAccess,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
 ) -> Result<Analysis, Vec<Diagnostic>> {
     let (mut analysis, diagnostics) =
-        check::analyze_with_mode_and_runtime(program, imports, AnalysisMode::Check, runtime);
-    analysis.runtime = runtime;
+        check::analyze_with_mode_and_no(program, imports, AnalysisMode::Check, no);
+    analysis.no = no;
     if diagnostics.is_empty() {
         Ok(analysis)
     } else {
@@ -141,24 +141,22 @@ pub fn check_with_mode_and_imports(
     imports: &ImportedAccess,
     mode: AnalysisMode,
 ) -> (Analysis, Vec<Diagnostic>) {
-    check_with_mode_and_imports_and_runtime(
-        program,
-        imports,
-        mode,
-        lang_source::target::RuntimeProfile::Gc,
-    )
+    check_with_mode_and_imports_and_no(program, imports, mode, lang_source::target::NoProfile::NONE)
 }
 
-pub fn check_with_mode_and_imports_and_runtime(
+pub fn check_with_mode_and_imports_and_no(
     program: &TypedProgram,
     imports: &ImportedAccess,
     mode: AnalysisMode,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
 ) -> (Analysis, Vec<Diagnostic>) {
-    let (mut analysis, diagnostics) =
-        check::analyze_with_mode_and_runtime(program, imports, mode, runtime);
-    analysis.runtime = runtime;
+    let (mut analysis, diagnostics) = check::analyze_with_mode_and_no(program, imports, mode, no);
+    analysis.no = no;
     (analysis, diagnostics)
+}
+
+pub fn check_stdlib_full(program: &TypedProgram) -> (Analysis, Vec<Diagnostic>) {
+    check::analyze_stdlib_full(program, &ImportedAccess::default())
 }
 
 pub fn horn_rules(program: &TypedProgram) -> Vec<horn::Rule<usize>> {

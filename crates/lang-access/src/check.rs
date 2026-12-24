@@ -522,21 +522,29 @@ pub(super) fn analyze_with_mode(
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
 ) -> (Analysis, Vec<Diagnostic>) {
-    analyze_with_mode_and_runtime(
-        program,
-        imports,
-        mode,
-        lang_source::target::RuntimeProfile::Gc,
-    )
+    analyze_with_mode_and_no(program, imports, mode, lang_source::target::NoProfile::NONE)
 }
 
-pub(super) fn analyze_with_mode_and_runtime(
+pub(super) fn analyze_with_mode_and_no(
     program: &TypedProgram,
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
 ) -> (Analysis, Vec<Diagnostic>) {
-    analyze_with_mode_inner(program, imports, mode, runtime, true)
+    analyze_with_mode_inner(program, imports, mode, no, true)
+}
+
+pub(super) fn analyze_stdlib_full(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+) -> (Analysis, Vec<Diagnostic>) {
+    analyze_with_mode_inner(
+        program,
+        imports,
+        super::AnalysisMode::Check,
+        lang_source::target::NoProfile::NONE,
+        false,
+    )
 }
 
 #[cfg(test)]
@@ -550,7 +558,7 @@ fn analyze_with_mode_impl(
         program,
         imports,
         mode,
-        lang_source::target::RuntimeProfile::Gc,
+        lang_source::target::NoProfile::NONE,
         prune_unreachable_stdlib,
     )
 }
@@ -559,7 +567,7 @@ fn analyze_with_mode_inner(
     program: &TypedProgram,
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
-    runtime: lang_source::target::RuntimeProfile,
+    no: lang_source::target::NoProfile,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
@@ -820,7 +828,87 @@ fn analyze_with_mode_inner(
     }
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
-    analysis.behavior = crate::behavior::analyze_with_runtime(program, &analysis, imports, runtime);
+    analysis.behavior = crate::behavior::analyze_with_no_and_pruning(
+        program,
+        &analysis,
+        imports,
+        no,
+        prune_unreachable_stdlib,
+    );
+    if no.io {
+        fn collect_io_entries(
+            program: &TypedProgram,
+            file_id: lang_source::span::FileId,
+            items: &[lang_syntax::syntax::StmtId],
+            mains: &mut Vec<(DefinitionId, Span)>,
+            pubs: &mut Vec<(DefinitionId, Span, String)>,
+        ) {
+            let ast = &program.hir.file(file_id).ast;
+            for &stmt_id in items {
+                let stmt = ast.stmt(stmt_id);
+                match &stmt.value.kind {
+                    lang_syntax::syntax::StmtKind::Function(f) if !f.is_meta => {
+                        if let Some(def_id) = program
+                            .hir
+                            .resolve(f.name.span)
+                            .and_then(|r| r.definition())
+                        {
+                            if f.name.value == "main" {
+                                mains.push((def_id, f.name.span));
+                            } else if stmt.value.visibility
+                                == lang_syntax::syntax::Visibility::Public
+                            {
+                                pubs.push((def_id, f.name.span, f.name.value.clone()));
+                            }
+                        }
+                    }
+                    lang_syntax::syntax::StmtKind::Sub { items, .. } => {
+                        collect_io_entries(program, file_id, items, mains, pubs);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut mains = Vec::new();
+        let mut pubs = Vec::new();
+        for file in program.hir.files() {
+            if !program.hir.is_embedded_stdlib_file(file.id) {
+                collect_io_entries(program, file.id, &file.ast.items, &mut mains, &mut pubs);
+            }
+        }
+        let uses_io = |def_id: DefinitionId| -> bool {
+            let declared = program
+                .callables
+                .get(&def_id)
+                .is_some_and(|c| c.effects.iter().any(|e| e == "io"));
+            let exercised = analysis
+                .summaries
+                .get(&def_id)
+                .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
+            declared || exercised
+        };
+        if !mains.is_empty() {
+            for (def_id, span) in mains {
+                if uses_io(def_id) {
+                    analyzer.error(
+                        Code::E0628,
+                        span,
+                        "entrypoint `main` uses `@io` in a `no = [\"io\"]` package",
+                    );
+                }
+            }
+        } else {
+            for (def_id, span, name) in pubs {
+                if uses_io(def_id) {
+                    analyzer.error(
+                        Code::E0628,
+                        span,
+                        format!("public function `{name}` uses `@io` in a `no = [\"io\"]` library package"),
+                    );
+                }
+            }
+        }
+    }
     // Check `E0626` minimality on explicit `@gc`/`@panic`/`@abort`/`@diverge` annotations
     // on bodied named functions after interprocedural behavior analysis completes.
     for (&def_id, callable) in &program.callables {

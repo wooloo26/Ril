@@ -50,7 +50,7 @@ impl Parser<'_> {
                                     let diag = self.error(
                                         Code::E0120,
                                         start,
-                                        "file-level '@no(...)' must appear before module declarations",
+                                        "file-level 'use @no(...)' must appear before module declarations",
                                     );
                                     if !self.recover {
                                         return Err(diag);
@@ -300,44 +300,47 @@ impl Parser<'_> {
             }
             "eff" => self.effect()?,
             "decl" if is_decl_block => self.decl_block()?,
-            "@" if self.peek_token(1).is_some_and(|t| {
-                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) && t.text(self.file) == "no"
-            }) =>
-            {
-                if context != Context::Module {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "file-level '@no(...)' is only allowed at module top level",
-                    ));
-                }
-                if visibility != Visibility::Private || meta {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "visibility and meta modifiers cannot be applied to file-level '@no(...)'",
-                    ));
-                }
-                let mut forbids = Vec::new();
-                loop {
-                    let at_span = self.bump().span;
-                    self.parse_no_clause(at_span, &mut forbids)?;
-                    if self.is("@")
-                        && self.peek_token(1).is_some_and(|t| {
-                            t.tight_left
-                                && t.kind == Kind::Ident(IdentKind::Value)
-                                && t.text(self.file) == "no"
-                        })
-                    {
-                        continue;
-                    }
-                    break;
-                }
-                StmtKind::ModuleForbids(forbids)
-            }
             "use" => {
                 let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
-                if matches!(
+                if matches!(next_kind, Some(Kind::At))
+                    && self.peek_token(2).is_some_and(|t| {
+                        t.tight_left
+                            && t.kind == Kind::Ident(IdentKind::Value)
+                            && t.text(self.file) == "no"
+                    })
+                {
+                    if context != Context::Module {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "file-level 'use @no(...)' is only allowed at module top level",
+                        ));
+                    }
+                    if visibility != Visibility::Private || meta {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "visibility and meta modifiers cannot be applied to file-level 'use @no(...)'",
+                        ));
+                    }
+                    self.bump(); // consume `use`
+                    let mut forbids = Vec::new();
+                    loop {
+                        let at_span = self.bump().span;
+                        self.parse_no_clause(at_span, &mut forbids)?;
+                        if self.is("@")
+                            && self.peek_token(1).is_some_and(|t| {
+                                t.tight_left
+                                    && t.kind == Kind::Ident(IdentKind::Value)
+                                    && t.text(self.file) == "no"
+                            })
+                        {
+                            continue;
+                        }
+                        break;
+                    }
+                    StmtKind::ModuleForbids(forbids)
+                } else if matches!(
                     next_kind,
                     Some(Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes)
                 ) {

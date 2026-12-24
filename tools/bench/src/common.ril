@@ -180,9 +180,9 @@ pkg let type BenchEntry(.{
 
 pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
     let mut out = Array::filter(build_flags, \flag -> flag != "")
-    if suite == "nogc" && !Array::contains(ref out, "--runtime") {
-        Array::push(mut out, "--runtime")
-        Array::push(mut out, "nogc")
+    if suite == "nogc" && !Array::contains(ref out, "--no") {
+        Array::push(mut out, "--no")
+        Array::push(mut out, "gc")
     }
     out
 }

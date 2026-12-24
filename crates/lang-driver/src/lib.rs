@@ -121,7 +121,7 @@ impl CompileOptions {
     pub const fn lower_options(self) -> lang_mir::LowerOptions {
         lang_mir::LowerOptions {
             stack_promote: self.opt_stack_promote,
-            runtime: lang_source::target::RuntimeProfile::Gc,
+            no: lang_source::target::NoProfile::NONE,
         }
     }
 }
@@ -295,9 +295,57 @@ impl Compiler {
             &must_consume_params,
             &type_meta,
         )?;
-        let analysis =
-            access::check_with_imports_and_runtime(&typed, &imported_access, pkg.runtime)?;
+        let analysis = access::check_with_imports_and_no(&typed, &imported_access, pkg.no)?;
         Ok((typed, analysis))
+    }
+
+    pub fn inspect_stdlib(
+        &self,
+        module: Option<&str>,
+        no_filter: lang_source::target::NoProfile,
+        symbol_filters: &[String],
+    ) -> Result<inspect::StdlibInspectReport, String> {
+        let mut all_specs = lang_hir::stdlib_module_specs();
+        let selected: Vec<(&'static str, &'static str)> = match module {
+            Some(stem) => {
+                let Some(spec) = all_specs.find(|&(s, _)| s == stem) else {
+                    return Err(format!("unknown standard library module `std/{stem}`"));
+                };
+                vec![spec]
+            }
+            None => all_specs.filter(|&(s, _)| s != "prelude").collect(),
+        };
+        let mut src = String::new();
+        for &(stem, _) in &selected {
+            src.push_str("use std/");
+            src.push_str(stem);
+            src.push('\n');
+        }
+        let mut pkg = VirtualPackage::new(Unit::Lib);
+        pkg.insert(pkg.entry.clone(), src.into_bytes());
+        let prepared = prepare_inputs(&pkg, self.cache());
+        let (_, program, imports, behaviors, must_consume, must_consume_params, type_meta) =
+            run_frontend_full(&pkg, Stage::Hir, prepared, self.cache())
+                .map_err(|diags| format!("stdlib frontend error: {diags:?}"))?;
+        let program = program.ok_or_else(|| "missing stdlib frontend program".to_owned())?;
+        let (typed, _) = check_types(
+            program,
+            pkg.budget,
+            imports,
+            behaviors,
+            &must_consume,
+            &must_consume_params,
+            &type_meta,
+        )
+        .map_err(|diags| format!("stdlib type error: {diags:?}"))?;
+        let (analysis, _) = access::check_stdlib_full(&typed);
+        Ok(inspect::build_stdlib_report(
+            &typed,
+            &analysis,
+            &selected,
+            no_filter,
+            symbol_filters,
+        ))
     }
 
     pub fn inspect_package(
@@ -543,12 +591,8 @@ impl Compiler {
                 .collect();
         }
         let (analysis, stage) = if !had_syntax_errors && !had_hir_errors && !had_type_errors {
-            let (analysis, access_diags) = access::check_with_mode_and_imports_and_runtime(
-                &typed,
-                &imported_access,
-                mode,
-                pkg.runtime,
-            );
+            let (analysis, access_diags) =
+                access::check_with_mode_and_imports_and_no(&typed, &imported_access, mode, pkg.no);
             diagnostics.extend(access_diags);
             (Some(Arc::new(analysis)), "access")
         } else if had_syntax_errors {
@@ -627,7 +671,7 @@ impl Compiler {
         {
             return hit;
         }
-        let result = access::check_with_imports_and_runtime(&typed, imports, key.package.runtime)
+        let result = access::check_with_imports_and_no(&typed, imports, key.package.no)
             .map(|analysis| (typed, Arc::new(analysis)));
         if let Some(cache) = &self.cache {
             cache.put_analysis(key, result.clone());
@@ -648,7 +692,7 @@ impl Compiler {
             return hit;
         }
         let mut lower_opts = self.options.lower_options();
-        lower_opts.runtime = key.access.package.runtime;
+        lower_opts.no = key.access.package.no;
         let result = lang_mir::lower_with_options(&typed, lower_opts)
             .map(Arc::new)
             .map_err(|err| vec![err]);
@@ -1014,7 +1058,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         package_key: PackageKey::new(
             pkg.unit,
             pkg.target,
-            pkg.runtime,
+            pkg.no,
             pkg.triple.clone(),
             pkg.entry.clone(),
             fingerprints,

@@ -10,7 +10,7 @@ use lang_driver::{
     CEmitOptions, JsEmitOptions, PyEmitOptions, find_manifest_for, infer_unit, load_package,
 };
 use lang_pkg::Unit;
-use lang_source::target::{CompileTarget, RuntimeProfile};
+use lang_source::target::{CompileTarget, NoProfile};
 
 use crate::common::{
     Backend, IrFormat, MessageFormat, compiler_for, exit, parse_opt_level, render_compile_errors,
@@ -24,8 +24,8 @@ pub(crate) struct BuildArgs {
     pub(crate) output: Option<PathBuf>,
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
-    #[arg(long, value_name = "gc|nogc")]
-    pub(crate) runtime: Option<String>,
+    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    pub(crate) no: Vec<String>,
     #[arg(long, value_name = "TRIPLE")]
     pub(crate) triple: Option<String>,
     #[arg(long)]
@@ -73,8 +73,8 @@ pub(crate) struct RunArgs {
     pub(crate) path: PathBuf,
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
-    #[arg(long, value_name = "gc|nogc")]
-    pub(crate) runtime: Option<String>,
+    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    pub(crate) no: Vec<String>,
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,
     #[arg(long, value_enum, default_value = "jit")]
@@ -118,13 +118,17 @@ fn parse_target_flag(raw: Option<&str>) -> Result<Option<CompileTarget>, String>
     raw.map(str::parse::<CompileTarget>).transpose()
 }
 
-fn parse_runtime_flag(raw: Option<&str>) -> Result<Option<RuntimeProfile>, String> {
-    raw.map(str::parse::<RuntimeProfile>).transpose()
+fn parse_no_flags(raw: &[String]) -> Result<NoProfile, String> {
+    let mut out = NoProfile::NONE;
+    for entry in raw {
+        out = out.union(NoProfile::parse_csv(entry)?);
+    }
+    Ok(out)
 }
 
 pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
     let target_override = parse_target_flag(args.target.as_deref())?;
-    let runtime_override = parse_runtime_flag(args.runtime.as_deref())?;
+    let no_override = parse_no_flags(&args.no)?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
@@ -138,23 +142,17 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         let mut package = load_package(&args.path, unit)?;
         if let Some(t) = target_override {
             package.target = t;
-            if runtime_override.is_none() {
-                package.runtime = t.default_runtime();
-            }
+            package.no = package.no.union(t.default_no());
         } else if unit == Unit::Cdylib {
             package.target = CompileTarget::C;
-            if runtime_override.is_none() {
-                package.runtime = RuntimeProfile::NoGc;
-            }
+            package.no = package.no.union(NoProfile::NOGC);
         }
-        if let Some(rt) = runtime_override {
-            package.runtime = rt;
-        }
+        package.no = package.no.union(no_override);
         if let Some(ref triple) = args.triple {
             lang_source::target::parse_triple_os_arch(triple)?;
             package.triple = Some(triple.clone());
         }
-        package.target.validate_runtime(package.runtime)?;
+        package.target.validate_no(package.no)?;
         if unit == Unit::Cdylib && !package.target.is_c() {
             return Err(
                 "`--unit cdylib` emits a zero-GC C11 ABI shared library; use `--target c` (or omit `--target`). For JS/Python hot-reloadable modules, use `--unit lib` with `ril check --emit-interface`."
@@ -499,7 +497,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 
 pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     let target_override = parse_target_flag(args.target.as_deref())?;
-    let runtime_override = parse_runtime_flag(args.runtime.as_deref())?;
+    let no_override = parse_no_flags(&args.no)?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
     let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
     let compiler = compiler_for(
@@ -510,14 +508,10 @@ pub(crate) fn run_exec(args: RunArgs) -> Result<ExitCode, String> {
     let mut package = load_package(&args.path, Unit::Bin)?;
     if let Some(t) = target_override {
         package.target = t;
-        if runtime_override.is_none() {
-            package.runtime = t.default_runtime();
-        }
+        package.no = package.no.union(t.default_no());
     }
-    if let Some(rt) = runtime_override {
-        package.runtime = rt;
-    }
-    package.target.validate_runtime(package.runtime)?;
+    package.no = package.no.union(no_override);
+    package.target.validate_no(package.no)?;
     if package.target.is_py() {
         let source_dir = if args.path.is_file() {
             args.path.parent()

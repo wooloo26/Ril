@@ -338,7 +338,7 @@ fn main() @io -> () {
     // Also verify `Net::with_host` is rejected statically with E0911 on `js/browser`.
     let mut browser_pkg = VirtualPackage::new(Unit::Bin);
     browser_pkg.target = CompileTarget::JsBrowser;
-    browser_pkg.runtime = CompileTarget::JsBrowser.default_runtime();
+    browser_pkg.no = CompileTarget::JsBrowser.default_no();
     browser_pkg.insert(browser_pkg.entry.clone(), source.as_bytes().to_vec());
     let browser_res = Compiler::default().check(&browser_pkg, lang_pkg::Stage::Access);
     assert!(
