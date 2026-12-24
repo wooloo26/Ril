@@ -198,7 +198,11 @@ pub fn build_stdlib_report(
             if def.name.span.file != file.id || def.name.span.file == FileId::BUILTIN {
                 continue;
             }
-            if def.kind != DefinitionKind::Function || def.visibility != Visibility::Public {
+            if !matches!(
+                def.kind,
+                DefinitionKind::Function | DefinitionKind::Primitive(_)
+            ) || def.visibility != Visibility::Public
+            {
                 continue;
             }
             if typed.hir.operation_effect(def_id).is_some() {

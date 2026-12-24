@@ -1113,7 +1113,7 @@ pub unsafe fn arena_scope_enter(active_arena_slot: *mut usize, arena_handle: u64
             saved_total_cap,
         });
         *active_arena_slot = hdr as usize;
-        frame_ptr as u64
+        encode_handle(frame_ptr)
     }
 }
 
@@ -1123,11 +1123,12 @@ pub unsafe fn arena_scope_enter(active_arena_slot: *mut usize, arena_handle: u64
 /// `token` must be `0` or a live token returned by `arena_scope_enter` not yet aborted.
 #[allow(unsafe_code, reason = "reads saved ArenaScopeFrame before rewind")]
 pub unsafe fn arena_scope_peek(token: u64) -> Option<(*mut SysArenaHeader, usize)> {
-    if token == 0 || (token & 7) != 0 {
+    let ptr = decode_handle::<ArenaScopeFrame>(token);
+    if ptr.is_null() {
         return None;
     }
-    // SAFETY: `token` points to a live `ArenaScopeFrame` inside the arena.
-    let frame = unsafe { &*(token as *const ArenaScopeFrame) };
+    // SAFETY: `ptr` points to a live `ArenaScopeFrame` inside the arena.
+    let frame = unsafe { &*ptr };
     Some((frame.arena_hdr, frame.prev_active_arena))
 }
 
@@ -1265,12 +1266,13 @@ pub unsafe fn arena_evacuate_to_arena(
     reason = "rewinds bump arena and restores active_arena pointer"
 )]
 pub unsafe fn arena_scope_abort(active_arena_slot: *mut usize, token: u64) -> u64 {
-    if token == 0 || (token & 7) != 0 || active_arena_slot.is_null() {
+    let ptr = decode_handle::<ArenaScopeFrame>(token);
+    if ptr.is_null() || active_arena_slot.is_null() {
         return TAG_UNIT;
     }
     // SAFETY: copy `ArenaScopeFrame` onto the stack BEFORE rewinding the chunk that holds it.
     unsafe {
-        let frame = (token as *const ArenaScopeFrame).read();
+        let frame = ptr.read();
         *active_arena_slot = frame.prev_active_arena;
         let h = &mut *frame.arena_hdr;
         while !h.cur.is_null() && h.cur != frame.saved_cur {

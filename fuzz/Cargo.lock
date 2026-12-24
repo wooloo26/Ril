@@ -584,10 +584,31 @@ dependencies = [
  "lang-rt",
  "lang-source",
  "sha2",
+ "target-lexicon",
+]
+
+[[package]]
+name = "lang-cgen-c"
+version = "0.1.0"
+dependencies = [
+ "lang-abi",
+ "lang-mir",
+ "lang-source",
 ]
 
 [[package]]
 name = "lang-cgen-js"
+version = "0.1.0"
+dependencies = [
+ "lang-abi",
+ "lang-mir",
+ "lang-source",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lang-cgen-py"
 version = "0.1.0"
 dependencies = [
  "lang-abi",
@@ -611,7 +632,9 @@ version = "0.1.0"
 dependencies = [
  "lang-access",
  "lang-cgen",
+ "lang-cgen-c",
  "lang-cgen-js",
+ "lang-cgen-py",
  "lang-hir",
  "lang-lint",
  "lang-mir",
@@ -692,8 +715,16 @@ version = "0.1.0"
 dependencies = [
  "corosensei",
  "lang-abi",
+ "lang-rt-nogc",
  "num-bigint",
  "num-traits",
+]
+
+[[package]]
+name = "lang-rt-nogc"
+version = "0.1.0"
+dependencies = [
+ "lang-abi",
 ]
 
 [[package]]

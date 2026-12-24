@@ -316,9 +316,11 @@ impl Compiler {
             None => all_specs.filter(|&(s, _)| s != "prelude").collect(),
         };
         let mut src = String::new();
-        for &(stem, _) in &selected {
+        for (idx, &(stem, _)) in selected.iter().enumerate() {
             src.push_str("use std/");
             src.push_str(stem);
+            src.push_str(" as StdInspect");
+            src.push_str(&idx.to_string());
             src.push('\n');
         }
         let mut pkg = VirtualPackage::new(Unit::Lib);

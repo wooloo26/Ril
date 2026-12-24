@@ -286,8 +286,8 @@ vscode-typecheck:
 
 # --- Composite local CI targets ---
 
-# Fast inner-loop local CI (~20-35s warm): Rust/Ril fmt, clippy, ril lint, crate unit/integration tests, and native Ril tests
-ci-fast: fmt-rust-check clippy build-compiler fmt-lang-check lint-lang test-unit test-lang
+# Fast inner-loop local CI (~50s warm): Rust/Ril fmt, clippy, fuzz lockfile check, ril lint, crate unit/integration tests, and native Ril tests
+ci-fast: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-unit test-lang
 
 # Local equivalent of the GitHub Actions compiler job
 ci-compiler: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-workspace test-opt-speed test-lang verify-lang doc-check spec-audit test-concurrency

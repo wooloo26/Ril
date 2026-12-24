@@ -14,13 +14,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test test/rilc.test.ts"
   },
-  "optionalDependencies": {
-    "@ril/compiler-linux-x64": "0.1.0",
-    "@ril/compiler-linux-arm64": "0.1.0",
-    "@ril/compiler-darwin-arm64": "0.1.0",
-    "@ril/compiler-darwin-x64": "0.1.0",
-    "@ril/compiler-win32-x64": "0.1.0"
-  },
   "engines": {
     "node": ">=22.0.0"
   },
