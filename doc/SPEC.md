@@ -535,7 +535,7 @@ let _: bool = get_id(cfg._ |> \_ -> .{ id: 1 }) == 1
 - **Closed records**: Exact field set, order irrelevant (`E0210` duplicate, `E0307` missing, `E0302` unexpected, `E0336` unknown field read, `E0324` dynamic `rec[k]`).
 - **Open record tails (`..R` / `..`)**: Opens structural records (row polymorphism) in generic constraints, aliases, or direct callable parameters (`E0306` on non-record/nominal—unwrap via `._`; `E0212` on label overlap; `E0357` on mode mismatch). Anonymous `..` is permitted only in generic constraints and direct callable parameters (and transparent aliases expanded there); concrete storage and return types require closed records or explicit generic tail parameters (`E0344`).
 - **Root field visibility & defaults (`sub` / `pkg`, `= expr`)**:
-  - Field defaults (`= expr`) are allowed only on root fields of `NominalTypeDecl` records (`E0359` on aliases, nested/anonymous/parameter/sum records). Root fields of transparent nominal records also admit `meta(...)` attributes and leading `sub`/`pkg` representation visibility modifiers (`sub` seals the field outside the exact defining file or `sub`; `pkg` seals it outside the defining package; omitted is transparent; placing `pub`, misordering `sub`/`pkg` after `var`/access mode, or placing `sub`/`pkg` on non-root or sealed-payload record fields fails `E0120`).
+  - Field defaults (`= expr`) are allowed only on root fields of `NominalTypeDecl` records (`E0359` on aliases, nested/anonymous/parameter/sum records). Root fields of transparent nominal records also admit `meta(...)` attributes and leading `sub`/`pkg` representation visibility modifiers (`sub` seals the field outside its defining file or `sub` and its descendant `sub`s; `pkg` seals it outside the defining package; omitted is transparent; placing `pub`, misordering `sub`/`pkg` after `var`/access mode, or placing `sub`/`pkg` on non-root or sealed-payload record fields fails `E0120`).
   - Defaults are allowed only on plain or `var` fields—forbids `mut`/`^mut`/`ref`/`via` and parametric `StorageModeExpression` (`E0404`), self/forward references (`E0408`), and impure expressions (`E0409`).
   - At construction (`ServerCfg::(.{ host: "ril.dev" })`), explicit fields evaluate left-to-right first, then omitted defaults in declaration order.
 
@@ -748,7 +748,7 @@ close_conn(dial(open_raw(), 3))
   - Unit nominals stand alone (`Marker::()` fails `E0338`). Payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`).
   - Postfix `._` is the mode- and provenance-preserving inverse on values/places (`w._`, `Marker._`, `d._.0 = 9`, `mut bag._`), optional chains (`opt?._`, `opt?._.field`), projection accessors (`\._`, `\?._`, `\.a._`), and types (`UserId._`) (`E0308` sealed, `E0301` non-nominal, `E0715` `?._` on non-option, `E0510` second unshared `let mut` alias).
 - **Unified `sub` / `pkg` representation visibility (`E0308`, `E0910`)**:
-  - Applies uniformly to nominal payloads `type A(sub B)` / `type A(pkg B)`, nominal root record fields `.{ sub var pos: int }`, and sums `type S sub { ... }`: `sub` seals outside the exact defining file or `sub`, `pkg` seals outside the defining package (`E0910` requires `pkg`-accessible representation), and omitted is transparent.
+  - Applies uniformly to nominal payloads `type A(sub B)` / `type A(pkg B)`, nominal root record fields `.{ sub var pos: int }`, and sums `type S sub { ... }`: `sub` seals outside its defining file or `sub` and its descendant `sub`s, `pkg` seals outside the defining package (`E0910` requires `pkg`-accessible representation), and omitted is transparent.
   - **Per-field visibility**: `x.f`, `T.f`, and partial `Name::(.{ f, .. })` require visibility of only the wrapper payload and the accessed field `f` (`sub`-sealed fields stay hidden while transparent fields remain accessible).
   - **Full representation visibility**: `Name::(...)`, `x._`, `T._`, `derive`, `Meta::fields`, `<Name::(let Inner)>`, and `==`/`!=` on sealed records require full accessibility of the payload and every root field (`E0308`).
   - Bodyless `(sub)` nominal declarations are restricted to compiled `.rili` interfaces and rejected in source files (`E0120`).
@@ -2976,15 +2976,11 @@ fn scoped_linear_demo() -> new !<str, str> {
 
 ```ril
 -- File: std/panic.ril
-pub type Report(pkg str)
+pub type Report(sub str)
 pub type Error { Panicked(Report) }
 
 pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Error>
-sub NoGc {
-    use @no(gc)
-    pub fn message(report: Super::Report) -> str { report._ }
-}
-pub use NoGc::message
+pub fn message(report: Report) -> str { report._ }
 ```
 
 ```ril
@@ -3477,8 +3473,8 @@ pub sub UnitCircle {
 | **Library Module (`.ril`)** | Importable module named `to_pascal_case(file_stem)`; forbids `fn main` (`E0904`). Items default to file-private (`E0201`); files with zero root `pub` items have `pkg` visibility (`E0201` outside package) |
 
 - **Inline `sub` (`[Visibility] sub Name`)**: Non-generic `PascalCase` namespace at file or `sub` top-level (`E0703` in statements, `E0702`/`E0704` in `where`, `E0203` on `sub Super`, `E0904` on `fn main`).
-  - **Scope isolation**: Only the prelude is automatically in scope; `Super::` accesses enclosing file/`sub` items (`E0208` at file root); downward access requires `pub` or same-package `pkg` (`E0201`).
-  - **Representation visibility boundary**: `sub`-sealed payloads, fields, and sums stay transparent strictly within their exact defining file or `sub` (`E0308` outside); `pkg`-sealed representations stay transparent across the defining package and sealed outside (`E0308`).
+  - **Scope isolation**: Only the prelude is automatically in scope; `Super::` accesses enclosing file/`sub` items (including parent-private items; `E0208` at file root), while downward or sibling access requires `pub` or same-package `pkg` (`E0201`).
+  - **Representation visibility boundary**: `sub`-sealed payloads, fields, and sums stay transparent within their defining file or `sub` and its descendant `sub`s (`E0308` outside); `pkg`-sealed representations stay transparent across the defining package and sealed outside (`E0308`).
 - **Top-Level Purity (`E0202`, `E0906`, `E0205`)**: File and `sub` top-level allow only pure deeply immutable `ValueName` `let` constants and `ScreamingSnakeCase` `meta let` constants (needing zero `&up` when read; `ScreamingSnakeCase` is exclusive to `meta let`, `E0101`).
   - Mutable, shared, or live `ref` top-level bindings (`var`, `let mut`, `let ^mut`, `let ref`) fail `E0906`; impure initializers fail `E0202`; top-level `?` fails `E0205`.
 
@@ -3524,7 +3520,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
   - Cross-package dependency cycles and cross-directory intra-package cycles fail `E0208`. Modules in the same physical directory (including `<dir>/<dir>.ril` and its siblings) may import each other cyclically, and mutually recursive declarations within a file are allowed.
   - Standard-library modules form a strict acyclic DAG (`std/core` -> core collection/meta modules -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
 - **Default module binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
-- **Visibility hierarchy & local imports (`E0201`)**: `private(scope) < pkg < pub`. Direct reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant` or re-exporting a private `sub` itself); however, a same-file facade may `pub use` `pub` items defined inside a private inline `sub` (such as `sub NoGc { use @no(gc) ... }` + `pub use NoGc::(...)`) without exposing the private `sub` namespace itself. Private `use` declarations may also appear inside function/expression blocks (e.g. `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
+- **Visibility hierarchy & local imports (`E0201`)**: `private(scope) < pkg < pub`. Private items are visible to their defining scope and descendant `sub`s via `Super::`; direct downward reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant` or re-exporting a private `sub` itself), while a same-file facade may `pub use` `pub` items defined inside a private inline `sub` without exposing the `sub` itself. Private `use` declarations may also appear inside function/expression blocks (e.g. `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface consistency (`E0910`)**: Every type, transparent field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`sub`-sealed representations stay file/`sub`-private; `pkg`-sealed representations must be at least `pkg`-accessible).
 - **Declarative resource embedding (`[pub | pkg] use "path.ext" as NAME: str | bytes`)**: Embeds a static asset file at module or `sub` scope as a compile-time and runtime constant (`E0120` inside blocks; `NAME` uses `ScreamingSnakeCase`).
   - Default expression type is `str` or `bytes` (not a singleton literal type), with exact `Len<NAME>` statically known; `: str` validates UTF-8 (`E0815`) and normalizes `\r\n` to `\n`, while `: bytes` preserves raw bytes verbatim.

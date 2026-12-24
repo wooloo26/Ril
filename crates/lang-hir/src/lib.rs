@@ -1290,7 +1290,7 @@ impl Program {
         }
     }
 
-    fn is_same_or_ancestor(&self, ancestor: ScopeId, mut scope: ScopeId) -> bool {
+    pub fn is_same_or_ancestor(&self, ancestor: ScopeId, mut scope: ScopeId) -> bool {
         loop {
             if scope == ancestor {
                 return true;
@@ -1329,7 +1329,7 @@ impl Program {
     }
 
     fn visible(&self, owner: ScopeId, viewer: ScopeId, visibility: Visibility) -> bool {
-        owner == viewer
+        self.is_same_or_ancestor(owner, viewer)
             || visibility == Visibility::Public
             || visibility == Visibility::Package
                 && self.scope(owner).package == self.scope(viewer).package

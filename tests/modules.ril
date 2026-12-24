@@ -454,3 +454,68 @@ sub NoGc {
 }
 pub use NoGc::hidden
 --            ^ E0201
+
+-- @case child_sub_accesses_parent_private_via_super compile-pass unit=lib
+fn secret() -> int { 42 }
+sub Inner {
+    pub fn read() -> int { Super::secret() }
+}
+pub use Inner::read
+
+-- @case sibling_sub_cannot_access_private_item compile-fail E0201 unit=lib
+sub A {
+    fn secret() -> int { 42 }
+}
+sub B {
+    pub fn read() -> int { Super::A::secret() }
+    --                               ^ E0201
+}
+
+-- @case child_sub_cannot_pub_reexport_parent_private compile-fail E0201 unit=lib
+fn secret() -> int { 42 }
+pub sub Inner {
+    pub use Super::secret
+    --             ^ E0201
+}
+
+-- @case child_sub_accesses_parent_sub_sealed_and_mutable_invariant compile-pass stage=type unit=lib
+sub Inner {
+    pub fn read_token(ref t: Super::Token) -> int { t._ }
+    pub fn step(mut c: Super::Cursor) -> () {
+        if c.pos < len(c.data) {
+            c.pos = c.pos + 1
+        }
+    }
+}
+pub use Inner::(read_token, step)
+pub linear type Token(sub int)
+pub type Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
+
+-- @case child_sub_mutable_invariant_violation_rejected compile-fail E0323 stage=type unit=lib
+sub Inner {
+    pub fn break_inv(mut c: Super::Cursor) -> () {
+    --                                           ^ E0323
+        c.pos = -1
+    }
+}
+pub type Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
+
+-- @case parent_cannot_unwrap_child_sub_sealed_type compile-fail E0308 stage=type unit=lib
+pub sub Inner {
+    pub type Secret(sub int)
+}
+pub fn leak(s: Inner::Secret) -> int {
+    s._
+    -- ^ E0308
+}
+
+-- @case sibling_cannot_unwrap_sibling_sub_sealed_type compile-fail E0308 stage=type unit=lib
+pub sub A {
+    pub type Secret(sub int)
+}
+pub sub B {
+    pub fn leak(s: Super::A::Secret) -> int {
+        s._
+        -- ^ E0308
+    }
+}

@@ -6,7 +6,6 @@ use std/core::(
     None,
     SameLen,
     Some,
-    WithinLen,
     len,
 )
 use std/string
@@ -157,30 +156,28 @@ sub NoGc {
 
     -- Returns the current byte offset of `c` (`0 <= pos <= Len<c.data>`).
     pub fn pos(via c: Super::Cursor) -> int |> WithinLen<c.data> {
-        Super::cursor_pos(c)
+        c.pos
     }
 
     -- Sets the byte offset of `c` to `offset` (`0 <= offset <= Len<c.data>`).
     pub fn set_pos(mut c: Super::Cursor, offset |> WithinLen<c.data>) -> () {
-        Super::cursor_set_pos(mut c, offset)
+        c.pos = offset
     }
 
     -- Reports whether `c` has reached or passed the end of its underlying byte buffer.
     pub fn is_eof(via c: Super::Cursor) -> bool {
-        pos(c) >= len(c.data)
+        c.pos >= len(c.data)
     }
 
     -- Returns the number of unread bytes remaining in `c` (`>= 0`).
     pub fn remaining(via c: Super::Cursor) -> int |> Nat {
-        let n = len(c.data)
-        let cur = pos(c)
-        n - cur
+        len(c.data) - c.pos
     }
 
     -- Peeks the byte at `c.pos` without advancing, returning `None` at EOF.
     pub fn peek(via c: Super::Cursor) -> new ?U8 {
         let data = c.data
-        let cur = pos(c)
+        let cur = c.pos
         if cur < len(data) {
             Some(data[cur])
         } else {
@@ -191,10 +188,9 @@ sub NoGc {
     -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
     pub fn peek_at(via c: Super::Cursor, offset |> Nat) -> new ?U8 {
         let data = c.data
-        let cur = pos(c)
         let n = len(data)
-        if offset < n - cur {
-            Some(data[cur + offset])
+        if offset < n - c.pos {
+            Some(data[c.pos + offset])
         } else {
             None
         }
@@ -202,15 +198,15 @@ sub NoGc {
 
     -- Reports whether `c.data` matches `prefix` starting at `c.pos`.
     pub fn peek_matches(via c: Super::Cursor, prefix: bytes) -> bool {
-        matches_at(c.data, pos(c), prefix)
+        matches_at(c.data, c.pos, prefix)
     }
 
     -- Consumes and returns the byte at `c.pos`, advancing `c.pos` by 1 if not at EOF.
     pub fn next(mut c: Super::Cursor) -> new ?U8 {
         let data = c.data
-        let cur = pos(ref c)
+        let cur = c.pos
         if cur < len(data) {
-            set_pos(mut c, cur + 1)
+            c.pos = cur + 1
             Some(data[cur])
         } else {
             None
@@ -220,20 +216,19 @@ sub NoGc {
     -- Advances `c.pos` by `count` bytes (clamped to `len(c.data)`).
     pub fn advance(mut c: Super::Cursor, count |> Nat = 1) -> () {
         let limit = len(c.data)
-        let cur = pos(ref c)
-        if count >= limit - cur {
-            set_pos(mut c, limit)
+        if count >= limit - c.pos {
+            c.pos = limit
         } else {
-            set_pos(mut c, cur + count)
+            c.pos = c.pos + count
         }
     }
 
     -- Consumes `expected` and returns `true` iff `c.pos` currently holds `expected`.
     pub fn eat_byte(mut c: Super::Cursor, expected: int) -> bool {
         let data = c.data
-        let cur = pos(ref c)
+        let cur = c.pos
         if cur < len(data) && data[cur] == expected {
-            set_pos(mut c, cur + 1)
+            c.pos = cur + 1
             true
         } else {
             false
@@ -242,9 +237,8 @@ sub NoGc {
 
     -- Consumes `prefix` and returns `true` iff `c.data` matches `prefix` at `c.pos`.
     pub fn eat(mut c: Super::Cursor, prefix: bytes) -> bool {
-        let cur = pos(ref c)
-        if matches_at(c.data, cur, prefix) {
-            set_pos(mut c, cur + len(prefix))
+        if matches_at(c.data, c.pos, prefix) {
+            c.pos = c.pos + len(prefix)
             true
         } else {
             false
@@ -255,12 +249,12 @@ sub NoGc {
     pub fn skip_until_byte(mut c: Super::Cursor, target: int) -> () {
         let data = c.data
         let n = len(data)
-        recur pos(ref c) as cur
+        recur c.pos as cur
         where 0 <= cur && cur <= n {
             if cur < n && data[cur] != target {
                 recur(cur + 1)
             }
-            set_pos(mut c, cur)
+            c.pos = cur
             ()
         }
     }
@@ -371,14 +365,6 @@ pub fn cursor(data: bytes) -> new Cursor {
 -- Encodes `text` as UTF-8 bytes and returns a new `Bytes::Cursor` positioned at byte `0`.
 pub fn cursor_str(text: str) -> new Cursor {
     Cursor::(.{ data: String::encode_utf8(text) })
-}
-
-pkg fn cursor_pos(via c: Cursor) @no(gc) -> int |> WithinLen<c.data> {
-    c.pos
-}
-
-pkg fn cursor_set_pos(mut c: Cursor, offset |> WithinLen<c.data>) @no(gc) -> () {
-    c.pos = offset
 }
 
 -- Decodes the UTF-8 slice `c.data[start..c.pos]` (or `""` if out of bounds or invalid UTF-8).

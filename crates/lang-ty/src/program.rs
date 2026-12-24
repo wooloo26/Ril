@@ -382,7 +382,7 @@ impl TypedProgram {
         match self.field_visibility(adt.definition, field) {
             RepVisibility::Transparent => true,
             RepVisibility::Package => self.hir.same_package(adt.defining_scope, scope),
-            RepVisibility::Sub => adt.defining_scope == scope,
+            RepVisibility::Sub => self.hir.is_same_or_ancestor(adt.defining_scope, scope),
         }
     }
 
@@ -403,7 +403,7 @@ impl TypedProgram {
                 let visible = match vis {
                     RepVisibility::Transparent => true,
                     RepVisibility::Package => self.hir.same_package(adt.defining_scope, scope),
-                    RepVisibility::Sub => adt.defining_scope == scope,
+                    RepVisibility::Sub => self.hir.is_same_or_ancestor(adt.defining_scope, scope),
                 };
                 if !visible {
                     return false;

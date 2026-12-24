@@ -581,7 +581,9 @@ impl Adt {
             lang_syntax::syntax::RepVisibility::Package => {
                 hir.same_package(self.defining_scope, scope)
             }
-            lang_syntax::syntax::RepVisibility::Sub => self.defining_scope == scope,
+            lang_syntax::syntax::RepVisibility::Sub => {
+                hir.is_same_or_ancestor(self.defining_scope, scope)
+            }
         }
     }
 }

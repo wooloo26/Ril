@@ -629,10 +629,16 @@ impl Checker<'_> {
         false
     }
 
+    pub(crate) fn is_mutable_invariant_adt(&self, def_id: DefinitionId) -> bool {
+        self.adts.mutable_invariant_adts.contains(&def_id)
+            || (!self.adts.nominal_layouts.contains_key(&def_id)
+                && self.has_type_invariants(def_id))
+    }
+
     pub(crate) fn mark_unpacked_if_mutable_inv(&self, env: &mut Env, root_id: DefinitionId) {
         if let Some(ty) = self.bindings.get(&root_id)
             && let Ty::Adt(adt) = self.normalize(ty).erased_base()
-            && self.adts.mutable_invariant_adts.contains(&adt.definition)
+            && self.is_mutable_invariant_adt(adt.definition)
         {
             env.flow.refinements.unpacked.insert(root_id);
         }
@@ -656,7 +662,7 @@ impl Checker<'_> {
         };
         let norm = self.normalize(&ty).erased_base();
         if let Ty::Adt(adt) = norm
-            && self.adts.mutable_invariant_adts.contains(&adt.definition)
+            && self.is_mutable_invariant_adt(adt.definition)
         {
             self.verify_type_invariants_with_msg(
                 env,

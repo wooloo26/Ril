@@ -708,7 +708,7 @@ impl<'a> Checker<'a> {
         match self.field_visibility(adt.definition, field) {
             syntax::RepVisibility::Transparent => true,
             syntax::RepVisibility::Package => self.hir.same_package(adt.defining_scope, scope),
-            syntax::RepVisibility::Sub => adt.defining_scope == scope,
+            syntax::RepVisibility::Sub => self.hir.is_same_or_ancestor(adt.defining_scope, scope),
         }
     }
 
@@ -731,7 +731,9 @@ impl<'a> Checker<'a> {
                     syntax::RepVisibility::Package => {
                         self.hir.same_package(adt.defining_scope, scope)
                     }
-                    syntax::RepVisibility::Sub => adt.defining_scope == scope,
+                    syntax::RepVisibility::Sub => {
+                        self.hir.is_same_or_ancestor(adt.defining_scope, scope)
+                    }
                 };
                 if !visible {
                     return false;
@@ -759,7 +761,9 @@ impl<'a> Checker<'a> {
                         syntax::RepVisibility::Package => {
                             self.hir.same_package(adt.defining_scope, scope)
                         }
-                        syntax::RepVisibility::Sub => adt.defining_scope == scope,
+                        syntax::RepVisibility::Sub => {
+                            self.hir.is_same_or_ancestor(adt.defining_scope, scope)
+                        }
                     };
                     if !visible {
                         return false;
@@ -1571,11 +1575,25 @@ impl<'a> Checker<'a> {
         let Some(stmt) = def.stmt else {
             return false;
         };
-        let has_guards = matches!(
-            &self.ast(def.name.span.file).stmt(stmt).value.kind,
-            syntax::StmtKind::Type(decl) if !decl.guards.is_empty()
-        );
-        has_guards
+        let ast = self.ast(def.name.span.file);
+        let has_ast_invariant = match &ast.stmt(stmt).value.kind {
+            syntax::StmtKind::Type(decl) => {
+                !decl.guards.is_empty()
+                    || matches!(
+                        decl.definition,
+                        syntax::TypeDefinition::Data(ty_id)
+                            if matches!(
+                                ast.ty(ty_id).value,
+                                syntax::Type::Refined(..)
+                                    | syntax::Type::Range { .. }
+                                    | syntax::Type::Literal(_)
+                                    | syntax::Type::TypeSet(_)
+                            )
+                    )
+            }
+            _ => false,
+        };
+        has_ast_invariant
             || self
                 .adts
                 .nominal_layouts
