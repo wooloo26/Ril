@@ -10,6 +10,7 @@ pub const KIND_BOXED: u8 = 7;
 pub const KIND_CLOSURE: u8 = 8;
 pub const KIND_TUPLE: u8 = 9;
 pub const KIND_TAG_N: u8 = 10;
+pub const KIND_STATIC_BYTES: u8 = 11;
 
 /// Header flag bits shared between `lang-rt` and Cranelift inline write barriers:
 /// - Bit 0 (`0x01`): Major GC flip-bit mark parity.

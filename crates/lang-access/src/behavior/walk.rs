@@ -761,6 +761,7 @@ impl<'a> Collector<'a> {
                 StmtKind::Type(_)
                 | StmtKind::Effect { .. }
                 | StmtKind::EffectAlias { .. }
+                | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
                 | StmtKind::Resource(_)
                 | StmtKind::Error => {}
@@ -2227,6 +2228,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
         | StmtKind::Type(_)
         | StmtKind::Effect { .. }
         | StmtKind::EffectAlias { .. }
+        | StmtKind::ModuleForbids(_)
         | StmtKind::Import(_)
         | StmtKind::Resource(_)
         | StmtKind::Error => false,

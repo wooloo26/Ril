@@ -55,12 +55,39 @@ fn at_close(close: ?str) @Parser -> bool {
     }
 }
 
+fn check_module_forbid_order(
+    stmt: StmtId,
+    start: Span,
+    saw_module_decl: bool,
+) @Parser -> new !<bool, Diagnostic> {
+    match Parser::stmt(stmt).value.kind {
+        StmtKind::Import(_) | StmtKind::Error -> Ok(saw_module_decl)
+        StmtKind::ModuleForbids(_) -> {
+            if !saw_module_decl {
+                return Ok(false)
+            }
+            let diag = Diag::error(
+                Code::E0120,
+                start,
+                "file-level '@no(...)' must appear before module declarations",
+            )
+            if !Parser::recover() {
+                return Err(diag)
+            }
+            Parser::push_diag(diag)
+            Ok(true)
+        }
+        _ -> Ok(true)
+    }
+}
+
 -- Parses a sequence of statements until `close`, `Eof`, or block-level `where`.
 pkg fn parse_sequence(
     close: ?str,
     context: DeclContext,
 ) @Parser -> new !<[]StmtId, Diagnostic> {
     let mut items: []StmtId = []
+    var saw_module_decl = false
     let _ = State::separators()
     recur @diverge {
         let stop = State::at_kind(Kind::Eof) || at_close(close) ||
@@ -73,6 +100,9 @@ pkg fn parse_sequence(
         let delimiter_depth = Parser::delimiters_len()
         match parse_statement_nested(context) {
             Ok(stmt) -> {
+                if context == DeclContext::Module {
+                    saw_module_decl = check_module_forbid_order(stmt, start, saw_module_decl)?
+                }
                 Array::push(mut items, stmt)
                 let had_sep = State::separators()
                 let at_stop = State::at_kind(Kind::Eof) || at_close(close)
@@ -303,6 +333,44 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         }
         cur_t == "eff" -> Decl::parse_effect()?
         is_decl_block -> Decl::parse_decl_block()?
+        cur_t == "@" &&
+            match State::peek_token(1) {
+                Some(t) ->
+                    t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                        Token::token_text(Parser::source(), t) == "no"
+                None -> false
+            } -> {
+            if context != DeclContext::Module {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "file-level '@no(...)' is only allowed at module top level",
+                ))
+            }
+            if visibility != Visibility::Private || is_meta {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "visibility and meta modifiers cannot be applied to file-level '@no(...)'",
+                ))
+            }
+            let mut forbids: []Path = []
+            recur @diverge {
+                let at_span = State::bump_span()
+                Decl::parse_no_clause(at_span, mut forbids)?
+                let more = State::is_text("@") &&
+                    match State::peek_token(1) {
+                        Some(t) ->
+                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                                Token::token_text(Parser::source(), t) == "no"
+                        None -> false
+                    }
+                if more {
+                    recur()
+                }
+            }
+            StmtKind::ModuleForbids(forbids)
+        }
         cur_t == "use" -> {
             let is_res = match State::peek_token(1) {
                 Some(t) ->
@@ -352,6 +420,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let forbids_attrs = match kind {
         | StmtKind::Binding(_)
         | StmtKind::Import(_)
+        | StmtKind::ModuleForbids(_)
         | StmtKind::Resource(_)
         | StmtKind::Defer(_)
         | StmtKind::EffectAlias(..) -> true

@@ -124,7 +124,7 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
-    pub(super) fn entails_direct(&self, pred: &ProofPred<Atom<R>>) -> bool {
+    pub fn entails_direct(&self, pred: &ProofPred<Atom<R>>) -> bool {
         if self.unsat {
             return true;
         }

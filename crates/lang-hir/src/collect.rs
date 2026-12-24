@@ -489,7 +489,8 @@ impl Program {
                 StmtKind::Resource(decl) => {
                     self.register(scope, decl.name.clone(), DefinitionKind::Constant, id, vis)
                 }
-                StmtKind::Defer(_)
+                StmtKind::ModuleForbids(_)
+                | StmtKind::Defer(_)
                 | StmtKind::With(_)
                 | StmtKind::WithExpr { .. }
                 | StmtKind::Expr(_)

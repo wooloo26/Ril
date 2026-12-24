@@ -45,9 +45,40 @@ impl Checker<'_> {
         self.generic_env(&mut env, &function.generics);
         let mut call_val = self.callable(&mut env, &function.signature, true);
         let is_eff_op = self.hir.operation_effect(id).is_some();
-        // Inherit `@no(...)` contracts monotonically from enclosing `sub Name @no(...)` scopes
-        // for runtime functions (skipping `meta fn` and `eff` operation declarations).
+        // Inherit `@no(...)` contracts monotonically from file-level `@no(...)` headers and
+        // enclosing `sub Name @no(...)` scopes for runtime functions (skipping `meta fn` and `eff` ops).
         if !function.is_meta && !is_eff_op {
+            let file_id = def.name.span.file;
+            let file_scope = self.hir.module_scope(file_id);
+            let file_forbids: Vec<_> = self
+                .ast(file_id)
+                .items
+                .iter()
+                .filter_map(|&sid| match &self.ast(file_id).stmt(sid).value.kind {
+                    StmtKind::ModuleForbids(forbids) if !forbids.is_empty() => {
+                        Some(forbids.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for forbids in file_forbids {
+                let mut mod_env = Env::new(file_id, file_scope);
+                let (frow, fbs, fall) =
+                    self.expand_effect_paths(&mut mod_env, &forbids, true, true);
+                if fall.is_some() {
+                    call_val.forbid_all_effects = true;
+                }
+                for (b, _) in fbs {
+                    if !call_val.forbid_behaviors.contains(&b) {
+                        call_val.forbid_behaviors.push(b);
+                    }
+                }
+                for eff in frow.concrete {
+                    if !call_val.forbid_effects.contains(&eff) {
+                        call_val.forbid_effects.push(eff);
+                    }
+                }
+            }
             let sub_chain = self.hir.enclosing_sub_stmts(def.scope);
             for (decl_scope, sub_file, sub_stmt) in sub_chain {
                 let forbids = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
@@ -231,8 +262,29 @@ impl Checker<'_> {
                 .options
                 .retain(|p, _| !self.locals.live.contains(&p.root));
             local.flow.refinements.dbm.forget_matching(|a| match a {
-                crate::dbm::Atom::Val(p) | crate::dbm::Atom::Len(p) => {
-                    self.locals.live.contains(&p.root)
+                crate::dbm::Atom::Val(p) => self.locals.live.contains(&p.root),
+                crate::dbm::Atom::Len(p) => {
+                    if !self.locals.live.contains(&p.root) {
+                        return false;
+                    }
+                    // Preserve immutable length facts of fixed-size `Sys::Buffer<T>` and
+                    // unaliased read-only `ref` parameters across `where` helper scopes.
+                    if p.path.is_empty() {
+                        let is_sys_buf = self.bindings.get(&p.root).is_some_and(|ty| {
+                            matches!(
+                                self.normalize(ty).erased_base(),
+                                Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition)
+                            )
+                        });
+                        let is_unaliased_ref = self.locals.confined_locals.contains(&p.root)
+                            && self.locals.shared_live.is_empty();
+                        if (is_sys_buf || is_unaliased_ref)
+                            && self.hir.definition(p.root).stmt.is_none()
+                        {
+                            return false;
+                        }
+                    }
+                    true
                 }
                 _ => false,
             });
@@ -1272,7 +1324,7 @@ impl Checker<'_> {
                 return self.expr(env, *desugared, answer.as_ref());
             }
             StmtKind::Resource(decl) => self.check_resource_stmt(decl),
-            StmtKind::Import(_) | StmtKind::Error => {}
+            StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Error => {}
         }
         Ty::Unit
     }

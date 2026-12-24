@@ -31,6 +31,7 @@ impl Parser<'_> {
         context: Context,
     ) -> Result<Vec<StmtId>> {
         let mut items = Vec::new();
+        let mut saw_module_decl = false;
         self.separators();
         while self.current().kind != Kind::Eof
             && !close.is_some_and(|close| self.is(close))
@@ -41,6 +42,28 @@ impl Parser<'_> {
             let delimiter_depth = self.delimiters.len();
             match self.nested(|p| p.statement(context)) {
                 Ok(stmt) => {
+                    if context == Context::Module {
+                        match &self.ast.stmt(stmt).value.kind {
+                            StmtKind::Import(_) => {}
+                            StmtKind::ModuleForbids(_) => {
+                                if saw_module_decl {
+                                    let diag = self.error(
+                                        Code::E0120,
+                                        start,
+                                        "file-level '@no(...)' must appear before module declarations",
+                                    );
+                                    if !self.recover {
+                                        return Err(diag);
+                                    }
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                            StmtKind::Error => {}
+                            _ => {
+                                saw_module_decl = true;
+                            }
+                        }
+                    }
                     items.push(stmt);
                     if !self.separators()
                         && self.current().kind != Kind::Eof
@@ -277,6 +300,41 @@ impl Parser<'_> {
             }
             "eff" => self.effect()?,
             "decl" if is_decl_block => self.decl_block()?,
+            "@" if self.peek_token(1).is_some_and(|t| {
+                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) && t.text(self.file) == "no"
+            }) =>
+            {
+                if context != Context::Module {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "file-level '@no(...)' is only allowed at module top level",
+                    ));
+                }
+                if visibility != Visibility::Private || meta {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "visibility and meta modifiers cannot be applied to file-level '@no(...)'",
+                    ));
+                }
+                let mut forbids = Vec::new();
+                loop {
+                    let at_span = self.bump().span;
+                    self.parse_no_clause(at_span, &mut forbids)?;
+                    if self.is("@")
+                        && self.peek_token(1).is_some_and(|t| {
+                            t.tight_left
+                                && t.kind == Kind::Ident(IdentKind::Value)
+                                && t.text(self.file) == "no"
+                        })
+                    {
+                        continue;
+                    }
+                    break;
+                }
+                StmtKind::ModuleForbids(forbids)
+            }
             "use" => {
                 let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
                 if matches!(
@@ -334,6 +392,7 @@ impl Parser<'_> {
                 kind,
                 StmtKind::Binding(_)
                     | StmtKind::Import(_)
+                    | StmtKind::ModuleForbids(_)
                     | StmtKind::Resource(_)
                     | StmtKind::Defer(_)
                     | StmtKind::EffectAlias { .. }

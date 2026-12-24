@@ -565,6 +565,7 @@ impl Walk<'_> {
                         | StmtKind::EffectAlias { .. }
                         | StmtKind::Sub { .. }
                         | StmtKind::Decl { .. }
+                        | StmtKind::ModuleForbids(_)
                         | StmtKind::Import(_)
                         | StmtKind::Resource(_)
                         | StmtKind::Error => {}

@@ -592,6 +592,7 @@ pub enum StmtKind {
         target_span: Span,
         items: Vec<StmtId>,
     },
+    ModuleForbids(Vec<Path>),
     Import(Import),
     Resource(ResourceDecl),
     Binding(Box<Binding>),

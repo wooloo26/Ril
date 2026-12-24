@@ -677,7 +677,10 @@ fn walk_stmt(
                 );
             }
         }
-        StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
+        StmtKind::ModuleForbids(_)
+        | StmtKind::Import(_)
+        | StmtKind::Resource(_)
+        | StmtKind::Error => {}
     }
 }
 

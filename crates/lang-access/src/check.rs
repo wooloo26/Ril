@@ -887,25 +887,35 @@ fn analyze_with_mode_inner(
         };
         let mut diag = Diagnostic::error(code, violation.span, violation.message.clone());
         let label_name = violation.behavior.as_str();
-        if let Some(step) = violation.witness.first() {
-            let detail = match (&step.call, step.cause, &step.detail) {
+        let format_step = |step: &crate::behavior::WitnessStep, prefix: &str| -> String {
+            match (&step.call, step.cause, &step.detail) {
                 (Some(call), Some(cause), _) => {
-                    format!(
-                        "`@{label_name}` originates via `{call}` ({})",
-                        cause.as_str()
-                    )
+                    format!("`@{label_name}` {prefix} via `{call}` ({})", cause.as_str())
                 }
-                (Some(call), None, _) => format!("`@{label_name}` originates via `{call}`"),
+                (Some(call), None, _) => format!("`@{label_name}` {prefix} via `{call}`"),
                 (None, Some(cause), Some(d)) => {
-                    format!("`@{label_name}` originates here ({}: {d})", cause.as_str())
+                    format!("`@{label_name}` {prefix} here ({}: {d})", cause.as_str())
                 }
                 (None, Some(cause), None) => {
-                    format!("`@{label_name}` originates here ({})", cause.as_str())
+                    format!("`@{label_name}` {prefix} here ({})", cause.as_str())
                 }
-                (None, None, Some(d)) => format!("`@{label_name}` originates here ({d})"),
-                (None, None, None) => format!("`@{label_name}` originates here"),
-            };
+                (None, None, Some(d)) => format!("`@{label_name}` {prefix} here ({d})"),
+                (None, None, None) => format!("`@{label_name}` {prefix} here"),
+            }
+        };
+        if let Some(step) = violation.witness.first() {
+            let detail = format_step(step, "originates");
             if let Some(at) = step.at {
+                diag = diag.with_label(at, detail);
+            } else {
+                diag = diag.with_note(detail);
+            }
+        }
+        if violation.witness.len() > 1
+            && let Some(root) = violation.witness.last()
+        {
+            let detail = format_step(root, "root cause");
+            if let Some(at) = root.at {
                 diag = diag.with_label(at, detail);
             } else {
                 diag = diag.with_note(detail);

@@ -317,7 +317,7 @@ pub(super) fn walk_stmt(
                 walk_stmt(ctx, env, item, is_module_level, nesting);
             }
         }
-        StmtKind::Error => {}
+        StmtKind::ModuleForbids(_) | StmtKind::Error => {}
     }
 }
 

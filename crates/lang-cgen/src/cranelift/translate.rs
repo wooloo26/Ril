@@ -1979,26 +1979,24 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 self.handle(builder, "lrt_f64_literal", &[rt, bits])
             }
             Instruction::StaticText(blob_id) | Instruction::StaticBytes(blob_id) => {
-                let name = match instruction {
-                    Instruction::StaticText(_) => "lrt_static_string",
-                    _ => "lrt_static_bytes",
-                };
                 let (id, byte_len) = self
                     .rodata_ids
                     .get(*blob_id)
                     .copied()
                     .ok_or_else(|| diagnostic(format!("invalid rodata blob id {blob_id}")))?;
+                if self.use_nogc {
+                    return self.emit_nogc_static_bytes(builder, id, byte_len);
+                }
+                let name = match instruction {
+                    Instruction::StaticText(_) => "lrt_static_string",
+                    _ => "lrt_static_bytes",
+                };
                 let global = self.module.declare_data_in_func(id, builder.func);
                 let addr = builder.ins().symbol_value(types::I64, global);
                 let len = number(builder, byte_len)?;
                 self.handle(builder, name, &[rt, addr, len])
             }
             Instruction::Integer(data) | Instruction::Text(data) | Instruction::Bytes(data) => {
-                let name = match instruction {
-                    Instruction::Integer(_) => "lrt_int_literal",
-                    Instruction::Text(_) => "lrt_string",
-                    _ => "lrt_bytes",
-                };
                 let id = if let Some(&cached) = self.data_pool.get(data) {
                     cached
                 } else {
@@ -2018,11 +2016,47 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     self.data_pool.insert(data.clone(), id);
                     id
                 };
+                if self.use_nogc && !matches!(instruction, Instruction::Integer(_)) {
+                    return self.emit_nogc_static_bytes(builder, id, data.len());
+                }
+                let name = match instruction {
+                    Instruction::Integer(_) => "lrt_int_literal",
+                    Instruction::Text(_) => "lrt_string",
+                    _ => "lrt_bytes",
+                };
                 let global = self.module.declare_data_in_func(id, builder.func);
                 let addr = builder.ins().symbol_value(types::I64, global);
                 let len = number(builder, data.len())?;
                 self.handle(builder, name, &[rt, addr, len])
             }
         }
+    }
+
+    fn emit_nogc_static_bytes(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        data_id: cranelift_module::DataId,
+        byte_len: usize,
+    ) -> Result<Value> {
+        let desc_id = self
+            .module
+            .declare_anonymous_data(true, false)
+            .map_err(diagnostic)?;
+        let mut desc = DataDescription::new();
+        desc.set_align(8);
+        let mut buf = [0u8; 32];
+        // NogcHeader: next=0 (0..8), kind=KIND_STATIC_BYTES (8), flags=FLAG_NON_GC (9)
+        buf[8] = lang_abi::heap::KIND_STATIC_BYTES;
+        buf[9] = lang_abi::heap::FLAG_NON_GC;
+        // len at offset 24..32
+        buf[24..32].copy_from_slice(&(byte_len as u64).to_ne_bytes());
+        desc.define(Box::new(buf));
+        let data_gv = self.module.declare_data_in_data(data_id, &mut desc);
+        desc.write_data_addr(16, data_gv, 0);
+        self.module
+            .define_data(desc_id, &desc)
+            .map_err(diagnostic)?;
+        let desc_gv = self.module.declare_data_in_func(desc_id, builder.func);
+        Ok(builder.ins().symbol_value(types::I64, desc_gv))
     }
 }

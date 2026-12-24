@@ -5,6 +5,7 @@
 //! the single source of truth. `lang-rt` verifies every offset and symbol at compile
 //! time and in unit tests.
 
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 pub mod ctl;

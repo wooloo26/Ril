@@ -1,0 +1,388 @@
+//! Thin OS/libc abstraction layer so `lang-rt-nogc` compiles as `#![no_std]` for standalone
+//! `liblrt_nogc.a` archives (avoiding linking Rust `std`, shrinking binaries from ~2.9 MB to ~25 KB)
+//! while continuing to work seamlessly inside `std` host builds (JIT & Windows).
+
+#[cfg(all(feature = "no-std", unix))]
+#[allow(unsafe_code, reason = "direct libc bindings for zero-std nogc runtime")]
+mod imp {
+    use core::alloc::Layout;
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+
+    #[cfg(target_os = "macos")]
+    const CLOCK_MONOTONIC: i32 = 6;
+    #[cfg(not(target_os = "macos"))]
+    const CLOCK_MONOTONIC: i32 = 1;
+
+    unsafe extern "C" {
+        fn malloc(size: usize) -> *mut c_void;
+        fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
+        fn free(ptr: *mut c_void);
+        fn exit(code: i32) -> !;
+        fn abort() -> !;
+        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+        fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> i32;
+        #[cfg(target_os = "macos")]
+        fn __error() -> *mut i32;
+        #[cfg(not(target_os = "macos"))]
+        fn __errno_location() -> *mut i32;
+        fn round(x: f64) -> f64;
+        fn pow(x: f64, y: f64) -> f64;
+        fn exp(x: f64) -> f64;
+        fn log(x: f64) -> f64;
+        fn sin(x: f64) -> f64;
+        fn cos(x: f64) -> f64;
+        fn tan(x: f64) -> f64;
+        fn atan2(y: f64, x: f64) -> f64;
+    }
+
+    pub(crate) unsafe fn alloc(layout: Layout) -> *mut u8 {
+        // SAFETY: 64-bit Unix `malloc` returns >= 8-byte aligned storage.
+        unsafe { malloc(layout.size().max(1)).cast::<u8>() }
+    }
+
+    pub(crate) unsafe fn dealloc(ptr: *mut u8, _layout: Layout) {
+        // SAFETY: `ptr` was allocated by `alloc`/`realloc`.
+        unsafe { free(ptr.cast::<c_void>()) }
+    }
+
+    pub(crate) unsafe fn realloc_mem(ptr: *mut u8, _old: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `ptr` is null or allocated by `alloc`/`realloc`.
+        unsafe { realloc(ptr.cast::<c_void>(), new_size.max(1)).cast::<u8>() }
+    }
+
+    pub(crate) fn os_exit(code: i32) -> ! {
+        // SAFETY: process termination syscall.
+        unsafe { exit(code) }
+    }
+
+    pub fn os_abort() -> ! {
+        // SAFETY: process abort syscall.
+        unsafe { abort() }
+    }
+
+    pub(crate) fn last_os_error(fallback: i32) -> i32 {
+        #[cfg(target_os = "macos")]
+        // SAFETY: thread-local errno pointer from libc.
+        let ptr = unsafe { __error() };
+        #[cfg(not(target_os = "macos"))]
+        // SAFETY: thread-local errno pointer from libc.
+        let ptr = unsafe { __errno_location() };
+        if ptr.is_null() {
+            fallback
+        } else {
+            // SAFETY: non-null errno pointer.
+            unsafe { *ptr }
+        }
+    }
+
+    pub(crate) fn write_fd(fd: i32, data: &[u8]) -> Result<usize, i32> {
+        // SAFETY: `data` is readable for `data.len()` bytes.
+        let n = unsafe { write(fd, data.as_ptr(), data.len()) };
+        if n < 0 {
+            Err(last_os_error(5))
+        } else {
+            Ok(n as usize)
+        }
+    }
+
+    pub(crate) fn read_fd(fd: i32, data: &mut [u8]) -> Result<usize, i32> {
+        // SAFETY: `data` is writable for `data.len()` bytes.
+        let n = unsafe { read(fd, data.as_mut_ptr(), data.len()) };
+        if n < 0 {
+            Err(last_os_error(5))
+        } else {
+            Ok(n as usize)
+        }
+    }
+
+    pub(crate) fn write_stderr_all(mut data: &[u8]) {
+        while !data.is_empty() {
+            match write_fd(2, data) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => data = &data[n..],
+            }
+        }
+    }
+
+    pub(crate) fn monotonic_now_ns() -> u128 {
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid stack `timespec`.
+        let rc = unsafe { clock_gettime(CLOCK_MONOTONIC, &raw mut ts) };
+        if rc != 0 || ts.tv_sec < 0 {
+            return 0;
+        }
+        (ts.tv_sec as u128) * 1_000_000_000u128 + (ts.tv_nsec.max(0) as u128)
+    }
+
+    pub(crate) fn sleep_ms(ms: u64) {
+        let req = Timespec {
+            tv_sec: (ms / 1000) as i64,
+            tv_nsec: ((ms % 1000) * 1_000_000) as i64,
+        };
+        // SAFETY: `req` is a valid `timespec`.
+        unsafe {
+            let _ = nanosleep(&raw const req, core::ptr::null_mut());
+        }
+    }
+
+    pub(crate) fn math_round(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { round(x) }
+    }
+    pub(crate) fn math_pow(x: f64, y: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { pow(x, y) }
+    }
+    pub(crate) fn math_exp(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { exp(x) }
+    }
+    pub(crate) fn math_ln(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { log(x) }
+    }
+    pub(crate) fn math_sin(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { sin(x) }
+    }
+    pub(crate) fn math_cos(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { cos(x) }
+    }
+    pub(crate) fn math_tan(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { tan(x) }
+    }
+    pub(crate) fn math_atan2(y: f64, x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { atan2(y, x) }
+    }
+}
+
+#[cfg(not(all(feature = "no-std", unix)))]
+#[cfg_attr(not(feature = "c-abi"), allow(dead_code))]
+#[allow(
+    unsafe_code,
+    reason = "std-backed OS bindings for host JIT and Windows"
+)]
+mod imp {
+    use core::alloc::Layout;
+    use std::io::{Read as _, Write as _};
+
+    pub(crate) unsafe fn alloc(layout: Layout) -> *mut u8 {
+        // SAFETY: delegated to global allocator.
+        unsafe { std::alloc::alloc(layout) }
+    }
+
+    pub(crate) unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        // SAFETY: delegated to global allocator.
+        unsafe { std::alloc::dealloc(ptr, layout) }
+    }
+
+    pub(crate) unsafe fn realloc_mem(ptr: *mut u8, old: Layout, new_size: usize) -> *mut u8 {
+        if ptr.is_null() {
+            let Ok(new_layout) = Layout::from_size_align(new_size.max(1), old.align()) else {
+                return core::ptr::null_mut();
+            };
+            // SAFETY: delegated to global allocator.
+            return unsafe { std::alloc::alloc(new_layout) };
+        }
+        // SAFETY: delegated to global allocator.
+        unsafe { std::alloc::realloc(ptr, old, new_size.max(1)) }
+    }
+
+    pub(crate) fn os_exit(code: i32) -> ! {
+        std::process::exit(code)
+    }
+
+    pub fn os_abort() -> ! {
+        std::process::abort()
+    }
+
+    pub(crate) fn last_os_error(fallback: i32) -> i32 {
+        std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(fallback)
+    }
+
+    #[cfg(unix)]
+    unsafe extern "C" {
+        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+    }
+
+    pub(crate) fn write_fd(fd: i32, data: &[u8]) -> Result<usize, i32> {
+        let res = match fd {
+            1 => {
+                let r = std::io::stdout().write(data);
+                let _ = std::io::stdout().flush();
+                r
+            }
+            2 => {
+                let r = std::io::stderr().write(data);
+                let _ = std::io::stderr().flush();
+                r
+            }
+            #[cfg(unix)]
+            n if n >= 3 => {
+                // SAFETY: `data` is valid for `data.len()` bytes.
+                let w = unsafe { write(n, data.as_ptr(), data.len()) };
+                if w < 0 {
+                    return Err(last_os_error(5));
+                }
+                return Ok(w as usize);
+            }
+            _ => return Err(9),
+        };
+        res.map_err(|e| e.raw_os_error().unwrap_or(5))
+    }
+
+    pub(crate) fn read_fd(fd: i32, data: &mut [u8]) -> Result<usize, i32> {
+        let res = match fd {
+            0 => std::io::stdin().read(data),
+            #[cfg(unix)]
+            n if n >= 3 => {
+                // SAFETY: `data` is writable for `data.len()` bytes.
+                let r = unsafe { read(n, data.as_mut_ptr(), data.len()) };
+                if r < 0 {
+                    return Err(last_os_error(5));
+                }
+                return Ok(r as usize);
+            }
+            _ => return Err(9),
+        };
+        res.map_err(|e| e.raw_os_error().unwrap_or(5))
+    }
+
+    pub(crate) fn write_stderr_all(data: &[u8]) {
+        let _ = std::io::stderr().write_all(data);
+    }
+
+    pub(crate) fn monotonic_now_ns() -> u128 {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        ORIGIN
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos()
+    }
+
+    pub(crate) fn sleep_ms(ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    pub(crate) fn math_round(x: f64) -> f64 {
+        x.round()
+    }
+    pub(crate) fn math_pow(x: f64, y: f64) -> f64 {
+        x.powf(y)
+    }
+    pub(crate) fn math_exp(x: f64) -> f64 {
+        x.exp()
+    }
+    pub(crate) fn math_ln(x: f64) -> f64 {
+        x.ln()
+    }
+    pub(crate) fn math_sin(x: f64) -> f64 {
+        x.sin()
+    }
+    pub(crate) fn math_cos(x: f64) -> f64 {
+        x.cos()
+    }
+    pub(crate) fn math_tan(x: f64) -> f64 {
+        x.tan()
+    }
+    pub(crate) fn math_atan2(y: f64, x: f64) -> f64 {
+        y.atan2(x)
+    }
+}
+
+pub use imp::os_abort;
+#[cfg_attr(not(feature = "c-abi"), allow(dead_code, unused_imports))]
+pub(crate) use imp::{
+    alloc, dealloc, last_os_error, math_atan2, math_cos, math_exp, math_ln, math_pow, math_round,
+    math_sin, math_tan, monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms, write_fd,
+    write_stderr_all,
+};
+
+/// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.
+#[cfg_attr(not(feature = "c-abi"), allow(dead_code))]
+pub(crate) fn heapsort_by<T, F>(slice: &mut [T], mut cmp: F)
+where
+    F: FnMut(&T, &T) -> core::cmp::Ordering,
+{
+    let n = slice.len();
+    if n < 2 {
+        return;
+    }
+    let mut start = n / 2;
+    while start > 0 {
+        start -= 1;
+        sift_down(slice, start, n, &mut cmp);
+    }
+    let mut end = n;
+    while end > 1 {
+        end -= 1;
+        slice.swap(0, end);
+        sift_down(slice, 0, end, &mut cmp);
+    }
+}
+
+#[cfg_attr(not(feature = "c-abi"), allow(dead_code))]
+fn sift_down<T, F>(slice: &mut [T], mut root: usize, end: usize, cmp: &mut F)
+where
+    F: FnMut(&T, &T) -> core::cmp::Ordering,
+{
+    loop {
+        let left = root * 2 + 1;
+        if left >= end {
+            break;
+        }
+        let right = left + 1;
+        let mut swap = root;
+        if let (Some(a), Some(b)) = (slice.get(swap), slice.get(left))
+            && cmp(a, b) == core::cmp::Ordering::Less
+        {
+            swap = left;
+        }
+        if right < end
+            && let (Some(a), Some(b)) = (slice.get(swap), slice.get(right))
+            && cmp(a, b) == core::cmp::Ordering::Less
+        {
+            swap = right;
+        }
+        if swap == root {
+            break;
+        }
+        slice.swap(root, swap);
+        root = swap;
+    }
+}
+
+/// Formats `u64` as lowercase hexadecimal into a fixed 16-byte stack buffer (zero `core::fmt` pull-in).
+#[cfg_attr(not(feature = "c-abi"), allow(dead_code))]
+pub(crate) fn fmt_hex_u64(mut val: u64, out: &mut [u8; 16]) -> &[u8] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut i = 16usize;
+    loop {
+        i -= 1;
+        if let (Some(slot), Some(&ch)) = (out.get_mut(i), HEX.get((val & 0xF) as usize)) {
+            *slot = ch;
+        }
+        val >>= 4;
+        if val == 0 {
+            break;
+        }
+    }
+    out.get(i..).unwrap_or(&[])
+}

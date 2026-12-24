@@ -1136,3 +1136,136 @@ fn main() @io @no(Eff::Runtime) -> () {
     assert_eq!(output.stdout, b"33268\n");
     Ok(())
 }
+
+#[test]
+fn file_level_no_gc_proof_bridges_and_nostd_tiny_binary() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+@no(gc)
+
+meta let STEP: int = 2
+
+fn check_prefix(ref buf: Sys::Buffer<U8>, n |> U62, pos |> 0..n) -> bool
+where n <= len(buf) {
+    let needle = bytes"RI"
+    let m = len(needle)
+    if n - pos < m {
+        return false
+    }
+    -- Relational SmallInt proof: `j <= n - (m - i)` with `n <= U62` proves `j + 1 <= U62`
+    recur 0..m as i, pos as j |> U62
+    where j <= n - (m - i) {
+        if buf[j] != needle[i] {
+            return false
+        }
+        recur(i + 1, j + 1)
+    } else {
+        true
+    }
+}
+
+fn pick_code(flag: bool, a |> U8, b |> I8) -> int {
+    -- `if` joins `U8` (0..=255) and `I8` (-128..=127) cleanly to `-128..=255` + meta let STEP
+    let v = if flag { a } else { b }
+    v + STEP
+}
+
+fn main() @io -> () {
+    let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 0)
+    defer Sys::Buf::free(buf)
+    buf[0] = 'R'
+    buf[1] = 'I'
+    let matched = check_prefix(ref buf, 4, 0)
+    let code = pick_code(matched, 40, -10)
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    if in(code, 0..=4294967295) {
+        let n = Sys::Fmt::write_u32(mut out, code)
+        if n > 0 {
+            let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+        }
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.runtime = RuntimeProfile::NoGc;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp.path().join(format!(
+        "file_level_nogc_tiny{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "binary failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    assert_eq!(output.stdout, b"42\n");
+    if cfg!(target_os = "linux") {
+        let size = std::fs::metadata(&exe)
+            .map_err(|err| err.to_string())?
+            .len();
+        assert!(
+            size < 256 * 1024,
+            "no_std nogc binary with static bytes should be tiny (< 256 KiB), got {size} bytes"
+        );
+        let nm = Command::new("nm")
+            .arg(&exe)
+            .output()
+            .map_err(|err| format!("nm failed: {err}"))?;
+        if nm.status.success() {
+            let syms = String::from_utf8_lossy(&nm.stdout);
+            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(!syms.contains("lrt_create"));
+        }
+    }
+
+    // Verify file-level `@no(gc)` rejects GC allocation inside a GC-mode package too.
+    let bad_gc = r#"
+@no(gc)
+
+fn oops(x: int) -> new []int {
+    [x]
+}
+"#;
+    let mut gc_pkg = VirtualPackage::new(Unit::Lib);
+    gc_pkg.insert(gc_pkg.entry.clone(), bad_gc.as_bytes().to_vec());
+    let diags = Driver
+        .check(&gc_pkg, lang_pkg::Stage::Access)
+        .result
+        .diagnostics;
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "expected E0628, got: {diags:#?}"
+    );
+
+    // Verify misplaced file-level `@no(gc)` after a declaration fails E0120.
+    let bad_pos = r#"
+fn ok() -> int { 1 }
+@no(gc)
+"#;
+    let mut pos_pkg = VirtualPackage::new(Unit::Lib);
+    pos_pkg.insert(pos_pkg.entry.clone(), bad_pos.as_bytes().to_vec());
+    let pos_diags = Driver
+        .check(&pos_pkg, lang_pkg::Stage::Parse)
+        .result
+        .diagnostics;
+    assert!(
+        pos_diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0120)),
+        "expected E0120, got: {pos_diags:#?}"
+    );
+    Ok(())
+}

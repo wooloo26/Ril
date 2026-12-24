@@ -19,7 +19,7 @@ pub(crate) struct RangeBounds {
 }
 
 impl Checker<'_> {
-    pub(super) fn lower_expr_to_lin(
+    pub(crate) fn lower_expr_to_lin(
         &self,
         dctx: DbmCtx<'_>,
         dbm: &Dbm,

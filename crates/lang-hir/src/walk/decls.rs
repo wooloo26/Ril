@@ -157,6 +157,11 @@ impl Walk<'_> {
                 }
                 self.frames.pop();
             }
+            StmtKind::ModuleForbids(forbids) => {
+                for forbid in forbids {
+                    self.resolve_effect_atom(forbid, true, true);
+                }
+            }
             StmtKind::Sub {
                 name,
                 forbids,

@@ -202,6 +202,7 @@ impl TypedProgram {
                 | StmtKind::Type(_)
                 | StmtKind::Effect { .. }
                 | StmtKind::EffectAlias { .. }
+                | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
                 | StmtKind::Resource(_)
                 | StmtKind::Error => {}
@@ -482,6 +483,7 @@ impl TypedProgram {
                 | StmtKind::Type(_)
                 | StmtKind::Effect { .. }
                 | StmtKind::EffectAlias { .. }
+                | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
                 | StmtKind::Resource(_)
                 | StmtKind::Error => {}

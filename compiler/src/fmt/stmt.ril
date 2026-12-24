@@ -297,6 +297,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
         StmtKind::Sub(name, forbids, items) -> Decl::print_sub(vis, name, forbids, items, stmt_span)
         StmtKind::Decl(name, target, _, items) ->
             Decl::print_decl(vis, name, target, items, stmt_span)
+        StmtKind::ModuleForbids(forbids) -> Ty::print_forbids(forbids)
         StmtKind::Import(imp) -> print_import(vis, imp, stmt_span)
         StmtKind::Resource(res) -> print_resource(vis, res)
         StmtKind::Binding(binding) -> print_binding(vis, binding)

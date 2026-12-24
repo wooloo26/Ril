@@ -570,6 +570,10 @@ impl AstHasher {
                 self.hash_paths(ast, forbids);
                 self.hash_stmts(ast, items);
             }
+            StmtKind::ModuleForbids(forbids) => {
+                self.mix(15);
+                self.hash_paths(ast, forbids);
+            }
             StmtKind::Import(imp) => {
                 self.mix(5);
                 match &imp.file {

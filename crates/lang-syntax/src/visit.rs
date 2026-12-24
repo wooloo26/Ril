@@ -215,6 +215,11 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
         } => {
             v.visit_stmt_list(ast, items);
         }
+        StmtKind::ModuleForbids(forbids) => {
+            for forbid in forbids {
+                v.visit_path(ast, forbid);
+            }
+        }
         StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
         StmtKind::Binding(binding) => v.visit_binding(ast, binding),
         StmtKind::Defer(expr) => v.visit_expr(ast, *expr),

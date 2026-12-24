@@ -10,12 +10,14 @@ name = "lrt_nogc"
 crate-type = ["staticlib"]
 
 [dependencies]
-lang_rt_nogc_impl = { package = "lang-rt-nogc", path = "../../crates/lang-rt-nogc", features = ["c-abi"] }
+lang_rt_nogc_impl = { package = "lang-rt-nogc", path = "../../crates/lang-rt-nogc", features = ["c-abi", "no-std"] }
 
 [profile.dev]
 panic = "abort"
 
 [profile.release]
+opt-level = "s"
 panic = "abort"
-lto = "thin"
+lto = true
 codegen-units = 1
+debug = false

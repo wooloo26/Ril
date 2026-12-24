@@ -5,13 +5,17 @@
 //! `lang-rt` (for JIT & GC-mode execution of `std/sys`), while the `c-abi` feature exports
 //! standalone `#[unsafe(no_mangle)]` symbols for `runtime/lang-rt-nogc-static` (`liblrt_nogc.a`).
 
-use std::{
-    alloc::{Layout, alloc, dealloc},
-    ffi::c_void,
-    io::{Read as _, Write as _},
-    sync::{Mutex, OnceLock},
-};
+#![cfg_attr(all(feature = "no-std", unix), no_std)]
 
+mod os;
+
+pub use os::os_abort;
+
+use core::{alloc::Layout, ffi::c_void};
+use os::{alloc, dealloc, realloc_mem};
+
+#[cfg(feature = "c-abi")]
+use lang_abi::heap::KIND_STATIC_BYTES;
 use lang_abi::{
     heap::{
         FLAG_ARENA, FLAG_NON_GC, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG_N,
@@ -51,7 +55,7 @@ impl Default for NogcRuntime {
             active_arena: 0,
             cleanup_depth: 0,
             exit_code: 0,
-            panic_ptr: std::ptr::null(),
+            panic_ptr: core::ptr::null(),
             panic_len: 0,
         }
     }
@@ -59,11 +63,11 @@ impl Default for NogcRuntime {
 
 const _: () = {
     use lang_abi::layout;
-    assert!(std::mem::offset_of!(NogcRuntime, unwinding) == layout::RT_UNWINDING_OFF);
-    assert!(std::mem::offset_of!(NogcRuntime, top_frame) == layout::RT_TOP_FRAME_OFF);
-    assert!(std::mem::offset_of!(NogcRuntime, has_drafts) == layout::RT_HAS_DRAFTS_OFF);
-    assert!(std::mem::offset_of!(NogcRuntime, active_arena) == layout::RT_ACTIVE_ARENA_OFF);
-    assert!(std::mem::size_of::<NogcRuntime>() == layout::NOGC_RT_SIZE);
+    assert!(core::mem::offset_of!(NogcRuntime, unwinding) == layout::RT_UNWINDING_OFF);
+    assert!(core::mem::offset_of!(NogcRuntime, top_frame) == layout::RT_TOP_FRAME_OFF);
+    assert!(core::mem::offset_of!(NogcRuntime, has_drafts) == layout::RT_HAS_DRAFTS_OFF);
+    assert!(core::mem::offset_of!(NogcRuntime, active_arena) == layout::RT_ACTIVE_ARENA_OFF);
+    assert!(core::mem::size_of::<NogcRuntime>() == layout::NOGC_RT_SIZE);
 };
 
 const SYS_BUF_FLAG_EXTERNAL: u32 = 1;
@@ -80,10 +84,10 @@ struct SysBufHeader {
 
 const _: () = {
     use lang_abi::layout;
-    assert!(std::mem::offset_of!(SysBufHeader, ptr) == layout::SYS_BUF_PTR_OFF);
-    assert!(std::mem::offset_of!(SysBufHeader, len) == layout::SYS_BUF_LEN_OFF);
-    assert!(std::mem::offset_of!(SysBufHeader, elem_size) == layout::SYS_BUF_ELEM_SIZE_OFF);
-    assert!(std::mem::offset_of!(SysBufHeader, elem_signed) == layout::SYS_BUF_ELEM_SIGNED_OFF);
+    assert!(core::mem::offset_of!(SysBufHeader, ptr) == layout::SYS_BUF_PTR_OFF);
+    assert!(core::mem::offset_of!(SysBufHeader, len) == layout::SYS_BUF_LEN_OFF);
+    assert!(core::mem::offset_of!(SysBufHeader, elem_size) == layout::SYS_BUF_ELEM_SIZE_OFF);
+    assert!(core::mem::offset_of!(SysBufHeader, elem_signed) == layout::SYS_BUF_ELEM_SIGNED_OFF);
 };
 
 #[repr(C)]
@@ -148,21 +152,29 @@ struct NogcTag2 {
     b: u64,
 }
 
+#[cfg(feature = "c-abi")]
+#[repr(C, align(8))]
+struct NogcStaticBytes {
+    header: NogcHeader,
+    ptr: *const u8,
+    len: usize,
+}
+
 const _: () = {
     use lang_abi::layout;
-    assert!(std::mem::size_of::<NogcHeader>() == layout::HDR_SIZE);
-    assert!(std::mem::offset_of!(NogcHeader, next) == layout::HDR_NEXT_OFF);
-    assert!(std::mem::offset_of!(NogcHeader, kind) == layout::HDR_KIND_OFF);
-    assert!(std::mem::offset_of!(NogcHeader, flags) == layout::HDR_FLAGS_OFF);
-    assert!(std::mem::offset_of!(NogcHeader, aux) == layout::HDR_AUX_OFF);
-    assert!(std::mem::offset_of!(NogcRawVec<u64>, ptr) == layout::ARR_PTR_OFF);
-    assert!(std::mem::offset_of!(NogcRawVec<u64>, len) == layout::ARR_LEN_OFF);
-    assert!(std::mem::offset_of!(NogcRawVec<u64>, cap) == layout::ARR_CAP_OFF);
-    assert!(std::mem::offset_of!(NogcSeqHeader, len) == layout::REC_LEN_OFF);
-    assert!(std::mem::size_of::<NogcSeqHeader>() == lang_abi::layout::REC_FIELDS_OFF);
-    assert!(std::mem::offset_of!(NogcTag1, payload) == layout::TAG_PAYLOAD_OFF);
-    assert!(std::mem::offset_of!(NogcTag2, a) == layout::TAG2_A_OFF);
-    assert!(std::mem::offset_of!(NogcTag2, b) == layout::TAG2_B_OFF);
+    assert!(core::mem::size_of::<NogcHeader>() == layout::HDR_SIZE);
+    assert!(core::mem::offset_of!(NogcHeader, next) == layout::HDR_NEXT_OFF);
+    assert!(core::mem::offset_of!(NogcHeader, kind) == layout::HDR_KIND_OFF);
+    assert!(core::mem::offset_of!(NogcHeader, flags) == layout::HDR_FLAGS_OFF);
+    assert!(core::mem::offset_of!(NogcHeader, aux) == layout::HDR_AUX_OFF);
+    assert!(core::mem::offset_of!(NogcRawVec<u64>, ptr) == layout::ARR_PTR_OFF);
+    assert!(core::mem::offset_of!(NogcRawVec<u64>, len) == layout::ARR_LEN_OFF);
+    assert!(core::mem::offset_of!(NogcRawVec<u64>, cap) == layout::ARR_CAP_OFF);
+    assert!(core::mem::offset_of!(NogcSeqHeader, len) == layout::REC_LEN_OFF);
+    assert!(core::mem::size_of::<NogcSeqHeader>() == lang_abi::layout::REC_FIELDS_OFF);
+    assert!(core::mem::offset_of!(NogcTag1, payload) == layout::TAG_PAYLOAD_OFF);
+    assert!(core::mem::offset_of!(NogcTag2, a) == layout::TAG2_A_OFF);
+    assert!(core::mem::offset_of!(NogcTag2, b) == layout::TAG2_B_OFF);
 };
 
 #[inline]
@@ -196,10 +208,10 @@ fn encode_handle<T>(ptr: *mut T) -> u64 {
 #[inline]
 fn decode_handle<T>(handle: u64) -> *mut T {
     let Some(shifted) = untag_small_int(handle) else {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     };
     if shifted <= 0 {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
     ((shifted as usize) << 3) as *mut T
 }
@@ -262,7 +274,7 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
             let src = (init as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
             let stride = elem_size as usize;
             for i in 0..len {
-                std::ptr::copy_nonoverlapping(src, data_ptr.add(i * stride), stride);
+                core::ptr::copy_nonoverlapping(src, data_ptr.add(i * stride), stride);
             }
         } else {
             match elem_size {
@@ -425,7 +437,7 @@ pub fn sys_buf_set(handle: u64, idx_val: u64, val: u64) -> u64 {
             if hdr.elem_signed == 3 {
                 let src = (val as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
                 let stride = hdr.elem_size as usize;
-                std::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
+                core::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
             } else {
                 match hdr.elem_size {
                     1 => {
@@ -617,7 +629,7 @@ pub fn sys_buf_fill(handle: u64, val: u64) -> u64 {
             let src = (val as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
             let stride = hdr.elem_size as usize;
             for i in 0..hdr.len {
-                std::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
+                core::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
             }
         } else {
             match hdr.elem_size {
@@ -709,7 +721,7 @@ pub fn sys_buf_copy_from(
         }
         if n > 0 {
             let es = dst.elem_size as usize;
-            std::ptr::copy(src.ptr.add(s_off * es), dst.ptr.add(d_off * es), n * es);
+            core::ptr::copy(src.ptr.add(s_off * es), dst.ptr.add(d_off * es), n * es);
         }
     }
     TAG_TRUE
@@ -741,13 +753,13 @@ pub fn sys_buf_equal(a_handle: u64, b_handle: u64) -> u64 {
             return TAG_FALSE;
         }
         if a.elem_signed == 2 {
-            let sa = std::slice::from_raw_parts(a.ptr.cast::<f64>(), a.len);
-            let sb = std::slice::from_raw_parts(b.ptr.cast::<f64>(), b.len);
+            let sa = core::slice::from_raw_parts(a.ptr.cast::<f64>(), a.len);
+            let sb = core::slice::from_raw_parts(b.ptr.cast::<f64>(), b.len);
             return if sa == sb { TAG_TRUE } else { TAG_FALSE };
         }
         let bytes = a.len * a.elem_size as usize;
-        let sa = std::slice::from_raw_parts(a.ptr, bytes);
-        let sb = std::slice::from_raw_parts(b.ptr, bytes);
+        let sa = core::slice::from_raw_parts(a.ptr, bytes);
+        let sb = core::slice::from_raw_parts(b.ptr, bytes);
         if sa == sb { TAG_TRUE } else { TAG_FALSE }
     }
 }
@@ -781,7 +793,7 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
         let Some(new_layout) = buf_data_layout(hdr.elem_size, new_len) else {
             return TAG_FALSE;
         };
-        let new_ptr = std::alloc::realloc(hdr.ptr, old_layout, new_layout.size());
+        let new_ptr = realloc_mem(hdr.ptr, old_layout, new_layout.size());
         if new_ptr.is_null() {
             return TAG_FALSE;
         }
@@ -793,7 +805,7 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
                 let src = (fill as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
                 let stride = hdr.elem_size as usize;
                 for i in old_len..new_len {
-                    std::ptr::copy_nonoverlapping(src, new_ptr.add(i * stride), stride);
+                    core::ptr::copy_nonoverlapping(src, new_ptr.add(i * stride), stride);
                 }
             } else {
                 match hdr.elem_size {
@@ -857,7 +869,7 @@ pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
         let Some(new_layout) = buf_data_layout(8, new_len) else {
             return TAG_FALSE;
         };
-        let new_ptr = std::alloc::realloc(hdr.ptr, old_layout, new_layout.size());
+        let new_ptr = realloc_mem(hdr.ptr, old_layout, new_layout.size());
         if new_ptr.is_null() {
             return TAG_FALSE;
         }
@@ -880,19 +892,19 @@ pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
 unsafe fn alloc_arena_chunk(cap: usize, prev: *mut ArenaChunk) -> *mut ArenaChunk {
     let cap = cap.max(64);
     let Ok(data_layout) = Layout::from_size_align(cap, 8) else {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     };
     // SAFETY: `cap >= 64` guarantees non-zero layout.
     let ptr = unsafe { alloc(data_layout) };
     if ptr.is_null() {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
     // SAFETY: `ArenaChunk` has non-zero size and 8-byte alignment.
     let chunk_ptr = unsafe { alloc(Layout::new::<ArenaChunk>()) }.cast::<ArenaChunk>();
     if chunk_ptr.is_null() {
         // SAFETY: `ptr` was allocated with `data_layout`.
         unsafe { dealloc(ptr, data_layout) };
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
     // SAFETY: `chunk_ptr` is newly allocated and aligned.
     unsafe {
@@ -934,7 +946,7 @@ unsafe fn free_arena_chunk(chunk_ptr: *mut ArenaChunk) {
 )]
 pub unsafe fn arena_alloc_aligned(hdr: *mut SysArenaHeader, size: usize, align: usize) -> *mut u8 {
     if hdr.is_null() || size == 0 {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
     let align = align.max(8);
     // SAFETY: `hdr` is a live `SysArenaHeader` with a non-null `cur` chunk.
@@ -950,7 +962,7 @@ pub unsafe fn arena_alloc_aligned(hdr: *mut SysArenaHeader, size: usize, align: 
         let next_cap = cur.cap.saturating_mul(2).max(size.saturating_add(align));
         let new_chunk = alloc_arena_chunk(next_cap, h.cur);
         if new_chunk.is_null() {
-            std::process::exit(12);
+            os::os_exit(12);
         }
         h.prev_used = h.prev_used.saturating_add(cur.pos);
         h.total_cap = h.total_cap.saturating_add((*new_chunk).cap);
@@ -973,7 +985,7 @@ pub fn sys_arena_new(cap_val: u64) -> u64 {
     }
     let cap = cap as usize;
     // SAFETY: allocates base chunk and header.
-    let base_chunk = unsafe { alloc_arena_chunk(cap, std::ptr::null_mut()) };
+    let base_chunk = unsafe { alloc_arena_chunk(cap, core::ptr::null_mut()) };
     if base_chunk.is_null() {
         return tag_small_int(0);
     }
@@ -1090,7 +1102,7 @@ pub unsafe fn arena_scope_enter(active_arena_slot: *mut usize, arena_handle: u64
         let saved_pos = (*saved_cur).pos;
         let saved_prev_used = (*hdr).prev_used;
         let saved_total_cap = (*hdr).total_cap;
-        let frame_ptr = arena_alloc_aligned(hdr, std::mem::size_of::<ArenaScopeFrame>(), 8)
+        let frame_ptr = arena_alloc_aligned(hdr, core::mem::size_of::<ArenaScopeFrame>(), 8)
             .cast::<ArenaScopeFrame>();
         frame_ptr.write(ArenaScopeFrame {
             prev_active_arena,
@@ -1176,7 +1188,7 @@ pub unsafe fn arena_evacuate_to_arena(
             KIND_TAG1 => {
                 let src = &*(val as *const NogcTag1);
                 let payload = arena_evacuate_to_arena(src.payload, src_arena, dst_arena);
-                let dst = arena_alloc_aligned(dst_arena, std::mem::size_of::<NogcTag1>(), 8)
+                let dst = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag1>(), 8)
                     .cast::<NogcTag1>();
                 dst.write(NogcTag1 {
                     header: NogcHeader {
@@ -1195,7 +1207,7 @@ pub unsafe fn arena_evacuate_to_arena(
                 let src = &*(val as *const NogcTag2);
                 let a = arena_evacuate_to_arena(src.a, src_arena, dst_arena);
                 let b = arena_evacuate_to_arena(src.b, src_arena, dst_arena);
-                let dst = arena_alloc_aligned(dst_arena, std::mem::size_of::<NogcTag2>(), 8)
+                let dst = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag2>(), 8)
                     .cast::<NogcTag2>();
                 dst.write(NogcTag2 {
                     header: NogcHeader {
@@ -1214,7 +1226,7 @@ pub unsafe fn arena_evacuate_to_arena(
             KIND_RECORD | KIND_TUPLE | KIND_TAG_N => {
                 let src = &*(val as *const NogcSeqHeader);
                 let len = src.len;
-                let total = std::mem::size_of::<NogcSeqHeader>() + len * 8;
+                let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
                 let dst = arena_alloc_aligned(dst_arena, total, 8);
                 dst.cast::<NogcSeqHeader>().write(NogcSeqHeader {
                     header: NogcHeader {
@@ -1310,12 +1322,14 @@ pub unsafe fn arena_scope_exit_nogc(
 pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        eprintln!("runtime error: arena array allocation outside active Sys::Arena::scope");
-        std::process::exit(1);
+        os::write_stderr_all(
+            b"runtime error: arena array allocation outside active Sys::Arena::scope\n",
+        );
+        os::os_exit(1);
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
-        let ptr = arena_alloc_aligned(arena, std::mem::size_of::<NogcRawVec<u64>>(), 8)
+        let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8)
             .cast::<NogcRawVec<u64>>();
         ptr.write(NogcRawVec {
             header: NogcHeader {
@@ -1326,7 +1340,7 @@ pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
                 _pad: 0,
                 aux: 0,
             },
-            ptr: std::ptr::NonNull::dangling().as_ptr(),
+            ptr: core::ptr::NonNull::dangling().as_ptr(),
             len: 0,
             cap: 0,
         });
@@ -1345,12 +1359,14 @@ pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
 pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        eprintln!("runtime error: arena float array allocation outside active Sys::Arena::scope");
-        std::process::exit(1);
+        os::write_stderr_all(
+            b"runtime error: arena float array allocation outside active Sys::Arena::scope\n",
+        );
+        os::os_exit(1);
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
-        let ptr = arena_alloc_aligned(arena, std::mem::size_of::<NogcRawVec<f64>>(), 8)
+        let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<f64>>(), 8)
             .cast::<NogcRawVec<f64>>();
         ptr.write(NogcRawVec {
             header: NogcHeader {
@@ -1361,7 +1377,7 @@ pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
                 _pad: 0,
                 aux: 0,
             },
-            ptr: std::ptr::NonNull::dangling().as_ptr(),
+            ptr: core::ptr::NonNull::dangling().as_ptr(),
             len: 0,
             cap: 0,
         });
@@ -1380,7 +1396,7 @@ pub unsafe fn arena_record_new(active_arena: usize, shape: u64, len: u64) -> u64
         return TAG_UNIT;
     }
     let len = usize::try_from(len).unwrap_or(0);
-    let total = std::mem::size_of::<NogcSeqHeader>() + len * 8;
+    let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, total, 8);
@@ -1414,7 +1430,7 @@ pub unsafe fn arena_tuple_new(active_arena: usize, len: u64) -> u64 {
         return TAG_UNIT;
     }
     let len = usize::try_from(len).unwrap_or(0);
-    let total = std::mem::size_of::<NogcSeqHeader>() + len * 8;
+    let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, total, 8);
@@ -1454,7 +1470,7 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
         match len {
             0 => ((u64::from(aux)) << 3) | UNIT_TAG_BITS,
             1 => {
-                let ptr = arena_alloc_aligned(arena, std::mem::size_of::<NogcTag1>(), 8)
+                let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag1>(), 8)
                     .cast::<NogcTag1>();
                 ptr.write(NogcTag1 {
                     header: NogcHeader {
@@ -1470,7 +1486,7 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
                 ptr as u64
             }
             2 => {
-                let ptr = arena_alloc_aligned(arena, std::mem::size_of::<NogcTag2>(), 8)
+                let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag2>(), 8)
                     .cast::<NogcTag2>();
                 ptr.write(NogcTag2 {
                     header: NogcHeader {
@@ -1487,7 +1503,7 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
                 ptr as u64
             }
             _ => {
-                let total = std::mem::size_of::<NogcSeqHeader>() + len * 8;
+                let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
                 let raw = arena_alloc_aligned(arena, total, 8);
                 raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
                     header: NogcHeader {
@@ -1530,7 +1546,7 @@ pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) {
             let owner = arr.header.next.cast::<SysArenaHeader>();
             let new_ptr = arena_alloc_aligned(owner, new_cap * 8, 8).cast::<u64>();
             if arr.len > 0 {
-                std::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len);
+                core::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len);
             }
             arr.ptr = new_ptr;
             arr.cap = new_cap;
@@ -1560,7 +1576,7 @@ pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) {
             let owner = arr.header.next.cast::<SysArenaHeader>();
             let new_ptr = arena_alloc_aligned(owner, new_cap * 8, 8).cast::<f64>();
             if arr.len > 0 {
-                std::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len);
+                core::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len);
             }
             arr.ptr = new_ptr;
             arr.cap = new_cap;
@@ -1595,32 +1611,17 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
     }
     if hdr.elem_size == 1 {
         // SAFETY: `off + count <= hdr.len` and `elem_size == 1` stores contiguous raw bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(hdr.ptr.add(off), count) };
+        let bytes = unsafe { core::slice::from_raw_parts(hdr.ptr.add(off), count) };
         let mut written_total = 0usize;
         while written_total < count {
             let Some(rem) = bytes.get(written_total..) else {
                 break;
             };
-            let res = match fd {
-                1 => std::io::stdout().write(rem),
-                2 => std::io::stderr().write(rem),
-                #[cfg(unix)]
-                n if n >= 3 => unix_fd_write(n as i32, rem),
-                _ => return tag_small_int(-9),
-            };
-            match res {
+            match os::write_fd(fd as i32, rem) {
                 Ok(0) => break,
                 Ok(w) => written_total += w,
-                Err(e) => {
-                    let code = e.raw_os_error().unwrap_or(5);
-                    return tag_small_int(-i64::from(code));
-                }
+                Err(code) => return tag_small_int(-i64::from(code)),
             }
-        }
-        if fd == 1 {
-            let _ = std::io::stdout().flush();
-        } else if fd == 2 {
-            let _ = std::io::stderr().flush();
         }
         return tag_small_int(written_total as i64);
     }
@@ -1636,26 +1637,11 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
             let v = unsafe { hdr.ptr.cast::<u64>().add(off + written_total + i).read() };
             *slot = untag_small_int(v).unwrap_or(0) as u8;
         }
-        let res = match fd {
-            1 => std::io::stdout().write(chunk),
-            2 => std::io::stderr().write(chunk),
-            #[cfg(unix)]
-            n if n >= 3 => unix_fd_write(n as i32, chunk),
-            _ => return tag_small_int(-9),
-        };
-        match res {
+        match os::write_fd(fd as i32, chunk) {
             Ok(0) => break,
             Ok(w) => written_total += w,
-            Err(e) => {
-                let code = e.raw_os_error().unwrap_or(5);
-                return tag_small_int(-i64::from(code));
-            }
+            Err(code) => return tag_small_int(-i64::from(code)),
         }
-    }
-    if fd == 1 {
-        let _ = std::io::stdout().flush();
-    } else if fd == 2 {
-        let _ = std::io::stderr().flush();
     }
     tag_small_int(written_total as i64)
 }
@@ -1685,19 +1671,10 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
     }
     if hdr.elem_size == 1 {
         // SAFETY: `off + count <= hdr.len` and `hdr` is exclusively borrowed via `mut`.
-        let slice = unsafe { std::slice::from_raw_parts_mut(hdr.ptr.add(off), count) };
-        let res = match fd {
-            0 => std::io::stdin().read(slice),
-            #[cfg(unix)]
-            n if n >= 3 => unix_fd_read(n as i32, slice),
-            _ => return tag_small_int(-9),
-        };
-        return match res {
+        let slice = unsafe { core::slice::from_raw_parts_mut(hdr.ptr.add(off), count) };
+        return match os::read_fd(fd as i32, slice) {
             Ok(n) => tag_small_int(n as i64),
-            Err(e) => {
-                let code = e.raw_os_error().unwrap_or(5);
-                tag_small_int(-i64::from(code))
-            }
+            Err(code) => tag_small_int(-i64::from(code)),
         };
     }
     let mut stack_chunk = [0u8; 4096];
@@ -1705,13 +1682,7 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
     let Some(read_buf) = stack_chunk.get_mut(..to_read) else {
         return tag_small_int(0);
     };
-    let res = match fd {
-        0 => std::io::stdin().read(read_buf),
-        #[cfg(unix)]
-        n if n >= 3 => unix_fd_read(n as i32, read_buf),
-        _ => return tag_small_int(-9),
-    };
-    match res {
+    match os::read_fd(fd as i32, read_buf) {
         Ok(n) => {
             if let Some(filled) = read_buf.get(..n) {
                 for (i, &byte) in filled.iter().enumerate() {
@@ -1724,10 +1695,7 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
             }
             tag_small_int(n as i64)
         }
-        Err(e) => {
-            let code = e.raw_os_error().unwrap_or(5);
-            tag_small_int(-i64::from(code))
-        }
+        Err(code) => tag_small_int(-i64::from(code)),
     }
 }
 
@@ -1736,26 +1704,9 @@ pub fn sys_write_byte(fd_val: u64, byte_val: u64) -> u64 {
         return tag_small_int(-22);
     };
     let buf = [b as u8];
-    let res = match fd {
-        1 => std::io::stdout().write(&buf),
-        2 => std::io::stderr().write(&buf),
-        #[cfg(unix)]
-        n if n >= 3 => unix_fd_write(n as i32, &buf),
-        _ => return tag_small_int(-9),
-    };
-    match res {
-        Ok(w) => {
-            if fd == 1 {
-                let _ = std::io::stdout().flush();
-            } else if fd == 2 {
-                let _ = std::io::stderr().flush();
-            }
-            tag_small_int(w as i64)
-        }
-        Err(e) => {
-            let code = e.raw_os_error().unwrap_or(5);
-            tag_small_int(-i64::from(code))
-        }
+    match os::write_fd(fd as i32, &buf) {
+        Ok(w) => tag_small_int(w as i64),
+        Err(code) => tag_small_int(-i64::from(code)),
     }
 }
 
@@ -1772,34 +1723,8 @@ mod unix_fd {
     unsafe extern "C" {
         pub(super) fn open(path: *const u8, oflag: i32, ...) -> i32;
         pub(super) fn close(fd: i32) -> i32;
-        pub(super) fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-        pub(super) fn write(fd: i32, buf: *const u8, count: usize) -> isize;
         pub(super) fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
         pub(super) fn ioctl(fd: i32, request: u64, ...) -> i32;
-    }
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code, reason = "POSIX write on opened Sys::Io::Fd")]
-fn unix_fd_write(fd: i32, data: &[u8]) -> std::io::Result<usize> {
-    // SAFETY: `data` is a valid readable slice of `data.len()` bytes.
-    let n = unsafe { unix_fd::write(fd, data.as_ptr(), data.len()) };
-    if n < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
-    }
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code, reason = "POSIX read on opened Sys::Io::Fd")]
-fn unix_fd_read(fd: i32, data: &mut [u8]) -> std::io::Result<usize> {
-    // SAFETY: `data` is a valid writable slice of `data.len()` bytes.
-    let n = unsafe { unix_fd::read(fd, data.as_mut_ptr(), data.len()) };
-    if n < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
     }
 }
 
@@ -1821,15 +1746,44 @@ pub fn sys_fd_open(path_handle: u64, flags_val: u64, mode_val: u64) -> u64 {
         return tag_small_int(-22);
     }
     // SAFETY: `hdr.ptr` holds `hdr.len` bytes.
-    let path_bytes = unsafe { std::slice::from_raw_parts(hdr.ptr, hdr.len) };
+    let path_bytes = unsafe { core::slice::from_raw_parts(hdr.ptr, hdr.len) };
     if path_bytes.contains(&0) {
         return tag_small_int(-22);
     }
-    let mut cpath = Vec::with_capacity(path_bytes.len() + 1);
-    cpath.extend_from_slice(path_bytes);
-    cpath.push(0);
     #[cfg(unix)]
     {
+        let mut stack_cpath = [0u8; 512];
+        let mut heap_cpath: *mut u8 = core::ptr::null_mut();
+        let mut heap_layout = Layout::new::<u8>();
+        let cpath_ptr: *const u8 = if path_bytes.len() < stack_cpath.len()
+            && let Some(dst) = stack_cpath.get_mut(..path_bytes.len())
+        {
+            dst.copy_from_slice(path_bytes);
+            if let Some(nul) = stack_cpath.get_mut(path_bytes.len()) {
+                *nul = 0;
+            }
+            stack_cpath.as_ptr()
+        } else {
+            let Some(n) = path_bytes.len().checked_add(1) else {
+                return tag_small_int(-22);
+            };
+            let Ok(lay) = Layout::from_size_align(n, 1) else {
+                return tag_small_int(-12);
+            };
+            // SAFETY: allocates NUL-terminated path copy.
+            let p = unsafe { alloc(lay) };
+            if p.is_null() {
+                return tag_small_int(-12);
+            }
+            // SAFETY: `p` has `n` bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(path_bytes.as_ptr(), p, path_bytes.len());
+                p.add(path_bytes.len()).write(0);
+            }
+            heap_cpath = p;
+            heap_layout = lay;
+            p.cast_const()
+        };
         // Map portable Ril Sys::Io open flags to platform POSIX flags.
         let mut os_flags = flags & 3; // O_RDONLY=0, O_WRONLY=1, O_RDWR=2
         #[cfg(target_os = "macos")]
@@ -1848,18 +1802,22 @@ pub fn sys_fd_open(path_handle: u64, flags_val: u64, mode_val: u64) -> u64 {
         {
             os_flags |= flags & (64 | 512 | 2048);
         }
-        // SAFETY: `cpath` is NUL-terminated.
-        let fd = unsafe { unix_fd::open(cpath.as_ptr(), os_flags as i32, mode as u32) };
+        // SAFETY: `cpath_ptr` is NUL-terminated.
+        let fd = unsafe { unix_fd::open(cpath_ptr, os_flags as i32, mode as u32) };
+        let err = if fd < 0 { os::last_os_error(5) } else { 0 };
+        if !heap_cpath.is_null() {
+            // SAFETY: `heap_cpath` was allocated with `heap_layout`.
+            unsafe { dealloc(heap_cpath, heap_layout) };
+        }
         if fd < 0 {
-            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(5);
-            tag_small_int(-i64::from(code))
+            tag_small_int(-i64::from(err))
         } else {
             tag_small_int(i64::from(fd))
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (cpath, flags, mode);
+        let _ = (path_bytes, flags, mode);
         tag_small_int(-38) // -ENOSYS
     }
 }
@@ -1877,7 +1835,7 @@ pub fn sys_fd_close(fd_val: u64) -> u64 {
         // SAFETY: linear `Fd` guarantees single close on an opened fd >= 3.
         let rc = unsafe { unix_fd::close(fd as i32) };
         if rc < 0 {
-            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(9);
+            let code = os::last_os_error(9);
             tag_small_int(-i64::from(code))
         } else {
             tag_small_int(0)
@@ -1911,7 +1869,7 @@ pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
         // SAFETY: `pfd` is a valid stack `pollfd` struct with nfds = 1.
         let rc = unsafe { unix_fd::poll(&raw mut pfd, 1, timeout_ms as i32) };
         if rc < 0 {
-            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(5);
+            let code = os::last_os_error(5);
             tag_small_int(-i64::from(code))
         } else if rc == 0 {
             tag_small_int(0)
@@ -1943,7 +1901,7 @@ pub fn sys_fd_ioctl(fd_val: u64, req_val: u64, arg_val: u64) -> u64 {
         // SAFETY: integer ioctl on live opened fd.
         let rc = unsafe { unix_fd::ioctl(fd as i32, req as u64, arg as usize) };
         if rc < 0 {
-            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(22);
+            let code = os::last_os_error(22);
             tag_small_int(-i64::from(code))
         } else {
             tag_small_int(i64::from(rc))
@@ -1973,7 +1931,7 @@ pub fn sys_popcount_u32(val: u64) -> u64 {
 
 pub fn sys_exit(code_val: u64) -> u64 {
     let code = untag_small_int(code_val).unwrap_or(1) as i32;
-    std::process::exit(code);
+    os::os_exit(code);
 }
 
 #[cfg(feature = "c-abi")]
@@ -2004,16 +1962,16 @@ pub mod c_abi {
     ) -> u64 {
         if !ptr.is_null() && len > 0 {
             // SAFETY: caller passes static rodata slice.
-            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-            let _ = std::io::stderr().write_all(b"[RT_PANIC] ");
-            let _ = std::io::stderr().write_all(bytes);
-            let _ = std::io::stderr().write_all(b"\n");
+            let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+            os::write_stderr_all(b"[RT_PANIC] ");
+            os::write_stderr_all(bytes);
+            os::write_stderr_all(b"\n");
         }
         if !rt.is_null() {
             // SAFETY: `rt` is valid for the duration of `main`.
             let r = unsafe { &mut *rt };
             if r.cleanup_depth > 0 {
-                std::process::abort();
+                os::os_abort();
             }
             r.unwinding = 1;
             r.panic_ptr = ptr;
@@ -2156,6 +2114,7 @@ pub mod c_abi {
                 KIND_TUPLE | KIND_RECORD | KIND_TAG_N => {
                     tag_small_int((*(obj as *const NogcSeqHeader)).len as i64)
                 }
+                KIND_STATIC_BYTES => tag_small_int((*(obj as *const NogcStaticBytes)).len as i64),
                 _ => tag_small_int(0),
             }
         }
@@ -2176,19 +2135,50 @@ pub mod c_abi {
                 arena_vec_push_u64(target as *mut u8, val);
             } else {
                 let arr = &mut *(target as *mut NogcRawVec<u64>);
-                let mut vec = if arr.cap == 0 {
-                    Vec::new()
-                } else {
-                    Vec::from_raw_parts(arr.ptr, arr.len, arr.cap)
-                };
-                vec.push(val);
-                let mut md = std::mem::ManuallyDrop::new(vec);
-                arr.ptr = md.as_mut_ptr();
-                arr.len = md.len();
-                arr.cap = md.capacity();
+                raw_vec_push(arr, val);
             }
         }
         TAG_UNIT
+    }
+
+    unsafe fn raw_vec_push<T: Copy>(arr: &mut NogcRawVec<T>, val: T) {
+        if arr.len >= arr.cap {
+            let new_cap = if arr.cap == 0 {
+                4
+            } else {
+                arr.cap.saturating_mul(2)
+            };
+            let Some(new_bytes) = new_cap.checked_mul(core::mem::size_of::<T>()) else {
+                os::os_exit(12);
+            };
+            let old_bytes = arr.cap.saturating_mul(core::mem::size_of::<T>());
+            let Ok(old_layout) =
+                Layout::from_size_align(old_bytes.max(1), core::mem::align_of::<T>())
+            else {
+                os::os_exit(12);
+            };
+            let new_ptr = if arr.cap == 0 {
+                let Ok(new_layout) = Layout::from_size_align(new_bytes, core::mem::align_of::<T>())
+                else {
+                    os::os_exit(12);
+                };
+                // SAFETY: allocates backing buffer for `NogcRawVec`.
+                unsafe { alloc(new_layout).cast::<T>() }
+            } else {
+                // SAFETY: grows existing backing buffer for `NogcRawVec`.
+                unsafe { realloc_mem(arr.ptr.cast::<u8>(), old_layout, new_bytes).cast::<T>() }
+            };
+            if new_ptr.is_null() {
+                os::os_exit(12);
+            }
+            arr.ptr = new_ptr;
+            arr.cap = new_cap;
+        }
+        // SAFETY: `arr.len < arr.cap`.
+        unsafe {
+            arr.ptr.add(arr.len).write(val);
+        }
+        arr.len += 1;
     }
 
     #[unsafe(no_mangle)]
@@ -2210,16 +2200,7 @@ pub mod c_abi {
                 arena_vec_push_f64(target as *mut u8, val);
             } else {
                 let arr = &mut *(target as *mut NogcRawVec<f64>);
-                let mut vec = if arr.cap == 0 {
-                    Vec::new()
-                } else {
-                    Vec::from_raw_parts(arr.ptr, arr.len, arr.cap)
-                };
-                vec.push(val);
-                let mut md = std::mem::ManuallyDrop::new(vec);
-                arr.ptr = md.as_mut_ptr();
-                arr.len = md.len();
-                arr.cap = md.capacity();
+                raw_vec_push(arr, val);
             }
         }
         TAG_UNIT
@@ -2354,7 +2335,7 @@ pub mod c_abi {
                         let msg = b"index out of bounds";
                         return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
                     }
-                    std::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
+                    core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
                 }
                 KIND_FLOAT_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<f64>);
@@ -2362,7 +2343,7 @@ pub mod c_abi {
                         let msg = b"index out of bounds";
                         return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
                     }
-                    std::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
+                    core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
                 }
                 _ => {}
             }
@@ -2382,13 +2363,13 @@ pub mod c_abi {
                 KIND_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<u64>);
                     if vec.len > 1 {
-                        std::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
+                        core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
                     }
                 }
                 KIND_FLOAT_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<f64>);
                     if vec.len > 1 {
-                        std::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
+                        core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
                     }
                 }
                 _ => {}
@@ -2409,17 +2390,23 @@ pub mod c_abi {
                 KIND_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<u64>);
                     if vec.len > 1 {
-                        std::slice::from_raw_parts_mut(vec.ptr, vec.len).sort_by(|&a, &b| {
-                            let ia = (a as i64) >> 1;
-                            let ib = (b as i64) >> 1;
-                            ia.cmp(&ib)
-                        });
+                        os::heapsort_by(
+                            core::slice::from_raw_parts_mut(vec.ptr, vec.len),
+                            |&a, &b| {
+                                let ia = (a as i64) >> 1;
+                                let ib = (b as i64) >> 1;
+                                ia.cmp(&ib)
+                            },
+                        );
                     }
                 }
                 KIND_FLOAT_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<f64>);
                     if vec.len > 1 {
-                        std::slice::from_raw_parts_mut(vec.ptr, vec.len).sort_by(f64::total_cmp);
+                        os::heapsort_by(
+                            core::slice::from_raw_parts_mut(vec.ptr, vec.len),
+                            f64::total_cmp,
+                        );
                     }
                 }
                 _ => {}
@@ -2519,6 +2506,14 @@ pub mod c_abi {
                         .cast::<u64>()
                         .add(i)
                         .read()
+                }
+                KIND_STATIC_BYTES => {
+                    let sb = &*(obj as *const NogcStaticBytes);
+                    if i >= sb.len {
+                        let msg = b"index out of bounds";
+                        return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                    }
+                    tag_small_int(i64::from(*sb.ptr.add(i)))
                 }
                 _ => TAG_UNIT,
             }
@@ -2941,22 +2936,14 @@ pub mod c_abi {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_time_now_ms(_rt: *mut NogcRuntime) -> u64 {
-        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let elapsed = ORIGIN
-            .get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_millis();
+        let elapsed = os::monotonic_now_ns() / 1_000_000u128;
         let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
         tag_small_int(clamped)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_time_now_ns(_rt: *mut NogcRuntime) -> u64 {
-        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let elapsed = ORIGIN
-            .get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_nanos();
+        let elapsed = os::monotonic_now_ns();
         let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
         tag_small_int(clamped)
     }
@@ -2966,7 +2953,7 @@ pub mod c_abi {
         if let Some(ms) = untag_small_int(ms_val)
             && ms > 0
         {
-            std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+            os::sleep_ms(ms as u64);
         }
         TAG_UNIT
     }
@@ -2978,42 +2965,42 @@ pub mod c_abi {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_round_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
-        a.round()
+        os::math_round(a)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_pow_raw(_rt: *mut NogcRuntime, a: f64, b: f64) -> f64 {
-        a.powf(b)
+        os::math_pow(a, b)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_exp_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
-        a.exp()
+        os::math_exp(a)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_ln_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
-        a.ln()
+        os::math_ln(a)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_sin_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
-        a.sin()
+        os::math_sin(a)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_cos_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
-        a.cos()
+        os::math_cos(a)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_tan_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
-        a.tan()
+        os::math_tan(a)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_atan2_raw(_rt: *mut NogcRuntime, y: f64, x: f64) -> f64 {
-        y.atan2(x)
+        os::math_atan2(y, x)
     }
 
     #[unsafe(no_mangle)]
@@ -3060,7 +3047,11 @@ pub mod c_abi {
                 (*rt).unwinding = 1;
             }
         }
-        let _ = writeln!(std::io::stderr(), "panic (0x{msg:x})");
+        let mut hex = [0u8; 16];
+        let digits = os::fmt_hex_u64(msg, &mut hex);
+        os::write_stderr_all(b"panic (0x");
+        os::write_stderr_all(digits);
+        os::write_stderr_all(b")\n");
         TAG_UNIT
     }
 }
@@ -3093,6 +3084,7 @@ pub unsafe fn arena_box_f64(active_arena: usize, val: f64) -> u64 {
     }
 }
 
+#[derive(Clone, Copy)]
 struct HandleEntry {
     ptr: usize,
     generation: u32,
@@ -3100,9 +3092,90 @@ struct HandleEntry {
     occupied: bool,
 }
 
-fn handle_table() -> &'static Mutex<Vec<HandleEntry>> {
-    static TABLE: OnceLock<Mutex<Vec<HandleEntry>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(Vec::new()))
+#[allow(
+    unsafe_code,
+    reason = "no_std spinlock-guarded global FFI handle table"
+)]
+mod handle_store {
+    use core::alloc::Layout;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{HandleEntry, alloc, realloc_mem};
+
+    struct HandleTable {
+        ptr: *mut HandleEntry,
+        len: usize,
+        cap: usize,
+    }
+
+    static LOCK: AtomicBool = AtomicBool::new(false);
+    static mut TABLE: HandleTable = HandleTable {
+        ptr: core::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+    };
+
+    pub(super) fn with_table<R>(f: impl FnOnce(&mut [HandleEntry], &mut HandleTableRaw) -> R) -> R {
+        while LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        // SAFETY: guarded by `LOCK`.
+        let res = unsafe {
+            let tbl_ptr = &raw mut TABLE;
+            let tbl = &mut *tbl_ptr;
+            let mut raw = HandleTableRaw { tbl: tbl_ptr };
+            let slice = if tbl.len == 0 {
+                &mut [][..]
+            } else {
+                core::slice::from_raw_parts_mut(tbl.ptr, tbl.len)
+            };
+            f(slice, &mut raw)
+        };
+        LOCK.store(false, Ordering::Release);
+        res
+    }
+
+    pub(super) struct HandleTableRaw {
+        tbl: *mut HandleTable,
+    }
+
+    impl HandleTableRaw {
+        pub(super) fn push(&mut self, entry: HandleEntry) -> Option<u32> {
+            // SAFETY: caller holds `LOCK`.
+            unsafe {
+                let tbl = &mut *self.tbl;
+                if tbl.len >= tbl.cap {
+                    let new_cap = if tbl.cap == 0 {
+                        16
+                    } else {
+                        tbl.cap.checked_mul(2)?
+                    };
+                    let new_bytes = new_cap.checked_mul(core::mem::size_of::<HandleEntry>())?;
+                    let align = core::mem::align_of::<HandleEntry>();
+                    let new_ptr = if tbl.cap == 0 {
+                        let lay = Layout::from_size_align(new_bytes, align).ok()?;
+                        alloc(lay).cast::<HandleEntry>()
+                    } else {
+                        let old_bytes = tbl.cap.checked_mul(core::mem::size_of::<HandleEntry>())?;
+                        let old_lay = Layout::from_size_align(old_bytes, align).ok()?;
+                        realloc_mem(tbl.ptr.cast::<u8>(), old_lay, new_bytes).cast::<HandleEntry>()
+                    };
+                    if new_ptr.is_null() {
+                        return None;
+                    }
+                    tbl.ptr = new_ptr;
+                    tbl.cap = new_cap;
+                }
+                let slot = u32::try_from(tbl.len).ok()?;
+                tbl.ptr.add(tbl.len).write(entry);
+                tbl.len += 1;
+                Some(slot)
+            }
+        }
+    }
 }
 
 /// Registers an opaque host pointer in the generation-checked handle table.
@@ -3112,35 +3185,33 @@ pub fn sys_handle_alloc(ptr: *mut c_void, type_tag: u32) -> u64 {
         return 0;
     }
     let addr = ptr as usize;
-    let Ok(mut table) = handle_table().lock() else {
-        return 0;
-    };
-    for (i, entry) in table.iter_mut().enumerate() {
-        if !entry.occupied {
-            let mut next_gen = entry.generation.wrapping_add(1);
-            if next_gen == 0 {
-                next_gen = 1;
+    handle_store::with_table(|slice, raw| {
+        for (i, entry) in slice.iter_mut().enumerate() {
+            if !entry.occupied {
+                let mut next_gen = entry.generation.wrapping_add(1);
+                if next_gen == 0 {
+                    next_gen = 1;
+                }
+                entry.ptr = addr;
+                entry.generation = next_gen;
+                entry.type_tag = type_tag;
+                entry.occupied = true;
+                let Ok(slot) = u32::try_from(i) else {
+                    return 0;
+                };
+                return (u64::from(next_gen) << 32) | u64::from(slot);
             }
-            entry.ptr = addr;
-            entry.generation = next_gen;
-            entry.type_tag = type_tag;
-            entry.occupied = true;
-            let Ok(slot) = u32::try_from(i) else {
-                return 0;
-            };
-            return (u64::from(next_gen) << 32) | u64::from(slot);
         }
-    }
-    let Ok(slot) = u32::try_from(table.len()) else {
-        return 0;
-    };
-    table.push(HandleEntry {
-        ptr: addr,
-        generation: 1,
-        type_tag,
-        occupied: true,
-    });
-    (1u64 << 32) | u64::from(slot)
+        let Some(slot) = raw.push(HandleEntry {
+            ptr: addr,
+            generation: 1,
+            type_tag,
+            occupied: true,
+        }) else {
+            return 0;
+        };
+        (1u64 << 32) | u64::from(slot)
+    })
 }
 
 /// Validates `(slot, generation, expected_tag)` and returns the live host pointer (or null).
@@ -3148,21 +3219,20 @@ pub fn sys_handle_get(packed: u64, expected_tag: u32) -> *mut c_void {
     let slot = (packed & 0xFFFF_FFFF) as usize;
     let generation = (packed >> 32) as u32;
     if generation == 0 {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
-    let Ok(table) = handle_table().lock() else {
-        return std::ptr::null_mut();
-    };
-    let Some(entry) = table.get(slot) else {
-        return std::ptr::null_mut();
-    };
-    if !entry.occupied
-        || entry.generation != generation
-        || (expected_tag != 0 && entry.type_tag != expected_tag)
-    {
-        return std::ptr::null_mut();
-    }
-    entry.ptr as *mut c_void
+    handle_store::with_table(|slice, _| {
+        let Some(entry) = slice.get(slot) else {
+            return core::ptr::null_mut();
+        };
+        if !entry.occupied
+            || entry.generation != generation
+            || (expected_tag != 0 && entry.type_tag != expected_tag)
+        {
+            return core::ptr::null_mut();
+        }
+        entry.ptr as *mut c_void
+    })
 }
 
 /// Validates and removes `(slot, generation, expected_tag)` from the handle table (preventing double-free).
@@ -3170,24 +3240,23 @@ pub fn sys_handle_take(packed: u64, expected_tag: u32) -> *mut c_void {
     let slot = (packed & 0xFFFF_FFFF) as usize;
     let generation = (packed >> 32) as u32;
     if generation == 0 {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
-    let Ok(mut table) = handle_table().lock() else {
-        return std::ptr::null_mut();
-    };
-    let Some(entry) = table.get_mut(slot) else {
-        return std::ptr::null_mut();
-    };
-    if !entry.occupied
-        || entry.generation != generation
-        || (expected_tag != 0 && entry.type_tag != expected_tag)
-    {
-        return std::ptr::null_mut();
-    }
-    let addr = entry.ptr;
-    entry.ptr = 0;
-    entry.occupied = false;
-    addr as *mut c_void
+    handle_store::with_table(|slice, _| {
+        let Some(entry) = slice.get_mut(slot) else {
+            return core::ptr::null_mut();
+        };
+        if !entry.occupied
+            || entry.generation != generation
+            || (expected_tag != 0 && entry.type_tag != expected_tag)
+        {
+            return core::ptr::null_mut();
+        }
+        let addr = entry.ptr;
+        entry.ptr = 0;
+        entry.occupied = false;
+        addr as *mut c_void
+    })
 }
 
 /// Compares two `Ffi::Handle` values by identity or `(slot, gen)` record fields.
@@ -3213,10 +3282,10 @@ pub fn sys_ffi_same_handle(a: u64, b: u64) -> u64 {
             return TAG_FALSE;
         }
         let fa = (a as *const u8)
-            .add(std::mem::size_of::<NogcSeqHeader>())
+            .add(core::mem::size_of::<NogcSeqHeader>())
             .cast::<u64>();
         let fb = (b as *const u8)
-            .add(std::mem::size_of::<NogcSeqHeader>())
+            .add(core::mem::size_of::<NogcSeqHeader>())
             .cast::<u64>();
         if *fa == *fb && *fa.add(1) == *fb.add(1) {
             TAG_TRUE

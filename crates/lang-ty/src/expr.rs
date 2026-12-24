@@ -570,6 +570,8 @@ impl Checker<'_> {
     }
 
     fn compute_expr_int_bounds(&mut self, env: &Env, id: ExprId, ty: &Ty) -> Option<(i128, i128)> {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
         let mut lo = i128::MIN;
         let mut hi = i128::MAX;
         let mut has_lo = false;
@@ -585,7 +587,49 @@ impl Checker<'_> {
             }
         };
 
-        // 1. Static type refinements on `ty`
+        let dbm = &env.flow.refinements.dbm;
+        let bound_expr_lb = |b: &crate::BoundExpr| -> Option<i128> {
+            match b {
+                crate::BoundExpr::Const(v) => Some(*v),
+                crate::BoundExpr::Place(p, off) => {
+                    dbm.lb(&crate::dbm::Atom::Val(p.clone()))?.checked_add(*off)
+                }
+                crate::BoundExpr::Len(p, off) => dbm
+                    .lb(&crate::dbm::Atom::Len(p.clone()))
+                    .or(Some(0))?
+                    .checked_add(*off),
+                crate::BoundExpr::EntryVal(p, off) => dbm
+                    .lb(&crate::dbm::Atom::EntryVal(p.clone()))?
+                    .checked_add(*off),
+                crate::BoundExpr::EntryLen(p, off) => dbm
+                    .lb(&crate::dbm::Atom::EntryLen(p.clone()))
+                    .or(Some(0))?
+                    .checked_add(*off),
+                _ => None,
+            }
+        };
+        let bound_expr_ub = |b: &crate::BoundExpr| -> Option<i128> {
+            match b {
+                crate::BoundExpr::Const(v) => Some(*v),
+                crate::BoundExpr::Place(p, off) => {
+                    dbm.ub(&crate::dbm::Atom::Val(p.clone()))?.checked_add(*off)
+                }
+                crate::BoundExpr::Len(p, off) => dbm
+                    .ub(&crate::dbm::Atom::Len(p.clone()))
+                    .or(Some(SMALL_INT_MAX))?
+                    .checked_add(*off),
+                crate::BoundExpr::EntryVal(p, off) => dbm
+                    .ub(&crate::dbm::Atom::EntryVal(p.clone()))?
+                    .checked_add(*off),
+                crate::BoundExpr::EntryLen(p, off) => dbm
+                    .ub(&crate::dbm::Atom::EntryLen(p.clone()))
+                    .or(Some(SMALL_INT_MAX))?
+                    .checked_add(*off),
+                _ => None,
+            }
+        };
+
+        // 1. Static type refinements on `ty` (including symbolic DBM-resolvable bounds)
         let norm = self.normalize(ty);
         if let Ty::Refined(_, refs) = &norm {
             for r in refs {
@@ -595,16 +639,14 @@ impl Checker<'_> {
                     inclusive,
                 } = r
                 {
-                    let l = match rlo {
-                        Some(crate::BoundExpr::Const(v)) => Some(*v),
-                        _ => None,
-                    };
-                    let h = match rhi {
-                        Some(crate::BoundExpr::Const(v)) => {
-                            Some(if *inclusive { *v } else { v.saturating_sub(1) })
+                    let l = rlo.as_ref().and_then(bound_expr_lb);
+                    let h = rhi.as_ref().and_then(bound_expr_ub).and_then(|v| {
+                        if *inclusive {
+                            Some(v)
+                        } else {
+                            v.checked_sub(1)
                         }
-                        _ => None,
-                    };
+                    });
                     tighten(l, h);
                 }
             }
@@ -614,21 +656,18 @@ impl Checker<'_> {
             tighten(Some(v), Some(v));
         }
 
-        // 2. Exact literal
-        if let Some(lit) = self.literal_integer(env, id)
-            && let Some(v) = num_traits::ToPrimitive::to_i128(&lit)
-        {
+        // 2. Exact literal or compile-time `meta let` / DBM-exact constant
+        if let Some(v) = self.const_int_in_dbm(env.dbm_ctx(), dbm, id) {
             tighten(Some(v), Some(v));
         }
 
         // 3. Direct DBM query for paths/places/len(...)
-        let dbm = &env.flow.refinements.dbm;
         if let Some(place) = self.place(env, id) {
             let atom = crate::dbm::Atom::Val(place);
             tighten(dbm.lb(&atom), dbm.ub(&atom));
         }
 
-        // 4. Sound interval arithmetic on subexpressions
+        // 4. Sound interval arithmetic & control-flow branch hull on subexpressions
         let ast = self.ast(env.ctx.file);
         match &ast.expr(id).value {
             Expr::Unary { op, value } => {
@@ -746,7 +785,7 @@ impl Checker<'_> {
                     && let Some(def) = self.resolve(p.span)
                     && self.hir.intrinsic(def) == Some(lang_hir::Intrinsic::Len)
                 {
-                    tighten(Some(0), Some((1i128 << 62) - 1));
+                    tighten(Some(0), Some(SMALL_INT_MAX));
                     if let Some(arg) = args.first()
                         && let Some(arg_place) = self.place(env, arg.value)
                     {
@@ -755,7 +794,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            Expr::Block { statements, .. } => {
+            Expr::Block { statements, .. } | Expr::With { statements, .. } => {
                 if let Some(&last_stmt) = statements.last()
                     && let syntax::StmtKind::Expr(tail) = &ast.stmt(last_stmt).value.kind
                     && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(*tail).span)
@@ -763,7 +802,161 @@ impl Checker<'_> {
                     tighten(Some(tl), Some(th));
                 }
             }
+            Expr::If {
+                yes, no: Some(no), ..
+            } => {
+                let mut hull: Option<(i128, i128)> = None;
+                let mut complete = true;
+                for &branch_id in &[*yes, *no] {
+                    let bsp = ast.expr(branch_id).span;
+                    if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
+                        continue;
+                    }
+                    if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
+                        hull = Some(match hull {
+                            Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
+                            None => (bl, bh),
+                        });
+                    } else {
+                        complete = false;
+                        break;
+                    }
+                }
+                if complete && let Some((hl, hh)) = hull {
+                    tighten(Some(hl), Some(hh));
+                }
+            }
+            Expr::Match { arms, .. } => {
+                let mut hull: Option<(i128, i128)> = None;
+                let mut complete = true;
+                for arm in arms {
+                    let bsp = ast.expr(arm.body).span;
+                    if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
+                        continue;
+                    }
+                    if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
+                        hull = Some(match hull {
+                            Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
+                            None => (bl, bh),
+                        });
+                    } else {
+                        complete = false;
+                        break;
+                    }
+                }
+                if complete && let Some((hl, hh)) = hull {
+                    tighten(Some(hl), Some(hh));
+                }
+            }
+            Expr::GuardMatch { arms, .. } => {
+                let mut hull: Option<(i128, i128)> = None;
+                let mut complete = true;
+                for arm in arms {
+                    let body = match arm {
+                        syntax::GuardArm::Wildcard(b) | syntax::GuardArm::Cond { body: b, .. } => {
+                            *b
+                        }
+                    };
+                    let bsp = ast.expr(body).span;
+                    if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
+                        continue;
+                    }
+                    if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
+                        hull = Some(match hull {
+                            Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
+                            None => (bl, bh),
+                        });
+                    } else {
+                        complete = false;
+                        break;
+                    }
+                }
+                if complete && let Some((hl, hh)) = hull {
+                    tighten(Some(hl), Some(hh));
+                }
+            }
+            Expr::RecurLoop { body, exit, .. } => {
+                let mut hull: Option<(i128, i128)> = None;
+                let mut complete = true;
+                for branch_id in std::iter::once(*body).chain(*exit) {
+                    let bsp = ast.expr(branch_id).span;
+                    if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
+                        continue;
+                    }
+                    if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
+                        hull = Some(match hull {
+                            Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
+                            None => (bl, bh),
+                        });
+                    } else {
+                        complete = false;
+                        break;
+                    }
+                }
+                if complete && let Some((hl, hh)) = hull {
+                    tighten(Some(hl), Some(hh));
+                }
+            }
             _ => {}
+        }
+
+        // 5. Relational DBM/Simplex query for linear arithmetic expressions (e.g. `j + 1` where
+        //    `j <= n - (slen - i)` and `n <= U62`), bridging relational facts into `expr_int_bounds`.
+        if matches!(ast.expr(id).value, Expr::Binary { .. } | Expr::Unary { .. })
+            && let Some(lin) = self.lower_expr_to_lin(env.dbm_ctx(), dbm, id)
+        {
+            match &lin {
+                crate::proofs::LinExpr::Const(c) => tighten(Some(*c), Some(*c)),
+                crate::proofs::LinExpr::Pos { atom, offset } => {
+                    tighten(
+                        dbm.lb(atom).and_then(|v| v.checked_add(*offset)),
+                        dbm.ub(atom).and_then(|v| v.checked_add(*offset)),
+                    );
+                }
+                crate::proofs::LinExpr::Neg { atom, offset } => {
+                    tighten(
+                        dbm.ub(atom).and_then(|v| offset.checked_sub(v)),
+                        dbm.lb(atom).and_then(|v| offset.checked_sub(v)),
+                    );
+                }
+                crate::proofs::LinExpr::Diff { pos, neg, offset } => {
+                    tighten(
+                        dbm.diff_ub(neg, pos).and_then(|v| offset.checked_sub(v)),
+                        dbm.diff_ub(pos, neg).and_then(|v| offset.checked_add(v)),
+                    );
+                }
+                crate::proofs::LinExpr::General { .. } => {}
+            }
+            if (!has_lo || lo < SMALL_INT_MIN)
+                && let Some(pred) = crate::proofs::LinExpr::compare(
+                    ">=",
+                    lin.clone(),
+                    crate::proofs::LinExpr::Const(SMALL_INT_MIN),
+                )
+                && dbm.entails_direct(&pred)
+            {
+                lo = if has_lo {
+                    lo.max(SMALL_INT_MIN)
+                } else {
+                    SMALL_INT_MIN
+                };
+                has_lo = true;
+            }
+            if (!has_hi || hi > SMALL_INT_MAX)
+                && let Some(pred) = crate::proofs::LinExpr::compare(
+                    "<=",
+                    lin,
+                    crate::proofs::LinExpr::Const(SMALL_INT_MAX),
+                )
+                && dbm.entails_direct(&pred)
+            {
+                hi = if has_hi {
+                    hi.min(SMALL_INT_MAX)
+                } else {
+                    SMALL_INT_MAX
+                };
+                has_hi = true;
+            }
         }
 
         (has_lo && has_hi && lo <= hi).then_some((lo, hi))

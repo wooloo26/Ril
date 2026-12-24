@@ -580,6 +580,10 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             }
             hash_stmts(ast, mut h, items)
         }
+        StmtKind::ModuleForbids(forbids) -> {
+            mix(mut h, 15)
+            hash_paths(ast, mut h, forbids)
+        }
         StmtKind::Import(imp) -> {
             mix(mut h, 5)
             match imp.file {

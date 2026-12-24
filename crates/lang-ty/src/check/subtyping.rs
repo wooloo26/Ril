@@ -1514,6 +1514,8 @@ impl Checker<'_> {
             && matches!((&one, &two), (Ty::TypeValue(_), Ty::TypeValue(_)))
         {
             Ty::TypeValue(None)
+        } else if let Some(joined_int) = self.join_int_refined(&one, &two) {
+            joined_int
         } else {
             self.error(
                 Code::E0351,
@@ -1525,6 +1527,101 @@ impl Checker<'_> {
                 ),
             );
             Ty::Unknown
+        }
+    }
+
+    fn static_int_const_range(&self, ty: &Ty) -> Option<(Option<i128>, Option<i128>)> {
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Int => Some((None, None)),
+            Ty::Literal(crate::Value::Int(n)) => {
+                let v = num_traits::ToPrimitive::to_i128(n)?;
+                Some((Some(v), Some(v)))
+            }
+            Ty::Refined(base, refs) if matches!(base.as_ref(), Ty::Int) => {
+                let mut lo: Option<i128> = None;
+                let mut hi: Option<i128> = None;
+                for r in refs {
+                    match r {
+                        crate::TypeRefinement::IntRange {
+                            lo: rlo,
+                            hi: rhi,
+                            inclusive,
+                        } => {
+                            if let Some(crate::BoundExpr::Const(v)) = rlo {
+                                lo = Some(lo.map_or(*v, |cur| cur.max(*v)));
+                            }
+                            if let Some(crate::BoundExpr::Const(v)) = rhi {
+                                let b = if *inclusive { *v } else { v.saturating_sub(1) };
+                                hi = Some(hi.map_or(b, |cur| cur.min(b)));
+                            }
+                        }
+                        crate::TypeRefinement::ValueUnion(members) => {
+                            let mut u_lo = i128::MAX;
+                            let mut u_hi = i128::MIN;
+                            let mut all_int = !members.is_empty();
+                            for m in members {
+                                match m {
+                                    crate::ValueUnionMember::Literal(crate::Value::Int(n))
+                                        if let Some(v) = num_traits::ToPrimitive::to_i128(n) =>
+                                    {
+                                        u_lo = u_lo.min(v);
+                                        u_hi = u_hi.max(v);
+                                    }
+                                    crate::ValueUnionMember::IntRange {
+                                        lo: Some(crate::BoundExpr::Const(rl)),
+                                        hi: Some(crate::BoundExpr::Const(rh)),
+                                        inclusive,
+                                    } => {
+                                        u_lo = u_lo.min(*rl);
+                                        u_hi = u_hi.max(if *inclusive {
+                                            *rh
+                                        } else {
+                                            rh.saturating_sub(1)
+                                        });
+                                    }
+                                    _ => {
+                                        all_int = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if all_int {
+                                lo = Some(lo.map_or(u_lo, |cur| cur.max(u_lo)));
+                                hi = Some(hi.map_or(u_hi, |cur| cur.min(u_hi)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some((lo, hi))
+            }
+            _ => None,
+        }
+    }
+
+    fn join_int_refined(&self, one: &Ty, two: &Ty) -> Option<Ty> {
+        let (lo1, hi1) = self.static_int_const_range(one)?;
+        let (lo2, hi2) = self.static_int_const_range(two)?;
+        let lo = match (lo1, lo2) {
+            (Some(a), Some(b)) => Some(crate::BoundExpr::Const(a.min(b))),
+            _ => None,
+        };
+        let hi = match (hi1, hi2) {
+            (Some(a), Some(b)) => Some(crate::BoundExpr::Const(a.max(b))),
+            _ => None,
+        };
+        if lo.is_none() && hi.is_none() {
+            Some(Ty::Int)
+        } else {
+            Some(Ty::Refined(
+                Box::new(Ty::Int),
+                vec![crate::TypeRefinement::IntRange {
+                    lo,
+                    hi,
+                    inclusive: true,
+                }],
+            ))
         }
     }
 

@@ -191,11 +191,7 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
                     Instruction::Float(_)
                     | Instruction::BoxF64(_)
                     | Instruction::UnboxF64(_)
-                    | Instruction::Integer(_)
-                    | Instruction::Text(_)
-                    | Instruction::Bytes(_)
-                    | Instruction::StaticText(_)
-                    | Instruction::StaticBytes(_) => return false,
+                    | Instruction::Integer(_) => return false,
                     Instruction::IntToF64(arg)
                         if func.reg_types.get(arg.0) != Some(&lang_mir::MirTy::SmallInt) =>
                     {
