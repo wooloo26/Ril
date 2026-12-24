@@ -2976,11 +2976,15 @@ fn scoped_linear_demo() -> new !<str, str> {
 
 ```ril
 -- File: std/panic.ril
-pub type Report(sub str)
+pub type Report(pkg str)
 pub type Error { Panicked(Report) }
 
 pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Error>
-pub fn message(report: Report) -> str { report._ }
+sub NoGc {
+    use @no(gc)
+    pub fn message(report: Super::Report) -> str { report._ }
+}
+pub use NoGc::message
 ```
 
 ```ril
@@ -3520,7 +3524,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
   - Cross-package dependency cycles and cross-directory intra-package cycles fail `E0208`. Modules in the same physical directory (including `<dir>/<dir>.ril` and its siblings) may import each other cyclically, and mutually recursive declarations within a file are allowed.
   - Standard-library modules form a strict acyclic DAG (`std/core` -> core collection/meta modules -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
 - **Default module binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
-- **Visibility hierarchy & local imports (`E0201`)**: `private(scope) < pkg < pub`. Reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant`). Private `use` declarations may also appear inside function/expression blocks (e.g. `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
+- **Visibility hierarchy & local imports (`E0201`)**: `private(scope) < pkg < pub`. Direct reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant` or re-exporting a private `sub` itself); however, a same-file facade may `pub use` `pub` items defined inside a private inline `sub` (such as `sub NoGc { use @no(gc) ... }` + `pub use NoGc::(...)`) without exposing the private `sub` namespace itself. Private `use` declarations may also appear inside function/expression blocks (e.g. `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface consistency (`E0910`)**: Every type, transparent field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`sub`-sealed representations stay file/`sub`-private; `pkg`-sealed representations must be at least `pkg`-accessible).
 - **Declarative resource embedding (`[pub | pkg] use "path.ext" as NAME: str | bytes`)**: Embeds a static asset file at module or `sub` scope as a compile-time and runtime constant (`E0120` inside blocks; `NAME` uses `ScreamingSnakeCase`).
   - Default expression type is `str` or `bytes` (not a singleton literal type), with exact `Len<NAME>` statically known; `: str` validates UTF-8 (`E0815`) and normalizes `\r\n` to `\n`, while `: bytes` preserves raw bytes verbatim.

@@ -51,6 +51,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         let is_executable = file.kind == lang_syntax::parser::FileKind::Executable;
 
         let file_path = file.path.to_string_lossy().replace('\\', "/");
+        let reexported_pub_defs = collect_reexported_pub_defs(hir, file_id);
         let file_refs = ref_spans_by_file
             .get(&file_id)
             .map_or(&[][..], Vec::as_slice);
@@ -61,6 +62,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             src,
             file_refs,
             file_path: &file_path,
+            reexported_pub_defs: &reexported_pub_defs,
         };
         check_imports_in_block(ctx, env, &ast.items, &referenced_defs);
 
@@ -168,6 +170,7 @@ fn check_imports_in_block(
         src,
         file_refs,
         file_path,
+        ..
     } = env;
     let mut seen_modules: BTreeMap<(Visibility, String, bool), Span> = BTreeMap::new();
     for &stmt_id in stmts {
@@ -426,14 +429,19 @@ fn walk_stmt(
         file_id,
         ast,
         src,
+        reexported_pub_defs,
         ..
     } = env;
     let spanned = ast.stmt(stmt_id);
     let stmt = &spanned.value;
 
-    // `unreachable_pub`: `pub` item inside a private `sub`.
+    // `unreachable_pub`: `pub` item inside a private `sub` that is not re-exported at a public facade.
+    let reexported_via_facade = stmt_decl_name_span(stmt)
+        .and_then(|sp| find_def_at(hir, sp))
+        .is_some_and(|def_id| reexported_pub_defs.contains(&def_id));
     if inside_private_sub
         && stmt.visibility == Visibility::Public
+        && !reexported_via_facade
         && ctx.may_fire(&registry::UNREACHABLE_PUB)
         && src
             .get(spanned.span.start..spanned.span.start.saturating_add(4))
@@ -608,6 +616,7 @@ fn walk_stmt(
                 && ctx.may_fire(&registry::UNUSED_PRIVATE_ITEM)
                 && let Some(def_id) = find_def_at(hir, name.span)
                 && !referenced_defs.contains(&def_id)
+                && !sub_used_by_facade_or_import(hir, ast, def_id, &name.value, reexported_pub_defs)
             {
                 ctx.report(
                     &registry::UNUSED_PRIVATE_ITEM,
@@ -1270,6 +1279,78 @@ fn check_redundant_with_shadow(
 
 fn find_def_at(hir: &Program, name_span: Span) -> Option<DefinitionId> {
     hir.def_by_name_span(name_span)
+}
+
+fn stmt_decl_name_span(stmt: &lang_syntax::syntax::Stmt) -> Option<Span> {
+    match &stmt.kind {
+        StmtKind::Function(fun) => Some(fun.name.span),
+        StmtKind::Type(decl) => Some(decl.name.span),
+        StmtKind::Effect { name, .. }
+        | StmtKind::EffectAlias { name, .. }
+        | StmtKind::Sub { name, .. }
+        | StmtKind::Decl { name, .. } => Some(name.span),
+        StmtKind::Resource(decl) => Some(decl.name.span),
+        _ => None,
+    }
+}
+
+/// Collects every `DefinitionId` defined inside `file_id` that is publicly re-exported
+/// in the module root or in any publicly reachable nested `pub sub` scope.
+fn collect_reexported_pub_defs(hir: &Program, file_id: FileId) -> BTreeSet<DefinitionId> {
+    let mut out = BTreeSet::new();
+    let root = hir.module_scope(file_id);
+    let mut stack = vec![root];
+    let mut visited = BTreeSet::new();
+    while let Some(scope) = stack.pop() {
+        if !visited.insert(scope) {
+            continue;
+        }
+        for (_, res, vis) in hir.scope_entries(scope) {
+            if vis != Visibility::Public {
+                continue;
+            }
+            if let Some(def_id) = res.definition() {
+                let def = hir.definition(def_id);
+                if def.name.span.file == file_id {
+                    if def.scope != scope {
+                        out.insert(def_id);
+                    }
+                    if let DefinitionKind::Namespace(sub_scope) = def.kind {
+                        stack.push(sub_scope);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sub_used_by_facade_or_import(
+    hir: &Program,
+    ast: &Ast,
+    sub_def_id: DefinitionId,
+    sub_name: &str,
+    reexported_pub_defs: &BTreeSet<DefinitionId>,
+) -> bool {
+    if let DefinitionKind::Namespace(sub_scope) = hir.definition(sub_def_id).kind {
+        for (_, res, _) in hir.scope_entries(sub_scope) {
+            if let Some(child_id) = res.definition()
+                && reexported_pub_defs.contains(&child_id)
+            {
+                return true;
+            }
+        }
+    }
+    fn has_import_in_block(ast: &Ast, stmts: &[StmtId], sub_name: &str) -> bool {
+        stmts.iter().any(|&id| match &ast.stmt(id).value.kind {
+            StmtKind::Import(imp) if imp.file.is_none() => {
+                imp.modules.iter().any(|m| m.value == sub_name)
+            }
+            StmtKind::Sub { items, .. } => has_import_in_block(ast, items, sub_name),
+            _ => false,
+        })
+    }
+    has_import_in_block(ast, &ast.items, sub_name)
 }
 
 fn any_variant_referenced(

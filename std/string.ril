@@ -76,7 +76,7 @@ pub fn from_scalar(ch: int) -> new ?str {
 }
 
 -- Zero-GC ASCII classification and lexicographic ordering helpers.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core::Ordering
 

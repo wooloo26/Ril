@@ -2,7 +2,6 @@
 
 use std/array
 use std/core::(None, Some, len)
-use std/platform
 use std/string
 
 -- Converts Windows backslashes in `path` to POSIX forward slashes.
@@ -173,11 +172,18 @@ pub fn relative_to(path: str, base: str) -> new ?str {
     String::strip_prefix(p, prefix)
 }
 
--- Returns the host platform path separator (`"\\"` on Windows, `"/"` elsewhere).
-pub fn separator() @no(gc) -> str {
-    if Platform::OS == "windows" {
-        "\\"
-    } else {
-        "/"
+sub NoGc {
+    use @no(gc)
+    use std/platform
+
+    -- Returns the host platform path separator (`"\\"` on Windows, `"/"` elsewhere).
+    pub fn separator() -> str {
+        if Platform::OS == "windows" {
+            "\\"
+        } else {
+            "/"
+        }
     }
 }
+
+pub use NoGc::separator

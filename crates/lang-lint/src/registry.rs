@@ -606,6 +606,16 @@ pub const UNNECESSARY_CLOSURE_BRACES: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const NOGC_SUB: LintDescriptor = LintDescriptor {
+    id: "nogc_sub",
+    category: LintCategory::Style,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Access,
+    summary: "Place zero-GC public functions of mixed modules in a private `sub NoGc { use @no(gc) ... }` with top-level `pub use` re-exports",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 
 // Perf & Complexity (6)
 pub const CLONE_IN_LOOP: LintDescriptor = LintDescriptor {
@@ -1248,6 +1258,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &MISSING_DOC_COMMENT,
     &NON_CANONICAL_FALLIBLE_TYPE,
     &UNNECESSARY_CLOSURE_BRACES,
+    &NOGC_SUB,
     &CLONE_IN_LOOP,
     &STRING_CONCAT_IN_LOOP,
     &DEEP_NESTING,

@@ -98,7 +98,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     use PrimitivePhase::{Both, Runtime, Static};
     &[
         // Core & Prelude
-        prim("Core", "len", Both, Some("lrt_len"), Some(Len)),
+        prim("Core::NoGc", "len", Both, Some("lrt_len"), Some(Len)),
         prim("Prelude", "clone", Both, Some("lrt_clone"), Some(Clone)),
         prim(
             "Core::Ctl",
@@ -143,7 +143,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("lrt_ffi_same_handle"),
             Some(FfiSameHandle),
         ),
-        prim("Core", "panic", Both, Some("lrt_panic"), Some(Panic)),
+        prim("Core::NoGc", "panic", Both, Some("lrt_panic"), Some(Panic)),
         // Io / Env / Fs / Process
         prim("Io", "print_raw", Runtime, Some("lrt_print"), Some(Print)),
         prim(
@@ -1225,6 +1225,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
     match (parent, sub) {
         ("Array", "NoGc") => Some("Array::NoGc"),
         ("Core", "Ctl") => Some("Core::Ctl"),
+        ("Core", "NoGc") => Some("Core::NoGc"),
         ("Numeric", "NoGc") => Some("Numeric::NoGc"),
         ("Sys", "Buf") => Some("Sys::Buf"),
         ("Sys", "Arena") => Some("Sys::Arena"),

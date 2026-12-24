@@ -24,6 +24,7 @@ pub(super) struct HirEnv<'a> {
     pub(super) src: &'a str,
     pub(super) file_refs: &'a [(Span, lang_hir::Resolution)],
     pub(super) file_path: &'a str,
+    pub(super) reexported_pub_defs: &'a std::collections::BTreeSet<lang_hir::DefinitionId>,
 }
 
 #[derive(Clone, Copy)]

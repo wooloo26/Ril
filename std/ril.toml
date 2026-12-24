@@ -1,3 +1,6 @@
 [package]
 name = "std"
 stdlib = true
+
+[lint]
+nogc_sub = "warn"

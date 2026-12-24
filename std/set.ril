@@ -89,7 +89,7 @@ pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 }
 
 -- Zero-GC read-only set relation queries.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core::(Set, len)
 

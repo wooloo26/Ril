@@ -5,7 +5,7 @@ use std/math
 use std/string
 
 -- Zero-GC scalar conversions and ordering helpers.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core::(AtLeast, AtMost, Between, Ordering)
 

@@ -9,8 +9,10 @@ use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{Ast, Expr, ExprId, Mode, StmtId, StmtKind, Visibility};
-use lang_ty::{Ty, TypedProgram};
+use lang_syntax::syntax::{
+    Ast, Expr, ExprId, ForbiddenBehavior, Mode, StmtId, StmtKind, Visibility,
+};
+use lang_ty::{Callable, Ty, TypedProgram};
 
 use crate::{LintContext, passes::util::AccessEnv, registry};
 
@@ -219,6 +221,168 @@ pub fn run(ctx: &mut LintContext<'_>) {
         };
         for &stmt_id in &ast.items {
             walk_stmt(ctx, env, stmt_id, false, false);
+        }
+    }
+
+    // 4. `nogc_sub` (opt-in, default Allow): enforce private `sub NoGc { use @no(gc) ... }`
+    // + `pub use NoGc::(...)` organization for mixed GC/zero-GC library modules.
+    if ctx.may_fire(&registry::NOGC_SUB) {
+        check_nogc_sub(ctx, typed, analysis);
+    }
+}
+
+fn items_forbid_gc(ast: &Ast, items: &[StmtId]) -> bool {
+    items.iter().any(|&id| {
+        let StmtKind::ModuleForbids(paths) = &ast.stmt(id).value.kind else {
+            return false;
+        };
+        paths.iter().any(|p| {
+            p.segments.len() == 1
+                && p.segments
+                    .first()
+                    .is_some_and(|s| matches!(s.name.value.as_str(), "gc" | "all"))
+        })
+    })
+}
+
+fn callable_has_open_callback(callable: &Callable) -> bool {
+    callable.parameters.iter().any(|p| {
+        matches!(
+            p.ty.base_ty(),
+            Ty::Callable(c) if !c.forbids_behavior(ForbiddenBehavior::Gc)
+        )
+    })
+}
+
+fn is_unconditionally_nogc_pub_fn(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    def_id: lang_hir::DefinitionId,
+    fun: &lang_syntax::syntax::Function,
+    callable: &Callable,
+) -> bool {
+    if typed.hir.intrinsic(def_id) == Some(Intrinsic::MetaDispatch) {
+        return false;
+    }
+    if callable.forbids_behavior(ForbiddenBehavior::Gc) {
+        return true;
+    }
+    let may_gc = analysis
+        .behavior
+        .summaries
+        .get(&def_id)
+        .is_some_and(|b| b.may_gc);
+    if may_gc {
+        return false;
+    }
+    let has_cb = callable_has_open_callback(callable);
+    let has_user_effect = callable.effects.iter().any(|e| e != "io");
+    let is_generic_new = !fun.generics.is_empty() && callable.result_mode == Mode::New;
+    !(has_cb || has_user_effect || is_generic_new)
+}
+
+fn check_nogc_sub(ctx: &mut LintContext<'_>, typed: &TypedProgram, analysis: &Analysis) {
+    let file_ids: Vec<FileId> = ctx.target_files.iter().copied().collect();
+    for file_id in file_ids {
+        let Some(file) = typed.hir.files().find(|f| f.id == file_id) else {
+            continue;
+        };
+        if file.kind == lang_syntax::parser::FileKind::Executable
+            || file
+                .path
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().ends_with("_test"))
+        {
+            continue;
+        }
+        let ast = file.ast.clone();
+        let src = ctx.source_text(file_id);
+        let file_forbids_gc = items_forbid_gc(&ast, &ast.items);
+
+        for &stmt_id in &ast.items {
+            let spanned = ast.stmt(stmt_id);
+            let stmt = &spanned.value;
+            match &stmt.kind {
+                StmtKind::Sub { name, items } if name.value == "NoGc" => {
+                    if file_forbids_gc {
+                        ctx.report(
+                            &registry::NOGC_SUB,
+                            name.span,
+                            "redundant `sub NoGc` in a module that already declares file-level `use @no(gc)`",
+                        )
+                        .with_help("define zero-GC items directly at module scope");
+                        continue;
+                    }
+                    if stmt.visibility != Visibility::Private {
+                        let vis_prefix = src
+                            .get(spanned.span.start..spanned.span.start.saturating_add(4))
+                            .filter(|s| *s == "pub " || *s == "pkg ");
+                        let primary_span = if vis_prefix.is_some() {
+                            Span::new(file_id, spanned.span.start, spanned.span.start + 3)
+                        } else {
+                            name.span
+                        };
+                        let mut builder = ctx
+                            .report(
+                                &registry::NOGC_SUB,
+                                primary_span,
+                                "`sub NoGc` should be private; re-export its public items with `pub use NoGc::(...)` instead of exposing `::NoGc::`",
+                            )
+                            .with_help(
+                                "make `sub NoGc` private and expose its public items via `pub use NoGc::(...)` at module scope",
+                            );
+                        if vis_prefix.is_some() {
+                            let vis_span =
+                                Span::new(file_id, spanned.span.start, spanned.span.start + 4);
+                            builder = builder.with_fix(Fix {
+                                id: format!("nogc_sub_private:{}:{}", file_id.0, vis_span.start),
+                                title: "Make `sub NoGc` private".to_owned(),
+                                safety: FixSafety::Safe,
+                                kind: FixKind::Lint,
+                                is_preferred: true,
+                                is_organize_imports: false,
+                                edits: vec![TextEdit::new(vis_span, "")],
+                                delta: None,
+                            });
+                        }
+                        let _ = builder;
+                    }
+                    if !items_forbid_gc(&ast, items) {
+                        ctx.report(
+                            &registry::NOGC_SUB,
+                            name.span,
+                            "`sub NoGc` is missing `use @no(gc)`",
+                        )
+                        .with_help("add `use @no(gc)` at the top of `sub NoGc`");
+                    }
+                }
+                StmtKind::Function(fun)
+                    if !file_forbids_gc
+                        && stmt.visibility == Visibility::Public
+                        && !fun.is_meta =>
+                {
+                    let Some(def_id) = typed.hir.def_by_name_span(fun.name.span) else {
+                        continue;
+                    };
+                    let Some(callable) = typed.callables.get(&def_id) else {
+                        continue;
+                    };
+                    if is_unconditionally_nogc_pub_fn(typed, analysis, def_id, fun, callable) {
+                        ctx.report(
+                            &registry::NOGC_SUB,
+                            fun.name.span,
+                            format!(
+                                "zero-GC public function `{}` should be placed in a private `sub NoGc {{ use @no(gc) ... }}` and re-exported with `pub use NoGc::{}`",
+                                fun.name.value, fun.name.value
+                            ),
+                        )
+                        .with_help(
+                            "move this function into `sub NoGc { use @no(gc) ... }` and add `pub use NoGc::...` at module scope (or add file-level `use @no(gc)` if the entire module is zero-GC)",
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }

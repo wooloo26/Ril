@@ -86,10 +86,17 @@ pub fn run_args(program: str, args: []str) @Runner -> new !<Output, str> {
     Runner::run(Command::(.{ program, args }))
 }
 
--- Reports whether `out` completed normally with exit code `0`.
-pub fn is_ok(out: Output) @no(gc) -> bool {
-    !out.timed_out && out.signal == None && out.status == 0
+sub NoGc {
+    use @no(gc)
+    use std/core::None
+
+    -- Reports whether `out` completed normally with exit code `0`.
+    pub fn is_ok(out: Super::Output) -> bool {
+        !out.timed_out && out.signal == None && out.status == 0
+    }
 }
+
+pub use NoGc::is_ok
 
 -- Decodes `out.stdout` as UTF-8, returning `""` on invalid UTF-8.
 pub fn stdout_text(out: Output) -> str {

@@ -480,37 +480,81 @@ fn collect_scoped<'a>(
         checked_defers: BTreeSet::new(),
         generic_linear_calls: Vec::new(),
     };
-    analyzer.load_interface_calls();
-    for file in program.hir.files() {
-        let is_pruned_stdlib =
-            reachable_stdlib.is_some() && program.hir.is_embedded_stdlib_file(file.id);
-        let mut ledger = Ledger::default();
-        let mut context = ContextInner::new(Span::new(file.id, 0, 0));
-        for &item in &file.ast.items {
+    struct CollectFilter<'s> {
+        is_pruned_stdlib: bool,
+        reachable_stdlib: Option<&'s std::collections::HashSet<DefinitionId>>,
+        active_owners: Option<&'s BTreeSet<Span>>,
+    }
+
+    fn collect_module_items(
+        analyzer: &mut Analyzer<'_>,
+        context: &mut Context,
+        ledger: &mut Ledger,
+        file: &lang_hir::File,
+        items: &[StmtId],
+        filter: &CollectFilter<'_>,
+    ) {
+        for &item in items {
             let stmt_node = file.ast.stmt(item);
-            if let StmtKind::Function(fun) = &stmt_node.value.kind {
-                if is_pruned_stdlib
-                    && fun.body.is_some()
-                    && let Some(fn_id) = program
-                        .hir
-                        .resolve(fun.name.span)
-                        .and_then(Resolution::definition)
-                    && reachable_stdlib.is_some_and(|set| !set.contains(&fn_id))
-                {
-                    continue;
+            match &stmt_node.value.kind {
+                StmtKind::Function(fun) => {
+                    if filter.is_pruned_stdlib
+                        && fun.body.is_some()
+                        && let Some(fn_id) = analyzer
+                            .program
+                            .hir
+                            .resolve(fun.name.span)
+                            .and_then(Resolution::definition)
+                        && filter
+                            .reachable_stdlib
+                            .is_some_and(|set| !set.contains(&fn_id))
+                    {
+                        continue;
+                    }
+                    if let Some(active) = filter.active_owners
+                        && !active.iter().any(|owner| {
+                            owner.file == stmt_node.span.file
+                                && stmt_node.span.start <= owner.start
+                                && owner.end <= stmt_node.span.end
+                        })
+                    {
+                        continue;
+                    }
+                    analyzer.statement(context, ledger, item, false);
                 }
-                if let Some(active) = active_owners
-                    && !active.iter().any(|owner| {
-                        owner.file == stmt_node.span.file
-                            && stmt_node.span.start <= owner.start
-                            && owner.end <= stmt_node.span.end
-                    })
-                {
-                    continue;
+                StmtKind::Sub {
+                    items: sub_items, ..
+                }
+                | StmtKind::Decl {
+                    items: sub_items, ..
+                } => {
+                    collect_module_items(analyzer, context, ledger, file, sub_items, filter);
+                }
+                _ => {
+                    analyzer.statement(context, ledger, item, false);
                 }
             }
-            analyzer.statement(&mut context, &mut ledger, item, false);
         }
+    }
+
+    analyzer.load_interface_calls();
+    for file in program.hir.files() {
+        let filter = CollectFilter {
+            is_pruned_stdlib: reachable_stdlib.is_some()
+                && program.hir.is_embedded_stdlib_file(file.id),
+            reachable_stdlib,
+            active_owners,
+        };
+        let mut ledger = Ledger::default();
+        let mut context = ContextInner::new(Span::new(file.id, 0, 0));
+        collect_module_items(
+            &mut analyzer,
+            &mut context,
+            &mut ledger,
+            file,
+            &file.ast.items,
+            &filter,
+        );
         analyzer.check_results(&ledger, &BTreeSet::new());
         analyzer.check_linear(&ledger, &BTreeSet::new());
     }

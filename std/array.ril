@@ -20,7 +20,7 @@ fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
 }
 
 -- Zero-GC in-place array operations and membership query.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core
     use std/core::(InBounds, Orderable)

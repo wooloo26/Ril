@@ -179,8 +179,11 @@ pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> inf
 -- @file pkg/main.ril
 use std/core
 -- @file std/core.ril
-pub fn panic(message: int) -> never
--- ^ E0909
+sub NoGc {
+    use @no(gc)
+    pub fn panic(message: int) -> never
+    -- ^ E0909
+}
 
 -- @case module_cannot_import_itself compile-fail E0208 unit=lib
 -- @file pkg/foo.ril
@@ -411,3 +414,43 @@ pub fn base() -> int { 1 }
 use pkg/outer
 -- ^ E0208
 pub fn g() -> int { Outer::base() }
+
+-- @case private_sub_pub_item_reexport_works compile-pass unit=lib
+-- @file pkg/main.ril
+use pkg/helper
+pub fn run() @no(gc) -> int { Helper::answer() }
+-- @file pkg/helper.ril
+sub NoGc {
+    use @no(gc)
+    fn secret() -> int { 42 }
+    pub fn answer() -> int { secret() }
+}
+pub use NoGc::answer
+
+-- @case private_sub_direct_external_access_rejected compile-fail E0201 unit=lib
+-- @file pkg/main.ril
+use pkg/helper
+pub fn run() -> int { Helper::NoGc::answer() }
+--                            ^ E0201
+-- @file pkg/helper.ril
+sub NoGc {
+    use @no(gc)
+    pub fn answer() -> int { 42 }
+}
+pub use NoGc::answer
+
+-- @case private_sub_module_reexport_rejected compile-fail E0201 unit=lib
+sub Outer {
+    sub NoGc {
+        pub fn answer() -> int { 42 }
+    }
+}
+pub use Outer::NoGc
+--             ^ E0201
+
+-- @case private_sub_private_item_reexport_rejected compile-fail E0201 unit=lib
+sub NoGc {
+    fn hidden() -> int { 42 }
+}
+pub use NoGc::hidden
+--            ^ E0201

@@ -10,7 +10,7 @@ use lang_source::{
 
 use lang_syntax::syntax::{Import, ImportTarget, Name, StmtId, StmtKind, Visibility};
 
-use super::{Entry, Program, ScopeId, Target, module_name};
+use super::{DefinitionKind, Entry, Program, ScopeId, Target, module_name};
 
 impl Program {
     pub(super) fn load_imports(
@@ -58,6 +58,7 @@ impl Program {
                                     errors.push(err);
                                 }
                             } else {
+                                self.promote_reexported_visibility(scope, entry.target, vis);
                                 inserted_any = true;
                             }
                         }
@@ -106,6 +107,7 @@ impl Program {
                                 errors.push(err);
                             }
                         } else {
+                            self.promote_reexported_visibility(scope, entry.target, vis);
                             changed = true;
                         }
                     }
@@ -313,6 +315,10 @@ impl Program {
     ) -> Result<(ScopeId, Vec<(Name, Entry)>), Diagnostic> {
         let mut namespace = scope;
         let mut path_vis = Visibility::Public;
+        // Same-file private inline `sub` namespaces may hold `pub` items re-exported at an
+        // enclosing facade (`pub use PrivateSub::item`) without exposing `PrivateSub` itself
+        // (`pub use PrivateSub` still caps through `path_vis`).
+        let mut item_path_vis = Visibility::Public;
         if let Some(parts) = &import.file {
             let path: PathBuf = parts.iter().map(|name| name.value.as_str()).collect();
             let anchor = parts
@@ -347,6 +353,7 @@ impl Program {
                 ));
             }
             path_vis = self.scope(namespace).cap;
+            item_path_vis = path_vis;
             if self.scope(namespace).package != self.scope(scope).package
                 && path_vis < Visibility::Public
             {
@@ -387,12 +394,28 @@ impl Program {
                     }
                     Err(err) => return Err(err),
                 };
-                if let Some(vis) = entry_vis {
-                    path_vis = path_vis.min(vis);
-                }
-                namespace = self.namespace(target).ok_or_else(|| {
+                let next_ns = self.namespace(target).ok_or_else(|| {
                     Diagnostic::error(Code::E0208, part.span, "import path does not name a module")
                 })?;
+                if let Some(vis) = entry_vis {
+                    path_vis = path_vis.min(vis);
+                    let is_same_file_inline_sub = import.file.is_none()
+                        && matches!(target, Target::Def(def_id) if {
+                            let def = self.definition(def_id);
+                            matches!(def.kind, DefinitionKind::Namespace(_))
+                                && def.stmt.is_some_and(|stmt_id| {
+                                    matches!(
+                                        self.file(def.name.span.file).ast.stmt(stmt_id).value.kind,
+                                        StmtKind::Sub { .. }
+                                    )
+                                })
+                        })
+                        && self.scope(next_ns).file == self.scope(scope).file;
+                    if !is_same_file_inline_sub {
+                        item_path_vis = item_path_vis.min(vis);
+                    }
+                }
+                namespace = next_ns;
             }
         }
         if namespace == scope
@@ -441,7 +464,7 @@ impl Program {
                         .scope(namespace)
                         .names
                         .get(&name.value)
-                        .map_or(path_vis, |entry| path_vis.min(entry.visibility));
+                        .map_or(item_path_vis, |entry| item_path_vis.min(entry.visibility));
                     bindings.push((
                         alias.as_ref().unwrap_or(name).clone(),
                         Entry { target, visibility },
@@ -473,7 +496,7 @@ impl Program {
                             Name::new(name.clone(), self.import_span(import)),
                             Entry {
                                 target: entry.target,
-                                visibility: path_vis.min(entry.visibility),
+                                visibility: item_path_vis.min(entry.visibility),
                             },
                         ));
                     }
@@ -481,6 +504,47 @@ impl Program {
             }
         }
         Ok((namespace, bindings))
+    }
+
+    fn promote_reexported_visibility(
+        &mut self,
+        scope: ScopeId,
+        target: Target,
+        import_vis: Visibility,
+    ) {
+        let effective = import_vis.min(self.scope(scope).cap);
+        if effective == Visibility::Private {
+            return;
+        }
+        let scope_file = self.scope(scope).file;
+        let def_id = match target {
+            Target::Def(id) | Target::TypeAndModule(id, _) => id,
+            Target::Module(_) => return,
+        };
+        if self.definition(def_id).name.span.file != scope_file {
+            return;
+        }
+        if let Some(def) = self.definitions.get_mut(def_id.0) {
+            def.visibility = def.visibility.max(effective);
+        }
+        if let DefinitionKind::Sum(ns) | DefinitionKind::Effect(ns) = self.definition(def_id).kind {
+            let member_ids: Vec<_> = self
+                .scope(ns)
+                .names
+                .values()
+                .filter_map(|e| match e.target {
+                    Target::Def(id) | Target::TypeAndModule(id, _) if e.visibility >= effective => {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            for member_id in member_ids {
+                if let Some(def) = self.definitions.get_mut(member_id.0) {
+                    def.visibility = def.visibility.max(effective);
+                }
+            }
+        }
     }
 
     fn import_span(&self, import: &Import) -> lang_source::span::Span {

@@ -586,3 +586,143 @@ fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conserv
     );
     Ok(())
 }
+
+#[test]
+fn nogc_sub_opt_in_and_private_facade_rules() -> Result<(), String> {
+    let mixed_top_level = concat!(
+        "pub fn is_zero(n: int) -> bool { n == 0 }\n",
+        "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
+    );
+
+    // 1. Default config (`nogc_sub = allow`): must NOT fire even on a module named `std/foo.ril`.
+    let std_named = lang_source::span::SourceFile::from_bytes(
+        lang_source::span::FileId(1),
+        std::path::PathBuf::from("std/custom.ril"),
+        mixed_top_level.as_bytes(),
+    )
+    .map_err(|d| d.message)?;
+    let default_report = lang_lint::lint_source(
+        &std_named,
+        lang_syntax::parser::FileKind::Module,
+        &LintConfig::default(),
+    );
+    assert!(
+        default_report
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "nogc_sub"),
+        "nogc_sub must stay silent by default even for packages named `std`, got: {:?}",
+        default_report.diagnostics
+    );
+
+    // Enable `nogc_sub = warn` via config (same mechanism as `std/ril.toml`).
+    let mut cfg = LintConfig::default();
+    cfg.insert_manifest_entry("nogc_sub", "warn")?;
+
+    // 2. Top-level unconditionally zero-GC `pub fn` in a mixed module warns, while GC `pub fn` does not.
+    let top_report = run(mixed_top_level, &cfg)?;
+    let top_hits: Vec<_> = top_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "nogc_sub")
+        .collect();
+    assert_eq!(
+        top_hits.len(),
+        1,
+        "expected 1 nogc_sub hit, got: {top_hits:?}"
+    );
+    assert!(top_hits[0].message.contains("is_zero"));
+
+    // 3. `pub sub NoGc` warns with a safe fix turning it into private `sub NoGc`,
+    //    and missing `use @no(gc)` also warns.
+    let pub_sub_src = concat!(
+        "pub sub NoGc {\n",
+        "    pub fn answer() -> int { 42 }\n",
+        "}\n",
+        "pub use NoGc::answer\n",
+    );
+    let pub_sub_report = run(pub_sub_src, &cfg)?;
+    let pub_sub_hits: Vec<_> = pub_sub_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "nogc_sub")
+        .collect();
+    assert_eq!(
+        pub_sub_hits.len(),
+        2,
+        "expected both visibility and missing `use @no(gc)` warnings, got: {pub_sub_hits:?}"
+    );
+    let fixed = crate::apply_safe_fixes(pub_sub_src, &pub_sub_report);
+    assert!(
+        fixed.starts_with("sub NoGc {\n"),
+        "expected safe fix to make `sub NoGc` private, got:\n{fixed}"
+    );
+
+    // 4. Clean private `sub NoGc { use @no(gc) ... }` + `pub use NoGc::...` produces ZERO warnings
+    //    (including `nogc_sub`, `unreachable_pub`, and `unused_private_item`), while forgetting
+    //    `pub use` for a `pub fn` inside private `sub NoGc` still triggers `unreachable_pub`.
+    let clean_src = concat!(
+        "sub NoGc {\n",
+        "    use @no(gc)\n",
+        "    pub fn answer() -> int { 42 }\n",
+        "}\n",
+        "pub use NoGc::answer\n",
+        "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
+    );
+    let clean_report = run(clean_src, &cfg)?;
+    assert!(
+        clean_report.diagnostics.is_empty(),
+        "expected clean private `sub NoGc` facade, got: {:?}",
+        clean_report.diagnostics
+    );
+
+    let forgotten_src = concat!(
+        "sub NoGc {\n",
+        "    use @no(gc)\n",
+        "    pub fn answer() -> int { 42 }\n",
+        "    pub fn forgotten() -> int { 7 }\n",
+        "}\n",
+        "pub use NoGc::answer\n",
+    );
+    let forgotten_report = run(forgotten_src, &cfg)?;
+    assert!(
+        forgotten_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unreachable_pub"),
+        "expected unreachable_pub for un-reexported `pub fn forgotten`, got: {:?}",
+        forgotten_report.diagnostics
+    );
+
+    // 5. Whole-file `use @no(gc)` allows top-level zero-GC `pub fn`s and flags redundant `sub NoGc`.
+    let whole_clean = concat!("use @no(gc)\n", "pub fn answer() -> int { 42 }\n",);
+    let whole_clean_report = run(whole_clean, &cfg)?;
+    assert!(
+        whole_clean_report
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "nogc_sub"),
+        "whole-file `use @no(gc)` must not warn, got: {:?}",
+        whole_clean_report.diagnostics
+    );
+
+    let whole_redundant = concat!(
+        "use @no(gc)\n",
+        "sub NoGc {\n",
+        "    use @no(gc)\n",
+        "    pub fn answer() -> int { 42 }\n",
+        "}\n",
+        "pub use NoGc::answer\n",
+    );
+    let whole_redundant_report = run(whole_redundant, &cfg)?;
+    assert!(
+        whole_redundant_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "nogc_sub" && d.message.contains("redundant")),
+        "expected redundant `sub NoGc` warning in whole-file `use @no(gc)`, got: {:?}",
+        whole_redundant_report.diagnostics
+    );
+
+    Ok(())
+}

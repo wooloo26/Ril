@@ -1088,7 +1088,7 @@ pub fn query<T>(val: Value, pointer: str) -> new ?T {
 }
 
 -- Zero-GC scalar inspection helpers for `Json::Value`.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core::(None, Some)
 

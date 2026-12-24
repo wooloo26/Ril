@@ -6,7 +6,7 @@ use std/bytes
 use std/core::(ByteSeq, U8)
 
 -- Zero-GC cryptographic checksums, hashes, and signature verification.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core::(ByteSeq, Len, MutByteSeq, U8, U16, U32, len)
 

@@ -55,10 +55,17 @@ pub meta fn timeout_ms(ms: int) -> TimeoutMs {
     TimeoutMs::(ms)
 }
 
--- Unconditionally fails the current test with `msg`.
-pub fn fail(msg: str) @no(gc) -> never {
-    panic(msg)
+sub NoGc {
+    use @no(gc)
+    use std/core::panic
+
+    -- Unconditionally fails the current test with `msg`.
+    pub fn fail(msg: str) -> never {
+        panic(msg)
+    }
 }
+
+pub use NoGc::fail
 
 -- Fails the current test with `msg` when `condition` is `false`.
 pub fn assert(condition: bool, msg: str = "") -> ()

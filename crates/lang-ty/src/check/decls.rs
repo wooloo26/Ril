@@ -941,7 +941,20 @@ impl Checker<'_> {
             StmtKind::Expr(expr) => {
                 return self.expr(env, *expr, None);
             }
-            StmtKind::Function(fun) => self.function(env, fun),
+            StmtKind::Function(fun) => {
+                if self.hir.is_embedded_stdlib_file(env.ctx.file)
+                    && fun.body.is_some()
+                    && let Some(fn_id) = self.resolve(fun.name.span)
+                    && self
+                        .reachable_stdlib
+                        .as_ref()
+                        .is_some_and(|set| !set.contains(&fn_id))
+                {
+                    self.collect_export_proofs(env.ctx.file, fn_id, fun);
+                    return Ty::Unit;
+                }
+                self.function(env, fun);
+            }
             StmtKind::Sub { name, items, .. } => {
                 if let Some(id) = self.resolve(name.span)
                     && let DefinitionKind::Namespace(scope) = self.hir.definition(id).kind

@@ -214,13 +214,25 @@ pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= L
 pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
     if ok { AtLeastLen<a, b> } else { true }
 
--- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
--- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
--- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
-pub fn len<T |> LenTarget>(via item: T) @no(gc) -> int
+sub NoGc {
+    use @no(gc)
+
+    -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
+    -- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
+    -- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
+    pub fn len<T |> Super::LenTarget>(via item: T) -> int
+
+    -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
+    -- with `E0831`) and never completes normally.
+    pub fn panic(message: str) -> never
+}
+
+pub use NoGc::(len, panic)
 
 -- Delimited continuation control helpers for one-shot `ctl(...)` handlers.
 pub sub Ctl {
+    use @no(gc)
+
     -- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
     -- suspended frames and running their registered `defer` cleanups in LIFO order.
     --
@@ -235,12 +247,8 @@ pub sub Ctl {
     --     "done"
     -- }
     -- ```
-    pub fn unwind<T>(k: T) @no(gc) -> ()
+    pub fn unwind<T>(k: T) -> ()
 }
-
--- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
--- with `E0831`) and never completes normally.
-pub fn panic(message: str) @no(gc) -> never
 
 -- Integer range traversal combinators implemented via tail-recursive `recur`.
 pub sub Range {

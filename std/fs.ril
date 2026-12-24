@@ -261,7 +261,7 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
 -- Consume with `Fs::remove_temp_dir`, `Fs::cleanup_temp_dir` (safe in `defer`), or `Fs::keep_temp_dir`.
-pub linear type TempDir(sub str)
+pub linear type TempDir(pkg str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
 pub fn temp_dir(prefix: str = "tmp-") @io -> new !<TempDir, str> {
@@ -269,10 +269,22 @@ pub fn temp_dir(prefix: str = "tmp-") @io -> new !<TempDir, str> {
     Ok(TempDir::(dir))
 }
 
--- Observes the path of a linear `TempDir` without consuming it.
-pub fn temp_dir_path(ref d: TempDir) @no(gc) -> str {
-    d._
+sub NoGc {
+    use @no(gc)
+
+    -- Observes the path of a linear `TempDir` without consuming it.
+    pub fn temp_dir_path(ref d: Super::TempDir) -> str {
+        d._
+    }
+
+    -- Consumes `d` without deleting the directory and returns its path.
+    pub fn keep_temp_dir(d: Super::TempDir) -> str {
+        let Super::TempDir::(path) = d
+        path
+    }
 }
+
+pub use NoGc::(keep_temp_dir, temp_dir_path)
 
 -- Consumes `d` and removes its directory tree, returning any I/O error (`@io`).
 pub fn remove_temp_dir(d: TempDir) @io -> new !<(), str> {
@@ -284,12 +296,6 @@ pub fn remove_temp_dir(d: TempDir) @io -> new !<(), str> {
 pub fn cleanup_temp_dir(d: TempDir) @io -> () {
     let TempDir::(path) = d
     Results::ignore(remove_dir_all_raw(path))
-}
-
--- Consumes `d` without deleting the directory and returns its path.
-pub fn keep_temp_dir(d: TempDir) @no(gc) -> str {
-    let TempDir::(path) = d
-    path
 }
 
 -- Executes `action` with `Fs::Read` bridged to the host filesystem (`@io`).

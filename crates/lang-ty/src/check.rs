@@ -74,6 +74,7 @@ fn check_impl(
 ) -> (TypedProgram, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| hir.reachable_stdlib_defs());
     let mut ck = Checker::new(&hir, budget, imported);
+    ck.reachable_stdlib = reachable_stdlib;
     for (id, def) in hir.definitions() {
         if def.kind == DefinitionKind::Function && def.stmt.is_some() {
             ck.declare_function(id);
@@ -82,21 +83,9 @@ fn check_impl(
     let mut ordered_files: Vec<_> = hir.files().collect();
     ordered_files.sort_by_key(|file| (!hir.is_embedded_stdlib_file(file.id), &file.path));
     for file in ordered_files {
-        let is_pruned_stdlib = reachable_stdlib.is_some() && hir.is_embedded_stdlib_file(file.id);
         let scope = hir.module_scope(file.id);
         let mut env = Env::new(file.id, scope);
         for &item in &file.ast.items {
-            if is_pruned_stdlib
-                && let syntax::StmtKind::Function(fun) = &file.ast.stmt(item).value.kind
-                && fun.body.is_some()
-                && let Some(fn_id) = hir.resolve(fun.name.span).and_then(Resolution::definition)
-                && reachable_stdlib
-                    .as_ref()
-                    .is_some_and(|set| !set.contains(&fn_id))
-            {
-                ck.collect_export_proofs(file.id, fn_id, fun);
-                continue;
-            }
             let infer_mark = ck.pending_infer_checks.len();
             ck.statement(&mut env, item, false);
             ck.drain_pending_infer_checks(infer_mark);
@@ -576,6 +565,7 @@ pub(super) struct Checker<'a> {
     pub(super) implicit_exits: Vec<ImplicitExits>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
     pub(super) pending_infer_checks: Vec<PendingInferCheck>,
+    pub(super) reachable_stdlib: Option<HashSet<DefinitionId>>,
     pub(super) budget: u64,
 }
 
@@ -619,6 +609,7 @@ impl<'a> Checker<'a> {
             implicit_exits: Vec::new(),
             pending_clone_checks: Vec::new(),
             pending_infer_checks: Vec::new(),
+            reachable_stdlib: None,
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
     }
@@ -811,6 +802,7 @@ impl<'a> Checker<'a> {
             implicit_exits: Vec::new(),
             pending_clone_checks: Vec::new(),
             pending_infer_checks: Vec::new(),
+            reachable_stdlib: None,
             budget: program.staging.static_budget,
         }
     }

@@ -64,7 +64,7 @@ pub fn err<T, E>(via res: !<T, E>) &return(res) -> new ?E {
 }
 
 -- Zero-GC result unwrapping and unit-result discard helpers.
-pub sub NoGc {
+sub NoGc {
     use @no(gc)
     use std/core::(Err, Ok)
 
