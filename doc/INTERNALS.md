@@ -1,21 +1,39 @@
 # Ril Compiler Internals
 
-This document describes the internal architecture and verification algorithms of the reference `ril` compiler. It complements the normative [Language Specification](SPEC.md) and the [Programming Paradigms](PARADIGMS.md) guide: `SPEC.md` specifies what Ril programs mean and what guarantees the language provides, while this document describes how the current compiler implements them.
+This document describes the internal architecture, lowering passes, and runtime implementation of the reference `ril` compiler. It complements the normative [Language Specification](SPEC.md), the [Programming Paradigms](PARADIGMS.md) guide, and the [Toolchain Guide](TOOLCHAIN.md).
 
 ---
 
 ## Compilation Pipeline
 
-The toolchain compiles Ril packages through a linear crate pipeline:
+The workspace compiles Ril packages through a linear crate pipeline:
 
-1. **`lang-source`**: source files, spans, string interner, and the canonical 172-code `E0xxx` diagnostic catalog.
-2. **`lang-syntax`**: UTF-8 lexer, lossless CST/AST, and structural visitor. Canonical formatting is self-hosted in `compiler/` (`ril_fmt`).
-3. **`lang-hir`**: package and module DAG resolution, `pub`/`pkg`/`sub` visibility enforcement, local name resolution, and embedded standard-library manifest.
+1. **`lang-source`**: source files, spans, string interner, target/behavior profiles (`CompileTarget`, `NoProfile`), and the canonical 174-code `E0xxx` diagnostic catalog.
+2. **`lang-syntax`**: UTF-8 lexer, lossless CST/AST, and structural visitor. Canonical formatting is self-hosted in `compiler/` (`ril_fmt`) and verified by differential Rust-vs-self-hosted parity tests.
+3. **`lang-hir`**: package and module DAG resolution, `pub`/`pkg`/`sub` visibility enforcement, local name resolution, and embedded standard-library manifest (`lang-std-embed`).
 4. **`lang-dbm`**: four-layer static proof solver (EUF/ROW, sparse DBM/clauses/`Tnum`, CoW Dual Simplex LIA, ND stride/`ForallFact`/IEEE-754 `f64`).
 5. **`lang-ty`**: bidirectional type checker, compile-time `meta` evaluator, symbolic erased `type` evaluator, refinement and Pack/Unpack verification, Tarjan SCC + LJBA size-change termination analysis, and Typed IR (TIR) lowering.
-6. **`lang-access`**: static access-mode and provenance Horn solver (paired with Lean 4 proofs in `formal/`), must-consume `linear` and `!<T, E>` obligation checking, effect/state checking, implicit `@panic`/`@abort`/`@diverge` behavioral inference, and `.rili` interface encoding/compatibility checking.
-7. **`lang-mir`**: MIR lowering, LIFO `with`/`defer` scope lowering, and stack promotion.
-8. **`lang-cgen`, `lang-cgen-js` & `lang-rt`**: Cranelift JIT/AOT native code generation (`lang-cgen`) paired with the generational Immix GC, arbitrary-precision integer runtime, `corosensei` one-shot `ctl` fiber runtime, and panic unwinding, alongside the MIR-to-JS ESM backend (`lang-cgen-js`).
+6. **`lang-access`**: static access-mode and provenance Horn solver (paired with Lean 4 proofs in `formal/`), must-consume `linear` and `!<T, E>` obligation checking, effect/state checking, implicit `@gc`/`@panic`/`@abort`/`@diverge` behavioral inference with shortest BFS witness extraction, and `.rili` interface encoding/compatibility checking.
+7. **`lang-mir`**: MIR lowering, LIFO `with`/`defer` scope lowering, stack promotion, flat `sret` lowering, flow-sensitive closure defunctionalization, `eff fn` monomorphization, and abort-only `ctl ... -> never` specialization.
+8. **Backends & runtimes**:
+   - **`lang-cgen` + `lang-rt` / `lang-rt-nogc`**: Cranelift JIT/AOT native code generation paired with either the full GC runtime (generational Immix GC, `num-bigint` arbitrary-precision integers, `corosensei` one-shot `ctl` fibers, panic unwinding; standalone staticlib in `runtime/lang-rt-static`) or the `#![no_std]` zero-GC runtime (`lang-rt-nogc` / `runtime/lang-rt-nogc-static`, ~63 KiB native binaries with zero GC, `BigInt`, or `corosensei` symbols).
+   - **`lang-cgen-c`**: strict C11 zero-GC backend paired with the embedded single-header runtime `ril_nogc_rt.h` (including optional `--freestanding` mode and C FFI wrapper generation).
+   - **`lang-cgen-js`**: MIR-to-JS ESM backend paired with the TypeScript `@ril/runtime` and `@ril/compiler` packages in `crates/lang-cgen-js/npm/`.
+   - **`lang-cgen-py`**: MIR-to-Python 3.10+ backend with generator-trampoline `ctl` runtime, `asyncio` interop, and `.pyi` stub emission.
+9. **Tooling**: `lang-lint`, `lang-driver` (package loader, incremental cache, `inspect` & `inspect std` projection, native test runner), `lang-lsp`, `lang-cli`, and `lang-test`.
+
+---
+
+## Zero-GC Lowering and Runtime Architecture
+
+When a function or package enforces `@no(gc)` (via `use @no(gc)`, `sub Name @no(...)`, function annotations, `ril.toml` `no = ["gc"]`, `--no gc`, or `--target c`), the compiler eliminates GC allocations through coordinated type, MIR, and codegen passes without requiring lifetime syntax or function coloring:
+
+- **Immediate machine integers (`SmallInt`)**: integer expressions whose solver-proved bounds fit inside 63-bit signed `SmallInt` (`-2^62 ..= 2^62 - 1`) lower directly to machine arithmetic without `BigInt` heap promotion.
+- **Flat composites & hidden `sret` ABI**: flat `Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` values up to 512 bytes lower onto caller-owned stack slots and cross function returns via a hidden `sret` out-pointer (with `FLAG_HAS_NESTED_PTRS` + pointer-slot masks and double-buffer anti-aliasing across `derive` and `recur`). When GC code calls a zero-GC flat-`sret` function, the boundary transparently evacuates the stack buffer via `lrt_nogc_to_gc`.
+- **Flow-sensitive closure defunctionalization (`lang-mir/src/defunctionalize.rs`)**: non-escaping closures and closed pure/read-only escaping closures defunctionalize into flat stack tagged unions + static dispatch switches (while escaping mutable `&up`/`&^mut` closures remain GC-allocated).
+- **Static effect & abort-only `ctl` specialization (`specialize_fn_effects`, `specialize_abort_ctl`)**: direct `eff fn` handlers monomorphize away dynamic handler dispatch, and abort-only `ctl ... -> never` handlers lower to direct MIR `Jump` edges with deterministic LIFO `defer` cleanup rather than allocating `corosensei` fiber stacks.
+- **Stack arrays, bump arenas, and manual linear buffers**: non-escaping fixed-size `[N]T` scalar arrays (`N <= 512`) lower to stack slots (`Instruction::StackArrayInit`); lexical `with Sys::Arena::scope(mut arena)` blocks monomorphize flat allocations into bump-arena memory; `Sys::Buffer<T>` stores packed scalars or `Meta::FlatTarget` structs via manual linear allocation; static `bytes` literals emit directly into `.rodata`.
+- **Runtime auto-stripping**: `cranelift::program_uses_nogc_runtime` verifies reachability from `main`; when no reachable instruction requires GC, `BigInt`, or `corosensei`, native AOT builds link `lang-rt-nogc` automatically.
 
 ---
 
@@ -48,14 +66,14 @@ Automatic termination checking for `recur` loops and named recursive functions c
 The compiler implements Ril's unified static layer with two exits into runtime code:
 
 - **Materialization exit (`MetaValue`)**: `meta fn`, `meta let`, `meta expr`, `meta(...)` — produces deeply immutable runtime snapshots under a deterministic step budget (`E0811`).
-- **Erased verification exit (`TypeEval`)**: erased `type` functions, refinements, and contracts — produces zero-runtime-cost types or erased scalars over five irreducible built-in primitives in `std/core.ril` (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`). Standard prelude refinements (`Nat`, `Positive`, `Byte`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc.) and `Meta` helpers (`field_keys`, `sum_tags`, `has_default`, `assert`, `compile_error`, target predicates) are self-hosted in `std/`.
+- **Erased verification exit (`TypeEval`)**: erased `type` functions, refinements, and contracts — produces zero-runtime-cost types or erased scalars over five irreducible built-in primitives in `std/core.ril` (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`). Standard prelude refinements and `Meta` helpers are self-hosted in `std/`.
 - **Representation accessibility tiers**: `T.(k)` field projection checks single-field accessibility (the nominal wrapper and the accessed field), while `Meta::fields` requires full structural accessibility of all fields.
 
 ---
 
 ## `.rili` Interfaces, Incremental Fingerprints, and Resource Blobs
 
-Compiled module interfaces (`.rili`) store erased base `shape` signatures separately from normalized contracts, mode/provenance summaries, and effect metadata:
+Compiled module interfaces (`.rili`) store erased base `shape` signatures separately from normalized contracts, mode/provenance summaries, behavioral summaries, and effect metadata:
 
 - **Incremental fingerprints**: `.rili` separates `abi_hash` (runtime/type ABI excluding `meta fn` bodies), `eval_hash` plus per-item `eval_items` (transitive static evaluation closures), and `codegen_abi_hash` (native layout and calling convention).
 - **Resource deduplication**: `pub` declarative resources are stored in a content-addressed `blobs` table with pathless `"blob:<sha256>"` URIs. Runtime payloads deduplicate by SHA-256 into read-only static `rodata` with zero-copy access.

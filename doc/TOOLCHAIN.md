@@ -1,0 +1,124 @@
+# Ril Toolchain, Manifest, and Targets
+
+This guide documents the `ril` CLI, `ril.toml` package manifest, compilation targets, FFI artifacts, and static inspection workflows. For normative language rules, see the [Language Specification](SPEC.md); for compiler and runtime implementation details, see [Compiler Internals](INTERNALS.md).
+
+---
+
+## CLI Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `ril check <path>` | Parse, type-check, and run access/provenance/refinement analysis (`--stage parse\|hir\|type\|access\|mir`, `--target`, `--no`, `--triple`, `--emit-interface`, `--verify-compat`, `--watch`). |
+| `ril build <path>` | Build native binaries, C11 source/libraries/binaries, JS ESM packages, or Python modules (`-o`, `--out-dir`, `--unit bin\|lib\|cdylib`, `--target`, `--no`, `--triple`, `--release`, `-O 0\|1\|2\|s`, `--emit-obj`, `--emit-bin`, `--cc`, `--freestanding`, `--inline-runtime`). |
+| `ril run <path> [-- args...]` | Compile and execute an executable root (`--backend jit\|aot`, `--target`, `--no`, `--cc`). |
+| `ril test [path]` | Run native `#[test]` suites, `--doc` stdlib doc-tests, `--suite` compiler suites, or `--sync-spec-md` specification snippet checks (`--backend jit\|aot`, `--gc-stress`, `--pure-only`, `-f <filter>`, `-j <jobs>`). |
+| `ril fmt [paths...]` | Format Ril source files canonically using the self-hosted formatter (`--check` for CI). |
+| `ril lint [paths...]` | Run style, complexity, and safety lints (`--deny warnings`, `--strict`, `--pedantic`). |
+| `ril fix [paths...]` | Apply compiler-verified automated fixes. |
+| `ril inspect <path>` | Emit AI-friendly JSON static facts (types, effects, access modes, witnesses, proofs, fix hints). Supports `ril inspect std` and `ril inspect std/<module>` with `--no <list>` filtering (`--pretty`, `--symbol`, `--at`, `--include fix_hints,proofs`). |
+| `ril lsp` | Start the Language Server Protocol (LSP) server over stdio (hover, inlay hints, completions with `[no(gc)]`/`[@gc]` indicators, go-to-definition, diagnostics, code actions). |
+| `ril emit-ir <path>` | Print lowered MIR or Cranelift CLIF IR (`--format mir\|clif`). |
+
+### Built-in `--no` Flags
+
+`ril check`, `ril build`, `ril run`, and `ril inspect` accept `--no <list>` (comma-separated or repeated) over built-in lowercase behaviors and system effects:
+
+- `gc` — forbid GC heap allocation and select the standalone zero-GC runtime (valid on `native` and `c` targets).
+- `io` — forbid ambient host `@io`.
+- `panic` — forbid reachable runtime panics.
+- `abort` — forbid developer-controllable unrecoverable aborts.
+- `diverge` — forbid unproved non-termination.
+- `all` — shorthand for `gc,io,panic,abort,diverge`.
+
+### Standard Library Inspection (`ril inspect std`)
+
+Because GC allocation is implicit by default in ordinary Ril code, `ril inspect std` provides a compiler-verified static catalog of every public standard-library function classified as:
+
+- `no_gc` — unconditionally GC-free (also marked statically in source on zero-GC modules such as `std/math` and `std/sys`, and on unconditionally GC-free primitives/helpers).
+- `poly` — generic or callback-parameterized (runs zero-GC when instantiated with flat types and `@no(gc)` callbacks).
+- `gc` — unconditionally allocates on the GC heap (includes the shortest root-cause `gc_witness`).
+
+Examples:
+
+```sh
+ril inspect std/math --pretty
+ril inspect std/numeric --no gc --pretty
+ril inspect std --no gc,panic --pretty
+```
+
+---
+
+## Package Manifest (`ril.toml`)
+
+```toml
+[package]
+name = "firmware"
+entry = "src/main.ril"
+target = "native"                 # "native" | "c" | "js/node" | "js/browser" | "py"
+no = ["gc", "panic", "diverge"]   # built-in lowercase atoms: "gc"|"io"|"panic"|"abort"|"diverge"|"all"
+
+[dependencies]
+protocol = "../protocol"
+
+[resources]
+roots = ["assets", "resources"]
+
+[targets]
+paths = ["src", "tests"]
+exclude = ["target"]
+
+[test]
+timeout_ms = 30000
+gc_stress = false                 # incompatible with "gc" in package.no
+backend = "jit"                   # "jit" | "aot"
+
+[lint]
+# category or rule level overrides ("allow" | "warn" | "deny")
+
+[lint.options]
+max_args = 6
+max_nesting = 4
+
+[target.c]
+out_dir = "dist"
+cc = "cc"
+cflags = []
+ldflags = []
+emit_bin = false
+emit_header = true
+inline_runtime = false
+freestanding = false
+
+[target."js/node"]
+out_dir = "dist"
+source_map = true
+emit_dts = true
+inline_runtime = false
+```
+
+- `package.no` accepts only built-in lowercase names (`"gc"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"`). Language-level `Eff::*` aliases are valid in `.ril` source (`use @no(Eff::Runtime)`), not in `ril.toml`.
+- Including `"gc"` in `package.no` (or setting `target = "c"`, which implies `"gc"`) automatically strips the GC runtime on native builds and forbids `test.gc_stress = true`.
+- `[resources] roots` controls the allowlist for declarative `use "path" as NAME: str | bytes` embedding (per-file cap 4 MiB, per-package cap 32 MiB; `ril.toml`, `.git`, `.env*`, `*.ril`, `*.rili`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519` are unconditionally denied).
+
+---
+
+## Compilation Targets and FFI Artifacts
+
+| Target | `--target` value | Default `no` | Runtime & outputs |
+| :--- | :--- | :--- | :--- |
+| **Native (Cranelift)** | `native` | `[]` | JIT/AOT executable or object. Supports `--triple <arch>-<vendor>-<os>[-<env>]` 64-bit cross-compilation (binding `Platform::OS`/`ARCH`). Links full GC runtime by default, or standalone zero-GC runtime when `"gc"` is in `no` (or auto-stripped when `main` is GC-free). |
+| **Portable C11** | `c` | `["gc"]` | Strict C11 (`-std=c11 -Wall -Wextra -Werror -Wpedantic`) paired with `ril_nogc_rt.h` (standalone or `--inline-runtime`). Supports `--freestanding` (zero OS headers, 32-bit-MCU-safe), `--unit lib` rich `.h` exports (flat records, `RilOpaque_*`, `RilSlice_*`/`RilMutSlice_*`, `Option`, `Result<T, Ffi::Fault>`), and `--unit cdylib` hot-reloadable shared libraries. |
+| **JavaScript (Node / Browser)** | `js/node`, `js/browser` | `[]` | ESM `.mjs`, source maps, `.d.ts` declarations, and companion `*.decl.d.ts` FFI contracts (paired with `@ril/runtime` and `@ril/compiler` / `rilc` in `crates/lang-cgen-js/npm/`). Bridges `@Ffi::Async` to JS `Promise` with fiber-isolated concurrent execution. |
+| **Python 3** | `py` | `[]` | Python 3.10+ `.py` modules, `.pyi` stubs, and companion `*.decl.pyi` FFI contracts. Bridges `@Ffi::Async` to `asyncio` and maps immutable `bytes` zero-copy via `bytes`/`memoryview`. |
+
+### `decl` FFI Companion Files
+
+- **`decl c`** (active on `c` and `native`): emits `<stem>.decl.h` declaring C ABI types (`RilSlice_*`, `RilMutSlice_*`, `RilStrView`, `RilSum_*`, `RilCb_*`, `RilFfiHandle`, `RilResult_*`) and links companion `<stem>.ffi.c` implementations. Native builds with GC support `str`, `bytes`, `[]T`, payload sums, callbacks, and zero-copy external `Sys::Buffer<T>` views; zero-GC / C targets support flat scalars, flat records, slices, handles, and `Ffi::Fault`.
+- **`decl js` / `decl js/node` / `decl js/browser`**: validates against companion `*.decl.d.ts` and enforces runtime boundary validation, `ref`/`mut`/callback revocation, atomic `mut` rollback, and `^mut` validating proxies.
+- **`decl py`**: validates against companion `*.decl.pyi` with equivalent boundary checks and `asyncio` suspension.
+
+### `.rili` Separate Compilation and Hot-Reload Verification
+
+- Emit a published binary or JSON interface with `ril check <pkg> --emit-interface <out.rili>` (or `--emit-interface-json <out.json>`).
+- Verify backward compatibility of a revision against a published baseline with `ril check --verify-compat <baseline.rili> <revision>` (fails `E0552` on breaking signature, mode, effect, target, runtime ABI, or sealed-boundary changes).
+- `--unit cdylib` emits a stateless zero-GC C11 shared library alongside `<stem>.h` and `<stem>.rili` for validated hot reload.
