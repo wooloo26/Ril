@@ -64,7 +64,7 @@ fn callable_has_open_callback(callable: &Callable) -> bool {
     callable.parameters.iter().any(|p| {
         matches!(
             p.ty.base_ty(),
-            Ty::Callable(c) if !c.forbid_behaviors.contains(&ForbiddenBehavior::Gc)
+            Ty::Callable(c) if !c.forbids_behavior(ForbiddenBehavior::Gc)
         )
     })
 }
@@ -75,7 +75,7 @@ fn classify_gc(
     def_id: DefinitionId,
     callable: &Callable,
 ) -> (&'static str, bool, Option<String>) {
-    let explicit_no_gc = callable.forbid_behaviors.contains(&ForbiddenBehavior::Gc);
+    let explicit_no_gc = callable.forbids_behavior(ForbiddenBehavior::Gc);
     let beh = analysis.behavior.summaries.get(&def_id);
     let may_gc = !explicit_no_gc && beh.is_some_and(|b| b.may_gc);
     let witnesses = analysis
@@ -93,6 +93,7 @@ fn classify_gc(
         )
     });
     let has_cb = callable_has_open_callback(callable);
+    let has_user_effect = callable.effects.iter().any(|e| e != "io");
 
     let witness_text = witnesses
         .first()
@@ -109,7 +110,10 @@ fn classify_gc(
         return ("no_gc", false, None);
     }
     if !may_gc {
-        if has_cb || (is_generic && callable.result_mode == lang_syntax::syntax::Mode::New) {
+        if has_cb
+            || has_user_effect
+            || (is_generic && callable.result_mode == lang_syntax::syntax::Mode::New)
+        {
             return ("poly", false, None);
         }
         return ("no_gc", false, None);
@@ -236,17 +240,11 @@ pub fn build_stdlib_report(
             }
             let (gc_class, may_gc, gc_witness) = classify_gc(typed, analysis, def_id, callable);
             let beh = analysis.behavior.summaries.get(&def_id);
-            let may_panic = !callable
-                .forbid_behaviors
-                .contains(&ForbiddenBehavior::Panic)
+            let may_panic = !callable.forbids_behavior(ForbiddenBehavior::Panic)
                 && beh.is_some_and(|b| b.may_panic);
-            let may_abort = !callable
-                .forbid_behaviors
-                .contains(&ForbiddenBehavior::Abort)
+            let may_abort = !callable.forbids_behavior(ForbiddenBehavior::Abort)
                 && beh.is_some_and(|b| b.may_abort);
-            let may_diverge = !callable
-                .forbid_behaviors
-                .contains(&ForbiddenBehavior::Diverge)
+            let may_diverge = !callable.forbids_behavior(ForbiddenBehavior::Diverge)
                 && beh.is_some_and(|b| b.may_diverge);
             let has_io = callable.effects.iter().any(|e| e == "io")
                 || analysis
@@ -271,8 +269,8 @@ pub fn build_stdlib_report(
             }
 
             let mut explicit_no: Vec<&'static str> = callable
-                .forbid_behaviors
-                .iter()
+                .effective_forbid_behaviors()
+                .into_iter()
                 .map(|b| b.as_str())
                 .collect();
             explicit_no.sort_unstable();

@@ -217,7 +217,7 @@ pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarg
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
 -- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
 -- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
-pub fn len<T |> LenTarget>(via item: T) @no(all) -> int
+pub fn len<T |> LenTarget>(via item: T) @no(gc) -> int
 
 -- Delimited continuation control helpers for one-shot `ctl(...)` handlers.
 pub sub Ctl {

@@ -242,7 +242,8 @@ pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
     -> new !<int, int> |> InBounds<xs> {
     recur 0..Core::len(xs) as lo..hi {
         if lo < hi {
-            let mid = lo + (hi - lo) / 2
+            let half = (hi - lo) / 2
+            let mid = lo + half
             match cmp(xs[mid]) {
                 Ordering::Less -> recur(lo: mid + 1)
                 Ordering::Greater -> recur(hi: mid)

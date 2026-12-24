@@ -6,7 +6,7 @@ use std/string
 
 -- Zero-GC scalar conversions and ordering helpers.
 pub sub NoGc {
-    use @no(all)
+    use @no(gc)
     use std/core::(AtLeast, AtMost, Between, Ordering)
 
     -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).

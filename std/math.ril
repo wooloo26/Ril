@@ -1,6 +1,6 @@
 -- Standard Math module: pure dual-phase `f64` constants, IEEE-754 primitives, and helpers.
 
-use @no(all)
+use @no(gc)
 use std/core::(Finite, IffFinite, IffNaN, Implies, NonNaN, Ordering)
 
 -- Static postcondition asserting `res` is finite whenever `x` is finite.

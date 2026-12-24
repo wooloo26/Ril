@@ -807,22 +807,6 @@ class _Ops:
         return _RilBytes(b"".join(_unwrap_draft(x).v for x in _unwrap_draft(arr).items))
 
     @staticmethod
-    def bytes_matches_at(rt: _RilRuntime, data: Any, off: int, needle: Any) -> bool:
-        dv = _unwrap_draft(data).v
-        nv = _unwrap_draft(needle).v
-        return 0 <= off and off + len(nv) <= len(dv) and dv[off : off + len(nv)] == nv
-
-    @staticmethod
-    def bytes_index_of(rt: _RilRuntime, data: Any, needle: Any) -> Any:
-        idx = _unwrap_draft(data).v.find(_unwrap_draft(needle).v)
-        return _some(idx) if idx >= 0 else _NONE
-
-    @staticmethod
-    def bytes_last_index_of(rt: _RilRuntime, data: Any, needle: Any) -> Any:
-        idx = _unwrap_draft(data).v.rfind(_unwrap_draft(needle).v)
-        return _some(idx) if idx >= 0 else _NONE
-
-    @staticmethod
     def bytes_slice_utf8(rt: _RilRuntime, data: Any, lo: int, hi: int) -> Any:
         dv = _unwrap_draft(data).v
         if lo < 0 or hi < lo or hi > len(dv):

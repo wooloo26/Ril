@@ -2,12 +2,9 @@
 
 use std/array
 use std/core::(
-    Implies,
-    ImpliesAtLeastLen,
     Len,
     Nat,
     None,
-    Ordering,
     SameLen,
     Some,
     WithinLen,
@@ -15,21 +12,166 @@ use std/core::(
 )
 use std/string
 
+-- Zero-GC byte ordering and read-only `ByteSeq` (`bytes | []U8 | Sys::Buffer<U8>`) search helpers.
+pub sub NoGc {
+    use @no(gc)
+    use std/core::(
+        ByteSeq,
+        Implies,
+        ImpliesAtLeastLen,
+        Len,
+        LenTarget,
+        None,
+        Ordering,
+        Some,
+        U62,
+        len,
+    )
+
+    -- Static postcondition on a `bool` result asserting `needle` fits in `data` starting at `offset`.
+    pub type ImpliesSliceFit = \ok: bool, data: A, offset: int, needle: B, A |> LenTarget, B |> LenTarget ->
+        Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)>
+
+    -- Static postcondition asserting `idx` is a valid starting index where `needle` fits in `data`.
+    pub type SliceFitAt = \idx: int, data: A, needle: B, A |> LenTarget, B |> LenTarget ->
+        0 <= idx && idx + Len<needle> <= Len<data>
+
+    -- Lexicographic ordering on `bytes`.
+    pub fn cmp(a: bytes, b: bytes) -> Ordering {
+        match {
+            a < b -> Ordering::Less
+            a > b -> Ordering::Greater
+            _ -> Ordering::Equal
+        }
+    }
+
+    -- Reports whether `needle` matches `data` starting at byte offset `offset`.
+    pub fn matches_at<A: ByteSeq, B: ByteSeq>(
+        via data: A,
+        offset: int,
+        via needle: B,
+    ) -> bool |> ImpliesSliceFit<data, offset, needle> {
+        let n = len(data)
+        let m = len(needle)
+        if !in(offset, 0..=n) || m > n - offset {
+            return false
+        }
+        recur 0..m as i {
+            if data[offset + i] != needle[i] {
+                false
+            } else {
+                recur(i + 1)
+            }
+        } else {
+            true
+        }
+    }
+
+    -- Reports whether `data` begins with `prefix`.
+    pub fn starts_with<A: ByteSeq, B: ByteSeq>(
+        via data: A,
+        via prefix: B,
+    ) -> bool |> ImpliesAtLeastLen<data, prefix> {
+        if len(prefix) > len(data) {
+            return false
+        }
+        matches_at(data, 0, prefix)
+    }
+
+    -- Reports whether `data` ends with `suffix`.
+    pub fn ends_with<A: ByteSeq, B: ByteSeq>(
+        via data: A,
+        via suffix: B,
+    ) -> bool |> ImpliesAtLeastLen<data, suffix> {
+        if len(suffix) > len(data) {
+            return false
+        }
+        matches_at(data, len(data) - len(suffix), suffix)
+    }
+
+    -- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
+    pub fn index_of<A: ByteSeq, B: ByteSeq>(
+        via data: A,
+        via needle: B,
+    ) -> new ?U62 |> SliceFitAt<data, needle> {
+        let n = len(data)
+        let m = len(needle)
+        if m > n {
+            return None
+        }
+        let limit = n - m
+        recur 0..limit as i {
+            if matches_at(data, i, needle) {
+                Some(i)
+            } else {
+                recur(i + 1)
+            }
+        } else {
+            if matches_at(data, limit, needle) {
+                Some(limit)
+            } else {
+                None
+            }
+        }
+    }
+
+    -- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
+    pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
+        via data: A,
+        via needle: B,
+    ) -> new ?U62 |> SliceFitAt<data, needle> {
+        let n = len(data)
+        let m = len(needle)
+        if m > n {
+            return None
+        }
+        let limit = n - m
+        recur limit as i
+        where
+            0 <= i && i <= limit
+            recur(i)
+        {
+            match {
+                matches_at(data, i, needle) -> Some(i)
+                i == 0 -> None
+                _ -> recur(i - 1)
+            }
+        }
+    }
+
+    -- Reports whether `needle` occurs anywhere inside `data`.
+    pub fn contains<A: ByteSeq, B: ByteSeq>(
+        via data: A,
+        via needle: B,
+    ) -> bool |> ImpliesAtLeastLen<data, needle> {
+        if len(needle) > len(data) {
+            return false
+        }
+        match index_of(data, needle) {
+            Some(_) -> true
+            None -> false
+        }
+    }
+}
+
+pub use NoGc::(
+    ImpliesSliceFit,
+    SliceFitAt,
+    cmp,
+    contains,
+    ends_with,
+    index_of,
+    last_index_of,
+    matches_at,
+    starts_with,
+)
+
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
 pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values>
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
     [in(let b, data) -> b]
-}
-
--- Lexicographic ordering on `bytes`.
-pub fn cmp(a: bytes, b: bytes) -> Ordering {
-    match {
-        a < b -> Ordering::Less
-        a > b -> Ordering::Greater
-        _ -> Ordering::Equal
-    }
 }
 
 -- Concatenates `a` and `b` into a single `bytes` value.
@@ -40,35 +182,8 @@ pub fn concat(a: bytes, b: bytes) -> bytes {
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
 pub fn concat_all(via parts: []bytes) -> bytes
 
--- Static postcondition on a `bool` result asserting `needle` fits in `data` starting at `offset`.
-pub type ImpliesSliceFit = \ok: bool, data: bytes, offset: int, needle: bytes ->
-    Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)>
-
--- Reports whether `needle` matches `data` starting at byte offset `offset`.
-pub fn matches_at(
-    data: bytes,
-    offset: int,
-    needle: bytes,
-) -> bool |> ImpliesSliceFit<data, offset, needle>
-
 -- Decodes the byte slice `data?[lo..hi]` as UTF-8, returning `""` if out of bounds or invalid UTF-8.
 pub fn slice_utf8(data: bytes, lo: int, hi: int) -> str
-
--- Reports whether `data` begins with `prefix`.
-pub fn starts_with(data: bytes, prefix: bytes) -> bool |> ImpliesAtLeastLen<data, prefix> {
-    if len(prefix) > len(data) {
-        return false
-    }
-    matches_at(data, 0, prefix)
-}
-
--- Reports whether `data` ends with `suffix`.
-pub fn ends_with(data: bytes, suffix: bytes) -> bool |> ImpliesAtLeastLen<data, suffix> {
-    if len(suffix) > len(data) {
-        return false
-    }
-    matches_at(data, len(data) - len(suffix), suffix)
-}
 
 -- Returns `Some(rest)` if `data` starts with `prefix`, otherwise `None`.
 pub fn strip_prefix(data: bytes, prefix: bytes) -> new ?bytes {
@@ -87,24 +202,6 @@ pub fn strip_suffix(data: bytes, suffix: bytes) -> new ?bytes {
         return None
     }
     Some(data[..n - m])
-}
-
--- Static postcondition asserting `idx` is a valid starting index where `needle` fits in `data`.
-pub type SliceFitAt = \idx: int, data: bytes, needle: bytes ->
-    0 <= idx && idx + Len<needle> <= Len<data>
-
--- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
-pub fn index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle>
-
--- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
-pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle>
-
--- Reports whether `needle` occurs anywhere inside `data`.
-pub fn contains(data: bytes, needle: bytes) -> bool |> ImpliesAtLeastLen<data, needle> {
-    if len(needle) > len(data) {
-        return false
-    }
-    index_of(data, needle) != None
 }
 
 -- Encodes `data` into a lowercase hexadecimal `str` (`2 * len(data)` ASCII characters).
@@ -186,9 +283,9 @@ pub fn peek(via c: Cursor) -> new ?int {
 -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
 pub fn peek_at(via c: Cursor, offset |> Nat) -> new ?int {
     let data = c.data
-    let idx = c.pos + offset
-    if in(idx, 0..len(data)) {
-        Some(data[idx])
+    let n = len(data)
+    if offset < n - c.pos {
+        Some(data[c.pos + offset])
     } else {
         None
     }
@@ -224,11 +321,10 @@ pub fn next(mut c: Cursor) -> new ?int {
 -- Advances `c.pos` by `count` bytes (clamped to `len(c.data)`).
 pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
     let limit = len(c.data)
-    let next_pos = c.pos + count
-    if next_pos <= limit {
-        c.pos = next_pos
-    } else {
+    if count >= limit - c.pos {
         c.pos = limit
+    } else {
+        c.pos = c.pos + count
     }
 }
 
@@ -247,7 +343,7 @@ pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
 -- Consumes `prefix` and returns `true` iff `c.data` matches `prefix` at `c.pos`.
 pub fn eat(mut c: Cursor, prefix: bytes) -> bool {
     if matches_at(c.data, c.pos, prefix) {
-        c.pos += len(prefix)
+        c.pos = c.pos + len(prefix)
         true
     } else {
         false

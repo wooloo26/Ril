@@ -799,69 +799,6 @@ export const $ops = {
         }
         return $mkBytes(out);
     },
-    bytesMatchesAt(_rt, data, offset, needle) {
-        const hay = $unwrapDraft(data).b;
-        const pat = $unwrapDraft(needle).b;
-        const off = Number(offset);
-        if (!Number.isSafeInteger(off) || off < 0 || off + pat.length > hay.length)
-            return false;
-        for (let i = 0; i < pat.length; i++) {
-            if (hay[off + i] !== pat[i])
-                return false;
-        }
-        return true;
-    },
-    bytesIndexOf(_rt, data, needle) {
-        const hay = $unwrapDraft(data).b;
-        const pat = $unwrapDraft(needle).b;
-        if (pat.length === 0)
-            return $some(0n);
-        if (pat.length > hay.length)
-            return $NONE;
-        const first = pat[0];
-        const limit = hay.length - pat.length;
-        for (let i = 0; i <= limit;) {
-            const hit = hay.indexOf(first, i);
-            if (hit < 0 || hit > limit)
-                return $NONE;
-            let ok = true;
-            for (let j = 1; j < pat.length; j++) {
-                if (hay[hit + j] !== pat[j]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok)
-                return $some(BigInt(hit));
-            i = hit + 1;
-        }
-        return $NONE;
-    },
-    bytesLastIndexOf(_rt, data, needle) {
-        const hay = $unwrapDraft(data).b;
-        const pat = $unwrapDraft(needle).b;
-        if (pat.length === 0)
-            return $some(BigInt(hay.length));
-        if (pat.length > hay.length)
-            return $NONE;
-        const first = pat[0];
-        for (let i = hay.length - pat.length; i >= 0;) {
-            const hit = hay.lastIndexOf(first, i);
-            if (hit < 0)
-                return $NONE;
-            let ok = true;
-            for (let j = 1; j < pat.length; j++) {
-                if (hay[hit + j] !== pat[j]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok)
-                return $some(BigInt(hit));
-            i = hit - 1;
-        }
-        return $NONE;
-    },
     bytesSliceUtf8(_rt, data, lo, hi) {
         const hay = $unwrapDraft(data).b;
         const start = Number(lo);

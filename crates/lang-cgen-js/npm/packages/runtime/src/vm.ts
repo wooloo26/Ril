@@ -913,9 +913,6 @@ export interface RilRuntimeOps {
   strAt(rt: RilRuntime, s: RilValue, i: RilValue): bigint;
   bytesFromArray(rt: RilRuntime, arr: RilValue): RilSum;
   bytesConcatAll(rt: RilRuntime, arr: RilValue): RilBytes;
-  bytesMatchesAt(rt: RilRuntime, data: RilValue, offset: RilValue, needle: RilValue): boolean;
-  bytesIndexOf(rt: RilRuntime, data: RilValue, needle: RilValue): RilSum;
-  bytesLastIndexOf(rt: RilRuntime, data: RilValue, needle: RilValue): RilSum;
   bytesSliceUtf8(rt: RilRuntime, data: RilValue, lo: RilValue, hi: RilValue): RilStr;
   bytesToHex(rt: RilRuntime, data: RilValue): RilStr;
   bytesFromHex(rt: RilRuntime, hex: RilValue): RilSum;
@@ -1173,59 +1170,6 @@ export const $ops: RilRuntimeOps = {
       pos += chunk.length;
     }
     return $mkBytes(out);
-  },
-  bytesMatchesAt(_rt: RilRuntime, data: RilValue, offset: RilValue, needle: RilValue): boolean {
-    const hay = ($unwrapDraft(data) as RilBytes).b;
-    const pat = ($unwrapDraft(needle) as RilBytes).b;
-    const off = Number(offset);
-    if (!Number.isSafeInteger(off) || off < 0 || off + pat.length > hay.length) return false;
-    for (let i = 0; i < pat.length; i++) {
-      if (hay[off + i] !== pat[i]) return false;
-    }
-    return true;
-  },
-  bytesIndexOf(_rt: RilRuntime, data: RilValue, needle: RilValue): RilSum {
-    const hay = ($unwrapDraft(data) as RilBytes).b;
-    const pat = ($unwrapDraft(needle) as RilBytes).b;
-    if (pat.length === 0) return $some(0n);
-    if (pat.length > hay.length) return $NONE;
-    const first = pat[0]!;
-    const limit = hay.length - pat.length;
-    for (let i = 0; i <= limit; ) {
-      const hit = hay.indexOf(first, i);
-      if (hit < 0 || hit > limit) return $NONE;
-      let ok = true;
-      for (let j = 1; j < pat.length; j++) {
-        if (hay[hit + j] !== pat[j]) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) return $some(BigInt(hit));
-      i = hit + 1;
-    }
-    return $NONE;
-  },
-  bytesLastIndexOf(_rt: RilRuntime, data: RilValue, needle: RilValue): RilSum {
-    const hay = ($unwrapDraft(data) as RilBytes).b;
-    const pat = ($unwrapDraft(needle) as RilBytes).b;
-    if (pat.length === 0) return $some(BigInt(hay.length));
-    if (pat.length > hay.length) return $NONE;
-    const first = pat[0]!;
-    for (let i = hay.length - pat.length; i >= 0; ) {
-      const hit = hay.lastIndexOf(first, i);
-      if (hit < 0) return $NONE;
-      let ok = true;
-      for (let j = 1; j < pat.length; j++) {
-        if (hay[hit + j] !== pat[j]) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) return $some(BigInt(hit));
-      i = hit - 1;
-    }
-    return $NONE;
   },
   bytesSliceUtf8(_rt: RilRuntime, data: RilValue, lo: RilValue, hi: RilValue): RilStr {
     const hay = ($unwrapDraft(data) as RilBytes).b;

@@ -1810,13 +1810,20 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     let compiler = lang_driver::Compiler::default();
     let math_report = compiler.inspect_stdlib(Some("math"), NoProfile::NOGC, &[])?;
     assert!(!math_report.functions.is_empty());
-    assert!(math_report.functions.iter().all(|f| f.gc_class == "no_gc"));
+    assert!(
+        math_report
+            .functions
+            .iter()
+            .all(|f| f.gc_class == "no_gc" && f.explicit_no == vec!["gc"])
+    );
     let numeric_nogc = compiler.inspect_stdlib(Some("numeric"), NoProfile::NOGC, &[])?;
     assert!(
         numeric_nogc
             .functions
             .iter()
-            .any(|f| f.sym == "Numeric::clamp" && f.gc_class == "no_gc")
+            .any(|f| f.sym == "Numeric::clamp"
+                && f.gc_class == "no_gc"
+                && f.explicit_no == vec!["gc"])
     );
     assert!(
         !numeric_nogc
@@ -1830,6 +1837,87 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
             .functions
             .iter()
             .any(|f| f.sym == "Options::map" && f.gc_class == "poly")
+    );
+    let fs_report = compiler.inspect_stdlib(Some("fs"), NoProfile::NONE, &[])?;
+    assert!(
+        fs_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Fs::read_bytes" && f.gc_class == "poly")
+    );
+    let bytes_nogc = compiler.inspect_stdlib(Some("bytes"), NoProfile::NOGC, &[])?;
+    for sym in [
+        "Bytes::matches_at",
+        "Bytes::starts_with",
+        "Bytes::ends_with",
+        "Bytes::index_of",
+        "Bytes::last_index_of",
+        "Bytes::contains",
+    ] {
+        assert!(
+            bytes_nogc
+                .functions
+                .iter()
+                .any(|f| f.sym == sym && f.gc_class == "no_gc" && f.explicit_no == vec!["gc"]),
+            "expected `{sym}` to be explicit no_gc in std/bytes"
+        );
+    }
+    let array_report = compiler.inspect_stdlib(Some("array"), NoProfile::NONE, &[])?;
+    assert!(
+        array_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Array::binary_search_by" && f.gc_class == "poly"),
+        "expected Array::binary_search_by to be poly without bigint_overflow"
+    );
+
+    // 7. Zero-GC AOT execution of `Bytes` `ByteSeq` search helpers over `[N]U8` and `Sys::Buffer<U8>`.
+    let bytes_src = r#"use @no(gc)
+use std/sys
+
+fn main() @io -> () {
+    let mut buf = Sys::Buf::alloc_or_exit<U8>(6, 0)
+    defer Sys::Buf::free(buf)
+    buf[0] = 97
+    buf[1] = 98
+    buf[2] = 97
+    buf[3] = 98
+    buf[4] = 97
+    buf[5] = 99
+    let pat_ab: [2]U8 = [97, 98]
+    let pat_ba: [2]U8 = [98, 97]
+    let pat_ac: [2]U8 = [97, 99]
+    let pat_zz: [2]U8 = [122, 122]
+
+    let ok1 = Bytes::starts_with(ref buf, ref pat_ab)
+    let ok2 = Bytes::ends_with(ref buf, ref pat_ac)
+    let ok3 = Bytes::matches_at(ref buf, 2, ref pat_ab)
+    let ok4 = Bytes::contains(ref buf, ref pat_ba) && !Bytes::contains(ref buf, ref pat_zz)
+    let idx1 = Bytes::index_of(ref buf, ref pat_ba) ?? 99
+    let idx2 = Bytes::last_index_of(ref buf, ref pat_ba) ?? 99
+    let idx3 = Bytes::index_of(ref buf, ref pat_zz) ?? 77
+    if !ok1 || !ok2 || !ok3 || !ok4 || idx1 != 1 || idx2 != 3 || idx3 != 77 {
+        Sys::exit(1)
+    }
+    Sys::exit(0)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), bytes_src.as_bytes().to_vec());
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("bytes_seq_nogc{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("bytes_seq_nogc AOT compile failed: {diags:?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    assert!(
+        output.status.success(),
+        "bytes_seq_nogc exited with {:?}",
+        output.status
     );
     Ok(())
 }

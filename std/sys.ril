@@ -349,7 +349,6 @@ pub sub Arena {
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.
 pub sub Bits {
-    use @no(all)
     use std/core::(U8, U16, U32)
 
     -- Counts leading zero bits in the 32-bit unsigned value `x`.
@@ -512,7 +511,6 @@ pub sub Bits {
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Endian {
-    use @no(all)
     use std/core::(ByteSeq, Len, MutByteSeq, U16, U32)
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
@@ -567,7 +565,6 @@ pub sub Endian {
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Fmt {
-    use @no(all)
     use std/core::(ByteSeq, MutByteSeq, U32, len)
 
     fn count_digits_u32(x |> U32) -> |> 1..=10 {

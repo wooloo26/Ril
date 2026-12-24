@@ -77,7 +77,7 @@ pub fn from_scalar(ch: int) -> new ?str {
 
 -- Zero-GC ASCII classification and lexicographic ordering helpers.
 pub sub NoGc {
-    use @no(all)
+    use @no(gc)
     use std/core::Ordering
 
     -- Reports whether scalar `ch` is an ASCII decimal digit (`'0'`..=`'9'`).

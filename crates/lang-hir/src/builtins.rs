@@ -616,27 +616,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Bytes",
-            "matches_at",
-            Both,
-            Some("lrt_bytes_matches_at"),
-            Some(BytesMatchesAt),
-        ),
-        prim(
-            "Bytes",
-            "index_of",
-            Both,
-            Some("lrt_bytes_index_of"),
-            Some(BytesIndexOf),
-        ),
-        prim(
-            "Bytes",
-            "last_index_of",
-            Both,
-            Some("lrt_bytes_last_index_of"),
-            Some(BytesLastIndexOf),
-        ),
-        prim(
-            "Bytes",
             "slice_utf8",
             Both,
             Some("lrt_bytes_slice_utf8"),

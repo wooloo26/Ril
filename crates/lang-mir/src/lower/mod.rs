@@ -632,8 +632,7 @@ impl<'a> Builder<'_, 'a> {
                 RuntimeOp::IsTagId
                 | RuntimeOp::StrStartsWith
                 | RuntimeOp::StrEndsWith
-                | RuntimeOp::StrContains
-                | RuntimeOp::BytesMatchesAt => MirTy::Bool,
+                | RuntimeOp::StrContains => MirTy::Bool,
                 RuntimeOp::F64Literal => MirTy::F64,
                 RuntimeOp::F64RemRaw => MirTy::RawF64,
                 RuntimeOp::ArrayNew

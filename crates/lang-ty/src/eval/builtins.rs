@@ -159,34 +159,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             }
             Ok(Value::Bytes(out))
         }
-        (BytesMatchesAt, [Value::Bytes(data), Value::Int(offset), Value::Bytes(needle)]) => {
-            let matched = offset
-                .to_usize()
-                .and_then(|off| {
-                    off.checked_add(needle.len())
-                        .and_then(|end| data.get(off..end))
-                })
-                .is_some_and(|slice| slice == needle.as_slice());
-            Ok(Value::Bool(matched))
-        }
-        (BytesIndexOf, [Value::Bytes(data), Value::Bytes(needle)]) => {
-            let found = if needle.is_empty() {
-                Some(0)
-            } else {
-                data.windows(needle.len())
-                    .position(|w| w == needle.as_slice())
-            };
-            Ok(option(found.map(integer)))
-        }
-        (BytesLastIndexOf, [Value::Bytes(data), Value::Bytes(needle)]) => {
-            let found = if needle.is_empty() {
-                Some(data.len())
-            } else {
-                data.windows(needle.len())
-                    .rposition(|w| w == needle.as_slice())
-            };
-            Ok(option(found.map(integer)))
-        }
         (BytesSliceUtf8, [Value::Bytes(data), Value::Int(lo), Value::Int(hi)]) => {
             let s = lo
                 .to_usize()
@@ -316,9 +288,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | StringScalars
             | StringFromScalars
             | BytesConcatAll
-            | BytesMatchesAt
-            | BytesIndexOf
-            | BytesLastIndexOf
             | BytesSliceUtf8
             | BytesToHex
             | BytesFromHex

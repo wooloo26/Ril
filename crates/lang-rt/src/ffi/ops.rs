@@ -490,46 +490,6 @@ crate::__define_runtime_functions! {
         }
         rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(out)))
     }
-    fn lrt_bytes_matches_at(rt, data: Value, offset: Value, needle: Value) -> Value {
-        let matched = match (rt.gc.object(data), rt.gc.object(needle)) {
-            (Some(ObjRef::Bytes(hay)), Some(ObjRef::Bytes(pat))) => rt
-                .gc
-                .integer(offset)
-                .and_then(|v| v.to_usize())
-                .and_then(|off| off.checked_add(pat.len()).and_then(|end| hay.get(off..end)))
-                .is_some_and(|slice| slice == pat),
-            _ => return rt.checked(Err("expected bytes")),
-        };
-        Value::boolean(matched)
-    }
-    fn lrt_bytes_index_of(rt, data: Value, needle: Value) -> Value {
-        let found = match (rt.gc.object(data), rt.gc.object(needle)) {
-            (Some(ObjRef::Bytes(hay)), Some(ObjRef::Bytes(pat))) => {
-                if pat.is_empty() {
-                    Some(0)
-                } else {
-                    hay.windows(pat.len()).position(|w| w == pat)
-                }
-            }
-            _ => return rt.checked(Err("expected bytes")),
-        };
-        let item = found.map(|idx| rt.gc.int_i64(idx as i64));
-        text::option(&mut rt.gc, item)
-    }
-    fn lrt_bytes_last_index_of(rt, data: Value, needle: Value) -> Value {
-        let found = match (rt.gc.object(data), rt.gc.object(needle)) {
-            (Some(ObjRef::Bytes(hay)), Some(ObjRef::Bytes(pat))) => {
-                if pat.is_empty() {
-                    Some(hay.len())
-                } else {
-                    hay.windows(pat.len()).rposition(|w| w == pat)
-                }
-            }
-            _ => return rt.checked(Err("expected bytes")),
-        };
-        let item = found.map(|idx| rt.gc.int_i64(idx as i64));
-        text::option(&mut rt.gc, item)
-    }
     fn lrt_bytes_slice_utf8(rt, data: Value, lo: Value, hi: Value) -> Value {
         let decoded = match rt.gc.object(data) {
             Some(ObjRef::Bytes(hay)) => rt
