@@ -435,10 +435,30 @@ define_runtime_ops! {
     SysWriteBuf => { sym: "lrt_sys_write_buf", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysReadBuf => { sym: "lrt_sys_read_buf", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysWriteByte => { sym: "lrt_sys_write_byte", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysFdOpen => { sym: "lrt_sys_fd_open", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysFdClose => { sym: "lrt_sys_fd_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysFdPoll => { sym: "lrt_sys_fd_poll", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SysFdIoctl => { sym: "lrt_sys_fd_ioctl", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysClzU32 => { sym: "lrt_sys_clz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysCtzU32 => { sym: "lrt_sys_ctz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysPopcountU32 => { sym: "lrt_sys_popcount_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysExit => { sym: "lrt_sys_exit", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Networking host primitives (`std/net`)
+    NetDnsResolve => { sym: "lrt_net_dns_resolve", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetTcpConnect => { sym: "lrt_net_tcp_connect", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetTcpListen => { sym: "lrt_net_tcp_listen", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetTcpAccept => { sym: "lrt_net_tcp_accept", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetTcpRead => { sym: "lrt_net_tcp_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetTcpWrite => { sym: "lrt_net_tcp_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetTcpClose => { sym: "lrt_net_tcp_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    NetTcpListenerClose => { sym: "lrt_net_tcp_listener_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    NetTcpLocalAddr => { sym: "lrt_net_tcp_local_addr", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetUdpBind => { sym: "lrt_net_udp_bind", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetUdpSendTo => { sym: "lrt_net_udp_send_to", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetUdpRecvFrom => { sym: "lrt_net_udp_recv_from", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    NetUdpClose => { sym: "lrt_net_udp_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    NetUdpLocalAddr => { sym: "lrt_net_udp_local_addr", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
 
     // Lexical bump-arena scopes (`FLAG_NON_GC | FLAG_ARENA`)
     ArenaScopeEnter => { sym: "lrt_arena_scope_enter", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
@@ -522,6 +542,10 @@ impl RuntimeOp {
                 | Self::SysWriteBuf
                 | Self::SysReadBuf
                 | Self::SysWriteByte
+                | Self::SysFdOpen
+                | Self::SysFdClose
+                | Self::SysFdPoll
+                | Self::SysFdIoctl
                 | Self::SysClzU32
                 | Self::SysCtzU32
                 | Self::SysPopcountU32

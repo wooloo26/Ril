@@ -1,0 +1,138 @@
+-- Unit tests for `std/net` (deterministic in-memory `Net::with_memory` + real OS loopback `Net::with_host`).
+
+use std/net
+use std/testing
+
+meta(Testing::Test)
+fn test_net_memory_dns_tcp_and_udp() -> () {
+    let dns: [str: []str] = ["wei.local": ["127.0.0.1"]]
+    Net::with_memory(dns, \-> {
+        let ips = match Net::resolve("wei.local") {
+            Ok(xs) -> xs
+            Err(e) -> panic(e)
+        }
+        Testing::eq(len(ips), 1)
+        if len(ips) == 1 {
+            Testing::eq(ips[0], "127.0.0.1")
+        }
+
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(l) -> l
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_listener(listener)
+
+        let bound = match Net::Tcp::local_addr(ref listener) {
+            Ok(a) -> a
+            Err(e) -> panic(e)
+        }
+        let client = match Net::tcp_connect(bound) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_stream(client)
+
+        let (server, _) = match Net::Tcp::accept(ref listener) {
+            Ok(pair) -> pair
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_stream(server)
+
+        let sent = match Net::Tcp::write(ref client, String::encode_utf8("ping")) {
+            Ok(n) -> n
+            Err(e) -> panic(e)
+        }
+        Testing::eq(sent, 4)
+
+        let got = match Net::Tcp::read(ref server, 16) {
+            Ok(b) -> b
+            Err(e) -> panic(e)
+        }
+        Testing::eq(String::decode_utf8(got), Some("ping"))
+
+        let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Udp::close_socket(u1)
+        let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Udp::close_socket(u2)
+        let u2_addr = match Net::Udp::socket_addr(ref u2) {
+            Ok(a) -> a
+            Err(e) -> panic(e)
+        }
+        let un = match Net::Udp::send_to(ref u1, String::encode_utf8("dgram"), u2_addr) {
+            Ok(n) -> n
+            Err(e) -> panic(e)
+        }
+        Testing::eq(un, 5)
+        let pkt = match Net::Udp::recv_from(ref u2, 64) {
+            Ok(p) -> p
+            Err(e) -> panic(e)
+        }
+        Testing::eq(String::decode_utf8(pkt.data), Some("dgram"))
+    })
+}
+
+meta(Testing::Test, Testing::tag("io"))
+fn test_net_host_loopback_tcp_and_udp() @io -> () {
+    Net::with_host(\-> {
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(l) -> l
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_listener(listener)
+        let bound = match Net::Tcp::local_addr(ref listener) {
+            Ok(a) -> a
+            Err(e) -> panic(e)
+        }
+        let client = match Net::tcp_connect(bound) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_stream(client)
+        let (server, _) = match Net::Tcp::accept(ref listener) {
+            Ok(pair) -> pair
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_stream(server)
+
+        let written = match Net::Tcp::write(ref client, String::encode_utf8("hello_tcp")) {
+            Ok(n) -> n
+            Err(e) -> panic(e)
+        }
+        Testing::eq(written, 9)
+        let received = match Net::Tcp::read(ref server, 64) {
+            Ok(b) -> b
+            Err(e) -> panic(e)
+        }
+        Testing::eq(String::decode_utf8(received), Some("hello_tcp"))
+
+        let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Udp::close_socket(u1)
+        let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Udp::close_socket(u2)
+        let u2_addr = match Net::Udp::socket_addr(ref u2) {
+            Ok(a) -> a
+            Err(e) -> panic(e)
+        }
+        let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("udp_ok"), u2_addr) {
+            Ok(n) -> n
+            Err(e) -> panic(e)
+        }
+        let pkt = match Net::Udp::recv_from(ref u2, 64) {
+            Ok(p) -> p
+            Err(e) -> panic(e)
+        }
+        Testing::eq(String::decode_utf8(pkt.data), Some("udp_ok"))
+    })
+}

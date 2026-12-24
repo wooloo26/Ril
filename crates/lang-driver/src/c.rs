@@ -23,6 +23,26 @@ pub struct CBuildArtifacts {
     pub ffi_c_paths: Vec<PathBuf>,
 }
 
+/// Paths written to disk by `Compiler::compile_c_cdylib`.
+#[derive(Clone, Debug)]
+pub struct CdylibArtifacts {
+    pub dylib_path: PathBuf,
+    pub header_path: PathBuf,
+    pub rili_path: PathBuf,
+    pub runtime_header_path: Option<PathBuf>,
+}
+
+/// Default platform shared library filename (`lib<stem>.so` / `lib<stem>.dylib` / `<stem>.dll`).
+pub fn default_cdylib_filename(stem: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("lib{stem}.dylib")
+    } else if cfg!(target_os = "windows") {
+        format!("{stem}.dll")
+    } else {
+        format!("lib{stem}.so")
+    }
+}
+
 /// Locates a C11 compiler (`cc_override`, `$CC`, `cc`, `gcc`, or `clang`).
 pub fn find_c_compiler(cc_override: Option<&str>) -> Option<String> {
     if let Some(cc) = cc_override {
@@ -56,9 +76,37 @@ impl Compiler {
             return Err(vec![Diagnostic::unsupported(msg)]);
         }
         let (typed, _, _, _) = self.analyze_arc(package)?;
+        if package.unit == Unit::Cdylib {
+            let iface = self.interface_arc(package)?;
+            for (name, export) in &iface.functions {
+                if !export.public || export.compile_time {
+                    continue;
+                }
+                if export.summary.captures {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "`--unit cdylib` export `{name}` cannot capture live state across the shared-library boundary (`&capture`)"
+                    ))]);
+                }
+                if !export.summary.retained.is_empty() {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "`--unit cdylib` export `{name}` cannot retain shared mutable aliases across calls (`&^mut`)"
+                    ))]);
+                }
+                if export
+                    .parameter_modes
+                    .contains(&lang_access::iface::ExportMode::Shared)
+                {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "`--unit cdylib` export `{name}` cannot accept `^mut` parameters across the C ABI boundary"
+                    ))]);
+                }
+            }
+        }
         let mut mir_prog = match package.unit {
-            Unit::Lib => mir::lower_library_with_options(&typed, self.options().lower_options())
-                .map_err(|e| vec![e])?,
+            Unit::Lib | Unit::Cdylib => {
+                mir::lower_library_with_options(&typed, self.options().lower_options())
+                    .map_err(|e| vec![e])?
+            }
             Unit::Bin | Unit::Snippet => {
                 mir::lower_with_options(&typed, self.options().lower_options())
                     .map_err(|e| vec![e])?
@@ -208,6 +256,134 @@ impl Compiler {
             ))]);
         }
         Ok(output_bin.to_path_buf())
+    }
+
+    /// Compiles a zero-GC `--unit cdylib` package into a hot-reloadable native shared library
+    /// (`.so`/`.dylib`/`.dll`), its unified C11 contract header `<stem>.h`, and its binary `.rili`
+    /// interface `<stem>.rili` (for `verify_rili_compat`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_c_cdylib(
+        &self,
+        package: &VirtualPackage,
+        out_dir: &Path,
+        output_dylib: Option<&Path>,
+        source_dir: Option<&Path>,
+        options: &CEmitOptions,
+        cc_override: Option<&str>,
+        extra_cflags: &[String],
+        extra_ldflags: &[String],
+        release: bool,
+    ) -> Result<CdylibArtifacts, Vec<Diagnostic>> {
+        if package.unit != Unit::Cdylib {
+            return Err(vec![Diagnostic::unsupported(
+                "compile_c_cdylib requires Unit::Cdylib",
+            )]);
+        }
+        if options.freestanding {
+            return Err(vec![Diagnostic::unsupported(
+                "`--unit cdylib` produces a host-loadable shared library and cannot be combined with `--freestanding`",
+            )]);
+        }
+        let Some(cc) = find_c_compiler(cc_override) else {
+            return Err(vec![Diagnostic::unsupported(
+                "C11 compiler (`cc`, `gcc`, or `clang`) is required for `--unit cdylib`",
+            )]);
+        };
+
+        let mut lib_opts = options.clone();
+        lib_opts.is_executable = false;
+        lib_opts.emit_header = true;
+
+        let work_dir = tempfile::tempdir()
+            .map_err(|e| vec![Diagnostic::unsupported(format!("tempdir: {e}"))])?;
+        let artifacts = self.build_c_to_dir(package, work_dir.path(), source_dir, &lib_opts)?;
+        let iface = self.interface_arc(package)?;
+        let rili_bytes = iface
+            .encode()
+            .map_err(|e| vec![Diagnostic::unsupported(format!("encode .rili: {e}"))])?;
+
+        fs::create_dir_all(out_dir)
+            .map_err(|e| vec![Diagnostic::unsupported(format!("create out_dir: {e}"))])?;
+
+        let dylib_path = match output_dylib {
+            Some(p) => {
+                if let Some(parent) = p.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        vec![Diagnostic::unsupported(format!("create output dir: {e}"))]
+                    })?;
+                }
+                p.to_path_buf()
+            }
+            None => out_dir.join(default_cdylib_filename(&lib_opts.module_stem)),
+        };
+
+        let header_src = artifacts.header_path.as_ref().ok_or_else(|| {
+            vec![Diagnostic::unsupported(
+                "`--unit cdylib` failed to generate contract header",
+            )]
+        })?;
+        let header_path = out_dir.join(format!("{}.h", lib_opts.module_stem));
+        fs::copy(header_src, &header_path)
+            .map_err(|e| vec![Diagnostic::unsupported(format!("write cdylib header: {e}"))])?;
+
+        let runtime_header_path = if let Some(rt_src) = &artifacts.runtime_header_path {
+            let dst = out_dir.join("ril_nogc_rt.h");
+            fs::copy(rt_src, &dst)
+                .map_err(|e| vec![Diagnostic::unsupported(format!("write ril_nogc_rt.h: {e}"))])?;
+            Some(dst)
+        } else {
+            None
+        };
+
+        let rili_path = out_dir.join(format!("{}.rili", lib_opts.module_stem));
+        fs::write(&rili_path, &rili_bytes)
+            .map_err(|e| vec![Diagnostic::unsupported(format!("write cdylib .rili: {e}"))])?;
+
+        let mut cmd = Command::new(&cc);
+        cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O0" });
+        if !cfg!(target_os = "windows") {
+            cmd.arg("-fPIC");
+        }
+        if cfg!(target_os = "macos") {
+            cmd.arg("-dynamiclib");
+        } else {
+            cmd.arg("-shared");
+        }
+        cmd.arg("-I").arg(work_dir.path());
+        if let Some(src_dir) = source_dir {
+            cmd.arg("-I").arg(src_dir);
+        }
+        cmd.args(extra_cflags);
+        cmd.arg(&artifacts.c_path);
+        for ffi_c in &artifacts.ffi_c_paths {
+            cmd.arg(ffi_c);
+        }
+        cmd.arg("-o").arg(&dylib_path);
+        if !cfg!(target_os = "windows") {
+            cmd.arg("-lm");
+        }
+        cmd.args(extra_ldflags);
+
+        let out = cmd.output().map_err(|e| {
+            vec![Diagnostic::unsupported(format!(
+                "failed to spawn C compiler `{cc}`: {e}"
+            ))]
+        })?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(vec![Diagnostic::unsupported(format!(
+                "C compiler `{cc}` failed building cdylib:\n{stderr}"
+            ))]);
+        }
+
+        Ok(CdylibArtifacts {
+            dylib_path,
+            header_path,
+            rili_path,
+            runtime_header_path,
+        })
     }
 
     /// Compiles a `--target c` executable to a temporary binary via the host C11 compiler and runs it.

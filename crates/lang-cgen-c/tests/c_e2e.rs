@@ -1190,3 +1190,622 @@ int32_t native_led_c_led_value(int32_t v) {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "2");
     Ok(())
 }
+
+#[test]
+fn native_decl_c_gc_types_payload_sum_callbacks_and_zerocopy_views() -> Result<(), String> {
+    // 1. Verify omitting `@no(panic)` on a `decl c` callback is rejected with E0628.
+    let bad_cb_src = r#"
+decl BadCb: c {
+    fn invoke(cb: fn(int) -> int) @io -> int
+}
+fn main() @io -> () {
+    let _ = BadCb::invoke(\x -> x + 1)
+}
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Bin);
+    bad_pkg.insert(bad_pkg.entry.clone(), bad_cb_src.as_bytes().to_vec());
+    let checked = Compiler::default().check(&bad_pkg, lang_pkg::Stage::Type);
+    assert!(
+        checked
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "decl c callback without @no(panic) must fail E0628, got: {:#?}",
+        checked.result.diagnostics
+    );
+
+    // 2. Full end-to-end native GC `decl c` test with str, bytes, []I32, payload Sum,
+    //    and C callbacks receiving zero-copy external `ref`/`mut Sys::Buffer<U8>`.
+    let source = r#"
+use std/crypto
+use std/ffi
+use std/io
+use std/sys
+
+type SensorEvent {
+    Idle
+    Reading(I32, f64)
+}
+
+decl NativeBridge: c {
+    fn greet(name: str) @io -> new !<str, Ffi::Fault>
+    fn bad_utf8() @io -> new !<str, Ffi::Fault>
+    fn xor_bytes(data: bytes) @io -> bytes
+    fn bump_slice(mut xs: []I32, delta |> I32) @io -> ()
+    fn transform_event(ev: SensorEvent) @io -> SensorEvent
+    fn feed_frame(
+        cb: fn(ref Sys::Buffer<U8>) @no(panic) -> U32,
+        mut_cb: fn(mut Sys::Buffer<U8>) @no(panic) -> (),
+    ) @io -> |> U32
+}
+
+fn main() @io -> () {
+    Io::with_host(\ -> {
+        let g = match NativeBridge::greet("wei") {
+            Ok(s) -> s
+            Err(_) -> "ERR"
+        }
+        let bad = match NativeBridge::bad_utf8() {
+            Ok(_) -> "unexpected_ok"
+            Err(Ffi::Fault::InvalidTag) -> "bad_utf8_caught"
+            Err(_) -> "other_fault"
+        }
+        let xb = NativeBridge::xor_bytes(String::encode_utf8("AB"))
+        let mut arr: []I32 = [10, 20, 30]
+        NativeBridge::bump_slice(mut arr, 5)
+        let ev2 = NativeBridge::transform_event(SensorEvent::Reading(7, 2.5))
+        let ev_str = match ev2 {
+            SensorEvent::Idle -> "idle"
+            SensorEvent::Reading(k, v) -> "{k}:{v}"
+        }
+        let frame_crc = NativeBridge::feed_frame(
+            \ref buf -> Crypto::crc16_ccitt(ref buf),
+            \mut buf -> {
+                let n = len(buf)
+                recur in(let i, 0..n) {
+                    let b = buf[i]
+                    if b < 255 {
+                        buf[i] = b + 1
+                    }
+                }
+            },
+        )
+        if len(xb) == 2 && len(ref arr) == 3 {
+            Io::println("{g}|{bad}|{xb[0]},{xb[1]}|{arr[0]},{arr[1]},{arr[2]}|{ev_str}|{frame_crc}")
+        }
+    })
+}
+"#;
+
+    let ffi_c = r#"
+#include "main.decl.h"
+#include <string.h>
+
+static char g_greet_buf[64];
+static uint8_t g_xor_buf[64];
+
+RilResult_str native_bridge_greet(RilStrView name) {
+    const char *prefix = "hi_";
+    size_t plen = 3;
+    size_t n = name.len < 50 ? name.len : 50;
+    memcpy(g_greet_buf, prefix, plen);
+    if (n > 0) memcpy(g_greet_buf + plen, name.ptr, n);
+    RilResult_str r;
+    r.ok = true;
+    r.value.ptr = g_greet_buf;
+    r.value.len = plen + n;
+    r.fault.tag = RIL_FAULT_OUT_OF_RANGE;
+    r.fault.host_code = 0;
+    return r;
+}
+
+RilResult_str native_bridge_bad_utf8(void) {
+    static const uint8_t invalid[2] = { 0xFFu, 0xFEu };
+    RilResult_str r;
+    r.ok = true;
+    r.value.ptr = (const char *)invalid;
+    r.value.len = 2;
+    r.fault.tag = RIL_FAULT_OUT_OF_RANGE;
+    r.fault.host_code = 0;
+    return r;
+}
+
+RilSlice_u8 native_bridge_xor_bytes(RilSlice_u8 data) {
+    size_t n = data.len < 64 ? data.len : 64;
+    for (size_t i = 0; i < n; i++) {
+        g_xor_buf[i] = (uint8_t)(data.ptr[i] ^ 0x20u);
+    }
+    RilSlice_u8 out = { g_xor_buf, n };
+    return out;
+}
+
+void native_bridge_bump_slice(RilMutSlice_i32 xs, int32_t delta) {
+    for (size_t i = 0; i < xs.len; i++) {
+        xs.ptr[i] += delta;
+    }
+}
+
+RilSum_SensorEvent native_bridge_transform_event(RilSum_SensorEvent ev) {
+    RilSum_SensorEvent out;
+    memset(&out, 0, sizeof(out));
+    if (ev.tag == RIL_SensorEvent_Reading) {
+        out.tag = RIL_SensorEvent_Reading;
+        out.data.Reading._0 = ev.data.Reading._0 * 3;
+        out.data.Reading._1 = ev.data.Reading._1 + 1.5;
+    } else {
+        out.tag = RIL_SensorEvent_Idle;
+    }
+    return out;
+}
+
+uint32_t native_bridge_feed_frame(
+    RilCb_u32_ref_slice_u8 cb,
+    RilCb_unit_mut_slice_u8 mut_cb
+) {
+    uint8_t frame[4] = { 48, 49, 50, 51 }; /* "0123" */
+    RilMutSlice_u8 ms = { frame, 4 };
+    /* Zero-copy in-place mutation of C stack buffer via Ril callback -> "1234" */
+    mut_cb.fn(mut_cb.ctx, ms);
+    /* Zero-copy read of mutated C stack buffer via Ril callback -> CRC16("1234") = 21321 */
+    RilSlice_u8 rs = { frame, 4 };
+    return cb.fn(cb.ctx, rs);
+}
+"#;
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let entry_path = dir.path().join("main.ril");
+    std::fs::write(&entry_path, source).map_err(|e| e.to_string())?;
+    std::fs::write(dir.path().join("main.ffi.c"), ffi_c).map_err(|e| e.to_string())?;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.entry = entry_path.clone();
+    pkg.insert(entry_path, source.as_bytes().to_vec());
+
+    let bin_path = dir.path().join("native_gc_decl_bin");
+    Compiler::default()
+        .compile_aot(&pkg, &bin_path)
+        .map_err(|diags| format!("native GC decl c compile_aot failed: {diags:#?}"))?;
+
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run native_gc_decl_bin: {e}"))?;
+    if !run_out.status.success() {
+        return Err(format!(
+            "native_gc_decl_bin exited with {:?}:\nstdout: {}\nstderr: {}",
+            run_out.status,
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        ));
+    }
+    // greet("wei")="hi_wei", bad_utf8="bad_utf8_caught", xor_bytes(b"AB")=[97,98] ('a','b'),
+    // bump_slice([10,20,30], 5)=[15,25,35], transform_event(7, 2.5)=21:4, CRC16("1234")=21321
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "hi_wei|bad_utf8_caught|97,98|15,25,35|21:4.0|21321"
+    );
+    Ok(())
+}
+
+#[test]
+fn sys_io_linear_fd_open_write_poll_read_defer_close_and_freestanding_guard() -> Result<(), String>
+{
+    // 1. Forgetting to consume linear `Sys::Io::Fd` must be rejected with E0625.
+    let leak_src = r#"
+use std/sys
+
+fn leak_fd() @io -> () {
+    let mut path = Sys::Buf::alloc_or_exit<U8>(2, 0)
+    defer Sys::Buf::free(path)
+    path[0] = 47
+    path[1] = 0
+    match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {
+        Ok(fd) -> {
+            let _ = Sys::Io::fd_raw(ref fd)
+        }
+        Err(_) -> ()
+    }
+}
+
+fn main() @io -> () {
+    leak_fd()
+}
+"#;
+    let mut leak_pkg = VirtualPackage::new(Unit::Bin);
+    leak_pkg.target = CompileTarget::C;
+    leak_pkg.runtime = RuntimeProfile::NoGc;
+    leak_pkg.insert(leak_pkg.entry.clone(), leak_src.as_bytes().to_vec());
+    let leak_res = Compiler::default().check(&leak_pkg, lang_pkg::Stage::Access);
+    assert!(
+        leak_res
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0625)),
+        "expected E0625 for unconsumed Sys::Io::Fd, got: {:#?}",
+        leak_res.result.diagnostics
+    );
+
+    // 2. Round-trip open/write_fd/poll_fd/close -> open/read_fd/defer close on both `--target c` and native `--runtime nogc`.
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let test_file = dir.path().join("fd_rt.bin");
+    let path_bytes = test_file.to_string_lossy().as_bytes().to_vec();
+    let mut fill_path = String::new();
+    for (i, &b) in path_bytes.iter().enumerate() {
+        fill_path.push_str(&format!("    path[{i}] = {b}\n"));
+    }
+    let path_len = path_bytes.len();
+    let source = format!(
+        r#"
+use std/sys
+
+fn write_and_read() @io -> |> I32 {{
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+    with Sys::Arena::scope<I32>(mut arena)
+    let mut path = Sys::Buf::alloc_or_exit<U8>({path_len}, 0)
+    defer Sys::Buf::free(path)
+{fill_path}
+    let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
+    let ok_w = match Sys::Io::open(ref path, flags, 420) {{
+        Ok(fd) -> {{
+            defer {{
+                let _ = Sys::Io::close(fd)
+            }}
+            let mut payload = Sys::Buf::alloc_or_exit<U8>(4, 0)
+            defer Sys::Buf::free(payload)
+            payload[0] = 87
+            payload[1] = 69
+            payload[2] = 73
+            payload[3] = 33
+            let revents = Sys::Io::poll_fd(ref fd, Sys::Io::POLLOUT, 0)
+            let nw = Sys::Io::write_fd(ref fd, ref payload, 0, 4)
+            if revents >= 0 && nw == 4 {{ 1 }} else {{ 0 }}
+        }}
+        Err(_) -> 0
+    }}
+    if ok_w != 1 {{
+        return 1
+    }}
+    match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
+        Ok(fd) -> {{
+            defer {{
+                let _ = Sys::Io::close(fd)
+            }}
+            let mut dst = Sys::Buf::alloc_or_exit<U8>(4, 0)
+            defer Sys::Buf::free(dst)
+            let rev = Sys::Io::poll_fd(ref fd, Sys::Io::POLLIN, 0)
+            let nr = Sys::Io::read_fd(ref fd, mut dst, 0, 4)
+            if rev >= 0 && nr == 4 {{
+                let _ = Sys::Io::write_buf(1, ref dst, 0, 4)
+                0
+            }} else {{
+                2
+            }}
+        }}
+        Err(_) -> 3
+    }}
+}}
+
+fn main() @io -> () {{
+    let rc = write_and_read()
+    if rc != 0 {{
+        let _ = Sys::Io::write_byte(1, 69)
+    }}
+}}
+"#
+    );
+
+    // 2a. Verify `--target c --freestanding` rejects `Sys::Io::open`.
+    let mut fs_pkg = VirtualPackage::new(Unit::Bin);
+    fs_pkg.target = CompileTarget::C;
+    fs_pkg.runtime = RuntimeProfile::NoGc;
+    fs_pkg.insert(fs_pkg.entry.clone(), source.as_bytes().to_vec());
+    let fs_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "fd_fs".to_owned(),
+    };
+    let fs_res = Compiler::default().compile_c(&fs_pkg, &fs_opts);
+    assert!(
+        fs_res.is_err(),
+        "expected freestanding C build to reject Sys::Io::open"
+    );
+
+    // 2b. Verify `--target c` hosted executable round-trip.
+    let c_bin = dir.path().join("fd_c_bin");
+    let c_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "fd_c".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(&fs_pkg, &c_bin, None, &c_opts, None, &[], &[], false)
+        .map_err(|diags| format!("C fd build failed: {diags:#?}"))?;
+    let c_out = Command::new(&c_bin)
+        .output()
+        .map_err(|e| format!("failed to run fd_c_bin: {e}"))?;
+    assert!(c_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&c_out.stdout), "WEI!");
+
+    // 2c. Verify native `--runtime nogc` round-trip.
+    let mut native_pkg = VirtualPackage::new(Unit::Bin);
+    native_pkg.target = CompileTarget::Native;
+    native_pkg.runtime = RuntimeProfile::NoGc;
+    native_pkg.insert(native_pkg.entry.clone(), source.as_bytes().to_vec());
+    let nat_bin = dir.path().join("fd_native_nogc_bin");
+    Compiler::default()
+        .compile_aot(&native_pkg, &nat_bin)
+        .map_err(|diags| format!("native nogc fd build failed: {diags:#?}"))?;
+    let nat_out = Command::new(&nat_bin)
+        .output()
+        .map_err(|e| format!("failed to run fd_native_nogc_bin: {e}"))?;
+    assert!(
+        nat_out.status.success(),
+        "nat status={:?} stdout={:?} stderr={:?}",
+        nat_out.status,
+        String::from_utf8_lossy(&nat_out.stdout),
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&nat_out.stdout),
+        "WEI!",
+        "stderr={:?}",
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn cdylib_hot_reload_and_rili_compat_verification() -> Result<(), String> {
+    let Some(cc) = lang_driver::c::find_c_compiler(None) else {
+        return Ok(());
+    };
+
+    // 1. Verify `--unit cdylib` rejects `^mut` shared-mutable parameters across the C ABI boundary.
+    let bad_plugin = r#"
+pub type Cell = .{ var v |> I32 }
+pub fn bad_export(^mut c: Cell) -> () {
+    c.v = 1
+}
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Cdylib);
+    bad_pkg.target = CompileTarget::C;
+    bad_pkg.runtime = RuntimeProfile::NoGc;
+    bad_pkg.insert(bad_pkg.entry.clone(), bad_plugin.as_bytes().to_vec());
+    let bad_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let bad_opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "bad_plug".to_owned(),
+    };
+    let bad_res = Compiler::default().compile_c_cdylib(
+        &bad_pkg,
+        bad_dir.path(),
+        None,
+        None,
+        &bad_opts,
+        Some(&cc),
+        &[],
+        &[],
+        false,
+    );
+    assert!(
+        bad_res.is_err(),
+        "expected cdylib to reject ^mut export parameter"
+    );
+
+    // 2. Build v1 plugin (`--unit cdylib`): emits libpolicy.so + policy.h + policy.rili
+    let v1_src = r#"
+pub type PolicyState(sub .{ var step_count |> U32, var bias |> I32 })
+
+pub fn init_state(bias |> I32) -> new PolicyState {
+    PolicyState::(.{ step_count: 0, bias })
+}
+
+pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(Eff::Runtime) -> |> I32 {
+    let sc = st._.step_count
+    if sc >= 0 && sc < 4294967295 {
+        st._.step_count = sc + 1
+    }
+    let out = sensor + st._.bias
+    if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
+}
+
+pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
+    let sc = st._.step_count
+    if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
+}
+"#;
+
+    // 3. Compatible v2 plugin: keeps all v1 exports with compatible proofs (even widens input `0..=200`),
+    //    changes implementation (`sensor * 2 + bias`), and adds a new export.
+    let v2_src = r#"
+pub type PolicyState(sub .{ var step_count |> U32, var bias |> I32 })
+
+pub fn init_state(bias |> I32) -> new PolicyState {
+    PolicyState::(.{ step_count: 0, bias })
+}
+
+pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(Eff::Runtime) -> |> I32 {
+    let sc = st._.step_count
+    if sc >= 0 && sc < 4294967295 {
+        st._.step_count = sc + 1
+    }
+    let out = sensor * 2 + st._.bias
+    if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
+}
+
+pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
+    let sc = st._.step_count
+    if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
+}
+
+pub fn v2_marker() @no(Eff::Runtime) -> |> I32 {
+    2
+}
+"#;
+
+    // 4. Breaking v3 plugin: narrows `sensor` precondition `0..=100` -> `10..=100` (must fail E0552!).
+    let v3_breaking_src = r#"
+pub type PolicyState(sub .{ var step_count |> U32, var bias |> I32 })
+
+pub fn init_state(bias |> I32) -> new PolicyState {
+    PolicyState::(.{ step_count: 0, bias })
+}
+
+pub fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(Eff::Runtime) -> |> I32 {
+    st._.step_count = 0
+    sensor
+}
+
+pub fn steps_taken(ref st: PolicyState) @no(Eff::Runtime) -> |> U32 {
+    let sc = st._.step_count
+    if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
+}
+"#;
+
+    let build_plugin = |src: &str, out_dir: &std::path::Path, stem: &str| {
+        let mut pkg = VirtualPackage::new(Unit::Cdylib);
+        pkg.target = CompileTarget::C;
+        pkg.runtime = RuntimeProfile::NoGc;
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let opts = CEmitOptions {
+            is_executable: false,
+            emit_header: true,
+            inline_runtime: false,
+            freestanding: false,
+            module_stem: stem.to_owned(),
+        };
+        Compiler::default().compile_c_cdylib(
+            &pkg,
+            out_dir,
+            None,
+            None,
+            &opts,
+            Some(&cc),
+            &[],
+            &[],
+            false,
+        )
+    };
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let v1_dir = dir.path().join("v1");
+    let v2_dir = dir.path().join("v2");
+    let v3_dir = dir.path().join("v3");
+
+    let art_v1 = build_plugin(v1_src, &v1_dir, "policy")
+        .map_err(|d| format!("v1 cdylib build failed: {d:#?}"))?;
+    let art_v2 = build_plugin(v2_src, &v2_dir, "policy")
+        .map_err(|d| format!("v2 cdylib build failed: {d:#?}"))?;
+    let art_v3 = build_plugin(v3_breaking_src, &v3_dir, "policy")
+        .map_err(|d| format!("v3 cdylib build failed: {d:#?}"))?;
+
+    let v1_rili = std::fs::read(&art_v1.rili_path).map_err(|e| e.to_string())?;
+    let v2_rili = std::fs::read(&art_v2.rili_path).map_err(|e| e.to_string())?;
+    let v3_rili = std::fs::read(&art_v3.rili_path).map_err(|e| e.to_string())?;
+
+    // Verify compatible upgrade v1 -> v2 passes!
+    lang_driver::verify_rili_compat(&v1_rili, &v2_rili)
+        .map_err(|d| format!("expected v1->v2 compat to pass, got: {d:#?}"))?;
+
+    // Verify breaking v1 -> v3 fails with E0552!
+    let v3_err = lang_driver::verify_rili_compat(&v1_rili, &v3_rili)
+        .expect_err("expected v1->v3 narrowed param proof to fail compat check");
+    assert!(
+        v3_err
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0552)),
+        "expected E0552 on breaking .rili upgrade, got: {v3_err:#?}"
+    );
+
+    // 5. Real C11 host harness performing `dlopen` v1 -> call -> `dlclose` -> `dlopen` v2 -> call on same state!
+    #[cfg(unix)]
+    {
+        let host_c = dir.path().join("hot_reload_host.c");
+        std::fs::write(
+            &host_c,
+            r#"
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "policy.h"
+
+typedef RilOpaque_PolicyState (*init_fn)(int32_t);
+typedef int32_t (*eval_fn)(RilOpaque_PolicyState *, int64_t);
+typedef uint32_t (*steps_fn)(const RilOpaque_PolicyState *);
+typedef int32_t (*marker_fn)(void);
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    void *h1 = dlopen(argv[1], RTLD_NOW);
+    if (!h1) { fprintf(stderr, "dlopen v1: %s\n", dlerror()); return 3; }
+    init_fn init1 = (init_fn)dlsym(h1, "policy_init_state");
+    eval_fn eval1 = (eval_fn)dlsym(h1, "policy_eval_policy");
+    steps_fn steps1 = (steps_fn)dlsym(h1, "policy_steps_taken");
+    if (!init1 || !eval1 || !steps1) return 4;
+
+    RilOpaque_PolicyState st = init1(5);
+    int32_t r1 = eval1(&st, 10); /* v1: 10 + 5 = 15, steps = 1 */
+    uint32_t s1 = steps1(&st);
+    dlclose(h1);
+
+    /* Hot-swap to verified compatible v2 plugin while preserving `st`! */
+    void *h2 = dlopen(argv[2], RTLD_NOW);
+    if (!h2) { fprintf(stderr, "dlopen v2: %s\n", dlerror()); return 5; }
+    eval_fn eval2 = (eval_fn)dlsym(h2, "policy_eval_policy");
+    steps_fn steps2 = (steps_fn)dlsym(h2, "policy_steps_taken");
+    marker_fn marker2 = (marker_fn)dlsym(h2, "policy_v2_marker");
+    if (!eval2 || !steps2 || !marker2) return 6;
+
+    int32_t r2 = eval2(&st, 10); /* v2: 10 * 2 + 5 = 25, steps = 2 */
+    uint32_t s2 = steps2(&st);
+    int32_t m2 = marker2();
+    dlclose(h2);
+
+    printf("%d %u %d %u %d\n", r1, (unsigned)s1, r2, (unsigned)s2, m2);
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let host_bin = dir.path().join("hot_reload_host");
+        let build_host = Command::new(&cc)
+            .arg("-std=c11")
+            .arg("-I")
+            .arg(&v1_dir)
+            .arg(&host_c)
+            .arg("-o")
+            .arg(&host_bin)
+            .arg("-ldl")
+            .output()
+            .map_err(|e| format!("failed to build host harness: {e}"))?;
+        if !build_host.status.success() {
+            return Err(format!(
+                "host harness build failed:\n{}",
+                String::from_utf8_lossy(&build_host.stderr)
+            ));
+        }
+        let run_host = Command::new(&host_bin)
+            .arg(&art_v1.dylib_path)
+            .arg(&art_v2.dylib_path)
+            .output()
+            .map_err(|e| format!("failed to run hot_reload_host: {e}"))?;
+        if !run_host.status.success() {
+            return Err(format!(
+                "hot_reload_host failed: status={:?} stderr={}",
+                run_host.status,
+                String::from_utf8_lossy(&run_host.stderr)
+            ));
+        }
+        assert_eq!(String::from_utf8_lossy(&run_host.stdout), "15 1 25 2 2\n");
+    }
+    Ok(())
+}

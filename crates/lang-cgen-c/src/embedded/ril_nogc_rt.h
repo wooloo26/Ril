@@ -28,6 +28,9 @@
 #include <windows.h>
 #else
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -1877,6 +1880,119 @@ static inline uint64_t ril_sys_write_byte(RilNogcRuntime *rt, uint64_t fd_v, uin
 #else
     ssize_t n = write(fd, &b, 1u);
     return ril_tag_int(n >= 0 ? (int64_t)n : -(int64_t)errno);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_open(
+    RilNogcRuntime *rt,
+    uint64_t path_handle,
+    uint64_t flags_v,
+    uint64_t mode_v
+) {
+    (void)rt;
+    RilSysBufHeader *hdr = (RilSysBufHeader *)ril_decode_ptr(path_handle);
+    if (hdr == NULL || hdr->ptr == NULL || hdr->elem_size != 1u) {
+        return ril_tag_int(-22);
+    }
+    int64_t flags = ril_untag_int(flags_v);
+    int64_t mode = ril_untag_int(mode_v);
+    size_t n = hdr->len;
+    if (n == SIZE_MAX) {
+        return ril_tag_int(-22);
+    }
+    char *cpath = (char *)malloc(n + 1u);
+    if (cpath == NULL) {
+        return ril_tag_int(-12);
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (hdr->ptr[i] == 0u) {
+            free(cpath);
+            return ril_tag_int(-22);
+        }
+        cpath[i] = (char)hdr->ptr[i];
+    }
+    cpath[n] = '\0';
+#if defined(_WIN32)
+    free(cpath);
+    (void)flags;
+    (void)mode;
+    return ril_tag_int(-38);
+#else
+    int os_flags = (int)(flags & 3);
+    if ((flags & 64) != 0) os_flags |= O_CREAT;
+    if ((flags & 512) != 0) os_flags |= O_TRUNC;
+    if ((flags & 2048) != 0) os_flags |= O_NONBLOCK;
+    int fd = open(cpath, os_flags, (mode_t)mode);
+    int err = errno;
+    free(cpath);
+    return ril_tag_int(fd >= 0 ? (int64_t)fd : -(int64_t)err);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_close(RilNogcRuntime *rt, uint64_t fd_v) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    if (fd < 3) {
+        return ril_tag_int(-9);
+    }
+#if defined(_WIN32)
+    return ril_tag_int(-38);
+#else
+    int rc = close(fd);
+    return ril_tag_int(rc == 0 ? 0 : -(int64_t)errno);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_poll(
+    RilNogcRuntime *rt,
+    uint64_t fd_v,
+    uint64_t events_v,
+    uint64_t timeout_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    int events = (int)ril_untag_int(events_v);
+    int timeout_ms = (int)ril_untag_int(timeout_v);
+    if (fd < 0) {
+        return ril_tag_int(-9);
+    }
+#if defined(_WIN32)
+    (void)events;
+    (void)timeout_ms;
+    return ril_tag_int(-38);
+#else
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = (short)events;
+    pfd.revents = 0;
+    int rc = poll(&pfd, 1, timeout_ms);
+    if (rc < 0) {
+        return ril_tag_int(-(int64_t)errno);
+    }
+    return ril_tag_int(rc == 0 ? 0 : (int64_t)pfd.revents);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_ioctl(
+    RilNogcRuntime *rt,
+    uint64_t fd_v,
+    uint64_t req_v,
+    uint64_t arg_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    unsigned long req = (unsigned long)ril_untag_int(req_v);
+    uintptr_t arg = (uintptr_t)ril_untag_int(arg_v);
+    if (fd < 0) {
+        return ril_tag_int(-9);
+    }
+#if defined(_WIN32)
+    (void)req;
+    (void)arg;
+    return ril_tag_int(-38);
+#else
+    int rc = ioctl(fd, req, arg);
+    return ril_tag_int(rc >= 0 ? (int64_t)rc : -(int64_t)errno);
 #endif
 }
 

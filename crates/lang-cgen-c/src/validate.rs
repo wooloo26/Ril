@@ -66,6 +66,10 @@ fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
             | lang_abi::ops::RuntimeOp::SysWriteByte
             | lang_abi::ops::RuntimeOp::SysWriteBuf
             | lang_abi::ops::RuntimeOp::SysReadBuf
+            | lang_abi::ops::RuntimeOp::SysFdOpen
+            | lang_abi::ops::RuntimeOp::SysFdClose
+            | lang_abi::ops::RuntimeOp::SysFdPoll
+            | lang_abi::ops::RuntimeOp::SysFdIoctl
             | lang_abi::ops::RuntimeOp::SysExit
     )
 }

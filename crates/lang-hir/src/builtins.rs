@@ -871,6 +871,132 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(SysWriteByte),
         ),
         prim(
+            "Sys::Io",
+            "raw_fd_open",
+            Runtime,
+            Some("lrt_sys_fd_open"),
+            Some(SysFdOpen),
+        ),
+        prim(
+            "Sys::Io",
+            "raw_fd_close",
+            Runtime,
+            Some("lrt_sys_fd_close"),
+            Some(SysFdClose),
+        ),
+        prim(
+            "Sys::Io",
+            "raw_fd_poll",
+            Runtime,
+            Some("lrt_sys_fd_poll"),
+            Some(SysFdPoll),
+        ),
+        prim(
+            "Sys::Io",
+            "raw_fd_ioctl",
+            Runtime,
+            Some("lrt_sys_fd_ioctl"),
+            Some(SysFdIoctl),
+        ),
+        prim(
+            "Net",
+            "dns_resolve_raw",
+            Runtime,
+            Some("lrt_net_dns_resolve"),
+            Some(NetDnsResolve),
+        ),
+        prim(
+            "Net",
+            "tcp_connect_raw",
+            Runtime,
+            Some("lrt_net_tcp_connect"),
+            Some(NetTcpConnect),
+        ),
+        prim(
+            "Net",
+            "tcp_listen_raw",
+            Runtime,
+            Some("lrt_net_tcp_listen"),
+            Some(NetTcpListen),
+        ),
+        prim(
+            "Net",
+            "tcp_accept_raw",
+            Runtime,
+            Some("lrt_net_tcp_accept"),
+            Some(NetTcpAccept),
+        ),
+        prim(
+            "Net",
+            "tcp_read_raw",
+            Runtime,
+            Some("lrt_net_tcp_read"),
+            Some(NetTcpRead),
+        ),
+        prim(
+            "Net",
+            "tcp_write_raw",
+            Runtime,
+            Some("lrt_net_tcp_write"),
+            Some(NetTcpWrite),
+        ),
+        prim(
+            "Net",
+            "tcp_close_raw",
+            Runtime,
+            Some("lrt_net_tcp_close"),
+            Some(NetTcpClose),
+        ),
+        prim(
+            "Net",
+            "tcp_listener_close_raw",
+            Runtime,
+            Some("lrt_net_tcp_listener_close"),
+            Some(NetTcpListenerClose),
+        ),
+        prim(
+            "Net",
+            "tcp_local_addr_raw",
+            Runtime,
+            Some("lrt_net_tcp_local_addr"),
+            Some(NetTcpLocalAddr),
+        ),
+        prim(
+            "Net",
+            "udp_bind_raw",
+            Runtime,
+            Some("lrt_net_udp_bind"),
+            Some(NetUdpBind),
+        ),
+        prim(
+            "Net",
+            "udp_send_to_raw",
+            Runtime,
+            Some("lrt_net_udp_send_to"),
+            Some(NetUdpSendTo),
+        ),
+        prim(
+            "Net",
+            "udp_recv_from_raw",
+            Runtime,
+            Some("lrt_net_udp_recv_from"),
+            Some(NetUdpRecvFrom),
+        ),
+        prim(
+            "Net",
+            "udp_close_raw",
+            Runtime,
+            Some("lrt_net_udp_close"),
+            Some(NetUdpClose),
+        ),
+        prim(
+            "Net",
+            "udp_local_addr_raw",
+            Runtime,
+            Some("lrt_net_udp_local_addr"),
+            Some(NetUdpLocalAddr),
+        ),
+        prim(
             "Sys::Bits",
             "clz_u32",
             Runtime,
@@ -912,7 +1038,10 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
         )
         | ("Env", "with_host")
         | ("Process", "with_host" | "exit" | "spawn" | "wait" | "try_wait" | "kill" | "cleanup")
-        | ("Os", "with_host") => TargetCapability::OsHost,
+        | ("Os", "with_host")
+        | ("Net", "with_host" | "with_tcp_host" | "with_udp_host" | "with_dns_host") => {
+            TargetCapability::OsHost
+        }
         ("Io", "with_host") => TargetCapability::Stdin,
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
         ("Sys::Buf", _) | ("Sys::Arena", _) | ("Sys::Io", _) | ("Sys", "exit") => {

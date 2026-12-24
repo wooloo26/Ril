@@ -55,13 +55,18 @@ impl FromStr for Stage {
 pub enum Unit {
     Bin,
     Lib,
+    Cdylib,
     Snippet,
 }
 
 impl Unit {
+    pub const fn is_library(self) -> bool {
+        matches!(self, Self::Lib | Self::Cdylib)
+    }
+
     const fn entry(self) -> &'static str {
         match self {
-            Self::Bin | Self::Lib | Self::Snippet => "pkg/main.ril",
+            Self::Bin | Self::Lib | Self::Cdylib | Self::Snippet => "pkg/main.ril",
         }
     }
 }
@@ -73,6 +78,7 @@ impl FromStr for Unit {
         match text {
             "bin" => Ok(Self::Bin),
             "lib" => Ok(Self::Lib),
+            "cdylib" => Ok(Self::Cdylib),
             "snippet" => Ok(Self::Snippet),
             _ => Err(format!("unknown unit kind {text:?}")),
         }

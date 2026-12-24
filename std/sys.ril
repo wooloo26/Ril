@@ -655,7 +655,41 @@ pub sub Fmt @no(all) {
 
 -- Zero-GC file-descriptor I/O primitives.
 pub sub Io @no(Eff::Runtime) {
-    use std/core::(I32, I64, U8)
+    use std/core::(Eff, Err, I32, I64, Ok, U32, U64, U8)
+
+    -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
+    -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
+    pub linear type Fd(sub I32)
+
+    -- Open flag: read-only access.
+    pub meta let O_RDONLY: int = 0
+
+    -- Open flag: write-only access.
+    pub meta let O_WRONLY: int = 1
+
+    -- Open flag: read/write access.
+    pub meta let O_RDWR: int = 2
+
+    -- Open flag: create file if missing (normalized across OSes by runtime).
+    pub meta let O_CREAT: int = 64
+
+    -- Open flag: truncate existing file to zero length.
+    pub meta let O_TRUNC: int = 512
+
+    -- Open flag: non-blocking I/O mode.
+    pub meta let O_NONBLOCK: int = 2048
+
+    -- Poll event bit: data available to read.
+    pub meta let POLLIN: int = 1
+
+    -- Poll event bit: ready for non-blocking write.
+    pub meta let POLLOUT: int = 4
+
+    -- Poll event bit: error condition.
+    pub meta let POLLERR: int = 8
+
+    -- Poll event bit: peer hung up.
+    pub meta let POLLHUP: int = 16
 
     fn raw_write_byte(fd |> I32, byte |> U8) @io -> |> I64
     fn raw_write_buf(
@@ -670,6 +704,67 @@ pub sub Io @no(Eff::Runtime) {
         off |> Super::Size,
         count |> Super::Size,
     ) @io -> |> I64
+    fn raw_fd_open(path_handle |> I64, flags |> I32, mode |> U32) @io -> |> I32
+    fn raw_fd_close(fd |> I32) @io -> |> I32
+    fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> |> I32
+    fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> |> I64
+
+    -- Opens a file or device path stored in `path` (UTF-8 bytes; no NUL terminator required).
+    -- Returns a must-consume linear `Fd` on success or a negative OS error code.
+    pub fn open(
+        ref path: Super::Buffer<U8>,
+        flags |> I32,
+        mode |> U32,
+    ) @io -> new !<Fd, I32> {
+        let raw = raw_fd_open(path._, flags, mode)
+        if raw >= 0 { Ok(Fd::(raw)) } else { Err(raw) }
+    }
+
+    -- Closes and consumes an opened linear `Fd`. Returns `0` on success or a negative OS error code.
+    pub fn close(fd: Fd) @io -> |> I32 {
+        let Fd::(raw) = fd
+        raw_fd_close(raw)
+    }
+
+    -- Returns the raw OS file descriptor integer without consuming `fd`.
+    pub fn fd_raw(ref fd: Fd) @no(Eff::Runtime) -> |> I32 {
+        fd._
+    }
+
+    -- Writes `count` bytes from `buf` starting at `off` to an opened `Fd`.
+    -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
+    pub fn write_fd(
+        ref fd: Fd,
+        ref buf: Super::Buffer<U8>,
+        off |> Super::Size,
+        count |> Super::Size,
+    ) @io -> |> I64 {
+        raw_write_buf(fd._, buf._, off, count)
+    }
+
+    -- Reads up to `count` bytes from an opened `Fd` into `buf` starting at `off`.
+    -- Returns the number of bytes read (`>= 0`, `0` on EOF) or a negative OS error code.
+    pub fn read_fd(
+        ref fd: Fd,
+        mut buf: Super::Buffer<U8>,
+        off |> Super::Size,
+        count |> Super::Size,
+    ) @io -> |> I64 {
+        raw_read_buf(fd._, buf._, off, count)
+    }
+
+    -- Polls `fd` for readiness matching `events` (`POLLIN` / `POLLOUT`) up to `timeout_ms` ms
+    -- (`0` = immediate non-blocking check, `-1` = wait indefinitely).
+    -- Returns the ready revents bitmask (`>= 0`) or a negative OS error code.
+    pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> |> I32 {
+        raw_fd_poll(fd._, events, timeout_ms)
+    }
+
+    -- Performs a low-level integer `ioctl(fd, request, arg)` device control call.
+    -- Returns a non-negative status on success or a negative OS error code.
+    pub fn ioctl_int(ref fd: Fd, request |> U64, arg |> I64) @io -> |> I64 {
+        raw_fd_ioctl(fd._, request, arg)
+    }
 
     -- Writes a single byte `byte` to `fd` (`1` = stdout, `2` = stderr).
     -- Returns `1` on success or a negative OS error code.

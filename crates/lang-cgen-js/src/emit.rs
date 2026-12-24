@@ -111,7 +111,10 @@ pub(crate) fn emit_program(
                     "import { createBrowserHost as $createHost } from \"@ril/runtime/browser\";",
                 );
             }
-            CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C => {
+            CompileTarget::JsNode
+            | CompileTarget::Native
+            | CompileTarget::C
+            | CompileTarget::Py => {
                 w.line("import { createNodeHost as $createHost } from \"@ril/runtime/node\";");
             }
         }
@@ -189,7 +192,9 @@ pub(crate) fn emit_program(
 fn emit_inlined_runtime(w: &mut JsWriter, target: CompileTarget) {
     let host_src = match target {
         CompileTarget::JsBrowser => RT_HOST_BROWSER_JS,
-        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C => RT_HOST_NODE_JS,
+        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C | CompileTarget::Py => {
+            RT_HOST_NODE_JS
+        }
     };
     for src in [RT_VALUES_JS, RT_VM_JS, RT_FFI_JS, RT_DEVTOOLS_JS, host_src] {
         let stripped = strip_esm_imports_exports(src);
@@ -198,7 +203,7 @@ fn emit_inlined_runtime(w: &mut JsWriter, target: CompileTarget) {
     }
     match target {
         CompileTarget::JsBrowser => w.line("const $createHost = createBrowserHost;"),
-        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C => {
+        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C | CompileTarget::Py => {
             w.line("const $createHost = createNodeHost;");
         }
     }
@@ -1027,11 +1032,31 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
         | RuntimeOp::SysWriteByte
+        | RuntimeOp::SysFdOpen
+        | RuntimeOp::SysFdClose
+        | RuntimeOp::SysFdPoll
+        | RuntimeOp::SysFdIoctl
         | RuntimeOp::SysExit => {
             format!(
                 "(() => {{ throw new Error('native-only std/sys op {op:?} is unsupported on JS targets'); }})()"
             )
         }
+        RuntimeOp::NetDnsResolve
+        | RuntimeOp::NetTcpConnect
+        | RuntimeOp::NetTcpListen
+        | RuntimeOp::NetTcpAccept
+        | RuntimeOp::NetTcpRead
+        | RuntimeOp::NetTcpWrite
+        | RuntimeOp::NetTcpLocalAddr
+        | RuntimeOp::NetUdpBind
+        | RuntimeOp::NetUdpSendTo
+        | RuntimeOp::NetUdpRecvFrom
+        | RuntimeOp::NetUdpLocalAddr => {
+            "$err($mkStr('synchronous Net::with_host is unsupported on JS targets; use Net::with_memory or decl js'))".to_owned()
+        }
+        RuntimeOp::NetTcpClose
+        | RuntimeOp::NetTcpListenerClose
+        | RuntimeOp::NetUdpClose => "$UNIT".to_owned(),
 
         // Trampoline ops (handled via emit_trampoline_runtime_cmd in Terminator::Invoke)
         RuntimeOp::CallFnHandler0

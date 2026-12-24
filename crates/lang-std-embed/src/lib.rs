@@ -183,6 +183,12 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/diff.ril")),
     ),
     (
+        "Net",
+        "std/net",
+        "std/net.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/net.ril")),
+    ),
+    (
         "Json",
         "std/json",
         "std/json.ril",

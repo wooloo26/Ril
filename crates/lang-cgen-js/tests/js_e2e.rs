@@ -49,7 +49,7 @@ fn compile_ril_to_js(
     let compiler = Compiler::new(CompileOptions::default());
     let (typed, _analysis) = compiler.analyze_cached(&pkg)?;
     let mir = match unit {
-        Unit::Lib => {
+        Unit::Lib | Unit::Cdylib => {
             lang_mir::lower_library_with_options(&typed, lang_mir::LowerOptions::default())
                 .map_err(|d| vec![d])?
         }

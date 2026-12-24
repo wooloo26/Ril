@@ -1,0 +1,49 @@
+#![forbid(unsafe_code)]
+
+//! MIR-to-Python 3.10+ transpiler, `.pyi` typing stub generator (library `.pyi` and companion
+//! `*.decl.pyi` `Protocol` contracts), and embedded fiber-isolated generator-trampoline runtime
+//! for Ril's `--target py` backend.
+
+mod emit;
+mod ffi;
+
+use lang_mir::Program;
+use lang_source::diag::Diagnostic;
+
+/// Code generation options controlling emitted `.py` and `.pyi` typing stubs.
+#[derive(Clone, Debug)]
+pub struct PyEmitOptions {
+    /// Emit `.pyi` typing stubs for public exports (`--unit lib`).
+    pub emit_pyi: bool,
+    /// Emit executable entry bootstrap (`if __name__ == "__main__":`) instead of library exports.
+    pub is_executable: bool,
+    /// Output Python file basename (e.g. `main.py`).
+    pub output_file_name: String,
+}
+
+impl Default for PyEmitOptions {
+    fn default() -> Self {
+        Self {
+            emit_pyi: true,
+            is_executable: true,
+            output_file_name: "main.py".to_owned(),
+        }
+    }
+}
+
+/// Generated Python compilation artifacts for a single Ril program or library package.
+#[derive(Clone, Debug)]
+pub struct PyOutput {
+    /// Emitted standalone Python 3.10+ module source (including embedded runtime).
+    pub py: String,
+    /// Optional `.pyi` typing stub for library exports (`--unit lib`).
+    pub pyi: Option<String>,
+    /// Companion `*.decl.pyi` contract files `(filename, content)` for every `decl Name: py` block.
+    pub ffi_contracts: Vec<(String, String)>,
+}
+
+/// Compiles a lowered MIR `Program` into Python 3.10+ source, optional `.pyi` library stub,
+/// and companion `*.decl.pyi` contracts.
+pub fn emit(program: &Program, options: &PyEmitOptions) -> Result<PyOutput, Diagnostic> {
+    emit::emit_program(program, options)
+}

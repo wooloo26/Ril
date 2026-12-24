@@ -1551,7 +1551,7 @@ fn rust_and_self_hosted_frontends_match_across_repo_and_syntax_suites() {
             for case in s.cases {
                 let kind = match case.pkg.unit {
                     lang_test::Unit::Bin => FileKind::Executable,
-                    lang_test::Unit::Lib => FileKind::Module,
+                    lang_test::Unit::Lib | lang_test::Unit::Cdylib => FileKind::Module,
                     lang_test::Unit::Snippet => FileKind::Snippet,
                 };
                 if let Some(entry_file) = case.pkg.files.get(&case.pkg.entry) {

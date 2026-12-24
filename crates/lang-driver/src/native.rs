@@ -664,6 +664,7 @@ fn package_safe_in_process(package: &VirtualPackage) -> bool {
             return false;
         };
         if text.contains("std/fs")
+            || text.contains("std/net")
             || text.contains("std/os")
             || text.contains("std/process")
             || text.contains("std/env")
@@ -671,6 +672,7 @@ fn package_safe_in_process(package: &VirtualPackage) -> bool {
             || text.contains("Io::read")
             || text.contains("Console::read_stdin")
             || text.contains("Fs::")
+            || text.contains("Net::")
             || text.contains("Os::")
             || text.contains("Process::")
             || text.contains("Env::")
@@ -933,6 +935,8 @@ fn runtime_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
         hasher.update(&out.stdout);
     }
     let mut files = Vec::new();
+    collect_files(&root.join("crates/lang-abi"), &mut files);
+    collect_files(&root.join("crates/lang-rt-nogc"), &mut files);
     collect_files(&root.join("crates/lang-rt"), &mut files);
     collect_files(&root.join("runtime/lang-rt-static"), &mut files);
     files.sort();

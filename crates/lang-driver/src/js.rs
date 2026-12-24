@@ -63,6 +63,11 @@ impl Compiler {
         let mir_prog = match package.unit {
             Unit::Lib => mir::lower_library_with_options(&typed, self.options().lower_options())
                 .map_err(|e| vec![e])?,
+            Unit::Cdylib => {
+                return Err(vec![Diagnostic::unsupported(
+                    "`--unit cdylib` produces native C11 shared libraries; use `--unit lib` with `--emit-interface` for JS targets",
+                )]);
+            }
             Unit::Bin | Unit::Snippet => {
                 mir::lower_with_options(&typed, self.options().lower_options())
                     .map_err(|e| vec![e])?

@@ -587,6 +587,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-cgen-py"
+version = "0.1.0"
+dependencies = [
+ "lang-abi",
+ "lang-driver",
+ "lang-mir",
+ "lang-pkg",
+ "lang-source",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "lang-cli"
 version = "0.1.0"
 dependencies = [
@@ -618,6 +632,7 @@ dependencies = [
  "lang-cgen",
  "lang-cgen-c",
  "lang-cgen-js",
+ "lang-cgen-py",
  "lang-hir",
  "lang-lint",
  "lang-mir",

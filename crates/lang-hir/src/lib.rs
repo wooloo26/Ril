@@ -198,10 +198,28 @@ pub enum Intrinsic {
     SysWriteBuf,
     SysReadBuf,
     SysWriteByte,
+    SysFdOpen,
+    SysFdClose,
+    SysFdPoll,
+    SysFdIoctl,
     SysClzU32,
     SysCtzU32,
     SysPopcountU32,
     SysExit,
+    NetDnsResolve,
+    NetTcpConnect,
+    NetTcpListen,
+    NetTcpAccept,
+    NetTcpRead,
+    NetTcpWrite,
+    NetTcpClose,
+    NetTcpListenerClose,
+    NetTcpLocalAddr,
+    NetUdpBind,
+    NetUdpSendTo,
+    NetUdpRecvFrom,
+    NetUdpClose,
+    NetUdpLocalAddr,
 }
 
 impl Intrinsic {
@@ -213,13 +231,17 @@ impl Intrinsic {
             EnvArgs | EnvVar | EnvVars | EnvCurrentDir | FsReadBytes | FsWriteBytes | FsReadDir
             | FsMetadata | FsCanonicalize | FsCreateDirAll | FsRemoveFile | FsRemoveDirAll
             | FsRename | FsMakeTempDir | ProcRun | ProcExit | ProcSpawn | ProcWait
-            | ProcTryWait | ProcKill => TargetCapability::OsHost,
+            | ProcTryWait | ProcKill | NetDnsResolve | NetTcpConnect | NetTcpListen
+            | NetTcpAccept | NetTcpRead | NetTcpWrite | NetTcpClose | NetTcpListenerClose
+            | NetTcpLocalAddr | NetUdpBind | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose
+            | NetUdpLocalAddr => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufAlloc | SysBufAllocF64 | SysBufWrap | SysBufFree | SysBufGet | SysBufSet
             | SysBufGetF64 | SysBufSetF64 | SysBufFill | SysBufFillF64 | SysBufCopyFrom
             | SysBufCopyWithin | SysBufEqual | SysBufResize | SysBufResizeF64 | SysArenaNew
             | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysArenaScope
-            | SysWriteBuf | SysReadBuf | SysWriteByte | SysExit => TargetCapability::NativeSys,
+            | SysWriteBuf | SysReadBuf | SysWriteByte | SysFdOpen | SysFdClose | SysFdPoll
+            | SysFdIoctl | SysExit => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }

@@ -1,0 +1,479 @@
+-- Standard Net module: capability-based networking effects (`Net::Dns`, `Net::Tcp`,
+-- `Net::Udp`, `Net::Network`), must-consume linear socket handles, and both OS host
+-- (`Net::with_host`) and deterministic in-memory (`Net::with_memory`) handlers.
+
+use std/array
+use std/bytes
+use std/core
+use std/core::(Err, Nat, None, Ok, Some, U16, U64)
+use std/map
+use std/prelude::clone
+use std/string
+
+-- IP/hostname and TCP/UDP port address.
+pub let type SocketAddr(.{ host: str, port: int } |> 0 <= port && port <= 65535)
+
+-- Received UDP datagram payload paired with the sender's `SocketAddr`.
+pub let type UdpPacket(.{ data: bytes, from: SocketAddr })
+
+-- Must-consume linear TCP stream handle. Close with `Net::Tcp::close_stream` (typically via `defer`).
+pub linear type TcpStream(sub U64)
+
+-- Must-consume linear TCP listener handle. Close with `Net::Tcp::close_listener` (typically via `defer`).
+pub linear type TcpListener(sub U64)
+
+-- Must-consume linear UDP socket handle. Close with `Net::Udp::close_socket` (typically via `defer`).
+pub linear type UdpSocket(sub U64)
+
+fn dns_resolve_raw(host: str) @io -> new !<[]str, str>
+
+fn tcp_connect_raw(host: str, port |> U16) @io -> new !<int, str>
+
+fn tcp_listen_raw(host: str, port |> U16) @io -> new !<int, str>
+
+fn tcp_accept_raw(listener_id |> U64) @io -> new !<(int, str, int), str>
+
+fn tcp_read_raw(stream_id |> U64, max_bytes |> Nat) @io -> new !<bytes, str>
+
+fn tcp_write_raw(stream_id |> U64, data: bytes) @io -> new !<int, str>
+
+fn tcp_close_raw(stream_id |> U64) @io -> ()
+
+fn tcp_listener_close_raw(listener_id |> U64) @io -> ()
+
+fn tcp_local_addr_raw(listener_id |> U64) @io -> new !<(str, int), str>
+
+fn udp_bind_raw(host: str, port |> U16) @io -> new !<int, str>
+
+fn udp_send_to_raw(
+    sock_id |> U64,
+    data: bytes,
+    host: str,
+    port |> U16,
+) @io -> new !<int, str>
+
+fn udp_recv_from_raw(sock_id |> U64, max_bytes |> Nat) @io -> new !<(bytes, str, int), str>
+
+fn udp_close_raw(sock_id |> U64) @io -> ()
+
+fn udp_local_addr_raw(sock_id |> U64) @io -> new !<(str, int), str>
+
+fn clamp_u64(raw: int) -> new !<U64, str> {
+    if in(raw, 0..=18446744073709551615) {
+        Ok(raw)
+    } else {
+        Err("invalid network handle id")
+    }
+}
+
+fn clamp_u16(raw: int) -> new !<U16, str> {
+    if in(raw, 0..=65535) {
+        Ok(raw)
+    } else {
+        Err("invalid socket port")
+    }
+}
+
+-- DNS resolution capability effect.
+pub eff Dns {
+    fn resolve(host: str) -> new !<[]str, str>
+}
+
+-- TCP stream and listener capability effect.
+pub eff Tcp {
+    fn connect(addr: SocketAddr) -> new !<TcpStream, str>
+    fn listen(addr: SocketAddr) -> new !<TcpListener, str>
+    fn accept(ref listener: TcpListener) -> new !<(TcpStream, SocketAddr), str>
+    fn read(ref stream: TcpStream, max_bytes |> Nat) -> new !<bytes, str>
+    fn write(ref stream: TcpStream, data: bytes) -> new !<int, str>
+    fn close_stream(stream: TcpStream) -> ()
+    fn close_listener(listener: TcpListener) -> ()
+    fn local_addr(ref listener: TcpListener) -> new !<SocketAddr, str>
+}
+
+-- UDP datagram socket capability effect.
+pub eff Udp {
+    fn bind(addr: SocketAddr) -> new !<UdpSocket, str>
+    fn send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr) -> new !<int, str>
+    fn recv_from(ref sock: UdpSocket, max_bytes |> Nat) -> new !<UdpPacket, str>
+    fn close_socket(sock: UdpSocket) -> ()
+    fn socket_addr(ref sock: UdpSocket) -> new !<SocketAddr, str>
+}
+
+-- Composite networking capability effect combining DNS, TCP, and UDP.
+pub eff Network {
+    ..Dns
+    ..Tcp
+    ..Udp
+}
+
+-- Resolves `host` into a list of IP address strings using the active `Dns` handler.
+pub fn resolve(host: str) @Dns -> new !<[]str, str> {
+    Dns::resolve(host)
+}
+
+-- Connects a TCP stream to `addr` using the active `Tcp` handler.
+pub fn tcp_connect(addr: SocketAddr) @Tcp -> new !<TcpStream, str> {
+    Tcp::connect(addr)
+}
+
+-- Binds a TCP listener to `addr` using the active `Tcp` handler.
+pub fn tcp_listen(addr: SocketAddr) @Tcp -> new !<TcpListener, str> {
+    Tcp::listen(addr)
+}
+
+-- Binds a UDP socket to `addr` using the active `Udp` handler.
+pub fn udp_bind(addr: SocketAddr) @Udp -> new !<UdpSocket, str> {
+    Udp::bind(addr)
+}
+
+-- Runs `action` with the OS host DNS resolver (`@io`).
+pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> infer T {
+    with Dns::resolve = \host -> dns_resolve_raw(host)
+    action()
+}
+
+-- Runs `action` with the OS host TCP stack (`@io`).
+pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> infer T {
+    with Tcp = .{
+        connect: \addr -> {
+            let raw = tcp_connect_raw(addr.host, addr.port)?
+            let id = clamp_u64(raw)?
+            Ok(TcpStream::(id))
+        },
+        listen: \addr -> {
+            let raw = tcp_listen_raw(addr.host, addr.port)?
+            let id = clamp_u64(raw)?
+            Ok(TcpListener::(id))
+        },
+        accept: \ref listener -> {
+            let (raw_id, host, raw_port) = tcp_accept_raw(listener._)?
+            let id = clamp_u64(raw_id)?
+            let port = clamp_u16(raw_port)?
+            Ok(TcpStream::(id), SocketAddr::(.{ host, port }))
+        },
+        read: \ref stream, max_bytes -> tcp_read_raw(stream._, max_bytes),
+        write: \ref stream, data -> tcp_write_raw(stream._, data),
+        close_stream: \stream -> {
+            let TcpStream::(id) = stream
+            tcp_close_raw(id)
+        },
+        close_listener: \listener -> {
+            let TcpListener::(id) = listener
+            tcp_listener_close_raw(id)
+        },
+        local_addr: \ref listener -> {
+            let (host, raw_port) = tcp_local_addr_raw(listener._)?
+            let port = clamp_u16(raw_port)?
+            Ok(SocketAddr::(.{ host, port }))
+        },
+    }
+    action()
+}
+
+-- Runs `action` with the OS host UDP stack (`@io`).
+pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> infer T {
+    with Udp = .{
+        bind: \addr -> {
+            let raw = udp_bind_raw(addr.host, addr.port)?
+            let id = clamp_u64(raw)?
+            Ok(UdpSocket::(id))
+        },
+        send_to: \ref sock, data, addr -> {
+            udp_send_to_raw(sock._, data, addr.host, addr.port)
+        },
+        recv_from: \ref sock, max_bytes -> {
+            let (data, host, raw_port) = udp_recv_from_raw(sock._, max_bytes)?
+            let port = clamp_u16(raw_port)?
+            Ok(UdpPacket::(.{ data, from: SocketAddr::(.{ host, port }) }))
+        },
+        close_socket: \sock -> {
+            let UdpSocket::(id) = sock
+            udp_close_raw(id)
+        },
+        socket_addr: \ref sock -> {
+            let (host, raw_port) = udp_local_addr_raw(sock._)?
+            let port = clamp_u16(raw_port)?
+            Ok(SocketAddr::(.{ host, port }))
+        },
+    }
+    action()
+}
+
+-- Runs `action` with the OS host DNS, TCP, and UDP networking stack (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Network @E & -> infer T) @io @E -> infer T {
+    with_dns_host(\-> with_tcp_host(\-> with_udp_host(action)))
+}
+
+fn addr_key(addr: SocketAddr) -> str {
+    "{addr.host}:{addr.port}"
+}
+
+type MemNetState = .{
+    var next_id: int,
+    var next_port: int,
+    mut tcp_listeners: [str: U64],
+    mut tcp_listener_addrs: [U64: SocketAddr],
+    mut tcp_accept_queues: [U64: [](U64, SocketAddr)],
+    mut tcp_peers: [U64: U64],
+    mut tcp_rx: [U64: bytes],
+    mut udp_by_addr: [str: U64],
+    mut udp_addrs: [U64: SocketAddr],
+    mut udp_queues: [U64: []UdpPacket],
+}
+
+fn alloc_id(mut st: MemNetState) -> |> U64 {
+    let id = st.next_id
+    if in(id, 0..=18446744073709551615) {
+        if id < 18446744073709551615 {
+            st.next_id = id + 1
+        }
+        id
+    } else {
+        st.next_id = 2
+        1
+    }
+}
+
+fn alloc_port(mut st: MemNetState, req |> U16) -> |> U16 {
+    if req != 0 {
+        req
+    } else {
+        let p = st.next_port
+        if in(p, 1..=65535) {
+            if p < 65000 {
+                st.next_port = p + 1
+            }
+            p
+        } else {
+            st.next_port = 40001
+            40000
+        }
+    }
+}
+
+-- Runs `action` against a deterministic, pure in-memory virtual network (DNS map, loopback TCP
+-- listeners/streams, and UDP datagram queues). Available on every compilation target without `@io`.
+pub fn with_memory<T, @E>(
+    dns_table: [str: []str],
+    via action: fn() @Network @E & -> infer T,
+) @E -> infer T {
+    let mut s: MemNetState = MemNetState.{
+        next_id: 1,
+        next_port: 40000,
+        tcp_listeners: [:],
+        tcp_listener_addrs: [:],
+        tcp_accept_queues: [:],
+        tcp_peers: [:],
+        tcp_rx: [:],
+        udp_by_addr: [:],
+        udp_addrs: [:],
+        udp_queues: [:],
+    }
+
+    let mut mem = .{
+        resolve: mem_resolve,
+        listen: ^mut mem_listen,
+        connect: ^mut mem_connect,
+        accept: ^mut mem_accept,
+        write: ^mut mem_write,
+        read: ^mut mem_read,
+        close_stream: ^mut mem_close_stream,
+        close_listener: ^mut mem_close_listener,
+        local_addr: ref mem_local_addr,
+        bind: ^mut mem_bind,
+        send_to: ^mut mem_send_to,
+        recv_from: ^mut mem_recv_from,
+        close_socket: ^mut mem_close_socket,
+        socket_addr: ref mem_socket_addr,
+    }
+    with Network = mut mem
+    action()
+where
+    fn mem_resolve(host: str) -> new !<[]str, str> {
+        match dns_table?[host] {
+            Some(ips) -> Ok(clone(ips))
+            None -> Err("unknown host: {host}")
+        }
+    }
+
+    fn mem_listen(addr: SocketAddr) &up(mut s) -> new !<TcpListener, str> {
+        let port = alloc_port(mut s, addr.port)
+        let bound = SocketAddr::(.{ host: addr.host, port })
+        let key = addr_key(bound)
+        match s.tcp_listeners?[key] {
+            Some(_) -> Err("address already in use: {key}")
+            None -> {
+                let lid = alloc_id(mut s)
+                s.tcp_listeners[key] = lid
+                s.tcp_listener_addrs[lid] = bound
+                s.tcp_accept_queues[lid] = []
+                Ok(TcpListener::(lid))
+            }
+        }
+    }
+
+    fn mem_connect(addr: SocketAddr) &up(mut s) -> new !<TcpStream, str> {
+        let key = addr_key(addr)
+        match s.tcp_listeners?[key] {
+            None -> Err("connection refused: {key}")
+            Some(lid) -> {
+                let cid = alloc_id(mut s)
+                let sid = alloc_id(mut s)
+                let cport = alloc_port(mut s, 0)
+                let caddr = SocketAddr::(.{ host: "127.0.0.1", port: cport })
+                s.tcp_peers[cid] = sid
+                s.tcp_peers[sid] = cid
+                s.tcp_rx[cid] = String::encode_utf8("")
+                s.tcp_rx[sid] = String::encode_utf8("")
+                let next_q = {
+                    let mut q = match s.tcp_accept_queues?[lid] {
+                        Some(existing) -> clone(existing)
+                        None -> []
+                    }
+                    Array::push(mut q, (sid, caddr))
+                    q
+                }
+                s.tcp_accept_queues[lid] = next_q
+                Ok(TcpStream::(cid))
+            }
+        }
+    }
+
+    fn mem_accept(ref listener: TcpListener) &up(mut s) -> new !<(TcpStream, SocketAddr), str> {
+        match s.tcp_accept_queues?[listener._] {
+            None -> Err("listener closed")
+            Some(existing) -> {
+                if Core::len(existing) == 0 {
+                    Err("no pending in-memory connection")
+                } else {
+                    let first = existing[0]
+                    let rest = existing[1..Core::len(existing)]
+                    s.tcp_accept_queues[listener._] = rest
+                    let (sid, peer_addr) = first
+                    Ok(TcpStream::(sid), peer_addr)
+                }
+            }
+        }
+    }
+
+    fn mem_write(ref stream: TcpStream, data: bytes) &up(mut s) -> new !<int, str> {
+        match s.tcp_peers?[stream._] {
+            None -> Err("stream closed")
+            Some(peer_id) -> {
+                match s.tcp_rx?[peer_id] {
+                    None -> Err("peer closed")
+                    Some(prev) -> {
+                        s.tcp_rx[peer_id] = Bytes::concat_all([prev, data])
+                        Ok(Core::len(data))
+                    }
+                }
+            }
+        }
+    }
+
+    fn mem_read(ref stream: TcpStream, max_bytes |> Nat) &up(mut s) -> new !<bytes, str> {
+        match s.tcp_rx?[stream._] {
+            None -> Err("stream closed")
+            Some(buf) -> {
+                let n = Core::len(buf)
+                let take = if max_bytes < n { max_bytes } else { n }
+                let chunk = buf[0..take]
+                let rem = buf[take..n]
+                s.tcp_rx[stream._] = rem
+                Ok(chunk)
+            }
+        }
+    }
+
+    fn mem_close_stream(stream: TcpStream) &up(mut s) -> () {
+        let TcpStream::(id) = stream
+        let _ = Map::remove(mut s.tcp_rx, id)
+        let _ = Map::remove(mut s.tcp_peers, id)
+    }
+
+    fn mem_close_listener(listener: TcpListener) &up(mut s) -> () {
+        let TcpListener::(id) = listener
+        if let Some(bound) = Map::remove(mut s.tcp_listener_addrs, id) {
+            let _ = Map::remove(mut s.tcp_listeners, addr_key(bound))
+        }
+        let _ = Map::remove(mut s.tcp_accept_queues, id)
+    }
+
+    fn mem_local_addr(ref listener: TcpListener) &up(ref s) -> new !<SocketAddr, str> {
+        match s.tcp_listener_addrs?[listener._] {
+            Some(bound) -> Ok(bound)
+            None -> Err("listener closed")
+        }
+    }
+
+    fn mem_bind(addr: SocketAddr) &up(mut s) -> new !<UdpSocket, str> {
+        let port = alloc_port(mut s, addr.port)
+        let bound = SocketAddr::(.{ host: addr.host, port })
+        let key = addr_key(bound)
+        match s.udp_by_addr?[key] {
+            Some(_) -> Err("udp address already in use: {key}")
+            None -> {
+                let sid = alloc_id(mut s)
+                s.udp_by_addr[key] = sid
+                s.udp_addrs[sid] = bound
+                s.udp_queues[sid] = []
+                Ok(UdpSocket::(sid))
+            }
+        }
+    }
+
+    fn mem_send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr)
+        &up(mut s)
+        -> new !<int, str> {
+        let from_addr = s.udp_addrs?[sock._] ?? SocketAddr::(.{ host: "127.0.0.1", port: 0 })
+        let key = addr_key(addr)
+        match s.udp_by_addr?[key] {
+            None -> Ok(Core::len(data))
+            Some(dst_id) -> {
+                let next_q = {
+                    let mut q = match s.udp_queues?[dst_id] {
+                        Some(existing) -> clone(existing)
+                        None -> []
+                    }
+                    Array::push(mut q, UdpPacket::(.{ data, from: from_addr }))
+                    q
+                }
+                s.udp_queues[dst_id] = next_q
+                Ok(Core::len(data))
+            }
+        }
+    }
+
+    fn mem_recv_from(ref sock: UdpSocket, max_bytes |> Nat) &up(mut s) -> new !<UdpPacket, str> {
+        match s.udp_queues?[sock._] {
+            None -> Err("udp socket closed")
+            Some(existing) -> {
+                if Core::len(existing) == 0 {
+                    Err("no pending in-memory datagram")
+                } else {
+                    let pkt = existing[0]
+                    s.udp_queues[sock._] = existing[1..Core::len(existing)]
+                    let d = pkt.data
+                    let take = if max_bytes < Core::len(d) { max_bytes } else { Core::len(d) }
+                    Ok(UdpPacket::(.{ data: d[0..take], from: pkt.from }))
+                }
+            }
+        }
+    }
+
+    fn mem_close_socket(sock: UdpSocket) &up(mut s) -> () {
+        let UdpSocket::(id) = sock
+        if let Some(bound) = Map::remove(mut s.udp_addrs, id) {
+            let _ = Map::remove(mut s.udp_by_addr, addr_key(bound))
+        }
+        let _ = Map::remove(mut s.udp_queues, id)
+    }
+
+    fn mem_socket_addr(ref sock: UdpSocket) &up(ref s) -> new !<SocketAddr, str> {
+        match s.udp_addrs?[sock._] {
+            Some(bound) -> Ok(bound)
+            None -> Err("udp socket closed")
+        }
+    }
+}

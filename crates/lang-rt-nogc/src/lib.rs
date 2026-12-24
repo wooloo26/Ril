@@ -66,12 +66,16 @@ const _: () = {
     assert!(std::mem::size_of::<NogcRuntime>() == layout::NOGC_RT_SIZE);
 };
 
-#[repr(C)]
+const SYS_BUF_FLAG_EXTERNAL: u32 = 1;
+
+#[repr(C, align(8))]
 struct SysBufHeader {
     ptr: *mut u8,
     len: usize,
     elem_size: u32,
     elem_signed: u32,
+    flags: u32,
+    _pad: u32,
 }
 
 const _: () = {
@@ -303,6 +307,8 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
             len,
             elem_size,
             elem_signed,
+            flags: 0,
+            _pad: 0,
         });
     }
     encode_handle(hdr_ptr)
@@ -320,6 +326,9 @@ pub fn sys_buf_free(handle: u64) -> u64 {
     // SAFETY: `hdr_ptr` was allocated by `sys_buf_alloc` and linear ownership guarantees single free.
     unsafe {
         let hdr = hdr_ptr.read();
+        if (hdr.flags & SYS_BUF_FLAG_EXTERNAL) != 0 {
+            return TAG_UNIT;
+        }
         if let Some(data_layout) = buf_data_layout(hdr.elem_size, hdr.len)
             && !hdr.ptr.is_null()
         {
@@ -539,6 +548,8 @@ pub fn sys_buf_alloc_f64(count_val: u64, init: f64) -> u64 {
             len,
             elem_size: 8,
             elem_signed: 2,
+            flags: 0,
+            _pad: 0,
         });
     }
     encode_handle(hdr_ptr)
@@ -757,6 +768,9 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
     // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
     unsafe {
         let hdr = &mut *hdr_ptr;
+        if (hdr.flags & SYS_BUF_FLAG_EXTERNAL) != 0 {
+            return TAG_FALSE;
+        }
         let old_len = hdr.len;
         if new_len == old_len {
             return TAG_TRUE;
@@ -830,6 +844,9 @@ pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
     // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
     unsafe {
         let hdr = &mut *hdr_ptr;
+        if (hdr.flags & SYS_BUF_FLAG_EXTERNAL) != 0 {
+            return TAG_FALSE;
+        }
         let old_len = hdr.len;
         if new_len == old_len {
             return TAG_TRUE;
@@ -1587,6 +1604,8 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
             let res = match fd {
                 1 => std::io::stdout().write(rem),
                 2 => std::io::stderr().write(rem),
+                #[cfg(unix)]
+                n if n >= 3 => unix_fd_write(n as i32, rem),
                 _ => return tag_small_int(-9),
             };
             match res {
@@ -1597,6 +1616,11 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
                     return tag_small_int(-i64::from(code));
                 }
             }
+        }
+        if fd == 1 {
+            let _ = std::io::stdout().flush();
+        } else if fd == 2 {
+            let _ = std::io::stderr().flush();
         }
         return tag_small_int(written_total as i64);
     }
@@ -1615,6 +1639,8 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
         let res = match fd {
             1 => std::io::stdout().write(chunk),
             2 => std::io::stderr().write(chunk),
+            #[cfg(unix)]
+            n if n >= 3 => unix_fd_write(n as i32, chunk),
             _ => return tag_small_int(-9),
         };
         match res {
@@ -1625,6 +1651,11 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
                 return tag_small_int(-i64::from(code));
             }
         }
+    }
+    if fd == 1 {
+        let _ = std::io::stdout().flush();
+    } else if fd == 2 {
+        let _ = std::io::stderr().flush();
     }
     tag_small_int(written_total as i64)
 }
@@ -1642,7 +1673,7 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
         return tag_small_int(-22);
     };
     let hdr_ptr = decode_handle::<SysBufHeader>(handle);
-    if hdr_ptr.is_null() || off < 0 || count < 0 || fd != 0 {
+    if hdr_ptr.is_null() || off < 0 || count < 0 || fd < 0 || fd == 1 || fd == 2 {
         return tag_small_int(-9);
     }
     let off = off as usize;
@@ -1655,7 +1686,13 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
     if hdr.elem_size == 1 {
         // SAFETY: `off + count <= hdr.len` and `hdr` is exclusively borrowed via `mut`.
         let slice = unsafe { std::slice::from_raw_parts_mut(hdr.ptr.add(off), count) };
-        return match std::io::stdin().read(slice) {
+        let res = match fd {
+            0 => std::io::stdin().read(slice),
+            #[cfg(unix)]
+            n if n >= 3 => unix_fd_read(n as i32, slice),
+            _ => return tag_small_int(-9),
+        };
+        return match res {
             Ok(n) => tag_small_int(n as i64),
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(5);
@@ -1668,7 +1705,13 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
     let Some(read_buf) = stack_chunk.get_mut(..to_read) else {
         return tag_small_int(0);
     };
-    match std::io::stdin().read(read_buf) {
+    let res = match fd {
+        0 => std::io::stdin().read(read_buf),
+        #[cfg(unix)]
+        n if n >= 3 => unix_fd_read(n as i32, read_buf),
+        _ => return tag_small_int(-9),
+    };
+    match res {
         Ok(n) => {
             if let Some(filled) = read_buf.get(..n) {
                 for (i, &byte) in filled.iter().enumerate() {
@@ -1696,14 +1739,220 @@ pub fn sys_write_byte(fd_val: u64, byte_val: u64) -> u64 {
     let res = match fd {
         1 => std::io::stdout().write(&buf),
         2 => std::io::stderr().write(&buf),
+        #[cfg(unix)]
+        n if n >= 3 => unix_fd_write(n as i32, &buf),
         _ => return tag_small_int(-9),
     };
     match res {
-        Ok(w) => tag_small_int(w as i64),
+        Ok(w) => {
+            if fd == 1 {
+                let _ = std::io::stdout().flush();
+            } else if fd == 2 {
+                let _ = std::io::stderr().flush();
+            }
+            tag_small_int(w as i64)
+        }
         Err(e) => {
             let code = e.raw_os_error().unwrap_or(5);
             tag_small_int(-i64::from(code))
         }
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "POSIX raw fd syscall wrappers for Sys::Io::Fd")]
+mod unix_fd {
+    #[repr(C)]
+    pub(super) struct PollFd {
+        pub(super) fd: i32,
+        pub(super) events: i16,
+        pub(super) revents: i16,
+    }
+
+    unsafe extern "C" {
+        pub(super) fn open(path: *const u8, oflag: i32, ...) -> i32;
+        pub(super) fn close(fd: i32) -> i32;
+        pub(super) fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+        pub(super) fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+        pub(super) fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+        pub(super) fn ioctl(fd: i32, request: u64, ...) -> i32;
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "POSIX write on opened Sys::Io::Fd")]
+fn unix_fd_write(fd: i32, data: &[u8]) -> std::io::Result<usize> {
+    // SAFETY: `data` is a valid readable slice of `data.len()` bytes.
+    let n = unsafe { unix_fd::write(fd, data.as_ptr(), data.len()) };
+    if n < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "POSIX read on opened Sys::Io::Fd")]
+fn unix_fd_read(fd: i32, data: &mut [u8]) -> std::io::Result<usize> {
+    // SAFETY: `data` is a valid writable slice of `data.len()` bytes.
+    let n = unsafe { unix_fd::read(fd, data.as_mut_ptr(), data.len()) };
+    if n < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "POSIX open for Sys::Io::Fd from Sys::Buffer<U8>"
+)]
+pub fn sys_fd_open(path_handle: u64, flags_val: u64, mode_val: u64) -> u64 {
+    let hdr_ptr = decode_handle::<SysBufHeader>(path_handle);
+    let (Some(flags), Some(mode)) = (untag_small_int(flags_val), untag_small_int(mode_val)) else {
+        return tag_small_int(-22);
+    };
+    if hdr_ptr.is_null() {
+        return tag_small_int(-22);
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed via `ref`.
+    let hdr = unsafe { &*hdr_ptr };
+    if hdr.elem_size != 1 || hdr.ptr.is_null() {
+        return tag_small_int(-22);
+    }
+    // SAFETY: `hdr.ptr` holds `hdr.len` bytes.
+    let path_bytes = unsafe { std::slice::from_raw_parts(hdr.ptr, hdr.len) };
+    if path_bytes.contains(&0) {
+        return tag_small_int(-22);
+    }
+    let mut cpath = Vec::with_capacity(path_bytes.len() + 1);
+    cpath.extend_from_slice(path_bytes);
+    cpath.push(0);
+    #[cfg(unix)]
+    {
+        // Map portable Ril Sys::Io open flags to platform POSIX flags.
+        let mut os_flags = flags & 3; // O_RDONLY=0, O_WRONLY=1, O_RDWR=2
+        #[cfg(target_os = "macos")]
+        {
+            if (flags & 64) != 0 {
+                os_flags |= 0x0200; // O_CREAT
+            }
+            if (flags & 512) != 0 {
+                os_flags |= 0x0400; // O_TRUNC
+            }
+            if (flags & 2048) != 0 {
+                os_flags |= 0x0004; // O_NONBLOCK
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            os_flags |= flags & (64 | 512 | 2048);
+        }
+        // SAFETY: `cpath` is NUL-terminated.
+        let fd = unsafe { unix_fd::open(cpath.as_ptr(), os_flags as i32, mode as u32) };
+        if fd < 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(5);
+            tag_small_int(-i64::from(code))
+        } else {
+            tag_small_int(i64::from(fd))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cpath, flags, mode);
+        tag_small_int(-38) // -ENOSYS
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX close for linear Sys::Io::Fd")]
+pub fn sys_fd_close(fd_val: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
+        return tag_small_int(-22);
+    };
+    if fd < 3 {
+        return tag_small_int(-9);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: linear `Fd` guarantees single close on an opened fd >= 3.
+        let rc = unsafe { unix_fd::close(fd as i32) };
+        if rc < 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(9);
+            tag_small_int(-i64::from(code))
+        } else {
+            tag_small_int(0)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tag_small_int(-38)
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX poll for single Sys::Io::Fd")]
+pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
+    let (Some(fd), Some(events), Some(timeout_ms)) = (
+        untag_small_int(fd_val),
+        untag_small_int(events_val),
+        untag_small_int(timeout_val),
+    ) else {
+        return tag_small_int(-22);
+    };
+    if fd < 0 {
+        return tag_small_int(-9);
+    }
+    #[cfg(unix)]
+    {
+        let mut pfd = unix_fd::PollFd {
+            fd: fd as i32,
+            events: events as i16,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid stack `pollfd` struct with nfds = 1.
+        let rc = unsafe { unix_fd::poll(&raw mut pfd, 1, timeout_ms as i32) };
+        if rc < 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(5);
+            tag_small_int(-i64::from(code))
+        } else if rc == 0 {
+            tag_small_int(0)
+        } else {
+            tag_small_int(i64::from(pfd.revents))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (events, timeout_ms);
+        tag_small_int(-38)
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX ioctl for Sys::Io::Fd device control")]
+pub fn sys_fd_ioctl(fd_val: u64, req_val: u64, arg_val: u64) -> u64 {
+    let (Some(fd), Some(req), Some(arg)) = (
+        untag_small_int(fd_val),
+        untag_small_int(req_val),
+        untag_small_int(arg_val),
+    ) else {
+        return tag_small_int(-22);
+    };
+    if fd < 0 {
+        return tag_small_int(-9);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: integer ioctl on live opened fd.
+        let rc = unsafe { unix_fd::ioctl(fd as i32, req as u64, arg as usize) };
+        if rc < 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(22);
+            tag_small_int(-i64::from(code))
+        } else {
+            tag_small_int(i64::from(rc))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (req, arg);
+        tag_small_int(-38)
     }
 }
 
@@ -2633,6 +2882,41 @@ pub mod c_abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_sys_write_byte(_rt: *mut NogcRuntime, fd: u64, byte: u64) -> u64 {
         sys_write_byte(fd, byte)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_fd_open(
+        _rt: *mut NogcRuntime,
+        path_handle: u64,
+        flags: u64,
+        mode: u64,
+    ) -> u64 {
+        sys_fd_open(path_handle, flags, mode)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_fd_close(_rt: *mut NogcRuntime, fd: u64) -> u64 {
+        sys_fd_close(fd)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_fd_poll(
+        _rt: *mut NogcRuntime,
+        fd: u64,
+        events: u64,
+        timeout_ms: u64,
+    ) -> u64 {
+        sys_fd_poll(fd, events, timeout_ms)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_sys_fd_ioctl(
+        _rt: *mut NogcRuntime,
+        fd: u64,
+        request: u64,
+        arg: u64,
+    ) -> u64 {
+        sys_fd_ioctl(fd, request, arg)
     }
 
     #[unsafe(no_mangle)]

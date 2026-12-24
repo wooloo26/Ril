@@ -110,6 +110,7 @@ impl PackageKey {
         let unit = match unit {
             Unit::Bin => "bin",
             Unit::Lib => "lib",
+            Unit::Cdylib => "cdylib",
             Unit::Snippet => "snippet",
         };
         Self {

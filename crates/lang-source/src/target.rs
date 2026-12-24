@@ -24,6 +24,8 @@ pub enum CompileTarget {
     JsNode,
     /// JavaScript ESM target for Browser / WebWorker / Electron renderer process.
     JsBrowser,
+    /// Python 3.10+ target with generator trampoline, `asyncio` interop, and `.pyi` contracts.
+    Py,
 }
 
 /// Runtime memory profile for native compilation units (`runtime = "gc" | "nogc"`).
@@ -97,13 +99,14 @@ pub enum TargetCapability {
 }
 
 impl CompileTarget {
-    /// Canonical target path string (e.g. `"native"`, `"c"`, `"js/node"`, `"js/browser"`).
+    /// Canonical target path string (e.g. `"native"`, `"c"`, `"js/node"`, `"js/browser"`, `"py"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Native => "native",
             Self::C => "c",
             Self::JsNode => "js/node",
             Self::JsBrowser => "js/browser",
+            Self::Py => "py",
         }
     }
 
@@ -117,32 +120,37 @@ impl CompileTarget {
         matches!(self, Self::JsNode | Self::JsBrowser)
     }
 
+    /// Returns `true` when compiling to the Python 3 target (`py`).
+    pub const fn is_py(self) -> bool {
+        matches!(self, Self::Py)
+    }
+
     /// Default runtime memory profile for this target (`nogc` for `c`, `gc` otherwise).
     pub const fn default_runtime(self) -> RuntimeProfile {
         match self {
             Self::C => RuntimeProfile::NoGc,
-            Self::Native | Self::JsNode | Self::JsBrowser => RuntimeProfile::Gc,
+            Self::Native | Self::JsNode | Self::JsBrowser | Self::Py => RuntimeProfile::Gc,
         }
     }
 
     /// Returns `true` when this target provides OS host capabilities (`fs`, `env`, `process`, `os`).
     pub const fn has_os_host(self) -> bool {
-        matches!(self, Self::Native | Self::JsNode)
+        matches!(self, Self::Native | Self::JsNode | Self::Py)
     }
 
     /// Returns `true` when this target supports synchronous host sleep.
     pub const fn has_sync_sleep(self) -> bool {
-        matches!(self, Self::Native | Self::JsNode)
+        matches!(self, Self::Native | Self::JsNode | Self::Py)
     }
 
     /// Returns `true` when this target supports synchronous stdin reading.
     pub const fn has_stdin(self) -> bool {
-        matches!(self, Self::Native | Self::JsNode)
+        matches!(self, Self::Native | Self::JsNode | Self::Py)
     }
 
     /// Returns `true` when executable entrypoints (`fn main`) may declare `@Ffi::Async`.
     pub const fn allows_async_entry(self) -> bool {
-        self.is_js()
+        self.is_js() || self.is_py()
     }
 
     /// Returns `true` when this target satisfies `capability`.
@@ -164,7 +172,7 @@ impl CompileTarget {
                     .to_owned(),
             );
         }
-        if runtime.is_nogc() && self.is_js() {
+        if runtime.is_nogc() && (self.is_js() || self.is_py()) {
             return Err(format!(
                 "runtime = \"nogc\" is only supported on target = \"native\" or \"c\" (got target = \"{}\")",
                 self.as_str()
@@ -201,6 +209,7 @@ impl CompileTarget {
                 .unwrap_or(std::env::consts::OS),
             Self::JsNode => "js/node",
             Self::JsBrowser => "js/browser",
+            Self::Py => "py",
         }
     }
 
@@ -216,6 +225,7 @@ impl CompileTarget {
                 .and_then(|t| parse_triple_os_arch(t).ok().map(|(_, arch)| arch))
                 .unwrap_or(std::env::consts::ARCH),
             Self::JsNode | Self::JsBrowser => "js",
+            Self::Py => "py",
         }
     }
 }
@@ -285,8 +295,9 @@ impl FromStr for CompileTarget {
             "c" => Ok(Self::C),
             "js/node" => Ok(Self::JsNode),
             "js/browser" => Ok(Self::JsBrowser),
+            "py" => Ok(Self::Py),
             _ => Err(format!(
-                "unknown target {text:?} (expected 'native', 'c', 'js/node', or 'js/browser')"
+                "unknown target {text:?} (expected 'native', 'c', 'js/node', 'js/browser', or 'py')"
             )),
         }
     }

@@ -35,6 +35,7 @@ pub struct Runtime {
     pub(crate) ctl: crate::ctl::State,
     clock_origin: Option<std::time::Instant>,
     pub(crate) procs: crate::sys::ProcTable,
+    pub(crate) net: crate::sys::NetTable,
     pub(crate) stdout_capture: Option<Vec<u8>>,
     pub(crate) stderr_capture: Option<Vec<u8>>,
     pub(crate) argv_override: Option<Vec<String>>,

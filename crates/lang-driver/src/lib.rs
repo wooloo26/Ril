@@ -39,10 +39,12 @@ pub mod js;
 mod native;
 mod package;
 #[cfg(feature = "native")]
+pub mod py;
+#[cfg(feature = "native")]
 pub mod test_runner;
 
 #[cfg(feature = "native")]
-pub use c::CBuildArtifacts;
+pub use c::{CBuildArtifacts, CdylibArtifacts};
 pub use incremental::{IncrementalCache, QueryStats};
 #[cfg(feature = "native")]
 pub use js::JsBuildArtifacts;
@@ -50,6 +52,8 @@ pub use js::JsBuildArtifacts;
 pub use lang_cgen_c::{CEmitOptions, COutput};
 #[cfg(feature = "native")]
 pub use lang_cgen_js::{JsEmitOptions, JsOutput};
+#[cfg(feature = "native")]
+pub use lang_cgen_py::{PyEmitOptions, PyOutput};
 #[cfg(feature = "native")]
 pub use native::worker_entry;
 pub use package::{
@@ -60,6 +64,8 @@ pub use package::{
     load_test_target, parse_manifest, resolve_lint_config_for, scan_use_resources,
     validate_resource_path,
 };
+#[cfg(feature = "native")]
+pub use py::PyBuildArtifacts;
 
 /// Formats a `.ril` source file on disk, returning the formatted text.
 pub fn format_file(path: &std::path::Path) -> Result<String, String> {
@@ -455,7 +461,7 @@ impl Compiler {
             } else {
                 match pkg.unit {
                     Unit::Bin => FileKind::Executable,
-                    Unit::Lib => FileKind::Module,
+                    Unit::Lib | Unit::Cdylib => FileKind::Module,
                     Unit::Snippet => FileKind::Snippet,
                 }
             };
@@ -1094,7 +1100,7 @@ fn run_frontend_full(
             } else {
                 match pkg.unit {
                     Unit::Bin => FileKind::Executable,
-                    Unit::Lib => FileKind::Module,
+                    Unit::Lib | Unit::Cdylib => FileKind::Module,
                     Unit::Snippet => FileKind::Snippet,
                 }
             };
@@ -1404,5 +1410,53 @@ impl TestDriver for Driver {
     ) -> Result<(), Vec<Diagnostic>> {
         self.with_options(CompileOptions::default())
             .build_aot(package, output)
+    }
+}
+
+/// Verifies binary interface compatibility between a published baseline `.rili` and a candidate
+/// revision `.rili` (e.g. before hot-reloading a `--unit cdylib` or `--unit lib` plugin).
+///
+/// Returns `Ok(())` when `revision_bytes` is drop-in compatible with `baseline_bytes`, or
+/// `Err(diagnostics)` containing `E0552` incompatibilities (or decode errors).
+pub fn verify_rili_compat(
+    baseline_bytes: &[u8],
+    revision_bytes: &[u8],
+) -> Result<(), Vec<Diagnostic>> {
+    let baseline = Interface::decode(baseline_bytes)
+        .map_err(|err| vec![Diagnostic::unsupported(format!("baseline .rili: {err}"))])?;
+    let revision = Interface::decode(revision_bytes)
+        .map_err(|err| vec![Diagnostic::unsupported(format!("revision .rili: {err}"))])?;
+    let mut diagnostics = Vec::new();
+    if !baseline.target.is_empty()
+        && !revision.target.is_empty()
+        && baseline.target != revision.target
+    {
+        diagnostics.push(Diagnostic::error(
+            Code::E0552,
+            Span::default(),
+            format!(
+                "incompatible published target: baseline `{}` vs revision `{}`",
+                baseline.target, revision.target
+            ),
+        ));
+    }
+    if !baseline.runtime.is_empty()
+        && !revision.runtime.is_empty()
+        && baseline.runtime != revision.runtime
+    {
+        diagnostics.push(Diagnostic::error(
+            Code::E0552,
+            Span::default(),
+            format!(
+                "incompatible published runtime profile: baseline `{}` vs revision `{}`",
+                baseline.runtime, revision.runtime
+            ),
+        ));
+    }
+    diagnostics.extend(baseline.compare(&revision));
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics)
     }
 }

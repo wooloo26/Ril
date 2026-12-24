@@ -621,6 +621,10 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysWriteBuf
                 | RuntimeOp::SysReadBuf
                 | RuntimeOp::SysWriteByte
+                | RuntimeOp::SysFdOpen
+                | RuntimeOp::SysFdClose
+                | RuntimeOp::SysFdPoll
+                | RuntimeOp::SysFdIoctl
                 | RuntimeOp::SysClzU32
                 | RuntimeOp::SysCtzU32
                 | RuntimeOp::SysPopcountU32 => MirTy::SmallInt,

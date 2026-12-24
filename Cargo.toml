@@ -40,6 +40,7 @@ lang-mir = { path = "crates/lang-mir" }
 lang-cgen = { path = "crates/lang-cgen" }
 lang-cgen-c = { path = "crates/lang-cgen-c" }
 lang-cgen-js = { path = "crates/lang-cgen-js" }
+lang-cgen-py = { path = "crates/lang-cgen-py" }
 lang-rt = { path = "crates/lang-rt" }
 lang-rt-nogc = { path = "crates/lang-rt-nogc" }
 lang-driver = { path = "crates/lang-driver", default-features = false }

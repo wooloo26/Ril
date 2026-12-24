@@ -120,10 +120,32 @@ fn stable_record_tag(name: Option<&str>, fields: &[lang_mir::FfiField]) -> Strin
     format!("anon_{h:016x}")
 }
 
+fn sum_has_payloads(variants: &[lang_mir::FfiVariant]) -> bool {
+    variants.iter().any(|v| !v.payloads.is_empty())
+}
+
+fn buffer_elem_header_spec(schema: &FfiSchema) -> (u32, u32) {
+    match schema {
+        FfiSchema::F64 { .. } => (8, 2),
+        FfiSchema::Int { min, max, .. } => match (*min, *max) {
+            (Some(0), Some(255)) => (1, 0),
+            (Some(-128), Some(127)) => (1, 1),
+            (Some(0), Some(65_535)) => (2, 0),
+            (Some(-32_768), Some(32_767)) => (2, 1),
+            (Some(0), Some(4_294_967_295)) => (4, 0),
+            (Some(-2_147_483_648), Some(2_147_483_647)) => (4, 1),
+            _ => (8, 1),
+        },
+        FfiSchema::Record { fields, .. } => ((fields.len().max(1) * 8) as u32, 3),
+        _ => (8, 0),
+    }
+}
+
 /// Returns `true` when post-call C validation can reject a value of `schema`.
 fn schema_needs_validation(schema: &FfiSchema) -> bool {
     match schema {
         FfiSchema::Unit | FfiSchema::Bool | FfiSchema::Handle { .. } => false,
+        FfiSchema::Str | FfiSchema::Bytes => true,
         FfiSchema::Int { min, max, .. } => match (*min, *max) {
             (Some(lo), Some(hi)) => !matches!(
                 (lo, hi),
@@ -168,12 +190,31 @@ impl CTypeRegistry {
         }
     }
 
+    fn callback_tag(
+        &mut self,
+        params: &[(FfiMode, FfiSchema)],
+        result: &FfiSchema,
+    ) -> Result<String, Diagnostic> {
+        let mut parts = vec![self.type_suffix(result)?];
+        for (m, s) in params {
+            let msuf = self.type_suffix(s)?;
+            match m {
+                FfiMode::Ref => parts.push(format!("ref_{msuf}")),
+                FfiMode::Mut => parts.push(format!("mut_{msuf}")),
+                FfiMode::Plain | FfiMode::Shared => parts.push(msuf),
+            }
+        }
+        Ok(parts.join("_"))
+    }
+
     pub(crate) fn type_suffix(&mut self, schema: &FfiSchema) -> Result<String, Diagnostic> {
         Ok(match schema {
             FfiSchema::Unit => "unit".to_owned(),
             FfiSchema::Bool => "bool".to_owned(),
             FfiSchema::Int { min, max, .. } => int_c_type(*min, *max).1.to_owned(),
             FfiSchema::F64 { .. } => "f64".to_owned(),
+            FfiSchema::Str => "str".to_owned(),
+            FfiSchema::Bytes => "bytes".to_owned(),
             FfiSchema::Handle { .. } => "handle".to_owned(),
             FfiSchema::Record {
                 name,
@@ -187,7 +228,13 @@ impl CTypeRegistry {
                     format!("rec_{}", stable_record_tag(name.as_deref(), fields))
                 }
             }
-            FfiSchema::Sum { name, .. } => format!("tag_{}", sanitize_ident(name)),
+            FfiSchema::Sum { name, variants, .. } => {
+                if sum_has_payloads(variants) {
+                    format!("sum_{}", sanitize_ident(name))
+                } else {
+                    format!("tag_{}", sanitize_ident(name))
+                }
+            }
             FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => {
                 format!("slice_{}", self.type_suffix(elem)?)
             }
@@ -197,6 +244,9 @@ impl CTypeRegistry {
                 is_ffi_fault: true,
                 ..
             } => format!("res_{}", self.type_suffix(ok)?),
+            FfiSchema::Callable { params, result, .. } => {
+                format!("cb_{}", self.callback_tag(params, result)?)
+            }
             other => {
                 return Err(Diagnostic::unsupported(format!(
                     "unsupported FFI schema `{other:?}` in C11 ABI"
@@ -212,13 +262,17 @@ impl CTypeRegistry {
             FfiSchema::Bool => Ok("bool".to_owned()),
             FfiSchema::Int { min, max, .. } => Ok(int_c_type(*min, *max).0.to_owned()),
             FfiSchema::F64 { .. } => Ok("double".to_owned()),
+            FfiSchema::Str => Ok("RilStrView".to_owned()),
+            FfiSchema::Bytes => {
+                let name = "RilSlice_u8".to_owned();
+                let def = format!(
+                    "typedef struct {name} {{\n    const uint8_t *ptr;\n    size_t len;\n}} {name};"
+                );
+                self.register_def(name.clone(), def);
+                Ok(name)
+            }
             FfiSchema::Handle { .. } => Ok("RilFfiHandle".to_owned()),
-            FfiSchema::Buffer { elem }
-            | FfiSchema::Array {
-                elem,
-                fixed_len: Some(_),
-                ..
-            } => {
+            FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => {
                 let elem_ty = self.value_c_type(elem)?;
                 let suf = self.type_suffix(elem)?;
                 let name = format!("RilSlice_{suf}");
@@ -262,11 +316,6 @@ impl CTypeRegistry {
                 Ok(rec_name)
             }
             FfiSchema::Sum { name, variants, .. } => {
-                if variants.iter().any(|v| !v.payloads.is_empty()) {
-                    return Err(Diagnostic::unsupported(format!(
-                        "payload-bearing sum `{name}` is not yet supported directly across `decl c` (use `Ffi::Fault`, `Option`, or flat records)"
-                    )));
-                }
                 let enum_name = format!("RilTag_{}", sanitize_ident(name));
                 if !self.defined.contains(&enum_name) {
                     let mut body = format!("typedef enum {enum_name} {{\n");
@@ -279,7 +328,31 @@ impl CTypeRegistry {
                     let _ = write!(body, "}} {enum_name};");
                     self.register_def(enum_name.clone(), body);
                 }
-                Ok(enum_name)
+                if !sum_has_payloads(variants) {
+                    return Ok(enum_name);
+                }
+                let sum_name = format!("RilSum_{}", sanitize_ident(name));
+                if !self.defined.contains(&sum_name) {
+                    let mut body = format!("typedef struct {sum_name} {{\n");
+                    let _ = writeln!(body, "    {enum_name} tag;");
+                    let _ = writeln!(body, "    union {{");
+                    for v in variants {
+                        if v.payloads.is_empty() {
+                            continue;
+                        }
+                        let vfield = sanitize_ident(&v.tag);
+                        let _ = writeln!(body, "        struct {{");
+                        for (pi, p) in v.payloads.iter().enumerate() {
+                            let pty = self.value_c_type(p)?;
+                            let _ = writeln!(body, "            {pty} _{pi};");
+                        }
+                        let _ = writeln!(body, "        }} {vfield};");
+                    }
+                    let _ = writeln!(body, "    }} data;");
+                    let _ = write!(body, "}} {sum_name};");
+                    self.register_def(sum_name.clone(), body);
+                }
+                Ok(sum_name)
             }
             FfiSchema::Option { inner, .. } => {
                 let inner_ty = self.value_c_type(inner)?;
@@ -305,8 +378,24 @@ impl CTypeRegistry {
                 self.register_def(name.clone(), def);
                 Ok(name)
             }
+            FfiSchema::Callable { params, result, .. } => {
+                let cb_name = format!("RilCb_{}", self.callback_tag(params, result)?);
+                if !self.defined.contains(&cb_name) {
+                    let ret_ty = self.return_c_type(result)?;
+                    let mut c_params = vec!["void *ctx".to_owned()];
+                    for (m, s) in params {
+                        c_params.push(self.param_c_type(*m, s)?);
+                    }
+                    let def = format!(
+                        "typedef struct {cb_name} {{\n    {ret_ty} (*fn)({});\n    void *ctx;\n}} {cb_name};",
+                        c_params.join(", ")
+                    );
+                    self.register_def(cb_name.clone(), def);
+                }
+                Ok(cb_name)
+            }
             other => Err(Diagnostic::unsupported(format!(
-                "type `{other:?}` is not supported across zero-GC `decl c` FFI"
+                "type `{other:?}` is not supported across `decl c` FFI"
             ))),
         }
     }
@@ -327,12 +416,7 @@ impl CTypeRegistry {
         schema: &FfiSchema,
     ) -> Result<String, Diagnostic> {
         match schema {
-            FfiSchema::Buffer { elem }
-            | FfiSchema::Array {
-                elem,
-                fixed_len: Some(_),
-                ..
-            } => {
+            FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => {
                 if mode == FfiMode::Mut {
                     self.mut_slice_c_type(elem)
                 } else {
@@ -392,6 +476,14 @@ typedef struct RilFfiHandle {
     uint32_t slot;
     uint32_t gen;
 } RilFfiHandle;
+#endif
+
+#ifndef RIL_STR_VIEW_DEFINED
+#define RIL_STR_VIEW_DEFINED
+typedef struct RilStrView {
+    const char *ptr;
+    size_t len;
+} RilStrView;
 #endif
 
 /* Generation-checked opaque host handle table API provided by Ril's FFI runtime. */
@@ -590,6 +682,8 @@ typedef struct RilThunkSysBufHeader {
     size_t len;
     uint32_t elem_size;
     uint32_t elem_signed;
+    uint32_t flags;
+    uint32_t _pad;
 } RilThunkSysBufHeader;
 
 typedef struct RilThunkHeader {
@@ -632,6 +726,10 @@ static inline void *ril_decode_ptr(uint64_t handle) {
     int64_t shifted = ril_untag_int(handle);
     if (shifted <= 0) return NULL;
     return (void *)(((uintptr_t)(uint64_t)shifted) << 3);
+}
+
+static inline uint64_t ril_encode_ptr(const void *ptr) {
+    return ril_tag_int((int64_t)(((uintptr_t)ptr) >> 3));
 }
 
 static inline uint64_t ril_f64_to_u64(double d) {
@@ -690,6 +788,19 @@ void *ril_ffi_handle_take(RilFfiHandle h, uint32_t expected_tag) {
 extern uint64_t lrt_tag1(void *rt, uint64_t tag_id, uint64_t payload);
 extern uint64_t lrt_record_new(void *rt, uint64_t shape_id, uint64_t len);
 extern uint64_t lrt_f64_literal(void *rt, uint64_t bits);
+extern uint64_t lrt_array(void *rt);
+extern uint64_t lrt_f64_array(void *rt);
+extern uint64_t lrt_append(void *rt, uint64_t arr, uint64_t val);
+extern uint64_t lrt_f64_array_push(void *rt, uint64_t arr, double val);
+extern uint64_t lrt_closure_address(void *rt, uint64_t clo, uint64_t arity);
+extern uint64_t lrt_closure_environment(void *rt, uint64_t clo);
+extern const uint8_t *lrt_ffi_str_ptr(void *rt, uint64_t val, size_t *out_len);
+extern uint64_t lrt_ffi_str_new(void *rt, const uint8_t *ptr, size_t len);
+extern const uint8_t *lrt_ffi_bytes_ptr(void *rt, uint64_t val, size_t *out_len);
+extern uint64_t lrt_ffi_bytes_new(void *rt, const uint8_t *ptr, size_t len);
+extern uint32_t lrt_ffi_tag_id(void *rt, uint64_t val);
+extern uint64_t lrt_ffi_tag_payload(void *rt, uint64_t val, size_t idx);
+extern uint64_t lrt_ffi_tag_make(void *rt, uint32_t tag_id, const uint64_t *payloads, size_t count);
 
 static inline uintptr_t ril_thunk_active_arena(void *rt) {
     uintptr_t arena = 0;
@@ -730,6 +841,29 @@ static inline uint64_t ril_ffi_load_field(RilNogcRuntime *rt, uint64_t obj, size
 static inline void ril_ffi_store_field(RilNogcRuntime *rt, uint64_t obj, size_t idx, uint64_t val) {
     (void)ril_store(rt, obj, ril_tag_int((int64_t)idx), val);
 }
+
+static inline uint32_t ril_ffi_tag_id(RilNogcRuntime *rt, uint64_t val) {
+    (void)rt;
+    if ((val & 7u) == RIL_UNIT_TAG_BITS) return (uint32_t)(val >> 3);
+    if (val != 0 && (val & 7u) == 0) {
+        const RilHeader *h = (const RilHeader *)(uintptr_t)val;
+        return h->aux;
+    }
+    return UINT32_MAX;
+}
+
+static inline uint64_t ril_ffi_tag_payload(RilNogcRuntime *rt, uint64_t val, size_t idx) {
+    return ril_load(rt, val, ril_tag_int((int64_t)idx));
+}
+
+static inline uint64_t ril_ffi_tag_make(RilNogcRuntime *rt, uint32_t tag_id, const uint64_t *payloads, size_t count) {
+    if (count == 0u) return (((uint64_t)tag_id) << 3) | RIL_UNIT_TAG_BITS;
+    uint64_t obj = ril_arena_tag_new(rt, (uint64_t)tag_id, (uint64_t)count);
+    for (size_t i = 0; i < count; i++) {
+        (void)ril_store(rt, obj, ril_tag_int((int64_t)i), payloads[i]);
+    }
+    return obj;
+}
 "#,
             );
         }
@@ -748,6 +882,29 @@ static inline uint64_t ril_ffi_alloc_record(void *rt, uint32_t shape_id, size_t 
 
 static inline uint64_t ril_ffi_box_f64(void *rt, double v) {
     return lrt_arena_box_f64(rt, v);
+}
+
+static inline uint32_t ril_ffi_tag_id(void *rt, uint64_t val) {
+    (void)rt;
+    if ((val & 7u) == RIL_UNIT_TAG_BITS) return (uint32_t)(val >> 3);
+    if (val != 0 && (val & 7u) == 0) {
+        const RilThunkHeader *h = (const RilThunkHeader *)(uintptr_t)val;
+        return h->aux;
+    }
+    return UINT32_MAX;
+}
+
+static inline uint64_t ril_ffi_tag_payload(void *rt, uint64_t val, size_t idx) {
+    return lrt_record_get(rt, val, (uint64_t)idx);
+}
+
+static inline uint64_t ril_ffi_tag_make(void *rt, uint32_t tag_id, const uint64_t *payloads, size_t count) {
+    if (count == 0u) return (((uint64_t)tag_id) << 3) | RIL_UNIT_TAG_BITS;
+    uint64_t obj = lrt_arena_tag_new(rt, (uint64_t)tag_id, (uint64_t)count);
+    for (size_t i = 0; i < count; i++) {
+        (void)lrt_store(rt, obj, ril_tag_int((int64_t)i), payloads[i]);
+    }
+    return obj;
 }
 "#,
                 );
@@ -775,6 +932,18 @@ static inline uint64_t ril_ffi_box_f64(void *rt, double v) {
     }
     return lrt_f64_literal(rt, ril_f64_to_u64(v));
 }
+
+static inline uint32_t ril_ffi_tag_id(void *rt, uint64_t val) {
+    return lrt_ffi_tag_id(rt, val);
+}
+
+static inline uint64_t ril_ffi_tag_payload(void *rt, uint64_t val, size_t idx) {
+    return lrt_ffi_tag_payload(rt, val, idx);
+}
+
+static inline uint64_t ril_ffi_tag_make(void *rt, uint32_t tag_id, const uint64_t *payloads, size_t count) {
+    return lrt_ffi_tag_make(rt, tag_id, payloads, count);
+}
 "#,
                 );
             }
@@ -790,6 +959,40 @@ static inline void ril_ffi_store_field(void *rt, uint64_t obj, size_t idx, uint6
             );
         }
     }
+    out.push_str(
+        r#"static inline bool ril_ffi_valid_utf8(const uint8_t *p, size_t len) {
+    if (len == 0u) return true;
+    if (p == NULL) return false;
+    size_t i = 0;
+    while (i < len) {
+        uint8_t b0 = p[i];
+        if (b0 < 0x80u) {
+            i += 1u;
+        } else if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u >= len || (p[i + 1u] & 0xC0u) != 0x80u) return false;
+            i += 2u;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2u >= len) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xE0u && b1 < 0xA0u) return false;
+            if (b0 == 0xEDu && b1 >= 0xA0u) return false;
+            i += 3u;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3u >= len) return false;
+            uint8_t b1 = p[i + 1u], b2 = p[i + 2u], b3 = p[i + 3u];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xF0u && b1 < 0x90u) return false;
+            if (b0 == 0xF4u && b1 >= 0x90u) return false;
+            i += 4u;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+"#,
+    );
     out.push('\n');
 }
 
@@ -1008,12 +1211,85 @@ fn emit_validate_c_value(
                 emit_validate_c_value(&f.schema, &fexpr, fail_label, indent, depth + 1, out);
             }
         }
-        FfiSchema::Sum { variants, .. } => {
-            let n = variants.len();
+        FfiSchema::Str => {
             let _ = writeln!(
                 out,
-                "{indent}if ((uint32_t)({expr}) >= {n}u) {{ fault.tag = RIL_FAULT_INVALID_TAG; fault.host_code = 0; goto {fail_label}; }}"
+                "{indent}if (!ril_ffi_valid_utf8((const uint8_t *)(({expr}).ptr), ({expr}).len)) {{ fault.tag = RIL_FAULT_INVALID_TAG; fault.host_code = 0; goto {fail_label}; }}"
             );
+        }
+        FfiSchema::Bytes => {
+            let _ = writeln!(
+                out,
+                "{indent}if (({expr}).len > 0u && ({expr}).ptr == NULL) {{ fault.tag = RIL_FAULT_LENGTH_MISMATCH; fault.host_code = 0; goto {fail_label}; }}"
+            );
+        }
+        FfiSchema::Array { elem, .. } => {
+            let _ = writeln!(
+                out,
+                "{indent}if (({expr}).len > 0u && ({expr}).ptr == NULL) {{ fault.tag = RIL_FAULT_LENGTH_MISMATCH; fault.host_code = 0; goto {fail_label}; }}"
+            );
+            let mut inner_chk = String::new();
+            let next_indent = format!("{indent}    ");
+            emit_validate_c_value(
+                elem,
+                &format!("(({expr}).ptr[_avi_{depth}])"),
+                fail_label,
+                &next_indent,
+                depth + 1,
+                &mut inner_chk,
+            );
+            if !inner_chk.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{indent}for (size_t _avi_{depth} = 0; _avi_{depth} < ({expr}).len; _avi_{depth}++) {{"
+                );
+                out.push_str(&inner_chk);
+                let _ = writeln!(out, "{indent}}}");
+            }
+        }
+        FfiSchema::Sum { variants, .. } => {
+            let n = variants.len();
+            if sum_has_payloads(variants) {
+                let _ = writeln!(
+                    out,
+                    "{indent}if ((uint32_t)(({expr}).tag) >= {n}u) {{ fault.tag = RIL_FAULT_INVALID_TAG; fault.host_code = 0; goto {fail_label}; }}"
+                );
+                let mut cases = String::new();
+                for (i, v) in variants.iter().enumerate() {
+                    if v.payloads.is_empty() {
+                        continue;
+                    }
+                    let vfield = sanitize_ident(&v.tag);
+                    let mut pchk = String::new();
+                    let next_indent = format!("{indent}        ");
+                    for (pi, p) in v.payloads.iter().enumerate() {
+                        emit_validate_c_value(
+                            p,
+                            &format!("(({expr}).data.{vfield}._{pi})"),
+                            fail_label,
+                            &next_indent,
+                            depth + 1 + pi,
+                            &mut pchk,
+                        );
+                    }
+                    if !pchk.is_empty() {
+                        let _ = writeln!(cases, "{indent}    case {i}u:");
+                        cases.push_str(&pchk);
+                        let _ = writeln!(cases, "{indent}        break;");
+                    }
+                }
+                if !cases.is_empty() {
+                    let _ = writeln!(out, "{indent}switch ((uint32_t)(({expr}).tag)) {{");
+                    out.push_str(&cases);
+                    let _ = writeln!(out, "{indent}    default: break;");
+                    let _ = writeln!(out, "{indent}}}");
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{indent}if ((uint32_t)({expr}) >= {n}u) {{ fault.tag = RIL_FAULT_INVALID_TAG; fault.host_code = 0; goto {fail_label}; }}"
+                );
+            }
         }
         FfiSchema::Option { inner, .. } => {
             let _ = writeln!(out, "{indent}if (({expr}).has_value) {{");
@@ -1059,6 +1335,63 @@ fn emit_c_to_ril(
                 out,
                 "{indent}{dst_var} = ril_ffi_box_f64(rt, ({src_expr}));"
             );
+        }
+        FfiSchema::Str => {
+            let _ = writeln!(
+                out,
+                "{indent}{dst_var} = lrt_ffi_str_new(rt, (const uint8_t *)(({src_expr}).ptr), ({src_expr}).len);"
+            );
+        }
+        FfiSchema::Bytes => {
+            let _ = writeln!(
+                out,
+                "{indent}{dst_var} = lrt_ffi_bytes_new(rt, ({src_expr}).ptr, ({src_expr}).len);"
+            );
+        }
+        FfiSchema::Array { elem, .. } => {
+            let _ = writeln!(out, "{indent}{{");
+            if matches!(elem.as_ref(), FfiSchema::F64 { .. }) {
+                let _ = writeln!(
+                    out,
+                    "{indent}    uint64_t _arr_{depth} = lrt_f64_array(rt);"
+                );
+                let _ = writeln!(
+                    out,
+                    "{indent}    for (size_t _ai_{depth} = 0; _ai_{depth} < ({src_expr}).len; _ai_{depth}++) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "{indent}        (void)lrt_f64_array_push(rt, _arr_{depth}, ({src_expr}).ptr[_ai_{depth}]);"
+                );
+                let _ = writeln!(out, "{indent}    }}");
+                let _ = writeln!(out, "{indent}    {dst_var} = _arr_{depth};");
+            } else {
+                let _ = writeln!(out, "{indent}    uint64_t _arr_{depth} = lrt_array(rt);");
+                let _ = writeln!(
+                    out,
+                    "{indent}    for (size_t _ai_{depth} = 0; _ai_{depth} < ({src_expr}).len; _ai_{depth}++) {{"
+                );
+                let ev = format!("_ae_{depth}");
+                let _ = writeln!(out, "{indent}        uint64_t {ev} = RIL_TAG_UNIT;");
+                let next_indent = format!("{indent}        ");
+                emit_c_to_ril(
+                    program,
+                    elem,
+                    &format!("(({src_expr}).ptr[_ai_{depth}])"),
+                    &ev,
+                    handle_shape,
+                    &next_indent,
+                    depth + 1,
+                    out,
+                )?;
+                let _ = writeln!(
+                    out,
+                    "{indent}        (void)lrt_append(rt, _arr_{depth}, {ev});"
+                );
+                let _ = writeln!(out, "{indent}    }}");
+                let _ = writeln!(out, "{indent}    {dst_var} = _arr_{depth};");
+            }
+            let _ = writeln!(out, "{indent}}}");
         }
         FfiSchema::Handle { .. } => {
             let _ = writeln!(out, "{indent}{{");
@@ -1115,16 +1448,59 @@ fn emit_c_to_ril(
             let _ = writeln!(out, "{indent}}}");
         }
         FfiSchema::Sum { variants, .. } => {
-            let _ = writeln!(out, "{indent}switch ((uint32_t)({src_expr})) {{");
-            for (i, v) in variants.iter().enumerate() {
-                let _ = writeln!(
-                    out,
-                    "{indent}    case {i}u: {dst_var} = (((uint64_t){}u) << 3) | RIL_UNIT_TAG_BITS; break;",
-                    v.tag_id
-                );
+            if sum_has_payloads(variants) {
+                let _ = writeln!(out, "{indent}switch ((uint32_t)(({src_expr}).tag)) {{");
+                for (i, v) in variants.iter().enumerate() {
+                    let tid = find_tag_id(program, &v.tag);
+                    if v.payloads.is_empty() {
+                        let _ = writeln!(
+                            out,
+                            "{indent}    case {i}u: {dst_var} = (((uint64_t){tid}u) << 3) | RIL_UNIT_TAG_BITS; break;"
+                        );
+                    } else {
+                        let vfield = sanitize_ident(&v.tag);
+                        let _ = writeln!(out, "{indent}    case {i}u: {{");
+                        let _ = writeln!(
+                            out,
+                            "{indent}        uint64_t _sp_{depth}[{}];",
+                            v.payloads.len()
+                        );
+                        let next_indent = format!("{indent}        ");
+                        for (pi, p) in v.payloads.iter().enumerate() {
+                            emit_c_to_ril(
+                                program,
+                                p,
+                                &format!("(({src_expr}).data.{vfield}._{pi})"),
+                                &format!("_sp_{depth}[{pi}]"),
+                                handle_shape,
+                                &next_indent,
+                                depth + 1 + pi,
+                                out,
+                            )?;
+                        }
+                        let _ = writeln!(
+                            out,
+                            "{indent}        {dst_var} = ril_ffi_tag_make(rt, {tid}u, _sp_{depth}, {}u);",
+                            v.payloads.len()
+                        );
+                        let _ = writeln!(out, "{indent}        break;");
+                        let _ = writeln!(out, "{indent}    }}");
+                    }
+                }
+                let _ = writeln!(out, "{indent}    default: {dst_var} = RIL_TAG_UNIT; break;");
+                let _ = writeln!(out, "{indent}}}");
+            } else {
+                let _ = writeln!(out, "{indent}switch ((uint32_t)({src_expr})) {{");
+                for (i, v) in variants.iter().enumerate() {
+                    let _ = writeln!(
+                        out,
+                        "{indent}    case {i}u: {dst_var} = (((uint64_t){}u) << 3) | RIL_UNIT_TAG_BITS; break;",
+                        v.tag_id
+                    );
+                }
+                let _ = writeln!(out, "{indent}    default: {dst_var} = RIL_TAG_UNIT; break;");
+                let _ = writeln!(out, "{indent}}}");
             }
-            let _ = writeln!(out, "{indent}    default: {dst_var} = RIL_TAG_UNIT; break;");
-            let _ = writeln!(out, "{indent}}}");
         }
         FfiSchema::Option { inner, .. } => {
             let none_id = find_tag_id(program, "None");
@@ -1192,6 +1568,31 @@ fn emit_ril_to_c(
                 let _ = writeln!(out, "{indent}{dst_var} = ril_unbox_f64({src_expr});");
             }
         }
+        FfiSchema::Str => {
+            let _ = writeln!(out, "{indent}{{");
+            let _ = writeln!(out, "{indent}    size_t _slen_{depth} = 0u;");
+            let _ = writeln!(
+                out,
+                "{indent}    const uint8_t *_sptr_{depth} = lrt_ffi_str_ptr(rt, {src_expr}, &_slen_{depth});"
+            );
+            let _ = writeln!(
+                out,
+                "{indent}    {dst_var}.ptr = (const char *)_sptr_{depth};"
+            );
+            let _ = writeln!(out, "{indent}    {dst_var}.len = _slen_{depth};");
+            let _ = writeln!(out, "{indent}}}");
+        }
+        FfiSchema::Bytes => {
+            let _ = writeln!(out, "{indent}{{");
+            let _ = writeln!(out, "{indent}    size_t _blen_{depth} = 0u;");
+            let _ = writeln!(
+                out,
+                "{indent}    const uint8_t *_bptr_{depth} = lrt_ffi_bytes_ptr(rt, {src_expr}, &_blen_{depth});"
+            );
+            let _ = writeln!(out, "{indent}    {dst_var}.ptr = _bptr_{depth};");
+            let _ = writeln!(out, "{indent}    {dst_var}.len = _blen_{depth};");
+            let _ = writeln!(out, "{indent}}}");
+        }
         FfiSchema::Handle { .. } => {
             let _ = writeln!(out, "{indent}{{");
             let _ = writeln!(
@@ -1241,22 +1642,59 @@ fn emit_ril_to_c(
             }
         }
         FfiSchema::Sum { variants, .. } => {
-            let _ = writeln!(out, "{indent}{{");
-            let _ = writeln!(
-                out,
-                "{indent}    uint32_t _tid_{depth} = (uint32_t)(({src_expr}) >> 3);"
-            );
-            let _ = writeln!(out, "{indent}    switch (_tid_{depth}) {{");
-            for (i, v) in variants.iter().enumerate() {
+            if sum_has_payloads(variants) {
+                let _ = writeln!(out, "{indent}{{");
                 let _ = writeln!(
                     out,
-                    "{indent}        case {}u: {dst_var} = {i}; break;",
-                    v.tag_id
+                    "{indent}    uint32_t _tid_{depth} = ril_ffi_tag_id(rt, {src_expr});"
                 );
+                let _ = writeln!(out, "{indent}    memset(&{dst_var}, 0, sizeof({dst_var}));");
+                let _ = writeln!(out, "{indent}    switch (_tid_{depth}) {{");
+                let next_indent = format!("{indent}            ");
+                for (i, v) in variants.iter().enumerate() {
+                    let vfield = sanitize_ident(&v.tag);
+                    let _ = writeln!(out, "{indent}        case {}u: {{", v.tag_id);
+                    let _ = writeln!(out, "{indent}            {dst_var}.tag = {i};");
+                    for (pi, p) in v.payloads.iter().enumerate() {
+                        let pv = format!("_spv_{depth}_{pi}");
+                        let _ = writeln!(
+                            out,
+                            "{indent}            uint64_t {pv} = ril_ffi_tag_payload(rt, {src_expr}, {pi}u);"
+                        );
+                        emit_ril_to_c(
+                            p,
+                            &pv,
+                            &format!("{dst_var}.data.{vfield}._{pi}"),
+                            false,
+                            &next_indent,
+                            depth + 1 + pi,
+                            out,
+                        )?;
+                    }
+                    let _ = writeln!(out, "{indent}            break;");
+                    let _ = writeln!(out, "{indent}        }}");
+                }
+                let _ = writeln!(out, "{indent}        default: {dst_var}.tag = 0; break;");
+                let _ = writeln!(out, "{indent}    }}");
+                let _ = writeln!(out, "{indent}}}");
+            } else {
+                let _ = writeln!(out, "{indent}{{");
+                let _ = writeln!(
+                    out,
+                    "{indent}    uint32_t _tid_{depth} = (uint32_t)(({src_expr}) >> 3);"
+                );
+                let _ = writeln!(out, "{indent}    switch (_tid_{depth}) {{");
+                for (i, v) in variants.iter().enumerate() {
+                    let _ = writeln!(
+                        out,
+                        "{indent}        case {}u: {dst_var} = {i}; break;",
+                        v.tag_id
+                    );
+                }
+                let _ = writeln!(out, "{indent}        default: {dst_var} = 0; break;");
+                let _ = writeln!(out, "{indent}    }}");
+                let _ = writeln!(out, "{indent}}}");
             }
-            let _ = writeln!(out, "{indent}        default: {dst_var} = 0; break;");
-            let _ = writeln!(out, "{indent}    }}");
-            let _ = writeln!(out, "{indent}}}");
         }
         other => {
             return Err(Diagnostic::unsupported(format!(
@@ -1276,6 +1714,142 @@ struct TransactionalCleanup {
     free_code: String,
 }
 
+fn schema_requires_gc_runtime(schema: &FfiSchema) -> bool {
+    match schema {
+        FfiSchema::Str
+        | FfiSchema::Bytes
+        | FfiSchema::Array {
+            fixed_len: None, ..
+        }
+        | FfiSchema::Callable { .. } => true,
+        FfiSchema::Array { elem, .. } | FfiSchema::Buffer { elem } => {
+            schema_requires_gc_runtime(elem)
+        }
+        FfiSchema::Record { fields, .. } => {
+            fields.iter().any(|f| schema_requires_gc_runtime(&f.schema))
+        }
+        FfiSchema::Sum { variants, .. } => variants
+            .iter()
+            .any(|v| v.payloads.iter().any(schema_requires_gc_runtime)),
+        FfiSchema::Option { inner, .. } => schema_requires_gc_runtime(inner),
+        FfiSchema::Result { ok, err, .. } => {
+            schema_requires_gc_runtime(ok) || schema_requires_gc_runtime(err)
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_callback_trampoline(
+    program: &Program,
+    ffn: &ForeignFn,
+    param_idx: usize,
+    cb_params: &[(FfiMode, FfiSchema)],
+    cb_result: &FfiSchema,
+    reg: &mut CTypeRegistry,
+    handle_shape: u32,
+    out: &mut String,
+) -> Result<(String, String), Diagnostic> {
+    let ctx_ty = format!("RilCbCtx_{}_{param_idx}", ffn.id.0);
+    let tramp_fn = format!("ril_cb_tramp_{}_{param_idx}", ffn.id.0);
+    let ret_c = reg.return_c_type(cb_result)?;
+    let _ = writeln!(
+        out,
+        "typedef struct {ctx_ty} {{ void *rt; uint64_t clo; }} {ctx_ty};"
+    );
+    let _ = write!(out, "static {ret_c} {tramp_fn}(void *_raw_ctx");
+    for (ci, (cm, cs)) in cb_params.iter().enumerate() {
+        let pty = reg.param_c_type(*cm, cs)?;
+        if pty.ends_with('*') {
+            let _ = write!(out, ", {pty}_cb_c_{ci}");
+        } else {
+            let _ = write!(out, ", {pty} _cb_c_{ci}");
+        }
+    }
+    let _ = writeln!(out, ") {{");
+    let _ = writeln!(out, "    {ctx_ty} *_ctx = ({ctx_ty} *)_raw_ctx;");
+    let _ = writeln!(out, "    void *rt = _ctx->rt;");
+    let _ = writeln!(
+        out,
+        "    uint64_t _fn_addr = lrt_closure_address(rt, _ctx->clo, {}u);",
+        cb_params.len()
+    );
+    let _ = writeln!(
+        out,
+        "    uint64_t _fn_env = lrt_closure_environment(rt, _ctx->clo);"
+    );
+
+    let mut ril_arg_names = Vec::with_capacity(cb_params.len());
+    for (ci, (cm, cs)) in cb_params.iter().enumerate() {
+        let rv = format!("_cb_r_{ci}");
+        match cs {
+            FfiSchema::Buffer { elem } => {
+                // Zero-copy external view: stack-allocated 8-byte aligned header with RIL_BUF_FLAG_EXTERNAL (1).
+                let (elem_size, elem_signed) = buffer_elem_header_spec(elem);
+                let _ = writeln!(
+                    out,
+                    "    _Alignas(8) RilThunkSysBufHeader _ext_hdr_{ci} = {{ (uint8_t *)(void *)_cb_c_{ci}.ptr, _cb_c_{ci}.len, {elem_size}u, {elem_signed}u, 1u, 0u }};"
+                );
+                let _ = writeln!(out, "    uint64_t {rv} = ril_encode_ptr(&_ext_hdr_{ci});");
+            }
+            FfiSchema::Record { .. } if matches!(cm, FfiMode::Ref | FfiMode::Mut) => {
+                let _ = writeln!(out, "    uint64_t {rv} = RIL_TAG_UNIT;");
+                emit_c_to_ril(
+                    program,
+                    cs,
+                    &format!("(*_cb_c_{ci})"),
+                    &rv,
+                    handle_shape,
+                    "    ",
+                    ci * 10 + 1,
+                    out,
+                )?;
+            }
+            _ => {
+                let _ = writeln!(out, "    uint64_t {rv} = RIL_TAG_UNIT;");
+                emit_c_to_ril(
+                    program,
+                    cs,
+                    &format!("_cb_c_{ci}"),
+                    &rv,
+                    handle_shape,
+                    "    ",
+                    ci * 10 + 1,
+                    out,
+                )?;
+            }
+        }
+        ril_arg_names.push(rv);
+    }
+
+    let mut fn_sig_tys = vec!["void *".to_owned(), "uint64_t".to_owned()];
+    for _ in 0..cb_params.len() {
+        fn_sig_tys.push("uint64_t".to_owned());
+    }
+    let mut call_list = vec!["rt".to_owned(), "_fn_env".to_owned()];
+    call_list.extend(ril_arg_names);
+    let _ = writeln!(
+        out,
+        "    typedef uint64_t (*_RilCbFn)({});",
+        fn_sig_tys.join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "    uint64_t _cb_out = ((_RilCbFn)(uintptr_t)_fn_addr)({});",
+        call_list.join(", ")
+    );
+    if ret_c == "void" {
+        let _ = writeln!(out, "    (void)_cb_out;");
+    } else {
+        let _ = writeln!(out, "    {ret_c} _cb_ret;");
+        let _ = writeln!(out, "    memset(&_cb_ret, 0, sizeof(_cb_ret));");
+        emit_ril_to_c(cb_result, "_cb_out", "_cb_ret", false, "    ", 300, out)?;
+        let _ = writeln!(out, "    return _cb_ret;");
+    }
+    let _ = writeln!(out, "}}\n");
+    Ok((ctx_ty, tramp_fn))
+}
+
 fn emit_one_wrapper(
     program: &Program,
     ffn: &ForeignFn,
@@ -1284,6 +1858,33 @@ fn emit_one_wrapper(
     handle_shape: u32,
     out: &mut String,
 ) -> Result<(), Diagnostic> {
+    let is_nogc_target = matches!(
+        target,
+        WrapperTarget::CTarget | WrapperTarget::NativeThunk { use_nogc: true }
+    );
+    if is_nogc_target {
+        let needs_gc = ffn
+            .params
+            .iter()
+            .any(|p| schema_requires_gc_runtime(&p.schema))
+            || schema_requires_gc_runtime(&ffn.result);
+        if needs_gc {
+            return Err(Diagnostic::unsupported(format!(
+                "`decl c` function `{}` uses GC types (`str`, `bytes`, `[]T`, or callbacks) which require `--target native` with GC runtime",
+                ffn.symbol
+            )));
+        }
+    }
+
+    // Pre-emit static C callback trampolines for any `Callable` parameters.
+    let mut cb_tramps: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    for (i, p) in ffn.params.iter().enumerate() {
+        if let FfiSchema::Callable { params, result, .. } = &p.schema {
+            let pair =
+                emit_callback_trampoline(program, ffn, i, params, result, reg, handle_shape, out)?;
+            cb_tramps.insert(i, pair);
+        }
+    }
     let sys_buf_ty = match target {
         WrapperTarget::CTarget => "RilSysBufHeader",
         WrapperTarget::NativeThunk { .. } => "RilThunkSysBufHeader",
@@ -1348,14 +1949,28 @@ fn emit_one_wrapper(
             .all(|p| !schema_needs_validation(&p.schema));
     // Pre-declare all heap shadow/temp pointers initialized to NULL before any `goto _ffi_fail`.
     for (i, p) in ffn.params.iter().enumerate() {
-        if let FfiSchema::Buffer { elem } = &p.schema {
-            let elem_c = reg.value_c_type(elem)?;
-            let is_raw = buffer_elem_is_raw_c(elem);
-            if p.mode == FfiMode::Mut && !(call_infallible && is_raw) {
-                let _ = writeln!(out, "    {elem_c} *_buf_shadow_{i} = NULL;");
-            } else if p.mode != FfiMode::Mut && !is_raw {
-                let _ = writeln!(out, "    {elem_c} *_buf_tmp_{i} = NULL;");
+        match &p.schema {
+            FfiSchema::Buffer { elem } => {
+                let elem_c = reg.value_c_type(elem)?;
+                let is_raw = buffer_elem_is_raw_c(elem);
+                if p.mode == FfiMode::Mut && !(call_infallible && is_raw) {
+                    let _ = writeln!(out, "    {elem_c} *_buf_shadow_{i} = NULL;");
+                } else if p.mode != FfiMode::Mut && !is_raw {
+                    let _ = writeln!(out, "    {elem_c} *_buf_tmp_{i} = NULL;");
+                }
             }
+            FfiSchema::Array {
+                elem,
+                fixed_len: None,
+                ..
+            } => {
+                let elem_c = reg.value_c_type(elem)?;
+                let is_f64 = matches!(elem.as_ref(), FfiSchema::F64 { .. });
+                if p.mode == FfiMode::Mut || !is_f64 {
+                    let _ = writeln!(out, "    {elem_c} *_dyn_arr_{i} = NULL;");
+                }
+            }
+            _ => {}
         }
     }
     let mut call_args = Vec::with_capacity(ffn.params.len());
@@ -1675,6 +2290,157 @@ fn emit_one_wrapper(
                     let _ = writeln!(out, "    {slice_ty} _c_arg_{i} = {{ {sh_var}, {n}u }};");
                     call_args.push(format!("_c_arg_{i}"));
                 }
+            }
+            FfiSchema::Array {
+                elem,
+                fixed_len: None,
+                ..
+            } => {
+                let elem_c = reg.value_c_type(elem)?;
+                let is_f64 = matches!(elem.as_ref(), FfiSchema::F64 { .. });
+                let _ = writeln!(out, "    size_t _dlen_{i} = 0u;");
+                if is_f64 {
+                    let _ = writeln!(
+                        out,
+                        "    const {f64_vec_ty} *_dv_{i} = (({arg_expr}) != 0 && (({arg_expr}) & 7u) == 0) ? (const {f64_vec_ty} *)(uintptr_t)({arg_expr}) : NULL;"
+                    );
+                    let _ = writeln!(out, "    if (_dv_{i} != NULL) _dlen_{i} = _dv_{i}->len;");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    const {raw_vec_ty} *_dv_{i} = (({arg_expr}) != 0 && (({arg_expr}) & 7u) == 0) ? (const {raw_vec_ty} *)(uintptr_t)({arg_expr}) : NULL;"
+                    );
+                    let _ = writeln!(out, "    if (_dv_{i} != NULL) _dlen_{i} = _dv_{i}->len;");
+                }
+                if p.mode != FfiMode::Mut && is_f64 {
+                    let slice_ty = reg.value_c_type(&p.schema)?;
+                    let _ = writeln!(
+                        out,
+                        "    {slice_ty} _c_arg_{i} = {{ (_dv_{i} != NULL) ? _dv_{i}->ptr : NULL, _dlen_{i} }};"
+                    );
+                    call_args.push(format!("_c_arg_{i}"));
+                } else {
+                    let sh_var = format!("_dyn_arr_{i}");
+                    uses_fail_label = true;
+                    let _ = writeln!(out, "    if (_dlen_{i} > 0u) {{");
+                    let _ = writeln!(
+                        out,
+                        "        {sh_var} = ({elem_c} *)malloc(_dlen_{i} * sizeof({elem_c}));"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "        if ({sh_var} == NULL) {{ fault.tag = RIL_FAULT_OUT_OF_MEMORY; fault.host_code = 0; goto _ffi_fail; }}"
+                    );
+                    if is_f64 {
+                        let _ = writeln!(
+                            out,
+                            "        memcpy({sh_var}, _dv_{i}->ptr, _dlen_{i} * sizeof(double));"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "        for (size_t _ai = 0; _ai < _dlen_{i}; _ai++) {{"
+                        );
+                        emit_ril_to_c(
+                            elem,
+                            &format!("_dv_{i}->ptr[_ai]"),
+                            &format!("{sh_var}[_ai]"),
+                            false,
+                            "            ",
+                            i * 10 + 1,
+                            out,
+                        )?;
+                        let _ = writeln!(out, "        }}");
+                    }
+                    let _ = writeln!(out, "    }}");
+                    if p.mode == FfiMode::Mut {
+                        let slice_ty = reg.mut_slice_c_type(elem)?;
+                        let _ = writeln!(
+                            out,
+                            "    {slice_ty} _c_arg_{i} = {{ {sh_var}, _dlen_{i} }};"
+                        );
+                        call_args.push(format!("_c_arg_{i}"));
+                        let mut val_code = String::new();
+                        let mut elem_check = String::new();
+                        emit_validate_c_value(
+                            elem,
+                            &format!("{sh_var}[_vi]"),
+                            "_ffi_fail",
+                            "        ",
+                            i * 10 + 2,
+                            &mut elem_check,
+                        );
+                        if !elem_check.is_empty() {
+                            let _ = writeln!(
+                                val_code,
+                                "    for (size_t _vi = 0; _vi < _dlen_{i}; _vi++) {{"
+                            );
+                            val_code.push_str(&elem_check);
+                            let _ = writeln!(val_code, "    }}");
+                        }
+                        let mut commit_code = String::new();
+                        let _ = writeln!(
+                            commit_code,
+                            "    if ({sh_var} != NULL && _dv_{i} != NULL) {{"
+                        );
+                        if is_f64 {
+                            let _ = writeln!(
+                                commit_code,
+                                "        memcpy((double *)_dv_{i}->ptr, {sh_var}, _dlen_{i} * sizeof(double));"
+                            );
+                        } else {
+                            let _ = writeln!(
+                                commit_code,
+                                "        uint64_t *_dptr_{i} = (uint64_t *)_dv_{i}->ptr;"
+                            );
+                            let _ = writeln!(
+                                commit_code,
+                                "        for (size_t _ci = 0; _ci < _dlen_{i}; _ci++) {{"
+                            );
+                            emit_c_to_ril(
+                                program,
+                                elem,
+                                &format!("{sh_var}[_ci]"),
+                                &format!("_dptr_{i}[_ci]"),
+                                handle_shape,
+                                "            ",
+                                i * 10 + 3,
+                                &mut commit_code,
+                            )?;
+                            let _ = writeln!(commit_code, "        }}");
+                        }
+                        let _ = writeln!(commit_code, "    }}");
+                        cleanups.push(TransactionalCleanup {
+                            validate_code: val_code,
+                            commit_code,
+                            free_code: format!("    free({sh_var});\n"),
+                        });
+                    } else {
+                        let slice_ty = reg.value_c_type(&p.schema)?;
+                        let _ = writeln!(
+                            out,
+                            "    {slice_ty} _c_arg_{i} = {{ {sh_var}, _dlen_{i} }};"
+                        );
+                        call_args.push(format!("_c_arg_{i}"));
+                        cleanups.push(TransactionalCleanup {
+                            validate_code: String::new(),
+                            commit_code: String::new(),
+                            free_code: format!("    free({sh_var});\n"),
+                        });
+                    }
+                }
+            }
+            FfiSchema::Callable { .. } => {
+                let cb_ty = reg.value_c_type(&p.schema)?;
+                let (ctx_ty, tramp_fn) = cb_tramps
+                    .get(&i)
+                    .ok_or_else(|| Diagnostic::unsupported("missing callback trampoline"))?;
+                let _ = writeln!(out, "    {ctx_ty} _cb_ctx_{i} = {{ rt, {arg_expr} }};");
+                let _ = writeln!(
+                    out,
+                    "    {cb_ty} _c_arg_{i} = {{ {tramp_fn}, &_cb_ctx_{i} }};"
+                );
+                call_args.push(format!("_c_arg_{i}"));
             }
             FfiSchema::Record { fields, .. } => {
                 let rec_ty = reg.value_c_type(&p.schema)?;

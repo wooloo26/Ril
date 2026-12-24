@@ -248,6 +248,48 @@ impl Lowering<'_> {
                 returns_ffi_fault = *fault_flag;
             }
             if decl_target == "c" {
+                fn intern_schema_tags(this: &mut Lowering<'_>, schema: &FfiSchema) {
+                    match schema {
+                        FfiSchema::Sum { variants, .. } => {
+                            for v in variants {
+                                let _ = this.intern_tag(&v.tag);
+                                for p in &v.payloads {
+                                    intern_schema_tags(this, p);
+                                }
+                            }
+                        }
+                        FfiSchema::Option { inner, .. } => {
+                            let _ = this.intern_tag("None");
+                            let _ = this.intern_tag("Some");
+                            intern_schema_tags(this, inner);
+                        }
+                        FfiSchema::Result { ok, err, .. } => {
+                            let _ = this.intern_tag("Ok");
+                            let _ = this.intern_tag("Err");
+                            intern_schema_tags(this, ok);
+                            intern_schema_tags(this, err);
+                        }
+                        FfiSchema::Record { fields, .. } => {
+                            for f in fields {
+                                intern_schema_tags(this, &f.schema);
+                            }
+                        }
+                        FfiSchema::Array { elem, .. } | FfiSchema::Buffer { elem } => {
+                            intern_schema_tags(this, elem);
+                        }
+                        FfiSchema::Callable { params, result, .. } => {
+                            for (_, s) in params {
+                                intern_schema_tags(this, s);
+                            }
+                            intern_schema_tags(this, result);
+                        }
+                        _ => {}
+                    }
+                }
+                for p in &params {
+                    intern_schema_tags(self, &p.schema);
+                }
+                intern_schema_tags(self, &result);
                 if returns_ffi_fault {
                     for tag in [
                         "Ok",

@@ -1,0 +1,353 @@
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use lang_cgen_py::{PyEmitOptions, PyOutput};
+use lang_driver::Compiler;
+use lang_pkg::{Unit, VirtualPackage};
+use lang_source::{diag::Code, target::CompileTarget};
+
+fn compile_ril_to_py(
+    src: &str,
+    unit: Unit,
+    entry_name: &str,
+) -> Result<PyOutput, Vec<lang_source::diag::Diagnostic>> {
+    let mut pkg = VirtualPackage::new(unit);
+    pkg.target = CompileTarget::Py;
+    pkg.entry = PathBuf::from(entry_name);
+    pkg.insert(PathBuf::from(entry_name), src.as_bytes().to_vec());
+    let compiler = Compiler::default();
+    let opts = PyEmitOptions {
+        emit_pyi: unit == Unit::Lib,
+        is_executable: unit != Unit::Lib,
+        output_file_name: entry_name.replace(".ril", ".py"),
+    };
+    compiler.compile_py(&pkg, &opts)
+}
+
+fn run_py(main_py: &str, extra_files: &[(&str, &str)]) -> (i32, String, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let entry = dir.path().join("main.py");
+    std::fs::write(&entry, main_py).expect("write main.py");
+    for (name, content) in extra_files {
+        std::fs::write(dir.path().join(name), content).expect("write extra file");
+    }
+    let out = Command::new("python3")
+        .arg(&entry)
+        .output()
+        .expect("spawn python3");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn py_e2e_core_semantics_trunc_div_nan_derive_recover_and_ctl() {
+    let src = r#"
+use std/io
+use std/panic
+use std/platform
+
+eff Log {
+    fn write(msg: str) -> ()
+}
+
+eff Yield {
+    ctl emit(x: int) -> int
+}
+
+fn run_ctl(mut log: []str) -> int {
+    var total = 0
+    with ctl Yield::emit = \v, k -> {
+        if v == 2 {
+            Ctl::unwind(k)
+            total
+        } else {
+            total = total + v
+            k(v * 10)
+        }
+    }
+    {
+        defer Array::push(mut log, "coro_cleanup")
+        let a = Yield::emit(1)
+        let _ = Yield::emit(2)
+        a + 999
+    }
+}
+
+fn main() @io -> () {
+    Io::with_host(\ -> {
+        let big = 1000000000000000000000000000000 + 42
+        let td = (-7) / 2
+        let tr = (-7) % 2
+        let nan = 0.0 / 0.0
+        let nan_eq = nan == nan
+        let mut m: [str: int] = [:]
+        m["a"] = 10
+        m["b"] = 20
+        let base = .{ x: 1, y: 2 }
+        let updated = derive(base, d) {
+            d.x = 99
+        }
+        let rec = Panic::recover(\ -> {
+            panic("boom_py")
+        })
+        let rec_str = match rec {
+            Ok(_) -> "ok"
+            Err(Panic::Error::Panicked(r)) -> Panic::message(r)
+        }
+        let mut ctl_log: []str = []
+        let ctl_res = run_ctl(mut ctl_log)
+        var eff_out = ""
+        with Log::write = \s -> { eff_out = "{eff_out}{s}" }
+        {
+            Log::write("py_eff")
+        }
+        let ctl_log_s = String::join(ref ctl_log, ",")
+        Io::println("big={big}")
+        Io::println("trunc={td},{tr}")
+        Io::println("nan_eq={nan_eq}")
+        Io::println("target={Platform::TARGET}:{Platform::IS_PY}:{Platform::HAS_OS_HOST}")
+        Io::println("derive={base.x},{updated.x}")
+        Io::println("recover={rec_str}")
+        Io::println("ctl={ctl_res}:{ctl_log_s}")
+        Io::println("eff={eff_out}")
+    })
+}
+"#;
+    let out = compile_ril_to_py(src, Unit::Bin, "core.ril")
+        .unwrap_or_else(|diags| panic!("py compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "big=1000000000000000000000000000042",
+            "trunc=-3,-1",
+            "nan_eq=false",
+            "target=py:true:true",
+            "derive=1,99",
+            "recover=boom_py",
+            "ctl=1:coro_cleanup",
+            "eff=py_eff",
+        ]
+    );
+}
+
+#[test]
+fn py_e2e_decl_py_async_zerocopy_bytes_ffi_error_mut_rollback_and_traps() {
+    // 1. Verify `^mut` is rejected on `decl py` with E0401.
+    let bad_shared = r#"
+decl PyBad: py {
+    fn hold(^mut xs: []int) @io -> ()
+}
+fn main() @io -> () {
+    let ^mut a = [1]
+    PyBad::hold(^mut a)
+}
+"#;
+    let err = compile_ril_to_py(bad_shared, Unit::Bin, "bad.ril")
+        .expect_err("decl py must reject ^mut with E0401");
+    assert!(
+        err.iter().any(|d| d.code == Some(Code::E0401)),
+        "expected E0401, got: {err:#?}"
+    );
+
+    // 2. Full async + zero-copy bytes + Ffi::Error + bool-as-int trap + surrogate trap + mut rollback.
+    let src = r#"
+use std/ffi
+use std/io
+
+decl PyAudio: py {
+    fn async_echo(data: bytes) @io @Ffi::Async -> bytes
+    fn bool_trap() @io -> new !<int, Ffi::Error>
+    fn surrogate_trap() @io -> new !<str, Ffi::Error>
+    fn mutate_then_throw(mut xs: []int) @io -> new !<(), Ffi::Error>
+    fn mutate_ok(mut xs: []int) @io -> ()
+}
+
+fn main() @io @Ffi::Async -> () {
+    Io::with_host(\ -> {
+        let raw = String::encode_utf8("pcm_ok")
+        let echoed = PyAudio::async_echo(raw)
+        let echoed_txt = match String::decode_utf8(echoed) {
+            Some(s) -> s
+            None -> "bad"
+        }
+        let bt = match PyAudio::bool_trap() {
+            Ok(_) -> "UNEXPECTED_OK"
+            Err(Ffi::Error::TypeMismatch(_)) -> "TypeMismatch"
+            Err(Ffi::Error::HostThrow(_)) -> "HostThrow"
+        }
+        let st = match PyAudio::surrogate_trap() {
+            Ok(_) -> "UNEXPECTED_OK"
+            Err(Ffi::Error::TypeMismatch(_)) -> "TypeMismatch"
+            Err(Ffi::Error::HostThrow(_)) -> "HostThrow"
+        }
+        let mut xs = [1, 2, 3]
+        let rb = match PyAudio::mutate_then_throw(mut xs) {
+            Ok() -> "ok"
+            Err(Ffi::Error::HostThrow(info)) -> "{info.name}:{info.message}"
+            Err(Ffi::Error::TypeMismatch(_)) -> "TypeMismatch"
+        }
+        let after_rb = if len(ref xs) == 3 { "{xs[0]},{xs[1]},{xs[2]}" } else { "bad" }
+        PyAudio::mutate_ok(mut xs)
+        let after_ok = if len(ref xs) == 3 { "{xs[0]},{xs[1]},{xs[2]}" } else { "bad" }
+        Io::println("{echoed_txt}|{bt}|{st}|{rb}:{after_rb}|{after_ok}")
+    })
+}
+"#;
+    let out = compile_ril_to_py(src, Unit::Bin, "audio.ril")
+        .unwrap_or_else(|diags| panic!("py decl compile failed: {diags:#?}"));
+    // Verify companion `audio.decl.pyi` uses `@staticmethod` Protocol.
+    assert_eq!(out.ffi_contracts.len(), 1);
+    assert_eq!(out.ffi_contracts[0].0, "audio.decl.pyi");
+    assert!(
+        out.ffi_contracts[0]
+            .1
+            .contains("class PyAudioContract(Protocol):")
+    );
+    assert!(out.ffi_contracts[0].1.contains("@staticmethod"));
+    assert!(out.ffi_contracts[0].1.contains("async def async_echo("));
+
+    let ffi_py = r#"
+import asyncio
+
+async def async_echo(data: bytes):
+    await asyncio.sleep(0)
+    # Return memoryview backed by immutable bytes (zero-copy path!)
+    return memoryview(data)
+
+def bool_trap():
+    # Python bool is a subclass of int; Ril must reject True for int!
+    return True
+
+def surrogate_trap():
+    return "bad_\ud800_str"
+
+def mutate_then_throw(xs: list[int]):
+    xs[0] = 999
+    raise RuntimeError("host_boom")
+
+def mutate_ok(xs: list[int]):
+    xs[1] = 42
+"#;
+    let (code, stdout, stderr) = run_py(&out.py, &[("audio.ffi.py", ffi_py)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(
+        stdout.trim(),
+        "pcm_ok|TypeMismatch|TypeMismatch|RuntimeError:host_boom:1,2,3|1,42,3"
+    );
+}
+
+#[test]
+fn py_e2e_unit_lib_pyi_and_concurrent_asyncio_fiber_isolation() {
+    let lib_src = r#"
+pub fn add_bounded(a: int |> 0..=100, b: int |> 0..=100) -> int {
+    a + b
+}
+"#;
+    let out = compile_ril_to_py(lib_src, Unit::Lib, "math_mod.ril")
+        .unwrap_or_else(|diags| panic!("py lib compile failed: {diags:#?}"));
+    let pyi = out.pyi.expect("expected math_mod.pyi");
+    assert!(
+        pyi.contains("def add_bounded(a: int, b: int) -> int: ..."),
+        "pyi:\n{pyi}"
+    );
+
+    let harness = r#"
+import math_mod
+
+ok = math_mod.add_bounded(15, 27)
+blocked_range = False
+blocked_bool = False
+try:
+    math_mod.add_bounded(999, 1)
+except math_mod.RilBoundaryError:
+    blocked_range = True
+try:
+    math_mod.add_bounded(True, 1)
+except math_mod.RilBoundaryError:
+    blocked_bool = True
+print(f"ok={ok} range={blocked_range} bool={blocked_bool}")
+"#;
+    let (code, stdout, stderr) = run_py(harness, &[("math_mod.py", &out.py)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "ok=42 range=True bool=True");
+}
+
+#[test]
+fn py_e2e_std_net_memory_and_host_loopback() {
+    let source = r#"
+use std/io
+use std/net
+
+fn main() @io -> () {
+    let mem_out = Net::with_memory(["bot.local": ["10.0.0.7"]], \ -> {
+        let ips = match Net::resolve("bot.local") {
+            Ok(xs) -> xs
+            Err(e) -> panic(e)
+        }
+        if len(ips) == 1 { ips[0] } else { "bad" }
+    })
+
+    let host_out = Net::with_host(\ -> {
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(l) -> l
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_listener(listener)
+        let bound = match Net::Tcp::local_addr(ref listener) {
+            Ok(a) -> a
+            Err(e) -> panic(e)
+        }
+        let client = match Net::tcp_connect(bound) {
+            Ok(s) -> s
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_stream(client)
+        let (server, _) = match Net::Tcp::accept(ref listener) {
+            Ok(pair) -> pair
+            Err(e) -> panic(e)
+        }
+        defer Net::Tcp::close_stream(server)
+        let _ = match Net::Tcp::write(ref client, String::encode_utf8("py_tcp")) {
+            Ok(n) -> n
+            Err(e) -> panic(e)
+        }
+        let got = match Net::Tcp::read(ref server, 32) {
+            Ok(b) -> b
+            Err(e) -> panic(e)
+        }
+        String::decode_utf8(got) ?? "bad"
+    })
+
+    Io::with_host(\ -> Io::println("{mem_out}|{host_out}"))
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "net_py.ril")
+        .unwrap_or_else(|diags| panic!("py net compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "10.0.0.7|py_tcp");
+
+    // Also verify `Net::with_host` is rejected statically with E0911 on `js/browser`.
+    let mut browser_pkg = VirtualPackage::new(Unit::Bin);
+    browser_pkg.target = CompileTarget::JsBrowser;
+    browser_pkg.runtime = CompileTarget::JsBrowser.default_runtime();
+    browser_pkg.insert(browser_pkg.entry.clone(), source.as_bytes().to_vec());
+    let browser_res = Compiler::default().check(&browser_pkg, lang_pkg::Stage::Access);
+    assert!(
+        browser_res
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0911)),
+        "expected E0911 for Net::with_host on js/browser, got: {:#?}",
+        browser_res.result.diagnostics
+    );
+}

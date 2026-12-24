@@ -138,6 +138,36 @@ crate::__define_runtime_functions! {
     fn lrt_sys_write_byte(_rt, fd: Value, byte: Value) -> Value {
         Value(lang_rt_nogc::sys_write_byte(fd.0, byte.0))
     }
+    fn lrt_sys_fd_open(_rt, path_handle: Value, flags: Value, mode: Value) -> Value {
+        Value(lang_rt_nogc::sys_fd_open(path_handle.0, flags.0, mode.0))
+    }
+    fn lrt_sys_fd_close(_rt, fd: Value) -> Value {
+        Value(lang_rt_nogc::sys_fd_close(fd.0))
+    }
+    fn lrt_sys_fd_poll(_rt, fd: Value, events: Value, timeout_ms: Value) -> Value {
+        Value(lang_rt_nogc::sys_fd_poll(fd.0, events.0, timeout_ms.0))
+    }
+    fn lrt_sys_fd_ioctl(_rt, fd: Value, request: Value, arg: Value) -> Value {
+        Value(lang_rt_nogc::sys_fd_ioctl(fd.0, request.0, arg.0))
+    }
+    fn lrt_net_dns_resolve(rt, host: Value) -> Value { crate::sys::net_dns_resolve(rt, host) }
+    fn lrt_net_tcp_connect(rt, host: Value, port: Value) -> Value { crate::sys::net_tcp_connect(rt, host, port) }
+    fn lrt_net_tcp_listen(rt, host: Value, port: Value) -> Value { crate::sys::net_tcp_listen(rt, host, port) }
+    fn lrt_net_tcp_accept(rt, listener_id: Value) -> Value { crate::sys::net_tcp_accept(rt, listener_id) }
+    fn lrt_net_tcp_read(rt, stream_id: Value, max_bytes: Value) -> Value { crate::sys::net_tcp_read(rt, stream_id, max_bytes) }
+    fn lrt_net_tcp_write(rt, stream_id: Value, data: Value) -> Value { crate::sys::net_tcp_write(rt, stream_id, data) }
+    fn lrt_net_tcp_close(rt, stream_id: Value) -> Value { crate::sys::net_tcp_close(rt, stream_id) }
+    fn lrt_net_tcp_listener_close(rt, listener_id: Value) -> Value { crate::sys::net_tcp_listener_close(rt, listener_id) }
+    fn lrt_net_tcp_local_addr(rt, listener_id: Value) -> Value { crate::sys::net_tcp_local_addr(rt, listener_id) }
+    fn lrt_net_udp_bind(rt, host: Value, port: Value) -> Value { crate::sys::net_udp_bind(rt, host, port) }
+    fn lrt_net_udp_send_to(rt, sock_id: Value, data: Value, host: Value, port: Value) -> Value {
+        crate::sys::net_udp_send_to(rt, sock_id, data, host, port)
+    }
+    fn lrt_net_udp_recv_from(rt, sock_id: Value, max_bytes: Value) -> Value {
+        crate::sys::net_udp_recv_from(rt, sock_id, max_bytes)
+    }
+    fn lrt_net_udp_close(rt, sock_id: Value) -> Value { crate::sys::net_udp_close(rt, sock_id) }
+    fn lrt_net_udp_local_addr(rt, sock_id: Value) -> Value { crate::sys::net_udp_local_addr(rt, sock_id) }
     fn lrt_sys_clz_u32(_rt, val: Value) -> Value {
         Value(lang_rt_nogc::sys_clz_u32(val.0))
     }
@@ -238,5 +268,159 @@ unsafe extern "C" fn lrt_arena_box_f64(raw: *mut crate::Runtime, val: f64) -> Va
         Value(unsafe { lang_rt_nogc::arena_box_f64(rt.gc.active_arena as usize, val) })
     } else {
         rt.gc.alloc_f64(val.to_bits())
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_str_ptr(
+    raw: *mut crate::Runtime,
+    val: Value,
+    out_len: *mut usize,
+) -> *const u8 {
+    // SAFETY: caller passes a live `Runtime` pointer and valid `out_len` pointer.
+    let rt = unsafe { &*raw };
+    if let Some(crate::ObjRef::Str(s)) = rt.gc.object(val) {
+        let bytes = s.as_str().as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: caller provided writable `out_len`.
+            unsafe { *out_len = bytes.len() };
+        }
+        bytes.as_ptr()
+    } else {
+        if !out_len.is_null() {
+            // SAFETY: caller provided writable `out_len`.
+            unsafe { *out_len = 0 };
+        }
+        std::ptr::null()
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_str_new(
+    raw: *mut crate::Runtime,
+    ptr: *const u8,
+    len: usize,
+) -> Value {
+    // SAFETY: caller passes a live `Runtime` pointer and readable `ptr` for `len` bytes when `len > 0`.
+    let rt = unsafe { &mut *raw };
+    let slice = if len == 0 {
+        &[][..]
+    } else if ptr.is_null() {
+        return Value(0);
+    } else {
+        // SAFETY: `ptr` is valid for `len` bytes per C11 contract.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    };
+    match std::str::from_utf8(slice) {
+        Ok(s) => rt
+            .gc
+            .alloc(crate::Object::Str(crate::RtStr::new(s.to_owned()))),
+        Err(_) => Value(0),
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_bytes_ptr(
+    raw: *mut crate::Runtime,
+    val: Value,
+    out_len: *mut usize,
+) -> *const u8 {
+    // SAFETY: caller passes a live `Runtime` pointer and valid `out_len` pointer.
+    let rt = unsafe { &*raw };
+    if let Some(crate::ObjRef::Bytes(b)) = rt.gc.object(val) {
+        if !out_len.is_null() {
+            // SAFETY: caller provided writable `out_len`.
+            unsafe { *out_len = b.len() };
+        }
+        b.as_ptr()
+    } else {
+        if !out_len.is_null() {
+            // SAFETY: caller provided writable `out_len`.
+            unsafe { *out_len = 0 };
+        }
+        std::ptr::null()
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_bytes_new(
+    raw: *mut crate::Runtime,
+    ptr: *const u8,
+    len: usize,
+) -> Value {
+    // SAFETY: caller passes a live `Runtime` pointer and readable `ptr` for `len` bytes when `len > 0`.
+    let rt = unsafe { &mut *raw };
+    let vec = if len == 0 {
+        Vec::new()
+    } else if ptr.is_null() {
+        return Value(0);
+    } else {
+        // SAFETY: `ptr` is valid for `len` bytes per C11 contract.
+        unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
+    };
+    rt.gc
+        .alloc(crate::Object::Bytes(std::borrow::Cow::Owned(vec)))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_tag_id(raw: *mut crate::Runtime, val: Value) -> u32 {
+    if let Some(tid) = val.unit_tag_id() {
+        return tid;
+    }
+    // SAFETY: caller passes a live `Runtime` pointer.
+    let rt = unsafe { &*raw };
+    match rt.gc.object(val) {
+        Some(crate::ObjRef::Tag1 { tag, .. })
+        | Some(crate::ObjRef::Tag2 { tag, .. })
+        | Some(crate::ObjRef::TagN { tag, .. }) => tag,
+        _ => u32::MAX,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_tag_payload(
+    raw: *mut crate::Runtime,
+    val: Value,
+    idx: usize,
+) -> Value {
+    // SAFETY: caller passes a live `Runtime` pointer.
+    let rt = unsafe { &*raw };
+    match rt.gc.object(val) {
+        Some(crate::ObjRef::Tag1 { payload, .. }) if idx == 0 => payload,
+        Some(crate::ObjRef::Tag2 { a, .. }) if idx == 0 => a,
+        Some(crate::ObjRef::Tag2 { b, .. }) if idx == 1 => b,
+        Some(crate::ObjRef::TagN { values, .. }) => values.get(idx).copied().unwrap_or(Value::UNIT),
+        _ => Value::UNIT,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lrt_ffi_tag_make(
+    raw: *mut crate::Runtime,
+    tag_id: u32,
+    payloads: *const Value,
+    count: usize,
+) -> Value {
+    if count == 0 {
+        return Value::from_unit_tag(tag_id);
+    }
+    // SAFETY: caller passes a live `Runtime` pointer.
+    let rt = unsafe { &mut *raw };
+    // SAFETY: caller guarantees `payloads` is readable for `count` `Value` elements.
+    let slice = unsafe { std::slice::from_raw_parts(payloads, count) };
+    match slice {
+        [p0] => rt.gc.alloc(crate::Object::Tag1 {
+            tag: tag_id,
+            payload: *p0,
+        }),
+        [p0, p1] => rt.gc.alloc(crate::Object::Tag2 {
+            tag: tag_id,
+            a: *p0,
+            b: *p1,
+        }),
+        many => rt.gc.alloc(crate::Object::TagN {
+            tag: tag_id,
+            values: many.to_vec(),
+        }),
     }
 }

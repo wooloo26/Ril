@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Read as _, Write as _},
+    net::{TcpListener, TcpStream, ToSocketAddrs as _, UdpSocket},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -21,6 +22,21 @@ static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct ProcTable {
     next_id: u64,
     children: BTreeMap<u64, ManagedChild>,
+}
+
+#[derive(Default)]
+pub(crate) struct NetTable {
+    next_id: u64,
+    tcp_streams: BTreeMap<u64, TcpStream>,
+    tcp_listeners: BTreeMap<u64, TcpListener>,
+    udp_sockets: BTreeMap<u64, UdpSocket>,
+}
+
+impl NetTable {
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.next_id
+    }
 }
 
 struct ManagedChild {
@@ -747,4 +763,314 @@ pub(crate) fn proc_kill(rt: &mut Runtime, handle: Value) -> Value {
     let _ = managed.child.kill();
     let _ = managed.child.wait();
     ok(rt, Value::UNIT)
+}
+
+fn read_u16(rt: &Runtime, value: Value) -> Result<u16, &'static str> {
+    rt.gc
+        .integer(value)
+        .and_then(|n| n.to_u16())
+        .ok_or("expected U16 port")
+}
+
+fn read_u64(rt: &Runtime, value: Value) -> Result<u64, &'static str> {
+    rt.gc
+        .integer(value)
+        .and_then(|n| n.to_u64())
+        .ok_or("expected U64 handle id")
+}
+
+pub(crate) fn net_dns_resolve(rt: &mut Runtime, host: Value) -> Value {
+    let host_s = match read_str(rt, host) {
+        Ok(s) => s,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let addrs = match (host_s.as_str(), 0u16).to_socket_addrs() {
+        Ok(iter) => iter,
+        Err(e) => return err_str(rt, e.to_string()),
+    };
+    let mut seen = Vec::new();
+    for addr in addrs {
+        let ip = addr.ip().to_string();
+        if !seen.contains(&ip) {
+            seen.push(ip);
+        }
+    }
+    let mut items = Vec::with_capacity(seen.len());
+    for ip in seen {
+        let s = rt.gc.alloc(Object::Str(RtStr::new(ip)));
+        rt.gc.pin(s);
+        items.push(s);
+    }
+    let arr = rt.gc.alloc(Object::Array(items.clone()));
+    for s in items {
+        rt.gc.unpin(s);
+    }
+    ok(rt, arr)
+}
+
+pub(crate) fn net_tcp_connect(rt: &mut Runtime, host: Value, port: Value) -> Value {
+    let host_s = match read_str(rt, host) {
+        Ok(s) => s,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let port_u = match read_u16(rt, port) {
+        Ok(p) => p,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    match TcpStream::connect((host_s.as_str(), port_u)) {
+        Ok(stream) => {
+            let id = rt.net.alloc_id();
+            rt.net.tcp_streams.insert(id, stream);
+            let id_val = rt.gc.int_i64(id as i64);
+            ok(rt, id_val)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_tcp_listen(rt: &mut Runtime, host: Value, port: Value) -> Value {
+    let host_s = match read_str(rt, host) {
+        Ok(s) => s,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let port_u = match read_u16(rt, port) {
+        Ok(p) => p,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    match TcpListener::bind((host_s.as_str(), port_u)) {
+        Ok(listener) => {
+            let id = rt.net.alloc_id();
+            rt.net.tcp_listeners.insert(id, listener);
+            let id_val = rt.gc.int_i64(id as i64);
+            ok(rt, id_val)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_tcp_accept(rt: &mut Runtime, listener_id: Value) -> Value {
+    let lid = match read_u64(rt, listener_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let accepted = match rt.net.tcp_listeners.get(&lid) {
+        Some(listener) => listener.accept(),
+        None => return err_str(rt, "tcp listener handle closed".into()),
+    };
+    match accepted {
+        Ok((stream, peer)) => {
+            let sid = rt.net.alloc_id();
+            rt.net.tcp_streams.insert(sid, stream);
+            let sid_v = rt.gc.int_i64(sid as i64);
+            let host_v = rt.gc.alloc(Object::Str(RtStr::new(peer.ip().to_string())));
+            rt.gc.pin(host_v);
+            let port_v = rt.gc.int_i64(i64::from(peer.port()));
+            let tup = rt.gc.alloc(Object::Tuple(vec![sid_v, host_v, port_v]));
+            rt.gc.unpin(host_v);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_tcp_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value) -> Value {
+    let sid = match read_u64(rt, stream_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let max_n = rt
+        .gc
+        .integer(max_bytes)
+        .and_then(|n| n.to_usize())
+        .unwrap_or(0)
+        .min(16 * 1024 * 1024);
+    let mut buf = vec![0u8; max_n];
+    let res = match rt.net.tcp_streams.get_mut(&sid) {
+        Some(stream) => stream.read(&mut buf),
+        None => return err_str(rt, "tcp stream handle closed".into()),
+    };
+    match res {
+        Ok(n) => {
+            buf.truncate(n);
+            let b = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
+            ok(rt, b)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_tcp_write(rt: &mut Runtime, stream_id: Value, data: Value) -> Value {
+    let sid = match read_u64(rt, stream_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let bytes = match read_bytes(rt, data) {
+        Ok(b) => b,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let res = match rt.net.tcp_streams.get_mut(&sid) {
+        Some(stream) => stream.write(&bytes),
+        None => return err_str(rt, "tcp stream handle closed".into()),
+    };
+    match res {
+        Ok(n) => {
+            let v = rt.gc.int_i64(n as i64);
+            ok(rt, v)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_tcp_close(rt: &mut Runtime, stream_id: Value) -> Value {
+    if let Ok(sid) = read_u64(rt, stream_id) {
+        let _ = rt.net.tcp_streams.remove(&sid);
+    }
+    Value::UNIT
+}
+
+pub(crate) fn net_tcp_listener_close(rt: &mut Runtime, listener_id: Value) -> Value {
+    if let Ok(lid) = read_u64(rt, listener_id) {
+        let _ = rt.net.tcp_listeners.remove(&lid);
+    }
+    Value::UNIT
+}
+
+pub(crate) fn net_tcp_local_addr(rt: &mut Runtime, listener_id: Value) -> Value {
+    let lid = match read_u64(rt, listener_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let res = match rt.net.tcp_listeners.get(&lid) {
+        Some(listener) => listener.local_addr(),
+        None => return err_str(rt, "tcp listener handle closed".into()),
+    };
+    match res {
+        Ok(addr) => {
+            let host_v = rt.gc.alloc(Object::Str(RtStr::new(addr.ip().to_string())));
+            rt.gc.pin(host_v);
+            let port_v = rt.gc.int_i64(i64::from(addr.port()));
+            let tup = rt.gc.alloc(Object::Tuple(vec![host_v, port_v]));
+            rt.gc.unpin(host_v);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_udp_bind(rt: &mut Runtime, host: Value, port: Value) -> Value {
+    let host_s = match read_str(rt, host) {
+        Ok(s) => s,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let port_u = match read_u16(rt, port) {
+        Ok(p) => p,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    match UdpSocket::bind((host_s.as_str(), port_u)) {
+        Ok(sock) => {
+            let id = rt.net.alloc_id();
+            rt.net.udp_sockets.insert(id, sock);
+            let id_val = rt.gc.int_i64(id as i64);
+            ok(rt, id_val)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_udp_send_to(
+    rt: &mut Runtime,
+    sock_id: Value,
+    data: Value,
+    host: Value,
+    port: Value,
+) -> Value {
+    let sid = match read_u64(rt, sock_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let bytes = match read_bytes(rt, data) {
+        Ok(b) => b,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let host_s = match read_str(rt, host) {
+        Ok(s) => s,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let port_u = match read_u16(rt, port) {
+        Ok(p) => p,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let res = match rt.net.udp_sockets.get(&sid) {
+        Some(sock) => sock.send_to(&bytes, (host_s.as_str(), port_u)),
+        None => return err_str(rt, "udp socket handle closed".into()),
+    };
+    match res {
+        Ok(n) => {
+            let v = rt.gc.int_i64(n as i64);
+            ok(rt, v)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Value) -> Value {
+    let sid = match read_u64(rt, sock_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let max_n = rt
+        .gc
+        .integer(max_bytes)
+        .and_then(|n| n.to_usize())
+        .unwrap_or(0)
+        .min(65_536);
+    let mut buf = vec![0u8; max_n];
+    let res = match rt.net.udp_sockets.get(&sid) {
+        Some(sock) => sock.recv_from(&mut buf),
+        None => return err_str(rt, "udp socket handle closed".into()),
+    };
+    match res {
+        Ok((n, peer)) => {
+            buf.truncate(n);
+            let b_v = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
+            rt.gc.pin(b_v);
+            let host_v = rt.gc.alloc(Object::Str(RtStr::new(peer.ip().to_string())));
+            rt.gc.pin(host_v);
+            let port_v = rt.gc.int_i64(i64::from(peer.port()));
+            let tup = rt.gc.alloc(Object::Tuple(vec![b_v, host_v, port_v]));
+            rt.gc.unpin(host_v);
+            rt.gc.unpin(b_v);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn net_udp_close(rt: &mut Runtime, sock_id: Value) -> Value {
+    if let Ok(sid) = read_u64(rt, sock_id) {
+        let _ = rt.net.udp_sockets.remove(&sid);
+    }
+    Value::UNIT
+}
+
+pub(crate) fn net_udp_local_addr(rt: &mut Runtime, sock_id: Value) -> Value {
+    let sid = match read_u64(rt, sock_id) {
+        Ok(id) => id,
+        Err(e) => return err_str(rt, e.into()),
+    };
+    let res = match rt.net.udp_sockets.get(&sid) {
+        Some(sock) => sock.local_addr(),
+        None => return err_str(rt, "udp socket handle closed".into()),
+    };
+    match res {
+        Ok(addr) => {
+            let host_v = rt.gc.alloc(Object::Str(RtStr::new(addr.ip().to_string())));
+            rt.gc.pin(host_v);
+            let port_v = rt.gc.int_i64(i64::from(addr.port()));
+            let tup = rt.gc.alloc(Object::Tuple(vec![host_v, port_v]));
+            rt.gc.unpin(host_v);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
 }

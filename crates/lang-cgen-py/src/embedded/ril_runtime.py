@@ -1,0 +1,2094 @@
+# Auto-embedded Ril Python 3.10+ Runtime
+from __future__ import annotations
+
+import asyncio
+import importlib
+import importlib.util
+import inspect as _py_inspect
+import math
+import os
+import pathlib
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+
+_UNIT = object()
+_UNWIND_NONE = 0
+_UNWIND_PANIC = 1
+_UNWIND_ABORT = 2
+
+_OP_CALL = 1
+_OP_CALL_FN_HANDLER = 2
+_OP_WITH_CTL = 3
+_OP_PERFORM_CTL = 4
+_OP_RESUME_CTL = 5
+_OP_ABORT_CTL = 6
+_OP_FOREIGN = 7
+
+
+class RilAbortError(RuntimeError):
+    pass
+
+
+class RilBoundaryError(TypeError):
+    pass
+
+
+class _RilStr:
+    __slots__ = ("v",)
+
+    def __init__(self, v: str) -> None:
+        self.v = v
+
+
+class _RilBytes:
+    __slots__ = ("v",)
+
+    def __init__(self, v: bytes) -> None:
+        self.v = v
+
+
+class _RilArr:
+    __slots__ = ("items",)
+
+    def __init__(self, items: list[Any]) -> None:
+        self.items = items
+
+
+class _RilTup:
+    __slots__ = ("items",)
+
+    def __init__(self, items: list[Any]) -> None:
+        self.items = items
+
+
+class _RilRec:
+    __slots__ = ("shape_id", "fields")
+
+    def __init__(self, shape_id: int, fields: list[Any]) -> None:
+        self.shape_id = shape_id
+        self.fields = fields
+
+
+class _RilMap:
+    __slots__ = ("entries",)
+
+    def __init__(self, entries: list[list[Any]]) -> None:
+        self.entries = entries
+
+
+class _RilUnitTag:
+    __slots__ = ("tag_id",)
+
+    def __init__(self, tag_id: int) -> None:
+        self.tag_id = tag_id
+
+
+class _RilSum:
+    __slots__ = ("tag_id", "payloads")
+
+    def __init__(self, tag_id: int, payloads: list[Any]) -> None:
+        self.tag_id = tag_id
+        self.payloads = payloads
+
+
+class _RilClo:
+    __slots__ = ("fn", "arity", "env")
+
+    def __init__(self, fn: Any, arity: int, env: Any) -> None:
+        self.fn = fn
+        self.arity = arity
+        self.env = env
+
+
+class _RilDraft:
+    __slots__ = ("copy", "active", "origin")
+
+    def __init__(self, origin: Any, copy: Any) -> None:
+        self.origin = origin
+        self.copy = copy
+        self.active = True
+
+
+class _RilCont:
+    __slots__ = ("frames", "handlers", "used")
+
+    def __init__(self, frames: list[Any], handlers: list[Any]) -> None:
+        self.frames = frames
+        self.handlers = handlers
+        self.used = False
+
+
+_UNIT_TAG_CACHE: dict[int, _RilUnitTag] = {}
+
+
+def _unit_tag(tag_id: int) -> _RilUnitTag:
+    t = _UNIT_TAG_CACHE.get(tag_id)
+    if t is None:
+        t = _RilUnitTag(tag_id)
+        _UNIT_TAG_CACHE[tag_id] = t
+    return t
+
+
+_NONE = _unit_tag(0)
+
+
+def _some(val: Any) -> _RilSum:
+    return _RilSum(1, [val])
+
+
+def _ok(val: Any) -> _RilSum:
+    return _RilSum(2, [val])
+
+
+def _err(val: Any) -> _RilSum:
+    return _RilSum(3, [val])
+
+
+def _mk_str(s: str) -> _RilStr:
+    return _RilStr(s)
+
+
+def _mk_bytes(b: bytes) -> _RilBytes:
+    return _RilBytes(b)
+
+
+def _mk_arr(items: list[Any]) -> _RilArr:
+    return _RilArr(items)
+
+
+def _mk_tup(items: list[Any]) -> _RilTup:
+    return _RilTup(items)
+
+
+def _mk_rec(shape_id: int, fields: list[Any]) -> _RilRec:
+    return _RilRec(shape_id, fields)
+
+
+def _mk_map(entries: list[list[Any]]) -> _RilMap:
+    return _RilMap(entries)
+
+
+def _mk_sum(tag_id: int, payloads: list[Any]) -> _RilSum:
+    return _RilSum(tag_id, payloads)
+
+
+def _mk_clo(fn: Any, arity: int, env: Any) -> _RilClo:
+    return _RilClo(fn, arity, env)
+
+
+def _unwrap_draft(v: Any) -> Any:
+    while isinstance(v, _RilDraft):
+        v = v.copy
+    return v
+
+
+def _validate_str_utf8(s: str) -> bool:
+    try:
+        s.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+class _FiberState:
+    __slots__ = (
+        "unwind_state",
+        "panic_msg",
+        "cleanup_depth",
+        "handler_stack",
+        "active_fn_handlers",
+        "saved_unwind",
+    )
+
+    def __init__(self) -> None:
+        self.unwind_state = _UNWIND_NONE
+        self.panic_msg: str | None = None
+        self.cleanup_depth = 0
+        self.handler_stack: list[Any] = []
+        self.active_fn_handlers: list[Any] = []
+        self.saved_unwind: list[tuple[int, str | None]] = []
+
+
+class _RilRuntime:
+    def __init__(self, tag_names: list[str], record_shapes: list[list[list[Any]]]) -> None:
+        self.tag_names = tag_names
+        self.record_shapes = record_shapes
+        self._tls = threading.local()
+        self._proc_table: dict[int, subprocess.Popen[bytes]] = {}
+        self._next_proc_id = 1
+        self._net_tcp_streams: dict[int, socket.socket] = {}
+        self._net_tcp_listeners: dict[int, socket.socket] = {}
+        self._net_udp_sockets: dict[int, socket.socket] = {}
+        self._next_net_id = 1
+        self._t0_ns = time.monotonic_ns()
+        self._tag_id_by_name = {name: idx for idx, name in enumerate(tag_names)}
+
+    @property
+    def fiber(self) -> _FiberState:
+        st = getattr(self._tls, "fiber", None)
+        if st is None:
+            st = _FiberState()
+            self._tls.fiber = st
+        return st
+
+    def set_fiber(self, fiber: _FiberState) -> _FiberState:
+        prev = getattr(self._tls, "fiber", None)
+        self._tls.fiber = fiber
+        return prev
+
+    def raise_panic(self, msg: str) -> Any:
+        f = self.fiber
+        if f.cleanup_depth > 0:
+            raise RilAbortError(f"[RT_ABORT] panic inside defer cleanup: {msg}")
+        f.unwind_state = _UNWIND_PANIC
+        f.panic_msg = msg
+        return _UNIT
+
+    def enter_cleanup(self) -> None:
+        f = self.fiber
+        f.cleanup_depth += 1
+        f.saved_unwind.append((f.unwind_state, f.panic_msg))
+        f.unwind_state = _UNWIND_NONE
+        f.panic_msg = None
+
+    def leave_cleanup(self) -> None:
+        f = self.fiber
+        f.cleanup_depth = max(0, f.cleanup_depth - 1)
+        if f.saved_unwind:
+            st, msg = f.saved_unwind.pop()
+            if f.unwind_state == _UNWIND_NONE:
+                f.unwind_state = st
+                f.panic_msg = msg
+
+    def tag_id(self, name: str) -> int:
+        return self._tag_id_by_name.get(name, 0)
+
+
+def _int_div(rt: _RilRuntime, a: int, b: int) -> int:
+    if b == 0:
+        rt.raise_panic("division by zero")
+        return 0
+    q = abs(a) // abs(b)
+    if (a < 0) ^ (b < 0):
+        q = -q
+    return q
+
+
+def _int_rem(rt: _RilRuntime, a: int, b: int) -> int:
+    if b == 0:
+        rt.raise_panic("remainder by zero")
+        return 0
+    q = abs(a) // abs(b)
+    if (a < 0) ^ (b < 0):
+        q = -q
+    return a - q * b
+
+
+def _int_shl(rt: _RilRuntime, a: int, b: int) -> int:
+    if b < 0:
+        rt.raise_panic("negative shift amount")
+        return 0
+    return a << b
+
+
+def _int_shr(rt: _RilRuntime, a: int, b: int) -> int:
+    if b < 0:
+        rt.raise_panic("negative shift amount")
+        return 0
+    return a >> b
+
+
+def _math_round(x: float) -> float:
+    if math.isnan(x) or math.isinf(x):
+        return x
+    # Ril Math::round uses round-half-away-from-zero (matching Rust f64::round)
+    if x >= 0.0:
+        return math.floor(x + 0.5)
+    return math.ceil(x - 0.5)
+
+
+def _f64_rem(a: float, b: float) -> float:
+    if math.isnan(a) or math.isnan(b) or math.isinf(a) or b == 0.0:
+        return float("nan")
+    return math.fmod(a, b)
+
+
+def _f64_sqrt(x: float) -> float:
+    if math.isnan(x) or x < 0.0:
+        return float("nan")
+    return math.sqrt(x)
+
+
+def _f64_floor(x: float) -> float:
+    if math.isnan(x) or math.isinf(x):
+        return x
+    return float(math.floor(x))
+
+
+def _f64_ceil(x: float) -> float:
+    if math.isnan(x) or math.isinf(x):
+        return x
+    return float(math.ceil(x))
+
+
+def _f64_trunc(x: float) -> float:
+    if math.isnan(x) or math.isinf(x):
+        return x
+    return float(math.trunc(x))
+
+
+def _f64_eq(a: float, b: float) -> bool:
+    if math.isnan(a) or math.isnan(b):
+        return False
+    return a == b
+
+
+def _eq(rt: _RilRuntime, a: Any, b: Any) -> bool:
+    stack: list[tuple[Any, Any]] = [(a, b)]
+    seen: set[tuple[int, int]] = set()
+    while stack:
+        x, y = stack.pop()
+        x = _unwrap_draft(x)
+        y = _unwrap_draft(y)
+        tx = type(x)
+        ty = type(y)
+        if tx is float or ty is float:
+            if tx is not float or ty is not float:
+                return False
+            if math.isnan(x) or math.isnan(y) or x != y:
+                return False
+            continue
+        if x is y:
+            continue
+        if tx is not ty:
+            return False
+        if tx is int or tx is bool:
+            if x != y:
+                return False
+            continue
+        if tx is _RilStr or tx is _RilBytes:
+            if x.v != y.v:
+                return False
+            continue
+        if tx is _RilUnitTag:
+            if x.tag_id != y.tag_id:
+                return False
+            continue
+        pair = (id(x), id(y))
+        if pair in seen:
+            continue
+        seen.add(pair)
+        if tx is _RilArr or tx is _RilTup:
+            if len(x.items) != len(y.items):
+                return False
+            for xi, yi in zip(x.items, y.items):
+                stack.append((xi, yi))
+        elif tx is _RilRec:
+            if x.shape_id != y.shape_id or len(x.fields) != len(y.fields):
+                return False
+            for xi, yi in zip(x.fields, y.fields):
+                stack.append((xi, yi))
+        elif tx is _RilSum:
+            if x.tag_id != y.tag_id or len(x.payloads) != len(y.payloads):
+                return False
+            for xi, yi in zip(x.payloads, y.payloads):
+                stack.append((xi, yi))
+        elif tx is _RilMap:
+            if len(x.entries) != len(y.entries):
+                return False
+            for k, v in x.entries:
+                found = False
+                for yk, yv in y.entries:
+                    if _eq(rt, k, yk):
+                        stack.append((v, yv))
+                        found = True
+                        break
+                if not found:
+                    return False
+        else:
+            return False
+    return True
+
+
+def _cmp(rt: _RilRuntime, a: Any, b: Any) -> int:
+    a = _unwrap_draft(a)
+    b = _unwrap_draft(b)
+    ta = type(a)
+    tb = type(b)
+    if ta is int and tb is int:
+        return -1 if a < b else (1 if a > b else 0)
+    if ta is float and tb is float:
+        if math.isnan(a) or math.isnan(b):
+            return 0
+        return -1 if a < b else (1 if a > b else 0)
+    if ta is _RilStr and tb is _RilStr:
+        return -1 if a.v < b.v else (1 if a.v > b.v else 0)
+    if ta is _RilBytes and tb is _RilBytes:
+        return -1 if a.v < b.v else (1 if a.v > b.v else 0)
+    if ta is bool and tb is bool:
+        return int(a) - int(b)
+    rt.raise_panic("incomparable values")
+    return 0
+
+
+def _clone(rt: _RilRuntime, root: Any) -> Any:
+    memo: dict[int, Any] = {}
+    work: list[tuple[Any, Any]] = []
+
+    def _alloc_shallow(v: Any) -> Any:
+        v = _unwrap_draft(v)
+        tv = type(v)
+        if tv in (int, float, bool, _RilStr, _RilBytes, _RilUnitTag) or v is _UNIT:
+            return v
+        vid = id(v)
+        if vid in memo:
+            return memo[vid]
+        if tv is _RilArr:
+            c = _RilArr([None] * len(v.items))
+            memo[vid] = c
+            work.append((v, c))
+            return c
+        if tv is _RilTup:
+            c = _RilTup([None] * len(v.items))
+            memo[vid] = c
+            work.append((v, c))
+            return c
+        if tv is _RilRec:
+            c = _RilRec(v.shape_id, [None] * len(v.fields))
+            memo[vid] = c
+            work.append((v, c))
+            return c
+        if tv is _RilSum:
+            c = _RilSum(v.tag_id, [None] * len(v.payloads))
+            memo[vid] = c
+            work.append((v, c))
+            return c
+        if tv is _RilMap:
+            c = _RilMap([])
+            memo[vid] = c
+            work.append((v, c))
+            return c
+        return v
+
+    res = _alloc_shallow(root)
+    while work:
+        src, dst = work.pop()
+        ts = type(src)
+        if ts is _RilArr or ts is _RilTup:
+            dst.items = [_alloc_shallow(el) for el in src.items]
+        elif ts is _RilRec:
+            dst.fields = [_alloc_shallow(el) for el in src.fields]
+        elif ts is _RilSum:
+            dst.payloads = [_alloc_shallow(el) for el in src.payloads]
+        elif ts is _RilMap:
+            dst.entries = [[_alloc_shallow(k), _alloc_shallow(v)] for k, v in src.entries]
+    return res
+
+
+def _format_f64(v: float) -> str:
+    if math.isnan(v):
+        return "NaN"
+    if math.isinf(v):
+        return "inf" if v > 0 else "-inf"
+    if v == 0.0:
+        return "-0.0" if math.copysign(1.0, v) < 0 else "0.0"
+    s = repr(v)
+    if "." not in s and "e" not in s and "E" not in s:
+        s += ".0"
+    return s
+
+
+def _inspect_str(rt: _RilRuntime, root: Any) -> str:
+    # Iterative formatting using explicit frame stack
+    visited: set[int] = set()
+
+    def _fmt(v: Any, depth: int) -> str:
+        v = _unwrap_draft(v)
+        if v is _UNIT:
+            return "()"
+        tv = type(v)
+        if tv is bool:
+            return "true" if v else "false"
+        if tv is int:
+            return str(v)
+        if tv is float:
+            return _format_f64(v)
+        if tv is _RilStr:
+            return repr(v.v).replace("'", '"')
+        if tv is _RilBytes:
+            return "bytes(" + ", ".join(str(b) for b in v.v) + ")"
+        if tv is _RilUnitTag:
+            return rt.tag_names[v.tag_id] if 0 <= v.tag_id < len(rt.tag_names) else f"Tag#{v.tag_id}"
+        if depth > 64 or id(v) in visited:
+            return "<cycle>"
+        visited.add(id(v))
+        try:
+            if tv is _RilArr:
+                return "[" + ", ".join(_fmt(x, depth + 1) for x in v.items) + "]"
+            if tv is _RilTup:
+                inner = ", ".join(_fmt(x, depth + 1) for x in v.items)
+                if len(v.items) == 1:
+                    inner += ","
+                return f"({inner})"
+            if tv is _RilRec:
+                shape = rt.record_shapes[v.shape_id] if 0 <= v.shape_id < len(rt.record_shapes) else []
+                parts = []
+                for idx, fv in enumerate(v.fields):
+                    fname = shape[idx][0] if idx < len(shape) else f"_{idx}"
+                    parts.append(f"{fname}: {_fmt(fv, depth + 1)}")
+                return ".{ " + ", ".join(parts) + " }"
+            if tv is _RilSum:
+                tname = rt.tag_names[v.tag_id] if 0 <= v.tag_id < len(rt.tag_names) else f"Tag#{v.tag_id}"
+                return f"{tname}(" + ", ".join(_fmt(p, depth + 1) for p in v.payloads) + ")"
+            if tv is _RilMap:
+                if not v.entries:
+                    return "[:]"
+                return "[" + ", ".join(f"{_fmt(k, depth + 1)}: {_fmt(val, depth + 1)}" for k, val in v.entries) + "]"
+            return str(v)
+        finally:
+            visited.discard(id(v))
+
+    return _fmt(root, 0)
+
+
+def _text(rt: _RilRuntime, v: Any) -> _RilStr:
+    v = _unwrap_draft(v)
+    if type(v) is _RilStr:
+        return v
+    if v is _UNIT:
+        return _RilStr("()")
+    if type(v) is bool:
+        return _RilStr("true" if v else "false")
+    if type(v) is int:
+        return _RilStr(str(v))
+    if type(v) is float:
+        return _RilStr(_format_f64(v))
+    return _RilStr(_inspect_str(rt, v))
+
+
+def _draft_begin(rt: _RilRuntime, base: Any) -> _RilDraft:
+    return _RilDraft(base, _clone(rt, base))
+
+
+def _draft_read(rt: _RilRuntime, d: Any) -> Any:
+    return d.copy if isinstance(d, _RilDraft) else d
+
+
+def _draft_commit(rt: _RilRuntime, d: Any) -> Any:
+    if isinstance(d, _RilDraft):
+        d.active = False
+        return d.copy
+    return d
+
+
+def _draft_abort(rt: _RilRuntime, d: Any) -> Any:
+    if isinstance(d, _RilDraft):
+        d.active = False
+    return _UNIT
+
+
+def _parse_f64(s: Any) -> Any:
+    raw = _unwrap_draft(s)
+    if type(raw) is not _RilStr:
+        return _NONE
+    txt = raw.v.strip()
+    if not txt:
+        return _NONE
+    try:
+        val = float(txt)
+        if math.isnan(val):
+            return _NONE
+        return _some(val)
+    except ValueError:
+        return _NONE
+
+
+def _encode_utf8(s: Any) -> _RilBytes:
+    raw = _unwrap_draft(s)
+    return _RilBytes(raw.v.encode("utf-8"))
+
+
+def _decode_utf8(b: Any) -> Any:
+    raw = _unwrap_draft(b)
+    try:
+        return _some(_RilStr(raw.v.decode("utf-8")))
+    except UnicodeDecodeError:
+        return _NONE
+
+
+class _Ops:
+    @staticmethod
+    def finish(rt: _RilRuntime, val: Any) -> int:
+        f = rt.fiber
+        if f.unwind_state == _UNWIND_PANIC:
+            sys.stderr.write(f"[RT_PANIC] {f.panic_msg or 'panic'}\n")
+            return 1
+        val = _unwrap_draft(val)
+        if isinstance(val, _RilSum) and val.tag_id == 3 and val.payloads:
+            msg = _text(rt, val.payloads[0]).v
+            sys.stderr.write(msg + "\n")
+            return 1
+        return 0
+
+    @staticmethod
+    def panic(rt: _RilRuntime, msg: Any) -> Any:
+        s = _text(rt, msg).v
+        return rt.raise_panic(s)
+
+    @staticmethod
+    def panic_take(rt: _RilRuntime) -> _RilStr:
+        f = rt.fiber
+        msg = f.panic_msg or "panic"
+        f.unwind_state = _UNWIND_NONE
+        f.panic_msg = None
+        return _RilStr(msg)
+
+    @staticmethod
+    def len(rt: _RilRuntime, v: Any) -> int:
+        v = _unwrap_draft(v)
+        tv = type(v)
+        if tv is _RilStr:
+            return len(v.v)
+        if tv is _RilBytes:
+            return len(v.v)
+        if tv is _RilArr or tv is _RilTup:
+            return len(v.items)
+        if tv is _RilMap:
+            return len(v.entries)
+        if tv is _RilRec:
+            return len(v.fields)
+        rt.raise_panic("len on unsupported value")
+        return 0
+
+    @staticmethod
+    def trunc(rt: _RilRuntime, v: Any) -> Any:
+        if math.isnan(v) or math.isinf(v):
+            return _NONE
+        return _some(int(math.trunc(v)))
+
+    @staticmethod
+    def parse_int_radix(rt: _RilRuntime, s: Any, radix: int) -> Any:
+        raw = _unwrap_draft(s)
+        if type(raw) is not _RilStr or radix < 2 or radix > 36:
+            return _NONE
+        txt = raw.v.strip()
+        if not txt:
+            return _NONE
+        try:
+            return _some(int(txt, radix))
+        except ValueError:
+            return _NONE
+
+    @staticmethod
+    def format_int_radix(rt: _RilRuntime, n: int, radix: int) -> _RilStr:
+        if radix < 2 or radix > 36:
+            rt.raise_panic("invalid radix")
+            return _RilStr("")
+        if n == 0:
+            return _RilStr("0")
+        neg = n < 0
+        x = -n if neg else n
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        chars = []
+        while x > 0:
+            chars.append(digits[x % radix])
+            x //= radix
+        if neg:
+            chars.append("-")
+        chars.reverse()
+        return _RilStr("".join(chars))
+
+    @staticmethod
+    def concat(rt: _RilRuntime, a: Any, b: Any) -> _RilStr:
+        return _RilStr(_text(rt, a).v + _text(rt, b).v)
+
+    @staticmethod
+    def concat_many(rt: _RilRuntime, arr: Any) -> _RilStr:
+        a = _unwrap_draft(arr)
+        return _RilStr("".join(_text(rt, x).v for x in a.items))
+
+    @staticmethod
+    def str_starts_with(rt: _RilRuntime, s: Any, p: Any) -> bool:
+        return _unwrap_draft(s).v.startswith(_unwrap_draft(p).v)
+
+    @staticmethod
+    def str_ends_with(rt: _RilRuntime, s: Any, p: Any) -> bool:
+        return _unwrap_draft(s).v.endswith(_unwrap_draft(p).v)
+
+    @staticmethod
+    def str_contains(rt: _RilRuntime, s: Any, p: Any) -> bool:
+        return _unwrap_draft(p).v in _unwrap_draft(s).v
+
+    @staticmethod
+    def str_index_of(rt: _RilRuntime, s: Any, p: Any) -> Any:
+        idx = _unwrap_draft(s).v.find(_unwrap_draft(p).v)
+        return _some(idx) if idx >= 0 else _NONE
+
+    @staticmethod
+    def str_last_index_of(rt: _RilRuntime, s: Any, p: Any) -> Any:
+        idx = _unwrap_draft(s).v.rfind(_unwrap_draft(p).v)
+        return _some(idx) if idx >= 0 else _NONE
+
+    @staticmethod
+    def str_trim(rt: _RilRuntime, s: Any) -> _RilStr:
+        return _RilStr(_unwrap_draft(s).v.strip())
+
+    @staticmethod
+    def str_trim_start(rt: _RilRuntime, s: Any) -> _RilStr:
+        return _RilStr(_unwrap_draft(s).v.lstrip())
+
+    @staticmethod
+    def str_trim_end(rt: _RilRuntime, s: Any) -> _RilStr:
+        return _RilStr(_unwrap_draft(s).v.rstrip())
+
+    @staticmethod
+    def str_split(rt: _RilRuntime, s: Any, sep: Any) -> _RilArr:
+        sv = _unwrap_draft(s).v
+        pv = _unwrap_draft(sep).v
+        if pv == "":
+            return _RilArr([_RilStr(ch) for ch in sv])
+        return _RilArr([_RilStr(part) for part in sv.split(pv)])
+
+    @staticmethod
+    def str_replace(rt: _RilRuntime, s: Any, old: Any, new: Any) -> _RilStr:
+        return _RilStr(_unwrap_draft(s).v.replace(_unwrap_draft(old).v, _unwrap_draft(new).v))
+
+    @staticmethod
+    def str_join(rt: _RilRuntime, arr: Any, sep: Any) -> _RilStr:
+        return _RilStr(_unwrap_draft(sep).v.join(_text(rt, x).v for x in _unwrap_draft(arr).items))
+
+    @staticmethod
+    def str_repeat(rt: _RilRuntime, s: Any, n: int) -> _RilStr:
+        return _RilStr(_unwrap_draft(s).v * max(0, n))
+
+    @staticmethod
+    def str_to_ascii_lower(rt: _RilRuntime, s: Any) -> _RilStr:
+        sv = _unwrap_draft(s).v
+        return _RilStr("".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in sv))
+
+    @staticmethod
+    def str_to_ascii_upper(rt: _RilRuntime, s: Any) -> _RilStr:
+        sv = _unwrap_draft(s).v
+        return _RilStr("".join(chr(ord(c) - 32) if "a" <= c <= "z" else c for c in sv))
+
+    @staticmethod
+    def str_scalars(rt: _RilRuntime, s: Any) -> _RilArr:
+        return _RilArr([ord(c) for c in _unwrap_draft(s).v])
+
+    @staticmethod
+    def str_from_scalars(rt: _RilRuntime, arr: Any) -> Any:
+        chars = []
+        for cp in _unwrap_draft(arr).items:
+            if type(cp) is not int or cp < 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+                return _NONE
+            chars.append(chr(cp))
+        return _some(_RilStr("".join(chars)))
+
+    @staticmethod
+    def str_at(rt: _RilRuntime, s: Any, idx: int) -> _RilStr:
+        sv = _unwrap_draft(s).v
+        if 0 <= idx < len(sv):
+            return _RilStr(sv[idx])
+        rt.raise_panic("string index out of bounds")
+        return _RilStr("")
+
+    @staticmethod
+    def bytes_from_array(rt: _RilRuntime, arr: Any) -> _RilBytes:
+        return _RilBytes(bytes(int(b) & 0xFF for b in _unwrap_draft(arr).items))
+
+    @staticmethod
+    def bytes_concat_all(rt: _RilRuntime, arr: Any) -> _RilBytes:
+        return _RilBytes(b"".join(_unwrap_draft(x).v for x in _unwrap_draft(arr).items))
+
+    @staticmethod
+    def bytes_matches_at(rt: _RilRuntime, data: Any, off: int, needle: Any) -> bool:
+        dv = _unwrap_draft(data).v
+        nv = _unwrap_draft(needle).v
+        return 0 <= off and off + len(nv) <= len(dv) and dv[off : off + len(nv)] == nv
+
+    @staticmethod
+    def bytes_index_of(rt: _RilRuntime, data: Any, needle: Any) -> Any:
+        idx = _unwrap_draft(data).v.find(_unwrap_draft(needle).v)
+        return _some(idx) if idx >= 0 else _NONE
+
+    @staticmethod
+    def bytes_last_index_of(rt: _RilRuntime, data: Any, needle: Any) -> Any:
+        idx = _unwrap_draft(data).v.rfind(_unwrap_draft(needle).v)
+        return _some(idx) if idx >= 0 else _NONE
+
+    @staticmethod
+    def bytes_slice_utf8(rt: _RilRuntime, data: Any, lo: int, hi: int) -> Any:
+        dv = _unwrap_draft(data).v
+        if lo < 0 or hi < lo or hi > len(dv):
+            return _err(_RilStr("slice out of bounds"))
+        try:
+            return _ok(_RilStr(dv[lo:hi].decode("utf-8")))
+        except UnicodeDecodeError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def bytes_to_hex(rt: _RilRuntime, data: Any) -> _RilStr:
+        return _RilStr(_unwrap_draft(data).v.hex())
+
+    @staticmethod
+    def bytes_from_hex(rt: _RilRuntime, s: Any) -> Any:
+        try:
+            return _ok(_RilBytes(bytes.fromhex(_unwrap_draft(s).v)))
+        except ValueError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def array_get(rt: _RilRuntime, arr: Any, idx: int) -> Any:
+        a = _unwrap_draft(arr)
+        if 0 <= idx < len(a.items):
+            return a.items[idx]
+        rt.raise_panic("array index out of bounds")
+        return _UNIT
+
+    @staticmethod
+    def array_set(rt: _RilRuntime, arr: Any, idx: int, val: Any) -> Any:
+        a = _unwrap_draft(arr)
+        if 0 <= idx < len(a.items):
+            a.items[idx] = val
+            return _UNIT
+        rt.raise_panic("array index out of bounds")
+        return _UNIT
+
+    @staticmethod
+    def array_push(rt: _RilRuntime, arr: Any, val: Any) -> Any:
+        _unwrap_draft(arr).items.append(val)
+        return _UNIT
+
+    @staticmethod
+    def array_pop(rt: _RilRuntime, arr: Any) -> Any:
+        items = _unwrap_draft(arr).items
+        return _some(items.pop()) if items else _NONE
+
+    @staticmethod
+    def array_swap(rt: _RilRuntime, arr: Any, i: int, j: int) -> Any:
+        items = _unwrap_draft(arr).items
+        if 0 <= i < len(items) and 0 <= j < len(items):
+            items[i], items[j] = items[j], items[i]
+            return _UNIT
+        rt.raise_panic("array swap index out of bounds")
+        return _UNIT
+
+    @staticmethod
+    def array_reverse(rt: _RilRuntime, arr: Any) -> Any:
+        _unwrap_draft(arr).items.reverse()
+        return _UNIT
+
+    @staticmethod
+    def array_sort(rt: _RilRuntime, arr: Any) -> Any:
+        from functools import cmp_to_key
+
+        _unwrap_draft(arr).items.sort(key=cmp_to_key(lambda x, y: _cmp(rt, x, y)))
+        return _UNIT
+
+    @staticmethod
+    def record_new(rt: _RilRuntime, shape_id: int, length: int) -> _RilRec:
+        return _RilRec(int(shape_id), [_UNIT] * int(length))
+
+    @staticmethod
+    def tuple_new(rt: _RilRuntime, length: int) -> _RilTup:
+        return _RilTup([_UNIT] * int(length))
+
+    @staticmethod
+    def tag_n_new(rt: _RilRuntime, tag_id: int, length: int) -> _RilSum:
+        return _RilSum(int(tag_id), [_UNIT] * int(length))
+
+    @staticmethod
+    def is_tag_id(rt: _RilRuntime, val: Any, tag_id: int) -> bool:
+        v = _unwrap_draft(val)
+        if isinstance(v, (_RilUnitTag, _RilSum)):
+            return v.tag_id == tag_id
+        return False
+
+    @staticmethod
+    def record_get(rt: _RilRuntime, rec: Any, idx: int) -> Any:
+        r = _unwrap_draft(rec)
+        if isinstance(r, _RilRec):
+            return r.fields[idx]
+        if isinstance(r, _RilTup):
+            return r.items[idx]
+        if isinstance(r, _RilSum):
+            return r.payloads[idx]
+        rt.raise_panic("record_get on non-record")
+        return _UNIT
+
+    @staticmethod
+    def record_set(rt: _RilRuntime, rec: Any, idx: int, val: Any) -> Any:
+        r = _unwrap_draft(rec)
+        if isinstance(r, _RilRec):
+            r.fields[idx] = val
+            return _UNIT
+        if isinstance(r, _RilTup):
+            r.items[idx] = val
+            return _UNIT
+        if isinstance(r, _RilSum):
+            r.payloads[idx] = val
+            return _UNIT
+        rt.raise_panic("record_set on non-record")
+        return _UNIT
+
+    @staticmethod
+    def map_replace(rt: _RilRuntime, m: Any, k: Any, v: Any) -> Any:
+        mp = _unwrap_draft(m)
+        for pair in mp.entries:
+            if _eq(rt, pair[0], k):
+                old = pair[1]
+                pair[1] = v
+                return _some(old)
+        mp.entries.append([k, v])
+        return _NONE
+
+    @staticmethod
+    def map_remove(rt: _RilRuntime, m: Any, k: Any) -> Any:
+        mp = _unwrap_draft(m)
+        for idx, pair in enumerate(mp.entries):
+            if _eq(rt, pair[0], k):
+                mp.entries.pop(idx)
+                return _some(pair[1])
+        return _NONE
+
+    @staticmethod
+    def map_pop_entry(rt: _RilRuntime, m: Any) -> Any:
+        mp = _unwrap_draft(m)
+        if not mp.entries:
+            return _NONE
+        pair = mp.entries.pop()
+        return _some(_RilTup([pair[0], pair[1]]))
+
+    @staticmethod
+    def map_contains(rt: _RilRuntime, m: Any, k: Any) -> bool:
+        mp = _unwrap_draft(m)
+        return any(_eq(rt, pair[0], k) for pair in mp.entries)
+
+    @staticmethod
+    def map_keys(rt: _RilRuntime, m: Any) -> _RilArr:
+        return _RilArr([pair[0] for pair in _unwrap_draft(m).entries])
+
+    @staticmethod
+    def map_entries(rt: _RilRuntime, m: Any) -> _RilArr:
+        return _RilArr([_RilTup([pair[0], pair[1]]) for pair in _unwrap_draft(m).entries])
+
+    @staticmethod
+    def load(rt: _RilRuntime, target: Any, key: Any) -> Any:
+        t = _unwrap_draft(target)
+        tt = type(t)
+        if tt is _RilArr:
+            if type(key) is int and 0 <= key < len(t.items):
+                return t.items[key]
+            rt.raise_panic("array index out of bounds")
+            return _UNIT
+        if tt is _RilTup:
+            return t.items[key]
+        if tt is _RilRec:
+            return t.fields[key]
+        if tt is _RilSum:
+            return t.payloads[key]
+        if tt is _RilBytes:
+            if type(key) is int and 0 <= key < len(t.v):
+                return t.v[key]
+            rt.raise_panic("bytes index out of bounds")
+            return 0
+        if tt is _RilStr:
+            if type(key) is int and 0 <= key < len(t.v):
+                return _RilStr(t.v[key])
+            rt.raise_panic("string index out of bounds")
+            return _RilStr("")
+        if tt is _RilMap:
+            for k, v in t.entries:
+                if _eq(rt, k, key):
+                    return v
+            rt.raise_panic("missing map key")
+            return _UNIT
+        rt.raise_panic(f"load on unsupported target {type(t).__name__} key={type(key).__name__}")
+        return _UNIT
+
+    @staticmethod
+    def safe_load(rt: _RilRuntime, target: Any, key: Any) -> Any:
+        t = _unwrap_draft(target)
+        tt = type(t)
+        if tt is _RilArr:
+            return _some(t.items[key]) if (type(key) is int and 0 <= key < len(t.items)) else _NONE
+        if tt is _RilBytes:
+            return _some(t.v[key]) if (type(key) is int and 0 <= key < len(t.v)) else _NONE
+        if tt is _RilStr:
+            return _some(_RilStr(t.v[key])) if (type(key) is int and 0 <= key < len(t.v)) else _NONE
+        if tt is _RilMap:
+            for k, v in t.entries:
+                if _eq(rt, k, key):
+                    return _some(v)
+            return _NONE
+        return _NONE
+
+    @staticmethod
+    def store(rt: _RilRuntime, target: Any, key: Any, val: Any) -> Any:
+        t = _unwrap_draft(target)
+        tt = type(t)
+        if tt is _RilArr:
+            if type(key) is int and 0 <= key < len(t.items):
+                t.items[key] = val
+                return _UNIT
+            rt.raise_panic("array index out of bounds")
+            return _UNIT
+        if tt is _RilRec:
+            t.fields[key] = val
+            return _UNIT
+        if tt is _RilTup:
+            t.items[key] = val
+            return _UNIT
+        if tt is _RilSum:
+            t.payloads[key] = val
+            return _UNIT
+        if tt is _RilMap:
+            for pair in t.entries:
+                if _eq(rt, pair[0], key):
+                    pair[1] = val
+                    return _UNIT
+            t.entries.append([key, val])
+            return _UNIT
+        rt.raise_panic("store on unsupported target")
+        return _UNIT
+
+    @staticmethod
+    def iter_at(rt: _RilRuntime, target: Any, pos: int) -> Any:
+        t = _unwrap_draft(target)
+        tt = type(t)
+        if tt is _RilArr:
+            return t.items[pos]
+        if tt is _RilBytes:
+            return t.v[pos]
+        if tt is _RilStr:
+            return _RilStr(t.v[pos])
+        if tt is _RilMap:
+            pair = t.entries[pos]
+            return _RilTup([pair[0], pair[1]])
+        rt.raise_panic("iter_at on unsupported collection")
+        return _UNIT
+
+    @staticmethod
+    def map_key_at(rt: _RilRuntime, target: Any, pos: int) -> Any:
+        return _unwrap_draft(target).entries[pos][0]
+
+    @staticmethod
+    def slice(rt: _RilRuntime, target: Any, lo: int, hi: int, inclusive: bool, safe: bool) -> Any:
+        t = _unwrap_draft(target)
+        end = hi + 1 if inclusive else hi
+        tt = type(t)
+        n = len(t.items) if tt is _RilArr else len(t.v)
+        if lo < 0 or end < lo or end > n:
+            if safe:
+                return _NONE
+            rt.raise_panic("slice out of bounds")
+            return _UNIT
+        if tt is _RilArr:
+            res: Any = _RilArr(list(t.items[lo:end]))
+        elif tt is _RilBytes:
+            res = _RilBytes(t.v[lo:end])
+        else:
+            res = _RilStr(t.v[lo:end])
+        return _some(res) if safe else res
+
+    @staticmethod
+    def safe_member(rt: _RilRuntime, target: Any, key: Any) -> Any:
+        return _Ops.safe_load(rt, target, key)
+
+    @staticmethod
+    def closure(rt: _RilRuntime, fn: Any, arity: int, env: Any) -> _RilClo:
+        return _RilClo(fn, int(arity), env)
+
+    @staticmethod
+    def closure_address(rt: _RilRuntime, clo: Any, arity: int) -> Any:
+        return _unwrap_draft(clo).fn
+
+    @staticmethod
+    def closure_environment(rt: _RilRuntime, clo: Any) -> Any:
+        return _unwrap_draft(clo).env
+
+    @staticmethod
+    def handler_push_fn(rt: _RilRuntime, op_id: int, clo: Any) -> Any:
+        rt.fiber.handler_stack.append(("fn", int(op_id), clo))
+        return _UNIT
+
+    @staticmethod
+    def handler_push_fn_frame(rt: _RilRuntime, entries: Any) -> Any:
+        # entries is a flat RilArr [op_id_0, kind_0, clo_0, ...] (stride 3)
+        raw = _unwrap_draft(entries).items
+        pairs = [(int(raw[i]), raw[i + 2]) for i in range(0, len(raw) - 2, 3)]
+        rt.fiber.handler_stack.append(("fn_frame", pairs))
+        return _UNIT
+
+    @staticmethod
+    def handler_pop(rt: _RilRuntime) -> Any:
+        if rt.fiber.handler_stack:
+            rt.fiber.handler_stack.pop()
+        return _UNIT
+
+    @staticmethod
+    def handler_enter_fn(rt: _RilRuntime, op_id: int) -> Any:
+        stack = rt.fiber.handler_stack
+        for idx in range(len(stack) - 1, -1, -1):
+            entry = stack[idx]
+            if entry[0] == "fn" and entry[1] == op_id:
+                detached = stack[idx:]
+                del stack[idx:]
+                rt.fiber.active_fn_handlers.append(detached)
+                return entry[2]
+            if entry[0] == "fn_frame":
+                for pid, clo in entry[1]:
+                    if pid == op_id:
+                        detached = stack[idx:]
+                        del stack[idx:]
+                        rt.fiber.active_fn_handlers.append(detached)
+                        return clo
+        rt.raise_panic(f"unhandled effect op {op_id}")
+        return _UNIT
+
+    @staticmethod
+    def handler_leave_fn(rt: _RilRuntime) -> Any:
+        if rt.fiber.active_fn_handlers:
+            rt.fiber.handler_stack.extend(rt.fiber.active_fn_handlers.pop())
+        return _UNIT
+
+    @staticmethod
+    def ffi_same_handle(rt: _RilRuntime, a: Any, b: Any) -> bool:
+        return _unwrap_draft(a) is _unwrap_draft(b)
+
+    # Host OS operations
+    @staticmethod
+    def time_now_ms(rt: _RilRuntime) -> int:
+        return int(time.time() * 1000)
+
+    @staticmethod
+    def time_now_ns(rt: _RilRuntime) -> int:
+        return time.monotonic_ns() - rt._t0_ns
+
+    @staticmethod
+    def time_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
+        if ms > 0:
+            time.sleep(ms / 1000.0)
+        return _UNIT
+
+    @staticmethod
+    def print(rt: _RilRuntime, val: Any) -> Any:
+        sys.stdout.write(_text(rt, val).v)
+        sys.stdout.flush()
+        return _UNIT
+
+    @staticmethod
+    def eprint(rt: _RilRuntime, val: Any) -> Any:
+        sys.stderr.write(_text(rt, val).v)
+        sys.stderr.flush()
+        return _UNIT
+
+    @staticmethod
+    def read_stdin_bytes(rt: _RilRuntime) -> _RilBytes:
+        return _RilBytes(sys.stdin.buffer.read())
+
+    @staticmethod
+    def read_stdin_line(rt: _RilRuntime) -> Any:
+        line = sys.stdin.readline()
+        if line == "":
+            return _NONE
+        return _some(_RilStr(line.rstrip("\r\n")))
+
+    @staticmethod
+    def read_stdin_exact(rt: _RilRuntime, n: int) -> Any:
+        data = sys.stdin.buffer.read(max(0, n))
+        if len(data) < n:
+            return _err(_RilStr("unexpected EOF"))
+        return _ok(_RilBytes(data))
+
+    @staticmethod
+    def env_args(rt: _RilRuntime) -> _RilArr:
+        return _RilArr([_RilStr(a) for a in sys.argv])
+
+    @staticmethod
+    def env_var(rt: _RilRuntime, name: Any) -> Any:
+        v = os.environ.get(_unwrap_draft(name).v)
+        return _some(_RilStr(v)) if v is not None else _NONE
+
+    @staticmethod
+    def env_vars(rt: _RilRuntime) -> _RilMap:
+        return _RilMap([[_RilStr(k), _RilStr(v)] for k, v in os.environ.items()])
+
+    @staticmethod
+    def env_current_dir(rt: _RilRuntime) -> Any:
+        try:
+            return _ok(_RilStr(os.getcwd()))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_read_bytes(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            return _ok(_RilBytes(pathlib.Path(_unwrap_draft(path).v).read_bytes()))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_write_bytes(rt: _RilRuntime, path: Any, data: Any) -> Any:
+        try:
+            pathlib.Path(_unwrap_draft(path).v).write_bytes(_unwrap_draft(data).v)
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_read_dir(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            names = sorted(os.listdir(_unwrap_draft(path).v))
+            return _ok(_RilArr([_RilStr(n) for n in names]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_metadata(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            st = os.stat(_unwrap_draft(path).v)
+            is_dir = os.path.isdir(_unwrap_draft(path).v)
+            is_file = os.path.isfile(_unwrap_draft(path).v)
+            return _ok(_RilTup([is_file, is_dir, int(st.st_size)]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_canonicalize(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            return _ok(_RilStr(str(pathlib.Path(_unwrap_draft(path).v).resolve(strict=True))))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_create_dir_all(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            os.makedirs(_unwrap_draft(path).v, exist_ok=True)
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_remove_file(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            os.remove(_unwrap_draft(path).v)
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_remove_dir_all(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            shutil.rmtree(_unwrap_draft(path).v)
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_rename(rt: _RilRuntime, src: Any, dst: Any) -> Any:
+        try:
+            os.replace(_unwrap_draft(src).v, _unwrap_draft(dst).v)
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_make_temp_dir(rt: _RilRuntime, prefix: Any) -> Any:
+        try:
+            return _ok(_RilStr(tempfile.mkdtemp(prefix=_unwrap_draft(prefix).v)))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def proc_run(rt: _RilRuntime, prog: Any, args: Any, cwd: Any, env: Any, clear_env: bool, stdin_val: Any, timeout_ms: Any) -> Any:
+        try:
+            cmd = [_unwrap_draft(prog).v] + [_unwrap_draft(a).v for a in _unwrap_draft(args).items]
+            cwd_s = _unwrap_draft(cwd.payloads[0]).v if isinstance(cwd, _RilSum) and cwd.tag_id == 1 else None
+            env_dict = {} if clear_env else dict(os.environ)
+            for k, v in _unwrap_draft(env).entries:
+                env_dict[_unwrap_draft(k).v] = _unwrap_draft(v).v
+            in_bytes = _unwrap_draft(stdin_val.payloads[0]).v if isinstance(stdin_val, _RilSum) and stdin_val.tag_id == 1 else None
+            timeout = (timeout_ms.payloads[0] / 1000.0) if isinstance(timeout_ms, _RilSum) and timeout_ms.tag_id == 1 else None
+            res = subprocess.run(cmd, cwd=cwd_s, env=env_dict, input=in_bytes, capture_output=True, timeout=timeout)
+            return _ok(_RilTup([int(res.returncode), _RilBytes(res.stdout), _RilBytes(res.stderr)]))
+        except Exception as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def proc_exit(rt: _RilRuntime, code: int) -> Any:
+        sys.exit(int(code))
+
+    @staticmethod
+    def proc_spawn(rt: _RilRuntime, prog: Any, args: Any, cwd: Any, env: Any, clear_env: bool, stdin_val: Any) -> Any:
+        try:
+            cmd = [_unwrap_draft(prog).v] + [_unwrap_draft(a).v for a in _unwrap_draft(args).items]
+            cwd_s = _unwrap_draft(cwd.payloads[0]).v if isinstance(cwd, _RilSum) and cwd.tag_id == 1 else None
+            env_dict = {} if clear_env else dict(os.environ)
+            for k, v in _unwrap_draft(env).entries:
+                env_dict[_unwrap_draft(k).v] = _unwrap_draft(v).v
+            p = subprocess.Popen(cmd, cwd=cwd_s, env=env_dict, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            pid = rt._next_proc_id
+            rt._next_proc_id += 1
+            rt._proc_table[pid] = p
+            return _ok(pid)
+        except Exception as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def proc_wait(rt: _RilRuntime, handle: int, timeout_ms: Any) -> Any:
+        p = rt._proc_table.pop(int(handle), None)
+        if p is None:
+            return _err(_RilStr("invalid process handle"))
+        try:
+            timeout = (timeout_ms.payloads[0] / 1000.0) if isinstance(timeout_ms, _RilSum) and timeout_ms.tag_id == 1 else None
+            out, err = p.communicate(timeout=timeout)
+            return _ok(_RilTup([int(p.returncode or 0), _RilBytes(out or b""), _RilBytes(err or b"")]))
+        except Exception as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def proc_try_wait(rt: _RilRuntime, handle: int) -> Any:
+        p = rt._proc_table.get(int(handle))
+        if p is None:
+            return _err(_RilStr("invalid process handle"))
+        code = p.poll()
+        if code is None:
+            return _ok(_NONE)
+        rt._proc_table.pop(int(handle), None)
+        out, err = p.communicate()
+        return _ok(_some(_RilTup([int(code), _RilBytes(out or b""), _RilBytes(err or b"")])))
+
+    @staticmethod
+    def proc_kill(rt: _RilRuntime, handle: int) -> Any:
+        p = rt._proc_table.get(int(handle))
+        if p is None:
+            return _err(_RilStr("invalid process handle"))
+        try:
+            p.kill()
+            return _ok(_UNIT)
+        except Exception as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def _alloc_net_id(rt: _RilRuntime) -> int:
+        nid = rt._next_net_id
+        rt._next_net_id += 1
+        return nid
+
+    @staticmethod
+    def net_dns_resolve(rt: _RilRuntime, host: Any) -> Any:
+        try:
+            infos = socket.getaddrinfo(_unwrap_draft(host).v, None)
+            seen: list[str] = []
+            for info in infos:
+                ip = str(info[4][0])
+                if ip not in seen:
+                    seen.append(ip)
+            return _ok(_RilArr([_RilStr(ip) for ip in seen]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_tcp_connect(rt: _RilRuntime, host: Any, port: int) -> Any:
+        try:
+            s = socket.create_connection((_unwrap_draft(host).v, int(port)))
+            sid = _Ops._alloc_net_id(rt)
+            rt._net_tcp_streams[sid] = s
+            return _ok(sid)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_tcp_listen(rt: _RilRuntime, host: Any, port: int) -> Any:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((_unwrap_draft(host).v, int(port)))
+            s.listen(128)
+            lid = _Ops._alloc_net_id(rt)
+            rt._net_tcp_listeners[lid] = s
+            return _ok(lid)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_tcp_accept(rt: _RilRuntime, lid: int) -> Any:
+        listener = rt._net_tcp_listeners.get(int(lid))
+        if listener is None:
+            return _err(_RilStr("tcp listener closed"))
+        try:
+            conn, addr = listener.accept()
+            sid = _Ops._alloc_net_id(rt)
+            rt._net_tcp_streams[sid] = conn
+            return _ok(_RilTup([sid, _RilStr(str(addr[0])), int(addr[1])]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_tcp_read(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
+        s = rt._net_tcp_streams.get(int(sid))
+        if s is None:
+            return _err(_RilStr("tcp stream closed"))
+        try:
+            return _ok(_RilBytes(s.recv(max(0, int(max_bytes)))))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_tcp_write(rt: _RilRuntime, sid: int, data: Any) -> Any:
+        s = rt._net_tcp_streams.get(int(sid))
+        if s is None:
+            return _err(_RilStr("tcp stream closed"))
+        try:
+            n = s.send(_unwrap_draft(data).v)
+            return _ok(int(n))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_tcp_close(rt: _RilRuntime, sid: int) -> Any:
+        s = rt._net_tcp_streams.pop(int(sid), None)
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+        return _UNIT
+
+    @staticmethod
+    def net_tcp_listener_close(rt: _RilRuntime, lid: int) -> Any:
+        s = rt._net_tcp_listeners.pop(int(lid), None)
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+        return _UNIT
+
+    @staticmethod
+    def net_tcp_local_addr(rt: _RilRuntime, lid: int) -> Any:
+        s = rt._net_tcp_listeners.get(int(lid))
+        if s is None:
+            return _err(_RilStr("tcp listener closed"))
+        try:
+            addr = s.getsockname()
+            return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_udp_bind(rt: _RilRuntime, host: Any, port: int) -> Any:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind((_unwrap_draft(host).v, int(port)))
+            sid = _Ops._alloc_net_id(rt)
+            rt._net_udp_sockets[sid] = s
+            return _ok(sid)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_udp_send_to(rt: _RilRuntime, sid: int, data: Any, host: Any, port: int) -> Any:
+        s = rt._net_udp_sockets.get(int(sid))
+        if s is None:
+            return _err(_RilStr("udp socket closed"))
+        try:
+            n = s.sendto(_unwrap_draft(data).v, (_unwrap_draft(host).v, int(port)))
+            return _ok(int(n))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_udp_recv_from(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
+        s = rt._net_udp_sockets.get(int(sid))
+        if s is None:
+            return _err(_RilStr("udp socket closed"))
+        try:
+            payload, addr = s.recvfrom(max(0, int(max_bytes)))
+            return _ok(_RilTup([_RilBytes(payload), _RilStr(str(addr[0])), int(addr[1])]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def net_udp_close(rt: _RilRuntime, sid: int) -> Any:
+        s = rt._net_udp_sockets.pop(int(sid), None)
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+        return _UNIT
+
+    @staticmethod
+    def net_udp_local_addr(rt: _RilRuntime, sid: int) -> Any:
+        s = rt._net_udp_sockets.get(int(sid))
+        if s is None:
+            return _err(_RilStr("udp socket closed"))
+        try:
+            addr = s.getsockname()
+            return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+
+# ---------------- Plain Generator Trampoline + Async Driver ----------------
+
+
+def _find_fn_handler(fiber: _FiberState, op_id: int) -> Any:
+    for idx in range(len(fiber.handler_stack) - 1, -1, -1):
+        entry = fiber.handler_stack[idx]
+        if entry[0] == "fn" and entry[1] == op_id:
+            return (idx, entry[2])
+        if entry[0] == "fn_frame":
+            for pid, clo in entry[1]:
+                if pid == op_id:
+                    return (idx, clo)
+    return None
+
+
+def _find_ctl_handler(fiber: _FiberState, op_id: int) -> Any:
+    for idx in range(len(fiber.handler_stack) - 1, -1, -1):
+        entry = fiber.handler_stack[idx]
+        if entry[0] == "ctl":
+            for pid, arm_kind, clo in entry[1]:
+                if pid == op_id:
+                    return (idx, arm_kind, clo, entry[2])
+    return None
+
+
+class _Frame:
+    __slots__ = ("gen", "cleanup", "saved_handlers", "ctl_marker")
+
+    def __init__(self, gen: Any, cleanup: bool = False, saved_handlers: Any = None, ctl_marker: int = -1) -> None:
+        self.gen = gen
+        self.cleanup = cleanup
+        self.saved_handlers = saved_handlers
+        self.ctl_marker = ctl_marker
+
+
+def _step_trampoline(rt: _RilRuntime, frames: list[_Frame], pending_send: Any, allow_async: bool) -> tuple[bool, Any]:
+    fiber = rt.fiber
+    send_val = pending_send
+    while frames:
+        top = frames[-1]
+        try:
+            cmd = top.gen.send(send_val)
+        except StopIteration as stop:
+            val = stop.value
+            frames.pop()
+            if top.saved_handlers is not None:
+                fiber.handler_stack.extend(top.saved_handlers)
+            if top.ctl_marker >= 0 and len(fiber.handler_stack) > top.ctl_marker:
+                del fiber.handler_stack[top.ctl_marker :]
+            u = fiber.unwind_state != _UNWIND_NONE
+            if top.cleanup:
+                rt.leave_cleanup()
+            if not frames:
+                return (True, val)
+            send_val = (u, val)
+            continue
+
+        op = cmd[0]
+        if op == _OP_CALL:
+            _, fn, env, args, cleanup = cmd
+            if cleanup:
+                rt.enter_cleanup()
+            gen = fn(rt, env, *args)
+            frames.append(_Frame(gen, cleanup=cleanup))
+            send_val = None
+        elif op == _OP_CALL_FN_HANDLER:
+            _, op_id, args, cleanup = cmd
+            found = _find_fn_handler(fiber, int(op_id))
+            if found is None:
+                rt.raise_panic(f"unhandled effect op {op_id}")
+                send_val = (True, _UNIT)
+                continue
+            h_idx, clo = found
+            saved = fiber.handler_stack[h_idx:]
+            del fiber.handler_stack[h_idx:]
+            if cleanup:
+                rt.enter_cleanup()
+            gen = clo.fn(rt, clo.env, *args)
+            frames.append(_Frame(gen, cleanup=cleanup, saved_handlers=saved))
+            send_val = None
+        elif op == _OP_WITH_CTL:
+            _, entries_val, body_clo, cleanup = cmd
+            raw = _unwrap_draft(entries_val).items
+            arms = []
+            for i in range(0, len(raw) - 2, 3):
+                kind_raw = raw[i + 1]
+                arm_kind = (1 if kind_raw else 0) if type(kind_raw) is bool else int(kind_raw)
+                arms.append((int(raw[i]), arm_kind, raw[i + 2]))
+            if cleanup:
+                rt.enter_cleanup()
+            marker = len(fiber.handler_stack)
+            base_frame_idx = len(frames)
+            fiber.handler_stack.append(("ctl", arms, base_frame_idx))
+            gen = body_clo.fn(rt, body_clo.env)
+            frames.append(_Frame(gen, cleanup=cleanup, ctl_marker=marker))
+            send_val = None
+        elif op == _OP_PERFORM_CTL:
+            _, op_id, args, packed, cleanup = cmd
+            found = _find_ctl_handler(fiber, int(op_id))
+            if found is None:
+                rt.raise_panic(f"unhandled ctl op {op_id}")
+                send_val = (True, _UNIT)
+                continue
+            h_idx, arm_kind, h_clo, base_frame_idx = found
+            packed_args = args[0] if packed else (_UNIT if not args else _RilTup(list(args)))
+            if arm_kind in (2, 4, 5, 6):
+                saved = fiber.handler_stack[h_idx:]
+                del fiber.handler_stack[h_idx:]
+                if arm_kind == 4:
+                    gen = h_clo.fn(rt, h_clo.env, _UNIT)
+                elif arm_kind == 5:
+                    gen = h_clo.fn(rt, h_clo.env, args[0], _UNIT)
+                elif arm_kind == 6:
+                    gen = h_clo.fn(rt, h_clo.env, args[0], args[1], _UNIT)
+                else:
+                    gen = h_clo.fn(rt, h_clo.env, packed_args, _UNIT)
+                frames.append(_Frame(gen, cleanup=cleanup, saved_handlers=saved))
+                send_val = None
+            else:
+                captured_frames = frames[base_frame_idx:]
+                del frames[base_frame_idx:]
+                captured_handlers = fiber.handler_stack[h_idx:]
+                del fiber.handler_stack[h_idx:]
+                if arm_kind == 3:
+                    # Direct abort arm: unwind captured frames LIFO then run handler
+                    saved_st = (fiber.unwind_state, fiber.panic_msg)
+                    fiber.unwind_state = _UNWIND_PANIC
+                    fiber.panic_msg = "__ril_ctl_unwind__"
+                    for uf in captured_frames:
+                        uf.ctl_marker = -1
+                    _step_trampoline(rt, list(captured_frames), (True, _UNIT), False)
+                    fiber.unwind_state, fiber.panic_msg = saved_st
+                    gen = h_clo.fn(rt, h_clo.env, packed_args, _UNIT)
+                    frames.append(_Frame(gen, cleanup=cleanup))
+                else:
+                    k = _RilCont(captured_frames, captured_handlers)
+                    gen = h_clo.fn(rt, h_clo.env, packed_args, k)
+                    frames.append(_Frame(gen, cleanup=cleanup))
+                send_val = None
+        elif op == _OP_RESUME_CTL:
+            _, k, val, cleanup = cmd
+            if not isinstance(k, _RilCont) or k.used:
+                rt.raise_panic("continuation already consumed")
+                send_val = (True, _UNIT)
+                continue
+            k.used = True
+            # Re-install captured handlers and frames on top of current stack
+            new_base = len(frames)
+            for h in k.handlers:
+                if h[0] == "ctl":
+                    fiber.handler_stack.append(("ctl", h[1], new_base))
+                else:
+                    fiber.handler_stack.append(h)
+            frames.extend(k.frames)
+            send_val = (False, val)
+        elif op == _OP_ABORT_CTL:
+            _, k, cleanup = cmd
+            if not isinstance(k, _RilCont) or k.used:
+                rt.raise_panic("continuation already consumed")
+                send_val = (True, _UNIT)
+                continue
+            k.used = True
+            # Unwind captured frames in LIFO order by delivering unwind signal to trigger `defer`
+            saved_st = (fiber.unwind_state, fiber.panic_msg)
+            fiber.unwind_state = _UNWIND_PANIC
+            fiber.panic_msg = "__ril_ctl_unwind__"
+            unwind_frames = list(k.frames)
+            for uf in unwind_frames:
+                uf.ctl_marker = -1
+            # Run captured frames under unwind signal so every armed defer executes LIFO
+            _step_trampoline(rt, unwind_frames, (True, _UNIT), False)
+            fiber.unwind_state, fiber.panic_msg = saved_st
+            send_val = (False, _UNIT)
+        elif op == _OP_FOREIGN:
+            _, invoke_fn, args, cleanup = cmd
+            if cleanup:
+                rt.enter_cleanup()
+            res = invoke_fn(rt, *args)
+            if _py_inspect.isawaitable(res):
+                if not allow_async:
+                    if cleanup:
+                        rt.leave_cleanup()
+                    raise RilAbortError("cannot await async FFI call from synchronous context")
+                return (False, (res, cleanup))
+            u = fiber.unwind_state != _UNWIND_NONE
+            if cleanup:
+                rt.leave_cleanup()
+            send_val = (u, res)
+        else:
+            raise RilAbortError(f"unknown trampoline op {op}")
+    return (True, _UNIT)
+
+
+def _run_sync(rt: _RilRuntime, fn: Any, env: Any, args: list[Any]) -> Any:
+    fiber = _FiberState()
+    prev = rt.set_fiber(fiber)
+    try:
+        frames = [_Frame(fn(rt, env, *args))]
+        done, val = _step_trampoline(rt, frames, None, False)
+        if not done:
+            raise RilAbortError("unexpected async suspension in sync runner")
+        if fiber.unwind_state == _UNWIND_PANIC:
+            raise RilAbortError(f"[RT_PANIC] {fiber.panic_msg or 'panic'}")
+        return val
+    finally:
+        rt.set_fiber(prev)
+
+
+async def _run_async(rt: _RilRuntime, fn: Any, env: Any, args: list[Any], finish_entry: bool = False) -> Any:
+    fiber = _FiberState()
+    frames = [_Frame(fn(rt, env, *args))]
+    pending_send: Any = None
+    while True:
+        prev = rt.set_fiber(fiber)
+        try:
+            done, payload = _step_trampoline(rt, frames, pending_send, True)
+            if done:
+                if finish_entry:
+                    return _Ops.finish(rt, payload)
+                if fiber.unwind_state == _UNWIND_PANIC:
+                    raise RilAbortError(f"[RT_PANIC] {fiber.panic_msg or 'panic'}")
+                return payload
+        finally:
+            rt.set_fiber(prev)
+        awaitable, cleanup = payload
+        val = await awaitable
+        prev = rt.set_fiber(fiber)
+        try:
+            u = fiber.unwind_state != _UNWIND_NONE
+            if cleanup:
+                rt.leave_cleanup()
+            pending_send = (u, val)
+        finally:
+            rt.set_fiber(prev)
+
+
+# ---------------- FFI Marshaling, Validation & Companion Loading ----------------
+
+
+def _load_ffi_module(kind: str, spec: str, base_file: str) -> Any:
+    if kind == "import":
+        return importlib.import_module(spec)
+    path = pathlib.Path(base_file).resolve().parent / spec
+    mod_name = f"_ril_ffi_{abs(hash(str(path)))}"
+    loader_spec = importlib.util.spec_from_file_location(mod_name, str(path))
+    if loader_spec is None or loader_spec.loader is None:
+        raise ImportError(f"cannot load companion FFI module {path}")
+    mod = importlib.util.module_from_spec(loader_spec)
+    loader_spec.loader.exec_module(mod)
+    return mod
+
+
+def _marshal_to_py(rt: _RilRuntime, val: Any, schema: dict[str, Any], mode: str) -> Any:
+    v = _unwrap_draft(val)
+    k = schema["kind"]
+    if k == "unit":
+        return None
+    if k == "bool":
+        return bool(v)
+    if k == "int":
+        return int(v)
+    if k == "f64":
+        return float(v)
+    if k == "str":
+        return v.v
+    if k == "bytes":
+        # Zero-copy immutable Python `bytes`!
+        return v.v
+    if k in ("handle", "opaque", "any"):
+        return v
+    if k == "option":
+        if schema["flatten_null"]:
+            if isinstance(v, _RilUnitTag) and v.tag_id == 0:
+                return None
+            return _marshal_to_py(rt, v.payloads[0], schema["inner"], mode)
+        if isinstance(v, _RilUnitTag) and v.tag_id == 0:
+            return {"tag": "None"}
+        return {"tag": "Some", "value": _marshal_to_py(rt, v.payloads[0], schema["inner"], mode)}
+    if k == "result":
+        if v.tag_id == 2:
+            return {"tag": "Ok", "value": _marshal_to_py(rt, v.payloads[0], schema["ok"], mode)}
+        return {"tag": "Err", "value": _marshal_to_py(rt, v.payloads[0], schema["err"], mode)}
+    if k == "array":
+        items = [_marshal_to_py(rt, el, schema["elem"], schema["elem_mode"]) for el in v.items]
+        return items if mode == "mut" else tuple(items)
+    if k == "tuple":
+        return tuple(_marshal_to_py(rt, el, es, "plain") for el, es in zip(v.items, schema["elems"]))
+    if k == "map":
+        return {_marshal_to_py(rt, mk, schema["key"], "plain"): _marshal_to_py(rt, mv, schema["val"], schema["val_mode"]) for mk, mv in v.entries}
+    if k == "record":
+        return {f["name"]: _marshal_to_py(rt, fv, f["schema"], f["mode"]) for f, fv in zip(schema["fields"], v.fields)}
+    if k == "sum":
+        for var in schema["variants"]:
+            if (isinstance(v, _RilUnitTag) and v.tag_id == var["tag_id"]) or (isinstance(v, _RilSum) and v.tag_id == var["tag_id"]):
+                if not var["payloads"]:
+                    return var["tag"]
+                if len(var["payloads"]) == 1:
+                    return {"tag": var["tag"], "value": _marshal_to_py(rt, v.payloads[0], var["payloads"][0], "plain")}
+                return {"tag": var["tag"], "value": tuple(_marshal_to_py(rt, p, ps, "plain") for p, ps in zip(v.payloads, var["payloads"]))}
+        raise RilBoundaryError("invalid sum variant")
+    if k == "lit_union":
+        return v.v if isinstance(v, _RilStr) else v
+    if k == "callable":
+        clo = v
+        is_async = schema["is_async"]
+        p_specs = schema["params"]
+        res_spec = schema["result"]
+
+        if is_async:
+            async def _async_cb(*py_args: Any) -> Any:
+                ril_args = [_marshal_from_py(rt, a, ps["schema"]) for a, ps in zip(py_args, p_specs)]
+                out = await _run_async(rt, clo.fn, clo.env, ril_args)
+                return _marshal_to_py(rt, out, res_spec, "plain")
+            return _async_cb
+
+        def _sync_cb(*py_args: Any) -> Any:
+            ril_args = [_marshal_from_py(rt, a, ps["schema"]) for a, ps in zip(py_args, p_specs)]
+            out = _run_sync(rt, clo.fn, clo.env, ril_args)
+            return _marshal_to_py(rt, out, res_spec, "plain")
+        return _sync_cb
+    return v
+
+
+def _marshal_from_py(rt: _RilRuntime, raw: Any, schema: dict[str, Any]) -> Any:
+    k = schema["kind"]
+    if k == "unit":
+        if raw is not None:
+            raise RilBoundaryError(f"expected None for (), got {type(raw).__name__}")
+        return _UNIT
+    if k == "bool":
+        if type(raw) is not bool:
+            raise RilBoundaryError(f"expected bool, got {type(raw).__name__}")
+        return raw
+    if k == "int":
+        # CRITICAL: reject bool (`isinstance(True, int)` is True in Python!)
+        if type(raw) is not int:
+            raise RilBoundaryError(f"expected int (not bool), got {type(raw).__name__}")
+        lo = schema["min"]
+        hi = schema["max"]
+        if lo is not None and raw < lo:
+            raise RilBoundaryError(f"int {raw} below minimum {lo}")
+        if hi is not None and raw > hi:
+            raise RilBoundaryError(f"int {raw} above maximum {hi}")
+        return raw
+    if k == "f64":
+        if type(raw) is float:
+            fv = raw
+        elif type(raw) is int:
+            fv = float(raw)
+        else:
+            raise RilBoundaryError(f"expected float, got {type(raw).__name__}")
+        if schema["finite"] and (math.isnan(fv) or math.isinf(fv)):
+            raise RilBoundaryError("expected finite f64")
+        if schema["non_nan"] and math.isnan(fv):
+            raise RilBoundaryError("expected non-NaN f64")
+        if schema["min"] is not None and fv < schema["min"]:
+            raise RilBoundaryError(f"f64 {fv} below minimum {schema['min']}")
+        if schema["max"] is not None and fv > schema["max"]:
+            raise RilBoundaryError(f"f64 {fv} above maximum {schema['max']}")
+        return fv
+    if k == "str":
+        if type(raw) is not str:
+            raise RilBoundaryError(f"expected str, got {type(raw).__name__}")
+        if not _validate_str_utf8(raw):
+            raise RilBoundaryError("str contains invalid UTF-8 lone surrogate")
+        return _RilStr(raw)
+    if k == "bytes":
+        if type(raw) is bytes:
+            # Zero-copy immutable `bytes`!
+            return _RilBytes(raw)
+        if type(raw) is memoryview:
+            # Zero-copy ONLY when backing object is immutable `bytes` covering exact slice
+            if type(raw.obj) is bytes and raw.c_contiguous and raw.itemsize == 1 and raw.nbytes == len(raw.obj):
+                return _RilBytes(raw.obj)
+            return _RilBytes(bytes(raw))
+        if isinstance(raw, bytearray):
+            return _RilBytes(bytes(raw))
+        raise RilBoundaryError(f"expected bytes or memoryview, got {type(raw).__name__}")
+    if k in ("handle", "opaque", "any"):
+        return raw
+    if k == "option":
+        if schema["flatten_null"]:
+            if raw is None:
+                return _NONE
+            return _some(_marshal_from_py(rt, raw, schema["inner"]))
+        if isinstance(raw, dict):
+            tag = raw.get("tag")
+            if tag == "None":
+                return _NONE
+            if tag == "Some" and "value" in raw:
+                return _some(_marshal_from_py(rt, raw["value"], schema["inner"]))
+        raise RilBoundaryError("expected Option value")
+    if k == "result":
+        if schema["is_ffi_error"]:
+            return _ok(_marshal_from_py(rt, raw, schema["ok"]))
+        if isinstance(raw, dict) and raw.get("tag") in ("Ok", "Err"):
+            if raw["tag"] == "Ok":
+                return _ok(_marshal_from_py(rt, raw["value"], schema["ok"]))
+            return _err(_marshal_from_py(rt, raw["value"], schema["err"]))
+        raise RilBoundaryError("expected Result dict")
+    if k == "array":
+        if not isinstance(raw, (list, tuple)):
+            raise RilBoundaryError(f"expected sequence, got {type(raw).__name__}")
+        flen = schema["fixed_len"]
+        if flen is not None and len(raw) != flen:
+            raise RilBoundaryError(f"expected array of length {flen}, got {len(raw)}")
+        return _RilArr([_marshal_from_py(rt, el, schema["elem"]) for el in raw])
+    if k == "tuple":
+        if not isinstance(raw, (list, tuple)) or len(raw) != len(schema["elems"]):
+            raise RilBoundaryError("tuple length mismatch")
+        return _RilTup([_marshal_from_py(rt, el, es) for el, es in zip(raw, schema["elems"])])
+    if k == "map":
+        if not isinstance(raw, dict):
+            raise RilBoundaryError(f"expected dict, got {type(raw).__name__}")
+        entries = [[_marshal_from_py(rt, mk, schema["key"]), _marshal_from_py(rt, mv, schema["val"])] for mk, mv in raw.items()]
+        return _RilMap(entries)
+    if k == "record":
+        if not isinstance(raw, dict):
+            raise RilBoundaryError(f"expected dict for record, got {type(raw).__name__}")
+        fields = []
+        for f in schema["fields"]:
+            if f["name"] not in raw:
+                raise RilBoundaryError(f"missing record field {f['name']!r}")
+            fields.append(_marshal_from_py(rt, raw[f["name"]], f["schema"]))
+        return _RilRec(schema["shape_id"], fields)
+    if k == "sum":
+        if type(raw) is str:
+            for var in schema["variants"]:
+                if var["tag"] == raw and not var["payloads"]:
+                    return _unit_tag(var["tag_id"])
+            raise RilBoundaryError(f"unknown sum tag {raw!r}")
+        if isinstance(raw, dict) and "tag" in raw:
+            tag = raw["tag"]
+            for var in schema["variants"]:
+                if var["tag"] == tag:
+                    if not var["payloads"]:
+                        return _unit_tag(var["tag_id"])
+                    val = raw.get("value")
+                    if len(var["payloads"]) == 1:
+                        return _RilSum(var["tag_id"], [_marshal_from_py(rt, val, var["payloads"][0])])
+                    if not isinstance(val, (list, tuple)) or len(val) != len(var["payloads"]):
+                        raise RilBoundaryError("sum payload arity mismatch")
+                    return _RilSum(var["tag_id"], [_marshal_from_py(rt, p, ps) for p, ps in zip(val, var["payloads"])])
+        raise RilBoundaryError("invalid sum value")
+    if k == "lit_union":
+        for lt, lv in schema["lits"]:
+            if lt == "bool" and type(raw) is bool and raw == lv:
+                return raw
+            if lt == "int" and type(raw) is int and raw == lv:
+                return raw
+            if lt == "str" and type(raw) is str and raw == lv:
+                return _RilStr(raw)
+        raise RilBoundaryError(f"value {raw!r} not in literal union")
+    return raw
+
+
+def _make_ffi_error(rt: _RilRuntime, kind: str, name: str, msg: str) -> _RilSum:
+    if kind == "HostThrow":
+        tid = rt.tag_id("HostThrow")
+        shape_id = 0
+        for idx, shape in enumerate(rt.record_shapes):
+            if len(shape) == 2 and shape[0][0] == "message" and shape[1][0] == "name":
+                shape_id = idx
+                break
+        return _err(_RilSum(tid, [_RilRec(shape_id, [_RilStr(msg), _RilStr(name)])]))
+    tid = rt.tag_id("TypeMismatch")
+    shape_id = 0
+    for idx, shape in enumerate(rt.record_shapes):
+        if len(shape) == 3 and shape[0][0] == "actual" and shape[1][0] == "expected" and shape[2][0] == "path":
+            shape_id = idx
+            break
+    return _err(_RilSum(tid, [_RilRec(shape_id, [_RilStr(msg), _RilStr(name), _RilStr("$")])]))
+
+
+def _commit_mut_shadows(rt: _RilRuntime, shadows: list[tuple[Any, Any, dict[str, Any]]]) -> None:
+    # Two-phase commit: validate ALL shadows first, then apply atomically
+    converted = []
+    for orig, py_val, schema in shadows:
+        converted.append((orig, _marshal_from_py(rt, py_val, schema), schema))
+    for orig, new_val, schema in converted:
+        target = _unwrap_draft(orig)
+        k = schema["kind"]
+        if k == "array":
+            target.items[:] = new_val.items
+        elif k == "record":
+            target.fields[:] = new_val.fields
+        elif k == "map":
+            target.entries[:] = new_val.entries
+
+
+def _ffi_call(rt: _RilRuntime, meta: dict[str, Any], host_fn: Any, args: list[Any]) -> Any:
+    if host_fn is None:
+        msg = f"missing Python FFI host function {meta['symbol']!r}"
+        if meta["returns_ffi_error"]:
+            return _make_ffi_error(rt, "HostThrow", "AttributeError", msg)
+        return rt.raise_panic(msg)
+    py_args = []
+    mut_shadows: list[tuple[Any, Any, dict[str, Any]]] = []
+    for arg, pmeta in zip(args, meta["params"]):
+        py_val = _marshal_to_py(rt, arg, pmeta["schema"], pmeta["mode"])
+        py_args.append(py_val)
+        if pmeta["mode"] == "mut":
+            mut_shadows.append((arg, py_val, pmeta["schema"]))
+
+    def _finish(raw_ret: Any) -> Any:
+        try:
+            _commit_mut_shadows(rt, mut_shadows)
+            return _marshal_from_py(rt, raw_ret, meta["result"])
+        except RilBoundaryError as exc:
+            if meta["returns_ffi_error"]:
+                return _make_ffi_error(rt, "TypeMismatch", "contract", str(exc))
+            return rt.raise_panic(f"FFI boundary violation in {meta['ril_name']}: {exc}")
+
+    if meta["is_async"]:
+        async def _run_coro() -> Any:
+            try:
+                raw_ret = await host_fn(*py_args)
+            except Exception as exc:
+                if meta["returns_ffi_error"]:
+                    return _make_ffi_error(rt, "HostThrow", type(exc).__name__, str(exc))
+                return rt.raise_panic(f"FFI host error in {meta['ril_name']}: {exc}")
+            return _finish(raw_ret)
+        return _run_coro()
+
+    try:
+        raw_ret = host_fn(*py_args)
+    except Exception as exc:
+        if meta["returns_ffi_error"]:
+            return _make_ffi_error(rt, "HostThrow", type(exc).__name__, str(exc))
+        return rt.raise_panic(f"FFI host error in {meta['ril_name']}: {exc}")
+    return _finish(raw_ret)
+
+
+def _wrap_export(rt: _RilRuntime, fn: Any, meta: dict[str, Any]) -> Any:
+    p_specs = meta["params"]
+    res_spec = meta["result"]
+    if meta["is_async"]:
+        async def _exported_async(*py_args: Any) -> Any:
+            if len(py_args) != len(p_specs):
+                raise RilBoundaryError(f"{meta['name']} expects {len(p_specs)} arguments, got {len(py_args)}")
+            ril_args = [_marshal_from_py(rt, a, ps["schema"]) for a, ps in zip(py_args, p_specs)]
+            out = await _run_async(rt, fn, _UNIT, ril_args)
+            return _marshal_to_py(rt, out, res_spec, "plain")
+        _exported_async.__name__ = meta["name"]
+        return _exported_async
+
+    def _exported_sync(*py_args: Any) -> Any:
+        if len(py_args) != len(p_specs):
+            raise RilBoundaryError(f"{meta['name']} expects {len(p_specs)} arguments, got {len(py_args)}")
+        ril_args = [_marshal_from_py(rt, a, ps["schema"]) for a, ps in zip(py_args, p_specs)]
+        out = _run_sync(rt, fn, _UNIT, ril_args)
+        return _marshal_to_py(rt, out, res_spec, "plain")
+    _exported_sync.__name__ = meta["name"]
+    return _exported_sync

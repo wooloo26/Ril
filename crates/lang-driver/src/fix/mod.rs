@@ -489,7 +489,7 @@ pub fn fix_virtual_package(
                 let kind = if vpath == &pkg.entry {
                     match pkg.unit {
                         Unit::Bin => FileKind::Executable,
-                        Unit::Lib => FileKind::Module,
+                        Unit::Lib | Unit::Cdylib => FileKind::Module,
                         Unit::Snippet => FileKind::Snippet,
                     }
                 } else {

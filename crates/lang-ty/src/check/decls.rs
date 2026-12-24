@@ -1290,7 +1290,7 @@ impl Checker<'_> {
                 is_c: true,
                 allows_async: false,
                 allows_shared_mut: false,
-                allows_callables: false,
+                allows_callables: true,
             },
             "py" => DeclTargetCaps {
                 is_c: false,
@@ -1494,9 +1494,38 @@ impl Checker<'_> {
                             "decl callback parameters cannot carry user ctl effects across a foreign stack frame",
                         );
                     }
+                    if is_c_decl {
+                        if !cb.forbids_behavior(syntax::ForbiddenBehavior::Panic) {
+                            self.error(
+                                Code::E0628,
+                                param_span,
+                                "decl c callback parameter must declare '@no(panic)' (panics cannot unwind across C stack frames)",
+                            );
+                        }
+                        if cb.effects.iter().any(|eff| {
+                            self.hir
+                                .effect_by_label(eff)
+                                .is_some_and(|eid| self.hir.is_ffi_async_effect(eid))
+                        }) {
+                            self.error(
+                                Code::E0620,
+                                param_span,
+                                "decl c callback parameter forbids '@Ffi::Async'",
+                            );
+                        }
+                        if cb.parameters.iter().any(|p| p.mode == Mode::Shared)
+                            || cb.result_mode == Mode::Shared
+                        {
+                            self.error(
+                                Code::E0401,
+                                param_span,
+                                "decl c callback parameter forbids '^mut' shared modes",
+                            );
+                        }
+                    }
                 }
             }
-            if !caps.allows_callables && has_any_callable(&callable.result) {
+            if (!caps.allows_callables || is_c_decl) && has_any_callable(&callable.result) {
                 self.error(
                     Code::E0301,
                     sig.arrow_span,

@@ -2185,6 +2185,10 @@ impl<'a> Collector<'a> {
                 | SysWriteBuf
                 | SysReadBuf
                 | SysWriteByte
+                | SysFdOpen
+                | SysFdClose
+                | SysFdPoll
+                | SysFdIoctl
                 | SysClzU32
                 | SysCtzU32
                 | SysPopcountU32
