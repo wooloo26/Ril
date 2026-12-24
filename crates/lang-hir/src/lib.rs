@@ -1006,7 +1006,7 @@ impl Program {
         id
     }
 
-    /// Returns `(declaring_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
+    /// Returns `(sub_inner_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
     /// ordered from outermost to innermost.
     pub fn enclosing_sub_stmts(&self, scope: ScopeId) -> Vec<(ScopeId, FileId, StmtId)> {
         let mut chain = Vec::new();
@@ -1014,7 +1014,7 @@ impl Program {
         while let Some(s) = cur {
             let sc = self.scope(s);
             if let Some(stmt_id) = sc.sub_stmt {
-                chain.push((sc.parent.unwrap_or(s), sc.file, stmt_id));
+                chain.push((s, sc.file, stmt_id));
             }
             cur = sc.parent;
         }

@@ -254,10 +254,11 @@ fn default_port() -> Port {
 
 ### Zero-GC Systems Subset (`use @no(gc)`, `@no(...)`, `std/sys`)
 
-Performance-sensitive modules, embedded code, and zero-GC packages opt out of GC allocation, host I/O, panics, aborts, or divergence at four granularities — package (`ril.toml` `no = [...]`), file (`use @no(gc)`), inline namespace (`sub Kernel @no(Eff::Runtime)`), or individual functions — without function coloring or lifetime annotations. Zero-GC code retains Ril's core paradigms: flat value/composite returns (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive`), non-escaping and pure escaping closures, `eff fn` handlers, abort-only `ctl ... -> never` handlers with LIFO `defer` cleanup, fixed-size `[N]T` stack arrays, lexical `with Sys::Arena::scope(mut arena)` bump regions (`E0607` prevents escape), and packed linear `Sys::Buffer<T>` handles (`len`/`Len`/`InBounds` + proved `at`/`write`) paired with `defer`. See [TOOLCHAIN.md](TOOLCHAIN.md) for zero-GC targets/FFI and [INTERNALS.md](INTERNALS.md) for lowering details:
+Performance-sensitive modules, embedded code, and zero-GC packages opt out of GC allocation, host I/O, panics, aborts, or divergence at four granularities — package (`ril.toml` `no = [...]`), file (`use @no(gc)`), inline namespace (`sub Kernel { use @no(Eff::Runtime) ... }`), or individual functions — without function coloring or lifetime annotations. Zero-GC code retains Ril's core paradigms: flat value/composite returns (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive`), non-escaping and pure escaping closures, `eff fn` handlers, abort-only `ctl ... -> never` handlers with LIFO `defer` cleanup, fixed-size `[N]T` stack arrays, lexical `with Sys::Arena::scope(mut arena)` bump regions (`E0607` prevents escape), and packed linear `Sys::Buffer<T>` handles (`len`/`Len`/`InBounds` + proved `at`/`write`) paired with `defer`. See [TOOLCHAIN.md](TOOLCHAIN.md) for zero-GC targets/FFI and [INTERNALS.md](INTERNALS.md) for lowering details:
 
 ```ril
-sub Kernel @no(gc) {
+sub Kernel {
+    use @no(gc)
     use std/sys
 
     type Point = .{ x: int |> U32, y: int |> U32 }

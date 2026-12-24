@@ -560,14 +560,9 @@ impl AstHasher {
                 self.hash_generic_params(ast, generics);
                 self.hash_paths(ast, items);
             }
-            StmtKind::Sub {
-                name,
-                forbids,
-                items,
-            } => {
+            StmtKind::Sub { name, items } => {
                 self.mix(4);
                 self.mix_name(name);
-                self.hash_paths(ast, forbids);
                 self.hash_stmts(ast, items);
             }
             StmtKind::ModuleForbids(forbids) => {

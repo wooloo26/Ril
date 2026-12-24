@@ -69,7 +69,7 @@ fn check_module_forbid_order(
             let diag = Diag::error(
                 Code::E0120,
                 start,
-                "file-level 'use @no(...)' must appear before module declarations",
+                "'use @no(...)' must appear before module or sub declarations",
             )
             if !Parser::recover() {
                 return Err(diag)
@@ -100,7 +100,8 @@ pkg fn parse_sequence(
         let delimiter_depth = Parser::delimiters_len()
         match parse_statement_nested(context) {
             Ok(stmt) -> {
-                if context == DeclContext::Module {
+                if context == DeclContext::Module || context == DeclContext::Sub ||
+                    context == DeclContext::Snippet {
                     saw_module_decl = check_module_forbid_order(stmt, start, saw_module_decl)?
                 }
                 Array::push(mut items, stmt)
@@ -310,26 +311,10 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         cur_t == "sub" -> {
             let _ = State::bump_span()
             let name = State::parse_name(Some(Word::Pascal), false)?
-            let mut forbids: []Path = []
-            recur @diverge {
-                State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::At))
-                let is_no = State::is_text("@") &&
-                    match State::peek_token(1) {
-                        Some(t) ->
-                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
-                                Token::token_text(Parser::source(), t) == "no"
-                        None -> false
-                    }
-                if is_no {
-                    let at_span = State::bump_span()
-                    Decl::parse_no_clause(at_span, mut forbids)?
-                    recur()
-                }
-            }
             let _ = State::open_delim("{{", "}}", Layout::Block)?
             let items = parse_sequence(Some("}}"), DeclContext::Sub)?
             State::close_delim("}}")?
-            StmtKind::Sub(name, forbids, items)
+            StmtKind::Sub(name, items)
         }
         cur_t == "eff" -> Decl::parse_effect()?
         is_decl_block -> Decl::parse_decl_block()?
@@ -354,18 +339,19 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             }
             match {
                 is_module_forbid -> {
-                    if context != DeclContext::Module {
+                    if context != DeclContext::Module && context != DeclContext::Sub &&
+                        context != DeclContext::Snippet {
                         return Err(Diag::error(
                             Code::E0120,
                             start,
-                            "file-level 'use @no(...)' is only allowed at module top level",
+                            "'use @no(...)' is only allowed at module or sub top level",
                         ))
                     }
                     if visibility != Visibility::Private || is_meta {
                         return Err(Diag::error(
                             Code::E0120,
                             start,
-                            "visibility and meta modifiers cannot be applied to file-level 'use @no(...)'",
+                            "visibility and meta modifiers cannot be applied to 'use @no(...)'",
                         ))
                     }
                     let _ = State::bump_span()

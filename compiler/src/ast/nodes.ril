@@ -278,7 +278,7 @@ pub type StmtKind {
     TypeDeclStmt(TypeDecl)
     Effect(Name, []GenericParam, []StmtId, []TypeId)
     EffectAlias(Name, []GenericParam, []Path)
-    Sub(Name, []Path, []StmtId)
+    Sub(Name, []StmtId)
     Decl(Name, []Name, Span, []StmtId)
     ModuleForbids([]Path)
     Import(Import)

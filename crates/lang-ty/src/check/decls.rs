@@ -80,25 +80,35 @@ impl Checker<'_> {
                 }
             }
             let sub_chain = self.hir.enclosing_sub_stmts(def.scope);
-            for (decl_scope, sub_file, sub_stmt) in sub_chain {
-                let forbids = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
-                    StmtKind::Sub { forbids, .. } if !forbids.is_empty() => forbids.clone(),
+            for (sub_scope, sub_file, sub_stmt) in sub_chain {
+                let sub_forbids: Vec<_> = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
+                    StmtKind::Sub { items, .. } => items
+                        .iter()
+                        .filter_map(|&sid| match &self.ast(sub_file).stmt(sid).value.kind {
+                            StmtKind::ModuleForbids(forbids) if !forbids.is_empty() => {
+                                Some(forbids.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect(),
                     _ => continue,
                 };
-                let mut sub_env = Env::new(sub_file, decl_scope);
-                let (frow, fbs, fall) =
-                    self.expand_effect_paths(&mut sub_env, &forbids, true, true);
-                if fall.is_some() {
-                    call_val.forbid_all_effects = true;
-                }
-                for (b, _) in fbs {
-                    if !call_val.forbid_behaviors.contains(&b) {
-                        call_val.forbid_behaviors.push(b);
+                for forbids in sub_forbids {
+                    let mut sub_env = Env::new(sub_file, sub_scope);
+                    let (frow, fbs, fall) =
+                        self.expand_effect_paths(&mut sub_env, &forbids, true, true);
+                    if fall.is_some() {
+                        call_val.forbid_all_effects = true;
                     }
-                }
-                for eff in frow.concrete {
-                    if !call_val.forbid_effects.contains(&eff) {
-                        call_val.forbid_effects.push(eff);
+                    for (b, _) in fbs {
+                        if !call_val.forbid_behaviors.contains(&b) {
+                            call_val.forbid_behaviors.push(b);
+                        }
+                    }
+                    for eff in frow.concrete {
+                        if !call_val.forbid_effects.contains(&eff) {
+                            call_val.forbid_effects.push(eff);
+                        }
                     }
                 }
             }

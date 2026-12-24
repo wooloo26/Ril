@@ -42,7 +42,7 @@ impl Parser<'_> {
             let delimiter_depth = self.delimiters.len();
             match self.nested(|p| p.statement(context)) {
                 Ok(stmt) => {
-                    if context == Context::Module {
+                    if matches!(context, Context::Module | Context::Sub | Context::Snippet) {
                         match &self.ast.stmt(stmt).value.kind {
                             StmtKind::Import(_) => {}
                             StmtKind::ModuleForbids(_) => {
@@ -50,7 +50,7 @@ impl Parser<'_> {
                                     let diag = self.error(
                                         Code::E0120,
                                         start,
-                                        "file-level 'use @no(...)' must appear before module declarations",
+                                        "'use @no(...)' must appear before module or sub declarations",
                                     );
                                     if !self.recover {
                                         return Err(diag);
@@ -271,32 +271,10 @@ impl Parser<'_> {
             "sub" => {
                 self.bump();
                 let name = self.name(Some(Word::Pascal), false)?;
-                let mut forbids = Vec::new();
-                loop {
-                    self.continue_lines(|rest| {
-                        matches!(rest.first().map(|t| t.kind), Some(Kind::At))
-                    });
-                    if self.is("@")
-                        && self.peek_token(1).is_some_and(|t| {
-                            t.tight_left
-                                && t.kind == Kind::Ident(IdentKind::Value)
-                                && t.text(self.file) == "no"
-                        })
-                    {
-                        let at_span = self.bump().span;
-                        self.parse_no_clause(at_span, &mut forbids)?;
-                    } else {
-                        break;
-                    }
-                }
                 self.open("{", "}", Layout::Block)?;
                 let items = self.sequence(Some("}"), Context::Sub)?;
                 self.close("}")?;
-                StmtKind::Sub {
-                    name,
-                    forbids,
-                    items,
-                }
+                StmtKind::Sub { name, items }
             }
             "eff" => self.effect()?,
             "decl" if is_decl_block => self.decl_block()?,
@@ -309,18 +287,18 @@ impl Parser<'_> {
                             && t.text(self.file) == "no"
                     })
                 {
-                    if context != Context::Module {
+                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
                         return Err(self.error(
                             Code::E0120,
                             start,
-                            "file-level 'use @no(...)' is only allowed at module top level",
+                            "'use @no(...)' is only allowed at module or sub top level",
                         ));
                     }
                     if visibility != Visibility::Private || meta {
                         return Err(self.error(
                             Code::E0120,
                             start,
-                            "visibility and meta modifiers cannot be applied to file-level 'use @no(...)'",
+                            "visibility and meta modifiers cannot be applied to 'use @no(...)'",
                         ));
                     }
                     self.bump(); // consume `use`

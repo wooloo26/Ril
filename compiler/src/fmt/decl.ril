@@ -841,7 +841,6 @@ pkg fn print_effect_alias(
 pkg fn print_sub(
     vis: DocId,
     name: Name,
-    via forbids: []Path,
     via items: []StmtId,
     stmt_span: Span,
 ) @Fmt -> DocId {
@@ -850,13 +849,7 @@ pkg fn print_sub(
         Context::text("sub "),
         Context::text(name.value),
     ]
-    let header_end = if len(forbids) > 0 {
-        Array::push(mut parts, Context::text(" "))
-        Array::push(mut parts, Ty::print_forbids(forbids))
-        forbids[len(forbids) - 1].span.end
-    } else {
-        name.span.end
-    }
+    let header_end = name.span.end
     let close_byte = match Tokens::find_bracket_span(
         Fmt::tokens(),
         header_end,

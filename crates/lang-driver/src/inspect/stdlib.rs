@@ -140,9 +140,15 @@ fn classify_gc(
 
 fn stdlib_qualified_name(typed: &TypedProgram, mod_pascal: &str, def_id: DefinitionId) -> String {
     let def = typed.hir.definition(def_id);
+    let mod_scope = typed.hir.module_scope(def.name.span.file);
+    // Prefer canonical top-level `pub use` re-export name (e.g. `Numeric::clamp` for `NoRuntime::clamp`).
+    for (entry_name, res, vis) in typed.hir.scope_entries(mod_scope) {
+        if vis == Visibility::Public && res.definition() == Some(def_id) {
+            return format!("{mod_pascal}::{entry_name}");
+        }
+    }
     let mut parts = vec![def.name.value.clone()];
     let mut scope = def.scope;
-    let mod_scope = typed.hir.module_scope(def.name.span.file);
     while scope != mod_scope {
         if let Some(parent) = typed.hir.scope_parent(scope) {
             for (name, res, _) in typed.hir.scope_entries(parent) {

@@ -197,14 +197,7 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_path(ast, item);
             }
         }
-        StmtKind::Sub {
-            name: _,
-            forbids,
-            items,
-        } => {
-            for forbid in forbids {
-                v.visit_path(ast, forbid);
-            }
+        StmtKind::Sub { name: _, items } => {
             v.visit_stmt_list(ast, items);
         }
         StmtKind::Decl {

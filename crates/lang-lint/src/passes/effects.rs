@@ -146,8 +146,7 @@ fn walk_stmt(
         StmtKind::ModuleForbids(forbids) => {
             check_prefer_eff_alias(ctx, env, forbids);
         }
-        StmtKind::Sub { forbids, items, .. } => {
-            check_prefer_eff_alias(ctx, env, forbids);
+        StmtKind::Sub { items, .. } => {
             let sub_tagged =
                 inherited_tag || attrs_have_testing_tag(typed, ast, &spanned.value.attrs);
             for &item in items {

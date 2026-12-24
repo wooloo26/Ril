@@ -162,14 +162,7 @@ impl Walk<'_> {
                     self.resolve_effect_atom(forbid, true, true);
                 }
             }
-            StmtKind::Sub {
-                name,
-                forbids,
-                items,
-            } => {
-                for forbid in forbids {
-                    self.resolve_effect_atom(forbid, true, true);
-                }
+            StmtKind::Sub { name, items } => {
                 if let Some(id) = self.definition_at(name.span)
                     && let DefinitionKind::Namespace(scope) = self.program.definition(id).kind
                 {

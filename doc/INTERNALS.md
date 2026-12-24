@@ -26,7 +26,7 @@ The workspace compiles Ril packages through a linear crate pipeline:
 
 ## Zero-GC Lowering and Runtime Architecture
 
-When a function or package enforces `@no(gc)` (via `use @no(gc)`, `sub Name @no(...)`, function annotations, `ril.toml` `no = ["gc"]`, `--no gc`, or `--target c`), the compiler eliminates GC allocations through coordinated type, MIR, and codegen passes without requiring lifetime syntax or function coloring:
+When a function, `sub`, file, or package enforces `@no(gc)` (via `use @no(gc)` in a file or `sub`, function annotations, `ril.toml` `no = ["gc"]`, `--no gc`, or `--target c`), the compiler eliminates GC allocations through coordinated type, MIR, and codegen passes without requiring lifetime syntax or function coloring:
 
 - **Immediate machine integers (`SmallInt`)**: integer expressions whose solver-proved bounds fit inside 63-bit signed `SmallInt` (`-2^62 ..= 2^62 - 1`) lower directly to machine arithmetic without `BigInt` heap promotion.
 - **Flat composites & hidden `sret` ABI**: flat `Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` values up to 512 bytes lower onto caller-owned stack slots and cross function returns via a hidden `sret` out-pointer (with `FLAG_HAS_NESTED_PTRS` + pointer-slot masks and double-buffer anti-aliasing across `derive` and `recur`). When GC code calls a zero-GC flat-`sret` function, the boundary transparently evacuates the stack buffer via `lrt_nogc_to_gc`.

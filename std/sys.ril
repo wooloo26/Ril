@@ -57,8 +57,10 @@ pub linear type Region(pkg I64)
 pub fn exit(code |> I32) @io @no(gc, panic) -> never
 
 -- Manual non-GC heap buffer operations.
-pub sub Buf @no(Eff::Runtime) {
+pub sub Buf {
+    use @no(Eff::Runtime)
     use std/core::(
+        Eff,
         Err,
         I8,
         I16,
@@ -286,8 +288,9 @@ pub sub Buf @no(Eff::Runtime) {
 }
 
 -- Manual non-GC bump arena operations.
-pub sub Arena @no(Eff::Runtime) {
-    use std/core::(Err, I64, Nat, Ok, Positive)
+pub sub Arena {
+    use @no(Eff::Runtime)
+    use std/core::(Eff, Err, I64, Nat, Ok, Positive)
     use std/meta
 
     fn raw_new(size: int) -> |> I64
@@ -349,7 +352,8 @@ pub sub Arena @no(Eff::Runtime) {
 }
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.
-pub sub Bits @no(all) {
+pub sub Bits {
+    use @no(all)
     use std/core::(U8, U16, U32)
 
     -- Counts leading zero bits in the 32-bit unsigned value `x`.
@@ -511,7 +515,8 @@ pub sub Bits @no(all) {
 
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
-pub sub Endian @no(all) {
+pub sub Endian {
+    use @no(all)
     use std/core::(ByteSeq, Len, MutByteSeq, U16, U32)
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
@@ -565,7 +570,8 @@ pub sub Endian @no(all) {
 
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
-pub sub Fmt @no(all) {
+pub sub Fmt {
+    use @no(all)
     use std/core::(ByteSeq, MutByteSeq, U32, len)
 
     fn count_digits_u32(x |> U32) -> |> 1..=10 {
@@ -656,7 +662,8 @@ pub sub Fmt @no(all) {
 }
 
 -- Zero-GC file-descriptor I/O primitives.
-pub sub Io @no(Eff::Runtime) {
+pub sub Io {
+    use @no(Eff::Runtime)
     use std/core::(Eff, Err, I32, I64, Ok, U32, U64, U8)
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).

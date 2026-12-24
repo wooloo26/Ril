@@ -583,7 +583,6 @@ pub enum StmtKind {
     },
     Sub {
         name: Name,
-        forbids: Vec<Path>,
         items: Vec<StmtId>,
     },
     Decl {

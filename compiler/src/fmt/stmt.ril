@@ -294,7 +294,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             )
         StmtKind::EffectAlias(name, generics, items) ->
             Decl::print_effect_alias(vis, name, generics, items, stmt_span)
-        StmtKind::Sub(name, forbids, items) -> Decl::print_sub(vis, name, forbids, items, stmt_span)
+        StmtKind::Sub(name, items) -> Decl::print_sub(vis, name, items, stmt_span)
         StmtKind::Decl(name, target, _, items) ->
             Decl::print_decl(vis, name, target, items, stmt_span)
         StmtKind::ModuleForbids(forbids) ->

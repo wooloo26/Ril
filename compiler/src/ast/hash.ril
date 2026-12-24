@@ -564,10 +564,9 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_generic_params(ast, mut h, generics)
             hash_paths(ast, mut h, items)
         }
-        StmtKind::Sub(name, forbids, items) -> {
+        StmtKind::Sub(name, items) -> {
             mix(mut h, 4)
             mix_name(mut h, name)
-            hash_paths(ast, mut h, forbids)
             hash_stmts(ast, mut h, items)
         }
         StmtKind::Decl(name, target, target_span, items) -> {

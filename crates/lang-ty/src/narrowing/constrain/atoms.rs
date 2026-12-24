@@ -455,7 +455,7 @@ impl Checker<'_> {
                     if self.hir.is_stdlib_file(def.name.span.file) {
                         let module = self.hir.primitive_module(id);
                         match (module, def.name.value.as_str()) {
-                            (Some("Numeric"), "to_f64") => {
+                            (Some("Numeric" | "Numeric::NoRuntime"), "to_f64") => {
                                 if let [arg] = args.as_slice() {
                                     let a = self.expr_to_atom(dctx, dbm, arg.value);
                                     return FloatFacts::from_int_range(dbm.lb(&a), dbm.ub(&a));
