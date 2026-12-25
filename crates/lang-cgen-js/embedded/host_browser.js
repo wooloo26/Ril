@@ -1,6 +1,6 @@
 // @ril/runtime/browser — Browser / WebWorker / Electron Renderer host adapter.
 // Compiled under tsconfig.core.json with zero @types/node dependency.
-import { $UNIT, $unwrapDraft } from "./values.js";
+import { $err, $UNIT, $unwrapDraft } from "./values.js";
 const BROWSER_GLOBAL = globalThis;
 const startPerf = BROWSER_GLOBAL.performance
     ? BROWSER_GLOBAL.performance.now()
@@ -37,6 +37,71 @@ export function createBrowserHost() {
         timeNowNs() {
             const now = BROWSER_GLOBAL.performance ? BROWSER_GLOBAL.performance.now() : Date.now();
             return BigInt(Math.max(0, Math.floor((now - startPerf) * 1_000_000)));
+        },
+        timeSleepMs(_rt, ms) {
+            const dur = Number(ms);
+            if (dur <= 0 || !BROWSER_GLOBAL.setTimeout)
+                return $UNIT;
+            let timer = null;
+            const promise = new Promise((resolve) => {
+                timer = BROWSER_GLOBAL.setTimeout(() => {
+                    timer = null;
+                    resolve();
+                }, dur);
+            });
+            return {
+                $rilAwait: true,
+                promise,
+                onResolve: () => $UNIT,
+                cancel: () => {
+                    if (timer !== null && BROWSER_GLOBAL.clearTimeout) {
+                        BROWSER_GLOBAL.clearTimeout(timer);
+                        timer = null;
+                    }
+                },
+            };
+        },
+        netDnsResolve() {
+            return $err(13n);
+        },
+        netTcpConnect() {
+            return $err(13n);
+        },
+        netTcpListen() {
+            return $err(13n);
+        },
+        netTcpAccept() {
+            return $err(13n);
+        },
+        netTcpRead() {
+            return $err(13n);
+        },
+        netTcpWrite() {
+            return $err(13n);
+        },
+        netTcpClose() {
+            return $UNIT;
+        },
+        netTcpListenerClose() {
+            return $UNIT;
+        },
+        netTcpLocalAddr() {
+            return $err(13n);
+        },
+        netUdpBind() {
+            return $err(13n);
+        },
+        netUdpSendTo() {
+            return $err(13n);
+        },
+        netUdpRecvFrom() {
+            return $err(13n);
+        },
+        netUdpClose() {
+            return $UNIT;
+        },
+        netUdpLocalAddr() {
+            return $err(13n);
         },
     };
 }

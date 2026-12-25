@@ -82,11 +82,7 @@ impl Checker<'_> {
                 let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
                 let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
                 let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
-                let mut residual: Vec<String> = body_effects
-                    .into_iter()
-                    .filter(|e| !handled.contains(e))
-                    .collect();
-                residual.sort();
+                let residual = self.subtract_handled_effects(body_effects, &handled);
                 env.flow.effects.effects_seen = saved_effects;
                 env.flow
                     .effects
@@ -136,9 +132,25 @@ impl Checker<'_> {
             env.flow
                 .effects
                 .effects_seen
-                .extend(body_effects.into_iter().filter(|e| !handled.contains(e)));
+                .extend(self.subtract_handled_effects(body_effects, &handled));
         }
         result
+    }
+
+    fn subtract_handled_effects(
+        &self,
+        body_effects: HashSet<String>,
+        handled: &HashSet<String>,
+    ) -> Vec<String> {
+        let mut residual: Vec<String> = body_effects
+            .into_iter()
+            .filter(|e| !handled.contains(e))
+            .flat_map(|e| self.expand_pure_spread_effect(&e))
+            .filter(|e| !handled.contains(e))
+            .collect();
+        residual.sort();
+        residual.dedup();
+        residual
     }
 
     pub(super) fn handled_effect_labels(
@@ -321,11 +333,7 @@ impl Checker<'_> {
                 let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
                 let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
                 let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
-                let mut residual: Vec<String> = body_effects
-                    .into_iter()
-                    .filter(|e| !handled.contains(e))
-                    .collect();
-                residual.sort();
+                let residual = self.subtract_handled_effects(body_effects, &handled);
                 env.flow.effects.effects_seen = saved_effects;
                 env.flow
                     .effects
@@ -375,7 +383,7 @@ impl Checker<'_> {
             env.flow
                 .effects
                 .effects_seen
-                .extend(body_effects.into_iter().filter(|e| !handled.contains(e)));
+                .extend(self.subtract_handled_effects(body_effects, &handled));
         }
         if result == Ty::Unit
             && env.flow.refinements.dbm.unsat
@@ -501,11 +509,7 @@ impl Checker<'_> {
         let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
         let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
         let handled = self.handled_effect_labels(env, handlers);
-        let mut residual: Vec<String> = body_effects
-            .into_iter()
-            .filter(|e| !handled.contains(e))
-            .collect();
-        residual.sort();
+        let residual = self.subtract_handled_effects(body_effects, &handled);
         env.flow.effects.effects_seen = saved_effects;
         env.flow
             .effects

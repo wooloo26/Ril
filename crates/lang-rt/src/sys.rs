@@ -779,14 +779,58 @@ fn read_u64(rt: &Runtime, value: Value) -> Result<u64, &'static str> {
         .ok_or("expected U64 handle id")
 }
 
+const NET_ERR_CONNECTION_REFUSED: i64 = 0;
+const NET_ERR_CONNECTION_RESET: i64 = 1;
+const NET_ERR_BROKEN_PIPE: i64 = 2;
+const NET_ERR_ADDR_IN_USE: i64 = 3;
+const NET_ERR_ADDR_NOT_AVAILABLE: i64 = 4;
+const NET_ERR_NOT_FOUND: i64 = 5;
+const NET_ERR_TIMED_OUT: i64 = 6;
+const NET_ERR_PERMISSION_DENIED: i64 = 7;
+const NET_ERR_INVALID_INPUT: i64 = 8;
+const NET_ERR_INVALID_ADDR: i64 = 9;
+const NET_ERR_CLOSED: i64 = 10;
+const NET_ERR_WOULD_BLOCK: i64 = 11;
+const NET_ERR_UNEXPECTED_EOF: i64 = 12;
+const NET_ERR_UNSUPPORTED: i64 = 13;
+
+fn io_err_to_net_code(err: &std::io::Error) -> i64 {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::ConnectionRefused => NET_ERR_CONNECTION_REFUSED,
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => NET_ERR_CONNECTION_RESET,
+        ErrorKind::BrokenPipe => NET_ERR_BROKEN_PIPE,
+        ErrorKind::AddrInUse => NET_ERR_ADDR_IN_USE,
+        ErrorKind::AddrNotAvailable => NET_ERR_ADDR_NOT_AVAILABLE,
+        ErrorKind::NotFound => NET_ERR_NOT_FOUND,
+        ErrorKind::TimedOut => NET_ERR_TIMED_OUT,
+        ErrorKind::PermissionDenied => NET_ERR_PERMISSION_DENIED,
+        ErrorKind::InvalidInput => NET_ERR_INVALID_INPUT,
+        ErrorKind::WouldBlock => NET_ERR_WOULD_BLOCK,
+        ErrorKind::UnexpectedEof => NET_ERR_UNEXPECTED_EOF,
+        ErrorKind::Unsupported => NET_ERR_UNSUPPORTED,
+        _ => match err.raw_os_error() {
+            Some(raw) if raw > 0 => -i64::from(raw),
+            _ => NET_ERR_NOT_FOUND,
+        },
+    }
+}
+
+fn err_net(rt: &mut Runtime, code: i64) -> Value {
+    let v = rt.gc.int_i64(code);
+    rt.gc.alloc(Object::Tag1 {
+        tag: crate::gc::TAG_ERR,
+        payload: v,
+    })
+}
+
 pub(crate) fn net_dns_resolve(rt: &mut Runtime, host: Value) -> Value {
-    let host_s = match read_str(rt, host) {
-        Ok(s) => s,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(host_s) = read_str(rt, host) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let addrs = match (host_s.as_str(), 0u16).to_socket_addrs() {
         Ok(iter) => iter,
-        Err(e) => return err_str(rt, e.to_string()),
+        Err(e) => return err_net(rt, io_err_to_net_code(&e)),
     };
     let mut seen = Vec::new();
     for addr in addrs {
@@ -809,13 +853,11 @@ pub(crate) fn net_dns_resolve(rt: &mut Runtime, host: Value) -> Value {
 }
 
 pub(crate) fn net_tcp_connect(rt: &mut Runtime, host: Value, port: Value) -> Value {
-    let host_s = match read_str(rt, host) {
-        Ok(s) => s,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(host_s) = read_str(rt, host) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
-    let port_u = match read_u16(rt, port) {
-        Ok(p) => p,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(port_u) = read_u16(rt, port) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
     match TcpStream::connect((host_s.as_str(), port_u)) {
         Ok(stream) => {
@@ -824,18 +866,16 @@ pub(crate) fn net_tcp_connect(rt: &mut Runtime, host: Value, port: Value) -> Val
             let id_val = rt.gc.int_i64(id as i64);
             ok(rt, id_val)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_tcp_listen(rt: &mut Runtime, host: Value, port: Value) -> Value {
-    let host_s = match read_str(rt, host) {
-        Ok(s) => s,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(host_s) = read_str(rt, host) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
-    let port_u = match read_u16(rt, port) {
-        Ok(p) => p,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(port_u) = read_u16(rt, port) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
     match TcpListener::bind((host_s.as_str(), port_u)) {
         Ok(listener) => {
@@ -844,18 +884,17 @@ pub(crate) fn net_tcp_listen(rt: &mut Runtime, host: Value, port: Value) -> Valu
             let id_val = rt.gc.int_i64(id as i64);
             ok(rt, id_val)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_tcp_accept(rt: &mut Runtime, listener_id: Value) -> Value {
-    let lid = match read_u64(rt, listener_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(lid) = read_u64(rt, listener_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let accepted = match rt.net.tcp_listeners.get(&lid) {
         Some(listener) => listener.accept(),
-        None => return err_str(rt, "tcp listener handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match accepted {
         Ok((stream, peer)) => {
@@ -869,14 +908,13 @@ pub(crate) fn net_tcp_accept(rt: &mut Runtime, listener_id: Value) -> Value {
             rt.gc.unpin(host_v);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_tcp_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value) -> Value {
-    let sid = match read_u64(rt, stream_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let max_n = rt
         .gc
@@ -887,7 +925,7 @@ pub(crate) fn net_tcp_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value)
     let mut buf = vec![0u8; max_n];
     let res = match rt.net.tcp_streams.get_mut(&sid) {
         Some(stream) => stream.read(&mut buf),
-        None => return err_str(rt, "tcp stream handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match res {
         Ok(n) => {
@@ -895,29 +933,27 @@ pub(crate) fn net_tcp_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value)
             let b = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
             ok(rt, b)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_tcp_write(rt: &mut Runtime, stream_id: Value, data: Value) -> Value {
-    let sid = match read_u64(rt, stream_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let bytes = match read_bytes(rt, data) {
-        Ok(b) => b,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(bytes) = read_bytes(rt, data) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let res = match rt.net.tcp_streams.get_mut(&sid) {
         Some(stream) => stream.write(&bytes),
-        None => return err_str(rt, "tcp stream handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match res {
         Ok(n) => {
             let v = rt.gc.int_i64(n as i64);
             ok(rt, v)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
@@ -936,13 +972,12 @@ pub(crate) fn net_tcp_listener_close(rt: &mut Runtime, listener_id: Value) -> Va
 }
 
 pub(crate) fn net_tcp_local_addr(rt: &mut Runtime, listener_id: Value) -> Value {
-    let lid = match read_u64(rt, listener_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(lid) = read_u64(rt, listener_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let res = match rt.net.tcp_listeners.get(&lid) {
         Some(listener) => listener.local_addr(),
-        None => return err_str(rt, "tcp listener handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match res {
         Ok(addr) => {
@@ -953,18 +988,16 @@ pub(crate) fn net_tcp_local_addr(rt: &mut Runtime, listener_id: Value) -> Value 
             rt.gc.unpin(host_v);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_udp_bind(rt: &mut Runtime, host: Value, port: Value) -> Value {
-    let host_s = match read_str(rt, host) {
-        Ok(s) => s,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(host_s) = read_str(rt, host) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
-    let port_u = match read_u16(rt, port) {
-        Ok(p) => p,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(port_u) = read_u16(rt, port) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
     match UdpSocket::bind((host_s.as_str(), port_u)) {
         Ok(sock) => {
@@ -973,7 +1006,7 @@ pub(crate) fn net_udp_bind(rt: &mut Runtime, host: Value, port: Value) -> Value 
             let id_val = rt.gc.int_i64(id as i64);
             ok(rt, id_val)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
@@ -984,39 +1017,34 @@ pub(crate) fn net_udp_send_to(
     host: Value,
     port: Value,
 ) -> Value {
-    let sid = match read_u64(rt, sock_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(sid) = read_u64(rt, sock_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let bytes = match read_bytes(rt, data) {
-        Ok(b) => b,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(bytes) = read_bytes(rt, data) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let host_s = match read_str(rt, host) {
-        Ok(s) => s,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(host_s) = read_str(rt, host) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
-    let port_u = match read_u16(rt, port) {
-        Ok(p) => p,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(port_u) = read_u16(rt, port) else {
+        return err_net(rt, NET_ERR_INVALID_ADDR);
     };
     let res = match rt.net.udp_sockets.get(&sid) {
         Some(sock) => sock.send_to(&bytes, (host_s.as_str(), port_u)),
-        None => return err_str(rt, "udp socket handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match res {
         Ok(n) => {
             let v = rt.gc.int_i64(n as i64);
             ok(rt, v)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Value) -> Value {
-    let sid = match read_u64(rt, sock_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(sid) = read_u64(rt, sock_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let max_n = rt
         .gc
@@ -1027,7 +1055,7 @@ pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Val
     let mut buf = vec![0u8; max_n];
     let res = match rt.net.udp_sockets.get(&sid) {
         Some(sock) => sock.recv_from(&mut buf),
-        None => return err_str(rt, "udp socket handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match res {
         Ok((n, peer)) => {
@@ -1042,7 +1070,7 @@ pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Val
             rt.gc.unpin(b_v);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
@@ -1054,13 +1082,12 @@ pub(crate) fn net_udp_close(rt: &mut Runtime, sock_id: Value) -> Value {
 }
 
 pub(crate) fn net_udp_local_addr(rt: &mut Runtime, sock_id: Value) -> Value {
-    let sid = match read_u64(rt, sock_id) {
-        Ok(id) => id,
-        Err(e) => return err_str(rt, e.into()),
+    let Ok(sid) = read_u64(rt, sock_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
     };
     let res = match rt.net.udp_sockets.get(&sid) {
         Some(sock) => sock.local_addr(),
-        None => return err_str(rt, "udp socket handle closed".into()),
+        None => return err_net(rt, NET_ERR_CLOSED),
     };
     match res {
         Ok(addr) => {
@@ -1071,6 +1098,6 @@ pub(crate) fn net_udp_local_addr(rt: &mut Runtime, sock_id: Value) -> Value {
             rt.gc.unpin(host_v);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }

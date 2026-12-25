@@ -171,6 +171,7 @@ export interface AwaitSignal {
   readonly promise: Promise<unknown>;
   readonly onResolve?: (raw: unknown) => RilValue;
   readonly onReject?: (err: unknown) => RilValue;
+  readonly cancel?: () => void;
 }
 
 export interface StepInput {
@@ -273,6 +274,26 @@ export interface RilHostAdapter {
   procWait?(rt: RilRuntime, handle: RilValue, timeoutMs: RilValue): RilValue | AwaitSignal;
   procTryWait?(rt: RilRuntime, handle: RilValue): RilValue;
   procKill?(rt: RilRuntime, handle: RilValue): RilValue;
+  netDnsResolve?(rt: RilRuntime, host: RilValue): RilValue | AwaitSignal;
+  netTcpConnect?(rt: RilRuntime, host: RilValue, port: RilValue): RilValue | AwaitSignal;
+  netTcpListen?(rt: RilRuntime, host: RilValue, port: RilValue): RilValue | AwaitSignal;
+  netTcpAccept?(rt: RilRuntime, listenerId: RilValue): RilValue | AwaitSignal;
+  netTcpRead?(rt: RilRuntime, streamId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal;
+  netTcpWrite?(rt: RilRuntime, streamId: RilValue, data: RilValue): RilValue | AwaitSignal;
+  netTcpClose?(rt: RilRuntime, streamId: RilValue): RilValue;
+  netTcpListenerClose?(rt: RilRuntime, listenerId: RilValue): RilValue;
+  netTcpLocalAddr?(rt: RilRuntime, listenerId: RilValue): RilValue;
+  netUdpBind?(rt: RilRuntime, host: RilValue, port: RilValue): RilValue | AwaitSignal;
+  netUdpSendTo?(
+    rt: RilRuntime,
+    sockId: RilValue,
+    data: RilValue,
+    host: RilValue,
+    port: RilValue,
+  ): RilValue | AwaitSignal;
+  netUdpRecvFrom?(rt: RilRuntime, sockId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal;
+  netUdpClose?(rt: RilRuntime, sockId: RilValue): RilValue;
+  netUdpLocalAddr?(rt: RilRuntime, sockId: RilValue): RilValue;
   testIndex?(rt: RilRuntime): bigint;
 }
 
@@ -294,6 +315,9 @@ export interface RilFiber {
   ctlAbortTarget: CtlAbortTarget | null;
   readonly suspendedUnwinds: SuspendedUnwind[];
   readonly activeDrafts: Map<RilObject, RilDraft>;
+  activeCancel: (() => void) | null;
+  onCancelResolve: (() => void) | null;
+  cancelled: boolean;
 }
 
 export function createFiber(): RilFiber {
@@ -308,7 +332,31 @@ export function createFiber(): RilFiber {
     ctlAbortTarget: null,
     suspendedUnwinds: [],
     activeDrafts: new Map(),
+    activeCancel: null,
+    onCancelResolve: null,
+    cancelled: false,
   };
+}
+
+export function cancelFiber(rt: RilRuntime, fiber: RilFiber): void {
+  if (fiber.cancelled) return;
+  fiber.cancelled = true;
+  const cancel = fiber.activeCancel;
+  fiber.activeCancel = null;
+  if (cancel) {
+    try {
+      cancel();
+    } catch {
+      // Ignore secondary cleanup errors during cancellation.
+    }
+  }
+  if (fiber.callStack.length > 0) {
+    fiber.unwindState = UNWIND_ABORT;
+    drive(rt, null, { u: true, v: undefined }, 0, fiber);
+  }
+  const finish = fiber.onCancelResolve;
+  fiber.onCancelResolve = null;
+  if (finish) finish();
 }
 
 export interface RilRuntime extends RilRuntimeBase {
@@ -546,6 +594,7 @@ export type OnAwaitCallback = (
   promise: Promise<unknown>,
   onResolve: ((raw: unknown) => RilValue) | undefined,
   onReject: ((err: unknown) => RilValue) | undefined,
+  cancel?: () => void,
 ) => SuspendedSignal;
 
 // --- Core synchronous/async trampoline driver ---
@@ -825,7 +874,7 @@ export function drive(
               input = { u: true, v: undefined };
               break;
             }
-            return onAwait(res.promise, res.onResolve, res.onReject);
+            return onAwait(res.promise, res.onResolve, res.onReject, res.cancel);
           }
           input = { u: fiber.unwindState !== UNWIND_NONE, v: res };
           break;
@@ -874,13 +923,32 @@ export function runAsync(
     loc: fn.$rilLoc ?? null,
   });
   return new Promise<RilValue>((resolve, reject) => {
+    const finishOk = (v: RilValue): void => {
+      fiber.onCancelResolve = null;
+      resolve(v);
+    };
+    const finishErr = (e: unknown): void => {
+      fiber.onCancelResolve = null;
+      reject(e);
+    };
+    fiber.onCancelResolve = () => resolve($UNIT);
     function pump(nextInput: StepInput): void {
+      if (fiber.cancelled) {
+        finishOk($UNIT);
+        return;
+      }
       try {
         const res = drive(
           rt,
-          (promise, onResolve, onReject): SuspendedSignal => {
+          (promise, onResolve, onReject, cancel): SuspendedSignal => {
+            fiber.activeCancel = cancel ?? null;
             Promise.resolve(promise).then(
               (raw) => {
+                fiber.activeCancel = null;
+                if (fiber.cancelled) {
+                  finishOk($UNIT);
+                  return;
+                }
                 try {
                   const prevFiber = rt.activeFiber;
                   rt.activeFiber = fiber;
@@ -892,10 +960,15 @@ export function runAsync(
                   }
                   pump({ u: fiber.unwindState !== UNWIND_NONE, v });
                 } catch (e) {
-                  reject(e);
+                  finishErr(e);
                 }
               },
               (err) => {
+                fiber.activeCancel = null;
+                if (fiber.cancelled) {
+                  finishOk($UNIT);
+                  return;
+                }
                 try {
                   const prevFiber = rt.activeFiber;
                   rt.activeFiber = fiber;
@@ -912,7 +985,7 @@ export function runAsync(
                   }
                   pump({ u: fiber.unwindState !== UNWIND_NONE, v });
                 } catch (e) {
-                  reject(e);
+                  finishErr(e);
                 }
               },
             );
@@ -923,9 +996,9 @@ export function runAsync(
           fiber,
         );
         if ("$suspended" in res) return;
-        resolve(res.v ?? $UNIT);
+        finishOk(res.v ?? $UNIT);
       } catch (e) {
-        reject(e);
+        finishErr(e);
       }
     }
     pump({ u: false, v: undefined });

@@ -1,12 +1,14 @@
 // @ril/runtime/browser — Browser / WebWorker / Electron Renderer host adapter.
 // Compiled under tsconfig.core.json with zero @types/node dependency.
 
-import { $UNIT, $unwrapDraft, type RilStr, type RilValue } from "./values.ts";
-import type { RilHostAdapter, RilRuntime } from "./vm.ts";
+import { $err, $UNIT, $unwrapDraft, type RilStr, type RilValue } from "./values.ts";
+import type { AwaitSignal, RilHostAdapter, RilRuntime } from "./vm.ts";
 
 interface BrowserGlobal {
   readonly performance?: { now(): number };
   readonly console?: { log(msg: string): void; error(msg: string): void };
+  readonly setTimeout?: (fn: () => void, ms: number) => unknown;
+  readonly clearTimeout?: (id: unknown) => void;
 }
 
 const BROWSER_GLOBAL: BrowserGlobal = globalThis as unknown as BrowserGlobal;
@@ -50,6 +52,70 @@ export function createBrowserHost(): RilHostAdapter {
     timeNowNs(): bigint {
       const now = BROWSER_GLOBAL.performance ? BROWSER_GLOBAL.performance.now() : Date.now();
       return BigInt(Math.max(0, Math.floor((now - startPerf) * 1_000_000)));
+    },
+    timeSleepMs(_rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal {
+      const dur = Number(ms);
+      if (dur <= 0 || !BROWSER_GLOBAL.setTimeout) return $UNIT;
+      let timer: unknown = null;
+      const promise = new Promise<void>((resolve) => {
+        timer = BROWSER_GLOBAL.setTimeout!(() => {
+          timer = null;
+          resolve();
+        }, dur);
+      });
+      return {
+        $rilAwait: true,
+        promise,
+        onResolve: (): RilValue => $UNIT,
+        cancel: (): void => {
+          if (timer !== null && BROWSER_GLOBAL.clearTimeout) {
+            BROWSER_GLOBAL.clearTimeout(timer);
+            timer = null;
+          }
+        },
+      };
+    },
+    netDnsResolve(): RilValue {
+      return $err(13n);
+    },
+    netTcpConnect(): RilValue {
+      return $err(13n);
+    },
+    netTcpListen(): RilValue {
+      return $err(13n);
+    },
+    netTcpAccept(): RilValue {
+      return $err(13n);
+    },
+    netTcpRead(): RilValue {
+      return $err(13n);
+    },
+    netTcpWrite(): RilValue {
+      return $err(13n);
+    },
+    netTcpClose(): RilValue {
+      return $UNIT;
+    },
+    netTcpListenerClose(): RilValue {
+      return $UNIT;
+    },
+    netTcpLocalAddr(): RilValue {
+      return $err(13n);
+    },
+    netUdpBind(): RilValue {
+      return $err(13n);
+    },
+    netUdpSendTo(): RilValue {
+      return $err(13n);
+    },
+    netUdpRecvFrom(): RilValue {
+      return $err(13n);
+    },
+    netUdpClose(): RilValue {
+      return $UNIT;
+    },
+    netUdpLocalAddr(): RilValue {
+      return $err(13n);
     },
   };
 }

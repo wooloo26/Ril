@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno as _errno
 import importlib
 import importlib.util
 import inspect as _py_inspect
@@ -1408,9 +1409,63 @@ class _Ops:
         return time.monotonic_ns() - rt._t0_ns
 
     @staticmethod
+    def _running_loop() -> Any:
+        try:
+            return asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+
+    @staticmethod
+    def _map_net_err(exc: OSError) -> int:
+        if isinstance(exc, socket.gaierror):
+            return 5
+        if isinstance(exc, TimeoutError):
+            return 6
+        if isinstance(exc, ConnectionRefusedError):
+            return 0
+        if isinstance(exc, ConnectionResetError):
+            return 1
+        if isinstance(exc, BrokenPipeError):
+            return 2
+        if isinstance(exc, PermissionError):
+            return 7
+        if isinstance(exc, BlockingIOError):
+            return 11
+        code = getattr(exc, "errno", None)
+        if code == _errno.ECONNREFUSED:
+            return 0
+        if code == _errno.ECONNRESET:
+            return 1
+        if code == _errno.EPIPE:
+            return 2
+        if code == _errno.EADDRINUSE:
+            return 3
+        if code == _errno.EADDRNOTAVAIL:
+            return 4
+        if code == _errno.ENOENT:
+            return 5
+        if code == _errno.ETIMEDOUT:
+            return 6
+        if code in (_errno.EACCES, _errno.EPERM):
+            return 7
+        if code == _errno.EINVAL:
+            return 8
+        if code in (_errno.EAGAIN, _errno.EWOULDBLOCK):
+            return 11
+        if isinstance(code, int) and code > 0:
+            return -code
+        return -1
+
+    @staticmethod
     def time_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
-        if ms > 0:
-            time.sleep(ms / 1000.0)
+        if ms <= 0:
+            return _UNIT
+        if _Ops._running_loop() is not None:
+            async def _sleep_coro() -> Any:
+                await asyncio.sleep(ms / 1000.0)
+                return _UNIT
+            return _sleep_coro()
+        time.sleep(ms / 1000.0)
         return _UNIT
 
     @staticmethod
@@ -1620,73 +1675,158 @@ class _Ops:
 
     @staticmethod
     def net_dns_resolve(rt: _RilRuntime, host: Any) -> Any:
+        h = _unwrap_draft(host).v
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _resolve() -> Any:
+                try:
+                    infos = await loop.getaddrinfo(h, None)
+                    seen: list[str] = []
+                    for info in infos:
+                        ip = str(info[4][0])
+                        if ip not in seen:
+                            seen.append(ip)
+                    return _ok(_RilArr([_RilStr(ip) for ip in seen]))
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _resolve()
         try:
-            infos = socket.getaddrinfo(_unwrap_draft(host).v, None)
-            seen: list[str] = []
+            infos = socket.getaddrinfo(h, None)
+            seen = []
             for info in infos:
                 ip = str(info[4][0])
                 if ip not in seen:
                     seen.append(ip)
             return _ok(_RilArr([_RilStr(ip) for ip in seen]))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_tcp_connect(rt: _RilRuntime, host: Any, port: int) -> Any:
+        h = _unwrap_draft(host).v
+        p = int(port)
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _connect() -> Any:
+                s: socket.socket | None = None
+                try:
+                    infos = await loop.getaddrinfo(h, p, type=socket.SOCK_STREAM)
+                    if not infos:
+                        return _err(5)
+                    last_exc: OSError | None = None
+                    for af, socktype, proto, _, sa in infos:
+                        cand = socket.socket(af, socktype, proto)
+                        cand.setblocking(False)
+                        try:
+                            await loop.sock_connect(cand, sa)
+                            s = cand
+                            break
+                        except OSError as exc:
+                            cand.close()
+                            last_exc = exc
+                    if s is None:
+                        return _err(_Ops._map_net_err(last_exc) if last_exc is not None else 0)
+                    sid = _Ops._alloc_net_id(rt)
+                    rt._net_tcp_streams[sid] = s
+                    return _ok(sid)
+                except OSError as exc:
+                    if s is not None:
+                        s.close()
+                    return _err(_Ops._map_net_err(exc))
+            return _connect()
         try:
-            s = socket.create_connection((_unwrap_draft(host).v, int(port)))
+            s = socket.create_connection((h, p))
             sid = _Ops._alloc_net_id(rt)
             rt._net_tcp_streams[sid] = s
             return _ok(sid)
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_tcp_listen(rt: _RilRuntime, host: Any, port: int) -> Any:
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            h = _unwrap_draft(host).v
+            af = socket.AF_INET6 if ":" in h else socket.AF_INET
+            s = socket.socket(af, socket.SOCK_STREAM)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((_unwrap_draft(host).v, int(port)))
+            s.bind((h, int(port)))
             s.listen(128)
             lid = _Ops._alloc_net_id(rt)
             rt._net_tcp_listeners[lid] = s
             return _ok(lid)
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_tcp_accept(rt: _RilRuntime, lid: int) -> Any:
         listener = rt._net_tcp_listeners.get(int(lid))
         if listener is None:
-            return _err(_RilStr("tcp listener closed"))
+            return _err(10)
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _accept() -> Any:
+                try:
+                    listener.setblocking(False)
+                    conn, addr = await loop.sock_accept(listener)
+                    conn.setblocking(False)
+                    sid = _Ops._alloc_net_id(rt)
+                    rt._net_tcp_streams[sid] = conn
+                    return _ok(_RilTup([sid, _RilStr(str(addr[0])), int(addr[1])]))
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _accept()
         try:
             conn, addr = listener.accept()
             sid = _Ops._alloc_net_id(rt)
             rt._net_tcp_streams[sid] = conn
             return _ok(_RilTup([sid, _RilStr(str(addr[0])), int(addr[1])]))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_tcp_read(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
         s = rt._net_tcp_streams.get(int(sid))
         if s is None:
-            return _err(_RilStr("tcp stream closed"))
+            return _err(10)
+        limit = max(0, int(max_bytes))
+        if limit == 0:
+            return _ok(_RilBytes(b""))
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _read() -> Any:
+                try:
+                    s.setblocking(False)
+                    data = await loop.sock_recv(s, limit)
+                    return _ok(_RilBytes(data))
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _read()
         try:
-            return _ok(_RilBytes(s.recv(max(0, int(max_bytes)))))
+            return _ok(_RilBytes(s.recv(limit)))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_tcp_write(rt: _RilRuntime, sid: int, data: Any) -> Any:
         s = rt._net_tcp_streams.get(int(sid))
         if s is None:
-            return _err(_RilStr("tcp stream closed"))
+            return _err(10)
+        payload = _unwrap_draft(data).v
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _write() -> Any:
+                try:
+                    s.setblocking(False)
+                    await loop.sock_sendall(s, payload)
+                    return _ok(len(payload))
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _write()
         try:
-            n = s.send(_unwrap_draft(data).v)
+            n = s.send(payload)
             return _ok(int(n))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_tcp_close(rt: _RilRuntime, sid: int) -> Any:
@@ -1712,45 +1852,94 @@ class _Ops:
     def net_tcp_local_addr(rt: _RilRuntime, lid: int) -> Any:
         s = rt._net_tcp_listeners.get(int(lid))
         if s is None:
-            return _err(_RilStr("tcp listener closed"))
+            return _err(10)
         try:
             addr = s.getsockname()
             return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_udp_bind(rt: _RilRuntime, host: Any, port: int) -> Any:
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.bind((_unwrap_draft(host).v, int(port)))
+            h = _unwrap_draft(host).v
+            af = socket.AF_INET6 if ":" in h else socket.AF_INET
+            s = socket.socket(af, socket.SOCK_DGRAM)
+            s.bind((h, int(port)))
             sid = _Ops._alloc_net_id(rt)
             rt._net_udp_sockets[sid] = s
             return _ok(sid)
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_udp_send_to(rt: _RilRuntime, sid: int, data: Any, host: Any, port: int) -> Any:
         s = rt._net_udp_sockets.get(int(sid))
         if s is None:
-            return _err(_RilStr("udp socket closed"))
+            return _err(10)
+        payload = _unwrap_draft(data).v
+        dest = (_unwrap_draft(host).v, int(port))
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _sendto() -> Any:
+                s.setblocking(False)
+                while True:
+                    try:
+                        n = s.sendto(payload, dest)
+                        return _ok(int(n))
+                    except BlockingIOError:
+                        fut = loop.create_future()
+                        fd = s.fileno()
+                        def _ready() -> None:
+                            if not fut.done():
+                                fut.set_result(None)
+                        loop.add_writer(fd, _ready)
+                        try:
+                            await fut
+                        finally:
+                            loop.remove_writer(fd)
+                    except OSError as exc:
+                        return _err(_Ops._map_net_err(exc))
+            return _sendto()
         try:
-            n = s.sendto(_unwrap_draft(data).v, (_unwrap_draft(host).v, int(port)))
+            n = s.sendto(payload, dest)
             return _ok(int(n))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_udp_recv_from(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
         s = rt._net_udp_sockets.get(int(sid))
         if s is None:
-            return _err(_RilStr("udp socket closed"))
+            return _err(10)
+        limit = max(0, int(max_bytes))
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _recvfrom() -> Any:
+                s.setblocking(False)
+                while True:
+                    try:
+                        payload, addr = s.recvfrom(limit)
+                        return _ok(_RilTup([_RilBytes(payload), _RilStr(str(addr[0])), int(addr[1])]))
+                    except BlockingIOError:
+                        fut = loop.create_future()
+                        fd = s.fileno()
+                        def _ready() -> None:
+                            if not fut.done():
+                                fut.set_result(None)
+                        loop.add_reader(fd, _ready)
+                        try:
+                            await fut
+                        finally:
+                            loop.remove_reader(fd)
+                    except OSError as exc:
+                        return _err(_Ops._map_net_err(exc))
+            return _recvfrom()
         try:
-            payload, addr = s.recvfrom(max(0, int(max_bytes)))
+            payload, addr = s.recvfrom(limit)
             return _ok(_RilTup([_RilBytes(payload), _RilStr(str(addr[0])), int(addr[1])]))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def net_udp_close(rt: _RilRuntime, sid: int) -> Any:
@@ -1766,12 +1955,12 @@ class _Ops:
     def net_udp_local_addr(rt: _RilRuntime, sid: int) -> Any:
         s = rt._net_udp_sockets.get(int(sid))
         if s is None:
-            return _err(_RilStr("udp socket closed"))
+            return _err(10)
         try:
             addr = s.getsockname()
             return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
         except OSError as exc:
-            return _err(_RilStr(str(exc)))
+            return _err(_Ops._map_net_err(exc))
 
     @staticmethod
     def array_split_view(rt: _RilRuntime, arr: Any, offset: int, length: int) -> Any:
@@ -1972,6 +2161,10 @@ def _find_fn_handler(fiber: _FiberState, op_id: int) -> Any:
         if entry[0] == "fn_frame":
             for pid, clo in entry[1]:
                 if pid == op_id:
+                    return (idx, clo)
+        if entry[0] == "ctl":
+            for pid, arm_kind, clo in entry[1]:
+                if pid == op_id and arm_kind == 0:
                     return (idx, clo)
     return None
 
@@ -2186,7 +2379,21 @@ async def _run_async(rt: _RilRuntime, fn: Any, env: Any, args: list[Any], finish
         finally:
             rt.set_fiber(prev)
         awaitable, cleanup = payload
-        val = await awaitable
+        try:
+            val = await awaitable
+        except asyncio.CancelledError:
+            prev = rt.set_fiber(fiber)
+            try:
+                if cleanup:
+                    rt.leave_cleanup()
+                fiber.unwind_state = _UNWIND_PANIC
+                fiber.panic_msg = "__ril_ctl_unwind__"
+                for uf in frames:
+                    uf.ctl_marker = -1
+                _step_trampoline(rt, list(frames), (True, _UNIT), False)
+            finally:
+                rt.set_fiber(prev)
+            raise
         prev = rt.set_fiber(fiber)
         try:
             u = fiber.unwind_state != _UNWIND_NONE

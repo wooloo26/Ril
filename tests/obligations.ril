@@ -436,13 +436,28 @@ fn work() -> () {
     -- ^ E0520
 }
 
--- @case defer_cannot_consume_linear_ctl_before_cleanup compile-fail E0549
+-- @case defer_single_linear_ctl_auto_disarm_compile_pass compile-pass
 eff Yield { ctl step() -> () }
 fn work() -> () {
     with {
         ctl Yield::step = \k -> {
             defer Ctl::unwind(k)
-            -- ^ E0549
+            Ctl::unwind(k)
+        }
+        Yield::step()
+    }
+}
+
+-- @case defer_cannot_consume_linear_ctl_before_cleanup compile-fail E0549
+eff Yield { ctl step() -> () }
+fn work(mut log: []int) -> () {
+    with {
+        ctl Yield::step = \k -> {
+            defer {
+                Array::push(mut log, 1)
+                Ctl::unwind(k)
+                -- ^ E0549
+            }
             Ctl::unwind(k)
         }
         Yield::step()

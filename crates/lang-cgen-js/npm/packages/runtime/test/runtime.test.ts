@@ -26,7 +26,16 @@ import {
   type RilRecord,
   type RilValue,
 } from "../src/values.ts";
-import { $ops, createRuntime, OP_AWAIT, runSync } from "../src/vm.ts";
+import {
+  $ops,
+  cancelFiber,
+  createFiber,
+  createRuntime,
+  OP_AWAIT,
+  OP_FOREIGN,
+  runAsync,
+  runSync,
+} from "../src/vm.ts";
 
 describe("@ril/runtime core & FFI proxy soundness", () => {
   it("isolates diamond siblings under edge-independent CoW derive drafts", () => {
@@ -240,6 +249,42 @@ describe("@ril/runtime core & FFI proxy soundness", () => {
     const p1 = $ffiEncode(rt, m, schema, "shared", null, null, null);
     const p2 = $ffiEncode(rt, m, schema, "shared", null, null, null);
     assert.equal(p1, p2, "^mut Map proxy must preserve JS identity via rt.sharedProxies");
+  });
+
+  it("cancels a suspended async fiber via cancelFiber, invoking AwaitSignal.cancel and LIFO defer unwind", async () => {
+    const rt = createRuntime();
+    const events: string[] = [];
+    let hostCancelled = false;
+    const fn: RilGeneratorFn = function* () {
+      const res = (yield {
+        op: OP_FOREIGN,
+        invoke: () => ({
+          $rilAwait: true as const,
+          promise: new Promise<void>(() => {
+            // Never resolves unless cancelled.
+          }),
+          cancel: () => {
+            hostCancelled = true;
+            events.push("host_cancel");
+          },
+        }),
+        args: [],
+        cleanup: false,
+      }) as { u: boolean; v: RilValue };
+      if (res.u) {
+        events.push("defer_unwind");
+        return $UNIT;
+      }
+      events.push("normal_end");
+      return $UNIT;
+    };
+    const fiber = createFiber();
+    const done = runAsync(rt, fn, $UNIT, [], fiber);
+    assert.equal(hostCancelled, false);
+    cancelFiber(rt, fiber);
+    await done;
+    assert.equal(hostCancelled, true);
+    assert.deepEqual(events, ["host_cancel", "defer_unwind"]);
   });
 
   it("keeps Rust embedded runtime modules synced with compiled dist/", () => {

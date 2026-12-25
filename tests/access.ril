@@ -5105,3 +5105,72 @@ fn bad() -> () {
     }
     Sys::Buf::free(b)
 }
+
+-- @case ctl_op_ref_immutable_value_linear_ok run-pass
+linear type Sock(sub int)
+
+eff NetOp {
+    ctl read(ref s: Sock) -> int
+    fn close(s: Sock) -> ()
+}
+
+fn main() -> () {
+    let mut closed_ids: []int = []
+    let out = with {
+        ctl NetOp::read = \ref s, k -> {
+            let v = s._
+            if v == 7 {
+                Ctl::unwind(k)
+                -1
+            } else {
+                k(v * 10)
+            }
+        }
+        NetOp::close = \s -> {
+            let Sock::(id) = s
+            Array::push(mut closed_ids, id)
+        }
+        let s1 = Sock::(4)
+        defer NetOp::close(s1)
+        let a = NetOp::read(ref s1)
+        let s2 = Sock::(7)
+        defer NetOp::close(s2)
+        a + NetOp::read(ref s2)
+    }
+    assert(out == -1)
+    assert(closed_ids == [7, 4])
+}
+
+-- @case ctl_op_mut_linear_rejected_e0401 compile-fail E0401
+linear type Sock(sub int)
+
+eff BadNet {
+    ctl write(mut s: Sock) -> ()
+}
+
+-- @case ctl_op_ref_shared_object_linear_rejected_e0401 compile-fail E0401
+linear type Boxed(sub .{ var x: int })
+
+eff BadBox {
+    ctl inspect(ref b: Boxed) -> int
+}
+
+-- @case ctl_op_ref_non_linear_rejected_e0401 compile-fail E0401
+eff BadPlain {
+    ctl peek(ref xs: []int) -> int
+}
+
+-- @case ctl_op_unarmed_linear_across_ctl_e0625 compile-fail E0625
+linear type Sock(sub int)
+
+eff NetOp {
+    ctl read(ref s: Sock) -> int
+    fn close(s: Sock) -> ()
+}
+
+fn bad() @NetOp -> int {
+    let s = Sock::(1)
+    let n = NetOp::read(ref s)
+    NetOp::close(s)
+    n
+}

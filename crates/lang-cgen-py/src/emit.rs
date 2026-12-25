@@ -779,6 +779,7 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
     let a0 = reg_at(args, 0);
     let a1 = reg_at(args, 1);
     let a2 = reg_at(args, 2);
+    let a3 = reg_at(args, 3);
     Some(match op {
         RuntimeOp::CallFnHandler0 => format!("(_OP_CALL_FN_HANDLER, {a0}, [], {cl})"),
         RuntimeOp::CallFnHandler1 => format!("(_OP_CALL_FN_HANDLER, {a0}, [{a1}], {cl})"),
@@ -792,6 +793,30 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         RuntimeOp::PerformCtl2 => format!("(_OP_PERFORM_CTL, {a0}, [{a1}, {a2}], False, {cl})"),
         RuntimeOp::ResumeCtl => format!("(_OP_RESUME_CTL, {a0}, {a1}, {cl})"),
         RuntimeOp::AbortCtl => format!("(_OP_ABORT_CTL, {a0}, {cl})"),
+        RuntimeOp::TimeSleepMs => {
+            format!("(_OP_FOREIGN, _Ops.time_sleep_ms, [{a0}], {cl})")
+        }
+        RuntimeOp::NetDnsResolve => {
+            format!("(_OP_FOREIGN, _Ops.net_dns_resolve, [{a0}], {cl})")
+        }
+        RuntimeOp::NetTcpConnect => {
+            format!("(_OP_FOREIGN, _Ops.net_tcp_connect, [{a0}, {a1}], {cl})")
+        }
+        RuntimeOp::NetTcpAccept => {
+            format!("(_OP_FOREIGN, _Ops.net_tcp_accept, [{a0}], {cl})")
+        }
+        RuntimeOp::NetTcpRead => {
+            format!("(_OP_FOREIGN, _Ops.net_tcp_read, [{a0}, {a1}], {cl})")
+        }
+        RuntimeOp::NetTcpWrite => {
+            format!("(_OP_FOREIGN, _Ops.net_tcp_write, [{a0}, {a1}], {cl})")
+        }
+        RuntimeOp::NetUdpSendTo => {
+            format!("(_OP_FOREIGN, _Ops.net_udp_send_to, [{a0}, {a1}, {a2}, {a3}], {cl})")
+        }
+        RuntimeOp::NetUdpRecvFrom => {
+            format!("(_OP_FOREIGN, _Ops.net_udp_recv_from, [{a0}, {a1}], {cl})")
+        }
         _ => return None,
     })
 }

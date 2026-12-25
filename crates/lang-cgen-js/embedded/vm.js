@@ -79,7 +79,33 @@ export function createFiber() {
         ctlAbortTarget: null,
         suspendedUnwinds: [],
         activeDrafts: new Map(),
+        activeCancel: null,
+        onCancelResolve: null,
+        cancelled: false,
     };
+}
+export function cancelFiber(rt, fiber) {
+    if (fiber.cancelled)
+        return;
+    fiber.cancelled = true;
+    const cancel = fiber.activeCancel;
+    fiber.activeCancel = null;
+    if (cancel) {
+        try {
+            cancel();
+        }
+        catch {
+            // Ignore secondary cleanup errors during cancellation.
+        }
+    }
+    if (fiber.callStack.length > 0) {
+        fiber.unwindState = UNWIND_ABORT;
+        drive(rt, null, { u: true, v: undefined }, 0, fiber);
+    }
+    const finish = fiber.onCancelResolve;
+    fiber.onCancelResolve = null;
+    if (finish)
+        finish();
 }
 export class RilAbortError extends Error {
     constructor(message) {
@@ -542,7 +568,7 @@ export function drive(rt, onAwait, initialInput = { u: false, v: undefined }, st
                             input = { u: true, v: undefined };
                             break;
                         }
-                        return onAwait(res.promise, res.onResolve, res.onReject);
+                        return onAwait(res.promise, res.onResolve, res.onReject, res.cancel);
                     }
                     input = { u: fiber.unwindState !== UNWIND_NONE, v: res };
                     break;
@@ -578,10 +604,29 @@ export function runAsync(rt, fn, env, args, fiber = createFiber()) {
         loc: fn.$rilLoc ?? null,
     });
     return new Promise((resolve, reject) => {
+        const finishOk = (v) => {
+            fiber.onCancelResolve = null;
+            resolve(v);
+        };
+        const finishErr = (e) => {
+            fiber.onCancelResolve = null;
+            reject(e);
+        };
+        fiber.onCancelResolve = () => resolve($UNIT);
         function pump(nextInput) {
+            if (fiber.cancelled) {
+                finishOk($UNIT);
+                return;
+            }
             try {
-                const res = drive(rt, (promise, onResolve, onReject) => {
+                const res = drive(rt, (promise, onResolve, onReject, cancel) => {
+                    fiber.activeCancel = cancel ?? null;
                     Promise.resolve(promise).then((raw) => {
+                        fiber.activeCancel = null;
+                        if (fiber.cancelled) {
+                            finishOk($UNIT);
+                            return;
+                        }
                         try {
                             const prevFiber = rt.activeFiber;
                             rt.activeFiber = fiber;
@@ -595,9 +640,14 @@ export function runAsync(rt, fn, env, args, fiber = createFiber()) {
                             pump({ u: fiber.unwindState !== UNWIND_NONE, v });
                         }
                         catch (e) {
-                            reject(e);
+                            finishErr(e);
                         }
                     }, (err) => {
+                        fiber.activeCancel = null;
+                        if (fiber.cancelled) {
+                            finishOk($UNIT);
+                            return;
+                        }
                         try {
                             const prevFiber = rt.activeFiber;
                             rt.activeFiber = fiber;
@@ -617,17 +667,17 @@ export function runAsync(rt, fn, env, args, fiber = createFiber()) {
                             pump({ u: fiber.unwindState !== UNWIND_NONE, v });
                         }
                         catch (e) {
-                            reject(e);
+                            finishErr(e);
                         }
                     });
                     return { $suspended: true };
                 }, nextInput, stopDepth, fiber);
                 if ("$suspended" in res)
                     return;
-                resolve(res.v ?? $UNIT);
+                finishOk(res.v ?? $UNIT);
             }
             catch (e) {
-                reject(e);
+                finishErr(e);
             }
         }
         pump({ u: false, v: undefined });

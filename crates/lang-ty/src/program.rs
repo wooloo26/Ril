@@ -440,11 +440,15 @@ impl TypedProgram {
                         }
                         let def = self.hir.definition(def_id);
                         let def_span = def.name.span;
+                        let same_block = def_span.file == block_span.file
+                            && def_span.start >= block_span.start
+                            && def_span.end <= block_span.end;
+                        let is_param_or_arm_binding = def.stmt.is_none()
+                            && def_span.file == block_span.file
+                            && def_span.end <= block_span.start;
                         if def.kind != lang_hir::DefinitionKind::Local
                             || self.var_bindings.contains(&def_id)
-                            || def_span.file != block_span.file
-                            || def_span.start < block_span.start
-                            || def_span.end > block_span.end
+                            || (!same_block && !is_param_or_arm_binding)
                         {
                             return None;
                         }

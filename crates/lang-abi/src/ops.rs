@@ -166,6 +166,7 @@ macro_rules! define_runtime_ops {
                             | Self::HandlerPushFn
                             | Self::HandlerPop
                             | Self::HandlerLeaveFn
+                            | Self::TimeSleepMs
                     )
             }
 

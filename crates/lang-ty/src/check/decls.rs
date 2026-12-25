@@ -215,7 +215,13 @@ impl Checker<'_> {
             if function.signature.is_ctl {
                 for (syntax_param, param) in function.signature.params.iter().zip(&call.parameters)
                 {
-                    if matches!(param.mode, Mode::Ref | Mode::Mut) {
+                    let allow_immutable_linear_ref = param.mode == Mode::Ref
+                        && self.is_linear_root_ty(&env, &param.ty)
+                        && !self.is_ctl_ty(&env, &param.ty)
+                        && self.is_shared_object_ty(&env, &param.ty) == Some(false);
+                    if matches!(param.mode, Mode::Mut)
+                        || (param.mode == Mode::Ref && !allow_immutable_linear_ref)
+                    {
                         let span = syntax_param
                             .name
                             .as_ref()
@@ -223,7 +229,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0401,
                             span,
-                            "ctl effect operation forbids call-scoped ref/mut parameters",
+                            "ctl effect operation forbids call-scoped mut parameters and ref on non-value-linear types",
                         );
                     }
                 }

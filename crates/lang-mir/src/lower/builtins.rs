@@ -127,6 +127,7 @@ impl Builder<'_, '_> {
             && let [tx_arg] = args
         {
             let tx = self.expr(tx_arg.value)?;
+            self.disarm_consumed_args(args);
             self.runtime(RuntimeOp::ChanCloseTx, vec![tx]);
             return Ok(self.unit());
         }

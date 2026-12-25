@@ -281,59 +281,84 @@ print(f"ok={ok} range={blocked_range} bool={blocked_bool}")
 }
 
 #[test]
-fn py_e2e_std_net_memory_and_host_loopback() {
+fn py_e2e_std_net_sim_and_async_host_loopback() {
     let source = r#"
 use std/io
 use std/net
+use std/time
 
 fn main() @io -> () {
-    let mem_out = Net::with_memory(["bot.local": ["10.0.0.7"]], \ -> {
-        let ips = match Net::resolve("bot.local") {
-            Ok(xs) -> xs
-            Err(e) -> panic(e)
+    let sim_out = Time::with_sim(500, \ -> {
+        let cfg = Net::SimConfig::(.{ dns: ["bot.local": ["10.0.0.7"]], latency_ms: 15 })
+        Net::with_sim(cfg, \ -> {
+            let ips = match Net::resolve("bot.local") {
+                Ok(xs) -> xs
+                Err(e) -> panic(Net::err_message(e))
+            }
+            let ip = if len(ips) == 1 { ips[0] } else { "bad" }
+            let t = Time::now_ms()
+            "{ip}:{t}"
+        })
+    })
+    let timeout_out = Time::with_sim(500, \ -> {
+        let cfg = Net::SimConfig::(.{ dns: ["bot.local": ["10.0.0.7"]], latency_ms: 15 })
+        let mut cleaned: []int = []
+        let timed = Time::timeout(5, \ -> {
+            Net::with_sim(cfg, \ -> {
+                defer Array::push(mut cleaned, 1)
+                match Net::resolve("bot.local") {
+                    Ok(_) -> ()
+                    Err(_) -> ()
+                }
+                "no"
+            })
+        })
+        match timed {
+            Time::Timeout::TimedOut -> if len(ref cleaned) == 1 && Time::now_ms() == 505 { "to" } else { "bad" }
+            Time::Timeout::Completed(s) -> s
         }
-        if len(ips) == 1 { ips[0] } else { "bad" }
     })
 
     let host_out = Net::with_host(\ -> {
         let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
             Ok(l) -> l
-            Err(e) -> panic(e)
+            Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_listener(listener)
         let bound = match Net::Tcp::local_addr(ref listener) {
             Ok(a) -> a
-            Err(e) -> panic(e)
+            Err(e) -> panic(Net::err_message(e))
         }
         let client = match Net::tcp_connect(bound) {
             Ok(s) -> s
-            Err(e) -> panic(e)
+            Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_stream(client)
         let (server, _) = match Net::Tcp::accept(ref listener) {
             Ok(pair) -> pair
-            Err(e) -> panic(e)
+            Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_stream(server)
         let _ = match Net::Tcp::write(ref client, String::encode_utf8("py_tcp")) {
             Ok(n) -> n
-            Err(e) -> panic(e)
+            Err(e) -> panic(Net::err_message(e))
         }
         let got = match Net::Tcp::read(ref server, 32) {
             Ok(b) -> b
-            Err(e) -> panic(e)
+            Err(e) -> panic(Net::err_message(e))
         }
         String::decode_utf8(got) ?? "bad"
     })
 
-    Io::with_host(\ -> Io::println("{mem_out}|{host_out}"))
+    Time::with_host(\ -> Time::sleep_ms(5))
+    Io::with_host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "net_py.ril")
         .unwrap_or_else(|diags| panic!("py net compile failed: {diags:#?}"));
     let (code, stdout, stderr) = run_py(&out.py, &[]);
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
-    assert_eq!(stdout.trim(), "10.0.0.7|py_tcp");
+    assert_eq!(stdout.trim(), "10.0.0.7:515:to|py_tcp");
 
     // Also verify `Net::with_host` is rejected statically with E0911 on `js/browser`.
     let mut browser_pkg = VirtualPackage::new(Unit::Bin);
@@ -350,6 +375,61 @@ fn main() @io -> () {
         "expected E0911 for Net::with_host on js/browser, got: {:#?}",
         browser_res.result.diagnostics
     );
+}
+
+#[test]
+fn py_e2e_asyncio_cancellation_unwinds_ril_defers() {
+    let lib_src = r#"
+use std/ffi
+use std/io
+use std/time
+
+decl PyHost: py {
+    fn yield_once() @io @Ffi::Async -> ()
+}
+
+pub fn sleep_with_defer() @io @Ffi::Async -> () {
+    Io::with_host(\ -> {
+        Time::with_host(\ -> {
+            defer Io::println("defer_ran")
+            PyHost::yield_once()
+            Time::sleep_ms(5000)
+        })
+    })
+}
+"#;
+    let out = compile_ril_to_py(lib_src, Unit::Lib, "cancel_mod.ril")
+        .unwrap_or_else(|diags| panic!("py cancel compile failed: {diags:#?}"));
+    let ffi_py = r#"
+import asyncio
+
+async def yield_once():
+    await asyncio.sleep(0)
+"#;
+    let harness = r#"
+import asyncio
+import cancel_mod
+
+async def driver():
+    task = asyncio.create_task(cancel_mod.sleep_with_defer())
+    await asyncio.sleep(0.03)
+    task.cancel()
+    cancelled = False
+    try:
+        await task
+    except asyncio.CancelledError:
+        cancelled = True
+    print(f"cancelled={cancelled}")
+
+asyncio.run(driver())
+"#;
+    let (code, stdout, stderr) = run_py(
+        harness,
+        &[("cancel_mod.py", &out.py), ("cancel_mod.ffi.py", ffi_py)],
+    );
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["defer_ran", "cancelled=True"]);
 }
 
 #[test]

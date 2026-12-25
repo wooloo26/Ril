@@ -89,7 +89,10 @@ pub(crate) fn emit_program(
     // 2. Runtime imports (or Node built-in imports when inlining runtime).
     if options.inline_runtime {
         if program.target == CompileTarget::JsNode {
+            w.line("import dgram from \"node:dgram\";");
+            w.line("import dns from \"node:dns/promises\";");
             w.line("import fs from \"node:fs\";");
+            w.line("import net from \"node:net\";");
             w.line("import os from \"node:os\";");
             w.line("import path from \"node:path\";");
             w.line("import { spawnSync, spawn } from \"node:child_process\";");
@@ -936,6 +939,7 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
     let a0 = reg_at(args, 0);
     let a1 = reg_at(args, 1);
     let a2 = reg_at(args, 2);
+    let a3 = reg_at(args, 3);
     Some(match op {
         RuntimeOp::CallFnHandler0 => {
             format!("{{ op: OP_CALL_FN_HANDLER, opId: {a0}, args: [], cleanup: {cl} }}")
@@ -975,12 +979,57 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         }
         RuntimeOp::TimeSleepMs => {
             format!(
-                "{{ op: OP_FOREIGN, invoke: (rt, m) => rt.host.timeSleepMs(rt, m), args: [{a0}], cleanup: {cl} }}"
+                "{{ op: OP_FOREIGN, invoke: (rt, m) => rt.host.timeSleepMs ? rt.host.timeSleepMs(rt, m) : $UNIT, args: [{a0}], cleanup: {cl} }}"
             )
         }
         RuntimeOp::ProcWait => {
             format!(
                 "{{ op: OP_FOREIGN, invoke: (rt, h, t) => rt.host.procWait(rt, h, t), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetDnsResolve => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h) => rt.host.netDnsResolve ? rt.host.netDnsResolve(rt, h) : $err(13n), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetTcpConnect => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, p) => rt.host.netTcpConnect ? rt.host.netTcpConnect(rt, h, p) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetTcpListen => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, p) => rt.host.netTcpListen ? rt.host.netTcpListen(rt, h, p) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetTcpAccept => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, l) => rt.host.netTcpAccept ? rt.host.netTcpAccept(rt, l) : $err(13n), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetTcpRead => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, m) => rt.host.netTcpRead ? rt.host.netTcpRead(rt, s, m) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetTcpWrite => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, d) => rt.host.netTcpWrite ? rt.host.netTcpWrite(rt, s, d) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUdpBind => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, p) => rt.host.netUdpBind ? rt.host.netUdpBind(rt, h, p) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUdpSendTo => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, d, h, p) => rt.host.netUdpSendTo ? rt.host.netUdpSendTo(rt, s, d, h, p) : $err(13n), args: [{a0}, {a1}, {a2}, {a3}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUdpRecvFrom => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, m) => rt.host.netUdpRecvFrom ? rt.host.netUdpRecvFrom(rt, s, m) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
             )
         }
         _ => return None,
@@ -1296,22 +1345,30 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
                 "(() => {{ throw new Error('native-only std/sys op {op:?} is unsupported on JS targets'); }})()"
             )
         }
+        RuntimeOp::NetTcpClose => {
+            format!("($rt.host.netTcpClose ? $rt.host.netTcpClose($rt, {a0}) : $UNIT)")
+        }
+        RuntimeOp::NetTcpListenerClose => format!(
+            "($rt.host.netTcpListenerClose ? $rt.host.netTcpListenerClose($rt, {a0}) : $UNIT)"
+        ),
+        RuntimeOp::NetTcpLocalAddr => {
+            format!("($rt.host.netTcpLocalAddr ? $rt.host.netTcpLocalAddr($rt, {a0}) : $err(13n))")
+        }
+        RuntimeOp::NetUdpClose => {
+            format!("($rt.host.netUdpClose ? $rt.host.netUdpClose($rt, {a0}) : $UNIT)")
+        }
+        RuntimeOp::NetUdpLocalAddr => {
+            format!("($rt.host.netUdpLocalAddr ? $rt.host.netUdpLocalAddr($rt, {a0}) : $err(13n))")
+        }
         RuntimeOp::NetDnsResolve
         | RuntimeOp::NetTcpConnect
         | RuntimeOp::NetTcpListen
         | RuntimeOp::NetTcpAccept
         | RuntimeOp::NetTcpRead
         | RuntimeOp::NetTcpWrite
-        | RuntimeOp::NetTcpLocalAddr
         | RuntimeOp::NetUdpBind
         | RuntimeOp::NetUdpSendTo
-        | RuntimeOp::NetUdpRecvFrom
-        | RuntimeOp::NetUdpLocalAddr => {
-            "$err($mkStr('synchronous Net::with_host is unsupported on JS targets; use Net::with_memory or decl js'))".to_owned()
-        }
-        RuntimeOp::NetTcpClose
-        | RuntimeOp::NetTcpListenerClose
-        | RuntimeOp::NetUdpClose => "$UNIT".to_owned(),
+        | RuntimeOp::NetUdpRecvFrom => "$err(13n)".to_owned(),
 
         RuntimeOp::SretCopy => a1.to_string(),
         RuntimeOp::NogcToGc => a0.to_string(),
@@ -1330,7 +1387,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::AtomicCas => format!("$ops.atomicCas($rt, {a0}, {a1}, {a2}, {a3}, {a4})"),
         RuntimeOp::AtomicFence => "$UNIT".to_owned(),
         RuntimeOp::ParAvailable => "1n".to_owned(),
-        RuntimeOp::ParJoin => "($rt.raise(\"ParJoin in straight-line position\"), $UNIT)".to_owned(),
+        RuntimeOp::ParJoin => {
+            "($rt.raise(\"ParJoin in straight-line position\"), $UNIT)".to_owned()
+        }
         RuntimeOp::MutexNew => format!("$ops.mutexNew($rt, {a0}, {a1})"),
         RuntimeOp::MutexLock => format!("$ops.mutexLock($rt, {a0})"),
         RuntimeOp::MutexTryLock => format!("$ops.mutexTryLock($rt, {a0}, {a1})"),

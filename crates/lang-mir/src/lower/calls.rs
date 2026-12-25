@@ -109,6 +109,7 @@ impl Builder<'_, '_> {
             let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
             self.disarm_consumed_args(args);
             if self.is_ctl_callable(callee_span) {
+                self.disarm_consumed_expr(callee);
                 let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
                 return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![value, arg]));
             }
@@ -155,6 +156,7 @@ impl Builder<'_, '_> {
             }
             let closure = self.read(id, span)?;
             if self.is_ctl_callable(callee_span) {
+                self.disarm_linear_defer(id);
                 let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
                 return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![closure, arg]));
             }

@@ -836,3 +836,109 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "42:7:22:1:88:99:1");
 }
+
+#[test]
+fn js_e2e_std_net_sim_and_async_node_host_loopback() {
+    let source = r#"
+use std/io
+use std/net
+use std/time
+
+fn main() @io -> () {
+    let sim_out = Time::with_sim(200, \ -> {
+        let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
+        Net::with_sim(cfg, \ -> {
+            let ips = match Net::resolve("node.local") {
+                Ok(xs) -> xs
+                Err(e) -> panic(Net::err_message(e))
+            }
+            let ip = if len(ips) == 1 { ips[0] } else { "bad" }
+            let t = Time::now_ms()
+            "{ip}:{t}"
+        })
+    })
+    let timeout_out = Time::with_sim(200, \ -> {
+        let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
+        let mut cleaned: []int = []
+        let timed = Time::timeout(10, \ -> {
+            Net::with_sim(cfg, \ -> {
+                defer Array::push(mut cleaned, 1)
+                match Net::resolve("node.local") {
+                    Ok(_) -> ()
+                    Err(_) -> ()
+                }
+                "no"
+            })
+        })
+        match timed {
+            Time::Timeout::TimedOut -> if len(ref cleaned) == 1 && Time::now_ms() == 210 { "to_ok" } else { "to_bad" }
+            Time::Timeout::Completed(s) -> s
+        }
+    })
+
+    let host_out = Net::with_host(\ -> {
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(l) -> l
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_listener(listener)
+        let bound = match Net::Tcp::local_addr(ref listener) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let client = match Net::tcp_connect(bound) {
+            Ok(s) -> s
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_stream(client)
+        let (server, _) = match Net::Tcp::accept(ref listener) {
+            Ok(pair) -> pair
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_stream(server)
+        let _ = match Net::Tcp::write(ref client, String::encode_utf8("js_tcp")) {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let got = match Net::Tcp::read(ref server, 32) {
+            Ok(b) -> b
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let tcp_s = String::decode_utf8(got) ?? "bad"
+
+        let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(s) -> s
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Udp::close_socket(u1)
+        let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            Ok(s) -> s
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Udp::close_socket(u2)
+        let u2_addr = match Net::Udp::socket_addr(ref u2) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("js_udp"), u2_addr) {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let pkt = match Net::Udp::recv_from(ref u2, 64) {
+            Ok(p) -> p
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let udp_s = String::decode_utf8(pkt.data) ?? "bad"
+        "{tcp_s}:{udp_s}"
+    })
+
+    Time::with_host(\ -> Time::sleep_ms(5))
+    Io::with_host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "net_js.ril")
+        .unwrap_or_else(|diags| panic!("js net compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "10.0.0.9:220:to_ok|js_tcp:js_udp");
+}
