@@ -54,7 +54,7 @@ pub(crate) fn sanitize_ident(raw: &str) -> String {
     out
 }
 
-pub(crate) fn int_c_type(min: Option<i64>, max: Option<i64>) -> (&'static str, &'static str) {
+pub(crate) fn int_c_type(min: Option<i128>, max: Option<i128>) -> (&'static str, &'static str) {
     match (min, max) {
         (Some(0), Some(255)) => ("uint8_t", "u8"),
         (Some(-128), Some(127)) => ("int8_t", "i8"),
@@ -62,6 +62,11 @@ pub(crate) fn int_c_type(min: Option<i64>, max: Option<i64>) -> (&'static str, &
         (Some(-32_768), Some(32_767)) => ("int16_t", "i16"),
         (Some(0), Some(4_294_967_295)) => ("uint32_t", "u32"),
         (Some(-2_147_483_648), Some(2_147_483_647)) => ("int32_t", "i32"),
+        (Some(lo), Some(hi))
+            if lo >= 0 && hi > i128::from(i64::MAX) && hi <= i128::from(u64::MAX) =>
+        {
+            ("uint64_t", "u64")
+        }
         _ => ("int64_t", "i64"),
     }
 }
@@ -1131,8 +1136,14 @@ fn emit_validate_c_value(
             let (cty, _) = int_c_type(*min, *max);
             let is_narrow = cty != "int64_t";
             // Always verify SmallInt range when C type is int64_t, and explicit min/max bounds.
-            let lo = min.unwrap_or(SMALL_INT_MIN).max(SMALL_INT_MIN);
-            let hi = max.unwrap_or(SMALL_INT_MAX).min(SMALL_INT_MAX);
+            let lo = min
+                .unwrap_or(i128::from(SMALL_INT_MIN))
+                .clamp(i128::from(SMALL_INT_MIN), i128::from(SMALL_INT_MAX))
+                as i64;
+            let hi = max
+                .unwrap_or(i128::from(SMALL_INT_MAX))
+                .clamp(i128::from(SMALL_INT_MIN), i128::from(SMALL_INT_MAX))
+                as i64;
             // Skip tautological bounds for exact narrow C integer types.
             let exact_narrow = matches!(
                 (cty, min, max),

@@ -11,6 +11,11 @@ pub const KIND_CLOSURE: u8 = 8;
 pub const KIND_TUPLE: u8 = 9;
 pub const KIND_TAG_N: u8 = 10;
 pub const KIND_STATIC_BYTES: u8 = 11;
+pub const KIND_PACKED_ARRAY: u8 = 12;
+
+/// Element kind stored in `GcHeader::aux` for `KIND_PACKED_ARRAY`.
+pub const PACKED_U64: u32 = 1;
+pub const PACKED_I64: u32 = 2;
 
 /// Header flag bits shared between `lang-rt` and Cranelift inline write barriers:
 /// - Bit 0 (`0x01`): Major GC flip-bit mark parity.

@@ -14,8 +14,11 @@ use crate::{
     AdtKind, BoundExpr, StateClause, Ty, TypeRefinement, TypedProgram, Value, ValueUnionMember,
 };
 
-const SMALL_INT_MIN: i128 = -(1i128 << 62);
-const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+const fn fits_machine_int64(lo: i128, hi: i128) -> bool {
+    lo <= hi
+        && ((lo >= 0 && hi <= u64::MAX as i128)
+            || (lo >= i64::MIN as i128 && hi <= i64::MAX as i128))
+}
 
 /// Maximum compile-time element count eligible for stack-slot array allocation (`[N]T`).
 pub const MAX_STACK_ARRAY_LEN: usize = 512;
@@ -36,7 +39,7 @@ impl TypedProgram {
         self.is_immediate_nogc_scalar_inner(ty, &mut active)
     }
 
-    fn int_refinements_fit_small_int(refs: &[TypeRefinement]) -> bool {
+    fn int_refinements_fit_machine_int(refs: &[TypeRefinement]) -> bool {
         let mut lo = i128::MIN;
         let mut hi = i128::MAX;
         let mut bounded = false;
@@ -96,18 +99,19 @@ impl TypedProgram {
                 _ => {}
             }
         }
-        bounded && lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
+        bounded && fits_machine_int64(lo, hi)
     }
 
     fn is_immediate_nogc_scalar_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> bool {
         match ty {
             Ty::Bool | Ty::Unit | Ty::Never | Ty::F64 => true,
             Ty::Literal(Value::Bool(_)) => true,
-            Ty::Literal(Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
-                .is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v)),
+            Ty::Literal(Value::Int(n)) => {
+                num_traits::ToPrimitive::to_i128(n).is_some_and(|v| fits_machine_int64(v, v))
+            }
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
-                    Self::int_refinements_fit_small_int(refs)
+                    Self::int_refinements_fit_machine_int(refs)
                 } else {
                     self.is_immediate_nogc_scalar_inner(base, active)
                 }

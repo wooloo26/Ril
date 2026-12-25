@@ -349,7 +349,7 @@ pub sub Arena {
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.
 pub sub Bits {
-    use std/core::(U8, U16, U32)
+    use std/core::(U8, U16, U32, U64)
 
     -- Counts leading zero bits in the 32-bit unsigned value `x`.
     pub fn clz_u32(x |> U32) -> |> 0..=32
@@ -359,6 +359,42 @@ pub sub Bits {
 
     -- Counts set (`1`) bits in the 32-bit unsigned value `x`.
     pub fn popcount_u32(x |> U32) -> |> 0..=32
+
+    -- Counts leading zero bits in the 64-bit unsigned value `x`.
+    pub fn clz_u64(x |> U64) -> |> 0..=64
+
+    -- Counts trailing zero bits in the 64-bit unsigned value `x`.
+    pub fn ctz_u64(x |> U64) -> |> 0..=64
+
+    -- Counts set (`1`) bits in the 64-bit unsigned value `x`.
+    pub fn popcount_u64(x |> U64) -> |> 0..=64
+
+    -- Computes `(a + b) mod 2^64`.
+    pub fn wrapping_add_u64(a |> U64, b |> U64) -> |> U64
+
+    -- Computes `(a - b) mod 2^64`.
+    pub fn wrapping_sub_u64(a |> U64, b |> U64) -> |> U64
+
+    -- Computes `(a * b) mod 2^64`.
+    pub fn wrapping_mul_u64(a |> U64, b |> U64) -> |> U64
+
+    -- Computes `min(a + b, 0xFFFFFFFFFFFFFFFF)`.
+    pub fn saturating_add_u64(a |> U64, b |> U64) -> |> U64
+
+    -- Computes `max(a - b, 0)`.
+    pub fn saturating_sub_u64(a |> U64, b |> U64) -> |> U64
+
+    -- Rotates the 64-bit unsigned value `x` left by `n` bits (`0 <= n < 64`).
+    pub fn rotl_u64(x |> U64, n |> 0..64) -> |> U64
+
+    -- Rotates the 64-bit unsigned value `x` right by `n` bits (`0 <= n < 64`).
+    pub fn rotr_u64(x |> U64, n |> 0..64) -> |> U64
+
+    -- Reverses the byte order of the 64-bit unsigned value `x`.
+    pub fn bswap_u64(x |> U64) -> |> U64
+
+    -- Reverses the 64 bits of `x`.
+    pub fn reverse_bits_u64(x |> U64) -> |> U64
 
     -- Computes `(a + b) mod 2^32`.
     pub fn wrapping_add_u32(a |> U32, b |> U32) -> |> U32 {
@@ -370,14 +406,9 @@ pub sub Bits {
         (a - b + 0x100000000) & 0xFFFFFFFF
     }
 
-    -- Computes `(a * b) mod 2^32` without overflowing 63-bit `SmallInt`.
+    -- Computes `(a * b) mod 2^32`.
     pub fn wrapping_mul_u32(a |> U32, b |> U32) -> |> U32 {
-        let a_lo = a & 0xFFFF
-        let a_hi = a >> 16
-        let b_lo = b & 0xFFFF
-        let lo_term = a_lo * b
-        let hi_term = ((a_hi * b_lo) & 0xFFFF) << 16
-        (lo_term + hi_term) & 0xFFFFFFFF
+        (a * b) & 0xFFFFFFFF
     }
 
     -- Computes `min(a + b, 0xFFFFFFFF)`.
@@ -506,12 +537,28 @@ pub sub Bits {
         let inserted = ((bits & mask) << shift) & 0xFFFFFFFF
         cleared | inserted
     }
+
+    -- Extracts `width` bits starting at bit offset `shift` from `x`.
+    pub fn extract_u64(x |> U64, shift |> 0..64, width |> 1..=64) -> |> U64 {
+        let shifted = x >> shift
+        let mask = 0xFFFFFFFFFFFFFFFF >> (64 - width)
+        shifted & mask
+    }
+
+    -- Replaces `width` bits starting at bit offset `shift` in `x` with the low `width` bits of `bits`.
+    pub fn insert_u64(x |> U64, bits |> U64, shift |> 0..64, width |> 1..=64) -> |> U64 {
+        let eff_w = if shift + width > 64 { 64 - shift } else { width }
+        let mask = 0xFFFFFFFFFFFFFFFF >> (64 - eff_w)
+        let r = rotr_u64(x, shift)
+        let replaced = (r & (0xFFFFFFFFFFFFFFFF ^ mask)) | (bits & mask)
+        rotl_u64(replaced, shift)
+    }
 }
 
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Endian {
-    use std/core::(ByteSeq, Len, MutByteSeq, U16, U32)
+    use std/core::(ByteSeq, Len, MutByteSeq, U16, U32, U64)
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
     pub fn read_u16_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 2)) -> |> U16 {
@@ -531,6 +578,24 @@ pub sub Endian {
     -- Reads a little-endian `U32` at `buf[off..off + 4]`.
     pub fn read_u32_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> |> U32 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)
+    }
+
+    -- Reads a big-endian `U64` at `buf[off..off + 8]`.
+    pub fn read_u64_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> |> U64 {
+        (buf[off] << 56) | (buf[off + 1] << 48) | (buf[off + 2] << 40) | (buf[off + 3] << 32) |
+            (buf[off + 4] << 24) |
+            (buf[off + 5] << 16) |
+            (buf[off + 6] << 8) |
+            buf[off + 7]
+    }
+
+    -- Reads a little-endian `U64` at `buf[off..off + 8]`.
+    pub fn read_u64_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> |> U64 {
+        buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24) |
+            (buf[off + 4] << 32) |
+            (buf[off + 5] << 40) |
+            (buf[off + 6] << 48) |
+            (buf[off + 7] << 56)
     }
 
     -- Writes a big-endian `U16` into `buf[off..off + 2]`.
@@ -559,6 +624,30 @@ pub sub Endian {
         buf[off + 1] = (val >> 8) & 0xFF
         buf[off + 2] = (val >> 16) & 0xFF
         buf[off + 3] = (val >> 24) & 0xFF
+    }
+
+    -- Writes a big-endian `U64` into `buf[off..off + 8]`.
+    pub fn write_u64_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val |> U64) -> () {
+        buf[off] = (val >> 56) & 0xFF
+        buf[off + 1] = (val >> 48) & 0xFF
+        buf[off + 2] = (val >> 40) & 0xFF
+        buf[off + 3] = (val >> 32) & 0xFF
+        buf[off + 4] = (val >> 24) & 0xFF
+        buf[off + 5] = (val >> 16) & 0xFF
+        buf[off + 6] = (val >> 8) & 0xFF
+        buf[off + 7] = val & 0xFF
+    }
+
+    -- Writes a little-endian `U64` into `buf[off..off + 8]`.
+    pub fn write_u64_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val |> U64) -> () {
+        buf[off] = val & 0xFF
+        buf[off + 1] = (val >> 8) & 0xFF
+        buf[off + 2] = (val >> 16) & 0xFF
+        buf[off + 3] = (val >> 24) & 0xFF
+        buf[off + 4] = (val >> 32) & 0xFF
+        buf[off + 5] = (val >> 40) & 0xFF
+        buf[off + 6] = (val >> 48) & 0xFF
+        buf[off + 7] = (val >> 56) & 0xFF
     }
 }
 

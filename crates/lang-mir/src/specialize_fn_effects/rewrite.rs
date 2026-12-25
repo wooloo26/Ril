@@ -776,7 +776,7 @@ fn wire_spec_entry_evidence(
         for _ in 0..key.num_env_slots {
             let ev_param = alloc_reg(spec, MirTy::Any);
             spec.arity += 1;
-            spec.param_f64.push(false);
+            spec.param_abi.push(crate::ScalarAbi::Value);
             if let Some(entry) = spec.blocks.first_mut() {
                 entry.params.push(ev_param);
             }
@@ -845,7 +845,7 @@ fn wire_spec_entry_evidence(
             .collect();
         let ev_param = alloc_reg(spec, MirTy::Obj);
         spec.arity += 1;
-        spec.param_f64.push(false);
+        spec.param_abi.push(crate::ScalarAbi::Value);
 
         let unw_block = push_block(
             spec,

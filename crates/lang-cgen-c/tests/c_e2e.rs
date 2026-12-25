@@ -2013,3 +2013,134 @@ fn main() @io -> () {
     assert_eq!(out.stdout, b"99\n");
     Ok(())
 }
+
+#[test]
+fn c_target_unboxed_u64_i64_and_bitops_freestanding() -> Result<(), String> {
+    let source = r#"
+use @no(gc, panic, abort, diverge)
+use std/sys
+
+pub fn mix64(a |> U64, b |> U64) -> |> U64 {
+    let mut buf: [4]U64 = [0, b, Sys::Bits::bswap_u64(a), Sys::Bits::rotr_u64(b, 13)]
+    buf[0] = a
+    let s0 = Sys::Bits::wrapping_add_u64(buf[0], buf[1])
+    let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
+    let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(buf[2]) + Sys::Bits::ctz_u64(buf[3])
+    let x = Sys::Bits::wrapping_add_u64(s1 ^ buf[2], c)
+    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    Sys::Endian::write_u64_be(mut raw, 0, x)
+    Sys::Endian::read_u64_be(ref raw, 0)
+}
+
+pub fn signed64_shift(x |> I64) -> |> I64 {
+    x >> 3
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "u64_mod".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("u64_mod C emit failed: {diags:#?}"))?;
+
+    let hdr_path = artifacts
+        .header_path
+        .as_ref()
+        .ok_or_else(|| "missing u64_mod.h".to_owned())?;
+    let hdr = std::fs::read_to_string(hdr_path).map_err(|e| e.to_string())?;
+    assert!(
+        hdr.contains("uint64_t u64_mod_mix64(uint64_t p_a, uint64_t p_b);"),
+        "expected unboxed uint64_t prototype in header:\n{hdr}"
+    );
+    assert!(
+        hdr.contains("int64_t u64_mod_signed64_shift(int64_t p_x);"),
+        "expected unboxed int64_t prototype in header:\n{hdr}"
+    );
+
+    let cc = find_c_compiler(None).ok_or_else(|| "no C compiler found".to_owned())?;
+    let obj_path = dir.path().join("u64_mod.o");
+    let cc_out = Command::new(&cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-ffreestanding",
+            "-c",
+        ])
+        .arg(&artifacts.c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
+    if !cc_out.status.success() {
+        return Err(format!(
+            "u64_mod freestanding compile failed:\n{}",
+            String::from_utf8_lossy(&cc_out.stderr)
+        ));
+    }
+
+    let caller_c = dir.path().join("caller.c");
+    std::fs::write(
+        &caller_c,
+        r#"
+#include <inttypes.h>
+#include <stdio.h>
+#include "u64_mod.h"
+int main(void) {
+    uint64_t a = UINT64_C(0x8000000076543211);
+    uint64_t b = UINT64_C(0x0123456789ABCDEF);
+    uint64_t m = u64_mod_mix64(a, b);
+    int64_t s = u64_mod_signed64_shift((-INT64_C(9223372036854775807) - 1));
+    printf("%" PRIx64 " %" PRId64 "\n", m, s);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let bin_path = dir.path().join("u64_test_bin");
+    let link_out = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg(&caller_c)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to link: {e}"))?;
+    if !link_out.status.success() {
+        return Err(format!(
+            "u64 link failed:\n{}",
+            String::from_utf8_lossy(&link_out.stderr)
+        ));
+    }
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run u64_test_bin: {e}"))?;
+    assert!(run_out.status.success());
+
+    let a: u64 = 0x8000_0000_7654_3211;
+    let b: u64 = 0x0123_4567_89AB_CDEF;
+    let s0 = a.wrapping_add(b);
+    let s1 = s0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let c = u64::from(s1.count_ones())
+        + u64::from(a.swap_bytes().leading_zeros())
+        + u64::from(b.rotate_right(13).trailing_zeros());
+    let expected_m = (s1 ^ a.swap_bytes()).wrapping_add(c);
+    let expected_s = i64::MIN >> 3;
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout),
+        format!("{expected_m:x} {expected_s}\n")
+    );
+    Ok(())
+}

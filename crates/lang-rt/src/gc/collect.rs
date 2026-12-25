@@ -2,11 +2,11 @@ use std::alloc::dealloc;
 
 use super::{
     BoxedObj, FLAG_IMMIX, FLAG_MARK_MASK, FLAG_NON_GC, FLAG_REMEMBERED, FLAG_YOUNG, FieldKind,
-    GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray, GcHeader, GcRecordHeader, GcRuntime,
-    GcSeqHeader, GcTag1, GcTag2, ImmixBlockHeader, KIND_ARRAY, KIND_BOXED, KIND_CLOSURE, KIND_F64,
-    KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, LINE_SIZE,
-    LINES_PER_BLOCK, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, RecordShape, RootFrameHeader, Value,
-    record_layout, seq_layout,
+    GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray, GcHeader, GcRaw64Array, GcRecordHeader,
+    GcRuntime, GcSeqHeader, GcTag1, GcTag2, ImmixBlockHeader, KIND_ARRAY, KIND_BOXED, KIND_CLOSURE,
+    KIND_F64, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
+    KIND_TUPLE, LINE_SIZE, LINES_PER_BLOCK, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, RecordShape,
+    RootFrameHeader, Value, record_layout, seq_layout,
 };
 
 #[allow(
@@ -172,6 +172,11 @@ impl GcRuntime {
                 let cap = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcFloatArray>()).cap) };
                 std::mem::size_of::<GcFloatArray>() + cap * std::mem::size_of::<f64>()
             }
+            KIND_PACKED_ARRAY => {
+                // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `hdr` points to `GcRaw64Array`.
+                let cap = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcRaw64Array>()).cap) };
+                std::mem::size_of::<GcRaw64Array>() + cap * std::mem::size_of::<u64>()
+            }
             KIND_BOXED => {
                 // SAFETY: `kind == KIND_BOXED` guarantees `hdr` points to `GcBoxed`.
                 let boxed = unsafe { &*hdr.cast::<GcBoxed>() };
@@ -252,7 +257,7 @@ impl GcRuntime {
                     let boxed = &*hdr.cast::<GcBoxed>();
                     Self::visit_boxed_children(&boxed.payload, push_val);
                 }
-                KIND_F64 | KIND_FLOAT_ARRAY => {}
+                KIND_F64 | KIND_FLOAT_ARRAY | KIND_PACKED_ARRAY => {}
                 _ => {}
             }
         }
@@ -300,6 +305,11 @@ impl GcRuntime {
             KIND_FLOAT_ARRAY => {
                 // SAFETY: allocated with `Box::into_raw(Box::new(GcFloatArray { .. }))`.
                 let mut boxed = unsafe { Box::from_raw(hdr.cast::<GcFloatArray>()) };
+                boxed.drop_backing();
+            }
+            KIND_PACKED_ARRAY => {
+                // SAFETY: allocated with `Box::into_raw(Box::new(GcRaw64Array { .. }))`.
+                let mut boxed = unsafe { Box::from_raw(hdr.cast::<GcRaw64Array>()) };
                 boxed.drop_backing();
             }
             KIND_BOXED => {

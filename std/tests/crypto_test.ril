@@ -98,3 +98,71 @@ fn ed25519_verify_matches_rfc8032_test_vectors_and_rejects_forgeries() -> () {
     Testing::assert(len(pk3) == 32 && len(sig3) == 64)
     Testing::assert(Crypto::ed25519_verify(pk3, msg3, sig3))
 }
+
+meta(Testing::Test)
+fn sys_bits_and_endian_64_bit_operations() -> () {
+    let hi |> U64 = 0xFFFFFFFFFFFFFFFF
+    let v |> U64 = 0x0123456789ABCDEF
+
+    -- Runtime + compile-time `meta` evaluation of 64-bit `Sys::Bits` primitives
+    Testing::eq<int>(Sys::Bits::clz_u64(0), 64)
+    Testing::eq<int>(Sys::Bits::clz_u64(1), 63)
+    Testing::eq<int>(Sys::Bits::clz_u64(hi), 0)
+    Testing::eq<int>(Sys::Bits::ctz_u64(0), 64)
+    Testing::eq<int>(Sys::Bits::ctz_u64(0x8000000000000000), 63)
+    Testing::eq<int>(Sys::Bits::popcount_u64(hi), 64)
+    Testing::eq<int>(Sys::Bits::popcount_u64(v), 32)
+    Testing::eq<int>(Sys::Bits::wrapping_add_u64(hi, 1), 0)
+    Testing::eq<int>(Sys::Bits::wrapping_sub_u64(0, 1), hi)
+    Testing::eq<int>(Sys::Bits::wrapping_mul_u64(hi, hi), 1)
+    Testing::eq<int>(Sys::Bits::saturating_add_u64(hi, 42), hi)
+    Testing::eq<int>(Sys::Bits::saturating_sub_u64(5, 10), 0)
+    Testing::eq<int>(Sys::Bits::rotl_u64(v, 8), 0x23456789ABCDEF01)
+    Testing::eq<int>(Sys::Bits::rotr_u64(v, 8), 0xEF0123456789ABCD)
+    Testing::eq<int>(Sys::Bits::bswap_u64(v), 0xEFCDAB8967452301)
+    Testing::eq<int>(Sys::Bits::reverse_bits_u64(0x8000000000000001), 0x8000000000000001)
+    Testing::eq<int>(Sys::Bits::reverse_bits_u64(1), 0x8000000000000000)
+    Testing::eq<int>(Sys::Bits::extract_u64(v, 16, 16), 0x89AB)
+    Testing::eq<int>(Sys::Bits::insert_u64(v, 0xFFFF, 16, 16), 0x01234567FFFFCDEF)
+
+    let meta_rot = meta Sys::Bits::rotr_u64(0x0123456789ABCDEF, 8)
+    let meta_add = meta Sys::Bits::wrapping_add_u64(0xFFFFFFFFFFFFFFFF, 2)
+    Testing::eq<int>(meta_rot, 0xEF0123456789ABCD)
+    Testing::eq<int>(meta_add, 1)
+
+    -- Big-endian and little-endian 64-bit codecs
+    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    Sys::Endian::write_u64_be(mut raw, 0, v)
+    Testing::eq<int>(Sys::Endian::read_u64_be(ref raw, 0), v)
+    Testing::eq<int>(Sys::Endian::read_u64_le(ref raw, 0), Sys::Bits::bswap_u64(v))
+    Sys::Endian::write_u64_le(mut raw, 0, v)
+    Testing::eq<int>(Sys::Endian::read_u64_le(ref raw, 0), v)
+
+    -- Packed `[N]U64` / `[]U64` / `[]I64` sorting, reversing, equality, and map hashing
+    let mut uarr: []U64 = [hi, 5, 0x8000000000000000, 0]
+    Array::sort(mut uarr)
+    Testing::eq<int>(uarr[0], 0)
+    Testing::eq<int>(uarr[1], 5)
+    Testing::eq<int>(uarr[2], 0x8000000000000000)
+    Testing::eq<int>(uarr[3], hi)
+    Array::reverse(mut uarr)
+    Testing::eq<int>(uarr[0], hi)
+
+    let min_i64 |> I64 = -9223372036854775808
+    let max_i64 |> I64 = 9223372036854775807
+    let mut iarr: []I64 = [max_i64, -1, min_i64, 0]
+    Array::sort(mut iarr)
+    Testing::eq<int>(iarr[0], min_i64)
+    Testing::eq<int>(iarr[1], -1)
+    Testing::eq<int>(iarr[2], 0)
+    Testing::eq<int>(iarr[3], max_i64)
+
+    -- Covariant equality & map hashing between packed `[]U64` and boxed `[]int`
+    let packed: []U64 = [1, hi]
+    let packed_as_int: []int = packed
+    let boxed: []int = [1, 0xFFFFFFFFFFFFFFFF]
+    Testing::assert(packed_as_int == boxed)
+    let mut m: [[]int: int] = [:]
+    m[boxed] = 77
+    Testing::eq<int>(m?[packed_as_int] ?? 0, 77)
+}

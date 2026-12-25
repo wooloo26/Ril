@@ -41,6 +41,53 @@ impl GcRuntime {
             (Some(ObjRef::FloatArray(x)), Some(ObjRef::FloatArray(y))) => {
                 return Ok(x == y);
             }
+            (
+                Some(ObjRef::Raw64Array { kind: kx, items: x }),
+                Some(ObjRef::Raw64Array { kind: ky, items: y }),
+            ) => {
+                if kx == ky {
+                    return Ok(x == y);
+                }
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                for (&a, &b) in x.iter().zip(y.iter()) {
+                    let va = if kx == crate::gc::PACKED_I64 {
+                        i128::from(a as i64)
+                    } else {
+                        i128::from(a)
+                    };
+                    let vb = if ky == crate::gc::PACKED_I64 {
+                        i128::from(b as i64)
+                    } else {
+                        i128::from(b)
+                    };
+                    if va != vb {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            (Some(ObjRef::Raw64Array { kind, items: x }), Some(ObjRef::Array(y)))
+            | (Some(ObjRef::Array(y)), Some(ObjRef::Raw64Array { kind, items: x })) => {
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                for (&rx, &vy) in x.iter().zip(y.iter()) {
+                    let Some(int_y) = self.integer(vy) else {
+                        return Ok(false);
+                    };
+                    let eq = if kind == crate::gc::PACKED_I64 {
+                        int_y.to_i64() == Some(rx as i64)
+                    } else {
+                        int_y.to_u64() == Some(rx)
+                    };
+                    if !eq {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
             (Some(ObjRef::FloatArray(x)), Some(ObjRef::Array(y)))
             | (Some(ObjRef::Array(y)), Some(ObjRef::FloatArray(x))) => {
                 if x.len() != y.len() {
@@ -94,6 +141,28 @@ impl GcRuntime {
                 (Some(ObjRef::Str(a)), Some(ObjRef::Str(b))) if a == b => {}
                 (Some(ObjRef::Bytes(a)), Some(ObjRef::Bytes(b))) if a == b => {}
                 (Some(ObjRef::FloatArray(a)), Some(ObjRef::FloatArray(b))) if a == b => {}
+                (
+                    Some(ObjRef::Raw64Array { kind: ka, items: a }),
+                    Some(ObjRef::Raw64Array { kind: kb, items: b }),
+                ) if ka == kb && a == b => {}
+                (Some(ObjRef::Raw64Array { kind, items: x }), Some(ObjRef::Array(y)))
+                | (Some(ObjRef::Array(y)), Some(ObjRef::Raw64Array { kind, items: x }))
+                    if x.len() == y.len() =>
+                {
+                    for (&rx, &vy) in x.iter().zip(y.iter()) {
+                        let Some(int_y) = self.integer(vy) else {
+                            return Ok(false);
+                        };
+                        let eq = if kind == crate::gc::PACKED_I64 {
+                            int_y.to_i64() == Some(rx as i64)
+                        } else {
+                            int_y.to_u64() == Some(rx)
+                        };
+                        if !eq {
+                            return Ok(false);
+                        }
+                    }
+                }
                 (Some(ObjRef::FloatArray(x)), Some(ObjRef::Array(y)))
                 | (Some(ObjRef::Array(y)), Some(ObjRef::FloatArray(x)))
                     if x.len() == y.len() =>
@@ -382,6 +451,7 @@ impl GcRuntime {
         enum Shell {
             Reuse,
             FloatArray(Vec<f64>),
+            Raw64Array(u32, Vec<u64>),
             Array(usize),
             Tuple(usize),
             Tag1(u32),
@@ -395,6 +465,7 @@ impl GcRuntime {
             // A contained callable is a value with its original immutable environment.
             ObjRef::Closure { .. } => Shell::Reuse,
             ObjRef::FloatArray(items) => Shell::FloatArray(items.to_vec()),
+            ObjRef::Raw64Array { kind, items } => Shell::Raw64Array(kind, items.to_vec()),
             ObjRef::Array(items) => Shell::Array(items.len()),
             ObjRef::Tuple(items) => Shell::Tuple(items.len()),
             ObjRef::Tag1 { tag, .. } => Shell::Tag1(tag),
@@ -408,6 +479,12 @@ impl GcRuntime {
             Shell::Reuse => return Ok(value),
             Shell::FloatArray(items) => {
                 let copy = self.alloc_float_array(items);
+                self.pin(copy);
+                copied.insert(value, copy);
+                return Ok(copy);
+            }
+            Shell::Raw64Array(kind, items) => {
+                let copy = self.alloc_raw64_array(kind, items);
                 self.pin(copy);
                 copied.insert(value, copy);
                 return Ok(copy);
@@ -496,6 +573,20 @@ impl GcRuntime {
                     items
                         .iter()
                         .map(|&f| format!("{f:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Some(ObjRef::Raw64Array { kind, items }) => format!(
+                    "[{}]",
+                    items
+                        .iter()
+                        .map(|&raw| {
+                            if kind == crate::gc::PACKED_I64 {
+                                (raw as i64).to_string()
+                            } else {
+                                raw.to_string()
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),

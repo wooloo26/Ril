@@ -33,14 +33,20 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         signature.params.push(AbiParam::new(types::I64)); // rt
         signature.params.push(AbiParam::new(types::I64)); // env
         for i in 0..function.arity {
-            let ty = if function.param_f64.get(i).copied().unwrap_or(false) {
+            let ty = if function
+                .param_abi
+                .get(i)
+                .copied()
+                .unwrap_or(lang_mir::ScalarAbi::Value)
+                .is_f64()
+            {
                 types::F64
             } else {
                 types::I64
             };
             signature.params.push(AbiParam::new(ty));
         }
-        let ret_ty = if function.ret_f64 {
+        let ret_ty = if function.ret_abi.is_f64() {
             types::F64
         } else {
             types::I64

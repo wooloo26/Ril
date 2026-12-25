@@ -675,6 +675,13 @@ impl Checker<'_> {
             tighten(dbm.lb(&atom), dbm.ub(&atom));
         }
 
+        // 3b. Call return proofs for un-bound call expressions (e.g. `rotr_u64(a, 1) ^ rotr_u64(a, 8)`).
+        if let Some(call_proofs) = env.flow.refinements.call_proofs.get(&id)
+            && let Some((cl, ch)) = crate::proofs::call_proof_int_bounds(dbm, call_proofs)
+        {
+            tighten(cl, ch);
+        }
+
         // 4. Sound interval arithmetic & control-flow branch hull on subexpressions
         let ast = self.ast(env.ctx.file);
         match &ast.expr(id).value {
@@ -764,7 +771,7 @@ impl Checker<'_> {
                             };
                             tighten(Some(0), Some(mask));
                         }
-                        "<<" if rl >= 0 && rh <= 62 => {
+                        "<<" if rl >= 0 && rh <= 63 => {
                             if let (Some(a), Some(b)) = (
                                 ll.checked_shl(if ll >= 0 { rl as u32 } else { rh as u32 }),
                                 lh.checked_shl(if lh >= 0 { rh as u32 } else { rl as u32 }),
@@ -976,11 +983,25 @@ impl Checker<'_> {
                     SMALL_INT_MIN
                 };
                 has_lo = true;
+            } else if (!has_lo || lo < i128::from(i64::MIN))
+                && let Some(pred) = crate::proofs::LinExpr::compare(
+                    ">=",
+                    lin.clone(),
+                    crate::proofs::LinExpr::Const(i128::from(i64::MIN)),
+                )
+                && dbm.entails_direct(&pred)
+            {
+                lo = if has_lo {
+                    lo.max(i128::from(i64::MIN))
+                } else {
+                    i128::from(i64::MIN)
+                };
+                has_lo = true;
             }
             if (!has_hi || hi > SMALL_INT_MAX)
                 && let Some(pred) = crate::proofs::LinExpr::compare(
                     "<=",
-                    lin,
+                    lin.clone(),
                     crate::proofs::LinExpr::Const(SMALL_INT_MAX),
                 )
                 && dbm.entails_direct(&pred)
@@ -989,6 +1010,34 @@ impl Checker<'_> {
                     hi.min(SMALL_INT_MAX)
                 } else {
                     SMALL_INT_MAX
+                };
+                has_hi = true;
+            } else if (!has_hi || hi > i128::from(i64::MAX))
+                && let Some(pred) = crate::proofs::LinExpr::compare(
+                    "<=",
+                    lin.clone(),
+                    crate::proofs::LinExpr::Const(i128::from(i64::MAX)),
+                )
+                && dbm.entails_direct(&pred)
+            {
+                hi = if has_hi {
+                    hi.min(i128::from(i64::MAX))
+                } else {
+                    i128::from(i64::MAX)
+                };
+                has_hi = true;
+            } else if (!has_hi || hi > i128::from(u64::MAX))
+                && let Some(pred) = crate::proofs::LinExpr::compare(
+                    "<=",
+                    lin,
+                    crate::proofs::LinExpr::Const(i128::from(u64::MAX)),
+                )
+                && dbm.entails_direct(&pred)
+            {
+                hi = if has_hi {
+                    hi.min(i128::from(u64::MAX))
+                } else {
+                    i128::from(u64::MAX)
                 };
                 has_hi = true;
             }

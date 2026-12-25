@@ -1130,7 +1130,7 @@ pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> 
         func.sret_bytes = bytes;
         func.pending_sret_bytes = 0;
         func.arity += 1;
-        func.param_f64.push(false);
+        func.param_abi.push(crate::ScalarAbi::Value);
         if let Some(entry) = func.blocks.first_mut() {
             entry.params.push(sret_reg);
         }

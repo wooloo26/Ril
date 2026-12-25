@@ -21,6 +21,30 @@ crate::__define_runtime_functions! {
         else { rt.raise("invalid native integer literal"); Value::UNIT }
     }
     fn lrt_f64_literal(rt, bits: u64) -> Value { rt.gc.alloc_f64(bits) }
+    fn lrt_box_u64(rt, value: u64) -> Value { rt.gc.int_u64(value) }
+    fn lrt_unbox_u64(rt, value: Value) -> u64 {
+        if let Some(n) = value.small_int()
+            && n >= 0
+        {
+            return n as u64;
+        }
+        if let Some(u) = rt.gc.integer(value).and_then(|i| i.to_u64()) {
+            return u;
+        }
+        rt.raise("expected U64");
+        0
+    }
+    fn lrt_box_i64(rt, value: i64) -> Value { rt.gc.int_i64(value) }
+    fn lrt_unbox_i64(rt, value: Value) -> i64 {
+        if let Some(n) = value.small_int() {
+            return n;
+        }
+        if let Some(i) = rt.gc.integer(value).and_then(|i| i.to_i64()) {
+            return i;
+        }
+        rt.raise("expected I64");
+        0
+    }
     fn lrt_f64_unbox(rt, value: Value) -> f64 {
         match rt.gc.object(value) {
             Some(ObjRef::F64(bits)) => f64::from_bits(bits),
@@ -193,6 +217,7 @@ crate::__define_runtime_functions! {
             Some(ObjRef::Bytes(bytes)) => bytes.len(),
             Some(ObjRef::Array(items) | ObjRef::Tuple(items)) => items.len(),
             Some(ObjRef::FloatArray(items)) => items.len(),
+            Some(ObjRef::Raw64Array { items, .. }) => items.len(),
             Some(ObjRef::Map(map)) => map.len(),
             _ => { rt.raise("len requires a collection, bytes, or str"); return Value::UNIT; }
         };

@@ -426,6 +426,9 @@ impl Checker<'_> {
                         Atom::Val(p)
                     };
                     dbm.ensure_atom(atom.clone());
+                    if pp.path.is_empty() && !pp.is_entry {
+                        self.seed_expr_ty_refinements_on_atom(env.dbm_ctx(), dbm, &atom, *e);
+                    }
                     return Some(atom);
                 }
                 let projected = self.project_expr_path(env, *e, &pp.path)?;
@@ -436,10 +439,14 @@ impl Checker<'_> {
                         Atom::Val(p)
                     };
                     dbm.ensure_atom(atom.clone());
+                    if !pp.is_entry {
+                        self.seed_expr_ty_refinements_on_atom(env.dbm_ctx(), dbm, &atom, projected);
+                    }
                     return Some(atom);
                 }
                 let t = dbm.fresh_temp();
                 self.constrain_expr(env.dbm_ctx(), dbm, &t, projected);
+                self.seed_expr_ty_refinements_on_atom(env.dbm_ctx(), dbm, &t, projected);
                 Some(t)
             }
             ProofArgVal::TupleExprs(items) => {

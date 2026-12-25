@@ -169,9 +169,26 @@ impl<'a> Builder<'_, 'a> {
                     Ok(result)
                 }
             }
-            TirExpr::Unary { op, value } => {
-                let is_f64 = self.is_f64_expr(*value);
-                let value = self.expr(*value)?;
+            TirExpr::Unary {
+                op: TirUnaryOp::Neg,
+                value: val_id,
+            } if let TirExpr::Lit(Value::Int(n)) = &self.tir().expr(*val_id).kind => {
+                let negated = (-n).to_string();
+                Ok(self.integer(&negated))
+            }
+            TirExpr::Unary { op, value: val_id } => {
+                let is_f64 = self.is_f64_expr(*val_id);
+                let val_bounds = self.expr_int_bounds_of(*val_id);
+                let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
+                let value = self.expr(*val_id)?;
+                const SMALL_MIN: i128 = -(1i128 << 62);
+                const SMALL_MAX: i128 = (1i128 << 62) - 1;
+                let fits_smi = |b: Option<(i128, i128)>| {
+                    b.is_some_and(|(lo, hi)| lo >= SMALL_MIN && hi <= SMALL_MAX)
+                };
+                let fits_i64 = |b: Option<(i128, i128)>| {
+                    b.is_some_and(|(lo, hi)| lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+                };
                 match op {
                     TirUnaryOp::Propagate => self.propagate(value),
                     TirUnaryOp::Not => Ok(self.instruction(Instruction::BoolNot(value))),
@@ -182,6 +199,37 @@ impl<'a> Builder<'_, 'a> {
                             value: raw,
                         });
                         Ok(self.instruction(Instruction::BoxF64(neg)))
+                    }
+                    TirUnaryOp::Neg
+                        if !(fits_smi(val_bounds) && fits_smi(res_bounds))
+                            && fits_i64(val_bounds)
+                            && fits_i64(res_bounds) =>
+                    {
+                        let raw = self.instruction(Instruction::UnboxI64(value));
+                        let neg = self.instruction(Instruction::I64Neg(raw));
+                        if fits_smi(res_bounds) {
+                            Ok(self.instruction(Instruction::I64ToSmallInt(neg)))
+                        } else {
+                            Ok(self.instruction(Instruction::BoxI64(neg)))
+                        }
+                    }
+                    TirUnaryOp::BitNot
+                        if !(fits_smi(val_bounds) && fits_smi(res_bounds))
+                            && fits_i64(val_bounds)
+                            && fits_i64(res_bounds) =>
+                    {
+                        let raw = self.instruction(Instruction::UnboxI64(value));
+                        let all_ones = self.instruction(Instruction::ConstI64(-1));
+                        let not = self.instruction(Instruction::I64BinOp {
+                            op: IntBinOp::BitXor,
+                            left: raw,
+                            right: all_ones,
+                        });
+                        if fits_smi(res_bounds) {
+                            Ok(self.instruction(Instruction::I64ToSmallInt(not)))
+                        } else {
+                            Ok(self.instruction(Instruction::BoxI64(not)))
+                        }
                     }
                     TirUnaryOp::Neg => Ok(self.instruction(Instruction::IntUnaryOp {
                         op: IntUnaryOp::Neg,
@@ -373,7 +421,7 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(&count) = self.global.stack_arrays.init_len.get(&span) {
                     let list = self.instruction(Instruction::StackArrayInit {
                         count,
-                        is_f64: true,
+                        elem: crate::StackArrayElem::F64,
                     });
                     for (idx, &item) in items.iter().enumerate() {
                         let value = self.expr(item)?;
@@ -396,11 +444,52 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(list)
             }
+            TirExpr::Array(items)
+                if let Some(elem) = self.raw64_array_elem_ty(node.ty.as_ref()) =>
+            {
+                let kind_tag = match elem {
+                    crate::StackArrayElem::I64 => u64::from(lang_abi::heap::PACKED_I64),
+                    _ => u64::from(lang_abi::heap::PACKED_U64),
+                };
+                if let Some(&count) = self.global.stack_arrays.init_len.get(&span) {
+                    let list = self.instruction(Instruction::StackArrayInit { count, elem });
+                    for (idx, &item) in items.iter().enumerate() {
+                        let value = self.expr(item)?;
+                        let raw = match elem {
+                            crate::StackArrayElem::I64 => {
+                                self.instruction(Instruction::UnboxI64(value))
+                            }
+                            _ => self.instruction(Instruction::UnboxU64(value)),
+                        };
+                        let key = self.integer(&idx.to_string());
+                        self.runtime(RuntimeOp::Raw64ArraySetProved, vec![list, key, raw]);
+                    }
+                    return Ok(list);
+                }
+                let kind_reg = self.instruction(Instruction::RawU64(kind_tag));
+                let op = if self.arena_depth > 0 {
+                    RuntimeOp::ArenaRaw64ArrayNew
+                } else {
+                    RuntimeOp::Raw64ArrayNew
+                };
+                let list = self.runtime(op, vec![kind_reg]);
+                for &item in items {
+                    let value = self.expr(item)?;
+                    let raw = match elem {
+                        crate::StackArrayElem::I64 => {
+                            self.instruction(Instruction::UnboxI64(value))
+                        }
+                        _ => self.instruction(Instruction::UnboxU64(value)),
+                    };
+                    self.runtime(RuntimeOp::Raw64ArrayPush, vec![list, raw]);
+                }
+                Ok(list)
+            }
             TirExpr::Array(items) => {
                 if let Some(&count) = self.global.stack_arrays.init_len.get(&span) {
                     let list = self.instruction(Instruction::StackArrayInit {
                         count,
-                        is_f64: false,
+                        elem: crate::StackArrayElem::Value,
                     });
                     for (idx, &item) in items.iter().enumerate() {
                         let value = self.expr(item)?;
@@ -435,8 +524,14 @@ impl<'a> Builder<'_, 'a> {
                 body,
                 elem_is_f64,
             } => {
-                let is_f64 = *elem_is_f64 || self.is_f64_array_ty(node.ty.as_ref());
-                let elem_flat = is_f64
+                let elem = if *elem_is_f64 || self.is_f64_array_ty(node.ty.as_ref()) {
+                    crate::StackArrayElem::F64
+                } else if let Some(raw64) = self.raw64_array_elem_ty(node.ty.as_ref()) {
+                    raw64
+                } else {
+                    crate::StackArrayElem::Value
+                };
+                let elem_flat = elem != crate::StackArrayElem::Value
                     || node
                         .ty
                         .as_ref()
@@ -458,7 +553,7 @@ impl<'a> Builder<'_, 'a> {
                     *pattern,
                     super::loops::InLoopKind::Array {
                         body: *body,
-                        is_f64,
+                        elem,
                         alloc_kind,
                     },
                 )
@@ -543,13 +638,14 @@ impl<'a> Builder<'_, 'a> {
             TirExpr::Index { base, index } => {
                 let sys_buf = self.sys_buf_elem_kind_expr(*base);
                 let is_f64_arr = self.is_f64_array_expr(*base);
+                let raw64_arr = self.raw64_array_elem_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
                 let proved = self.global.typed.proofs.proved_ops.contains(&span);
                 let base_reg = self.collection(*base)?;
                 self.index_elem(
                     base_reg,
                     *index,
-                    ops::IndexElemTarget::from_flags(sys_buf, is_f64_arr, is_arr),
+                    ops::IndexElemTarget::from_flags(sys_buf, is_f64_arr, raw64_arr, is_arr),
                     false,
                     proved,
                 )

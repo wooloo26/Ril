@@ -16,7 +16,8 @@ use immix::{
     MAX_IMMIX_OBJ_SIZE, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, block_layout,
 };
 pub(crate) use layout::{
-    BoxedObj, FLAG_NON_GC, FieldKind, ObjMut, RecordShape, TAG_ERR, TAG_OK, TAG_SET, TAG_SOME,
+    BoxedObj, FLAG_NON_GC, FieldKind, GcRaw64Array, KIND_PACKED_ARRAY, ObjMut, PACKED_I64,
+    RecordShape, TAG_ERR, TAG_OK, TAG_SET, TAG_SOME,
 };
 pub use layout::{
     FLAG_IMMIX, FLAG_MARK_MASK, FLAG_REMEMBERED, FLAG_YOUNG, GcArray, GcClosure, GcF64,
@@ -285,6 +286,13 @@ impl GcRuntime {
                     let p = &*hdr.cast::<GcFloatArray>();
                     Some(ObjRef::FloatArray(p.as_slice()))
                 }
+                KIND_PACKED_ARRAY => {
+                    let p = &*hdr.cast::<GcRaw64Array>();
+                    Some(ObjRef::Raw64Array {
+                        kind: p.header.aux,
+                        items: p.as_slice(),
+                    })
+                }
                 KIND_BOXED => {
                     let p = &*hdr.cast::<GcBoxed>();
                     match &p.payload {
@@ -349,6 +357,11 @@ impl GcRuntime {
                 }
                 KIND_ARRAY => Some(ObjMut::Array(&mut *hdr.cast::<GcArray>())),
                 KIND_FLOAT_ARRAY => Some(ObjMut::FloatArray(&mut *hdr.cast::<GcFloatArray>())),
+                KIND_PACKED_ARRAY => {
+                    let p = &mut *hdr.cast::<GcRaw64Array>();
+                    let kind = p.header.aux;
+                    Some(ObjMut::Raw64Array { kind, vec: p })
+                }
                 KIND_BOXED => {
                     let p = &mut *hdr.cast::<GcBoxed>();
                     match &mut p.payload {
@@ -420,6 +433,14 @@ impl GcRuntime {
                 // SAFETY: `kind == KIND_FLOAT_ARRAY` guarantees `hdr` points to a valid `GcFloatArray`.
                 let items = unsafe { (&*hdr.cast::<GcFloatArray>()).as_slice().to_vec() };
                 Some(self.alloc_float_array(items))
+            }
+            KIND_PACKED_ARRAY => {
+                // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `hdr` points to a valid `GcRaw64Array`.
+                let (elem_kind, items) = unsafe {
+                    let p = &*hdr.cast::<GcRaw64Array>();
+                    (p.header.aux, p.as_slice().to_vec())
+                };
+                Some(self.alloc_raw64_array(elem_kind, items))
             }
             KIND_TUPLE | KIND_TAG_N => {
                 // SAFETY: `kind` guarantees `hdr` points to `GcSeqHeader` + `len` `Value`s.

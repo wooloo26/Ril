@@ -7,8 +7,8 @@ use std::{
 
 use lang_abi::ops::RuntimeOp;
 use lang_mir::{
-    BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, Instruction, IntBinOp, IntUnaryOp,
-    MirTy, Program, Register, Target, Terminator,
+    BitUnaryOp, BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, Instruction, IntBinOp,
+    IntUnaryOp, MirTy, Program, Register, ScalarAbi, StackArrayElem, Target, Terminator, WrapBinOp,
 };
 use lang_source::diag::Diagnostic;
 
@@ -75,13 +75,23 @@ fn c_reg_zero(ty: MirTy) -> &'static str {
 }
 
 fn c_fn_proto(func: &Function) -> String {
-    let ret = if func.ret_f64 { "double" } else { "uint64_t" };
+    let ret = if func.ret_abi.is_f64() {
+        "double"
+    } else {
+        "uint64_t"
+    };
     let mut s = format!(
         "static {ret} {}(RilNogcRuntime *rt, uint64_t env",
         func.symbol
     );
     for i in 0..func.arity {
-        let pty = if func.param_f64.get(i).copied().unwrap_or(false) {
+        let pty = if func
+            .param_abi
+            .get(i)
+            .copied()
+            .unwrap_or(ScalarAbi::Value)
+            .is_f64()
+        {
             "double"
         } else {
             "uint64_t"
@@ -107,6 +117,11 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::F64ArrayGetProved => "ril_f64_array_get_proved",
         RuntimeOp::F64ArraySet => "ril_f64_array_set",
         RuntimeOp::F64ArraySetProved => "ril_f64_array_set_proved",
+        RuntimeOp::Raw64ArrayPush => "ril_raw64_array_push",
+        RuntimeOp::Raw64ArrayGet => "ril_raw64_array_get",
+        RuntimeOp::Raw64ArrayGetProved => "ril_raw64_array_get_proved",
+        RuntimeOp::Raw64ArraySet => "ril_raw64_array_set",
+        RuntimeOp::Raw64ArraySetProved => "ril_raw64_array_set_proved",
         RuntimeOp::ArraySwap => "ril_array_swap",
         RuntimeOp::ArrayReverse => "ril_array_reverse",
         RuntimeOp::ArraySort => "ril_array_sort",
@@ -122,6 +137,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::ArenaScopeAbort => "ril_arena_scope_abort",
         RuntimeOp::ArenaArrayNew => "ril_arena_array_new",
         RuntimeOp::ArenaF64ArrayNew => "ril_arena_f64_array_new",
+        RuntimeOp::ArenaRaw64ArrayNew => "ril_arena_raw64_array_new",
         RuntimeOp::ArenaRecordNew => "ril_arena_record_new",
         RuntimeOp::ArenaTupleNew => "ril_arena_tuple_new",
         RuntimeOp::ArenaTagNew => "ril_arena_tag_new",
@@ -295,19 +311,25 @@ pub(crate) fn emit_program(
         let _ = writeln!(out, "int main(void) {{");
         let _ = writeln!(out, "    RilNogcRuntime rt;");
         let _ = writeln!(out, "    ril_nogc_rt_init(&rt);");
-        if entry_fn.ret_f64 {
+        if entry_fn.ret_abi.is_f64() {
             let _ = writeln!(out, "    (void){}(&rt, RIL_TAG_UNIT);", entry_fn.symbol);
             let _ = writeln!(
                 out,
                 "    int32_t code = ril_nogc_finish(&rt, RIL_TAG_UNIT);"
             );
-        } else {
+        } else if entry_fn.ret_abi == ScalarAbi::Value {
             let _ = writeln!(
                 out,
                 "    uint64_t res = {}(&rt, RIL_TAG_UNIT);",
                 entry_fn.symbol
             );
             let _ = writeln!(out, "    int32_t code = ril_nogc_finish(&rt, res);");
+        } else {
+            let _ = writeln!(out, "    (void){}(&rt, RIL_TAG_UNIT);", entry_fn.symbol);
+            let _ = writeln!(
+                out,
+                "    int32_t code = ril_nogc_finish(&rt, RIL_TAG_UNIT);"
+            );
         }
         let _ = writeln!(out, "    ril_nogc_rt_destroy(&rt);");
         let _ = writeln!(out, "    return (int)code;");
@@ -455,12 +477,12 @@ fn emit_function(
     for &bid in &rpo {
         if let Some(block) = func.blocks.get(bid.0) {
             for (iidx, (_, inst)) in block.instructions.iter().enumerate() {
-                if let Instruction::StackArrayInit { count, is_f64 } = inst {
+                if let Instruction::StackArrayInit { count, elem } = inst {
                     let sid = next_stk;
                     next_stk += 1;
                     stack_arr_ids.insert((bid.0, iidx), sid);
                     let slots = (*count).max(1);
-                    if *is_f64 {
+                    if *elem == StackArrayElem::F64 {
                         let _ = writeln!(out, "    double stk_data_{sid}[{slots}];");
                         let _ = writeln!(out, "    RilF64Vec stk_vec_{sid};");
                     } else {
@@ -519,6 +541,7 @@ fn emit_function(
             emit_instruction(
                 out,
                 program,
+                func,
                 fid,
                 bid.0,
                 iidx,
@@ -544,6 +567,7 @@ fn emit_function(
 fn emit_instruction(
     out: &mut String,
     program: &Program,
+    func: &Function,
     fid: usize,
     bid: usize,
     iidx: usize,
@@ -597,7 +621,91 @@ fn emit_instruction(
             assign(out, &format!("ril_unbox_f64(r{})", v.0));
         }
         Instruction::IntToF64(v) => {
-            assign(out, &format!("(double)ril_untag_int(r{})", v.0));
+            let rhs = match func.reg_types.get(v.0).copied() {
+                Some(MirTy::IntU64) => format!("(double)r{}", v.0),
+                Some(MirTy::IntI64) => format!("(double)(int64_t)r{}", v.0),
+                _ => format!("(double)ril_untag_int(r{})", v.0),
+            };
+            assign(out, &rhs);
+        }
+        Instruction::ConstU64(n) => {
+            assign(out, &format!("UINT64_C({n})"));
+        }
+        Instruction::ConstI64(n) => {
+            assign(out, &format!("(uint64_t)({})", format_i64_literal(*n)));
+        }
+        Instruction::U64ToSmallInt(v) | Instruction::I64ToSmallInt(v) => {
+            assign(out, &format!("ril_tag_int((int64_t)r{})", v.0));
+        }
+        Instruction::UnboxU64(v) | Instruction::UnboxI64(v) => {
+            assign(out, &format!("(uint64_t)ril_untag_int(r{})", v.0));
+        }
+        Instruction::U64BinOp { op, left, right } => {
+            let helper = match op {
+                IntBinOp::Add => "ril_u64_add",
+                IntBinOp::Sub => "ril_u64_sub",
+                IntBinOp::Mul => "ril_u64_mul",
+                IntBinOp::Div => "ril_u64_div",
+                IntBinOp::Rem => "ril_u64_rem",
+                IntBinOp::BitAnd => "ril_u64_and",
+                IntBinOp::BitOr => "ril_u64_or",
+                IntBinOp::BitXor => "ril_u64_xor",
+                IntBinOp::Shl => "ril_u64_shl",
+                IntBinOp::Shr => "ril_u64_shr",
+                IntBinOp::Eq => "ril_u64_eq",
+                IntBinOp::Ne => "ril_u64_ne",
+                IntBinOp::Lt => "ril_u64_lt",
+                IntBinOp::Le => "ril_u64_le",
+                IntBinOp::Gt => "ril_u64_gt",
+                IntBinOp::Ge => "ril_u64_ge",
+            };
+            assign(out, &format!("{helper}(r{}, r{})", left.0, right.0));
+        }
+        Instruction::I64BinOp { op, left, right } => {
+            let helper = match op {
+                IntBinOp::Add => "ril_i64_add",
+                IntBinOp::Sub => "ril_i64_sub",
+                IntBinOp::Mul => "ril_i64_mul",
+                IntBinOp::Div => "ril_i64_div",
+                IntBinOp::Rem => "ril_i64_rem",
+                IntBinOp::BitAnd => "ril_i64_and",
+                IntBinOp::BitOr => "ril_i64_or",
+                IntBinOp::BitXor => "ril_i64_xor",
+                IntBinOp::Shl => "ril_i64_shl",
+                IntBinOp::Shr => "ril_i64_shr",
+                IntBinOp::Eq => "ril_i64_eq",
+                IntBinOp::Ne => "ril_i64_ne",
+                IntBinOp::Lt => "ril_i64_lt",
+                IntBinOp::Le => "ril_i64_le",
+                IntBinOp::Gt => "ril_i64_gt",
+                IntBinOp::Ge => "ril_i64_ge",
+            };
+            assign(out, &format!("{helper}(r{}, r{})", left.0, right.0));
+        }
+        Instruction::I64Neg(v) => {
+            assign(out, &format!("ril_i64_neg(r{})", v.0));
+        }
+        Instruction::U64WrapOp { op, left, right } => {
+            let helper = match op {
+                WrapBinOp::Add => "ril_u64_add",
+                WrapBinOp::Sub => "ril_u64_sub",
+                WrapBinOp::Mul => "ril_u64_mul",
+                WrapBinOp::SatAdd => "ril_u64_sat_add",
+                WrapBinOp::SatSub => "ril_u64_sat_sub",
+                WrapBinOp::Rotl => "ril_u64_rotl",
+                WrapBinOp::Rotr => "ril_u64_rotr",
+            };
+            assign(out, &format!("{helper}(r{}, r{})", left.0, right.0));
+        }
+        Instruction::U64BitUnary { op, value } => {
+            let helper = match op {
+                BitUnaryOp::Clz => "ril_u64_clz",
+                BitUnaryOp::Ctz => "ril_u64_ctz",
+                BitUnaryOp::Popcount => "ril_u64_popcount",
+                BitUnaryOp::Bswap => "ril_u64_bswap",
+                BitUnaryOp::RevBits => "ril_u64_revbits",
+            };
+            assign(out, &format!("{helper}(r{})", value.0));
         }
         Instruction::FloatBinOp { op, left, right } => {
             let sym = match op {
@@ -688,20 +796,21 @@ fn emit_instruction(
                 let _ = writeln!(out, "    r{d} = RIL_TAG_UNIT;");
             }
         }
-        Instruction::StackArrayInit { count, is_f64 } => {
+        Instruction::StackArrayInit { count, elem } => {
             let Some(&sid) = stack_arr_ids.get(&(bid, iidx)) else {
                 return Err(Diagnostic::unsupported("missing stack array declaration"));
             };
-            let kind = if *is_f64 {
-                "RIL_KIND_FLOAT_ARRAY"
-            } else {
-                "RIL_KIND_ARRAY"
+            let (kind, aux) = match elem {
+                StackArrayElem::Value => ("RIL_KIND_ARRAY", "0u"),
+                StackArrayElem::F64 => ("RIL_KIND_FLOAT_ARRAY", "0u"),
+                StackArrayElem::U64 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_U64"),
+                StackArrayElem::I64 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I64"),
             };
             let _ = writeln!(out, "    stk_vec_{sid}.header.next = NULL;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.kind = {kind};");
             let _ = writeln!(out, "    stk_vec_{sid}.header.flags = RIL_FLAG_NON_GC;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.age = 0u;");
-            let _ = writeln!(out, "    stk_vec_{sid}.header.aux = 0u;");
+            let _ = writeln!(out, "    stk_vec_{sid}.header.aux = {aux};");
             let _ = writeln!(out, "    stk_vec_{sid}.ptr = stk_data_{sid};");
             let _ = writeln!(out, "    stk_vec_{sid}.len = {count}u;");
             let _ = writeln!(out, "    stk_vec_{sid}.cap = {count}u;");
@@ -790,7 +899,11 @@ fn emit_instruction(
             }
             assign(out, &format!("{callee}({})", args.join(", ")));
         }
-        Instruction::Integer(_) | Instruction::Float(_) | Instruction::BoxF64(_) => {
+        Instruction::Integer(_)
+        | Instruction::Float(_)
+        | Instruction::BoxF64(_)
+        | Instruction::BoxU64(_)
+        | Instruction::BoxI64(_) => {
             return Err(Diagnostic::unsupported(format!(
                 "GC-only instruction `{inst:?}` cannot be emitted by C11 backend"
             )));
@@ -886,7 +999,7 @@ fn emit_terminator(
                     }
                     (
                         format!("{}({})", cf.symbol, args.join(", ")),
-                        cf.ret_f64,
+                        cf.ret_abi.is_f64(),
                         cf.nounwind,
                     )
                 }
@@ -903,7 +1016,7 @@ fn emit_terminator(
                     }
                     (
                         format!("{}({})", cf.symbol, args.join(", ")),
-                        cf.ret_f64,
+                        cf.ret_abi.is_f64(),
                         cf.nounwind,
                     )
                 }

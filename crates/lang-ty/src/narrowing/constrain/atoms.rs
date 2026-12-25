@@ -126,6 +126,7 @@ impl Checker<'_> {
         if let Some(p) = self.resolve_place_in(dctx.file, expr) {
             let a = Atom::Val(p);
             dbm.ensure_atom(a.clone());
+            self.seed_expr_ty_refinements_on_atom(dctx, dbm, &a, expr);
             return a;
         }
         if let Some(inner_arg) = self.erased_pre_in_len_call(dctx.file, expr)
@@ -159,14 +160,29 @@ impl Checker<'_> {
         }
         let t = dbm.fresh_temp();
         self.constrain_expr(dctx, dbm, &t, expr);
-        if let Some(ty) = self
-            .types
-            .get(&self.ast(dctx.file).expr(expr).span)
-            .cloned()
+        self.seed_expr_ty_refinements_on_atom(dctx, dbm, &t, expr);
+        t
+    }
+
+    pub(crate) fn seed_expr_ty_refinements_on_atom(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        target: &Atom,
+        expr: ExprId,
+    ) {
+        let span = self.ast(dctx.file).expr(expr).span;
+        if let Some(&(lo, hi)) = self.proofs.expr_int_bounds.get(&span) {
+            if let Some(neg_lo) = lo.checked_neg() {
+                dbm.add_le(Atom::Zero, target.clone(), neg_lo);
+            }
+            dbm.add_le(target.clone(), Atom::Zero, hi);
+        }
+        if let Some(ty) = self.types.get(&span).cloned()
             && let Ty::Refined(_, refs) = self.normalize(&ty)
         {
             let subj = LinExpr::Pos {
-                atom: t.clone(),
+                atom: target.clone(),
                 offset: 0,
             };
             for r in &refs {
@@ -194,7 +210,7 @@ impl Checker<'_> {
                             && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, lo_b)
                         {
                             dbm.assume(&crate::dbm::ProofPred::FloatBound {
-                                atom: t.clone(),
+                                atom: target.clone(),
                                 constraint: crate::dbm::FloatConstraint::Ge,
                                 rhs: Some(rhs),
                                 negated: false,
@@ -204,7 +220,7 @@ impl Checker<'_> {
                             && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, hi_b)
                         {
                             dbm.assume(&crate::dbm::ProofPred::FloatBound {
-                                atom: t.clone(),
+                                atom: target.clone(),
                                 constraint: if *inclusive {
                                     crate::dbm::FloatConstraint::Le
                                 } else {
@@ -226,7 +242,6 @@ impl Checker<'_> {
                 }
             }
         }
-        t
     }
 
     pub(crate) fn literal_collection_len_in(&self, file: FileId, expr: ExprId) -> Option<usize> {

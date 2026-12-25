@@ -1921,3 +1921,76 @@ fn main() @io -> () {
     );
     Ok(())
 }
+
+#[test]
+fn unboxed_u64_i64_nogc_aot_links_zero_gc_and_runs_exact() -> Result<(), String> {
+    let src = r#"
+use @no(gc, panic, abort, diverge)
+use std/sys
+
+fn mix64(a |> U64, b |> U64) -> |> U64 {
+    let mut xs: [4]U64 = [0, b, Sys::Bits::bswap_u64(a), Sys::Bits::rotr_u64(b, 13)]
+    xs[0] = a
+    let s0 = Sys::Bits::wrapping_add_u64(xs[0], xs[1])
+    let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
+    let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(xs[2]) + Sys::Bits::ctz_u64(xs[3])
+    let x = Sys::Bits::wrapping_add_u64(s1 ^ xs[2], c)
+    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    Sys::Endian::write_u64_be(mut raw, 0, x)
+    Sys::Endian::read_u64_be(ref raw, 0)
+}
+
+fn main() @io -> () {
+    let a |> U64 = 0xFEDCBA9876543210
+    let b |> U64 = 0x0123456789ABCDEF
+    let got = mix64(a, b)
+    let expected |> U64 = meta {
+        let s0 = Sys::Bits::wrapping_add_u64(0xFEDCBA9876543210, 0x0123456789ABCDEF)
+        let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
+        let bs = Sys::Bits::bswap_u64(0xFEDCBA9876543210)
+        let r = Sys::Bits::rotr_u64(0x0123456789ABCDEF, 13)
+        let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(bs) + Sys::Bits::ctz_u64(r)
+        Sys::Bits::wrapping_add_u64(s1 ^ bs, c)
+    }
+    let min_i64 |> I64 = -9223372036854775808
+    let shifted = min_i64 >> 3
+    if got != expected || shifted != -1152921504606846976 {
+        Sys::exit(1)
+    }
+    Sys::exit(0)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("u64_nogc_aot{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("u64_nogc_aot AOT compile failed: {diags:?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    assert!(
+        output.status.success(),
+        "u64_nogc_aot exited with {:?}",
+        output.status
+    );
+    if cfg!(target_os = "linux") {
+        let nm = Command::new("nm")
+            .arg(&exe)
+            .output()
+            .map_err(|err| format!("nm failed: {err}"))?;
+        if nm.status.success() {
+            let syms = String::from_utf8_lossy(&nm.stdout);
+            for forbidden in ["lrt_create", "lrt_box_u64", "immix", "num_bigint"] {
+                assert!(
+                    !syms.contains(forbidden),
+                    "u64 nogc AOT binary must not link `{forbidden}`"
+                );
+            }
+        }
+    }
+    Ok(())
+}

@@ -8,7 +8,7 @@ use lang_ty::{
 };
 
 use super::{Builder, Result};
-use crate::{FloatUnaryOp, Instruction, Register, RuntimeOp, Terminator};
+use crate::{BitUnaryOp, FloatUnaryOp, Instruction, Register, RuntimeOp, Terminator, WrapBinOp};
 
 impl Builder<'_, '_> {
     pub(super) fn primitive(
@@ -82,6 +82,65 @@ impl Builder<'_, '_> {
                 .map(|arg| self.expr(arg.value))
                 .collect::<Result<Vec<_>>>()?
         };
+        match (intrinsic, values.as_slice()) {
+            (
+                Some(
+                    intr @ (Intrinsic::SysClzU64
+                    | Intrinsic::SysCtzU64
+                    | Intrinsic::SysPopcountU64
+                    | Intrinsic::SysBswapU64
+                    | Intrinsic::SysReverseBitsU64),
+                ),
+                [x],
+            ) => {
+                let raw = self.instruction(Instruction::UnboxU64(*x));
+                let op = match intr {
+                    Intrinsic::SysClzU64 => BitUnaryOp::Clz,
+                    Intrinsic::SysCtzU64 => BitUnaryOp::Ctz,
+                    Intrinsic::SysPopcountU64 => BitUnaryOp::Popcount,
+                    Intrinsic::SysBswapU64 => BitUnaryOp::Bswap,
+                    _ => BitUnaryOp::RevBits,
+                };
+                let res = self.instruction(Instruction::U64BitUnary { op, value: raw });
+                return Ok(match op {
+                    BitUnaryOp::Clz | BitUnaryOp::Ctz | BitUnaryOp::Popcount => res,
+                    BitUnaryOp::Bswap | BitUnaryOp::RevBits => {
+                        self.instruction(Instruction::BoxU64(res))
+                    }
+                });
+            }
+            (
+                Some(
+                    intr @ (Intrinsic::SysWrappingAddU64
+                    | Intrinsic::SysWrappingSubU64
+                    | Intrinsic::SysWrappingMulU64
+                    | Intrinsic::SysSaturatingAddU64
+                    | Intrinsic::SysSaturatingSubU64
+                    | Intrinsic::SysRotlU64
+                    | Intrinsic::SysRotrU64),
+                ),
+                [a, b],
+            ) => {
+                let ra = self.instruction(Instruction::UnboxU64(*a));
+                let rb = self.instruction(Instruction::UnboxU64(*b));
+                let op = match intr {
+                    Intrinsic::SysWrappingAddU64 => WrapBinOp::Add,
+                    Intrinsic::SysWrappingSubU64 => WrapBinOp::Sub,
+                    Intrinsic::SysWrappingMulU64 => WrapBinOp::Mul,
+                    Intrinsic::SysSaturatingAddU64 => WrapBinOp::SatAdd,
+                    Intrinsic::SysSaturatingSubU64 => WrapBinOp::SatSub,
+                    Intrinsic::SysRotlU64 => WrapBinOp::Rotl,
+                    _ => WrapBinOp::Rotr,
+                };
+                let res = self.instruction(Instruction::U64WrapOp {
+                    op,
+                    left: ra,
+                    right: rb,
+                });
+                return Ok(self.instruction(Instruction::BoxU64(res)));
+            }
+            _ => {}
+        }
         let Some(symbol) = self.global.typed.hir.runtime_symbol(id) else {
             return Err(self.unsupported(span, &format!("primitive {name}")));
         };
@@ -164,6 +223,17 @@ impl Builder<'_, '_> {
             {
                 let raw = self.instruction(Instruction::UnboxF64(*item));
                 return Ok(self.runtime(RuntimeOp::F64ArrayPush, vec![*arr, raw]));
+            }
+            (RuntimeOp::Append, [arr, item])
+                if let Some(elem) = args
+                    .first()
+                    .and_then(|a| self.raw64_array_elem_expr(a.value)) =>
+            {
+                let raw = match elem {
+                    crate::StackArrayElem::I64 => self.instruction(Instruction::UnboxI64(*item)),
+                    _ => self.instruction(Instruction::UnboxU64(*item)),
+                };
+                return Ok(self.runtime(RuntimeOp::Raw64ArrayPush, vec![*arr, raw]));
             }
             (RuntimeOp::SysBufAllocF64, [count, init]) => {
                 let raw = self.instruction(Instruction::UnboxF64(*init));

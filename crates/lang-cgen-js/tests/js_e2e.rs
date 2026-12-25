@@ -599,3 +599,42 @@ export function web_fallback() {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "42:no_os_host:true:true");
 }
+
+#[test]
+fn js_target_u64_i64_bitops_and_endian_parity() {
+    let source = r#"
+use std/io
+use std/sys
+
+fn main() @io -> () {
+    let a |> U64 = 0xFEDCBA9876543210
+    let b |> U64 = 0x0123456789ABCDEF
+    let s0 = Sys::Bits::wrapping_add_u64(a, b)
+    let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
+    let r = Sys::Bits::rotr_u64(b, 13)
+    let bs = Sys::Bits::bswap_u64(a)
+    let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(bs) + Sys::Bits::ctz_u64(r)
+    let out = Sys::Bits::wrapping_add_u64(s1 ^ bs, c)
+    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    Sys::Endian::write_u64_be(mut raw, 0, out)
+    let roundtrip = Sys::Endian::read_u64_be(ref raw, 0)
+    let min_i64 |> I64 = -9223372036854775808
+    let shifted = min_i64 >> 3
+    Io::with_output_host(\ -> Io::println("{roundtrip}:{shifted}"))
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "u64_js.ril")
+        .unwrap_or_else(|diags| panic!("u64 js compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+
+    let a: u64 = 0xFEDC_BA98_7654_3210;
+    let b: u64 = 0x0123_4567_89AB_CDEF;
+    let s0 = a.wrapping_add(b);
+    let s1 = s0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let c = u64::from(s1.count_ones())
+        + u64::from(a.swap_bytes().leading_zeros())
+        + u64::from(b.rotate_right(13).trailing_zeros());
+    let expected = (s1 ^ a.swap_bytes()).wrapping_add(c);
+    assert_eq!(stdout.trim(), format!("{expected}:{}", i64::MIN >> 3));
+}

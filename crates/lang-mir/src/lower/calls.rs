@@ -196,7 +196,7 @@ impl Builder<'_, '_> {
                             min: Some(lo),
                             max: Some(hi),
                             ..
-                        } if i128::from(lo) >= -(1i128 << 62) && i128::from(hi) < (1i128 << 62)
+                        } if lo >= -(1i128 << 62) && hi < (1i128 << 62)
                     )
                 });
                 let res = self.invoke(Target::Foreign(fid), c_values, false);

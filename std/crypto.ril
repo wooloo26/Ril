@@ -8,7 +8,9 @@ use std/core::(ByteSeq, U8)
 -- Zero-GC cryptographic checksums, hashes, and signature verification.
 sub NoGc {
     use @no(gc)
-    use std/core::(ByteSeq, Len, MutByteSeq, U8, U16, U32, len)
+    use std/core::(ByteSeq, Len, MutByteSeq, U8, U16, U32, U64, len)
+    use std/sys::Bits::(rotr_u64, wrapping_add_u64)
+    use std/sys::Endian::(read_u64_be, write_u64_be)
 
     -- Field limb for reduced/active Curve25519 elements (`+-2^20`, product `<= 2^40 << 2^61`).
     type FeLimb = -1048576..=1048576
@@ -290,356 +292,144 @@ sub NoGc {
     }
 
     -- ============================================================================
-    -- SHA-512 (FIPS 180-4) in 32-bit `(hi, lo)` limbs — Pure zero-GC (`@no(gc)`)
+    -- SHA-512 (FIPS 180-4) using native unboxed 64-bit `U64` — Pure zero-GC (`@no(gc)`)
     -- ============================================================================
 
-    fn sha512_k_hi(idx |> 0..80) -> |> U32 {
+    fn sha512_k(idx |> 0..80) -> |> U64 {
         match idx {
-            0 -> 0x428a2f98
-            1 -> 0x71374491
-            2 -> 0xb5c0fbcf
-            3 -> 0xe9b5dba5
-            4 -> 0x3956c25b
-            5 -> 0x59f111f1
-            6 -> 0x923f82a4
-            7 -> 0xab1c5ed5
-            8 -> 0xd807aa98
-            9 -> 0x12835b01
-            10 -> 0x243185be
-            11 -> 0x550c7dc3
-            12 -> 0x72be5d74
-            13 -> 0x80deb1fe
-            14 -> 0x9bdc06a7
-            15 -> 0xc19bf174
-            16 -> 0xe49b69c1
-            17 -> 0xefbe4786
-            18 -> 0x0fc19dc6
-            19 -> 0x240ca1cc
-            20 -> 0x2de92c6f
-            21 -> 0x4a7484aa
-            22 -> 0x5cb0a9dc
-            23 -> 0x76f988da
-            24 -> 0x983e5152
-            25 -> 0xa831c66d
-            26 -> 0xb00327c8
-            27 -> 0xbf597fc7
-            28 -> 0xc6e00bf3
-            29 -> 0xd5a79147
-            30 -> 0x06ca6351
-            31 -> 0x14292967
-            32 -> 0x27b70a85
-            33 -> 0x2e1b2138
-            34 -> 0x4d2c6dfc
-            35 -> 0x53380d13
-            36 -> 0x650a7354
-            37 -> 0x766a0abb
-            38 -> 0x81c2c92e
-            39 -> 0x92722c85
-            40 -> 0xa2bfe8a1
-            41 -> 0xa81a664b
-            42 -> 0xc24b8b70
-            43 -> 0xc76c51a3
-            44 -> 0xd192e819
-            45 -> 0xd6990624
-            46 -> 0xf40e3585
-            47 -> 0x106aa070
-            48 -> 0x19a4c116
-            49 -> 0x1e376c08
-            50 -> 0x2748774c
-            51 -> 0x34b0bcb5
-            52 -> 0x391c0cb3
-            53 -> 0x4ed8aa4a
-            54 -> 0x5b9cca4f
-            55 -> 0x682e6ff3
-            56 -> 0x748f82ee
-            57 -> 0x78a5636f
-            58 -> 0x84c87814
-            59 -> 0x8cc70208
-            60 -> 0x90befffa
-            61 -> 0xa4506ceb
-            62 -> 0xbef9a3f7
-            63 -> 0xc67178f2
-            64 -> 0xca273ece
-            65 -> 0xd186b8c7
-            66 -> 0xeada7dd6
-            67 -> 0xf57d4f7f
-            68 -> 0x06f067aa
-            69 -> 0x0a637dc5
-            70 -> 0x113f9804
-            71 -> 0x1b710b35
-            72 -> 0x28db77f5
-            73 -> 0x32caab7b
-            74 -> 0x3c9ebe0a
-            75 -> 0x431d67c4
-            76 -> 0x4cc5d4be
-            77 -> 0x597f299c
-            78 -> 0x5fcb6fab
-            _ -> 0x6c44198c
+            0 -> 0x428a2f98d728ae22
+            1 -> 0x7137449123ef65cd
+            2 -> 0xb5c0fbcfec4d3b2f
+            3 -> 0xe9b5dba58189dbbc
+            4 -> 0x3956c25bf348b538
+            5 -> 0x59f111f1b605d019
+            6 -> 0x923f82a4af194f9b
+            7 -> 0xab1c5ed5da6d8118
+            8 -> 0xd807aa98a3030242
+            9 -> 0x12835b0145706fbe
+            10 -> 0x243185be4ee4b28c
+            11 -> 0x550c7dc3d5ffb4e2
+            12 -> 0x72be5d74f27b896f
+            13 -> 0x80deb1fe3b1696b1
+            14 -> 0x9bdc06a725c71235
+            15 -> 0xc19bf174cf692694
+            16 -> 0xe49b69c19ef14ad2
+            17 -> 0xefbe4786384f25e3
+            18 -> 0x0fc19dc68b8cd5b5
+            19 -> 0x240ca1cc77ac9c65
+            20 -> 0x2de92c6f592b0275
+            21 -> 0x4a7484aa6ea6e483
+            22 -> 0x5cb0a9dcbd41fbd4
+            23 -> 0x76f988da831153b5
+            24 -> 0x983e5152ee66dfab
+            25 -> 0xa831c66d2db43210
+            26 -> 0xb00327c898fb213f
+            27 -> 0xbf597fc7beef0ee4
+            28 -> 0xc6e00bf33da88fc2
+            29 -> 0xd5a79147930aa725
+            30 -> 0x06ca6351e003826f
+            31 -> 0x142929670a0e6e70
+            32 -> 0x27b70a8546d22ffc
+            33 -> 0x2e1b21385c26c926
+            34 -> 0x4d2c6dfc5ac42aed
+            35 -> 0x53380d139d95b3df
+            36 -> 0x650a73548baf63de
+            37 -> 0x766a0abb3c77b2a8
+            38 -> 0x81c2c92e47edaee6
+            39 -> 0x92722c851482353b
+            40 -> 0xa2bfe8a14cf10364
+            41 -> 0xa81a664bbc423001
+            42 -> 0xc24b8b70d0f89791
+            43 -> 0xc76c51a30654be30
+            44 -> 0xd192e819d6ef5218
+            45 -> 0xd69906245565a910
+            46 -> 0xf40e35855771202a
+            47 -> 0x106aa07032bbd1b8
+            48 -> 0x19a4c116b8d2d0c8
+            49 -> 0x1e376c085141ab53
+            50 -> 0x2748774cdf8eeb99
+            51 -> 0x34b0bcb5e19b48a8
+            52 -> 0x391c0cb3c5c95a63
+            53 -> 0x4ed8aa4ae3418acb
+            54 -> 0x5b9cca4f7763e373
+            55 -> 0x682e6ff3d6b2b8a3
+            56 -> 0x748f82ee5defb2fc
+            57 -> 0x78a5636f43172f60
+            58 -> 0x84c87814a1f0ab72
+            59 -> 0x8cc702081a6439ec
+            60 -> 0x90befffa23631e28
+            61 -> 0xa4506cebde82bde9
+            62 -> 0xbef9a3f7b2c67915
+            63 -> 0xc67178f2e372532b
+            64 -> 0xca273eceea26619c
+            65 -> 0xd186b8c721c0c207
+            66 -> 0xeada7dd6cde0eb1e
+            67 -> 0xf57d4f7fee6ed178
+            68 -> 0x06f067aa72176fba
+            69 -> 0x0a637dc5a2c898a6
+            70 -> 0x113f9804bef90dae
+            71 -> 0x1b710b35131c471b
+            72 -> 0x28db77f523047d84
+            73 -> 0x32caab7b40c72493
+            74 -> 0x3c9ebe0a15c9bebc
+            75 -> 0x431d67c49c100d4c
+            76 -> 0x4cc5d4becb3e42b6
+            77 -> 0x597f299cfc657e2a
+            78 -> 0x5fcb6fab3ad6faec
+            _ -> 0x6c44198c4a475817
         }
     }
 
-    fn sha512_k_lo(idx |> 0..80) -> |> U32 {
-        match idx {
-            0 -> 0xd728ae22
-            1 -> 0x23ef65cd
-            2 -> 0xec4d3b2f
-            3 -> 0x8189dbbc
-            4 -> 0xf348b538
-            5 -> 0xb605d019
-            6 -> 0xaf194f9b
-            7 -> 0xda6d8118
-            8 -> 0xa3030242
-            9 -> 0x45706fbe
-            10 -> 0x4ee4b28c
-            11 -> 0xd5ffb4e2
-            12 -> 0xf27b896f
-            13 -> 0x3b1696b1
-            14 -> 0x25c71235
-            15 -> 0xcf692694
-            16 -> 0x9ef14ad2
-            17 -> 0x384f25e3
-            18 -> 0x8b8cd5b5
-            19 -> 0x77ac9c65
-            20 -> 0x592b0275
-            21 -> 0x6ea6e483
-            22 -> 0xbd41fbd4
-            23 -> 0x831153b5
-            24 -> 0xee66dfab
-            25 -> 0x2db43210
-            26 -> 0x98fb213f
-            27 -> 0xbeef0ee4
-            28 -> 0x3da88fc2
-            29 -> 0x930aa725
-            30 -> 0xe003826f
-            31 -> 0x0a0e6e70
-            32 -> 0x46d22ffc
-            33 -> 0x5c26c926
-            34 -> 0x5ac42aed
-            35 -> 0x9d95b3df
-            36 -> 0x8baf63de
-            37 -> 0x3c77b2a8
-            38 -> 0x47edaee6
-            39 -> 0x1482353b
-            40 -> 0x4cf10364
-            41 -> 0xbc423001
-            42 -> 0xd0f89791
-            43 -> 0x0654be30
-            44 -> 0xd6ef5218
-            45 -> 0x5565a910
-            46 -> 0x5771202a
-            47 -> 0x32bbd1b8
-            48 -> 0xb8d2d0c8
-            49 -> 0x5141ab53
-            50 -> 0xdf8eeb99
-            51 -> 0xe19b48a8
-            52 -> 0xc5c95a63
-            53 -> 0xe3418acb
-            54 -> 0x7763e373
-            55 -> 0xd6b2b8a3
-            56 -> 0x5defb2fc
-            57 -> 0x43172f60
-            58 -> 0xa1f0ab72
-            59 -> 0x1a6439ec
-            60 -> 0x23631e28
-            61 -> 0xde82bde9
-            62 -> 0xb2c67915
-            63 -> 0xe372532b
-            64 -> 0xea26619c
-            65 -> 0x21c0c207
-            66 -> 0xcde0eb1e
-            67 -> 0xee6ed178
-            68 -> 0x72176fba
-            69 -> 0xa2c898a6
-            70 -> 0xbef90dae
-            71 -> 0x131c471b
-            72 -> 0x23047d84
-            73 -> 0x40c72493
-            74 -> 0x15c9bebc
-            75 -> 0x9c100d4c
-            76 -> 0xcb3e42b6
-            77 -> 0xfc657e2a
-            78 -> 0x3ad6faec
-            _ -> 0x4a475817
-        }
-    }
-
-    fn rotr64_hi(hi |> U32, lo |> U32, n |> 1..64) -> |> U32 {
-        match {
-            n < 32 -> {
-                let mask = ((1 << n) - 1) & 0x7FFFFFFF
-                let top = ((lo & mask) << (32 - n)) & 0xFFFFFFFF
-                (hi >> n) | top
-            }
-            n == 32 -> lo
-            _ -> {
-                let k = n - 32
-                let mask = ((1 << k) - 1) & 0x7FFFFFFF
-                let top = ((hi & mask) << (32 - k)) & 0xFFFFFFFF
-                (lo >> k) | top
-            }
-        }
-    }
-
-    fn rotr64_lo(hi |> U32, lo |> U32, n |> 1..64) -> |> U32 {
-        match {
-            n < 32 -> {
-                let mask = ((1 << n) - 1) & 0x7FFFFFFF
-                let top = ((hi & mask) << (32 - n)) & 0xFFFFFFFF
-                (lo >> n) | top
-            }
-            n == 32 -> hi
-            _ -> {
-                let k = n - 32
-                let mask = ((1 << k) - 1) & 0x7FFFFFFF
-                let top = ((lo & mask) << (32 - k)) & 0xFFFFFFFF
-                (hi >> k) | top
-            }
-        }
-    }
-
-    fn shr64_hi(hi |> U32, n |> 1..32) -> |> U32 {
-        hi >> n
-    }
-
-    fn shr64_lo(hi |> U32, lo |> U32, n |> 1..32) -> |> U32 {
-        let mask = ((1 << n) - 1) & 0x7FFFFFFF
-        let top = ((hi & mask) << (32 - n)) & 0xFFFFFFFF
-        (lo >> n) | top
-    }
-
-    fn sha512_compress(mut h_hi: [8]U32, mut h_lo: [8]U32, ref block: [128]U8) -> () {
-        let mut w_hi: [80]U32 = [in(let _, 0..80) -> 0]
-        let mut w_lo: [80]U32 = [in(let _, 0..80) -> 0]
+    fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
+        let mut w: [80]U64 = [in(let _, 0..80) -> 0]
         recur in(let i, 0..16) {
-            let off = i * 8
-            w_hi[i] =
-                (block[off] << 24) | (block[off + 1] << 16) | (block[off + 2] << 8) | block[off + 3]
-            w_lo[i] =
-                (block[off + 4] << 24) | (block[off + 5] << 16) | (block[off + 6] << 8) |
-                    block[off + 7]
+            w[i] = read_u64_be(ref block, i * 8)
         }
         recur in(let i, 16..80) {
-            let a_hi = w_hi[i - 15]
-            let a_lo = w_lo[i - 15]
-            let s0_hi = xor32(
-                xor32(rotr64_hi(a_hi, a_lo, 1), rotr64_hi(a_hi, a_lo, 8)),
-                shr64_hi(a_hi, 7),
-            )
-            let s0_lo = xor32(
-                xor32(rotr64_lo(a_hi, a_lo, 1), rotr64_lo(a_hi, a_lo, 8)),
-                shr64_lo(a_hi, a_lo, 7),
-            )
-
-            let b_hi = w_hi[i - 2]
-            let b_lo = w_lo[i - 2]
-            let s1_hi = xor32(
-                xor32(rotr64_hi(b_hi, b_lo, 19), rotr64_hi(b_hi, b_lo, 61)),
-                shr64_hi(b_hi, 6),
-            )
-            let s1_lo = xor32(
-                xor32(rotr64_lo(b_hi, b_lo, 19), rotr64_lo(b_hi, b_lo, 61)),
-                shr64_lo(b_hi, b_lo, 6),
-            )
-
-            let sum_lo = w_lo[i - 16] + s0_lo + w_lo[i - 7] + s1_lo
-            let carry = sum_lo >> 32
-            let sum_hi = w_hi[i - 16] + s0_hi + w_hi[i - 7] + s1_hi + carry
-            w_lo[i] = sum_lo & 0xFFFFFFFF
-            w_hi[i] = sum_hi & 0xFFFFFFFF
+            let a = w[i - 15]
+            let b = w[i - 2]
+            let s0 = rotr_u64(a, 1) ^ rotr_u64(a, 8) ^ (a >> 7)
+            let s1 = rotr_u64(b, 19) ^ rotr_u64(b, 61) ^ (b >> 6)
+            w[i] =
+                wrapping_add_u64(
+                    wrapping_add_u64(w[i - 16], s0),
+                    wrapping_add_u64(w[i - 7], s1),
+                )
         }
 
-        let mut st_hi: [8]U32 = [in(let i, 0..8) -> h_hi[i]]
-        let mut st_lo: [8]U32 = [in(let i, 0..8) -> h_lo[i]]
-
+        let mut st: [8]U64 = [in(let i, 0..8) -> h[i]]
         recur in(let i, 0..80) {
-            let a_hi = st_hi[0]
-            let a_lo = st_lo[0]
-            let b_hi = st_hi[1]
-            let b_lo = st_lo[1]
-            let c_hi = st_hi[2]
-            let c_lo = st_lo[2]
-            let d_hi = st_hi[3]
-            let d_lo = st_lo[3]
-            let e_hi = st_hi[4]
-            let e_lo = st_lo[4]
-            let f_hi = st_hi[5]
-            let f_lo = st_lo[5]
-            let g_hi = st_hi[6]
-            let g_lo = st_lo[6]
-            let hh_hi = st_hi[7]
-            let hh_lo = st_lo[7]
+            let a = st[0]
+            let b = st[1]
+            let c = st[2]
+            let d = st[3]
+            let e = st[4]
+            let f = st[5]
+            let g = st[6]
+            let hh = st[7]
 
-            let s1_hi = xor32(
-                xor32(rotr64_hi(e_hi, e_lo, 14), rotr64_hi(e_hi, e_lo, 18)),
-                rotr64_hi(e_hi, e_lo, 41),
+            let s1 = rotr_u64(e, 14) ^ rotr_u64(e, 18) ^ rotr_u64(e, 41)
+            let ch = (e & f) ^ ((e ^ 0xFFFFFFFFFFFFFFFF) & g)
+            let t1 = wrapping_add_u64(
+                wrapping_add_u64(wrapping_add_u64(hh, s1), ch),
+                wrapping_add_u64(sha512_k(i), w[i]),
             )
-            let s1_lo = xor32(
-                xor32(rotr64_lo(e_hi, e_lo, 14), rotr64_lo(e_hi, e_lo, 18)),
-                rotr64_lo(e_hi, e_lo, 41),
-            )
-            let ch_hi = xor32(e_hi & f_hi, (e_hi ^ 0xFFFFFFFF) & g_hi)
-            let ch_lo = xor32(e_lo & f_lo, (e_lo ^ 0xFFFFFFFF) & g_lo)
+            let s0 = rotr_u64(a, 28) ^ rotr_u64(a, 34) ^ rotr_u64(a, 39)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = wrapping_add_u64(s0, maj)
 
-            let k_lo = sha512_k_lo(i)
-            let k_hi = sha512_k_hi(i)
-            let wi_lo = w_lo[i]
-            let wi_hi = w_hi[i]
-            let t1_lo_a = hh_lo + s1_lo
-            let t1_lo_b = ch_lo + k_lo
-            let t1_lo_sum = t1_lo_a + t1_lo_b + wi_lo
-            let t1_carry = t1_lo_sum >> 32
-            let t1_hi_a = hh_hi + s1_hi
-            let t1_hi_b = ch_hi + k_hi
-            let t1_hi_c = wi_hi + t1_carry
-            let t1_hi = (t1_hi_a + t1_hi_b + t1_hi_c) & 0xFFFFFFFF
-            let t1_lo = t1_lo_sum & 0xFFFFFFFF
-
-            let s0_hi = xor32(
-                xor32(rotr64_hi(a_hi, a_lo, 28), rotr64_hi(a_hi, a_lo, 34)),
-                rotr64_hi(a_hi, a_lo, 39),
-            )
-            let s0_lo = xor32(
-                xor32(rotr64_lo(a_hi, a_lo, 28), rotr64_lo(a_hi, a_lo, 34)),
-                rotr64_lo(a_hi, a_lo, 39),
-            )
-            let maj_hi = xor32(xor32(a_hi & b_hi, a_hi & c_hi), b_hi & c_hi)
-            let maj_lo = xor32(xor32(a_lo & b_lo, a_lo & c_lo), b_lo & c_lo)
-
-            let t2_lo_sum = s0_lo + maj_lo
-            let t2_carry = t2_lo_sum >> 32
-            let t2_hi = (s0_hi + maj_hi + t2_carry) & 0xFFFFFFFF
-            let t2_lo = t2_lo_sum & 0xFFFFFFFF
-
-            let ne_lo_sum = d_lo + t1_lo
-            let ne_hi = (d_hi + t1_hi + (ne_lo_sum >> 32)) & 0xFFFFFFFF
-            let ne_lo = ne_lo_sum & 0xFFFFFFFF
-
-            let na_lo_sum = t1_lo + t2_lo
-            let na_hi = (t1_hi + t2_hi + (na_lo_sum >> 32)) & 0xFFFFFFFF
-            let na_lo = na_lo_sum & 0xFFFFFFFF
-
-            st_hi[7] = g_hi
-            st_lo[7] = g_lo
-            st_hi[6] = f_hi
-            st_lo[6] = f_lo
-            st_hi[5] = e_hi
-            st_lo[5] = e_lo
-            st_hi[4] = ne_hi
-            st_lo[4] = ne_lo
-            st_hi[3] = c_hi
-            st_lo[3] = c_lo
-            st_hi[2] = b_hi
-            st_lo[2] = b_lo
-            st_hi[1] = a_hi
-            st_lo[1] = a_lo
-            st_hi[0] = na_hi
-            st_lo[0] = na_lo
+            st[7] = g
+            st[6] = f
+            st[5] = e
+            st[4] = wrapping_add_u64(d, t1)
+            st[3] = c
+            st[2] = b
+            st[1] = a
+            st[0] = wrapping_add_u64(t1, t2)
         }
 
         recur in(let i, 0..8) {
-            let lo_sum = h_lo[i] + st_lo[i]
-            h_lo[i] = lo_sum & 0xFFFFFFFF
-            h_hi[i] = (h_hi[i] + st_hi[i] + (lo_sum >> 32)) & 0xFFFFFFFF
+            h[i] = wrapping_add_u64(h[i], st[i])
         }
     }
 
@@ -654,25 +444,15 @@ sub NoGc {
         Len<sig> == 64
         Len<pubkey> == 32
     {
-        let mut h_hi: [8]U32 = [
-            0x6a09e667,
-            0xbb67ae85,
-            0x3c6ef372,
-            0xa54ff53a,
-            0x510e527f,
-            0x9b05688c,
-            0x1f83d9ab,
-            0x5be0cd19,
-        ]
-        let mut h_lo: [8]U32 = [
-            0xf3bcc908,
-            0x84caa73b,
-            0xfe94f82b,
-            0x5f1d36f1,
-            0xade682d1,
-            0x2b3e6c1f,
-            0xfb41bd6b,
-            0x137e2179,
+        let mut h: [8]U64 = [
+            0x6a09e667f3bcc908,
+            0xbb67ae8584caa73b,
+            0x3c6ef372fe94f82b,
+            0xa54ff53a5f1d36f1,
+            0x510e527fade682d1,
+            0x9b05688c2b3e6c1f,
+            0x1f83d9abfb41bd6b,
+            0x5be0cd19137e2179,
         ]
         let mut block: [128]U8 = [in(let _, 0..128) -> 0]
         recur in(let i, 0..32) {
@@ -687,7 +467,7 @@ sub NoGc {
             block[pos] = msg[i]
             let next_pos = pos + 1
             if next_pos == 128 {
-                sha512_compress(mut h_hi, mut h_lo, ref block)
+                sha512_compress(mut h, ref block)
                 recur(i + 1, 0)
             }
             recur(i + 1, next_pos)
@@ -701,7 +481,7 @@ sub NoGc {
             recur in(let j, pad_start..128) {
                 block[j] = 0
             }
-            sha512_compress(mut h_hi, mut h_lo, ref block)
+            sha512_compress(mut h, ref block)
             0
         } else {
             pad_start
@@ -714,28 +494,12 @@ sub NoGc {
         let total_lo = ((n & 0x1FFFFFFF) << 3) + 512
         let bit_lo = total_lo & 0xFFFFFFFF
         let bit_hi = ((n >> 29) + (total_lo >> 32)) & 0xFFFFFFFF
-        block[120] = (bit_hi >> 24) & 0xFF
-        block[121] = (bit_hi >> 16) & 0xFF
-        block[122] = (bit_hi >> 8) & 0xFF
-        block[123] = bit_hi & 0xFF
-        block[124] = (bit_lo >> 24) & 0xFF
-        block[125] = (bit_lo >> 16) & 0xFF
-        block[126] = (bit_lo >> 8) & 0xFF
-        block[127] = bit_lo & 0xFF
-        sha512_compress(mut h_hi, mut h_lo, ref block)
+        let bit_len = (bit_hi << 32) | bit_lo
+        write_u64_be(mut block, 120, bit_len)
+        sha512_compress(mut h, ref block)
 
         recur in(let i, 0..8) {
-            let hi = h_hi[i]
-            let lo = h_lo[i]
-            let off = i * 8
-            out[off] = (hi >> 24) & 0xFF
-            out[off + 1] = (hi >> 16) & 0xFF
-            out[off + 2] = (hi >> 8) & 0xFF
-            out[off + 3] = hi & 0xFF
-            out[off + 4] = (lo >> 24) & 0xFF
-            out[off + 5] = (lo >> 16) & 0xFF
-            out[off + 6] = (lo >> 8) & 0xFF
-            out[off + 7] = lo & 0xFF
+            write_u64_be(mut out, i * 8, h[i])
         }
     }
 

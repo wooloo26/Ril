@@ -94,7 +94,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
         opt::optimize_functions(lowered, &sret_dirty);
     }
     opt::propagate_interprocedural_return_small_int(lowered);
-    opt::unbox_f64_functions(lowered);
+    opt::unbox_scalar_functions(lowered);
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;
     }
@@ -131,6 +131,8 @@ pub enum MirTy {
     Bool,
     SmallInt,
     Int,
+    IntU64,
+    IntI64,
     F64,
     RawF64,
     Never,
@@ -157,6 +159,8 @@ impl MirTy {
             Self::Unit
                 | Self::Bool
                 | Self::SmallInt
+                | Self::IntU64
+                | Self::IntI64
                 | Self::RawF64
                 | Self::Never
                 | Self::RawFnPtr
@@ -390,6 +394,63 @@ impl Program {
     }
 }
 
+/// Calling-convention representation for direct-call scalar parameters and return values.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum ScalarAbi {
+    #[default]
+    Value,
+    RawF64,
+    IntU64,
+    IntI64,
+}
+
+impl ScalarAbi {
+    pub const fn is_raw(self) -> bool {
+        !matches!(self, Self::Value)
+    }
+
+    pub const fn is_f64(self) -> bool {
+        matches!(self, Self::RawF64)
+    }
+
+    pub const fn mir_ty(self) -> Option<MirTy> {
+        match self {
+            Self::Value => None,
+            Self::RawF64 => Some(MirTy::RawF64),
+            Self::IntU64 => Some(MirTy::IntU64),
+            Self::IntI64 => Some(MirTy::IntI64),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum WrapBinOp {
+    Add,
+    Sub,
+    Mul,
+    SatAdd,
+    SatSub,
+    Rotl,
+    Rotr,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum BitUnaryOp {
+    Clz,
+    Ctz,
+    Popcount,
+    Bswap,
+    RevBits,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum StackArrayElem {
+    Value,
+    F64,
+    U64,
+    I64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
@@ -397,9 +458,9 @@ pub struct Function {
     pub source_loc: Option<u32>,
     pub arity: usize,
     #[serde(default)]
-    pub param_f64: Vec<bool>,
+    pub param_abi: Vec<ScalarAbi>,
     #[serde(default)]
-    pub ret_f64: bool,
+    pub ret_abi: ScalarAbi,
     pub registers: usize,
     pub reg_types: Vec<MirTy>,
     pub stack_slots: Vec<MirTy>,
@@ -460,7 +521,35 @@ pub enum StackCompositeKind {
 pub enum Instruction {
     Handle(u64),
     ConstSmallInt(i64),
+    ConstU64(u64),
+    ConstI64(i64),
     RawU64(u64),
+    BoxU64(Register),
+    UnboxU64(Register),
+    BoxI64(Register),
+    UnboxI64(Register),
+    U64ToSmallInt(Register),
+    I64ToSmallInt(Register),
+    U64BinOp {
+        op: IntBinOp,
+        left: Register,
+        right: Register,
+    },
+    I64BinOp {
+        op: IntBinOp,
+        left: Register,
+        right: Register,
+    },
+    I64Neg(Register),
+    U64WrapOp {
+        op: WrapBinOp,
+        left: Register,
+        right: Register,
+    },
+    U64BitUnary {
+        op: BitUnaryOp,
+        value: Register,
+    },
     Environment,
     FunctionAddress(FunctionId),
     Integer(Box<[u8]>),
@@ -511,7 +600,7 @@ pub enum Instruction {
     /// directly in the function's native stack frame (`FLAG_NON_GC`, zero heap, zero GC).
     StackArrayInit {
         count: usize,
-        is_f64: bool,
+        elem: StackArrayElem,
     },
     /// Allocates a flat `Record`, `Tuple`, or `Tag` composite (`FLAG_NON_GC`) directly in the
     /// function's native stack frame. When `ptr_mask != 0`, stores `ptr_mask` at `ptr - 8` and
@@ -539,10 +628,21 @@ impl Instruction {
             | Self::BoxF64(value)
             | Self::UnboxF64(value)
             | Self::BitcastF64ToU64(value)
+            | Self::BoxU64(value)
+            | Self::UnboxU64(value)
+            | Self::BoxI64(value)
+            | Self::UnboxI64(value)
+            | Self::U64ToSmallInt(value)
+            | Self::I64ToSmallInt(value)
+            | Self::I64Neg(value)
+            | Self::U64BitUnary { value, .. }
             | Self::IntToF64(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => visit(*value),
             Self::IntBinOp { left, right, .. }
+            | Self::U64BinOp { left, right, .. }
+            | Self::I64BinOp { left, right, .. }
+            | Self::U64WrapOp { left, right, .. }
             | Self::FloatBinOp { left, right, .. }
             | Self::FloatCmp { left, right, .. } => {
                 visit(*left);
@@ -555,6 +655,8 @@ impl Instruction {
             }
             Self::Handle(_)
             | Self::ConstSmallInt(_)
+            | Self::ConstU64(_)
+            | Self::ConstI64(_)
             | Self::RawU64(_)
             | Self::Environment
             | Self::FunctionAddress(_)
@@ -580,10 +682,21 @@ impl Instruction {
             | Self::BoxF64(value)
             | Self::UnboxF64(value)
             | Self::BitcastF64ToU64(value)
+            | Self::BoxU64(value)
+            | Self::UnboxU64(value)
+            | Self::BoxI64(value)
+            | Self::UnboxI64(value)
+            | Self::U64ToSmallInt(value)
+            | Self::I64ToSmallInt(value)
+            | Self::I64Neg(value)
+            | Self::U64BitUnary { value, .. }
             | Self::IntToF64(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => remap(value),
             Self::IntBinOp { left, right, .. }
+            | Self::U64BinOp { left, right, .. }
+            | Self::I64BinOp { left, right, .. }
+            | Self::U64WrapOp { left, right, .. }
             | Self::FloatBinOp { left, right, .. }
             | Self::FloatCmp { left, right, .. } => {
                 remap(left);
@@ -596,6 +709,8 @@ impl Instruction {
             }
             Self::Handle(_)
             | Self::ConstSmallInt(_)
+            | Self::ConstU64(_)
+            | Self::ConstI64(_)
             | Self::RawU64(_)
             | Self::Environment
             | Self::FunctionAddress(_)

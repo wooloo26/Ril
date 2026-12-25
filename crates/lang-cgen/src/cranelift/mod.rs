@@ -191,9 +191,18 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
                     Instruction::Float(_)
                     | Instruction::BoxF64(_)
                     | Instruction::UnboxF64(_)
+                    | Instruction::BoxU64(_)
+                    | Instruction::BoxI64(_)
                     | Instruction::Integer(_) => return false,
                     Instruction::IntToF64(arg)
-                        if func.reg_types.get(arg.0) != Some(&lang_mir::MirTy::SmallInt) =>
+                        if !matches!(
+                            func.reg_types.get(arg.0),
+                            Some(
+                                lang_mir::MirTy::SmallInt
+                                    | lang_mir::MirTy::IntU64
+                                    | lang_mir::MirTy::IntI64
+                            )
+                        ) =>
                     {
                         return false;
                     }
@@ -310,10 +319,10 @@ pub fn cgu_fingerprint(
         h.update(func.symbol.as_bytes());
         h.update([0]);
         h.update((func.arity as u64).to_le_bytes());
-        for &is_f64 in &func.param_f64 {
-            h.update([u8::from(is_f64)]);
+        for &abi in &func.param_abi {
+            h.update([abi as u8]);
         }
-        h.update([u8::from(func.ret_f64)]);
+        h.update([func.ret_abi as u8]);
         h.update((func.registers as u64).to_le_bytes());
         h.update((func.stack_slots.len() as u64).to_le_bytes());
         for ty in &func.stack_slots {
@@ -451,9 +460,64 @@ pub fn cgu_fingerprint(
                         h.update((*slot as u64).to_le_bytes());
                         h.update((value.0 as u64).to_le_bytes());
                     }
-                    Instruction::StackArrayInit { count, is_f64 } => {
-                        h.update([27, u8::from(*is_f64)]);
+                    Instruction::StackArrayInit { count, elem } => {
+                        h.update([27, *elem as u8]);
                         h.update((*count as u64).to_le_bytes());
+                    }
+                    Instruction::ConstU64(v) => {
+                        h.update([30]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::ConstI64(v) => {
+                        h.update([31]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::BoxU64(r) => {
+                        h.update([32]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::UnboxU64(r) => {
+                        h.update([33]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::BoxI64(r) => {
+                        h.update([34]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::UnboxI64(r) => {
+                        h.update([35]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U64ToSmallInt(r) => {
+                        h.update([36]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::I64ToSmallInt(r) => {
+                        h.update([37]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U64BinOp { op, left, right } => {
+                        h.update([38, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::I64BinOp { op, left, right } => {
+                        h.update([39, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::I64Neg(r) => {
+                        h.update([40]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U64WrapOp { op, left, right } => {
+                        h.update([41, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U64BitUnary { op, value } => {
+                        h.update([42, *op as u8]);
+                        h.update((value.0 as u64).to_le_bytes());
                     }
                     Instruction::StackCompositeInit {
                         kind,

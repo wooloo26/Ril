@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 
 use super::{
-    FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, Instruction, IntBinOp, IntUnaryOp, MirTy,
-    Program, Register, Target, Terminator,
+    BitUnaryOp, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, Instruction, IntBinOp, IntUnaryOp,
+    MirTy, Program, Register, StackArrayElem, Target, Terminator, WrapBinOp,
 };
 
 fn fmt_ty(ty: MirTy) -> &'static str {
@@ -11,6 +11,8 @@ fn fmt_ty(ty: MirTy) -> &'static str {
         MirTy::Bool => "bool",
         MirTy::SmallInt => "smi",
         MirTy::Int => "int",
+        MirTy::IntU64 => "raw_u64",
+        MirTy::IntI64 => "raw_i64",
         MirTy::F64 => "f64",
         MirTy::RawF64 => "raw_f64",
         MirTy::Never => "never",
@@ -97,6 +99,28 @@ fn fmt_float_un(op: FloatUnaryOp) -> &'static str {
     }
 }
 
+fn fmt_wrap_op(op: WrapBinOp) -> &'static str {
+    match op {
+        WrapBinOp::Add => "wrap_add",
+        WrapBinOp::Sub => "wrap_sub",
+        WrapBinOp::Mul => "wrap_mul",
+        WrapBinOp::SatAdd => "sat_add",
+        WrapBinOp::SatSub => "sat_sub",
+        WrapBinOp::Rotl => "rotl",
+        WrapBinOp::Rotr => "rotr",
+    }
+}
+
+fn fmt_bit_un(op: BitUnaryOp) -> &'static str {
+    match op {
+        BitUnaryOp::Clz => "clz",
+        BitUnaryOp::Ctz => "ctz",
+        BitUnaryOp::Popcount => "popcount",
+        BitUnaryOp::Bswap => "bswap",
+        BitUnaryOp::RevBits => "revbits",
+    }
+}
+
 fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
     match inst {
         Instruction::Handle(h) => {
@@ -105,8 +129,47 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::ConstSmallInt(v) => {
             let _ = write!(out, "const.smi {v}");
         }
+        Instruction::ConstU64(v) => {
+            let _ = write!(out, "const.raw_u64 {v}");
+        }
+        Instruction::ConstI64(v) => {
+            let _ = write!(out, "const.raw_i64 {v}");
+        }
         Instruction::RawU64(v) => {
             let _ = write!(out, "const.u64 {v}");
+        }
+        Instruction::BoxU64(r) => {
+            let _ = write!(out, "box_u64 r{}", r.0);
+        }
+        Instruction::UnboxU64(r) => {
+            let _ = write!(out, "unbox_u64 r{}", r.0);
+        }
+        Instruction::BoxI64(r) => {
+            let _ = write!(out, "box_i64 r{}", r.0);
+        }
+        Instruction::UnboxI64(r) => {
+            let _ = write!(out, "unbox_i64 r{}", r.0);
+        }
+        Instruction::U64ToSmallInt(r) => {
+            let _ = write!(out, "u64_to_smi r{}", r.0);
+        }
+        Instruction::I64ToSmallInt(r) => {
+            let _ = write!(out, "i64_to_smi r{}", r.0);
+        }
+        Instruction::U64BinOp { op, left, right } => {
+            let _ = write!(out, "u64.{} r{}, r{}", fmt_int_bin(*op), left.0, right.0);
+        }
+        Instruction::I64BinOp { op, left, right } => {
+            let _ = write!(out, "i64.{} r{}, r{}", fmt_int_bin(*op), left.0, right.0);
+        }
+        Instruction::I64Neg(r) => {
+            let _ = write!(out, "i64.neg r{}", r.0);
+        }
+        Instruction::U64WrapOp { op, left, right } => {
+            let _ = write!(out, "u64.{} r{}, r{}", fmt_wrap_op(*op), left.0, right.0);
+        }
+        Instruction::U64BitUnary { op, value } => {
+            let _ = write!(out, "u64.{} r{}", fmt_bit_un(*op), value.0);
         }
         Instruction::Environment => out.push_str("env"),
         Instruction::FunctionAddress(fid) => {
@@ -180,8 +243,13 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::StackStore { slot, value } => {
             let _ = write!(out, "stack_store s{slot}, r{}", value.0);
         }
-        Instruction::StackArrayInit { count, is_f64 } => {
-            let kind = if *is_f64 { "f64" } else { "val" };
+        Instruction::StackArrayInit { count, elem } => {
+            let kind = match elem {
+                StackArrayElem::Value => "val",
+                StackArrayElem::F64 => "f64",
+                StackArrayElem::U64 => "u64",
+                StackArrayElem::I64 => "i64",
+            };
             let _ = write!(out, "stack_array_init {kind}[{count}]");
         }
         Instruction::StackCompositeInit {

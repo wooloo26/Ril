@@ -534,6 +534,7 @@ impl Builder<'_, '_> {
             Range { inclusive: bool },
             Array(Register),
             FloatArray(Register),
+            Raw64Array(Register, crate::StackArrayElem),
             Bytes(Register),
             Map(Register),
             Set(Register),
@@ -557,6 +558,7 @@ impl Builder<'_, '_> {
             }
             TirInSource::Array(src) => {
                 let is_f64 = self.is_f64_array_expr(*src);
+                let raw64 = self.raw64_array_elem_expr(*src);
                 let coll = self.collection(*src)?;
                 let zero = self.integer("0");
                 let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
@@ -565,6 +567,8 @@ impl Builder<'_, '_> {
                     len_reg,
                     if is_f64 {
                         SourceKind::FloatArray(coll)
+                    } else if let Some(elem) = raw64 {
+                        SourceKind::Raw64Array(coll, elem)
                     } else {
                         SourceKind::Array(coll)
                     },
@@ -599,27 +603,47 @@ impl Builder<'_, '_> {
         let out_reg = match loop_kind {
             InLoopKind::Unit(_) => None,
             InLoopKind::Array {
-                is_f64, alloc_kind, ..
+                elem, alloc_kind, ..
             } => match alloc_kind {
                 ArrayAllocKind::Stack(count) => {
-                    Some(self.instruction(Instruction::StackArrayInit { count, is_f64 }))
+                    Some(self.instruction(Instruction::StackArrayInit { count, elem }))
                 }
-                ArrayAllocKind::Arena => Some(self.runtime(
-                    if is_f64 {
-                        RuntimeOp::ArenaF64ArrayNew
-                    } else {
-                        RuntimeOp::ArenaArrayNew
-                    },
-                    Vec::new(),
-                )),
-                ArrayAllocKind::Gc => Some(self.runtime(
-                    if is_f64 {
-                        RuntimeOp::F64ArrayNew
-                    } else {
-                        RuntimeOp::ArrayNew
-                    },
-                    Vec::new(),
-                )),
+                ArrayAllocKind::Arena => Some(match elem {
+                    crate::StackArrayElem::F64 => {
+                        self.runtime(RuntimeOp::ArenaF64ArrayNew, Vec::new())
+                    }
+                    crate::StackArrayElem::U64 => {
+                        let k = self.instruction(Instruction::RawU64(u64::from(
+                            lang_abi::heap::PACKED_U64,
+                        )));
+                        self.runtime(RuntimeOp::ArenaRaw64ArrayNew, vec![k])
+                    }
+                    crate::StackArrayElem::I64 => {
+                        let k = self.instruction(Instruction::RawU64(u64::from(
+                            lang_abi::heap::PACKED_I64,
+                        )));
+                        self.runtime(RuntimeOp::ArenaRaw64ArrayNew, vec![k])
+                    }
+                    crate::StackArrayElem::Value => {
+                        self.runtime(RuntimeOp::ArenaArrayNew, Vec::new())
+                    }
+                }),
+                ArrayAllocKind::Gc => Some(match elem {
+                    crate::StackArrayElem::F64 => self.runtime(RuntimeOp::F64ArrayNew, Vec::new()),
+                    crate::StackArrayElem::U64 => {
+                        let k = self.instruction(Instruction::RawU64(u64::from(
+                            lang_abi::heap::PACKED_U64,
+                        )));
+                        self.runtime(RuntimeOp::Raw64ArrayNew, vec![k])
+                    }
+                    crate::StackArrayElem::I64 => {
+                        let k = self.instruction(Instruction::RawU64(u64::from(
+                            lang_abi::heap::PACKED_I64,
+                        )));
+                        self.runtime(RuntimeOp::Raw64ArrayNew, vec![k])
+                    }
+                    crate::StackArrayElem::Value => self.runtime(RuntimeOp::ArrayNew, Vec::new()),
+                }),
             },
             InLoopKind::Map { .. } => Some(self.runtime(RuntimeOp::MapNew, Vec::new())),
         };
@@ -660,6 +684,7 @@ impl Builder<'_, '_> {
             }
             SourceKind::Array(_)
             | SourceKind::FloatArray(_)
+            | SourceKind::Raw64Array(_, _)
             | SourceKind::Bytes(_)
             | SourceKind::Map(_)
             | SourceKind::Set(_) => {
@@ -702,6 +727,23 @@ impl Builder<'_, '_> {
                 let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![coll, idx_reg]);
                 self.instruction(Instruction::BoxF64(raw))
             }
+            SourceKind::Raw64Array(coll, elem) => {
+                let raw = self.runtime(RuntimeOp::Raw64ArrayGet, vec![coll, idx_reg]);
+                match elem {
+                    crate::StackArrayElem::I64 => {
+                        if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                            *slot = MirTy::IntI64;
+                        }
+                        self.instruction(Instruction::BoxI64(raw))
+                    }
+                    _ => {
+                        if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                            *slot = MirTy::IntU64;
+                        }
+                        self.instruction(Instruction::BoxU64(raw))
+                    }
+                }
+            }
             SourceKind::Bytes(coll) => self.runtime(RuntimeOp::Load, vec![coll, idx_reg]),
             SourceKind::Map(coll) => self.runtime(RuntimeOp::IterAt, vec![coll, idx_reg]),
             SourceKind::Set(coll) => self.runtime(RuntimeOp::MapKeyAt, vec![coll, idx_reg]),
@@ -713,7 +755,7 @@ impl Builder<'_, '_> {
             }
             InLoopKind::Array {
                 body,
-                is_f64,
+                elem,
                 alloc_kind,
             } => {
                 let val_reg = self.expr(body)?;
@@ -746,17 +788,53 @@ impl Builder<'_, '_> {
                                 sub
                             }
                         };
-                        if is_f64 {
-                            let raw = self.instruction(Instruction::UnboxF64(val_reg));
-                            self.runtime(RuntimeOp::F64ArraySetProved, vec![out, slot_idx, raw]);
-                        } else {
-                            self.runtime(RuntimeOp::ArraySetProved, vec![out, slot_idx, val_reg]);
+                        match elem {
+                            crate::StackArrayElem::F64 => {
+                                let raw = self.instruction(Instruction::UnboxF64(val_reg));
+                                self.runtime(
+                                    RuntimeOp::F64ArraySetProved,
+                                    vec![out, slot_idx, raw],
+                                );
+                            }
+                            crate::StackArrayElem::U64 => {
+                                let raw = self.instruction(Instruction::UnboxU64(val_reg));
+                                self.runtime(
+                                    RuntimeOp::Raw64ArraySetProved,
+                                    vec![out, slot_idx, raw],
+                                );
+                            }
+                            crate::StackArrayElem::I64 => {
+                                let raw = self.instruction(Instruction::UnboxI64(val_reg));
+                                self.runtime(
+                                    RuntimeOp::Raw64ArraySetProved,
+                                    vec![out, slot_idx, raw],
+                                );
+                            }
+                            crate::StackArrayElem::Value => {
+                                self.runtime(
+                                    RuntimeOp::ArraySetProved,
+                                    vec![out, slot_idx, val_reg],
+                                );
+                            }
                         }
-                    } else if is_f64 {
-                        let raw = self.instruction(Instruction::UnboxF64(val_reg));
-                        self.runtime(RuntimeOp::F64ArrayPush, vec![out, raw]);
                     } else {
-                        self.runtime(RuntimeOp::Append, vec![out, val_reg]);
+                        match elem {
+                            crate::StackArrayElem::F64 => {
+                                let raw = self.instruction(Instruction::UnboxF64(val_reg));
+                                self.runtime(RuntimeOp::F64ArrayPush, vec![out, raw]);
+                            }
+                            crate::StackArrayElem::U64 => {
+                                let raw = self.instruction(Instruction::UnboxU64(val_reg));
+                                self.runtime(RuntimeOp::Raw64ArrayPush, vec![out, raw]);
+                            }
+                            crate::StackArrayElem::I64 => {
+                                let raw = self.instruction(Instruction::UnboxI64(val_reg));
+                                self.runtime(RuntimeOp::Raw64ArrayPush, vec![out, raw]);
+                            }
+                            crate::StackArrayElem::Value => {
+                                self.runtime(RuntimeOp::Append, vec![out, val_reg]);
+                            }
+                        }
                     }
                 }
             }
@@ -806,7 +884,7 @@ pub(super) enum InLoopKind {
     Unit(TirExprId),
     Array {
         body: TirExprId,
-        is_f64: bool,
+        elem: crate::StackArrayElem,
         alloc_kind: ArrayAllocKind,
     },
     Map {

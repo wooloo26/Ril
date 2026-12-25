@@ -639,6 +639,29 @@ pub(super) fn instantiate_call_return_pred(
     })
 }
 
+pub(crate) fn call_proof_int_bounds(
+    dbm: &Dbm,
+    proofs: &[CallReturnProof],
+) -> Option<(Option<i128>, Option<i128>)> {
+    let mut scratch = dbm.clone();
+    let temp_atom = scratch.fresh_temp();
+    let mut assumed = false;
+    for cp in proofs {
+        if !cp.is_payload
+            && !cp.pred.mentions_subject_as_bool()
+            && let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                ReturnAtom::SubjectVal(path) if path.is_empty() => Some(temp_atom.clone()),
+                ReturnAtom::Caller(a) => Some(a.clone()),
+                _ => None,
+            })
+        {
+            scratch.assume(&pred);
+            assumed = true;
+        }
+    }
+    assumed.then(|| (scratch.lb(&temp_atom), scratch.ub(&temp_atom)))
+}
+
 fn combine_if_pred(
     c: ProofPred<ProofAtom>,
     y: ProofPred<ProofAtom>,

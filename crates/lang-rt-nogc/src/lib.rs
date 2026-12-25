@@ -15,11 +15,11 @@ use core::{alloc::Layout, ffi::c_void};
 use os::{alloc, dealloc, realloc_mem};
 
 #[cfg(feature = "c-abi")]
-use lang_abi::heap::KIND_STATIC_BYTES;
+use lang_abi::heap::{KIND_STATIC_BYTES, PACKED_I64, PACKED_U64};
 use lang_abi::{
     heap::{
         FLAG_ARENA, FLAG_HAS_NESTED_PTRS, FLAG_NON_GC, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY,
-        KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE,
+        KIND_PACKED_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE,
     },
     value::{
         SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS,
@@ -1387,6 +1387,43 @@ pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
     }
 }
 
+/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+///
+/// # Safety
+/// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
+#[allow(
+    unsafe_code,
+    reason = "bump-allocates GcRaw64Array inside active arena"
+)]
+pub unsafe fn arena_raw64_array_new(active_arena: usize, elem_kind: u32) -> u64 {
+    let arena = active_arena as *mut SysArenaHeader;
+    if arena.is_null() {
+        os::write_stderr_all(
+            b"runtime error: arena packed array allocation outside active Sys::Arena::scope\n",
+        );
+        os::os_exit(1);
+    }
+    // SAFETY: `arena` is a live `SysArenaHeader`.
+    unsafe {
+        let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8)
+            .cast::<NogcRawVec<u64>>();
+        ptr.write(NogcRawVec {
+            header: NogcHeader {
+                next: arena.cast::<u8>(),
+                kind: KIND_PACKED_ARRAY,
+                flags: FLAG_NON_GC | FLAG_ARENA,
+                age: 0,
+                _pad: 0,
+                aux: elem_kind,
+            },
+            ptr: core::ptr::NonNull::dangling().as_ptr(),
+            len: 0,
+            cap: 0,
+        });
+        ptr as u64
+    }
+}
+
 /// Bump-allocates a `GcRecordHeader` + `len` zeroed slots inside `active_arena`.
 ///
 /// # Safety
@@ -2063,6 +2100,21 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_raw64_array_new(
+        rt: *mut NogcRuntime,
+        elem_kind: u64,
+    ) -> u64 {
+        let active = if rt.is_null() {
+            0
+        } else {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).active_arena }
+        };
+        // SAFETY: `active` is either 0 or a live `SysArenaHeader`.
+        unsafe { arena_raw64_array_new(active, elem_kind as u32) }
+    }
+
+    #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lrt_arena_record_new(
         rt: *mut NogcRuntime,
         shape: u64,
@@ -2117,7 +2169,9 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(obj as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY => tag_small_int((*(obj as *const NogcRawVec<u64>)).len as i64),
+                KIND_ARRAY | KIND_PACKED_ARRAY => {
+                    tag_small_int((*(obj as *const NogcRawVec<u64>)).len as i64)
+                }
                 KIND_FLOAT_ARRAY => tag_small_int((*(obj as *const NogcRawVec<f64>)).len as i64),
                 KIND_TUPLE | KIND_RECORD | KIND_TAG_N => {
                     tag_small_int((*(obj as *const NogcSeqHeader)).len as i64)
@@ -2212,6 +2266,142 @@ pub mod c_abi {
             }
         }
         TAG_UNIT
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_raw64_array_push(
+        _rt: *mut NogcRuntime,
+        target: u64,
+        val: u64,
+    ) -> u64 {
+        if target == 0 || (target & 7) != 0 {
+            return TAG_UNIT;
+        }
+        // SAFETY: `target` is a live `NogcRawVec<u64>`.
+        unsafe {
+            let hdr = &*(target as *const NogcHeader);
+            if hdr.kind != KIND_PACKED_ARRAY {
+                return TAG_UNIT;
+            }
+            if (hdr.flags & FLAG_ARENA) != 0 {
+                arena_vec_push_u64(target as *mut u8, val);
+            } else {
+                let arr = &mut *(target as *mut NogcRawVec<u64>);
+                raw_vec_push(arr, val);
+            }
+        }
+        TAG_UNIT
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_raw64_array_get(rt: *mut NogcRuntime, arr: u64, key: u64) -> u64 {
+        let Some(idx) = untag_small_int(key) else {
+            let msg = b"index out of bounds";
+            unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+            return 0;
+        };
+        if arr == 0 || (arr & 7) != 0 || idx < 0 {
+            let msg = b"index out of bounds";
+            unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+            return 0;
+        }
+        // SAFETY: `arr` is a live `NogcRawVec<u64>`.
+        unsafe {
+            let vec = &*(arr as *const NogcRawVec<u64>);
+            let i = idx as usize;
+            if i >= vec.len {
+                let msg = b"index out of bounds";
+                lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                return 0;
+            }
+            vec.ptr.add(i).read()
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_raw64_array_set(
+        rt: *mut NogcRuntime,
+        arr: u64,
+        key: u64,
+        val: u64,
+    ) -> u64 {
+        let Some(idx) = untag_small_int(key) else {
+            let msg = b"index out of bounds";
+            return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        };
+        if arr == 0 || (arr & 7) != 0 || idx < 0 {
+            let msg = b"index out of bounds";
+            return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        }
+        // SAFETY: `arr` is a live `NogcRawVec<u64>`.
+        unsafe {
+            let vec = &*(arr as *const NogcRawVec<u64>);
+            let i = idx as usize;
+            if i >= vec.len {
+                let msg = b"index out of bounds";
+                return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            }
+            vec.ptr.add(i).write(val);
+        }
+        TAG_UNIT
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_raw64_array_get_proved(
+        _rt: *mut NogcRuntime,
+        arr: u64,
+        key: u64,
+    ) -> u64 {
+        let Some(idx) = untag_small_int(key) else {
+            return 0;
+        };
+        let base = arr as *const u8;
+        if base.is_null() || idx < 0 {
+            return 0;
+        }
+        // SAFETY: `arr` is a live `NogcRawVec<u64>` and `idx` is statically proved in bounds.
+        unsafe {
+            let ptr = base
+                .add(lang_abi::layout::ARR_PTR_OFF)
+                .cast::<*const u64>()
+                .read();
+            ptr.add(idx as usize).read()
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_raw64_array_set_proved(
+        _rt: *mut NogcRuntime,
+        arr: u64,
+        key: u64,
+        val: u64,
+    ) -> u64 {
+        let Some(idx) = untag_small_int(key) else {
+            return TAG_UNIT;
+        };
+        let base = arr as *const u8;
+        if base.is_null() || idx < 0 {
+            return TAG_UNIT;
+        }
+        // SAFETY: `arr` is a live `NogcRawVec<u64>` and `idx` is statically proved in bounds.
+        unsafe {
+            let ptr = base
+                .add(lang_abi::layout::ARR_PTR_OFF)
+                .cast::<*mut u64>()
+                .read();
+            ptr.add(idx as usize).write(val);
+        }
+        TAG_UNIT
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_unbox_u64(_rt: *mut NogcRuntime, val: u64) -> u64 {
+        untag_small_int(val).map_or(0, |n| n as u64)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_unbox_i64(_rt: *mut NogcRuntime, val: u64) -> i64 {
+        untag_small_int(val).unwrap_or(0)
     }
 
     #[unsafe(no_mangle)]
@@ -2337,13 +2527,25 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(arr as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY => {
+                KIND_ARRAY | KIND_PACKED_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<u64>);
                     if i >= vec.len || j >= vec.len {
                         let msg = b"index out of bounds";
                         return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
                     }
                     core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
+                }
+                KIND_PACKED_ARRAY => {
+                    let vec = &*(arr as *const NogcRawVec<u64>);
+                    if vec.len > 1 {
+                        let slice = core::slice::from_raw_parts_mut(vec.ptr, vec.len);
+                        if hdr.aux == PACKED_I64 {
+                            os::heapsort_by(slice, |&a, &b| (a as i64).cmp(&(b as i64)));
+                        } else {
+                            let _ = PACKED_U64;
+                            os::heapsort_by(slice, Ord::cmp);
+                        }
+                    }
                 }
                 KIND_FLOAT_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<f64>);
@@ -2368,10 +2570,22 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(arr as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY => {
+                KIND_ARRAY | KIND_PACKED_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<u64>);
                     if vec.len > 1 {
                         core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
+                    }
+                }
+                KIND_PACKED_ARRAY => {
+                    let vec = &*(arr as *const NogcRawVec<u64>);
+                    if vec.len > 1 {
+                        let slice = core::slice::from_raw_parts_mut(vec.ptr, vec.len);
+                        if hdr.aux == PACKED_I64 {
+                            os::heapsort_by(slice, |&a, &b| (a as i64).cmp(&(b as i64)));
+                        } else {
+                            let _ = PACKED_U64;
+                            os::heapsort_by(slice, Ord::cmp);
+                        }
                     }
                 }
                 KIND_FLOAT_ARRAY => {
@@ -2406,6 +2620,18 @@ pub mod c_abi {
                                 ia.cmp(&ib)
                             },
                         );
+                    }
+                }
+                KIND_PACKED_ARRAY => {
+                    let vec = &*(arr as *const NogcRawVec<u64>);
+                    if vec.len > 1 {
+                        let slice = core::slice::from_raw_parts_mut(vec.ptr, vec.len);
+                        if hdr.aux == PACKED_I64 {
+                            os::heapsort_by(slice, |&a, &b| (a as i64).cmp(&(b as i64)));
+                        } else {
+                            let _ = PACKED_U64;
+                            os::heapsort_by(slice, Ord::cmp);
+                        }
                     }
                 }
                 KIND_FLOAT_ARRAY => {

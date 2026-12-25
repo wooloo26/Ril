@@ -439,6 +439,39 @@ impl GcRuntime {
                 }
                 h
             }
+            Some(ObjRef::Raw64Array { kind, items }) => {
+                let mut h = mix64(0x2001_u64 ^ (items.len() as u64));
+                let hash_big = |big: &num_bigint::BigInt| -> u64 {
+                    let tag: u64 = match big.sign() {
+                        num_bigint::Sign::Minus => 0x1011,
+                        num_bigint::Sign::NoSign => 0x1012,
+                        num_bigint::Sign::Plus => 0x1013,
+                    };
+                    let mut bh = mix64(tag);
+                    for limb in big.iter_u64_digits() {
+                        bh = mix64(bh ^ limb);
+                    }
+                    bh
+                };
+                for &raw in items {
+                    let elem_h = if depth <= 1 {
+                        DEPTH_SENTINEL
+                    } else if kind == crate::gc::PACKED_I64 {
+                        let v = raw as i64;
+                        if Value::from_small_int(v).is_some() {
+                            mix64(0x1001_u64 ^ u64::from_ne_bytes(v.to_ne_bytes()))
+                        } else {
+                            hash_big(&num_bigint::BigInt::from(v))
+                        }
+                    } else if raw <= lang_abi::value::SMALL_INT_MAX as u64 {
+                        mix64(0x1001_u64 ^ raw)
+                    } else {
+                        hash_big(&num_bigint::BigInt::from(raw))
+                    };
+                    h = mix64(h.wrapping_add(elem_h));
+                }
+                h
+            }
             Some(ObjRef::Tuple(items)) => {
                 let mut h = mix64(0x2002_u64 ^ (items.len() as u64));
                 for &item in items {

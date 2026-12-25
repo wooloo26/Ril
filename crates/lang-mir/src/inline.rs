@@ -632,8 +632,8 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         symbol: func.symbol.clone(),
         source_loc: func.source_loc,
         arity: func.arity,
-        param_f64: func.param_f64.clone(),
-        ret_f64: func.ret_f64,
+        param_abi: func.param_abi.clone(),
+        ret_abi: func.ret_abi,
         registers: func.registers,
         reg_types: func.reg_types.clone(),
         stack_slots: func.stack_slots.clone(),
@@ -663,7 +663,35 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
     match inst {
         Instruction::Handle(v) => Instruction::Handle(*v),
         Instruction::ConstSmallInt(v) => Instruction::ConstSmallInt(*v),
+        Instruction::ConstU64(v) => Instruction::ConstU64(*v),
+        Instruction::ConstI64(v) => Instruction::ConstI64(*v),
         Instruction::RawU64(v) => Instruction::RawU64(*v),
+        Instruction::BoxU64(r) => Instruction::BoxU64(*r),
+        Instruction::UnboxU64(r) => Instruction::UnboxU64(*r),
+        Instruction::BoxI64(r) => Instruction::BoxI64(*r),
+        Instruction::UnboxI64(r) => Instruction::UnboxI64(*r),
+        Instruction::U64ToSmallInt(r) => Instruction::U64ToSmallInt(*r),
+        Instruction::I64ToSmallInt(r) => Instruction::I64ToSmallInt(*r),
+        Instruction::U64BinOp { op, left, right } => Instruction::U64BinOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::I64BinOp { op, left, right } => Instruction::I64BinOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::I64Neg(r) => Instruction::I64Neg(*r),
+        Instruction::U64WrapOp { op, left, right } => Instruction::U64WrapOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::U64BitUnary { op, value } => Instruction::U64BitUnary {
+            op: *op,
+            value: *value,
+        },
         Instruction::Environment => Instruction::Environment,
         Instruction::FunctionAddress(f) => Instruction::FunctionAddress(*f),
         Instruction::Integer(b) => Instruction::Integer(b.clone()),
@@ -710,9 +738,9 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
             slot: *slot,
             value: *value,
         },
-        Instruction::StackArrayInit { count, is_f64 } => Instruction::StackArrayInit {
+        Instruction::StackArrayInit { count, elem } => Instruction::StackArrayInit {
             count: *count,
-            is_f64: *is_f64,
+            elem: *elem,
         },
         Instruction::StackCompositeInit {
             kind,

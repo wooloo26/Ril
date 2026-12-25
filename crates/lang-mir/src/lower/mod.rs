@@ -608,6 +608,38 @@ impl<'a> Builder<'_, 'a> {
             Instruction::Handle(v) if (v & 0b111) == 0b100 => MirTy::Unit,
             Instruction::Handle(_) => MirTy::Any,
             Instruction::ConstSmallInt(_) => MirTy::SmallInt,
+            Instruction::ConstU64(_) | Instruction::UnboxU64(_) | Instruction::U64WrapOp { .. } => {
+                MirTy::IntU64
+            }
+            Instruction::ConstI64(_) | Instruction::UnboxI64(_) | Instruction::I64Neg(_) => {
+                MirTy::IntI64
+            }
+            Instruction::BoxU64(_) | Instruction::BoxI64(_) => MirTy::Int,
+            Instruction::U64ToSmallInt(_) | Instruction::I64ToSmallInt(_) => MirTy::SmallInt,
+            Instruction::U64BinOp { op, .. } => match op {
+                IntBinOp::Eq
+                | IntBinOp::Ne
+                | IntBinOp::Lt
+                | IntBinOp::Le
+                | IntBinOp::Gt
+                | IntBinOp::Ge => MirTy::Bool,
+                _ => MirTy::IntU64,
+            },
+            Instruction::I64BinOp { op, .. } => match op {
+                IntBinOp::Eq
+                | IntBinOp::Ne
+                | IntBinOp::Lt
+                | IntBinOp::Le
+                | IntBinOp::Gt
+                | IntBinOp::Ge => MirTy::Bool,
+                _ => MirTy::IntI64,
+            },
+            Instruction::U64BitUnary { op, .. } => match op {
+                crate::BitUnaryOp::Clz | crate::BitUnaryOp::Ctz | crate::BitUnaryOp::Popcount => {
+                    MirTy::SmallInt
+                }
+                crate::BitUnaryOp::Bswap | crate::BitUnaryOp::RevBits => MirTy::IntU64,
+            },
             Instruction::RawU64(_) | Instruction::BitcastF64ToU64(_) => MirTy::RawU64,
             Instruction::FunctionAddress(_) => MirTy::RawFnPtr,
             Instruction::Environment => MirTy::Obj,
@@ -637,8 +669,10 @@ impl<'a> Builder<'_, 'a> {
                 RuntimeOp::F64RemRaw => MirTy::RawF64,
                 RuntimeOp::ArrayNew
                 | RuntimeOp::F64ArrayNew
+                | RuntimeOp::Raw64ArrayNew
                 | RuntimeOp::ArenaArrayNew
-                | RuntimeOp::ArenaF64ArrayNew => MirTy::Array,
+                | RuntimeOp::ArenaF64ArrayNew
+                | RuntimeOp::ArenaRaw64ArrayNew => MirTy::Array,
                 RuntimeOp::MapNew => MirTy::Map,
                 RuntimeOp::Closure => MirTy::Closure,
                 RuntimeOp::Tag1
@@ -665,6 +699,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::TimeSleepMs
                 | RuntimeOp::ArraySetProved
                 | RuntimeOp::F64ArraySetProved
+                | RuntimeOp::Raw64ArraySetProved
                 | RuntimeOp::ArenaScopeAbort
                 | RuntimeOp::SysBufFree
                 | RuntimeOp::SysBufSet
@@ -759,6 +794,14 @@ impl<'a> Builder<'_, 'a> {
         {
             return self.instruction(Instruction::ConstSmallInt(number));
         }
+        if let Ok(u) = value.parse::<u64>() {
+            let raw = self.instruction(Instruction::ConstU64(u));
+            return self.instruction(Instruction::BoxU64(raw));
+        }
+        if let Ok(i) = value.parse::<i64>() {
+            let raw = self.instruction(Instruction::ConstI64(i));
+            return self.instruction(Instruction::BoxI64(raw));
+        }
         self.instruction(Instruction::Integer(value.as_bytes().into()))
     }
 
@@ -838,14 +881,78 @@ impl<'a> Builder<'_, 'a> {
         self.is_f64_array_ty(self.tir().expr(expr).ty.as_ref())
     }
 
+    pub(super) fn ty_int_bounds(&self, ty: Option<&Ty>) -> Option<(i128, i128)> {
+        let concrete = self.concrete(ty?);
+        match &concrete {
+            Ty::Literal(Value::Int(n)) => num_traits::ToPrimitive::to_i128(n).map(|v| (v, v)),
+            Ty::Refined(base, refs) if matches!(base.as_ref(), Ty::Int) => {
+                let mut lo = i128::MIN;
+                let mut hi = i128::MAX;
+                let mut bounded = false;
+                for r in refs {
+                    if let lang_ty::TypeRefinement::IntRange {
+                        lo: rlo,
+                        hi: rhi,
+                        inclusive,
+                    } = r
+                    {
+                        if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
+                            lo = lo.max(*v);
+                            bounded = true;
+                        }
+                        if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
+                            hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
+                            bounded = true;
+                        }
+                    }
+                }
+                (bounded && lo <= hi).then_some((lo, hi))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn expr_int_bounds_of(&self, expr: TirExprId) -> Option<(i128, i128)> {
+        let node = self.tir().expr(expr);
+        if let Some(&b) = self.global.typed.proofs.expr_int_bounds.get(&node.span) {
+            return Some(b);
+        }
+        self.ty_int_bounds(node.ty.as_ref())
+    }
+
+    pub(super) fn raw64_array_elem_ty(&self, ty: Option<&Ty>) -> Option<crate::StackArrayElem> {
+        const SMALL_MIN: i128 = -(1i128 << 62);
+        const SMALL_MAX: i128 = (1i128 << 62) - 1;
+        let ty = ty?;
+        let concrete = self.concrete(ty);
+        let Ty::Array(elem) = concrete.base_ty() else {
+            return None;
+        };
+        let (lo, hi) = self.ty_int_bounds(Some(&elem.ty))?;
+        if lo >= SMALL_MIN && hi <= SMALL_MAX {
+            None
+        } else if lo >= 0 && hi <= u64::MAX as i128 {
+            Some(crate::StackArrayElem::U64)
+        } else if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+            Some(crate::StackArrayElem::I64)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn raw64_array_elem_expr(&self, expr: TirExprId) -> Option<crate::StackArrayElem> {
+        self.raw64_array_elem_ty(self.tir().expr(expr).ty.as_ref())
+    }
+
     pub(super) fn is_generic_array_ty(&self, ty: Option<&Ty>) -> bool {
         let Some(ty) = ty else {
             return false;
         };
-        matches!(
-            self.concrete(ty).erased_base(),
-            Ty::Array(elem) if elem.ty.erased_base() != Ty::F64
-        )
+        self.raw64_array_elem_ty(Some(ty)).is_none()
+            && matches!(
+                self.concrete(ty).erased_base(),
+                Ty::Array(elem) if elem.ty.erased_base() != Ty::F64
+            )
     }
 
     pub(super) fn is_generic_array_expr(&self, expr: TirExprId) -> bool {

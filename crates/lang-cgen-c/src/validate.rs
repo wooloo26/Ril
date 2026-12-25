@@ -109,17 +109,23 @@ fn validate_function(
                         func.name
                     )));
                 }
-                Instruction::Float(_) | Instruction::BoxF64(_) => {
+                Instruction::Float(_)
+                | Instruction::BoxF64(_)
+                | Instruction::BoxU64(_)
+                | Instruction::BoxI64(_) => {
                     return Err(Diagnostic::unsupported(format!(
-                        "C target forbids heap-boxed f64 operation `{inst:?}` in `{}`",
+                        "C target forbids heap-boxed scalar operation `{inst:?}` in `{}`",
                         func.name
                     )));
                 }
                 Instruction::IntToF64(arg)
-                    if func.reg_types.get(arg.0) != Some(&MirTy::SmallInt) =>
+                    if !matches!(
+                        func.reg_types.get(arg.0),
+                        Some(MirTy::SmallInt | MirTy::IntU64 | MirTy::IntI64)
+                    ) =>
                 {
                     return Err(Diagnostic::unsupported(format!(
-                        "C target requires statically proved SmallInt for IntToF64 in `{}`",
+                        "C target requires statically proved machine int for IntToF64 in `{}`",
                         func.name
                     )));
                 }

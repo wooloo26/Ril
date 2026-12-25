@@ -12,8 +12,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, FuncId, Module};
 use lang_abi::ops::{AbiTy, RuntimeOp};
 use lang_mir::{
-    BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Instruction, IntBinOp, IntUnaryOp, MirTy,
-    Register, Target, Terminator,
+    BitUnaryOp, BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Instruction, IntBinOp, IntUnaryOp,
+    MirTy, Register, StackArrayElem, Target, Terminator, WrapBinOp,
 };
 
 use super::{
@@ -48,6 +48,10 @@ const KIND_F64: i64 = lang_abi::heap::KIND_F64 as i64;
 const KIND_RECORD: i64 = lang_abi::heap::KIND_RECORD as i64;
 const KIND_ARRAY: i64 = lang_abi::heap::KIND_ARRAY as i64;
 const KIND_FLOAT_ARRAY: i64 = lang_abi::heap::KIND_FLOAT_ARRAY as i64;
+const KIND_PACKED_ARRAY: i64 = lang_abi::heap::KIND_PACKED_ARRAY as i64;
+const PACKED_U64: i64 = lang_abi::heap::PACKED_U64 as i64;
+const PACKED_I64: i64 = lang_abi::heap::PACKED_I64 as i64;
+const SMALL_INT_MAX: i64 = lang_abi::value::SMALL_INT_MAX;
 
 impl<M: Module> MirToClifTranslator<'_, M> {
     pub(super) fn translate(
@@ -206,7 +210,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let unit = builder.ins().iconst(types::I64, TAG_UNIT);
                         registers.insert(*result, unit);
                     }
-                    Instruction::StackArrayInit { count, is_f64 } => {
+                    Instruction::StackArrayInit { count, elem } => {
                         const RAW_VEC_HDR_BYTES: usize = 40;
                         let data_slots = (*count).max(1);
                         let bytes = u32::try_from(RAW_VEC_HDR_BYTES + data_slots * 8)
@@ -222,13 +226,15 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                                 .ins()
                                 .stack_addr(types::I64, slot, RAW_VEC_HDR_BYTES as i32);
                         let zero64 = builder.ins().iconst(types::I64, 0);
-                        let kind_byte = if *is_f64 {
-                            KIND_FLOAT_ARRAY
-                        } else {
-                            KIND_ARRAY
+                        let (kind_byte, aux_word) = match elem {
+                            StackArrayElem::Value => (KIND_ARRAY, 0i64),
+                            StackArrayElem::F64 => (KIND_FLOAT_ARRAY, 0i64),
+                            StackArrayElem::U64 => (KIND_PACKED_ARRAY, PACKED_U64),
+                            StackArrayElem::I64 => (KIND_PACKED_ARRAY, PACKED_I64),
                         };
                         let meta_word = (kind_byte & 0xFF)
-                            | ((i64::from(lang_abi::heap::FLAG_NON_GC) & 0xFF) << 8);
+                            | ((i64::from(lang_abi::heap::FLAG_NON_GC) & 0xFF) << 8)
+                            | ((aux_word & 0xFFFF_FFFF) << 32);
                         let meta_val = builder.ins().iconst(types::I64, meta_word);
                         let len_val = builder
                             .ins()
@@ -481,9 +487,98 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     }
                     Instruction::IntToF64(value) => {
                         let a = reg(&registers, *value)?;
-                        let arg_known_small =
-                            function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
-                        let out = self.emit_int_to_f64(&mut builder, rt, a, arg_known_small)?;
+                        let out = match function.reg_types.get(value.0).copied() {
+                            Some(MirTy::IntU64) => builder.ins().fcvt_from_uint(types::F64, a),
+                            Some(MirTy::IntI64) => builder.ins().fcvt_from_sint(types::F64, a),
+                            Some(MirTy::SmallInt) => {
+                                self.emit_int_to_f64(&mut builder, rt, a, true)?
+                            }
+                            _ => self.emit_int_to_f64(&mut builder, rt, a, false)?,
+                        };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::ConstU64(n) => {
+                        let val = builder
+                            .ins()
+                            .iconst(types::I64, i64::from_ne_bytes(n.to_ne_bytes()));
+                        registers.insert(*result, val);
+                    }
+                    Instruction::ConstI64(n) => {
+                        let val = builder.ins().iconst(types::I64, *n);
+                        registers.insert(*result, val);
+                    }
+                    Instruction::U64ToSmallInt(value) | Instruction::I64ToSmallInt(value) => {
+                        let v = reg(&registers, *value)?;
+                        let sh = builder.ins().ishl_imm_s(v, 1);
+                        let tagged = builder.ins().bor_imm_s(sh, 1);
+                        registers.insert(*result, tagged);
+                    }
+                    Instruction::BoxU64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let cold_spills = root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
+                        let boxed = self.emit_box_u64(
+                            &mut builder,
+                            rt,
+                            v,
+                            root_frame,
+                            cold_spills,
+                            &registers,
+                        )?;
+                        registers.insert(*result, boxed);
+                        store_root(&mut builder, root_frame, &root_layout, *result, boxed);
+                    }
+                    Instruction::BoxI64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let cold_spills = root_layout.cold_spills(ColdSite::Inst(id, inst_idx));
+                        let boxed = self.emit_box_i64(
+                            &mut builder,
+                            rt,
+                            v,
+                            root_frame,
+                            cold_spills,
+                            &registers,
+                        )?;
+                        registers.insert(*result, boxed);
+                        store_root(&mut builder, root_frame, &root_layout, *result, boxed);
+                    }
+                    Instruction::UnboxU64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let arg_small = function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
+                        let out = self.emit_unbox_int64(&mut builder, rt, v, arg_small, false)?;
+                        registers.insert(*result, out);
+                    }
+                    Instruction::UnboxI64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let arg_small = function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
+                        let out = self.emit_unbox_int64(&mut builder, rt, v, arg_small, true)?;
+                        registers.insert(*result, out);
+                    }
+                    Instruction::U64BinOp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let out = Self::emit_u64_binop(&mut builder, *op, a, b);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::I64BinOp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let out = Self::emit_i64_binop(&mut builder, *op, a, b);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::I64Neg(value) => {
+                        let a = reg(&registers, *value)?;
+                        let out = builder.ins().ineg(a);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::U64WrapOp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let out = Self::emit_u64_wrap_op(&mut builder, *op, a, b);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::U64BitUnary { op, value } => {
+                        let a = reg(&registers, *value)?;
+                        let out = Self::emit_u64_bit_unary(&mut builder, *op, a);
                         registers.insert(*result, out);
                     }
                     Instruction::RuntimeCall { op, arguments } => {
@@ -505,7 +600,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                                 Self::emit_inline_sys_buf_set_f64(&mut builder, *handle, *idx, *val)
                             }
                             (
-                                RuntimeOp::ArrayGetProved | RuntimeOp::F64ArrayGetProved,
+                                RuntimeOp::ArrayGetProved
+                                | RuntimeOp::F64ArrayGetProved
+                                | RuntimeOp::Raw64ArrayGetProved,
                                 [arr, key],
                                 [_, key_reg],
                             ) => {
@@ -526,7 +623,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                                 )?
                             }
                             (
-                                RuntimeOp::ArraySetProved | RuntimeOp::F64ArraySetProved,
+                                RuntimeOp::ArraySetProved
+                                | RuntimeOp::F64ArraySetProved
+                                | RuntimeOp::Raw64ArraySetProved,
                                 [arr, key, val],
                                 [_, key_reg, val_reg],
                             ) => {
@@ -540,6 +639,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                                             | MirTy::Unit
                                             | MirTy::RawU64
                                             | MirTy::RawF64
+                                            | MirTy::IntU64
+                                            | MirTy::IntI64
                                     )
                                 );
                                 let cold_spills =
@@ -1466,13 +1567,18 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            (RuntimeOp::F64ArrayGet | RuntimeOp::ArrayGet, &[arr, key]) => {
-                let is_f64 = op == RuntimeOp::F64ArrayGet;
+            (
+                RuntimeOp::F64ArrayGet | RuntimeOp::Raw64ArrayGet | RuntimeOp::ArrayGet,
+                &[arr, key],
+            ) => {
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
-                let kind = if is_f64 { KIND_FLOAT_ARRAY } else { KIND_ARRAY };
+                let (kind, val_ty) = match op {
+                    RuntimeOp::F64ArrayGet => (KIND_FLOAT_ARRAY, types::F64),
+                    RuntimeOp::Raw64ArrayGet => (KIND_PACKED_ARRAY, types::I64),
+                    _ => (KIND_ARRAY, types::I64),
+                };
                 let elem_addr = emit_array_elem_addr(builder, arr, key, kind, slow_block);
-                let val_ty = if is_f64 { types::F64 } else { types::I64 };
                 let loaded = builder
                     .ins()
                     .load(val_ty, ir::MemFlagsData::trusted(), elem_addr, 0);
@@ -1484,16 +1590,23 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 emit_slow_finish(builder, out);
                 Ok(true)
             }
-            (RuntimeOp::F64ArraySet | RuntimeOp::ArraySet, &[arr, key, val]) => {
-                let is_f64 = op == RuntimeOp::F64ArraySet;
+            (
+                RuntimeOp::F64ArraySet | RuntimeOp::Raw64ArraySet | RuntimeOp::ArraySet,
+                &[arr, key, val],
+            ) => {
+                let is_raw = matches!(op, RuntimeOp::F64ArraySet | RuntimeOp::Raw64ArraySet);
                 let slow_block = builder.create_block();
                 builder.set_cold_block(slow_block);
-                let kind = if is_f64 { KIND_FLOAT_ARRAY } else { KIND_ARRAY };
+                let kind = match op {
+                    RuntimeOp::F64ArraySet => KIND_FLOAT_ARRAY,
+                    RuntimeOp::Raw64ArraySet => KIND_PACKED_ARRAY,
+                    _ => KIND_ARRAY,
+                };
                 let elem_addr = emit_array_elem_addr(builder, arr, key, kind, slow_block);
                 builder
                     .ins()
                     .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
-                if !is_f64 {
+                if !is_raw {
                     self.emit_write_barrier(builder, rt, arr, val)?;
                 }
                 let unit = builder.ins().iconst(types::I64, TAG_UNIT);
@@ -1552,7 +1665,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 let is_farr = builder
                     .ins()
                     .icmp_imm_s(IntCC::Equal, kind, KIND_FLOAT_ARRAY);
-                let ok_kind = builder.ins().bor(is_arr, is_farr);
+                let is_parr = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, kind, KIND_PACKED_ARRAY);
+                let ok1 = builder.ins().bor(is_arr, is_farr);
+                let ok_kind = builder.ins().bor(ok1, is_parr);
                 let fast_block = builder.create_block();
                 builder
                     .ins()
@@ -1794,6 +1911,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         registers: &BTreeMap<Register, Value>,
     ) -> Result<Value> {
         let is_f64 = op == RuntimeOp::F64ArrayGetProved;
+        let is_raw64 = op == RuntimeOp::Raw64ArrayGetProved;
         let val_ty = if is_f64 { types::F64 } else { types::I64 };
 
         // Pure zero-branch fast path in nogc mode when index is statically SmallInt.
@@ -1833,16 +1951,19 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             builder.ins().brif(is_small, ok_key, &[], slow_block, &[]);
             builder.switch_to_block(ok_key);
         }
-        if is_f64 {
+        if is_f64 || is_raw64 {
+            let expected_kind = if is_f64 {
+                KIND_FLOAT_ARRAY
+            } else {
+                KIND_PACKED_ARRAY
+            };
             let kind =
                 builder
                     .ins()
                     .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
-            let is_farr = builder
-                .ins()
-                .icmp_imm_s(IntCC::Equal, kind, KIND_FLOAT_ARRAY);
+            let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected_kind);
             let ok_kind = builder.create_block();
-            builder.ins().brif(is_farr, ok_kind, &[], slow_block, &[]);
+            builder.ins().brif(is_kind, ok_kind, &[], slow_block, &[]);
             builder.switch_to_block(ok_kind);
         }
 
@@ -1886,6 +2007,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         registers: &BTreeMap<Register, Value>,
     ) -> Result<Value> {
         let is_f64 = op == RuntimeOp::F64ArraySetProved;
+        let is_raw64 = op == RuntimeOp::Raw64ArraySetProved;
+        let is_raw = is_f64 || is_raw64;
 
         // Pure zero-branch fast path in nogc mode when index is statically SmallInt.
         if self.use_nogc && key_known_small {
@@ -1924,16 +2047,19 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             builder.ins().brif(is_small, ok_key, &[], slow_block, &[]);
             builder.switch_to_block(ok_key);
         }
-        if is_f64 {
+        if is_raw {
+            let expected_kind = if is_f64 {
+                KIND_FLOAT_ARRAY
+            } else {
+                KIND_PACKED_ARRAY
+            };
             let kind =
                 builder
                     .ins()
                     .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
-            let is_farr = builder
-                .ins()
-                .icmp_imm_s(IntCC::Equal, kind, KIND_FLOAT_ARRAY);
+            let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected_kind);
             let ok_kind = builder.create_block();
-            builder.ins().brif(is_farr, ok_kind, &[], slow_block, &[]);
+            builder.ins().brif(is_kind, ok_kind, &[], slow_block, &[]);
             builder.switch_to_block(ok_kind);
         }
 
@@ -1946,7 +2072,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder
             .ins()
             .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
-        if !is_f64 && !self.use_nogc && !val_is_scalar {
+        if !is_raw && !self.use_nogc && !val_is_scalar {
             self.emit_write_barrier(builder, rt, arr, val)?;
         }
         builder.ins().jump(merge_block, &[]);
@@ -1958,6 +2084,262 @@ impl<M: Module> MirToClifTranslator<'_, M> {
 
         builder.switch_to_block(merge_block);
         Ok(builder.ins().iconst(types::I64, TAG_UNIT))
+    }
+
+    fn emit_box_u64(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        v: Value,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
+    ) -> Result<Value> {
+        let fits = builder
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, v, SMALL_INT_MAX);
+        let fast_block = builder.create_block();
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I64);
+        builder.set_cold_block(slow_block);
+        builder.ins().brif(fits, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let sh = builder.ins().ishl_imm_s(v, 1);
+        let tagged = builder.ins().bor_imm_s(sh, 1);
+        builder.ins().jump(merge_block, &[BlockArg::Value(tagged)]);
+
+        builder.switch_to_block(slow_block);
+        emit_cold_spills(builder, root_frame, cold_spills, registers)?;
+        let boxed = self.handle(builder, "lrt_box_u64", &[rt, v])?;
+        builder.ins().jump(merge_block, &[BlockArg::Value(boxed)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for BoxU64"))
+    }
+
+    fn emit_box_i64(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        v: Value,
+        root_frame: Option<ir::StackSlot>,
+        cold_spills: &[(Register, i32)],
+        registers: &BTreeMap<Register, Value>,
+    ) -> Result<Value> {
+        let sh = builder.ins().ishl_imm_s(v, 1);
+        let back = builder.ins().sshr_imm_s(sh, 1);
+        let fits = builder.ins().icmp(IntCC::Equal, back, v);
+        let fast_block = builder.create_block();
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I64);
+        builder.set_cold_block(slow_block);
+        builder.ins().brif(fits, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let tagged = builder.ins().bor_imm_s(sh, 1);
+        builder.ins().jump(merge_block, &[BlockArg::Value(tagged)]);
+
+        builder.switch_to_block(slow_block);
+        emit_cold_spills(builder, root_frame, cold_spills, registers)?;
+        let boxed = self.handle(builder, "lrt_box_i64", &[rt, v])?;
+        builder.ins().jump(merge_block, &[BlockArg::Value(boxed)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for BoxI64"))
+    }
+
+    fn emit_unbox_int64(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        v: Value,
+        arg_known_small: bool,
+        signed: bool,
+    ) -> Result<Value> {
+        if arg_known_small {
+            return Ok(builder.ins().sshr_imm_s(v, 1));
+        }
+        let is_small = builder.ins().band_imm_s(v, 1);
+        let fast_block = builder.create_block();
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I64);
+        builder.set_cold_block(slow_block);
+        builder
+            .ins()
+            .brif(is_small, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let raw = builder.ins().sshr_imm_s(v, 1);
+        builder.ins().jump(merge_block, &[BlockArg::Value(raw)]);
+
+        builder.switch_to_block(slow_block);
+        let sym = if signed {
+            "lrt_unbox_i64"
+        } else {
+            "lrt_unbox_u64"
+        };
+        let fallback = self.handle(builder, sym, &[rt, v])?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fallback)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for UnboxInt64"))
+    }
+
+    fn emit_u64_binop(
+        builder: &mut FunctionBuilder<'_>,
+        op: IntBinOp,
+        a: Value,
+        b: Value,
+    ) -> Value {
+        match op {
+            IntBinOp::Add => builder.ins().iadd(a, b),
+            IntBinOp::Sub => builder.ins().isub(a, b),
+            IntBinOp::Mul => builder.ins().imul(a, b),
+            IntBinOp::Div => builder.ins().udiv(a, b),
+            IntBinOp::Rem => builder.ins().urem(a, b),
+            IntBinOp::BitAnd => builder.ins().band(a, b),
+            IntBinOp::BitOr => builder.ins().bor(a, b),
+            IntBinOp::BitXor => builder.ins().bxor(a, b),
+            IntBinOp::Shl => builder.ins().ishl(a, b),
+            IntBinOp::Shr => {
+                let ge64 = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, b, 64);
+                let zero = builder.ins().iconst(types::I64, 0);
+                let sh = builder.ins().ushr(a, b);
+                builder.ins().select(ge64, zero, sh)
+            }
+            IntBinOp::Eq
+            | IntBinOp::Ne
+            | IntBinOp::Lt
+            | IntBinOp::Le
+            | IntBinOp::Gt
+            | IntBinOp::Ge => {
+                let cc = match op {
+                    IntBinOp::Eq => IntCC::Equal,
+                    IntBinOp::Ne => IntCC::NotEqual,
+                    IntBinOp::Lt => IntCC::UnsignedLessThan,
+                    IntBinOp::Le => IntCC::UnsignedLessThanOrEqual,
+                    IntBinOp::Gt => IntCC::UnsignedGreaterThan,
+                    IntBinOp::Ge => IntCC::UnsignedGreaterThanOrEqual,
+                    _ => unreachable!(),
+                };
+                let cmp = builder.ins().icmp(cc, a, b);
+                let t = builder.ins().iconst(types::I64, TAG_TRUE);
+                let f = builder.ins().iconst(types::I64, TAG_FALSE);
+                builder.ins().select(cmp, t, f)
+            }
+        }
+    }
+
+    fn emit_i64_binop(
+        builder: &mut FunctionBuilder<'_>,
+        op: IntBinOp,
+        a: Value,
+        b: Value,
+    ) -> Value {
+        match op {
+            IntBinOp::Add => builder.ins().iadd(a, b),
+            IntBinOp::Sub => builder.ins().isub(a, b),
+            IntBinOp::Mul => builder.ins().imul(a, b),
+            IntBinOp::Div => builder.ins().sdiv(a, b),
+            IntBinOp::Rem => builder.ins().srem(a, b),
+            IntBinOp::BitAnd => builder.ins().band(a, b),
+            IntBinOp::BitOr => builder.ins().bor(a, b),
+            IntBinOp::BitXor => builder.ins().bxor(a, b),
+            IntBinOp::Shl => builder.ins().ishl(a, b),
+            IntBinOp::Shr => {
+                let gt63 = builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, b, 63);
+                let c63 = builder.ins().iconst(types::I64, 63);
+                let shift = builder.ins().select(gt63, c63, b);
+                builder.ins().sshr(a, shift)
+            }
+            IntBinOp::Eq
+            | IntBinOp::Ne
+            | IntBinOp::Lt
+            | IntBinOp::Le
+            | IntBinOp::Gt
+            | IntBinOp::Ge => {
+                let cc = match op {
+                    IntBinOp::Eq => IntCC::Equal,
+                    IntBinOp::Ne => IntCC::NotEqual,
+                    IntBinOp::Lt => IntCC::SignedLessThan,
+                    IntBinOp::Le => IntCC::SignedLessThanOrEqual,
+                    IntBinOp::Gt => IntCC::SignedGreaterThan,
+                    IntBinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                    _ => unreachable!(),
+                };
+                let cmp = builder.ins().icmp(cc, a, b);
+                let t = builder.ins().iconst(types::I64, TAG_TRUE);
+                let f = builder.ins().iconst(types::I64, TAG_FALSE);
+                builder.ins().select(cmp, t, f)
+            }
+        }
+    }
+
+    fn emit_u64_wrap_op(
+        builder: &mut FunctionBuilder<'_>,
+        op: WrapBinOp,
+        a: Value,
+        b: Value,
+    ) -> Value {
+        match op {
+            WrapBinOp::Add => builder.ins().iadd(a, b),
+            WrapBinOp::Sub => builder.ins().isub(a, b),
+            WrapBinOp::Mul => builder.ins().imul(a, b),
+            WrapBinOp::SatAdd => {
+                let (sum, ovf) = builder.ins().uadd_overflow(a, b);
+                let max = builder.ins().iconst(types::I64, -1);
+                builder.ins().select(ovf, max, sum)
+            }
+            WrapBinOp::SatSub => {
+                let (diff, ovf) = builder.ins().usub_overflow(a, b);
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().select(ovf, zero, diff)
+            }
+            WrapBinOp::Rotl => builder.ins().rotl(a, b),
+            WrapBinOp::Rotr => builder.ins().rotr(a, b),
+        }
+    }
+
+    fn emit_u64_bit_unary(builder: &mut FunctionBuilder<'_>, op: BitUnaryOp, a: Value) -> Value {
+        match op {
+            BitUnaryOp::Clz => {
+                let c = builder.ins().clz(a);
+                let sh = builder.ins().ishl_imm_s(c, 1);
+                builder.ins().bor_imm_s(sh, 1)
+            }
+            BitUnaryOp::Ctz => {
+                let c = builder.ins().ctz(a);
+                let sh = builder.ins().ishl_imm_s(c, 1);
+                builder.ins().bor_imm_s(sh, 1)
+            }
+            BitUnaryOp::Popcount => {
+                let c = builder.ins().popcnt(a);
+                let sh = builder.ins().ishl_imm_s(c, 1);
+                builder.ins().bor_imm_s(sh, 1)
+            }
+            BitUnaryOp::Bswap => builder.ins().bswap(a),
+            BitUnaryOp::RevBits => builder.ins().bitrev(a),
+        }
     }
 
     fn emit_int_to_f64(
@@ -2036,6 +2418,19 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::FloatCmp { .. }
             | Instruction::FloatUnaryOp { .. }
             | Instruction::IntToF64(_)
+            | Instruction::ConstU64(_)
+            | Instruction::ConstI64(_)
+            | Instruction::BoxU64(_)
+            | Instruction::UnboxU64(_)
+            | Instruction::BoxI64(_)
+            | Instruction::UnboxI64(_)
+            | Instruction::U64ToSmallInt(_)
+            | Instruction::I64ToSmallInt(_)
+            | Instruction::U64BinOp { .. }
+            | Instruction::I64BinOp { .. }
+            | Instruction::I64Neg(_)
+            | Instruction::U64WrapOp { .. }
+            | Instruction::U64BitUnary { .. }
             | Instruction::RuntimeCall { .. } => {
                 Err(diagnostic("missing native incoming parameter"))
             }

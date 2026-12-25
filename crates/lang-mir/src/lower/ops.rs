@@ -3,6 +3,7 @@ use super::*;
 pub(super) enum IndexElemTarget {
     SysBuf(SysBufElemKind),
     FloatArray,
+    Raw64Array(crate::StackArrayElem),
     Array,
     Generic,
 }
@@ -11,12 +12,15 @@ impl IndexElemTarget {
     pub(super) fn from_flags(
         sys_buf: Option<SysBufElemKind>,
         is_f64_arr: bool,
+        raw64_arr: Option<crate::StackArrayElem>,
         is_arr: bool,
     ) -> Self {
         if let Some(kind) = sys_buf {
             Self::SysBuf(kind)
         } else if is_f64_arr {
             Self::FloatArray
+        } else if let Some(elem) = raw64_arr {
+            Self::Raw64Array(elem)
         } else if is_arr {
             Self::Array
         } else {
@@ -55,6 +59,7 @@ impl Builder<'_, '_> {
             TirExpr::Index { base, index } => {
                 let sys_buf = self.sys_buf_elem_kind_expr(*base);
                 let is_f64_arr = self.is_f64_array_expr(*base);
+                let raw64_arr = self.raw64_array_elem_expr(*base);
                 let is_arr = self.is_generic_array_expr(*base);
                 let proved = self.global.typed.proofs.proved_ops.contains(&node.span);
                 let base_reg = self.expr(*base)?;
@@ -114,6 +119,8 @@ impl Builder<'_, '_> {
                     )
                 } else if is_f64_arr {
                     Destination::FloatArrayElement(base_reg, idx_reg, proved)
+                } else if let Some(elem) = raw64_arr {
+                    Destination::Raw64ArrayElement(base_reg, idx_reg, elem, proved)
                 } else if is_arr {
                     Destination::ArrayElement(base_reg, idx_reg, proved)
                 } else {
@@ -150,6 +157,28 @@ impl Builder<'_, '_> {
                     };
                     let raw = self.runtime(op, vec![base, idx]);
                     self.instruction(Instruction::BoxF64(raw))
+                }
+                Destination::Raw64ArrayElement(base, idx, elem, proved) => {
+                    let op = if proved {
+                        RuntimeOp::Raw64ArrayGetProved
+                    } else {
+                        RuntimeOp::Raw64ArrayGet
+                    };
+                    let raw = self.runtime(op, vec![base, idx]);
+                    match elem {
+                        crate::StackArrayElem::I64 => {
+                            if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                                *slot = MirTy::IntI64;
+                            }
+                            self.instruction(Instruction::BoxI64(raw))
+                        }
+                        _ => {
+                            if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                                *slot = MirTy::IntU64;
+                            }
+                            self.instruction(Instruction::BoxU64(raw))
+                        }
+                    }
                 }
                 Destination::ArrayElement(base, idx, proved) => {
                     let op = if proved {
@@ -259,6 +288,18 @@ impl Builder<'_, '_> {
                 };
                 self.runtime(op, vec![base, idx, raw]);
             }
+            Destination::Raw64ArrayElement(base, idx, elem, proved) => {
+                let raw = match elem {
+                    crate::StackArrayElem::I64 => self.instruction(Instruction::UnboxI64(right)),
+                    _ => self.instruction(Instruction::UnboxU64(right)),
+                };
+                let op = if proved {
+                    RuntimeOp::Raw64ArraySetProved
+                } else {
+                    RuntimeOp::Raw64ArraySet
+                };
+                self.runtime(op, vec![base, idx, raw]);
+            }
             Destination::ArrayElement(base, idx, proved) => {
                 let op = if proved {
                     RuntimeOp::ArraySetProved
@@ -296,6 +337,15 @@ impl Builder<'_, '_> {
         }
         let token = bop.token();
         let is_f64 = self.is_f64_expr(left);
+        let left_is_int = self
+            .tir()
+            .expr(left)
+            .ty
+            .as_ref()
+            .is_some_and(|t| self.concrete(t).erased_base() == Ty::Int);
+        let left_bounds = self.expr_int_bounds_of(left);
+        let right_bounds = self.expr_int_bounds_of(right);
+        let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
         let left = self.expr(left)?;
         let right = self.expr(right)?;
         if is_f64 {
@@ -323,6 +373,78 @@ impl Builder<'_, '_> {
                     left: a,
                     right: b,
                 }));
+            }
+        }
+        if left_is_int && let Some(op) = IntBinOp::from_token(token) {
+            const SMALL_MIN: i128 = -(1i128 << 62);
+            const SMALL_MAX: i128 = (1i128 << 62) - 1;
+            let fits_smi = |b: Option<(i128, i128)>| {
+                b.is_some_and(|(lo, hi)| lo >= SMALL_MIN && hi <= SMALL_MAX)
+            };
+            let fits_u64 = |b: Option<(i128, i128)>| {
+                b.is_some_and(|(lo, hi)| lo >= 0 && hi <= u64::MAX as i128)
+            };
+            let fits_i64 = |b: Option<(i128, i128)>| {
+                b.is_some_and(|(lo, hi)| lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+            };
+            let is_cmp = matches!(
+                op,
+                IntBinOp::Eq
+                    | IntBinOp::Ne
+                    | IntBinOp::Lt
+                    | IntBinOp::Le
+                    | IntBinOp::Gt
+                    | IntBinOp::Ge
+            );
+            let all_smi =
+                fits_smi(left_bounds) && fits_smi(right_bounds) && (is_cmp || fits_smi(res_bounds));
+            let shift_ok = !matches!(op, IntBinOp::Shl | IntBinOp::Shr)
+                || right_bounds.is_some_and(|(lo, hi)| lo >= 0 && hi <= 63);
+            let div_nonzero = !matches!(op, IntBinOp::Div | IntBinOp::Rem)
+                || right_bounds.is_some_and(|(lo, hi)| lo > 0 || hi < 0);
+            if !all_smi && shift_ok && div_nonzero {
+                if fits_u64(left_bounds)
+                    && fits_u64(right_bounds)
+                    && (is_cmp || fits_u64(res_bounds))
+                {
+                    let a = self.instruction(Instruction::UnboxU64(left));
+                    let b = self.instruction(Instruction::UnboxU64(right));
+                    let raw = self.instruction(Instruction::U64BinOp {
+                        op,
+                        left: a,
+                        right: b,
+                    });
+                    if is_cmp {
+                        return Ok(raw);
+                    }
+                    if fits_smi(res_bounds) {
+                        return Ok(self.instruction(Instruction::U64ToSmallInt(raw)));
+                    }
+                    return Ok(self.instruction(Instruction::BoxU64(raw)));
+                }
+                let i64_div_safe = !matches!(op, IntBinOp::Div | IntBinOp::Rem)
+                    || left_bounds.is_some_and(|(lo, _)| lo > i64::MIN as i128)
+                    || right_bounds.is_some_and(|(lo, hi)| lo > -1 || hi < -1);
+                if i64_div_safe
+                    && fits_i64(left_bounds)
+                    && fits_i64(right_bounds)
+                    && (is_cmp || fits_i64(res_bounds))
+                {
+                    let a = self.instruction(Instruction::UnboxI64(left));
+                    let b = self.instruction(Instruction::UnboxI64(right));
+                    let raw = self.instruction(Instruction::I64BinOp {
+                        op,
+                        left: a,
+                        right: b,
+                    });
+                    if is_cmp {
+                        return Ok(raw);
+                    }
+                    if fits_smi(res_bounds) {
+                        return Ok(self.instruction(Instruction::I64ToSmallInt(raw)));
+                    }
+                    return Ok(self.instruction(Instruction::BoxI64(raw)));
+                }
             }
         }
         if let Some(op) = IntBinOp::from_token(token)
@@ -578,6 +700,28 @@ impl Builder<'_, '_> {
                 let raw = self.runtime(op, vec![base, key]);
                 Ok(self.instruction(Instruction::BoxF64(raw)))
             }
+            IndexElemTarget::Raw64Array(elem) if !safe => {
+                let op = if proved {
+                    RuntimeOp::Raw64ArrayGetProved
+                } else {
+                    RuntimeOp::Raw64ArrayGet
+                };
+                let raw = self.runtime(op, vec![base, key]);
+                match elem {
+                    crate::StackArrayElem::I64 => {
+                        if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                            *slot = MirTy::IntI64;
+                        }
+                        Ok(self.instruction(Instruction::BoxI64(raw)))
+                    }
+                    _ => {
+                        if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                            *slot = MirTy::IntU64;
+                        }
+                        Ok(self.instruction(Instruction::BoxU64(raw)))
+                    }
+                }
+            }
             IndexElemTarget::Array if !safe => {
                 let op = if proved {
                     RuntimeOp::ArrayGetProved
@@ -586,16 +730,17 @@ impl Builder<'_, '_> {
                 };
                 Ok(self.runtime(op, vec![base, key]))
             }
-            IndexElemTarget::FloatArray | IndexElemTarget::Array | IndexElemTarget::Generic => {
-                Ok(self.runtime(
-                    if safe {
-                        RuntimeOp::SafeLoad
-                    } else {
-                        RuntimeOp::Load
-                    },
-                    vec![base, key],
-                ))
-            }
+            IndexElemTarget::FloatArray
+            | IndexElemTarget::Raw64Array(_)
+            | IndexElemTarget::Array
+            | IndexElemTarget::Generic => Ok(self.runtime(
+                if safe {
+                    RuntimeOp::SafeLoad
+                } else {
+                    RuntimeOp::Load
+                },
+                vec![base, key],
+            )),
         }
     }
 
@@ -655,6 +800,11 @@ impl Builder<'_, '_> {
                 } => {
                     let sys_buf = self.sys_buf_elem_kind_ty(receiver);
                     let is_f64_arr = !*safe && self.is_f64_array_ty(receiver);
+                    let raw64_arr = if *safe {
+                        None
+                    } else {
+                        self.raw64_array_elem_ty(receiver)
+                    };
                     let is_arr = !*safe && self.is_generic_array_ty(receiver);
                     let proved = !*safe && self.global.typed.proofs.proved_ops.contains(step_span);
                     if *safe {
@@ -669,7 +819,7 @@ impl Builder<'_, '_> {
                     value = self.index_elem(
                         value,
                         *index,
-                        IndexElemTarget::from_flags(sys_buf, is_f64_arr, is_arr),
+                        IndexElemTarget::from_flags(sys_buf, is_f64_arr, raw64_arr, is_arr),
                         *safe,
                         proved,
                     )?;
@@ -812,6 +962,7 @@ enum Destination {
     RecordField(Register, usize, bool),
     SysBufElement(Register, Register, bool),
     FloatArrayElement(Register, Register, bool),
+    Raw64ArrayElement(Register, Register, crate::StackArrayElem, bool),
     ArrayElement(Register, Register, bool),
     Object(Register, Register),
 }

@@ -425,6 +425,7 @@ fn inst_safepoint_kind(
         | Instruction::Bytes(_)
         | Instruction::StaticText(_)
         | Instruction::StaticBytes(_) => SafepointKind::Hot,
+        Instruction::BoxU64(_) | Instruction::BoxI64(_) => SafepointKind::Cold,
         Instruction::IntBinOp { op, left, right } => {
             let both_small = function.reg_types.get(left.0) == Some(&MirTy::SmallInt)
                 && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
@@ -497,6 +498,8 @@ fn inst_safepoint_kind(
                     | lang_abi::ops::RuntimeOp::ArraySetProved
                     | lang_abi::ops::RuntimeOp::F64ArrayGetProved
                     | lang_abi::ops::RuntimeOp::F64ArraySetProved
+                    | lang_abi::ops::RuntimeOp::Raw64ArrayGetProved
+                    | lang_abi::ops::RuntimeOp::Raw64ArraySetProved
             ) {
                 SafepointKind::Cold
             } else if op.may_alloc() {

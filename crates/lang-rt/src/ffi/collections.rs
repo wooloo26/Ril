@@ -55,6 +55,19 @@ crate::__define_runtime_functions! {
                     return Value::UNIT;
                 }
             },
+            Some(ObjRef::Raw64Array { kind, items }) => match items.get(idx) {
+                Some(&raw) => {
+                    return if kind == crate::gc::PACKED_I64 {
+                        rt.gc.int_i64(raw as i64)
+                    } else {
+                        rt.gc.int_u64(raw)
+                    };
+                }
+                None => {
+                    rt.raise("index out of bounds");
+                    return Value::UNIT;
+                }
+            },
             _ => {
                 rt.raise("expected array");
                 return Value::UNIT;
@@ -211,6 +224,115 @@ crate::__define_runtime_functions! {
     fn lrt_f64_array_set_proved(rt, target: Value, key: Value, val: f64) -> Value {
         // SAFETY: delegates directly to `lrt_f64_array_set` for the rare fallback path.
         unsafe { lrt_f64_array_set(rt, target, key, val) }
+    }
+    fn lrt_raw64_array(rt, elem_kind: u64) -> Value {
+        rt.gc.alloc_raw64_array(elem_kind as u32, Vec::new())
+    }
+    fn lrt_raw64_array_push(rt, target: Value, val: u64) -> Value {
+        let target = if rt.gc.has_drafts == 0 {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        match rt.gc.object_mut(target) {
+            Some(ObjMut::Raw64Array { vec, .. }) => vec.push(val),
+            Some(ObjMut::Array(_)) => {
+                let boxed = rt.gc.int_u64(val);
+                if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
+                    values.push(boxed);
+                    rt.gc.write_barrier(target, boxed);
+                }
+            }
+            _ => rt.raise("raw64 array push requires an array"),
+        }
+        Value::UNIT
+    }
+    fn lrt_raw64_array_get(rt, target: Value, key: Value) -> u64 {
+        let target = if rt.gc.has_drafts == 0 {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        let index = key
+            .small_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+        let Some(idx) = index else {
+            rt.raise("index out of bounds");
+            return 0;
+        };
+        match rt.gc.object(target) {
+            Some(ObjRef::Raw64Array { items, .. }) => {
+                if let Some(&val) = items.get(idx) {
+                    return val;
+                }
+                rt.raise("index out of bounds");
+                0
+            }
+            Some(ObjRef::Array(values)) => {
+                if let Some(&val) = values.get(idx)
+                    && let Some(num) = rt.gc.integer(val)
+                {
+                    if let Some(u) = num.to_u64() {
+                        return u;
+                    }
+                    if let Some(i) = num.to_i64() {
+                        return i as u64;
+                    }
+                }
+                rt.raise("index out of bounds");
+                0
+            }
+            _ => {
+                rt.raise("expected array");
+                0
+            }
+        }
+    }
+    fn lrt_raw64_array_get_proved(rt, target: Value, key: Value) -> u64 {
+        // SAFETY: delegates directly to `lrt_raw64_array_get` for the rare fallback path.
+        unsafe { lrt_raw64_array_get(rt, target, key) }
+    }
+    fn lrt_raw64_array_set(rt, target: Value, key: Value, val: u64) -> Value {
+        let target = if rt.gc.has_drafts == 0 {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        let index = key
+            .small_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+        let Some(idx) = index else {
+            rt.raise("index out of bounds");
+            return Value::UNIT;
+        };
+        match rt.gc.object_mut(target) {
+            Some(ObjMut::Raw64Array { vec, .. }) => {
+                if let Some(slot) = vec.as_mut_slice().get_mut(idx) {
+                    *slot = val;
+                } else {
+                    rt.raise("index out of bounds");
+                }
+            }
+            Some(ObjMut::Array(_)) => {
+                let boxed = rt.gc.int_u64(val);
+                if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
+                    if let Some(slot) = values.as_mut_slice().get_mut(idx) {
+                        *slot = boxed;
+                        rt.gc.write_barrier(target, boxed);
+                    } else {
+                        rt.raise("index out of bounds");
+                    }
+                }
+            }
+            _ => rt.raise("expected array"),
+        }
+        Value::UNIT
+    }
+    fn lrt_raw64_array_set_proved(rt, target: Value, key: Value, val: u64) -> Value {
+        // SAFETY: delegates directly to `lrt_raw64_array_set` for the rare fallback path.
+        unsafe { lrt_raw64_array_set(rt, target, key, val) }
     }
     fn lrt_record_get_f64(rt, target: Value, idx: u64) -> f64 {
         let idx = usize::try_from(idx).unwrap_or(usize::MAX);
@@ -377,6 +499,16 @@ crate::__define_runtime_functions! {
                 let popped = values.pop();
                 popped.map(|f| rt.gc.alloc_f64(f.to_bits()))
             }
+            Some(ObjMut::Raw64Array { kind, vec }) => {
+                let popped = vec.pop();
+                popped.map(|raw| {
+                    if kind == crate::gc::PACKED_I64 {
+                        rt.gc.int_i64(raw as i64)
+                    } else {
+                        rt.gc.int_u64(raw)
+                    }
+                })
+            }
             _ => return rt.checked(Err("Array::pop requires an array")),
         };
         text::option(&mut rt.gc, item)
@@ -397,7 +529,12 @@ crate::__define_runtime_functions! {
             Some(ObjMut::FloatArray(values)) if i < values.len() && j < values.len() => {
                 values.swap(i, j);
             }
-            Some(ObjMut::Array(_) | ObjMut::FloatArray(_)) => rt.raise("index out of bounds"),
+            Some(ObjMut::Raw64Array { vec, .. }) if i < vec.len() && j < vec.len() => {
+                vec.swap(i, j);
+            }
+            Some(ObjMut::Array(_) | ObjMut::FloatArray(_) | ObjMut::Raw64Array { .. }) => {
+                rt.raise("index out of bounds");
+            }
             _ => rt.raise("Array::swap requires an array"),
         }
         Value::UNIT
@@ -407,6 +544,7 @@ crate::__define_runtime_functions! {
         match rt.gc.object_mut(target) {
             Some(ObjMut::Array(values)) => values.as_mut_slice().reverse(),
             Some(ObjMut::FloatArray(values)) => values.as_mut_slice().reverse(),
+            Some(ObjMut::Raw64Array { vec, .. }) => vec.as_mut_slice().reverse(),
             _ => rt.raise("Array::reverse requires an array"),
         }
         Value::UNIT
@@ -416,6 +554,13 @@ crate::__define_runtime_functions! {
         match rt.gc.object_mut(target) {
             Some(ObjMut::FloatArray(values)) => {
                 values.as_mut_slice().sort_by(|&a, &b| cmp_f64_nan_last(a, b));
+            }
+            Some(ObjMut::Raw64Array { kind, vec }) => {
+                if kind == crate::gc::PACKED_I64 {
+                    vec.as_mut_slice().sort_by_key(|&a| a as i64);
+                } else {
+                    vec.as_mut_slice().sort_unstable();
+                }
             }
             Some(ObjMut::Array(values)) => {
                 if values.len() <= 1 {

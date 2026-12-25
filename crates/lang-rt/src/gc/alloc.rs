@@ -4,9 +4,10 @@ use num_traits::ToPrimitive as _;
 
 use super::{
     BoxedObj, FLAG_IMMIX, FLAG_YOUNG, FieldKind, GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray,
-    GcHeader, GcRecordHeader, GcRuntime, GcSeqHeader, GcTag1, GcTag2, KIND_ARRAY, KIND_BOXED,
-    KIND_CLOSURE, KIND_F64, KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
-    KIND_TUPLE, MAX_IMMIX_OBJ_SIZE, Object, Value, record_layout, seq_layout,
+    GcHeader, GcRaw64Array, GcRecordHeader, GcRuntime, GcSeqHeader, GcTag1, GcTag2, KIND_ARRAY,
+    KIND_BOXED, KIND_CLOSURE, KIND_F64, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD,
+    KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, MAX_IMMIX_OBJ_SIZE, Object, Value, record_layout,
+    seq_layout,
 };
 
 #[allow(
@@ -497,6 +498,27 @@ impl GcRuntime {
         self.record_old_alloc(hdr, bytes)
     }
 
+    pub fn alloc_raw64_array(&mut self, elem_kind: u32, values: Vec<u64>) -> Value {
+        let bytes =
+            std::mem::size_of::<GcRaw64Array>() + values.capacity() * std::mem::size_of::<u64>();
+        if self.should_collect_old(bytes) {
+            self.collect_major(&[]);
+        }
+        let node = Box::new(GcRaw64Array::from_vec(
+            GcHeader {
+                next: self.all_objects,
+                kind: KIND_PACKED_ARRAY,
+                flags: self.mark_bit,
+                age: 0,
+                _pad: 0,
+                aux: elem_kind,
+            },
+            values,
+        ));
+        let hdr = Box::into_raw(node).cast::<GcHeader>();
+        self.record_old_alloc(hdr, bytes)
+    }
+
     pub(crate) fn alloc_boxed(&mut self, payload: BoxedObj) -> Value {
         let bytes = std::mem::size_of::<GcBoxed>() + Self::boxed_extra_bytes(&payload);
         if self.should_collect_old(bytes) {
@@ -539,6 +561,7 @@ impl GcRuntime {
             Object::Bytes(b) => self.alloc_boxed(BoxedObj::Bytes(b)),
             Object::Array(values) => self.alloc_array(values),
             Object::FloatArray(values) => self.alloc_float_array(values),
+            Object::Raw64Array { kind, values } => self.alloc_raw64_array(kind, values),
             Object::Tuple(values) => self.alloc_tuple(&values),
             Object::Record { shape, fields } => self.alloc_record(shape, &fields),
             Object::Map(map) => self.alloc_boxed(BoxedObj::Map(map)),

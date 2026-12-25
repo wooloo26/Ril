@@ -55,8 +55,8 @@ pub enum FfiSchema {
     /// Arbitrary-precision `int`, optionally statically bounded by a safe range (`min..=max`).
     /// When `safe_js_number` is true, JS outbound emits a `number` instead of `BigInt`.
     Int {
-        min: Option<i64>,
-        max: Option<i64>,
+        min: Option<i128>,
+        max: Option<i128>,
         safe_js_number: bool,
     },
     /// IEEE-754 `f64` with optional `Finite` / `NonNaN` / interval constraints.

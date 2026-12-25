@@ -9,8 +9,9 @@ use lang_abi::{
     value::{TAG_FALSE, TAG_TRUE, TAG_UNIT},
 };
 use lang_mir::{
-    Block, DraftOp, ExportedFn, FloatBinOp, FloatCmpOp, FloatUnaryOp, ForeignFn, Function,
-    Instruction, IntBinOp, IntUnaryOp, Program, Register, Target, Terminator,
+    BitUnaryOp, Block, DraftOp, ExportedFn, FloatBinOp, FloatCmpOp, FloatUnaryOp, ForeignFn,
+    Function, Instruction, IntBinOp, IntUnaryOp, Program, Register, StackArrayElem, Target,
+    Terminator, WrapBinOp,
 };
 use lang_source::diag::Diagnostic;
 
@@ -435,9 +436,110 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             let _ = writeln!(out, "            _s{slot} = _r{}", value.0);
             let _ = writeln!(out, "            _r{d} = _UNIT");
         }
-        Instruction::StackArrayInit { count, is_f64 } => {
-            let init = if *is_f64 { "0.0" } else { "0" };
+        Instruction::StackArrayInit { count, elem } => {
+            let init = if *elem == StackArrayElem::F64 {
+                "0.0"
+            } else {
+                "0"
+            };
             let _ = writeln!(out, "            _r{d} = _mk_arr([{init}] * {count})");
+        }
+        Instruction::ConstU64(n) => {
+            let _ = writeln!(out, "            _r{d} = {n}");
+        }
+        Instruction::ConstI64(n) => {
+            let _ = writeln!(out, "            _r{d} = {n}");
+        }
+        Instruction::BoxU64(r)
+        | Instruction::UnboxU64(r)
+        | Instruction::BoxI64(r)
+        | Instruction::UnboxI64(r)
+        | Instruction::U64ToSmallInt(r)
+        | Instruction::I64ToSmallInt(r) => {
+            let _ = writeln!(out, "            _r{d} = _r{}", r.0);
+        }
+        Instruction::U64BinOp { op, left, right } => {
+            let (l, r) = (left.0, right.0);
+            let expr = match op {
+                IntBinOp::Add => format!("(_r{l} + _r{r})"),
+                IntBinOp::Sub => format!("(_r{l} - _r{r})"),
+                IntBinOp::Mul => format!("(_r{l} * _r{r})"),
+                IntBinOp::Div => format!("(_r{l} // _r{r})"),
+                IntBinOp::Rem => format!("(_r{l} % _r{r})"),
+                IntBinOp::BitAnd => format!("(_r{l} & _r{r})"),
+                IntBinOp::BitOr => format!("(_r{l} | _r{r})"),
+                IntBinOp::BitXor => format!("(_r{l} ^ _r{r})"),
+                IntBinOp::Shl => format!("(_r{l} << _r{r})"),
+                IntBinOp::Shr => format!("(0 if _r{r} >= 64 else (_r{l} >> _r{r}))"),
+                IntBinOp::Eq => format!("(_r{l} == _r{r})"),
+                IntBinOp::Ne => format!("(_r{l} != _r{r})"),
+                IntBinOp::Lt => format!("(_r{l} < _r{r})"),
+                IntBinOp::Le => format!("(_r{l} <= _r{r})"),
+                IntBinOp::Gt => format!("(_r{l} > _r{r})"),
+                IntBinOp::Ge => format!("(_r{l} >= _r{r})"),
+            };
+            let _ = writeln!(out, "            _r{d} = {expr}");
+        }
+        Instruction::I64BinOp { op, left, right } => {
+            let (l, r) = (left.0, right.0);
+            let expr = match op {
+                IntBinOp::Add => format!("(_r{l} + _r{r})"),
+                IntBinOp::Sub => format!("(_r{l} - _r{r})"),
+                IntBinOp::Mul => format!("(_r{l} * _r{r})"),
+                IntBinOp::Div => format!("_int_div(_rt, _r{l}, _r{r})"),
+                IntBinOp::Rem => format!("_int_rem(_rt, _r{l}, _r{r})"),
+                IntBinOp::BitAnd => format!("(_r{l} & _r{r})"),
+                IntBinOp::BitOr => format!("(_r{l} | _r{r})"),
+                IntBinOp::BitXor => format!("(_r{l} ^ _r{r})"),
+                IntBinOp::Shl => format!("(_r{l} << _r{r})"),
+                IntBinOp::Shr => format!("(_r{l} >> (63 if _r{r} > 63 else _r{r}))"),
+                IntBinOp::Eq => format!("(_r{l} == _r{r})"),
+                IntBinOp::Ne => format!("(_r{l} != _r{r})"),
+                IntBinOp::Lt => format!("(_r{l} < _r{r})"),
+                IntBinOp::Le => format!("(_r{l} <= _r{r})"),
+                IntBinOp::Gt => format!("(_r{l} > _r{r})"),
+                IntBinOp::Ge => format!("(_r{l} >= _r{r})"),
+            };
+            let _ = writeln!(out, "            _r{d} = {expr}");
+        }
+        Instruction::I64Neg(r) => {
+            let _ = writeln!(out, "            _r{d} = (-_r{})", r.0);
+        }
+        Instruction::U64WrapOp { op, left, right } => {
+            let (l, r) = (left.0, right.0);
+            let expr = match op {
+                WrapBinOp::Add => format!("((_r{l} + _r{r}) & 0xFFFFFFFFFFFFFFFF)"),
+                WrapBinOp::Sub => format!("((_r{l} - _r{r}) & 0xFFFFFFFFFFFFFFFF)"),
+                WrapBinOp::Mul => format!("((_r{l} * _r{r}) & 0xFFFFFFFFFFFFFFFF)"),
+                WrapBinOp::SatAdd => format!("min(_r{l} + _r{r}, 0xFFFFFFFFFFFFFFFF)"),
+                WrapBinOp::SatSub => format!("max(_r{l} - _r{r}, 0)"),
+                WrapBinOp::Rotl => format!(
+                    "((((_r{l} << (_r{r} & 63)) | (_r{l} >> ((64 - (_r{r} & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF) if (_r{r} & 63) else _r{l})"
+                ),
+                WrapBinOp::Rotr => format!(
+                    "((((_r{l} >> (_r{r} & 63)) | (_r{l} << ((64 - (_r{r} & 63)) & 63))) & 0xFFFFFFFFFFFFFFFF) if (_r{r} & 63) else _r{l})"
+                ),
+            };
+            let _ = writeln!(out, "            _r{d} = {expr}");
+        }
+        Instruction::U64BitUnary { op, value } => {
+            let v = value.0;
+            let expr = match op {
+                BitUnaryOp::Clz => format!("(64 - ((_r{v} & 0xFFFFFFFFFFFFFFFF).bit_length()))"),
+                BitUnaryOp::Ctz => format!(
+                    "(64 if (_r{v} & 0xFFFFFFFFFFFFFFFF) == 0 else (((_r{v} & 0xFFFFFFFFFFFFFFFF) & -(_r{v} & 0xFFFFFFFFFFFFFFFF)).bit_length() - 1))"
+                ),
+                BitUnaryOp::Popcount => format!("((_r{v} & 0xFFFFFFFFFFFFFFFF).bit_count())"),
+                BitUnaryOp::Bswap => {
+                    format!(
+                        "int.from_bytes((_r{v} & 0xFFFFFFFFFFFFFFFF).to_bytes(8, 'big'), 'little')"
+                    )
+                }
+                BitUnaryOp::RevBits => {
+                    format!("int(f'{{(_r{v} & 0xFFFFFFFFFFFFFFFF):064b}}'[::-1], 2)")
+                }
+            };
+            let _ = writeln!(out, "            _r{d} = {expr}");
         }
         Instruction::StackCompositeInit { .. } | Instruction::StackSretBuf(_) => {
             let _ = writeln!(out, "            _r{d} = _UNIT");
@@ -620,7 +722,11 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::StaticString
         | RuntimeOp::StaticBytes
         | RuntimeOp::F64Literal
-        | RuntimeOp::F64Unbox => a0,
+        | RuntimeOp::F64Unbox
+        | RuntimeOp::BoxU64
+        | RuntimeOp::UnboxU64
+        | RuntimeOp::BoxI64
+        | RuntimeOp::UnboxI64 => a0,
         RuntimeOp::ToF64 | RuntimeOp::ToF64Raw => format!("float({a0})"),
         RuntimeOp::F64RemRaw => format!("_f64_rem({a0}, {a1})"),
 
@@ -728,8 +834,10 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
 
         RuntimeOp::ArrayNew
         | RuntimeOp::F64ArrayNew
+        | RuntimeOp::Raw64ArrayNew
         | RuntimeOp::ArenaArrayNew
-        | RuntimeOp::ArenaF64ArrayNew => "_mk_arr([])".to_owned(),
+        | RuntimeOp::ArenaF64ArrayNew
+        | RuntimeOp::ArenaRaw64ArrayNew => "_mk_arr([])".to_owned(),
         RuntimeOp::ArenaScopeEnter | RuntimeOp::ArenaScopeAbort => "_UNIT".to_owned(),
         RuntimeOp::ArenaScopeExit => a1,
         RuntimeOp::ArenaRecordNew => format!("_Ops.record_new(_rt, {a0}, {a1})"),
@@ -738,12 +846,18 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ArrayGet
         | RuntimeOp::ArrayGetProved
         | RuntimeOp::F64ArrayGet
-        | RuntimeOp::F64ArrayGetProved => format!("_Ops.array_get(_rt, {a0}, {a1})"),
+        | RuntimeOp::F64ArrayGetProved
+        | RuntimeOp::Raw64ArrayGet
+        | RuntimeOp::Raw64ArrayGetProved => format!("_Ops.array_get(_rt, {a0}, {a1})"),
         RuntimeOp::ArraySet
         | RuntimeOp::ArraySetProved
         | RuntimeOp::F64ArraySet
-        | RuntimeOp::F64ArraySetProved => format!("_Ops.array_set(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::F64ArrayPush | RuntimeOp::Append => format!("_Ops.array_push(_rt, {a0}, {a1})"),
+        | RuntimeOp::F64ArraySetProved
+        | RuntimeOp::Raw64ArraySet
+        | RuntimeOp::Raw64ArraySetProved => format!("_Ops.array_set(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::F64ArrayPush | RuntimeOp::Raw64ArrayPush | RuntimeOp::Append => {
+            format!("_Ops.array_push(_rt, {a0}, {a1})")
+        }
         RuntimeOp::ArrayPop => format!("_Ops.array_pop(_rt, {a0})"),
         RuntimeOp::ArraySwap => format!("_Ops.array_swap(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArrayReverse => format!("_Ops.array_reverse(_rt, {a0})"),

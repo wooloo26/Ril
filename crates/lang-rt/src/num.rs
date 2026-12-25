@@ -115,6 +115,13 @@ impl GcRuntime {
         Value::from_small_int(number).unwrap_or_else(|| self.int(number.into()).into())
     }
 
+    pub(crate) fn int_u64(&mut self, number: u64) -> Value {
+        i64::try_from(number)
+            .ok()
+            .and_then(Value::from_small_int)
+            .unwrap_or_else(|| self.int(number.into()).into())
+    }
+
     pub(crate) fn integer(&self, value: Value) -> Option<Integer<'_>> {
         Integer::from_value(value, self.object(value))
     }

@@ -179,6 +179,9 @@ static inline void ril_free_mem(void *p) {
 #define RIL_KIND_TUPLE ((uint8_t)9)
 #define RIL_KIND_TAG_N ((uint8_t)10)
 #define RIL_KIND_STATIC_BYTES ((uint8_t)11)
+#define RIL_KIND_PACKED_ARRAY ((uint8_t)12)
+#define RIL_PACKED_U64 ((uint32_t)1)
+#define RIL_PACKED_I64 ((uint32_t)2)
 
 #define RIL_FLAG_NON_GC ((uint8_t)0x10)
 #define RIL_FLAG_ARENA ((uint8_t)0x20)
@@ -1371,6 +1374,23 @@ static inline uint64_t ril_arena_f64_array_new(RilNogcRuntime *rt) {
     return (uint64_t)(uintptr_t)v;
 }
 
+static inline uint64_t ril_arena_raw64_array_new(RilNogcRuntime *rt, uint64_t elem_kind) {
+    if (rt->active_arena == NULL) {
+        ril_abort_trap("arena packed array allocation outside Sys::Arena::scope", 1);
+        return 0;
+    }
+    RilRawVec *v = (RilRawVec *)(void *)ril_arena_alloc_aligned(rt->active_arena, sizeof(RilRawVec), 8);
+    v->header.next = (uint8_t *)(void *)rt->active_arena;
+    v->header.kind = RIL_KIND_PACKED_ARRAY;
+    v->header.flags = RIL_FLAG_NON_GC | RIL_FLAG_ARENA;
+    v->header.age = 0;
+    v->header.aux = (uint32_t)elem_kind;
+    v->ptr = NULL;
+    v->len = 0;
+    v->cap = 0;
+    return (uint64_t)(uintptr_t)v;
+}
+
 static inline uint64_t ril_arena_record_new(RilNogcRuntime *rt, uint64_t shape, uint64_t len) {
     if (rt->active_arena == NULL) {
         ril_abort_trap("arena record allocation outside Sys::Arena::scope", 1);
@@ -1480,7 +1500,7 @@ static inline uint64_t ril_len(RilNogcRuntime *rt, uint64_t obj) {
         return ril_tag_int(0);
     }
     const RilHeader *h = (const RilHeader *)(uintptr_t)obj;
-    if (h->kind == RIL_KIND_ARRAY) {
+    if (h->kind == RIL_KIND_ARRAY || h->kind == RIL_KIND_PACKED_ARRAY) {
         return ril_tag_int((int64_t)((const RilRawVec *)(uintptr_t)obj)->len);
     }
     if (h->kind == RIL_KIND_FLOAT_ARRAY) {
@@ -1603,6 +1623,26 @@ static inline uint64_t ril_f64_array_set(RilNogcRuntime *rt, uint64_t arr, uint6
     }
     v->ptr[(size_t)idx] = val;
     return RIL_TAG_UNIT;
+}
+
+static inline uint64_t ril_raw64_array_push(RilNogcRuntime *rt, uint64_t arr, uint64_t item) {
+    return ril_append(rt, arr, item);
+}
+
+static inline uint64_t ril_raw64_array_get_proved(RilNogcRuntime *rt, uint64_t arr, uint64_t idx_v) {
+    return ril_array_get_proved(rt, arr, idx_v);
+}
+
+static inline uint64_t ril_raw64_array_get(RilNogcRuntime *rt, uint64_t arr, uint64_t idx_v) {
+    return ril_array_get(rt, arr, idx_v);
+}
+
+static inline uint64_t ril_raw64_array_set_proved(RilNogcRuntime *rt, uint64_t arr, uint64_t idx_v, uint64_t val) {
+    return ril_array_set_proved(rt, arr, idx_v, val);
+}
+
+static inline uint64_t ril_raw64_array_set(RilNogcRuntime *rt, uint64_t arr, uint64_t idx_v, uint64_t val) {
+    return ril_array_set(rt, arr, idx_v, val);
 }
 
 static inline uint64_t ril_array_swap(RilNogcRuntime *rt, uint64_t arr, uint64_t a_v, uint64_t b_v) {
@@ -1731,6 +1771,88 @@ static inline void ril_heapsort_f64(double *a, size_t n) {
     }
 }
 
+static inline void ril_heapsort_raw_u64(uint64_t *a, size_t n) {
+    for (size_t start = n / 2; start > 0; start--) {
+        size_t root = start - 1;
+        while (root * 2 + 1 < n) {
+            size_t child = root * 2 + 1;
+            if (child + 1 < n && a[child] < a[child + 1]) {
+                child++;
+            }
+            if (a[root] < a[child]) {
+                uint64_t tmp = a[root];
+                a[root] = a[child];
+                a[child] = tmp;
+                root = child;
+            } else {
+                break;
+            }
+        }
+    }
+    for (size_t end = n; end > 1; end--) {
+        uint64_t tmp = a[end - 1];
+        a[end - 1] = a[0];
+        a[0] = tmp;
+        size_t root = 0;
+        size_t limit = end - 1;
+        while (root * 2 + 1 < limit) {
+            size_t child = root * 2 + 1;
+            if (child + 1 < limit && a[child] < a[child + 1]) {
+                child++;
+            }
+            if (a[root] < a[child]) {
+                uint64_t swap = a[root];
+                a[root] = a[child];
+                a[child] = swap;
+                root = child;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+static inline void ril_heapsort_raw_i64(uint64_t *a, size_t n) {
+    for (size_t start = n / 2; start > 0; start--) {
+        size_t root = start - 1;
+        while (root * 2 + 1 < n) {
+            size_t child = root * 2 + 1;
+            if (child + 1 < n && (int64_t)a[child] < (int64_t)a[child + 1]) {
+                child++;
+            }
+            if ((int64_t)a[root] < (int64_t)a[child]) {
+                uint64_t tmp = a[root];
+                a[root] = a[child];
+                a[child] = tmp;
+                root = child;
+            } else {
+                break;
+            }
+        }
+    }
+    for (size_t end = n; end > 1; end--) {
+        uint64_t tmp = a[end - 1];
+        a[end - 1] = a[0];
+        a[0] = tmp;
+        size_t root = 0;
+        size_t limit = end - 1;
+        while (root * 2 + 1 < limit) {
+            size_t child = root * 2 + 1;
+            if (child + 1 < limit && (int64_t)a[child] < (int64_t)a[child + 1]) {
+                child++;
+            }
+            if ((int64_t)a[root] < (int64_t)a[child]) {
+                uint64_t swap = a[root];
+                a[root] = a[child];
+                a[child] = swap;
+                root = child;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 static inline uint64_t ril_array_sort(RilNogcRuntime *rt, uint64_t arr) {
     (void)rt;
     const RilHeader *h = (const RilHeader *)(uintptr_t)arr;
@@ -1738,6 +1860,15 @@ static inline uint64_t ril_array_sort(RilNogcRuntime *rt, uint64_t arr) {
         RilF64Vec *v = (RilF64Vec *)(uintptr_t)arr;
         if (v->len > 1) {
             ril_heapsort_f64(v->ptr, v->len);
+        }
+    } else if (h->kind == RIL_KIND_PACKED_ARRAY) {
+        RilRawVec *v = (RilRawVec *)(uintptr_t)arr;
+        if (v->len > 1) {
+            if (h->aux == RIL_PACKED_I64) {
+                ril_heapsort_raw_i64(v->ptr, v->len);
+            } else {
+                ril_heapsort_raw_u64(v->ptr, v->len);
+            }
         }
     } else {
         RilRawVec *v = (RilRawVec *)(uintptr_t)arr;
@@ -1930,6 +2061,108 @@ static inline uint64_t ril_sys_popcount_u32(RilNogcRuntime *rt, uint64_t val) {
     }
     return ril_tag_int(n);
 }
+
+/* --- Unboxed 64-bit integer arithmetic & bitops (strict C11, UB-free) --- */
+static inline uint64_t ril_u64_add(uint64_t a, uint64_t b) { return a + b; }
+static inline uint64_t ril_u64_sub(uint64_t a, uint64_t b) { return a - b; }
+static inline uint64_t ril_u64_mul(uint64_t a, uint64_t b) { return a * b; }
+static inline uint64_t ril_u64_div(uint64_t a, uint64_t b) { return a / b; }
+static inline uint64_t ril_u64_rem(uint64_t a, uint64_t b) { return a % b; }
+static inline uint64_t ril_u64_and(uint64_t a, uint64_t b) { return a & b; }
+static inline uint64_t ril_u64_or(uint64_t a, uint64_t b) { return a | b; }
+static inline uint64_t ril_u64_xor(uint64_t a, uint64_t b) { return a ^ b; }
+static inline uint64_t ril_u64_shl(uint64_t a, uint64_t b) { return b >= 64u ? UINT64_C(0) : (a << b); }
+static inline uint64_t ril_u64_shr(uint64_t a, uint64_t b) { return b >= 64u ? UINT64_C(0) : (a >> b); }
+static inline uint64_t ril_u64_eq(uint64_t a, uint64_t b) { return a == b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u64_ne(uint64_t a, uint64_t b) { return a != b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u64_lt(uint64_t a, uint64_t b) { return a < b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u64_le(uint64_t a, uint64_t b) { return a <= b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u64_gt(uint64_t a, uint64_t b) { return a > b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u64_ge(uint64_t a, uint64_t b) { return a >= b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+
+static inline uint64_t ril_u64_sat_add(uint64_t a, uint64_t b) {
+    uint64_t s = a + b;
+    return s < a ? UINT64_MAX : s;
+}
+static inline uint64_t ril_u64_sat_sub(uint64_t a, uint64_t b) {
+    return a < b ? UINT64_C(0) : (a - b);
+}
+static inline uint64_t ril_u64_rotl(uint64_t a, uint64_t b) {
+    unsigned s = (unsigned)(b & 63u);
+    return s == 0u ? a : ((a << s) | (a >> (64u - s)));
+}
+static inline uint64_t ril_u64_rotr(uint64_t a, uint64_t b) {
+    unsigned s = (unsigned)(b & 63u);
+    return s == 0u ? a : ((a >> s) | (a << (64u - s)));
+}
+static inline uint64_t ril_u64_clz(uint64_t x) {
+    if (x == UINT64_C(0)) return ril_tag_int(64);
+    int64_t n = 0;
+    while ((x & UINT64_C(0x8000000000000000)) == UINT64_C(0)) {
+        n++;
+        x <<= 1;
+    }
+    return ril_tag_int(n);
+}
+static inline uint64_t ril_u64_ctz(uint64_t x) {
+    if (x == UINT64_C(0)) return ril_tag_int(64);
+    int64_t n = 0;
+    while ((x & UINT64_C(1)) == UINT64_C(0)) {
+        n++;
+        x >>= 1;
+    }
+    return ril_tag_int(n);
+}
+static inline uint64_t ril_u64_popcount(uint64_t x) {
+    int64_t n = 0;
+    while (x != UINT64_C(0)) {
+        x &= (x - UINT64_C(1));
+        n++;
+    }
+    return ril_tag_int(n);
+}
+static inline uint64_t ril_u64_bswap(uint64_t x) {
+    return ((x & UINT64_C(0x00000000000000FF)) << 56)
+        | ((x & UINT64_C(0x000000000000FF00)) << 40)
+        | ((x & UINT64_C(0x0000000000FF0000)) << 24)
+        | ((x & UINT64_C(0x00000000FF000000)) << 8)
+        | ((x & UINT64_C(0x000000FF00000000)) >> 8)
+        | ((x & UINT64_C(0x0000FF0000000000)) >> 24)
+        | ((x & UINT64_C(0x00FF000000000000)) >> 40)
+        | ((x & UINT64_C(0xFF00000000000000)) >> 56);
+}
+static inline uint64_t ril_u64_revbits(uint64_t x) {
+    uint64_t r = UINT64_C(0);
+    for (int i = 0; i < 64; i++) {
+        r = (r << 1) | (x & UINT64_C(1));
+        x >>= 1;
+    }
+    return r;
+}
+
+static inline uint64_t ril_i64_add(uint64_t a, uint64_t b) { return a + b; }
+static inline uint64_t ril_i64_sub(uint64_t a, uint64_t b) { return a - b; }
+static inline uint64_t ril_i64_mul(uint64_t a, uint64_t b) { return a * b; }
+static inline uint64_t ril_i64_div(uint64_t a, uint64_t b) { return (uint64_t)((int64_t)a / (int64_t)b); }
+static inline uint64_t ril_i64_rem(uint64_t a, uint64_t b) { return (uint64_t)((int64_t)a % (int64_t)b); }
+static inline uint64_t ril_i64_and(uint64_t a, uint64_t b) { return a & b; }
+static inline uint64_t ril_i64_or(uint64_t a, uint64_t b) { return a | b; }
+static inline uint64_t ril_i64_xor(uint64_t a, uint64_t b) { return a ^ b; }
+static inline uint64_t ril_i64_shl(uint64_t a, uint64_t b) { return b >= 64u ? UINT64_C(0) : (a << b); }
+static inline uint64_t ril_i64_shr(uint64_t a, uint64_t b) {
+    unsigned s = b > 63u ? 63u : (unsigned)b;
+    if ((a & UINT64_C(0x8000000000000000)) != UINT64_C(0)) {
+        return s == 0u ? a : ((a >> s) | (~UINT64_C(0) << (64u - s)));
+    }
+    return a >> s;
+}
+static inline uint64_t ril_i64_neg(uint64_t a) { return UINT64_C(0) - a; }
+static inline uint64_t ril_i64_eq(uint64_t a, uint64_t b) { return a == b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i64_ne(uint64_t a, uint64_t b) { return a != b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i64_lt(uint64_t a, uint64_t b) { return (int64_t)a < (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i64_le(uint64_t a, uint64_t b) { return (int64_t)a <= (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i64_gt(uint64_t a, uint64_t b) { return (int64_t)a > (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i64_ge(uint64_t a, uint64_t b) { return (int64_t)a >= (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
 
 #ifndef RIL_FREESTANDING
 static inline uint64_t ril_sys_write_byte(RilNogcRuntime *rt, uint64_t fd_v, uint64_t byte_v) {

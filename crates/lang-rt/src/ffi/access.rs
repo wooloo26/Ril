@@ -25,6 +25,21 @@ crate::__define_runtime_functions! {
         } else {
             value
         };
+        if let Some(ObjRef::Raw64Array { kind, .. }) = rt.gc.object(target) {
+            let raw = if kind == crate::gc::PACKED_I64 {
+                rt.gc.integer(value).and_then(|n| n.to_i64()).map(|i| i as u64)
+            } else {
+                rt.gc.integer(value).and_then(|n| n.to_u64())
+            };
+            let Some(raw) = raw else {
+                rt.raise("expected 64-bit integer");
+                return Value::UNIT;
+            };
+            if let Some(ObjMut::Raw64Array { vec, .. }) = rt.gc.object_mut(target) {
+                vec.push(raw);
+            }
+            return Value::UNIT;
+        }
         if matches!(rt.gc.object(target), Some(ObjRef::FloatArray(_))) {
             let Some(ObjRef::F64(bits)) = rt.gc.object(value) else {
                 rt.raise("expected f64");
@@ -124,6 +139,31 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
         value
     };
     match rt.gc.object(target) {
+        Some(ObjRef::Raw64Array { kind, .. }) => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+            let raw = if kind == crate::gc::PACKED_I64 {
+                rt.gc
+                    .integer(value)
+                    .and_then(|n| n.to_i64())
+                    .map(|i| i as u64)
+            } else {
+                rt.gc.integer(value).and_then(|n| n.to_u64())
+            };
+            let Some(raw) = raw else {
+                rt.raise("expected 64-bit integer");
+                return Value::UNIT;
+            };
+            if let Some(ObjMut::Raw64Array { vec, .. }) = rt.gc.object_mut(target) {
+                if let Some(slot) = index.and_then(|i| vec.as_mut_slice().get_mut(i)) {
+                    *slot = raw;
+                } else {
+                    rt.raise("index out of bounds");
+                }
+            }
+        }
         Some(ObjRef::FloatArray(_)) => {
             let index = key
                 .small_int()
@@ -237,6 +277,18 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             let f = *values.get(index)?;
             return Some(rt.gc.alloc_f64(f.to_bits()));
         }
+        ObjRef::Raw64Array { kind, items } => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            let raw = *items.get(index)?;
+            return Some(if kind == crate::gc::PACKED_I64 {
+                rt.gc.int_i64(raw as i64)
+            } else {
+                rt.gc.int_u64(raw)
+            });
+        }
         ObjRef::Array(values) | ObjRef::Tuple(values) | ObjRef::TagN { values, .. } => {
             let index = key
                 .small_int()
@@ -347,6 +399,7 @@ fn slice(
         ObjRef::Bytes(bytes) => bytes.len(),
         ObjRef::Array(items) => items.len(),
         ObjRef::FloatArray(items) => items.len(),
+        ObjRef::Raw64Array { items, .. } => items.len(),
         _ => return None,
     };
     let start = if start == Value::UNIT {
@@ -377,6 +430,12 @@ fn slice(
         }
         ObjRef::FloatArray(items) => {
             return Some(rt.gc.alloc_float_array(items.get(start..end)?.to_vec()));
+        }
+        ObjRef::Raw64Array { kind, items } => {
+            return Some(
+                rt.gc
+                    .alloc_raw64_array(kind, items.get(start..end)?.to_vec()),
+            );
         }
         ObjRef::Bytes(bytes) => {
             Object::Bytes(std::borrow::Cow::Owned(bytes.get(start..end)?.to_vec()))

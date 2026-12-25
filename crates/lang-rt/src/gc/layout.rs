@@ -6,7 +6,7 @@ use super::{BLOCK_SIZE, FIRST_USABLE_OFFSET};
 
 use crate::map::{RtMap, RtStr};
 
-pub(crate) use lang_abi::heap::FLAG_NON_GC;
+pub(crate) use lang_abi::heap::{FLAG_NON_GC, KIND_PACKED_ARRAY, PACKED_I64};
 pub(crate) use lang_abi::value::{TAG_ERR, TAG_NONE, TAG_OK, TAG_SET, TAG_SOME};
 pub use lang_abi::{
     heap::{
@@ -144,6 +144,7 @@ pub struct GcRawVec<T> {
 
 pub type GcArray = GcRawVec<Value>;
 pub type GcFloatArray = GcRawVec<f64>;
+pub(crate) type GcRaw64Array = GcRawVec<u64>;
 
 #[allow(
     unsafe_code,
@@ -313,6 +314,10 @@ pub enum Object {
     Bytes(std::borrow::Cow<'static, [u8]>),
     Array(Vec<Value>),
     FloatArray(Vec<f64>),
+    Raw64Array {
+        kind: u32,
+        values: Vec<u64>,
+    },
     Tuple(Vec<Value>),
     Record {
         shape: u32,
@@ -351,6 +356,10 @@ pub enum ObjRef<'a> {
     Bytes(&'a [u8]),
     Array(&'a [Value]),
     FloatArray(&'a [f64]),
+    Raw64Array {
+        kind: u32,
+        items: &'a [u64],
+    },
     Tuple(&'a [Value]),
     Record {
         shape: u32,
@@ -385,13 +394,28 @@ pub enum ObjRef<'a> {
 pub(crate) enum ObjMut<'a> {
     Array(&'a mut GcArray),
     FloatArray(&'a mut GcFloatArray),
+    Raw64Array {
+        kind: u32,
+        vec: &'a mut GcRaw64Array,
+    },
     Tuple(&'a mut [Value]),
-    Record { fields: &'a mut [Value] },
+    Record {
+        fields: &'a mut [Value],
+    },
     Map(&'a mut RtMap),
-    Tag1 { payload: &'a mut Value },
-    Tag2 { a: &'a mut Value, b: &'a mut Value },
-    TagN { values: &'a mut [Value] },
-    Draft { copy: &'a mut Option<Value> },
+    Tag1 {
+        payload: &'a mut Value,
+    },
+    Tag2 {
+        a: &'a mut Value,
+        b: &'a mut Value,
+    },
+    TagN {
+        values: &'a mut [Value],
+    },
+    Draft {
+        copy: &'a mut Option<Value>,
+    },
     Immutable,
 }
 

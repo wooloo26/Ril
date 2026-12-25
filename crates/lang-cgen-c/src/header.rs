@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use lang_mir::{ExportedFn, FfiMode, FfiSchema, Program};
+use lang_mir::{ExportedFn, FfiMode, FfiSchema, Program, ScalarAbi};
 use lang_source::diag::Diagnostic;
 
 use crate::{
@@ -574,22 +574,24 @@ pub(crate) fn emit_exports(
 
         for (i, param) in exp.params.iter().enumerate() {
             let pname = format!("p_{}", sanitize_ident(&param.name));
-            let expects_raw_f64 = func.param_f64.get(i).copied().unwrap_or(false);
+            let param_abi = func.param_abi.get(i).copied().unwrap_or(ScalarAbi::Value);
             match &param.schema {
                 FfiSchema::Unit => call_args.push("RIL_TAG_UNIT".to_owned()),
                 FfiSchema::Bool => {
                     call_args.push(format!("({pname} ? RIL_TAG_TRUE : RIL_TAG_FALSE)"));
                 }
                 FfiSchema::F64 { .. } => {
-                    if expects_raw_f64 {
+                    if param_abi.is_f64() {
                         call_args.push(pname);
                     } else {
                         call_args.push(format!("ril_f64_to_u64({pname})"));
                     }
                 }
-                FfiSchema::Int { .. } => {
-                    call_args.push(format!("ril_tag_int((int64_t){pname})"));
-                }
+                FfiSchema::Int { .. } => match param_abi {
+                    ScalarAbi::IntU64 => call_args.push(format!("(uint64_t){pname}")),
+                    ScalarAbi::IntI64 => call_args.push(format!("(uint64_t)(int64_t){pname}")),
+                    _ => call_args.push(format!("ril_tag_int((int64_t){pname})")),
+                },
                 FfiSchema::Sum { .. } => {
                     let v = format!("_arg_{i}");
                     let _ = writeln!(wrappers, "    uint64_t {v} = RIL_TAG_UNIT;");
@@ -841,7 +843,7 @@ pub(crate) fn emit_exports(
                 wrappers.push_str(wb);
             }
             let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
-        } else if func.ret_f64 {
+        } else if func.ret_abi.is_f64() {
             let _ = writeln!(wrappers, "    double out = {call_expr};");
             for wb in &post_writebacks {
                 wrappers.push_str(wb);
@@ -864,7 +866,17 @@ pub(crate) fn emit_exports(
                 }
                 FfiSchema::Int { .. } => {
                     let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
-                    let _ = writeln!(wrappers, "    return ({ret_ty})ril_untag_int(raw);");
+                    match func.ret_abi {
+                        ScalarAbi::IntU64 => {
+                            let _ = writeln!(wrappers, "    return ({ret_ty})raw;");
+                        }
+                        ScalarAbi::IntI64 => {
+                            let _ = writeln!(wrappers, "    return ({ret_ty})(int64_t)raw;");
+                        }
+                        _ => {
+                            let _ = writeln!(wrappers, "    return ({ret_ty})ril_untag_int(raw);");
+                        }
+                    }
                 }
                 _ => {
                     let _ = writeln!(wrappers, "    {ret_ty} out;");

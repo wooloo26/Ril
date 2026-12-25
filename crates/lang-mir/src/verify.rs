@@ -3,7 +3,10 @@ use std::collections::{BTreeSet, HashMap};
 use lang_abi::ops::AbiTy;
 use lang_source::diag::Diagnostic;
 
-use super::{BlockId, Function, Instruction, MirTy, Program, Register, Target, Terminator};
+use super::{
+    BitUnaryOp, BlockId, Function, Instruction, MirTy, Program, Register, ScalarAbi, Target,
+    Terminator,
+};
 
 fn err(function: &Function, detail: impl std::fmt::Display) -> Diagnostic {
     Diagnostic::unsupported(format!("MIR verifier error in {}: {detail}", function.name))
@@ -29,12 +32,12 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
     if function.blocks.is_empty() {
         return Err(err(function, "function has no basic blocks"));
     }
-    if function.param_f64.len() != function.arity {
+    if function.param_abi.len() != function.arity {
         return Err(err(
             function,
             format!(
-                "param_f64 length {} does not match arity {}",
-                function.param_f64.len(),
+                "param_abi length {} does not match arity {}",
+                function.param_abi.len(),
                 function.arity
             ),
         ));
@@ -62,14 +65,33 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
             ),
         ));
     }
+    let ty_abi = |ty: MirTy| -> ScalarAbi {
+        match ty {
+            MirTy::RawF64 => ScalarAbi::RawF64,
+            MirTy::IntU64 => ScalarAbi::IntU64,
+            MirTy::IntI64 => ScalarAbi::IntI64,
+            _ => ScalarAbi::Value,
+        }
+    };
+    let reg_abi = |r: Register| -> ScalarAbi {
+        function
+            .reg_types
+            .get(r.0)
+            .copied()
+            .map_or(ScalarAbi::Value, ty_abi)
+    };
     for (idx, &param) in entry.params.iter().enumerate() {
-        let expect_f64 = function.param_f64.get(idx).copied().unwrap_or(false);
-        let actual_f64 = function.reg_types.get(param.0) == Some(&MirTy::RawF64);
-        if actual_f64 != expect_f64 {
+        let expect_abi = function
+            .param_abi
+            .get(idx)
+            .copied()
+            .unwrap_or(ScalarAbi::Value);
+        let actual_abi = reg_abi(param);
+        if actual_abi != expect_abi {
             return Err(err(
                 function,
                 format!(
-                    "entry param #{idx} {:?} (RawF64={actual_f64}) mismatches param_f64={expect_f64}",
+                    "entry param #{idx} {:?} ({actual_abi:?}) mismatches param_abi={expect_abi:?}",
                     param
                 ),
             ));
@@ -259,6 +281,15 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                     }
                 }
                 Instruction::RawU64(_)
+                | Instruction::ConstU64(_)
+                | Instruction::ConstI64(_)
+                | Instruction::UnboxU64(_)
+                | Instruction::UnboxI64(_)
+                | Instruction::U64BinOp { .. }
+                | Instruction::I64BinOp { .. }
+                | Instruction::I64Neg(_)
+                | Instruction::U64WrapOp { .. }
+                | Instruction::U64BitUnary { .. }
                 | Instruction::FloatConst(_)
                 | Instruction::UnboxF64(_)
                 | Instruction::BitcastF64ToU64(_)
@@ -286,13 +317,13 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                             ),
                         ));
                     };
-                    if is_raw_f64(*dst) != (slot_ty == MirTy::RawF64) {
+                    if reg_abi(*dst) != ty_abi(slot_ty) {
                         return Err(err(
                             function,
                             format!(
-                                "StackLoad dst {:?} (RawF64={}) mismatches slot {slot} ({slot_ty:?})",
+                                "StackLoad dst {:?} ({:?}) mismatches slot {slot} ({slot_ty:?})",
                                 dst,
-                                is_raw_f64(*dst)
+                                reg_abi(*dst)
                             ),
                         ));
                     }
@@ -307,13 +338,13 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                             ),
                         ));
                     };
-                    if is_raw_f64(*value) != (slot_ty == MirTy::RawF64) {
+                    if reg_abi(*value) != ty_abi(slot_ty) {
                         return Err(err(
                             function,
                             format!(
-                                "StackStore value {:?} (RawF64={}) mismatches slot {slot} ({slot_ty:?})",
+                                "StackStore value {:?} ({:?}) mismatches slot {slot} ({slot_ty:?})",
                                 value,
-                                is_raw_f64(*value)
+                                reg_abi(*value)
                             ),
                         ));
                     }
@@ -321,6 +352,76 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                 _ => {}
             }
             match inst {
+                Instruction::ConstU64(_)
+                | Instruction::UnboxU64(_)
+                | Instruction::U64WrapOp { .. }
+                    if reg_abi(*dst) != ScalarAbi::IntU64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("u64 instruction dst {:?} must be MirTy::IntU64", dst),
+                    ));
+                }
+                Instruction::ConstI64(_) | Instruction::UnboxI64(_) | Instruction::I64Neg(_)
+                    if reg_abi(*dst) != ScalarAbi::IntI64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("i64 instruction dst {:?} must be MirTy::IntI64", dst),
+                    ));
+                }
+                Instruction::BoxU64(r)
+                | Instruction::U64ToSmallInt(r)
+                | Instruction::U64BitUnary { value: r, .. }
+                    if reg_abi(*r) != ScalarAbi::IntU64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("u64 op operand {:?} must be MirTy::IntU64", r),
+                    ));
+                }
+                Instruction::U64BitUnary { op, .. }
+                    if matches!(op, BitUnaryOp::Bswap | BitUnaryOp::RevBits)
+                        && reg_abi(*dst) != ScalarAbi::IntU64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("u64 unary dst {:?} must be MirTy::IntU64", dst),
+                    ));
+                }
+                Instruction::BoxI64(r) | Instruction::I64ToSmallInt(r) | Instruction::I64Neg(r)
+                    if reg_abi(*r) != ScalarAbi::IntI64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("i64 op operand {:?} must be MirTy::IntI64", r),
+                    ));
+                }
+                Instruction::U64BinOp { left, right, .. }
+                | Instruction::U64WrapOp { left, right, .. }
+                    if reg_abi(*left) != ScalarAbi::IntU64
+                        || reg_abi(*right) != ScalarAbi::IntU64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!(
+                            "u64 binary operands {:?}, {:?} must be MirTy::IntU64",
+                            left, right
+                        ),
+                    ));
+                }
+                Instruction::I64BinOp { left, right, .. }
+                    if reg_abi(*left) != ScalarAbi::IntI64
+                        || reg_abi(*right) != ScalarAbi::IntI64 =>
+                {
+                    return Err(err(
+                        function,
+                        format!(
+                            "i64 binary operands {:?}, {:?} must be MirTy::IntI64",
+                            left, right
+                        ),
+                    ));
+                }
                 Instruction::FloatConst(_)
                 | Instruction::UnboxF64(_)
                 | Instruction::FloatBinOp { .. }
@@ -422,14 +523,14 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                 Terminator::Unreachable => {}
                 Terminator::Return(r) => {
                     check_use(*r, id, usize::MAX)?;
-                    if is_raw_f64(*r) != function.ret_f64 {
+                    if reg_abi(*r) != function.ret_abi {
                         return Err(err(
                             function,
                             format!(
-                                "Return value {:?} (RawF64={}) mismatches ret_f64={}",
+                                "Return value {:?} ({:?}) mismatches ret_abi={:?}",
                                 r,
-                                is_raw_f64(*r),
-                                function.ret_f64
+                                reg_abi(*r),
+                                function.ret_abi
                             ),
                         ));
                     }
@@ -465,13 +566,13 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                     }
                     for (&arg, &param) in args.iter().zip(&target_block.params) {
                         check_use(arg, id, usize::MAX)?;
-                        let arg_f64 = is_raw_f64(arg);
-                        let param_f64 = is_raw_f64(param);
-                        if arg_f64 != param_f64 {
+                        let arg_abi = reg_abi(arg);
+                        let param_abi = reg_abi(param);
+                        if arg_abi != param_abi {
                             return Err(err(
                                 function,
                                 format!(
-                                    "jump arg {:?} (RawF64={arg_f64}) mismatches param {:?} (RawF64={param_f64})",
+                                    "jump arg {:?} ({arg_abi:?}) mismatches param {:?} ({param_abi:?})",
                                     arg, param
                                 ),
                             ));
@@ -498,16 +599,19 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                                 ));
                             };
                             for (idx, &arg) in arguments.iter().enumerate() {
-                                let expect_f64 =
-                                    callee.param_f64.get(idx).copied().unwrap_or(false);
-                                if is_raw_f64(arg) != expect_f64 {
+                                let expect_abi = callee
+                                    .param_abi
+                                    .get(idx)
+                                    .copied()
+                                    .unwrap_or(ScalarAbi::Value);
+                                if reg_abi(arg) != expect_abi {
                                     return Err(err(
                                         function,
                                         format!(
-                                            "call {} arg #{idx} {:?} (RawF64={}) mismatches param_f64={expect_f64}",
+                                            "call {} arg #{idx} {:?} ({:?}) mismatches param_abi={expect_abi:?}",
                                             callee.name,
                                             arg,
-                                            is_raw_f64(arg)
+                                            reg_abi(arg)
                                         ),
                                     ));
                                 }
@@ -525,16 +629,19 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                             };
                             check_use(*environment, id, usize::MAX)?;
                             for (idx, &arg) in arguments.iter().enumerate() {
-                                let expect_f64 =
-                                    callee.param_f64.get(idx).copied().unwrap_or(false);
-                                if is_raw_f64(arg) != expect_f64 {
+                                let expect_abi = callee
+                                    .param_abi
+                                    .get(idx)
+                                    .copied()
+                                    .unwrap_or(ScalarAbi::Value);
+                                if reg_abi(arg) != expect_abi {
                                     return Err(err(
                                         function,
                                         format!(
-                                            "call {} arg #{idx} {:?} (RawF64={}) mismatches param_f64={expect_f64}",
+                                            "call {} arg #{idx} {:?} ({:?}) mismatches param_abi={expect_abi:?}",
                                             callee.name,
                                             arg,
-                                            is_raw_f64(arg)
+                                            reg_abi(arg)
                                         ),
                                     ));
                                 }
@@ -612,16 +719,16 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                     | Target::FunctionWithEnv { function: fid, .. } = target
                         && let Some(callee) = all_functions.get(fid.0)
                         && let Some(&res) = normal_block.params.first()
-                        && is_raw_f64(res) != callee.ret_f64
+                        && reg_abi(res) != callee.ret_abi
                     {
                         return Err(err(
                             function,
                             format!(
-                                "call {} result {:?} (RawF64={}) mismatches ret_f64={}",
+                                "call {} result {:?} ({:?}) mismatches ret_abi={:?}",
                                 callee.name,
                                 res,
-                                is_raw_f64(res),
-                                callee.ret_f64
+                                reg_abi(res),
+                                callee.ret_abi
                             ),
                         ));
                     }
@@ -641,7 +748,11 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
 
     // Verify no non-GC-managed raw registers are marked managed.
     for (idx, ty) in function.reg_types.iter().enumerate() {
-        if matches!(ty, MirTy::RawFnPtr | MirTy::RawU64) && ty.is_gc_managed() {
+        if matches!(
+            ty,
+            MirTy::RawFnPtr | MirTy::RawU64 | MirTy::IntU64 | MirTy::IntI64
+        ) && ty.is_gc_managed()
+        {
             return Err(err(
                 function,
                 format!("raw register r{idx} must never be GC-managed"),

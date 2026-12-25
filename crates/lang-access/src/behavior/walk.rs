@@ -147,18 +147,20 @@ impl<'a> Collector<'a> {
     }
 
     pub(super) fn expr_fits_machine_int(&self, span: Span) -> bool {
-        const SMALL_INT_MIN: i128 = -(1i128 << 62);
-        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
         self.program
             .proofs
             .expr_int_bounds
             .get(&span)
-            .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
+            .is_some_and(|&(lo, hi)| Self::bounds_fit_machine_int64(lo, hi))
+    }
+
+    pub(super) const fn bounds_fit_machine_int64(lo: i128, hi: i128) -> bool {
+        lo <= hi
+            && ((lo >= 0 && hi <= u64::MAX as i128)
+                || (lo >= i64::MIN as i128 && hi <= i64::MAX as i128))
     }
 
     fn int_literal_fits_machine_int(text: &str) -> bool {
-        const SMALL_INT_MIN: i128 = -(1i128 << 62);
-        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
         let clean: String = text.chars().filter(|&c| c != '_').collect();
         let parsed = if let Some(hex) = clean
             .strip_prefix("0x")
@@ -178,7 +180,7 @@ impl<'a> Collector<'a> {
         } else {
             clean.parse::<i128>().ok()
         };
-        parsed.is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v))
+        parsed.is_some_and(|v| Self::bounds_fit_machine_int64(v, v))
     }
 
     pub(super) fn record_package_no_checks(&mut self, no: lang_source::target::NoProfile) {
@@ -456,8 +458,6 @@ impl<'a> Collector<'a> {
                 // Foreign FFI marshals GC heap objects if any param/return is non-flat.
                 // Note: `x |> U32` / `-> |> U32` store their range proof in `param_int_bounds` /
                 // `exported_return_proofs` while keeping `Ty::Int` as the base type.
-                const SMALL_INT_MIN: i128 = -(1i128 << 62);
-                const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
                 let param_defs: Vec<Option<DefinitionId>> = function
                     .signature
                     .params
@@ -511,7 +511,7 @@ impl<'a> Collector<'a> {
                                 walk_pred(pred, &is_subj, &mut lo, &mut hi);
                             }
                         }
-                        lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
+                        Self::bounds_fit_machine_int64(lo, hi)
                     });
                 let needs_gc_marshal = call.is_some_and(|call| {
                     let params_non_flat = call.parameters.iter().enumerate().any(|(idx, p)| {
@@ -521,8 +521,7 @@ impl<'a> Collector<'a> {
                         if matches!(p.ty.base_ty(), Ty::Int)
                             && let Some(Some(pid)) = param_defs.get(idx)
                             && let Some(&(lo, hi)) = self.program.proofs.param_int_bounds.get(pid)
-                            && lo >= SMALL_INT_MIN
-                            && hi <= SMALL_INT_MAX
+                            && Self::bounds_fit_machine_int64(lo, hi)
                         {
                             return false;
                         }
@@ -1313,7 +1312,7 @@ impl<'a> Collector<'a> {
                         span,
                         WitnessCause::BigIntOverflow,
                         format!(
-                            "integer `{op_str}` result not proved within 63-bit SmallInt bounds (may allocate BigInt)"
+                            "integer `{op_str}` result not proved within 64-bit bounds (may allocate BigInt)"
                         ),
                     );
                 }
@@ -2319,6 +2318,18 @@ impl<'a> Collector<'a> {
                 | SysClzU32
                 | SysCtzU32
                 | SysPopcountU32
+                | SysClzU64
+                | SysCtzU64
+                | SysPopcountU64
+                | SysWrappingAddU64
+                | SysWrappingSubU64
+                | SysWrappingMulU64
+                | SysSaturatingAddU64
+                | SysSaturatingSubU64
+                | SysRotlU64
+                | SysRotrU64
+                | SysBswapU64
+                | SysReverseBitsU64
                 | SysExit
         )
     }

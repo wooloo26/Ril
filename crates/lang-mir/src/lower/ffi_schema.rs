@@ -26,15 +26,11 @@ fn apply_int_interval(schema: &mut FfiSchema, lo: i128, hi: i128) {
     } = schema
         && lo <= hi
     {
-        if let Ok(v64) = i64::try_from(lo) {
-            *min = Some(min.map_or(v64, |cur| cur.max(v64)));
-        }
-        if let Ok(v64) = i64::try_from(hi) {
-            *max = Some(max.map_or(v64, |cur| cur.min(v64)));
-        }
+        *min = Some(min.map_or(lo, |cur| cur.max(lo)));
+        *max = Some(max.map_or(hi, |cur| cur.min(hi)));
         if let (Some(lo_v), Some(hi_v)) = (*min, *max)
-            && i128::from(lo_v) >= JS_SAFE_INT_MIN
-            && i128::from(hi_v) <= JS_SAFE_INT_MAX
+            && lo_v >= JS_SAFE_INT_MIN
+            && hi_v <= JS_SAFE_INT_MAX
         {
             *safe_js_number = true;
         }
@@ -728,20 +724,16 @@ impl Lowering<'_> {
                         safe_js_number,
                     } = &mut schema
                     {
-                        if let Some(BoundExpr::Const(v)) = lo
-                            && let Ok(v64) = i64::try_from(*v)
-                        {
-                            *min = Some(min.map_or(v64, |cur| cur.max(v64)));
+                        if let Some(BoundExpr::Const(v)) = lo {
+                            *min = Some(min.map_or(*v, |cur| cur.max(*v)));
                         }
                         if let Some(BoundExpr::Const(v)) = hi {
                             let eff = if *inclusive { *v } else { *v - 1 };
-                            if let Ok(v64) = i64::try_from(eff) {
-                                *max = Some(max.map_or(v64, |cur| cur.min(v64)));
-                            }
+                            *max = Some(max.map_or(eff, |cur| cur.min(eff)));
                         }
                         if let (Some(lo_v), Some(hi_v)) = (*min, *max)
-                            && i128::from(lo_v) >= JS_SAFE_INT_MIN
-                            && i128::from(hi_v) <= JS_SAFE_INT_MAX
+                            && lo_v >= JS_SAFE_INT_MIN
+                            && hi_v <= JS_SAFE_INT_MAX
                         {
                             *safe_js_number = true;
                         }

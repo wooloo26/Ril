@@ -230,6 +230,12 @@ crate::__define_runtime_functions! {
         // SAFETY: `rt.gc.active_arena` is null or a live `SysArenaHeader`.
         Value(unsafe { lang_rt_nogc::arena_f64_array_new(rt.gc.active_arena as usize) })
     }
+    fn lrt_arena_raw64_array_new(rt, elem_kind: u64) -> Value {
+        // SAFETY: `rt.gc.active_arena` is null or a live `SysArenaHeader`.
+        Value(unsafe {
+            lang_rt_nogc::arena_raw64_array_new(rt.gc.active_arena as usize, elem_kind as u32)
+        })
+    }
     fn lrt_arena_record_new(rt, shape: u64, len: u64) -> Value {
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         Value(unsafe { lang_rt_nogc::arena_record_new(rt.gc.active_arena as usize, shape, len) })
