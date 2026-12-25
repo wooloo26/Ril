@@ -294,6 +294,29 @@ pub enum Intrinsic {
     ChanTryRecv,
     ChanCloseTx,
     ChanCloseRx,
+    SharedCellCreate,
+    SharedCellLoad,
+    SharedCellStore,
+    SharedCellCas,
+    ConcScopeEnter,
+    ConcScopeExit,
+    ConcSpawn,
+    ConcJoin,
+    ConcRace,
+    ConcBlocking,
+    ConcSimEnter,
+    ConcSimExit,
+    ConcHostEnter,
+    ConcHostExit,
+    ConcClockMs,
+    ConcClockNs,
+    ConcSleepMs,
+    ConcYieldRaw,
+    RingSubmitRead,
+    RingSubmitWrite,
+    RingWait,
+    RingFinish,
+    RingCancel,
 }
 
 impl Intrinsic {
@@ -312,7 +335,8 @@ impl Intrinsic {
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
             | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysWriteBuf
-            | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl | SysExit => {
+            | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl | SysExit
+            | RingSubmitRead | RingSubmitWrite | RingWait | RingFinish | RingCancel => {
                 TargetCapability::NativeSys
             }
             _ => TargetCapability::All,
@@ -372,6 +396,10 @@ pub enum StdType {
     SyncMutexLock,
     SyncChanTx,
     SyncChanRx,
+    SyncSharedCell,
+    ConcScope,
+    ConcTask,
+    RingIoOp,
 }
 
 /// Metadata recorded for each bodyless foreign function declared inside a `decl Name: <target> { ... }` block.

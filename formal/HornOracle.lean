@@ -319,6 +319,9 @@ structure JsonSummary where
   forbids_linear_drop : List Nat
   forbids_linear_dup : List Nat
   forbids_linear_suspend : List Nat
+  alloc_into_mut : List Nat
+  region_to_return : List Nat
+  returns_caller_alloc : Bool
   deriving FromJson
 
 def JsonSummary.formal (summary : JsonSummary) : AccessModel.SummaryOf JsonSource :=
@@ -358,7 +361,10 @@ def compareSummaries (baseline revision : JsonSummary) : Bool :=
     (!baseline.nonreturning || revision.nonreturning) &&
     revision.forbids_linear_drop.all baseline.forbids_linear_drop.contains &&
     revision.forbids_linear_dup.all baseline.forbids_linear_dup.contains &&
-    revision.forbids_linear_suspend.all baseline.forbids_linear_suspend.contains
+    revision.forbids_linear_suspend.all baseline.forbids_linear_suspend.contains &&
+    revision.alloc_into_mut.all baseline.alloc_into_mut.contains &&
+    revision.region_to_return.all baseline.region_to_return.contains &&
+    (!revision.returns_caller_alloc || baseline.returns_caller_alloc)
 
 structure JsonInstance where
   modes : List String

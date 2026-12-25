@@ -144,3 +144,42 @@ pub sub Channel {
     -- Closes and consumes the receiving side `rx`, waking any blocked senders.
     pub fn close_rx<T>(rx: Rx<T>) @Sync @no(gc, Suspend, panic, abort, diverge) -> ()
 }
+
+-- Lock-free RCU atomic snapshot cell (`@gc` required). Readers perform lock-free `Acquire`
+-- loads of deeply immutable snapshots; writers atomically swap updated snapshots (typically
+-- constructed via `derive`) in a CAS-retry loop with automatic rollback on panic.
+pub sub SharedCell {
+    use std/core::(I64, Sync)
+    use std/meta
+
+    -- Deeply immutable portable handle to an RCU-guarded snapshot of type `T`.
+    pub type Cell<T>(pkg I64)
+
+    -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).
+    pub fn create<T |> Super::Portable>(init: T) -> Cell<T>
+
+    -- Lock-free `Acquire` load of the current immutable snapshot.
+    pub fn load<T>(cell: Cell<T>) @Sync -> T
+
+    -- `Release` atomic swap replacing the stored snapshot with `val`.
+    pub fn store<T>(cell: Cell<T>, val: T) @Sync -> ()
+
+    fn cas_raw<T>(cell: Cell<T>, expected: T, next: T) @Sync -> bool
+
+    -- Atomically transforms the snapshot via a CAS-retry loop. Typically constructs the new
+    -- snapshot via `derive(cur, d) { ... }`. If `body` panics, the cell remains unchanged.
+    pub fn update<T |> Meta::SharedObject, R, @E>(
+        cell: Cell<T>,
+        via body: fn(T) @E @no(ctl) & -> (T, R),
+    ) @Sync @E @no(ctl) -> R {
+        recur @diverge {
+            let cur = load(cell)
+            let (next, out) = body(cur)
+            if cas_raw(cell, cur, next) {
+                out
+            } else {
+                recur()
+            }
+        }
+    }
+}

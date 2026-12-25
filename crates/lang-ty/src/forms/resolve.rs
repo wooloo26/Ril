@@ -724,7 +724,11 @@ impl Checker<'_> {
                     | StdType::SysAtomicBool
                     | StdType::SyncMutexLock
                     | StdType::SyncChanTx
-                    | StdType::SyncChanRx => {}
+                    | StdType::SyncChanRx
+                    | StdType::SyncSharedCell
+                    | StdType::ConcScope
+                    | StdType::ConcTask
+                    | StdType::RingIoOp => {}
                     StdType::FfiAsync => {
                         self.error(
                             Code::E0306,

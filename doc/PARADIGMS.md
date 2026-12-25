@@ -325,3 +325,43 @@ fn parallel_demo() @io -> int {
     xs[0] + mtotal
 }
 ```
+
+### Structured concurrency, `SharedCell`, and zero-copy `Ring` I/O
+
+Use `std/conc` (`Conc::scope`, `Conc::spawn`, `Conc::join`, `Conc::race`, `Conc::blocking`) for structured M:N fiber concurrency with automatic LIFO `defer` cancellation on scope exit or race loss, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/ring` (`linear Ring::IoOp`) for zero-copy asynchronous DMA/file I/O that works identically in `@no(gc, alloc)` and GC code:
+
+```ril
+use std/conc
+use std/sync
+use std/time
+
+type Stats = .{ var hits: int }
+
+fn simulated_race_demo() -> int {
+    with Sync::fence = \-> ()
+    let stats = Sync::SharedCell::create(Stats.{ hits: 0 })
+    Conc::sim(2026, 0, \-> {
+        let winner = Conc::race(
+            \-> {
+                defer {
+                    let _ = Sync::SharedCell::update(stats, \s -> (
+                        derive(s, d) { d.hits += 1 },
+                        (),
+                    ))
+                }
+                Time::sleep_ms(500)
+                1
+            },
+            \-> {
+                Time::sleep_ms(100)
+                42
+            },
+        )
+        let out = match winner {
+            Conc::Winner::Second(v) -> v
+            Conc::Winner::First(v) -> v
+        }
+        out + Sync::SharedCell::load(stats).hits
+    })
+}
+```

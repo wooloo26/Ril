@@ -8,6 +8,7 @@
 #![cfg_attr(all(feature = "no-std", unix), no_std)]
 
 mod os;
+pub mod ring;
 pub mod sync;
 
 pub use os::os_abort;
@@ -3202,6 +3203,39 @@ pub mod c_abi {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lrt_chan_close_rx(_rt: *mut NogcRuntime, handle: u64) {
         unsafe { sync::chan_close_rx(handle) };
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_ring_submit_read(_rt: *mut NogcRuntime, fd: u64, buf: u64) -> u64 {
+        ring::ring_submit_read(fd, buf)
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_ring_submit_write(
+        _rt: *mut NogcRuntime,
+        fd: u64,
+        buf: u64,
+    ) -> u64 {
+        ring::ring_submit_write(fd, buf)
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_ring_wait(_rt: *mut NogcRuntime, op_id: u64) -> u64 {
+        ring::ring_wait(op_id)
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_ring_finish(
+        _rt: *mut NogcRuntime,
+        op_id: u64,
+        out_buf: u64,
+    ) -> u64 {
+        unsafe { ring::ring_finish(op_id, out_buf) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_ring_cancel(_rt: *mut NogcRuntime, op_id: u64) {
+        ring::ring_cancel(op_id);
     }
 
     #[unsafe(no_mangle)]

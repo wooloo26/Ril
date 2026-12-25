@@ -83,6 +83,11 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
     let defunc_dirty = defunctionalize::defunctionalize_program(lowered);
     if !defunc_dirty.is_empty() {
         opt::optimize_functions(lowered, &defunc_dirty);
+        let abort_dirty2 = specialize_abort_ctl::specialize_program(lowered);
+        if !abort_dirty2.is_empty() {
+            opt::optimize_functions(lowered, &abort_dirty2);
+            inline::inline_program(lowered);
+        }
         let fn_dirty2 = specialize_fn_effects::specialize_program(lowered);
         if !fn_dirty2.is_empty() {
             opt::optimize_functions(lowered, &fn_dirty2);

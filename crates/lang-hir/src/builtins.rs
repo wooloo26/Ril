@@ -98,6 +98,10 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Sync::Mutex", "Lock", SyncMutexLock, None),
         ptype("Sync::Channel", "Tx", SyncChanTx, None),
         ptype("Sync::Channel", "Rx", SyncChanRx, None),
+        ptype("Sync::SharedCell", "Cell", SyncSharedCell, None),
+        ptype("Conc", "Scope", ConcScope, None),
+        ptype("Conc", "Task", ConcTask, None),
+        ptype("Ring", "IoOp", RingIoOp, None),
     ]
 };
 
@@ -1355,6 +1359,139 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(ChanCloseRx),
         ),
+        prim(
+            "Sync::SharedCell",
+            "create",
+            Runtime,
+            None,
+            Some(SharedCellCreate),
+        ),
+        prim(
+            "Sync::SharedCell",
+            "load",
+            Runtime,
+            None,
+            Some(SharedCellLoad),
+        ),
+        prim(
+            "Sync::SharedCell",
+            "store",
+            Runtime,
+            None,
+            Some(SharedCellStore),
+        ),
+        prim(
+            "Sync::SharedCell",
+            "cas_raw",
+            Runtime,
+            None,
+            Some(SharedCellCas),
+        ),
+        // Conc
+        prim(
+            "Conc",
+            "scope_enter_raw",
+            Runtime,
+            Some("lrt_conc_scope_enter"),
+            Some(ConcScopeEnter),
+        ),
+        prim(
+            "Conc",
+            "scope_exit_raw",
+            Runtime,
+            Some("lrt_conc_scope_exit"),
+            Some(ConcScopeExit),
+        ),
+        prim("Conc", "spawn", Runtime, None, Some(ConcSpawn)),
+        prim("Conc", "join", Runtime, None, Some(ConcJoin)),
+        prim("Conc", "race", Runtime, None, Some(ConcRace)),
+        prim("Conc", "blocking", Runtime, None, Some(ConcBlocking)),
+        prim(
+            "Conc",
+            "sim_enter_raw",
+            Runtime,
+            Some("lrt_conc_sim_enter"),
+            Some(ConcSimEnter),
+        ),
+        prim(
+            "Conc",
+            "sim_exit_raw",
+            Runtime,
+            Some("lrt_conc_sim_exit"),
+            Some(ConcSimExit),
+        ),
+        prim(
+            "Conc",
+            "host_enter_raw",
+            Runtime,
+            Some("lrt_conc_host_enter"),
+            Some(ConcHostEnter),
+        ),
+        prim(
+            "Conc",
+            "host_exit_raw",
+            Runtime,
+            Some("lrt_conc_host_exit"),
+            Some(ConcHostExit),
+        ),
+        prim(
+            "Conc",
+            "clock_ms_raw",
+            Runtime,
+            Some("lrt_conc_clock_ms"),
+            Some(ConcClockMs),
+        ),
+        prim(
+            "Conc",
+            "clock_ns_raw",
+            Runtime,
+            Some("lrt_conc_clock_ns"),
+            Some(ConcClockNs),
+        ),
+        prim(
+            "Conc",
+            "sleep_ms_raw",
+            Runtime,
+            Some("lrt_conc_sleep_ms"),
+            Some(ConcSleepMs),
+        ),
+        prim(
+            "Conc",
+            "yield_raw",
+            Runtime,
+            Some("lrt_conc_yield"),
+            Some(ConcYieldRaw),
+        ),
+        // Ring
+        prim(
+            "Ring",
+            "submit_read_raw",
+            Runtime,
+            None,
+            Some(RingSubmitRead),
+        ),
+        prim(
+            "Ring",
+            "submit_write_raw",
+            Runtime,
+            None,
+            Some(RingSubmitWrite),
+        ),
+        prim(
+            "Ring",
+            "wait_raw",
+            Runtime,
+            Some("lrt_ring_wait"),
+            Some(RingWait),
+        ),
+        prim("Ring", "finish_raw", Runtime, None, Some(RingFinish)),
+        prim(
+            "Ring",
+            "cancel_raw",
+            Runtime,
+            Some("lrt_ring_cancel"),
+            Some(RingCancel),
+        ),
     ]
 };
 
@@ -1595,6 +1732,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Layout") => Some("Sys::Layout"),
         ("Sync", "Mutex") => Some("Sync::Mutex"),
         ("Sync", "Channel") => Some("Sync::Channel"),
+        ("Sync", "SharedCell") => Some("Sync::SharedCell"),
         _ => None,
     }
 }

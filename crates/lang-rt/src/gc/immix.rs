@@ -95,7 +95,14 @@ impl GcRuntime {
     #[cold]
     #[inline(never)]
     fn alloc_immix_slow(&mut self, size: usize, additional: &[Value]) -> *mut u8 {
-        if !self.stress && self.nursery_bytes.saturating_add(size) >= NURSERY_BUDGET {
+        if !self.stress
+            && self
+                .shared
+                .active_workers
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 0
+            && self.nursery_bytes.saturating_add(size) >= NURSERY_BUDGET
+        {
             self.collect_minor(additional);
         }
         let block = if !self.free_blocks.is_null() {

@@ -5174,3 +5174,54 @@ fn bad() @NetOp -> int {
     NetOp::close(s)
     n
 }
+
+-- @case shared_cell_rejected_under_no_gc_e0628 compile-fail E0628
+use std/sync
+
+fn bad() @no(gc) -> () {
+    let _ = Sync::SharedCell::create(1)
+}
+
+-- @case conc_spawn_rejects_mut_capture_e0523 compile-fail E0523
+use std/conc
+
+fn bad() @Conc::Conc -> () {
+    let mut cell = .{ var n: 0 }
+    Conc::scope(\mut s -> {
+        let t = Conc::spawn(mut s, \-> {
+            cell.n += 1
+            cell.n
+        })
+        let _ = Conc::join(t)
+    })
+}
+
+-- @case shared_cell_rejects_local_arena_e0607 compile-fail E0607
+use std/sync
+use std/sys
+
+fn bad() @io -> new !<int, Sys::AllocErr> {
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+    with Sys::Arena::frame(mut arena)
+    let local_arr = [1, 2, 3]
+    let _ = Sync::SharedCell::create(local_arr)
+    0
+}
+
+-- @case conc_blocking_rejects_ctl_e0616 compile-fail E0616
+use std/conc
+
+fn bad() @Conc::Conc -> () {
+    Conc::blocking(\-> Conc::yield_now())
+}
+
+-- @case ring_unconsumed_io_op_e0625 compile-fail E0625
+use std/ring
+use std/sys
+
+fn bad(ref fd: Sys::Io::Fd) @Ring::Ring @io -> () {
+    let buf = Sys::Buf::alloc_or_exit<U8>(8, 0)
+    let op = Ring::submit_read(ref fd, buf)
+    Ring::wait(ref op)
+}

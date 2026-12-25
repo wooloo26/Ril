@@ -36,6 +36,7 @@ pub struct Runtime {
     unwind_state: UnwindState,
     suspended: Vec<UnwindState>,
     pub(crate) ctl: crate::ctl::State,
+    pub(crate) conc: crate::conc::ConcState,
     clock_origin: Option<std::time::Instant>,
     pub(crate) procs: crate::sys::ProcTable,
     pub(crate) net: crate::sys::NetTable,
@@ -118,6 +119,26 @@ impl Runtime {
 
     pub fn set_argv(&mut self, args: Vec<String>) {
         self.argv_override = Some(args);
+    }
+
+    /// Forks a per-core worker `Runtime` with its own 64 KiB Immix TLAB, empty arena,
+    /// and a shallow copy of read-only outer effect handlers for parallel branches (`Par::join`,
+    /// `Conc::blocking`).
+    pub(crate) fn fork_worker(&self) -> Self {
+        let mut worker = Self {
+            gc: self.gc.fork_worker(),
+            clock_origin: self.clock_origin,
+            ..Self::default()
+        };
+        worker
+            .ctl
+            .set_worker_handlers(self.ctl.clone_handler_stack());
+        worker
+    }
+
+    /// Merges a finished worker's Immix TLAB blocks and GC allocations back into `self`.
+    pub(crate) fn merge_worker(&mut self, worker: Self) {
+        self.gc.merge_worker(worker.gc);
     }
 
     pub(crate) fn now_ms(&mut self) -> i64 {

@@ -84,6 +84,11 @@ fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
             | lang_abi::ops::RuntimeOp::ChanRecv
             | lang_abi::ops::RuntimeOp::ChanCloseTx
             | lang_abi::ops::RuntimeOp::ChanCloseRx
+            | lang_abi::ops::RuntimeOp::RingSubmitRead
+            | lang_abi::ops::RuntimeOp::RingSubmitWrite
+            | lang_abi::ops::RuntimeOp::RingWait
+            | lang_abi::ops::RuntimeOp::RingFinish
+            | lang_abi::ops::RuntimeOp::RingCancel
     )
 }
 

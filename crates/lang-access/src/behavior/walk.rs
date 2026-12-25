@@ -1012,13 +1012,15 @@ impl<'a> Collector<'a> {
         if handler.is_ctl {
             let is_abort_only = resolved_op
                 .is_some_and(|op_id| self.program.hir.is_abort_only_ctl_operation(op_id));
-            if !is_abort_only {
+            let is_tail_resumptive =
+                self.is_strictly_tail_resumptive_ctl_handler(ctx.file, handler.value);
+            if !is_abort_only && !is_tail_resumptive {
                 self.seed_gc(
                     ctx,
                     with_span,
                     WitnessCause::CtlStack,
                     format!(
-                        "`with ctl {}` handler requires coroutine stack (use abort-only `ctl ... -> never` in `@no(gc)`)",
+                        "`with ctl {}` handler requires coroutine stack (use abort-only `ctl ... -> never` or strictly tail-resumptive `k(...)` in `@no(gc)`)",
                         handler_key.op
                     ),
                 );
@@ -1063,6 +1065,142 @@ impl<'a> Collector<'a> {
             });
         }
         ctx.handlers.push((handler_key, with_span, handler_owner));
+    }
+
+    fn span_free_of_def(&self, span: Span, target: DefinitionId) -> bool {
+        self.program
+            .hir
+            .references_within(span)
+            .all(|(_, def)| def != target)
+    }
+
+    fn is_strictly_tail_resumptive_ctl_handler(&self, file: FileId, expr_id: ExprId) -> bool {
+        let ast = self.ast(file);
+        let mut cur = expr_id;
+        while let Expr::Unary { op, value } = &ast.expr(cur).value
+            && matches!(op.value.as_str(), "ref" | "^mut")
+        {
+            cur = *value;
+        }
+        let Expr::Closure { params, body, .. } = &ast.expr(cur).value else {
+            return false;
+        };
+        let Some(last_param) = params.last() else {
+            return false;
+        };
+        let k_id = if let Some(name) = &last_param.name {
+            if name.value == "_" {
+                return false;
+            }
+            let Some(def) = self.resolve_def(name.span) else {
+                return false;
+            };
+            def
+        } else {
+            return false;
+        };
+        self.expr_is_strictly_tail_resumptive_ast(file, *body, k_id)
+    }
+
+    fn expr_is_strictly_tail_resumptive_ast(
+        &self,
+        file: FileId,
+        expr_id: ExprId,
+        k_id: DefinitionId,
+    ) -> bool {
+        let ast = self.ast(file);
+        match &ast.expr(expr_id).value {
+            Expr::Call { callee, args } => {
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && self.resolve_def(path.span) == Some(k_id)
+                {
+                    return args
+                        .iter()
+                        .all(|a| self.span_free_of_def(ast.expr(a.value).span, k_id));
+                }
+                false
+            }
+            Expr::Block {
+                statements,
+                helpers,
+            } => {
+                if !helpers.is_empty() {
+                    return false;
+                }
+                let Some((&last, init)) = statements.split_last() else {
+                    return false;
+                };
+                for &stmt_id in init {
+                    let stmt = ast.stmt(stmt_id);
+                    if matches!(
+                        &stmt.value.kind,
+                        StmtKind::Defer { .. } | StmtKind::With { .. }
+                    ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.fallback.is_some())
+                    {
+                        return false;
+                    }
+                    if !self.span_free_of_def(stmt.span, k_id) {
+                        return false;
+                    }
+                }
+                let StmtKind::Expr(tail) = ast.stmt(last).value.kind else {
+                    return false;
+                };
+                self.expr_is_strictly_tail_resumptive_ast(file, tail, k_id)
+            }
+            Expr::If {
+                condition,
+                yes,
+                no: Some(no),
+                ..
+            } => {
+                let cond_free = condition.items.iter().all(|item| match item {
+                    lang_syntax::syntax::ConditionItem::Expr(e)
+                    | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                        self.span_free_of_def(ast.expr(*e).span, k_id)
+                    }
+                });
+                cond_free
+                    && self.expr_is_strictly_tail_resumptive_ast(file, *yes, k_id)
+                    && self.expr_is_strictly_tail_resumptive_ast(file, *no, k_id)
+            }
+            Expr::Match { value, arms, .. } => {
+                if !self.span_free_of_def(ast.expr(*value).span, k_id) || arms.is_empty() {
+                    return false;
+                }
+                arms.iter().all(|arm| {
+                    let guard_free = arm.guard.as_ref().is_none_or(|g| {
+                        g.items.iter().all(|item| match item {
+                            lang_syntax::syntax::ConditionItem::Expr(e)
+                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                self.span_free_of_def(ast.expr(*e).span, k_id)
+                            }
+                        })
+                    });
+                    guard_free && self.expr_is_strictly_tail_resumptive_ast(file, arm.body, k_id)
+                })
+            }
+            Expr::GuardMatch { arms, .. } => {
+                if arms.is_empty() {
+                    return false;
+                }
+                arms.iter().all(|arm| match arm {
+                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                        self.expr_is_strictly_tail_resumptive_ast(file, *body, k_id)
+                    }
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        let cond_free = condition.items.iter().all(|item| match item {
+                            lang_syntax::syntax::ConditionItem::Expr(e)
+                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                self.span_free_of_def(ast.expr(*e).span, k_id)
+                            }
+                        });
+                        cond_free && self.expr_is_strictly_tail_resumptive_ast(file, *body, k_id)
+                    }
+                })
+            }
+            _ => false,
+        }
     }
 
     fn inline_record_field_owners(
@@ -2479,6 +2617,11 @@ impl<'a> Collector<'a> {
                 | ChanTryRecv
                 | ChanCloseTx
                 | ChanCloseRx
+                | RingSubmitRead
+                | RingSubmitWrite
+                | RingWait
+                | RingFinish
+                | RingCancel
         )
     }
 
@@ -2541,6 +2684,7 @@ impl<'a> Collector<'a> {
                 | ChanSendNew
                 | ChanRecv
                 | ChanRecvNew
+                | RingWait
         )
     }
 }

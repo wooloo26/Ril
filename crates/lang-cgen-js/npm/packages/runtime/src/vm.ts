@@ -338,6 +338,23 @@ export function createFiber(): RilFiber {
   };
 }
 
+function createChildFiber(rt: RilRuntime): RilFiber {
+  const child = createFiber();
+  const parentStack = rt.activeFiber.handlerStack;
+  for (let i = 0; i < parentStack.length; i++) {
+    const frame = parentStack[i]!;
+    child.handlerStack.push(frame);
+    if (frame.promptId !== 0) {
+      child.callStack.push({
+        kind: FRAME_CTL_PROMPT,
+        promptId: frame.promptId,
+        handlerBase: i,
+      });
+    }
+  }
+  return child;
+}
+
 export function cancelFiber(rt: RilRuntime, fiber: RilFiber): void {
   if (fiber.cancelled) return;
   fiber.cancelled = true;
@@ -357,6 +374,112 @@ export function cancelFiber(rt: RilRuntime, fiber: RilFiber): void {
   const finish = fiber.onCancelResolve;
   fiber.onCancelResolve = null;
   if (finish) finish();
+}
+
+interface JsConcTimer {
+  readonly wakeMs: bigint;
+  readonly seq: number;
+  readonly resolve: () => void;
+  cancelled: boolean;
+}
+
+interface JsConcYield {
+  readonly resolve: () => void;
+  cancelled: boolean;
+}
+
+interface JsConcTask {
+  readonly fiber: RilFiber;
+  readonly promise: Promise<RilValue>;
+  done: boolean;
+  value: RilValue;
+  panic: string | null;
+}
+
+interface JsConcMode {
+  readonly kind: "idle" | "sim" | "host";
+  rng: bigint;
+  nowMs: bigint;
+}
+
+interface JsConcState {
+  mode: JsConcMode;
+  readonly savedModes: JsConcMode[];
+  readonly scopes: Map<number, number[]>;
+  readonly tasks: Map<number, JsConcTask>;
+  readonly timers: JsConcTimer[];
+  readonly yields: JsConcYield[];
+  nextId: number;
+  seq: number;
+  pumpScheduled: boolean;
+}
+
+function createConcState(): JsConcState {
+  return {
+    mode: { kind: "idle", rng: 1n, nowMs: 0n },
+    savedModes: [],
+    scopes: new Map(),
+    tasks: new Map(),
+    timers: [],
+    yields: [],
+    nextId: 1,
+    seq: 0,
+    pumpScheduled: false,
+  };
+}
+
+function concNextRand(c: JsConcState): bigint {
+  let x = c.mode.rng === 0n ? 0x9e3779b97f4a7c15n : c.mode.rng;
+  x ^= x >> 12n;
+  x ^= BigInt.asUintN(64, x << 25n);
+  x ^= x >> 27n;
+  c.mode.rng = BigInt.asUintN(64, x);
+  return BigInt.asUintN(64, x * 0x2545f4914f6cdd1dn);
+}
+
+function scheduleSimPump(c: JsConcState): void {
+  if (c.pumpScheduled) return;
+  c.pumpScheduled = true;
+  // Wait two microtask turns so all ready sibling fibers reach their suspension points.
+  Promise.resolve()
+    .then(() => Promise.resolve())
+    .then(() => {
+      c.pumpScheduled = false;
+      if (c.mode.kind !== "sim") return;
+      // Scrub cancelled yields & timers
+      while (c.yields.length > 0 && c.yields[0]!.cancelled) c.yields.shift();
+      const liveYields = c.yields.filter((y) => !y.cancelled);
+      c.yields.length = 0;
+      c.yields.push(...liveYields);
+      if (c.yields.length > 0) {
+        const idx =
+          c.yields.length > 1 ? Number(concNextRand(c) % BigInt(c.yields.length)) : 0;
+        const picked = c.yields.splice(idx, 1)[0]!;
+        picked.resolve();
+        if (c.yields.length > 0 || c.timers.some((t) => !t.cancelled)) {
+          scheduleSimPump(c);
+        }
+        return;
+      }
+      const liveTimers = c.timers.filter((t) => !t.cancelled);
+      c.timers.length = 0;
+      c.timers.push(...liveTimers);
+      if (c.timers.length === 0) return;
+      let bestIdx = 0;
+      for (let i = 1; i < c.timers.length; i++) {
+        const cur = c.timers[i]!;
+        const best = c.timers[bestIdx]!;
+        if (cur.wakeMs < best.wakeMs || (cur.wakeMs === best.wakeMs && cur.seq < best.seq)) {
+          bestIdx = i;
+        }
+      }
+      const next = c.timers.splice(bestIdx, 1)[0]!;
+      if (next.wakeMs > c.mode.nowMs) c.mode.nowMs = next.wakeMs;
+      next.resolve();
+      if (c.yields.length > 0 || c.timers.some((t) => !t.cancelled)) {
+        scheduleSimPump(c);
+      }
+    });
 }
 
 export interface RilRuntime extends RilRuntimeBase {
@@ -387,6 +510,8 @@ export interface RilRuntime extends RilRuntimeBase {
     number,
     { cap: number; buf: [RilValue, boolean][]; txClosed: boolean; rxClosed: boolean }
   >;
+  readonly sharedCells: Map<number, RilValue>;
+  readonly conc: JsConcState;
   nextSyncId: number;
   raise(message: string): void;
   setExit(code: number | bigint): void;
@@ -466,6 +591,8 @@ export function createRuntime(options: RilRuntimeOptions = {}): RilRuntime {
     atomics: new Map(),
     mutexes: new Map(),
     channels: new Map(),
+    sharedCells: new Map(),
+    conc: createConcState(),
     nextSyncId: 1,
     raise(message: string): void {
       const f = this.activeFiber;
@@ -914,8 +1041,8 @@ export function runAsync(
   env: RilValue,
   args: RilValue[],
   fiber: RilFiber = createFiber(),
+  stopDepth: number = fiber.callStack.length,
 ): Promise<RilValue> {
-  const stopDepth = fiber.callStack.length;
   fiber.callStack.push({
     kind: FRAME_FN,
     gen: fn(rt, env, ...args),
@@ -1175,6 +1302,29 @@ export interface RilRuntimeOps {
   chanRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[], modeFlags: RilValue): bigint;
   chanCloseTx(rt: RilRuntime, handle: RilValue): RilValue;
   chanCloseRx(rt: RilRuntime, handle: RilValue): RilValue;
+  sharedCellNew(rt: RilRuntime, init: RilValue): bigint;
+  sharedCellLoad(rt: RilRuntime, handle: RilValue): RilValue;
+  sharedCellStore(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue;
+  sharedCellCas(rt: RilRuntime, handle: RilValue, expected: RilValue, next: RilValue): boolean;
+  concSimEnter(rt: RilRuntime, seed: RilValue, startMs: RilValue): bigint;
+  concSimExit(rt: RilRuntime, prev: RilValue): RilValue;
+  concHostEnter(rt: RilRuntime): bigint;
+  concHostExit(rt: RilRuntime, prev: RilValue): RilValue;
+  concClockMs(rt: RilRuntime): bigint;
+  concClockNs(rt: RilRuntime): bigint;
+  concSleepMs(rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal;
+  concYield(rt: RilRuntime): RilValue | AwaitSignal;
+  concScopeEnter(rt: RilRuntime): bigint;
+  concScopeExit(rt: RilRuntime, scopeId: RilValue): RilValue;
+  concSpawn(rt: RilRuntime, scopeId: RilValue, taskClo: RilValue): bigint;
+  concJoin(rt: RilRuntime, taskId: RilValue): RilValue | AwaitSignal;
+  concRace(
+    rt: RilRuntime,
+    firstClo: RilValue,
+    secondClo: RilValue,
+    outSlot: RilValue[],
+  ): RilValue | AwaitSignal;
+  concBlocking(rt: RilRuntime, workClo: RilValue): RilValue | AwaitSignal;
   finish(rt: RilRuntime, value: RilValue): number;
 }
 
@@ -2159,6 +2309,253 @@ export const $ops: RilRuntimeOps = {
       if (ch.txClosed) rt.channels.delete(Number(handle));
     }
     return $UNIT;
+  },
+  sharedCellNew(rt: RilRuntime, init: RilValue): bigint {
+    const id = rt.nextSyncId++;
+    rt.sharedCells.set(id, init);
+    return BigInt(id);
+  },
+  sharedCellLoad(rt: RilRuntime, handle: RilValue): RilValue {
+    return rt.sharedCells.get(Number(handle)) ?? $UNIT;
+  },
+  sharedCellStore(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue {
+    rt.sharedCells.set(Number(handle), val);
+    return $UNIT;
+  },
+  sharedCellCas(rt: RilRuntime, handle: RilValue, expected: RilValue, next: RilValue): boolean {
+    const id = Number(handle);
+    const cur = rt.sharedCells.get(id);
+    if (cur === expected) {
+      rt.sharedCells.set(id, next);
+      return true;
+    }
+    return false;
+  },
+  concSimEnter(rt: RilRuntime, seed: RilValue, startMs: RilValue): bigint {
+    const prev = rt.conc.mode;
+    const idx = rt.conc.savedModes.length;
+    rt.conc.savedModes.push(prev);
+    const s = BigInt(seed as bigint | number);
+    rt.conc.mode = {
+      kind: "sim",
+      rng: s === 0n ? 1n : BigInt.asUintN(64, s),
+      nowMs: BigInt(startMs as bigint | number),
+    };
+    return BigInt(idx);
+  },
+  concSimExit(rt: RilRuntime, _prev: RilValue): RilValue {
+    const saved = rt.conc.savedModes.pop();
+    if (saved) rt.conc.mode = saved;
+    return $UNIT;
+  },
+  concHostEnter(rt: RilRuntime): bigint {
+    const prev = rt.conc.mode;
+    const idx = rt.conc.savedModes.length;
+    rt.conc.savedModes.push(prev);
+    rt.conc.mode = { kind: "host", rng: 1n, nowMs: 0n };
+    return BigInt(idx);
+  },
+  concHostExit(rt: RilRuntime, _prev: RilValue): RilValue {
+    const saved = rt.conc.savedModes.pop();
+    if (saved) rt.conc.mode = saved;
+    return $UNIT;
+  },
+  concClockMs(rt: RilRuntime): bigint {
+    if (rt.conc.mode.kind === "sim") return rt.conc.mode.nowMs;
+    return rt.host.timeNowMs ? rt.host.timeNowMs(rt) : 0n;
+  },
+  concClockNs(rt: RilRuntime): bigint {
+    if (rt.conc.mode.kind === "sim") return rt.conc.mode.nowMs * 1_000_000n;
+    return rt.host.timeNowNs ? rt.host.timeNowNs(rt) : 0n;
+  },
+  concSleepMs(rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal {
+    const dur = BigInt(ms as bigint | number);
+    if (rt.conc.mode.kind === "sim") {
+      const wakeMs = rt.conc.mode.nowMs + (dur > 0n ? dur : 0n);
+      let entry!: JsConcTimer;
+      const promise = new Promise<void>((resolve) => {
+        entry = { wakeMs, seq: ++rt.conc.seq, resolve, cancelled: false };
+        rt.conc.timers.push(entry);
+        scheduleSimPump(rt.conc);
+      });
+      return {
+        $rilAwait: true,
+        promise,
+        onResolve: (): RilValue => $UNIT,
+        cancel: (): void => {
+          entry.cancelled = true;
+        },
+      };
+    }
+    return rt.host.timeSleepMs ? rt.host.timeSleepMs(rt, ms) : $UNIT;
+  },
+  concYield(rt: RilRuntime): RilValue | AwaitSignal {
+    if (rt.conc.mode.kind === "sim") {
+      let entry!: JsConcYield;
+      const promise = new Promise<void>((resolve) => {
+        entry = { resolve, cancelled: false };
+        rt.conc.yields.push(entry);
+        scheduleSimPump(rt.conc);
+      });
+      return {
+        $rilAwait: true,
+        promise,
+        onResolve: (): RilValue => $UNIT,
+        cancel: (): void => {
+          entry.cancelled = true;
+        },
+      };
+    }
+    return {
+      $rilAwait: true,
+      promise: Promise.resolve(),
+      onResolve: (): RilValue => $UNIT,
+    };
+  },
+  concScopeEnter(rt: RilRuntime): bigint {
+    const id = rt.conc.nextId++;
+    rt.conc.scopes.set(id, []);
+    return BigInt(id);
+  },
+  concScopeExit(rt: RilRuntime, scopeId: RilValue): RilValue {
+    const sid = Number(scopeId);
+    const list = rt.conc.scopes.get(sid);
+    rt.conc.scopes.delete(sid);
+    if (list) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const tid = list[i]!;
+        const task = rt.conc.tasks.get(tid);
+        if (task) {
+          if (!task.done) cancelFiber(rt, task.fiber);
+          rt.conc.tasks.delete(tid);
+        }
+      }
+    }
+    return $UNIT;
+  },
+  concSpawn(rt: RilRuntime, scopeId: RilValue, taskClo: RilValue): bigint {
+    const clo = $unwrapDraft(taskClo) as RilClosure;
+    const tid = rt.conc.nextId++;
+    const childFiber = createChildFiber(rt);
+    const task: JsConcTask = {
+      fiber: childFiber,
+      promise: Promise.resolve($UNIT),
+      done: false,
+      value: $UNIT,
+      panic: null,
+    };
+    const p = runAsync(rt, clo.fn, clo.env, [], childFiber, 0).then((val) => {
+      task.done = true;
+      if (childFiber.unwindState === UNWIND_PANIC) {
+        task.panic = childFiber.panicMessage ?? "panic in spawned task";
+      } else {
+        task.value = val;
+      }
+      return val;
+    });
+    (task as { promise: Promise<RilValue> }).promise = p;
+    rt.conc.tasks.set(tid, task);
+    const list = rt.conc.scopes.get(Number(scopeId));
+    if (list) list.push(tid);
+    return BigInt(tid);
+  },
+  concJoin(rt: RilRuntime, taskId: RilValue): RilValue | AwaitSignal {
+    const task = rt.conc.tasks.get(Number(taskId));
+    if (!task) {
+      rt.raise("Conc::Task handle no longer exists");
+      return $UNIT;
+    }
+    if (task.done) {
+      if (task.panic !== null) {
+        rt.raise(task.panic);
+        return $UNIT;
+      }
+      return task.value;
+    }
+    return {
+      $rilAwait: true,
+      promise: task.promise,
+      onResolve: (): RilValue => {
+        if (task.panic !== null) {
+          rt.raise(task.panic);
+          return $UNIT;
+        }
+        return task.value;
+      },
+    };
+  },
+  concRace(
+    rt: RilRuntime,
+    firstClo: RilValue,
+    secondClo: RilValue,
+    outSlot: RilValue[],
+  ): RilValue | AwaitSignal {
+    const c1 = $unwrapDraft(firstClo) as RilClosure;
+    const c2 = $unwrapDraft(secondClo) as RilClosure;
+    const f1 = createChildFiber(rt);
+    const f2 = createChildFiber(rt);
+    let settled = false;
+    const promise = new Promise<{ idx: bigint; val: RilValue; panic: string | null }>((resolve) => {
+      runAsync(rt, c1.fn, c1.env, [], f1, 0).then((v) => {
+        if (settled) return;
+        settled = true;
+        cancelFiber(rt, f2);
+        const panic = f1.unwindState === UNWIND_PANIC ? (f1.panicMessage ?? "panic") : null;
+        resolve({ idx: 0n, val: v, panic });
+      });
+      runAsync(rt, c2.fn, c2.env, [], f2, 0).then((v) => {
+        if (settled) return;
+        settled = true;
+        cancelFiber(rt, f1);
+        const panic = f2.unwindState === UNWIND_PANIC ? (f2.panicMessage ?? "panic") : null;
+        resolve({ idx: 1n, val: v, panic });
+      });
+    });
+    return {
+      $rilAwait: true,
+      promise,
+      onResolve: (raw: unknown): RilValue => {
+        const res = raw as { idx: bigint; val: RilValue; panic: string | null };
+        if (res.panic !== null) {
+          rt.raise(res.panic);
+          return 0n;
+        }
+        outSlot[0] = res.val;
+        return res.idx;
+      },
+      cancel: (): void => {
+        if (!settled) {
+          settled = true;
+          cancelFiber(rt, f2);
+          cancelFiber(rt, f1);
+        }
+      },
+    };
+  },
+  concBlocking(rt: RilRuntime, workClo: RilValue): RilValue | AwaitSignal {
+    const clo = $unwrapDraft(workClo) as RilClosure;
+    const childFiber = createChildFiber(rt);
+    const promise = (
+      rt.conc.mode.kind === "sim"
+        ? new Promise<void>((resolve) => {
+            const entry: JsConcYield = { resolve, cancelled: false };
+            rt.conc.yields.push(entry);
+            scheduleSimPump(rt.conc);
+          })
+        : Promise.resolve()
+    ).then(() => runAsync(rt, clo.fn, clo.env, [], childFiber, 0));
+    return {
+      $rilAwait: true,
+      promise,
+      onResolve: (raw: unknown): RilValue => {
+        if (childFiber.unwindState === UNWIND_PANIC) {
+          rt.raise(childFiber.panicMessage ?? "panic in Conc::blocking");
+          return $UNIT;
+        }
+        return raw as RilValue;
+      },
+      cancel: (): void => cancelFiber(rt, childFiber),
+    };
   },
   finish(rt: RilRuntime, value: RilValue): number {
     if (rt.unwindState === UNWIND_PANIC) {

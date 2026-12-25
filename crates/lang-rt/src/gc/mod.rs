@@ -7,9 +7,107 @@ mod registry;
 use std::{
     alloc::dealloc,
     collections::{BTreeMap, HashMap},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
 use crate::{draft::DraftNode, map::RtStr};
+
+/// Shared cross-core heap coordinator for per-core TLAB Immix workers (`Par::join`,
+/// `Conc::blocking`) and lock-free `Sync::SharedCell` RCU atomic slots.
+pub(crate) struct SharedHeap {
+    /// Count of active parallel OS worker `Runtime`s forked from the parent heap.
+    /// While `> 0`, threads bump-allocate into independent 64 KiB Immix TLAB blocks without
+    /// running STW sweep; upon rejoin, worker blocks merge back before GC resumes.
+    pub(crate) active_workers: AtomicUsize,
+    /// Owned `AtomicU64` slots for `Sync::SharedCell` (traced as GC roots on every cycle).
+    shared_cells: Mutex<Vec<usize>>,
+}
+
+impl Default for SharedHeap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "manages lock-free AtomicU64 slots for SharedCell and traces them as GC roots"
+)]
+impl Drop for SharedHeap {
+    fn drop(&mut self) {
+        if let Ok(mut cells) = self.shared_cells.lock() {
+            for addr in cells.drain(..) {
+                // SAFETY: every address was created by `Box::into_raw(Box::new(AtomicU64::new(..)))`.
+                let _ = unsafe { Box::from_raw(addr as *mut AtomicU64) };
+            }
+        }
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "lock-free Acquire/Release/AcqRel atomic operations on heap-pinned SharedCell slots"
+)]
+impl SharedHeap {
+    pub(crate) fn new() -> Self {
+        Self {
+            active_workers: AtomicUsize::new(0),
+            shared_cells: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn create_cell(&self, init: Value) -> u64 {
+        let ptr = Box::into_raw(Box::new(AtomicU64::new(init.0)));
+        if let Ok(mut cells) = self.shared_cells.lock() {
+            cells.push(ptr as usize);
+        }
+        ptr as u64
+    }
+
+    #[inline]
+    pub(crate) unsafe fn load_cell(handle: u64) -> Value {
+        if handle == 0 || (handle & 7) != 0 {
+            return Value::UNIT;
+        }
+        // SAFETY: `handle` points to a live `AtomicU64` slot owned by `SharedHeap`.
+        Value(unsafe { (*(handle as *const AtomicU64)).load(Ordering::Acquire) })
+    }
+
+    #[inline]
+    pub(crate) unsafe fn store_cell(handle: u64, val: Value) {
+        if handle == 0 || (handle & 7) != 0 {
+            return;
+        }
+        // SAFETY: `handle` points to a live `AtomicU64` slot owned by `SharedHeap`.
+        unsafe { (*(handle as *const AtomicU64)).store(val.0, Ordering::Release) };
+    }
+
+    #[inline]
+    pub(crate) unsafe fn cas_cell(handle: u64, expected: Value, next: Value) -> bool {
+        if handle == 0 || (handle & 7) != 0 {
+            return false;
+        }
+        // SAFETY: `handle` points to a live `AtomicU64` slot owned by `SharedHeap`.
+        unsafe {
+            (*(handle as *const AtomicU64))
+                .compare_exchange(expected.0, next.0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        }
+    }
+
+    pub(crate) fn visit_cell_roots(&self, mut visit: impl FnMut(Value)) {
+        if let Ok(cells) = self.shared_cells.lock() {
+            for &addr in cells.iter() {
+                // SAFETY: every registered address points to a live `AtomicU64` owned by `self`.
+                let raw = unsafe { (*(addr as *const AtomicU64)).load(Ordering::Acquire) };
+                visit(Value(raw));
+            }
+        }
+    }
+}
 
 use immix::{
     BLOCK_SIZE, FIRST_USABLE_OFFSET, ImmixBlockHeader, LINE_SIZE, LINES_PER_BLOCK,
@@ -76,6 +174,7 @@ pub struct GcRuntime {
     stress: bool,
     stats_enabled: bool,
     stats: GcStats,
+    pub(crate) shared: Arc<SharedHeap>,
 }
 
 impl Default for GcRuntime {
@@ -153,7 +252,106 @@ impl GcRuntime {
             stress,
             stats_enabled: std::env::var_os("RIL_GC_STATS").is_some(),
             stats: GcStats::default(),
+            shared: Arc::new(SharedHeap::new()),
         }
+    }
+
+    /// Forks a per-core worker `GcRuntime` with its own lock-free 64 KiB Immix TLAB,
+    /// sharing `SharedHeap` and cloned tag/shape registries with the parent.
+    pub(crate) fn fork_worker(&self) -> Self {
+        Self {
+            top_frame: std::ptr::null_mut(),
+            has_drafts: 0,
+            mark_bit: self.mark_bit,
+            active_arena: std::ptr::null_mut(),
+            bump_cursor: std::ptr::null_mut(),
+            bump_limit: std::ptr::null_mut(),
+            nursery_blocks: std::ptr::null_mut(),
+            old_blocks: std::ptr::null_mut(),
+            free_blocks: std::ptr::null_mut(),
+            free_block_count: 0,
+            all_objects: std::ptr::null_mut(),
+            remembered_set: Vec::new(),
+            live_count: 0,
+            nursery_live_allocs: 0,
+            nursery_bytes: 0,
+            old_malloc_bytes: 0,
+            old_immix_bytes: 0,
+            next_major_gc_bytes: self.next_major_gc_bytes,
+            draft_nodes: BTreeMap::new(),
+            suspended_top_frames: BTreeMap::new(),
+            roots: HashMap::new(),
+            static_str_cache: HashMap::new(),
+            tag_names: self.tag_names.clone(),
+            record_shapes: self.record_shapes.clone(),
+            mark_stack: Vec::new(),
+            #[cfg(not(miri))]
+            active: 0,
+            stress: false,
+            stats_enabled: self.stats_enabled,
+            stats: GcStats::default(),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Merges a finished worker's TLAB Immix blocks, Old-Gen malloc nodes, and remembered set
+    /// back into the parent `GcRuntime` so subsequent GC cycles trace and sweep all worker objects.
+    pub(crate) fn merge_worker(&mut self, mut worker: Self) {
+        fn splice_blocks(dst: &mut *mut ImmixBlockHeader, mut src: *mut ImmixBlockHeader) {
+            while !src.is_null() {
+                // SAFETY: `src` is a valid Immix block uniquely owned by `worker`.
+                unsafe {
+                    let next = std::ptr::read(&raw const (*src).next);
+                    std::ptr::write(&raw mut (*src).next, *dst);
+                    *dst = src;
+                    src = next;
+                }
+            }
+        }
+        let w_nursery = std::mem::replace(&mut worker.nursery_blocks, std::ptr::null_mut());
+        let w_old = std::mem::replace(&mut worker.old_blocks, std::ptr::null_mut());
+        let w_free = std::mem::replace(&mut worker.free_blocks, std::ptr::null_mut());
+        splice_blocks(&mut self.nursery_blocks, w_nursery);
+        splice_blocks(&mut self.old_blocks, w_old);
+        splice_blocks(&mut self.free_blocks, w_free);
+        self.free_block_count = self
+            .free_block_count
+            .saturating_add(worker.free_block_count);
+        worker.free_block_count = 0;
+
+        let mut w_all = std::mem::replace(&mut worker.all_objects, std::ptr::null_mut());
+        while !w_all.is_null() {
+            // SAFETY: `w_all` is a valid Old-Gen GC object owned by `worker`.
+            unsafe {
+                let next = std::ptr::read(&raw const (*w_all).next);
+                std::ptr::write(&raw mut (*w_all).next, self.all_objects);
+                self.all_objects = w_all;
+                w_all = next;
+            }
+        }
+
+        self.remembered_set.append(&mut worker.remembered_set);
+        for (val, count) in worker.roots.drain() {
+            *self.roots.entry(val).or_default() += count;
+        }
+        self.live_count = self.live_count.saturating_add(worker.live_count);
+        self.nursery_live_allocs = self
+            .nursery_live_allocs
+            .saturating_add(worker.nursery_live_allocs);
+        self.nursery_bytes = self.nursery_bytes.saturating_add(worker.nursery_bytes);
+        self.old_malloc_bytes = self
+            .old_malloc_bytes
+            .saturating_add(worker.old_malloc_bytes);
+        self.old_immix_bytes = self.old_immix_bytes.saturating_add(worker.old_immix_bytes);
+        if worker.tag_names.len() > self.tag_names.len() {
+            self.tag_names = std::mem::take(&mut worker.tag_names);
+        }
+        if worker.record_shapes.len() > self.record_shapes.len() {
+            self.record_shapes = std::mem::take(&mut worker.record_shapes);
+        }
+        self.stats.allocs = self.stats.allocs.saturating_add(worker.stats.allocs);
+        worker.bump_cursor = std::ptr::null_mut();
+        worker.bump_limit = std::ptr::null_mut();
     }
 
     #[inline]

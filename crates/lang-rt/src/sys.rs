@@ -892,9 +892,34 @@ pub(crate) fn net_tcp_accept(rt: &mut Runtime, listener_id: Value) -> Value {
     let Ok(lid) = read_u64(rt, listener_id) else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let accepted = match rt.net.tcp_listeners.get(&lid) {
-        Some(listener) => listener.accept(),
-        None => return err_net(rt, NET_ERR_CLOSED),
+    let in_fiber = crate::conc::is_in_host_fiber(rt);
+    let accepted = loop {
+        let step = match rt.net.tcp_listeners.get(&lid) {
+            Some(listener) => {
+                #[cfg(unix)]
+                let raw_fd = {
+                    use std::os::fd::AsRawFd as _;
+                    if in_fiber {
+                        let _ = listener.set_nonblocking(true);
+                    }
+                    listener.as_raw_fd()
+                };
+                #[cfg(not(unix))]
+                let raw_fd = -1i32;
+                (listener.accept(), raw_fd)
+            }
+            None => return err_net(rt, NET_ERR_CLOSED),
+        };
+        match step {
+            (Err(ref e), raw_fd)
+                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
+            {
+                if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
+                    return err_net(rt, NET_ERR_TIMED_OUT);
+                }
+            }
+            (res, _) => break res,
+        }
     };
     match accepted {
         Ok((stream, peer)) => {
@@ -923,9 +948,34 @@ pub(crate) fn net_tcp_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value)
         .unwrap_or(0)
         .min(16 * 1024 * 1024);
     let mut buf = vec![0u8; max_n];
-    let res = match rt.net.tcp_streams.get_mut(&sid) {
-        Some(stream) => stream.read(&mut buf),
-        None => return err_net(rt, NET_ERR_CLOSED),
+    let in_fiber = crate::conc::is_in_host_fiber(rt);
+    let res = loop {
+        let step = match rt.net.tcp_streams.get_mut(&sid) {
+            Some(stream) => {
+                #[cfg(unix)]
+                let raw_fd = {
+                    use std::os::fd::AsRawFd as _;
+                    if in_fiber {
+                        let _ = stream.set_nonblocking(true);
+                    }
+                    stream.as_raw_fd()
+                };
+                #[cfg(not(unix))]
+                let raw_fd = -1i32;
+                (stream.read(&mut buf), raw_fd)
+            }
+            None => return err_net(rt, NET_ERR_CLOSED),
+        };
+        match step {
+            (Err(ref e), raw_fd)
+                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
+            {
+                if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
+                    return err_net(rt, NET_ERR_TIMED_OUT);
+                }
+            }
+            (res, _) => break res,
+        }
     };
     match res {
         Ok(n) => {
@@ -1053,9 +1103,34 @@ pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Val
         .unwrap_or(0)
         .min(65_536);
     let mut buf = vec![0u8; max_n];
-    let res = match rt.net.udp_sockets.get(&sid) {
-        Some(sock) => sock.recv_from(&mut buf),
-        None => return err_net(rt, NET_ERR_CLOSED),
+    let in_fiber = crate::conc::is_in_host_fiber(rt);
+    let res = loop {
+        let step = match rt.net.udp_sockets.get(&sid) {
+            Some(sock) => {
+                #[cfg(unix)]
+                let raw_fd = {
+                    use std::os::fd::AsRawFd as _;
+                    if in_fiber {
+                        let _ = sock.set_nonblocking(true);
+                    }
+                    sock.as_raw_fd()
+                };
+                #[cfg(not(unix))]
+                let raw_fd = -1i32;
+                (sock.recv_from(&mut buf), raw_fd)
+            }
+            None => return err_net(rt, NET_ERR_CLOSED),
+        };
+        match step {
+            (Err(ref e), raw_fd)
+                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
+            {
+                if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
+                    return err_net(rt, NET_ERR_TIMED_OUT);
+                }
+            }
+            (res, _) => break res,
+        }
     };
     match res {
         Ok((n, peer)) => {

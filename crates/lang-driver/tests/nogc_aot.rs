@@ -1750,7 +1750,9 @@ fn main() @io -> () {
         }
     }
 
-    // Negative check: resumable `ctl` MUST still fail E0628 in `@no(gc)`.
+    // Negative check: non-tail-resumable `ctl` (which genuinely requires a coroutine stack)
+    // MUST still fail E0628 in `@no(gc)` (whereas strictly tail-resumptive `k(...)` runs
+    // zero-stack without GC).
     let resumable_ctl = r#"
 use @no(gc)
 
@@ -1759,7 +1761,10 @@ eff Yield {
 }
 
 fn bad() -> |> U8 {
-    with ctl Yield::emit = \x, k -> k(x)
+    with ctl Yield::emit = \x, k -> {
+        let r = k(x)
+        if r < 255 { r + 1 } else { r }
+    }
     Yield::emit(5)
 }
 "#;
@@ -1773,7 +1778,7 @@ fn bad() -> |> U8 {
         diags
             .iter()
             .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
-        "expected E0628 for resumable ctl in @no(gc), got: {diags:#?}"
+        "expected E0628 for non-tail-resumable ctl in @no(gc), got: {diags:#?}"
     );
     Ok(())
 }

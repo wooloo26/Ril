@@ -551,6 +551,9 @@ pub struct WireSummary {
     pub forbids_linear_drop: Vec<usize>,
     pub forbids_linear_dup: Vec<usize>,
     pub forbids_linear_suspend: Vec<usize>,
+    pub alloc_into_mut: Vec<usize>,
+    pub region_to_return: Vec<usize>,
+    pub returns_caller_alloc: bool,
 }
 
 impl WireSummary {
@@ -615,6 +618,9 @@ impl WireSummary {
             forbids_linear_drop: summary.forbids_linear_drop.clone(),
             forbids_linear_dup: summary.forbids_linear_dup.clone(),
             forbids_linear_suspend: summary.forbids_linear_suspend.clone(),
+            alloc_into_mut: summary.alloc_into_mut.clone(),
+            region_to_return: summary.region_to_return.clone(),
+            returns_caller_alloc: summary.returns_caller_alloc,
         }
     }
 }

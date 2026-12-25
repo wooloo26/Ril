@@ -1032,6 +1032,31 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
                 "{{ op: OP_FOREIGN, invoke: (rt, s, m) => rt.host.netUdpRecvFrom ? rt.host.netUdpRecvFrom(rt, s, m) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
             )
         }
+        RuntimeOp::ConcSleepMs => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, m) => $ops.concSleepMs(rt, m), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcYield => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt) => $ops.concYield(rt), args: [], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcJoin => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, t) => $ops.concJoin(rt, t), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcRace => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, f, s, o) => $ops.concRace(rt, f, s, o), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcBlocking => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, w) => $ops.concBlocking(rt, w), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
         _ => return None,
     })
 }
@@ -1401,6 +1426,33 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ChanRecv => format!("$ops.chanRecv($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ChanCloseTx => format!("$ops.chanCloseTx($rt, {a0})"),
         RuntimeOp::ChanCloseRx => format!("$ops.chanCloseRx($rt, {a0})"),
+        RuntimeOp::SharedCellNew => format!("$ops.sharedCellNew($rt, {a0})"),
+        RuntimeOp::SharedCellLoad => format!("$ops.sharedCellLoad($rt, {a0})"),
+        RuntimeOp::SharedCellStore => format!("$ops.sharedCellStore($rt, {a0}, {a1})"),
+        RuntimeOp::SharedCellCas => format!("$ops.sharedCellCas($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcSimEnter => format!("$ops.concSimEnter($rt, {a0}, {a1})"),
+        RuntimeOp::ConcSimExit => format!("$ops.concSimExit($rt, {a0})"),
+        RuntimeOp::ConcHostEnter => "$ops.concHostEnter($rt)".to_owned(),
+        RuntimeOp::ConcHostExit => format!("$ops.concHostExit($rt, {a0})"),
+        RuntimeOp::ConcClockMs => "$ops.concClockMs($rt)".to_owned(),
+        RuntimeOp::ConcClockNs => "$ops.concClockNs($rt)".to_owned(),
+        RuntimeOp::ConcScopeEnter => "$ops.concScopeEnter($rt)".to_owned(),
+        RuntimeOp::ConcScopeExit => format!("$ops.concScopeExit($rt, {a0})"),
+        RuntimeOp::ConcSpawn => format!("$ops.concSpawn($rt, {a0}, {a1})"),
+        RuntimeOp::ConcSleepMs => format!("$ops.concSleepMs($rt, {a0})"),
+        RuntimeOp::ConcYield => "$ops.concYield($rt)".to_owned(),
+        RuntimeOp::ConcJoin => format!("$ops.concJoin($rt, {a0})"),
+        RuntimeOp::ConcRace => format!("$ops.concRace($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcBlocking => format!("$ops.concBlocking($rt, {a0})"),
+        RuntimeOp::RingSubmitRead
+        | RuntimeOp::RingSubmitWrite
+        | RuntimeOp::RingWait
+        | RuntimeOp::RingFinish
+        | RuntimeOp::RingCancel => {
+            format!(
+                "(() => {{ throw new Error('native-only std/ring op {op:?} is unsupported on JS targets'); }})()"
+            )
+        }
 
         // Trampoline ops (handled via emit_trampoline_runtime_cmd in Terminator::Invoke)
         RuntimeOp::CallFnHandler0

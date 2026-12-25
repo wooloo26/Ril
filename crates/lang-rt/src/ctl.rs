@@ -96,6 +96,18 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn clone_handler_stack(&self) -> Vec<HandlerFrame> {
+        self.handler_stack.clone()
+    }
+
+    pub(crate) fn swap_handler_stack(&mut self, next: Vec<HandlerFrame>) -> Vec<HandlerFrame> {
+        std::mem::replace(&mut self.handler_stack, next)
+    }
+
+    pub(crate) fn set_worker_handlers(&mut self, frames: Vec<HandlerFrame>) {
+        self.handler_stack = frames;
+    }
+
     #[inline]
     fn detach_from(&mut self, idx: usize) {
         let len = self.handler_stack.len();
@@ -286,6 +298,9 @@ ctl_entry_points! {
     abort_ctl => abort_ctl_raw(k: Value);
         miri: "ctl delimited continuations are not supported under Miri";
 }
+
+#[cfg(not(miri))]
+pub(crate) use native::{run_with_inherited_handlers, swap_ctl_yielder};
 
 #[cfg(not(miri))]
 #[allow(
@@ -542,6 +557,139 @@ mod native {
                 }
             }
         }
+    }
+
+    pub(crate) fn swap_ctl_yielder(next: *const ()) -> *const () {
+        CTL_YIELDER.with(|slot| {
+            let prev = slot.get().cast::<()>();
+            slot.set(next.cast::<Yielder<ResumeMsg, YieldMsg>>());
+            prev
+        })
+    }
+
+    pub(crate) unsafe fn run_with_inherited_handlers(
+        raw: Raw,
+        frames: Vec<HandlerFrame>,
+        body_thunk: Value,
+    ) -> Value {
+        let mut iter = frames.into_iter();
+        let Some(first) = iter.next() else {
+            // SAFETY: raw is live and `body_thunk` is pinned by caller.
+            return unsafe { invoke0(raw, body_thunk) };
+        };
+        let rest: Vec<HandlerFrame> = iter.collect();
+        let needs_coro = first
+            .arms
+            .iter()
+            .any(|arm| arm.kind == HandlerArmKind::CtlCoro);
+        if !needs_coro {
+            let prompt_id = first.prompt_id;
+            {
+                // SAFETY: raw is live and unique.
+                let rt = unsafe { ctx(raw) };
+                for arm in &first.arms {
+                    rt.gc.pin(arm.handler);
+                }
+                rt.ctl.handler_stack.push(first);
+            }
+            // SAFETY: raw is live; `rest` and `body_thunk` run with `first` active.
+            let output = unsafe { run_with_inherited_handlers(raw, rest, body_thunk) };
+            let (frame, abort_hit) = {
+                // SAFETY: raw is live and unique.
+                let rt = unsafe { ctx(raw) };
+                let frame = rt.ctl.handler_stack.pop();
+                let abort_hit = rt.take_ctl_abort(prompt_id);
+                (frame, abort_hit)
+            };
+            let result = if let Some((op, args)) = abort_hit {
+                let arm_handler = frame.as_ref().and_then(|f| {
+                    f.arms
+                        .iter()
+                        .find(|arm| arm.op == op && arm.kind == HandlerArmKind::CtlAbort)
+                        .map(|arm| arm.handler)
+                });
+                let out = if let Some(handler) = arm_handler {
+                    // SAFETY: invoke 2-arg abort arm with parent handler stack active.
+                    unsafe { invoke2(raw, handler, args, Value::UNIT) }
+                } else {
+                    // SAFETY: raw is live.
+                    unsafe { ctx(raw) }.raise("missing abort ctl arm in inherited prompt");
+                    Value::UNIT
+                };
+                // SAFETY: unpin abort args pinned at perform_ctl.
+                unsafe { ctx(raw) }.gc.unpin(args);
+                out
+            } else {
+                output
+            };
+            if let Some(frame) = frame {
+                // SAFETY: raw is live.
+                let rt = unsafe { ctx(raw) };
+                for arm in &frame.arms {
+                    rt.gc.unpin(arm.handler);
+                }
+            }
+            return result;
+        }
+
+        let (prompt_id, coro_id, stack) = {
+            // SAFETY: raw is live and unique.
+            let rt = unsafe { ctx(raw) };
+            let stack = match rt.ctl.stack_pool.pop() {
+                Some(stack) => stack,
+                None => match DefaultStack::new(stack_size()) {
+                    Ok(stack) => stack,
+                    Err(err) => {
+                        rt.raise(format!("failed to allocate ctl stack: {err}"));
+                        return Value::UNIT;
+                    }
+                },
+            };
+            for arm in &first.arms {
+                rt.gc.pin(arm.handler);
+            }
+            rt.gc.pin(body_thunk);
+            let coro_id = rt.ctl.fresh_id();
+            (first.prompt_id, coro_id, stack)
+        };
+
+        let coro = Coroutine::with_stack(stack, move |yielder, first_msg| {
+            if matches!(first_msg, ResumeMsg::Abort) {
+                return FinishMsg::Aborted;
+            }
+            CTL_YIELDER.with(|slot| slot.set(yielder));
+            // SAFETY: `raw` and `body_thunk` are pinned and live.
+            let output = unsafe { run_with_inherited_handlers(raw, rest, body_thunk) };
+            CTL_YIELDER.with(|slot| slot.set(std::ptr::null()));
+            // SAFETY: coroutine finished executing generated code.
+            let rt = unsafe { ctx(raw) };
+            match rt.take_unwind() {
+                UnwindState::None => FinishMsg::Done(output),
+                UnwindState::Panic(msg) => FinishMsg::Panicked(msg),
+                UnwindState::Abort => FinishMsg::Aborted,
+                UnwindState::CtlAbort {
+                    prompt_id,
+                    op,
+                    args,
+                } => FinishMsg::CtlAbort {
+                    prompt_id,
+                    op,
+                    args,
+                },
+                UnwindState::Exit(code) => FinishMsg::Exit(code),
+                UnwindState::Oom => FinishMsg::Oom,
+            }
+        });
+
+        let cont = ContState {
+            coro,
+            coro_id,
+            prompt_id,
+            captured_frames: vec![first],
+            body_thunk,
+        };
+        // SAFETY: drive_prompt manages GC stack switching and frame splicing.
+        unsafe { drive_prompt(raw, cont, ResumeMsg::Start) }
     }
 
     pub(super) unsafe fn with_ctl_raw(raw: Raw, entries: Value, body_thunk: Value) -> Value {

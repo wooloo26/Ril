@@ -1,3 +1,4 @@
+mod conc;
 mod ctl;
 mod draft;
 #[allow(unsafe_code, reason = "the runtime C ABI marshals raw host pointers")]

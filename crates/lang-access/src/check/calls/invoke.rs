@@ -685,7 +685,13 @@ impl<'p> Analyzer<'p> {
                     let mut arg_ctx = ctx.clone();
                     arg_ctx.scoped_param_token = Some(call_span);
                     self.closure(&arg_ctx, ledger, arg.value, true)
-                } else if matches!(index, 0 | 1) && intrinsic == Some(lang_hir::Intrinsic::ParJoin)
+                } else if (matches!(index, 0 | 1)
+                    && matches!(
+                        intrinsic,
+                        Some(lang_hir::Intrinsic::ParJoin | lang_hir::Intrinsic::ConcRace)
+                    ))
+                    || (index == 1 && intrinsic == Some(lang_hir::Intrinsic::ConcSpawn))
+                    || (index == 0 && intrinsic == Some(lang_hir::Intrinsic::ConcBlocking))
                 {
                     let mut arg_ctx = ctx.clone();
                     arg_ctx.arena_stack.clear();

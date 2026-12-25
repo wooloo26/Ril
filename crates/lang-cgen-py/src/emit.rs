@@ -817,6 +817,24 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         RuntimeOp::NetUdpRecvFrom => {
             format!("(_OP_FOREIGN, _Ops.net_udp_recv_from, [{a0}, {a1}], {cl})")
         }
+        RuntimeOp::ConcSleepMs => {
+            format!("(_OP_FOREIGN, _Ops.conc_sleep_ms, [{a0}], {cl})")
+        }
+        RuntimeOp::ConcYield => {
+            format!("(_OP_FOREIGN, _Ops.conc_yield, [], {cl})")
+        }
+        RuntimeOp::ConcScopeExit => {
+            format!("(_OP_FOREIGN, _Ops.conc_scope_exit, [{a0}], {cl})")
+        }
+        RuntimeOp::ConcJoin => {
+            format!("(_OP_FOREIGN, _Ops.conc_join, [{a0}], {cl})")
+        }
+        RuntimeOp::ConcRace => {
+            format!("(_OP_FOREIGN, _Ops.conc_race, [{a0}, {a1}, {a2}], {cl})")
+        }
+        RuntimeOp::ConcBlocking => {
+            format!("(_OP_FOREIGN, _Ops.conc_blocking, [{a0}], {cl})")
+        }
         _ => return None,
     })
 }
@@ -1154,6 +1172,31 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ChanRecv => format!("_Ops.chan_recv(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ChanCloseTx => format!("_Ops.chan_close_tx(_rt, {a0})"),
         RuntimeOp::ChanCloseRx => format!("_Ops.chan_close_rx(_rt, {a0})"),
+        RuntimeOp::SharedCellNew => format!("_Ops.shared_cell_new(_rt, {a0})"),
+        RuntimeOp::SharedCellLoad => format!("_Ops.shared_cell_load(_rt, {a0})"),
+        RuntimeOp::SharedCellStore => format!("_Ops.shared_cell_store(_rt, {a0}, {a1})"),
+        RuntimeOp::SharedCellCas => format!("_Ops.shared_cell_cas(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcSimEnter => format!("_Ops.conc_sim_enter(_rt, {a0}, {a1})"),
+        RuntimeOp::ConcSimExit => format!("_Ops.conc_sim_exit(_rt, {a0})"),
+        RuntimeOp::ConcHostEnter => "_Ops.conc_host_enter(_rt)".to_owned(),
+        RuntimeOp::ConcHostExit => format!("_Ops.conc_host_exit(_rt, {a0})"),
+        RuntimeOp::ConcClockMs => "_Ops.conc_clock_ms(_rt)".to_owned(),
+        RuntimeOp::ConcClockNs => "_Ops.conc_clock_ns(_rt)".to_owned(),
+        RuntimeOp::ConcScopeEnter => "_Ops.conc_scope_enter(_rt)".to_owned(),
+        RuntimeOp::ConcScopeExit => format!("_Ops.conc_scope_exit(_rt, {a0})"),
+        RuntimeOp::ConcSpawn => format!("_Ops.conc_spawn(_rt, {a0}, {a1})"),
+        RuntimeOp::ConcSleepMs => format!("_Ops.conc_sleep_ms(_rt, {a0})"),
+        RuntimeOp::ConcYield => "_Ops.conc_yield(_rt)".to_owned(),
+        RuntimeOp::ConcJoin => format!("_Ops.conc_join(_rt, {a0})"),
+        RuntimeOp::ConcRace => format!("_Ops.conc_race(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcBlocking => format!("_Ops.conc_blocking(_rt, {a0})"),
+        RuntimeOp::RingSubmitRead
+        | RuntimeOp::RingSubmitWrite
+        | RuntimeOp::RingWait
+        | RuntimeOp::RingFinish
+        | RuntimeOp::RingCancel => {
+            format!("_rt.raise_panic('native-only std/ring op {op:?} is unsupported on py target')")
+        }
 
         RuntimeOp::CallFnHandler0
         | RuntimeOp::CallFnHandler1

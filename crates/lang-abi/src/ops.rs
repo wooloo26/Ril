@@ -167,6 +167,7 @@ macro_rules! define_runtime_ops {
                             | Self::HandlerPop
                             | Self::HandlerLeaveFn
                             | Self::TimeSleepMs
+                            | Self::ConcScopeExit
                     )
             }
 
@@ -539,6 +540,35 @@ define_runtime_ops! {
     ChanRecv => { sym: "lrt_chan_recv", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     ChanCloseTx => { sym: "lrt_chan_close_tx", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     ChanCloseRx => { sym: "lrt_chan_close_rx", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Lock-free RCU atomic snapshot cell (`std/sync::SharedCell`, `@gc` required)
+    SharedCellNew => { sym: "lrt_shared_cell_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: true, mem: ClobberAll, inline: None },
+    SharedCellLoad => { sym: "lrt_shared_cell_load", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SharedCellStore => { sym: "lrt_shared_cell_store", takes_rt: true, params: [I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    SharedCellCas => { sym: "lrt_shared_cell_cas", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Structured M:N fiber concurrency & deterministic virtual-time scheduler (`std/conc`)
+    ConcSimEnter => { sym: "lrt_conc_sim_enter", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcSimExit => { sym: "lrt_conc_sim_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcHostEnter => { sym: "lrt_conc_host_enter", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcHostExit => { sym: "lrt_conc_host_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcClockMs => { sym: "lrt_conc_clock_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcClockNs => { sym: "lrt_conc_clock_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcSleepMs => { sym: "lrt_conc_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcYield => { sym: "lrt_conc_yield", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcScopeEnter => { sym: "lrt_conc_scope_enter", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcScopeExit => { sym: "lrt_conc_scope_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcSpawn => { sym: "lrt_conc_spawn", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    ConcJoin => { sym: "lrt_conc_join", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+    ConcRace => { sym: "lrt_conc_race", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    ConcBlocking => { sym: "lrt_conc_blocking", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+
+    // Zero-copy asynchronous I/O ring (`std/ring`, `@no(gc)` & `@no(alloc)` compatible)
+    RingSubmitRead => { sym: "lrt_ring_submit_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    RingSubmitWrite => { sym: "lrt_ring_submit_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    RingWait => { sym: "lrt_ring_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+    RingFinish => { sym: "lrt_ring_finish", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    RingCancel => { sym: "lrt_ring_cancel", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
 }
 
 impl RuntimeOp {
@@ -664,6 +694,11 @@ impl RuntimeOp {
                 | Self::TimeNowMs
                 | Self::TimeNowNs
                 | Self::TimeSleepMs
+                | Self::RingSubmitRead
+                | Self::RingSubmitWrite
+                | Self::RingWait
+                | Self::RingFinish
+                | Self::RingCancel
                 | Self::FfiSameHandle
                 | Self::Panic
         )

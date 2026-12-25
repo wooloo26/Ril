@@ -665,3 +665,114 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "42:7:22:1:88:99:1");
 }
+
+#[test]
+fn py_e2e_conc_sim_host_race_scope_blocking_and_shared_cell() {
+    let source = r#"
+use std/conc
+use std/io
+use std/net
+use std/panic
+use std/sync
+use std/time
+
+type State = .{ var count: int, var trace: []int }
+
+fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
+    let _ = Sync::SharedCell::update(cell, \snap -> {
+        let next = derive(snap, d) {
+            d.count += 1
+            Array::push(mut d.trace, v)
+        }
+        (next, ())
+    })
+}
+
+fn main() @io -> () {
+    -- 1. `SharedCell` RCU `derive` update + panic rollback.
+    let cell = Sync::SharedCell::create(State.{ count: 10, trace: [] })
+    Sync::with_host(\-> {
+        let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
+    })
+    let rb = Panic::recover(\-> {
+        with Sync::fence = \-> ()
+        Sync::SharedCell::update(cell, \snap -> {
+            let _ = derive(snap, d) { d.count += 99 }
+            if snap.count >= 0 { panic("py_rcu_abort") }
+            (snap, 0)
+        })
+    })
+    let rb_ok = match rb { Err(_) -> 1; Ok(_) -> 0 }
+    let c_val = Sync::with_host(\-> Sync::SharedCell::load(cell).count)
+
+    -- 2. Deterministic `Conc::sim` + `Net::with_sim` + `Conc::race` + `defer` LIFO unwind.
+    let sim_res = {
+        with Sync::fence = \-> ()
+        let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
+        Conc::sim(2026, 0, \-> {
+            let cfg = Net::SimConfig::(.{ latency_ms: 500 })
+            Net::with_sim(cfg, \-> {
+                let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+                    Ok(x) -> x
+                    Err(e) -> panic(Net::err_message(e))
+                }
+                defer Net::Tcp::close_listener(l)
+                let addr = match Net::Tcp::local_addr(ref l) {
+                    Ok(a) -> a
+                    Err(e) -> panic(Net::err_message(e))
+                }
+                let w = Conc::race(
+                    \-> {
+                        defer log_ev(log, 1)
+                        defer log_ev(log, 2)
+                        match Net::tcp_connect(addr) {
+                            Ok(s) -> {
+                                defer Net::Tcp::close_stream(s)
+                                "ok"
+                            }
+                            Err(_) -> "err"
+                        }
+                    },
+                    \-> {
+                        Time::sleep_ms(100)
+                        77
+                    },
+                )
+                let wv = match w { Conc::Winner::Second(n) -> n; Conc::Winner::First(_) -> 0 }
+                let evs = Sync::SharedCell::load(log).trace
+                let e0 = evs?[0] ?? 0
+                let e1 = evs?[1] ?? 0
+                let t = Time::now_ms()
+                "{wv}:{t}:{e0},{e1}"
+            })
+        })
+    }
+
+    -- 3. `Conc::with_host` + `asyncio` `Conc::scope`/`spawn`/`join`/`race` + `to_thread` `Conc::blocking`.
+    let host_res = Conc::with_host(\-> {
+        Conc::scope(\mut s -> {
+            let t1 = Conc::spawn(mut s, \-> {
+                Conc::yield_now()
+                Time::sleep_ms(5)
+                20
+            })
+            let t2 = Conc::spawn(mut s, \-> Conc::blocking(\-> 22))
+            let sum = Conc::join(t1) + Conc::join(t2)
+            let rw = Conc::race(
+                \-> { Time::sleep_ms(200); "slow" },
+                \-> { Time::sleep_ms(5); "fast" },
+            )
+            let r_s = match rw { Conc::Winner::Second(x) -> x; Conc::Winner::First(x) -> x }
+            "{sum}:{r_s}"
+        })
+    })
+
+    Io::with_host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}"))
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "conc_py.ril")
+        .unwrap_or_else(|diags| panic!("py conc compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "15:1|77:100:2,1|42:fast");
+}

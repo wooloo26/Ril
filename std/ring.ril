@@ -1,0 +1,222 @@
+-- Standard Ring module: zero-copy asynchronous I/O (`linear IoOp`, `Ring::submit_read`,
+-- `Ring::submit_write`, `Ring::wait`, `Ring::finish`, `Ring::cancel_and_reclaim`), host
+-- kernel ring bridge (`Ring::with_host` using Linux `io_uring` with portable `poll` reactor
+-- fallback), and deterministic virtual ring simulation (`Ring::with_sim`).
+-- Compatible with `@no(gc)` and `@no(alloc)` (pre-allocated fixed op table & `Sys::Buffer<U8>`).
+
+use std/core
+use std/core::(Ctl, Err, I32, I64, None, Ok, Some, U8, U62, U64)
+use std/map
+use std/sys
+use std/time
+
+-- Flat zero-GC asynchronous I/O error enum.
+pub type IoErr {
+    Cancelled
+    Closed
+    WouldBlock
+    InvalidFd
+    InvalidInput
+    Unsupported
+    OsError(I32)
+}
+
+-- Must-consume linear handle owning an in-flight asynchronous DMA/I/O buffer operation.
+-- Borrow via `ref op` across `Ring::wait(ref op)` while `defer Ring::cancel_and_reclaim(op)`
+-- remains armed; synchronously consume via `Ring::finish(op)` to disarm `defer` and recover
+-- the linear `Sys::Buffer<U8>`.
+pub linear type IoOp(sub U64)
+
+-- Successful ring completion returning the byte count transferred and the reclaimed buffer.
+pub type Completion = .{ n |> U62, buf: Sys::Buffer<U8> }
+
+-- Failed ring completion returning the error and the reclaimed buffer (zero leak on error).
+pub type FailedOp = .{ err: IoErr, buf: Sys::Buffer<U8> }
+
+fn submit_read_raw(
+    ref fd: Sys::Io::Fd,
+    buf: Sys::Buffer<U8>,
+) @io @no(gc, alloc, panic, abort, diverge) -> |> U64
+
+fn submit_write_raw(
+    ref fd: Sys::Io::Fd,
+    buf: Sys::Buffer<U8>,
+) @io @no(gc, alloc, panic, abort, diverge) -> |> U64
+
+fn wait_raw(op_id |> U64) @io @no(gc, alloc, panic, abort, diverge) -> ()
+
+fn finish_raw(op_id |> U64)
+    @io @no(gc, alloc, panic, abort, diverge)
+    -> new (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
+
+fn cancel_raw(op_id |> U64) @io @no(gc, alloc, panic, abort, diverge) -> ()
+
+fn decode_io_err(rc |> I32) @no(gc, alloc, panic, abort, diverge) -> new IoErr {
+    match rc {
+        -1 -> IoErr::Cancelled
+        -2 -> IoErr::Closed
+        -3 -> IoErr::WouldBlock
+        -4 -> IoErr::InvalidFd
+        -5 -> IoErr::InvalidInput
+        -6 -> IoErr::Unsupported
+        _ -> {
+            let code = match {
+                in(rc, -2147483648..=-101) -> -(rc + 100)
+                in(rc, -100..=-1) -> -rc
+                _ -> 1
+            }
+            IoErr::OsError(code)
+        }
+    }
+}
+
+-- Asynchronous zero-copy I/O ring capability effect.
+pub eff Ring {
+    fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
+    fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
+    ctl wait(ref op: IoOp) -> ()
+    fn finish(op: IoOp) -> new !<Completion, FailedOp>
+    fn cancel_and_reclaim(op: IoOp) -> ()
+}
+
+-- Submits a zero-copy asynchronous read from `fd` into `buf`, transferring `buf` into `IoOp`.
+pub fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @Ring -> IoOp {
+    Ring::submit_read(ref fd, buf)
+}
+
+-- Submits a zero-copy asynchronous write of `buf` to `fd`, transferring `buf` into `IoOp`.
+pub fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @Ring -> IoOp {
+    Ring::submit_write(ref fd, buf)
+}
+
+-- Cooperatively waits for `op` to complete while keeping `defer Ring::cancel_and_reclaim(op)` armed.
+pub fn wait(ref op: IoOp) @Ring -> () {
+    Ring::wait(ref op)
+}
+
+-- Synchronously completes `op`, statically disarming `defer Ring::cancel_and_reclaim(op)` and
+-- returning `buf` together with either the byte count or an `IoErr`.
+pub fn finish(op: IoOp) @Ring -> new !<Completion, FailedOp> {
+    Ring::finish(op)
+}
+
+-- Cancels an in-flight operation, waits for kernel DMA release, and frees the owned buffer.
+pub fn cancel_and_reclaim(op: IoOp) @Ring -> () {
+    Ring::cancel_and_reclaim(op)
+}
+
+-- Runs `action` bridged to the OS asynchronous I/O ring (`io_uring` on Linux with portable
+-- non-blocking `poll` fallback). Compatible with `@no(gc)` and `@no(alloc)`.
+pub fn with_host<T, @E>(via action: fn() @Ring @E & -> infer T) @io @E -> infer T {
+    with {
+        Ring::submit_read = \ref fd, buf -> IoOp::(submit_read_raw(ref fd, buf))
+        Ring::submit_write = \ref fd, buf -> IoOp::(submit_write_raw(ref fd, buf))
+        ctl Ring::wait = \ref op, k -> {
+            wait_raw(op._)
+            k()
+        }
+        Ring::finish = \op -> {
+            let IoOp::(id) = op
+            let (rc, buf) = finish_raw(id)
+            if in(rc, 0..=4611686018427387903) {
+                Ok(Completion.{ n: rc, buf })
+            } else {
+                Err(FailedOp.{ err: decode_io_err(rc), buf })
+            }
+        }
+        Ring::cancel_and_reclaim = \op -> {
+            let IoOp::(id) = op
+            cancel_raw(id)
+        }
+        action()
+    }
+}
+
+-- Runs `action` against a deterministic virtual I/O ring simulator (scripted `payload` bytes
+-- + configurable `@Time::Sleep` `latency_ms`) with zero `@io`. Works cleanly with `Time::timeout`
+-- and `Conc::race` to test zero-leak cancellation and `defer Ring::cancel_and_reclaim(op)`.
+pub fn with_sim<T, @E>(
+    latency_ms |> U62 = 0,
+    payload: bytes = bytes"",
+    via action: fn() @Ring @E & -> infer T,
+) @Time::Sleep @E -> infer T {
+    let mut next_id = IdGen.{ cur: 1 }
+    let mut bufs: [U64: I64] = [:]
+    let mut counts: [U64: U62] = [:]
+    defer drain_sim_bufs(mut bufs)
+    with {
+        Ring::submit_read = ^mut \ref _fd, buf -> {
+            let id = alloc_op_id(mut next_id)
+            let mut b = buf
+            let blen = Core::len(ref b)
+            let plen = Core::len(payload)
+            let n = if plen < blen { plen } else { blen }
+            recur in(let i, 0..n) {
+                b[i] = payload[i]
+            }
+            let Sys::Buffer::(h) = b
+            bufs[id] = h
+            counts[id] = n
+            IoOp::(id)
+        }
+        Ring::submit_write = ^mut \ref _fd, buf -> {
+            let id = alloc_op_id(mut next_id)
+            let n = Core::len(ref buf)
+            let Sys::Buffer::(h) = buf
+            bufs[id] = h
+            counts[id] = n
+            IoOp::(id)
+        }
+        ctl Ring::wait = \ref _op, k -> {
+            defer Ctl::unwind(k)
+            if latency_ms > 0 {
+                Time::sleep_ms(latency_ms)
+            }
+            k()
+        }
+        Ring::finish = ^mut \op -> {
+            let IoOp::(id) = op
+            let n = counts?[id] ?? 0
+            let _ = Map::remove(mut counts, id)
+            match Map::remove(mut bufs, id) {
+                Some(h) -> Ok(Completion.{ n, buf: Sys::Buffer::(h) })
+                None -> {
+                    match Sys::Buf::alloc<U8>(0, 0) {
+                        Ok(fallback) -> Err(FailedOp.{ err: IoErr::Closed, buf: fallback })
+                        Err(_) -> Core::panic("ring sim zero-length fallback alloc failed")
+                    }
+                }
+            }
+        }
+        Ring::cancel_and_reclaim = ^mut \op -> {
+            let IoOp::(id) = op
+            let _ = Map::remove(mut counts, id)
+            if let Some(h) = Map::remove(mut bufs, id) {
+                Sys::Buf::free<U8>(Sys::Buffer::(h))
+            }
+        }
+        action()
+    }
+where
+    type IdGen = .{ var cur |> U64 }
+
+    fn alloc_op_id(mut g: IdGen) -> |> U64 {
+        let id = g.cur
+        if id < 18446744073709551615 {
+            g.cur = id + 1
+        }
+        id
+    }
+}
+
+fn drain_sim_bufs(mut m: [U64: I64]) -> () {
+    recur @diverge {
+        let Some(_, h) = Map::pop_entry(mut m) else {
+            return ()
+        }
+        if in(h, -9223372036854775808..=9223372036854775807) {
+            Sys::Buf::free<U8>(Sys::Buffer::(h))
+        }
+        recur()
+    }
+}

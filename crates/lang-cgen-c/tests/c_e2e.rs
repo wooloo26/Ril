@@ -3329,3 +3329,170 @@ pub fn bad_chan() @no(gc) -> int {
     }
     Ok(())
 }
+
+#[test]
+fn c_target_ring_host_zero_copy_file_io_and_no_gc_rejects_conc_and_shared_cell()
+-> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let test_file = dir.path().join("ring_c.bin");
+    let path_bytes = test_file.to_string_lossy().as_bytes().to_vec();
+    let mut fill_path = String::new();
+    for (i, &b) in path_bytes.iter().enumerate() {
+        fill_path.push_str(&format!("    path[{i}] = {b}\n"));
+    }
+    let path_len = path_bytes.len();
+    let source = format!(
+        r#"
+use @no(gc)
+
+use std/ring
+use std/sys
+
+fn make_path() @io -> Sys::Buffer<U8> {{
+    let mut path = Sys::Buf::alloc_or_exit<U8>({path_len}, 0)
+{fill_path}
+    path
+}}
+
+fn run_ring() @io -> |> I32 {{
+    let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
+    let w_ok = Ring::with_host<I32>(\-> {{
+        let path = make_path()
+        defer Sys::Buf::free(path)
+        match Sys::Io::open(ref path, flags, 420) {{
+            Ok(fd) -> {{
+                defer {{
+                    let _ = Sys::Io::close(fd)
+                }}
+                let mut wbuf = Sys::Buf::alloc_or_exit<U8>(5, 0)
+                wbuf[0] = 82
+                wbuf[1] = 73
+                wbuf[2] = 78
+                wbuf[3] = 71
+                wbuf[4] = 33
+                let op = Ring::submit_write(ref fd, wbuf)
+                defer Ring::cancel_and_reclaim(op)
+                Ring::wait(ref op)
+                match Ring::finish(op) {{
+                    Ok(.{{ n, buf }}) -> {{
+                        defer Sys::Buf::free(buf)
+                        if n == 5 {{ 1 }} else {{ 0 }}
+                    }}
+                    Err(.{{ buf, .. }}) -> {{
+                        Sys::Buf::free(buf)
+                        0
+                    }}
+                }}
+            }}
+            Err(_) -> 0
+        }}
+    }})
+    if w_ok != 1 {{
+        return 1
+    }}
+    Ring::with_host<I32>(\-> {{
+        let path = make_path()
+        defer Sys::Buf::free(path)
+        match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
+            Ok(fd) -> {{
+                defer {{
+                    let _ = Sys::Io::close(fd)
+                }}
+                let rbuf = Sys::Buf::alloc_or_exit<U8>(5, 0)
+                let op = Ring::submit_read(ref fd, rbuf)
+                defer Ring::cancel_and_reclaim(op)
+                Ring::wait(ref op)
+                match Ring::finish(op) {{
+                    Ok(.{{ n, buf }}) -> {{
+                        defer Sys::Buf::free(buf)
+                        if n == 5 {{
+                            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref buf, 0, 5)
+                            0
+                        }} else {{
+                            2
+                        }}
+                    }}
+                    Err(.{{ buf, .. }}) -> {{
+                        Sys::Buf::free(buf)
+                        3
+                    }}
+                }}
+            }}
+            Err(_) -> 4
+        }}
+    }})
+}}
+
+fn main() @io -> () {{
+    let rc = run_ring()
+    if rc != 0 {{
+        let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"E", 0, 1)
+    }}
+}}
+"#
+    );
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let c_bin = dir.path().join("ring_c_bin");
+    let c_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "ring_c".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(&pkg, &c_bin, None, &c_opts, None, &[], &[], false)
+        .map_err(|diags| format!("C Ring build failed: {diags:#?}"))?;
+    let c_out = Command::new(&c_bin)
+        .output()
+        .map_err(|e| format!("failed to run ring_c_bin: {e}"))?;
+    assert!(
+        c_out.status.success(),
+        "ring_c_bin failed: stderr={}",
+        String::from_utf8_lossy(&c_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&c_out.stdout), "RING!");
+
+    // `--target c` (`@no(gc)`) must statically reject `Sync::SharedCell` and `Conc::scope` (E0628).
+    for bad_src in [
+        r#"
+use @no(gc)
+use std/sync
+fn main() -> () {
+    let _ = Sync::SharedCell::create(1)
+}
+"#,
+        r#"
+use @no(gc)
+use std/conc
+fn main() @io -> () {
+    Conc::with_host(\-> {
+        Conc::scope(\mut s -> {
+            let t = Conc::spawn(mut s, \-> 1)
+            let _ = Conc::join(t)
+        })
+    })
+}
+"#,
+    ] {
+        let mut bad_pkg = VirtualPackage::new(Unit::Bin);
+        bad_pkg.target = CompileTarget::C;
+        bad_pkg.no = NoProfile::NOGC;
+        bad_pkg.insert(bad_pkg.entry.clone(), bad_src.as_bytes().to_vec());
+        let res = Compiler::default().check(&bad_pkg, lang_pkg::Stage::Access);
+        assert!(
+            res.result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+            "expected E0628 on --target c for:\n{bad_src}\ngot: {:#?}",
+            res.result.diagnostics
+        );
+    }
+    Ok(())
+}

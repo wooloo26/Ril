@@ -770,7 +770,15 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::MutexSet
                 | RuntimeOp::MutexFree
                 | RuntimeOp::ChanCloseTx
-                | RuntimeOp::ChanCloseRx => MirTy::Unit,
+                | RuntimeOp::ChanCloseRx
+                | RuntimeOp::SharedCellStore
+                | RuntimeOp::ConcSimExit
+                | RuntimeOp::ConcHostExit
+                | RuntimeOp::ConcScopeExit
+                | RuntimeOp::ConcSleepMs
+                | RuntimeOp::ConcYield
+                | RuntimeOp::RingWait
+                | RuntimeOp::RingCancel => MirTy::Unit,
                 RuntimeOp::ArenaTakeOom
                 | RuntimeOp::SysBufCopyFrom
                 | RuntimeOp::SysBufCopyWithin
@@ -778,7 +786,8 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysBufResize
                 | RuntimeOp::SysBufResizeF64
                 | RuntimeOp::AtomicCas
-                | RuntimeOp::MutexTryLock => MirTy::Bool,
+                | RuntimeOp::MutexTryLock
+                | RuntimeOp::SharedCellCas => MirTy::Bool,
                 RuntimeOp::AtomicLoad
                 | RuntimeOp::AtomicSwap
                 | RuntimeOp::AtomicFetchAdd
@@ -810,7 +819,18 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::MutexNew
                 | RuntimeOp::ChanNew
                 | RuntimeOp::ChanSend
-                | RuntimeOp::ChanRecv => MirTy::SmallInt,
+                | RuntimeOp::ChanRecv
+                | RuntimeOp::SharedCellNew
+                | RuntimeOp::ConcSimEnter
+                | RuntimeOp::ConcHostEnter
+                | RuntimeOp::ConcClockMs
+                | RuntimeOp::ConcClockNs
+                | RuntimeOp::ConcScopeEnter
+                | RuntimeOp::ConcSpawn
+                | RuntimeOp::ConcRace
+                | RuntimeOp::RingSubmitRead
+                | RuntimeOp::RingSubmitWrite
+                | RuntimeOp::RingFinish => MirTy::SmallInt,
                 _ => {
                     if op.meta().ret == AbiTy::F64 {
                         MirTy::RawF64

@@ -139,6 +139,115 @@ impl Builder<'_, '_> {
             self.runtime(RuntimeOp::ChanCloseRx, vec![rx]);
             return Ok(self.unit());
         }
+        if intrinsic == Some(Intrinsic::SharedCellCreate)
+            && let [init_arg] = args
+        {
+            let init = self.expr(init_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::SharedCellNew, vec![init]));
+        }
+        if intrinsic == Some(Intrinsic::SharedCellLoad)
+            && let [cell_arg] = args
+        {
+            let cell = self.expr(cell_arg.value)?;
+            return Ok(self.runtime(RuntimeOp::SharedCellLoad, vec![cell]));
+        }
+        if intrinsic == Some(Intrinsic::SharedCellStore)
+            && let [cell_arg, val_arg] = args
+        {
+            let cell = self.expr(cell_arg.value)?;
+            let val = self.expr(val_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::SharedCellStore, vec![cell, val]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::SharedCellCas)
+            && let [cell_arg, exp_arg, next_arg] = args
+        {
+            let cell = self.expr(cell_arg.value)?;
+            let exp = self.expr(exp_arg.value)?;
+            let next = self.expr(next_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::SharedCellCas, vec![cell, exp, next]));
+        }
+        if intrinsic == Some(Intrinsic::ConcSpawn)
+            && let [scope_arg, task_arg] = args
+        {
+            let scope_val = self.expr(scope_arg.value)?;
+            let slot0 = self.instruction(Instruction::RawU64(0));
+            let scope_id = self.runtime(RuntimeOp::RecordGet, vec![scope_val, slot0]);
+            let task_clo = self.expr(task_arg.value)?;
+            return Ok(self.runtime(RuntimeOp::ConcSpawn, vec![scope_id, task_clo]));
+        }
+        if intrinsic == Some(Intrinsic::ConcJoin)
+            && let [task_arg] = args
+        {
+            let tid = self.expr(task_arg.value)?;
+            return Ok(self.runtime(RuntimeOp::ConcJoin, vec![tid]));
+        }
+        if intrinsic == Some(Intrinsic::ConcRace)
+            && let [first_arg, second_arg] = args
+        {
+            let f_clo = self.expr(first_arg.value)?;
+            let s_clo = self.expr(second_arg.value)?;
+            let out_slot = self.instruction(Instruction::StackSretBuf(8));
+            let winner_idx = self.runtime(RuntimeOp::ConcRace, vec![f_clo, s_clo, out_slot]);
+            let win_val = self.runtime(RuntimeOp::OutBufRead, vec![out_slot]);
+            let zero = self.integer("0");
+            let is_first = self.instruction(Instruction::IntBinOp {
+                op: crate::IntBinOp::Eq,
+                left: winner_idx,
+                right: zero,
+            });
+            let first_blk = self.block(0);
+            let second_blk = self.block(0);
+            let join = self.block(1);
+            self.terminate(Terminator::Branch {
+                condition: is_first,
+                yes: first_blk,
+                no: second_blk,
+            });
+            self.current = Some(first_blk);
+            let v1 = self.tag("First", vec![win_val]);
+            self.terminate(Terminator::Jump(join, vec![v1]));
+            self.current = Some(second_blk);
+            let v2 = self.tag("Second", vec![win_val]);
+            self.terminate(Terminator::Jump(join, vec![v2]));
+            self.current = Some(join);
+            return Ok(self.result_param(join));
+        }
+        if intrinsic == Some(Intrinsic::ConcBlocking)
+            && let [work_arg] = args
+        {
+            let work_clo = self.expr(work_arg.value)?;
+            return Ok(self.runtime(RuntimeOp::ConcBlocking, vec![work_clo]));
+        }
+        if intrinsic == Some(Intrinsic::RingSubmitRead)
+            && let [fd_arg, buf_arg] = args
+        {
+            let fd = self.expr(fd_arg.value)?;
+            let buf = self.expr(buf_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::RingSubmitRead, vec![fd, buf]));
+        }
+        if intrinsic == Some(Intrinsic::RingSubmitWrite)
+            && let [fd_arg, buf_arg] = args
+        {
+            let fd = self.expr(fd_arg.value)?;
+            let buf = self.expr(buf_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::RingSubmitWrite, vec![fd, buf]));
+        }
+        if intrinsic == Some(Intrinsic::RingFinish)
+            && let [op_arg] = args
+        {
+            let op_id = self.expr(op_arg.value)?;
+            self.disarm_consumed_args(args);
+            let out_buf = self.instruction(Instruction::StackSretBuf(8));
+            let status = self.runtime(RuntimeOp::RingFinish, vec![op_id, out_buf]);
+            let buf_handle = self.runtime(RuntimeOp::OutBufRead, vec![out_buf]);
+            return Ok(self.build_tuple(vec![status, buf_handle]));
+        }
         if intrinsic == Some(Intrinsic::MetaDispatch)
             && let [value_arg, handler_arg] = args
         {

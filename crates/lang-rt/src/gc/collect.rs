@@ -328,6 +328,14 @@ impl GcRuntime {
     /// Generational Minor GC: scans only roots and `remembered_set` for young objects,
     /// promotes survivors in-place, and recycles empty 64 KiB nursery blocks in O(1).
     pub fn collect_minor(&mut self, additional: &[Value]) {
+        if self
+            .shared
+            .active_workers
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
+        {
+            return;
+        }
         if !self.draft_nodes.is_empty() {
             self.collect_major(additional);
             return;
@@ -358,7 +366,7 @@ impl GcRuntime {
                 }
             }
         }
-        // Keep GC objects stored inside active `Sync::Mutex` and `Sync::Channel` rooted.
+        // Keep GC objects stored inside active `Sync::Mutex`, `Sync::Channel`, and `Sync::SharedCell` rooted.
         // SAFETY: `visit_sync_roots` walks live sync structures under its registry lock.
         unsafe {
             lang_rt_nogc::visit_sync_roots(|raw| {
@@ -370,6 +378,15 @@ impl GcRuntime {
                 }
             });
         }
+        self.shared.visit_cell_roots(|v| {
+            if let Some(p) = v.as_ptr() {
+                // SAFETY: `v` is a live GC value stored in a `SharedCell`.
+                let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+                if (flags & FLAG_YOUNG) != 0 {
+                    pending.push(p);
+                }
+            }
+        });
         let frame_start = pending.len();
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {
@@ -460,6 +477,14 @@ impl GcRuntime {
     }
 
     pub(super) fn collect_major(&mut self, additional: &[Value]) {
+        if self
+            .shared
+            .active_workers
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
+        {
+            return;
+        }
         let start = self.stats_enabled.then(std::time::Instant::now);
 
         // Flip Major GC mark parity bit: every previously-live or newly-allocated object is now unmarked.
@@ -505,7 +530,7 @@ impl GcRuntime {
                 pending.push(p);
             }
         }
-        // Keep GC objects stored inside active `Sync::Mutex` and `Sync::Channel` rooted.
+        // Keep GC objects stored inside active `Sync::Mutex`, `Sync::Channel`, and `Sync::SharedCell` rooted.
         // SAFETY: `visit_sync_roots` walks live sync structures under its registry lock.
         unsafe {
             lang_rt_nogc::visit_sync_roots(|raw| {
@@ -514,6 +539,11 @@ impl GcRuntime {
                 }
             });
         }
+        self.shared.visit_cell_roots(|v| {
+            if let Some(p) = v.as_ptr() {
+                pending.push(p);
+            }
+        });
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {
             Self::push_stack_frames(suspended, &mut pending);
