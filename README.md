@@ -139,11 +139,21 @@ pub fn default_port() -> Port {
 
 ## Type-level and `meta` programming
 
-There are no macros, no trait boilerplate, and no separate language for type gymnastics. Even integer widths like `U8`, generic constraints, and associated-type extraction in the standard library are plain `type` definitions erased at runtime. The same `<T>` type values also drive compile-time branching (`meta match <T>`) and field reflection (`Meta::fields(<T>)`), which lets you write things like typed JSON decoders without macros.
+There are no macros, no trait boilerplate, and no separate language for type gymnastics. `meta fn` and `type` share one compile-time layer: `meta fn` computes compile-time values (constants, field lists, static checks), and `type` computes erased types, constraints, and associated types in the same Ril syntax, calling `meta fn` directly. Even integer widths like `U8` are plain `type` definitions, and runtime code enters this layer with `meta` expressions or `meta match <T>`.
 
 ```ril
--- Ranges, generic constraints, and associated types are all plain `type` code
-pub type Percent = 0..=100
+-- `meta fn` runs normal Ril at compile time
+pub meta fn has_field(fields: []Meta::Field, name: str) -> bool {
+    recur in(let f, fields) {
+        if f.key == name {
+            return true
+        }
+    }
+    false
+}
+
+-- `type` calls `meta fn` directly for zero-cost constraints and associated types
+pub type HasId = \T: .{ .. } -> has_field(Meta::fields(<T>), "id")
 
 pub type ContainerKey = \C -> match <C> {
     <[let Key: _]> -> <Key>
@@ -151,7 +161,7 @@ pub type ContainerKey = \C -> match <C> {
     _ -> Meta::compile_error("expected a map or Set")
 }
 
--- The same `<T>` drives compile-time specialization
+-- Runtime code enters the same static layer with `meta match <T>`
 pub fn describe<T>(x: T) -> str {
     meta match <T> {
         <int> -> "int:{x}"
