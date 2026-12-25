@@ -337,8 +337,14 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             emit_py_f64(f64::from_bits(*bits), &mut s);
             let _ = writeln!(out, "            _r{d} = {s}");
         }
-        Instruction::BoxF64(r) | Instruction::UnboxF64(r) | Instruction::BitcastF64ToU64(r) => {
+        Instruction::BoxF64(r) | Instruction::UnboxF64(r) => {
             let _ = writeln!(out, "            _r{d} = _r{}", r.0);
+        }
+        Instruction::BitcastF64ToU64(r) => {
+            let _ = writeln!(out, "            _r{d} = _f64_to_bits(_r{})", r.0);
+        }
+        Instruction::BitcastU64ToF64(r) => {
+            let _ = writeln!(out, "            _r{d} = _f64_from_bits(_r{})", r.0);
         }
         Instruction::FloatBinOp { op, left, right } => {
             let op_s = match op {
@@ -376,6 +382,60 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
         }
         Instruction::IntToF64(r) => {
             let _ = writeln!(out, "            _r{d} = float(_r{})", r.0);
+        }
+        Instruction::F32Const(bits) => {
+            let mut s = String::new();
+            emit_py_f64(f64::from(f32::from_bits(*bits)), &mut s);
+            let _ = writeln!(out, "            _r{d} = _f32({s})");
+        }
+        Instruction::BoxF32(r) | Instruction::UnboxF32(r) | Instruction::F32ToF64(r) => {
+            let _ = writeln!(out, "            _r{d} = _r{}", r.0);
+        }
+        Instruction::F64ToF32(r) => {
+            let _ = writeln!(out, "            _r{d} = _f32(_r{})", r.0);
+        }
+        Instruction::F32BinOp { op, left, right } => {
+            let op_s = match op {
+                FloatBinOp::Add => "+",
+                FloatBinOp::Sub => "-",
+                FloatBinOp::Mul => "*",
+                FloatBinOp::Div => "/",
+            };
+            let _ = writeln!(
+                out,
+                "            _r{d} = _f32(_r{} {op_s} _r{})",
+                left.0, right.0
+            );
+        }
+        Instruction::F32Cmp { op, left, right } => {
+            let expr = match op {
+                FloatCmpOp::Eq => format!("_f64_eq(_r{}, _r{})", left.0, right.0),
+                FloatCmpOp::Ne => format!("(not _f64_eq(_r{}, _r{}))", left.0, right.0),
+                FloatCmpOp::Lt => format!("(_r{} < _r{})", left.0, right.0),
+                FloatCmpOp::Le => format!("(_r{} <= _r{})", left.0, right.0),
+                FloatCmpOp::Gt => format!("(_r{} > _r{})", left.0, right.0),
+                FloatCmpOp::Ge => format!("(_r{} >= _r{})", left.0, right.0),
+            };
+            let _ = writeln!(out, "            _r{d} = {expr}");
+        }
+        Instruction::F32UnaryOp { op, value } => {
+            let expr = match op {
+                FloatUnaryOp::Neg => format!("(-_r{})", value.0),
+                FloatUnaryOp::Sqrt => format!("_f32(_f64_sqrt(_r{}))", value.0),
+                FloatUnaryOp::Floor => format!("_f32(_f64_floor(_r{}))", value.0),
+                FloatUnaryOp::Ceil => format!("_f32(_f64_ceil(_r{}))", value.0),
+                FloatUnaryOp::Trunc => format!("_f32(_f64_trunc(_r{}))", value.0),
+            };
+            let _ = writeln!(out, "            _r{d} = {expr}");
+        }
+        Instruction::IntToF32(r) => {
+            let _ = writeln!(out, "            _r{d} = _f32(float(_r{}))", r.0);
+        }
+        Instruction::BitcastF32ToU32(r) => {
+            let _ = writeln!(out, "            _r{d} = _f32_to_bits(_r{})", r.0);
+        }
+        Instruction::BitcastU32ToF32(r) => {
+            let _ = writeln!(out, "            _r{d} = _f32_from_bits(_r{})", r.0);
         }
         Instruction::Text(bytes) => {
             let text = std::str::from_utf8(bytes).unwrap_or("");
@@ -728,7 +788,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::BoxI64
         | RuntimeOp::UnboxI64 => a0,
         RuntimeOp::ToF64 | RuntimeOp::ToF64Raw => format!("float({a0})"),
+        RuntimeOp::ToF32 | RuntimeOp::ToF32Raw => format!("_f32(float({a0}))"),
         RuntimeOp::F64RemRaw => format!("_f64_rem({a0}, {a1})"),
+        RuntimeOp::F32RemRaw => format!("_f32(_f64_rem({a0}, {a1}))"),
 
         RuntimeOp::IntAdd => format!("({a0} + {a1})"),
         RuntimeOp::IntSub => format!("({a0} - {a1})"),
@@ -783,6 +845,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
 
         RuntimeOp::Trunc => format!("_Ops.trunc(_rt, {a0})"),
         RuntimeOp::ParseF64 => format!("_parse_f64({a0})"),
+        RuntimeOp::ParseF32 => format!("_parse_f32({a0})"),
         RuntimeOp::ParseIntRadix => format!("_Ops.parse_int_radix(_rt, {a0}, {a1})"),
         RuntimeOp::FormatIntRadix => format!("_Ops.format_int_radix(_rt, {a0}, {a1})"),
         RuntimeOp::MathFloor => format!("_f64_floor({a0})"),
@@ -797,6 +860,14 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::MathCos | RuntimeOp::MathCosRaw => format!("math.cos({a0})"),
         RuntimeOp::MathTan | RuntimeOp::MathTanRaw => format!("math.tan({a0})"),
         RuntimeOp::MathAtan2 | RuntimeOp::MathAtan2Raw => format!("math.atan2({a0}, {a1})"),
+        RuntimeOp::MathRoundF32Raw => format!("_f32(_math_round({a0}))"),
+        RuntimeOp::MathPowF32Raw => format!("_f32(math.pow({a0}, {a1}))"),
+        RuntimeOp::MathExpF32Raw => format!("_f32(math.exp({a0}))"),
+        RuntimeOp::MathLnF32Raw => format!("_f32(math.log({a0}))"),
+        RuntimeOp::MathSinF32Raw => format!("_f32(math.sin({a0}))"),
+        RuntimeOp::MathCosF32Raw => format!("_f32(math.cos({a0}))"),
+        RuntimeOp::MathTanF32Raw => format!("_f32(math.tan({a0}))"),
+        RuntimeOp::MathAtan2F32Raw => format!("_f32(math.atan2({a0}, {a1}))"),
 
         RuntimeOp::Panic => format!("_Ops.panic(_rt, {a0})"),
         RuntimeOp::PanicTake => "_Ops.panic_take(_rt)".to_owned(),

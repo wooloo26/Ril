@@ -59,10 +59,11 @@ pub type KwSemanticRole {
     Keyword
 }
 
--- All 6 built-in primitive type keywords in Ril v0.1.0.
+-- All 7 built-in primitive type keywords in Ril v0.1.0.
 pub type Prim {
     Bool
     Int
+    F32
     F64
     Str
     Bytes
@@ -267,6 +268,7 @@ pub fn prim_parse(word: str) -> new ?Prim {
     match word {
         "bool" -> Some(Prim::Bool)
         "int" -> Some(Prim::Int)
+        "f32" -> Some(Prim::F32)
         "f64" -> Some(Prim::F64)
         "str" -> Some(Prim::Str)
         "bytes" -> Some(Prim::Bytes)
@@ -280,6 +282,7 @@ pub fn prim_as_str(prim: Prim) -> str {
     match prim {
         Prim::Bool -> "bool"
         Prim::Int -> "int"
+        Prim::F32 -> "f32"
         Prim::F64 -> "f64"
         Prim::Str -> "str"
         Prim::Bytes -> "bytes"

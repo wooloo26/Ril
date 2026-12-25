@@ -71,7 +71,13 @@ pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
             }
             let _ = write!(out, ", safeJsNumber: {safe_js_number} }}");
         }
-        FfiSchema::F64 {
+        FfiSchema::F32 {
+            finite,
+            non_nan,
+            min,
+            max,
+        }
+        | FfiSchema::F64 {
             finite,
             non_nan,
             min,
@@ -304,7 +310,7 @@ pub(crate) fn schema_to_ts(schema: &FfiSchema, mode: FfiMode, for_return: bool) 
                 "bigint".to_owned()
             }
         }
-        FfiSchema::F64 { .. } => "number".to_owned(),
+        FfiSchema::F32 { .. } | FfiSchema::F64 { .. } => "number".to_owned(),
         FfiSchema::Str => "string".to_owned(),
         FfiSchema::Bytes => {
             if for_return {

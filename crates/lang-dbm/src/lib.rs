@@ -30,7 +30,7 @@ pub trait RootId: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug {}
 impl<T: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug> RootId for T {}
 
 pub use euf::{EufId, EufTable, EufTerm};
-pub use float_domain::FloatFacts;
+pub use float_domain::{FloatFacts, FloatWidth};
 pub use graph::{Dbm, ForallFact, preds_entail};
 pub use linexpr::LinExpr;
 pub use path::{PathStep, Place, ProofPlace};
@@ -192,6 +192,34 @@ mod tests {
         let nz = Atom::KeyConst(KeyConst::F64((-0.0f64).to_bits()));
         assert!(!dbm.atom_distinct_key(&pz, &nz));
         assert!(dbm.atom_same_key(&pz, &nz));
+
+        let pz32 = Atom::KeyConst(KeyConst::F32(0.0f32.to_bits()));
+        let nz32 = Atom::KeyConst(KeyConst::F32((-0.0f32).to_bits()));
+        assert!(!dbm.atom_distinct_key(&pz32, &nz32));
+        assert!(dbm.atom_same_key(&pz32, &nz32));
+    }
+
+    #[test]
+    fn f32_float_width_exact_int_overflow_and_narrow() {
+        // 2^24 is exact in f32; 2^24 + 1 rounds outward and stays finite.
+        let exact =
+            FloatFacts::from_int_range_with(FloatWidth::F32, Some(16_777_216), Some(16_777_216));
+        assert!(exact.finite);
+        assert_eq!(exact.lo, Some((16_777_216.0, true)));
+        assert_eq!(exact.hi, Some((16_777_216.0, true)));
+
+        // 2.0e38 + 2.0e38 overflows f32::MAX (~3.4e38) so F32 loses finiteness, while F64 keeps it.
+        let big = FloatFacts::from_const_f32(2.0e38f32);
+        let sum_f32 = big.add_with(FloatWidth::F32, &big);
+        let sum_f64 = big.add_with(FloatWidth::F64, &big);
+        assert!(!sum_f32.finite);
+        assert!(sum_f64.finite);
+
+        // Narrowing an f64 outside f32::MAX loses finiteness.
+        let huge_f64 = FloatFacts::from_const(1.0e39);
+        assert!(huge_f64.finite);
+        let narrowed = huge_f64.narrow_to_f32();
+        assert!(!narrowed.finite);
     }
 
     #[test]

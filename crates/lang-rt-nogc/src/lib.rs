@@ -16,7 +16,7 @@ use os::{alloc, dealloc, realloc_mem};
 
 #[cfg(feature = "c-abi")]
 use lang_abi::heap::{
-    PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U16, PACKED_U32, PACKED_U64,
+    PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U16, PACKED_U32, PACKED_U64,
     packed_elem_size,
 };
 use lang_abi::{
@@ -27,6 +27,7 @@ use lang_abi::{
     },
     value::{
         SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS,
+        tag_f32, untag_f32,
     },
 };
 
@@ -249,7 +250,7 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_size_val: u64, elem_kind_va
     }
     let raw_size = untag_small_int(elem_size_val).unwrap_or(8);
     let raw_kind = untag_small_int(elem_kind_val).unwrap_or(0);
-    if raw_size <= 0 || !(0..=5).contains(&raw_kind) {
+    if raw_size <= 0 || !(0..=6).contains(&raw_kind) {
         return tag_small_int(0);
     }
     let elem_size = raw_size as u32;
@@ -311,7 +312,11 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_size_val: u64, elem_kind_va
                     }
                 }
                 4 => {
-                    let raw = untag_small_int(init).unwrap_or(0) as u32;
+                    let raw = if elem_kind == 6 {
+                        untag_f32(init)
+                    } else {
+                        untag_small_int(init).unwrap_or(0) as u32
+                    };
                     let dst = data_ptr.cast::<u32>();
                     for i in 0..len {
                         dst.add(i).write(raw);
@@ -426,6 +431,9 @@ pub fn sys_buf_get(handle: u64, idx_val: u64) -> u64 {
             }
             4 => {
                 let raw = hdr.ptr.cast::<u32>().add(i).read();
+                if hdr.elem_kind == 6 {
+                    return tag_f32(raw);
+                }
                 let n = if hdr.elem_kind == 1 {
                     i64::from(raw as i32)
                 } else {
@@ -470,7 +478,11 @@ pub fn sys_buf_set(handle: u64, idx_val: u64, val: u64) -> u64 {
                         hdr.ptr.cast::<u16>().add(i).write(raw);
                     }
                     4 => {
-                        let raw = untag_small_int(val).unwrap_or(0) as u32;
+                        let raw = if hdr.elem_kind == 6 {
+                            untag_f32(val)
+                        } else {
+                            untag_small_int(val).unwrap_or(0) as u32
+                        };
                         hdr.ptr.cast::<u32>().add(i).write(raw);
                     }
                     _ => {
@@ -686,7 +698,11 @@ pub fn sys_buf_fill(handle: u64, val: u64) -> u64 {
                     }
                 }
                 4 => {
-                    let raw = untag_small_int(val).unwrap_or(0) as u32;
+                    let raw = if hdr.elem_kind == 6 {
+                        untag_f32(val)
+                    } else {
+                        untag_small_int(val).unwrap_or(0) as u32
+                    };
                     let dst = hdr.ptr.cast::<u32>();
                     for i in 0..hdr.len {
                         dst.add(i).write(raw);
@@ -804,6 +820,11 @@ pub fn sys_buf_equal(a_handle: u64, b_handle: u64) -> u64 {
             let sb = core::slice::from_raw_parts(b.ptr.cast::<f64>(), b.len);
             return if sa == sb { TAG_TRUE } else { TAG_FALSE };
         }
+        if a.elem_kind == 6 {
+            let sa = core::slice::from_raw_parts(a.ptr.cast::<f32>(), a.len);
+            let sb = core::slice::from_raw_parts(b.ptr.cast::<f32>(), b.len);
+            return if sa == sb { TAG_TRUE } else { TAG_FALSE };
+        }
         let bytes = a.len * a.elem_size as usize;
         let sa = core::slice::from_raw_parts(a.ptr, bytes);
         let sb = core::slice::from_raw_parts(b.ptr, bytes);
@@ -883,7 +904,11 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
                         }
                     }
                     4 => {
-                        let raw = untag_small_int(fill).unwrap_or(0) as u32;
+                        let raw = if hdr.elem_kind == 6 {
+                            untag_f32(fill)
+                        } else {
+                            untag_small_int(fill).unwrap_or(0) as u32
+                        };
                         let dst = new_ptr.cast::<u32>();
                         for i in old_len..new_len {
                             dst.add(i).write(raw);
@@ -2477,6 +2502,7 @@ pub mod c_abi {
                 PACKED_I16 => tag_small_int(i64::from(vec.ptr.cast::<i16>().add(idx).read())),
                 PACKED_U32 => tag_small_int(i64::from(vec.ptr.cast::<u32>().add(idx).read())),
                 PACKED_I32 => tag_small_int(i64::from(vec.ptr.cast::<i32>().add(idx).read())),
+                PACKED_F32 => tag_f32(vec.ptr.cast::<u32>().add(idx).read()),
                 PACKED_I64 => tag_small_int(vec.ptr.cast::<i64>().add(idx).read()),
                 _ => tag_small_int(vec.ptr.cast::<u64>().add(idx).read() as i64),
             }
@@ -2484,6 +2510,11 @@ pub mod c_abi {
     }
 
     unsafe fn packed_write_tagged(vec: &NogcRawVec<u8>, idx: usize, val: u64) {
+        if vec.header.aux == PACKED_F32 {
+            // SAFETY: `idx < vec.len` and `vec.ptr` is 8-byte aligned.
+            unsafe { vec.ptr.cast::<u32>().add(idx).write(untag_f32(val)) };
+            return;
+        }
         let raw = untag_small_int(val).unwrap_or(0);
         // SAFETY: `idx < vec.len` and `vec.ptr` is 8-byte aligned.
         unsafe {
@@ -2950,7 +2981,7 @@ pub mod c_abi {
                             core::slice::from_raw_parts_mut(vec.ptr.cast::<u16>(), vec.len)
                                 .swap(i, j);
                         }
-                        PACKED_U32 | PACKED_I32 => {
+                        PACKED_U32 | PACKED_I32 | PACKED_F32 => {
                             core::slice::from_raw_parts_mut(vec.ptr.cast::<u32>(), vec.len)
                                 .swap(i, j);
                         }
@@ -3000,7 +3031,7 @@ pub mod c_abi {
                                 core::slice::from_raw_parts_mut(vec.ptr.cast::<u16>(), vec.len)
                                     .reverse();
                             }
-                            PACKED_U32 | PACKED_I32 => {
+                            PACKED_U32 | PACKED_I32 | PACKED_F32 => {
                                 core::slice::from_raw_parts_mut(vec.ptr.cast::<u32>(), vec.len)
                                     .reverse();
                             }
@@ -3072,6 +3103,10 @@ pub mod c_abi {
                             PACKED_I32 => os::heapsort_by(
                                 core::slice::from_raw_parts_mut(vec.ptr.cast::<i32>(), vec.len),
                                 Ord::cmp,
+                            ),
+                            PACKED_F32 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<f32>(), vec.len),
+                                f32::total_cmp,
                             ),
                             PACKED_I64 => os::heapsort_by(
                                 core::slice::from_raw_parts_mut(vec.ptr.cast::<i64>(), vec.len),
@@ -3658,6 +3693,21 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_f32_rem_raw(_rt: *mut NogcRuntime, a: f32, b: f32) -> f32 {
+        a % b
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_to_f32_raw(_rt: *mut NogcRuntime, val: u64) -> f32 {
+        untag_small_int(val).unwrap_or(0) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_to_f32(_rt: *mut NogcRuntime, val: u64) -> u64 {
+        tag_f32((untag_small_int(val).unwrap_or(0) as f32).to_bits())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_round_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
         os::math_round(a)
     }
@@ -3695,6 +3745,46 @@ pub mod c_abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn lrt_math_atan2_raw(_rt: *mut NogcRuntime, y: f64, x: f64) -> f64 {
         os::math_atan2(y, x)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_round_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+        os::math_round(f64::from(a)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_pow_f32_raw(_rt: *mut NogcRuntime, a: f32, b: f32) -> f32 {
+        os::math_pow(f64::from(a), f64::from(b)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_exp_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+        os::math_exp(f64::from(a)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_ln_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+        os::math_ln(f64::from(a)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_sin_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+        os::math_sin(f64::from(a)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_cos_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+        os::math_cos(f64::from(a)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_tan_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+        os::math_tan(f64::from(a)) as f32
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_math_atan2_f32_raw(_rt: *mut NogcRuntime, y: f32, x: f32) -> f32 {
+        os::math_atan2(f64::from(y), f64::from(x)) as f32
     }
 
     #[unsafe(no_mangle)]

@@ -559,11 +559,12 @@ impl<R: RootId> EufTable<R> {
     }
 
     /// Checks whether two key atoms are guaranteed distinct purely by syntactic constant value
-    /// (excluding `F64` because `-0.0 == +0.0` and `NaN != NaN`).
+    /// (excluding `F32`/`F64` because `-0.0 == +0.0` and `NaN != NaN`).
     pub fn distinct_const_keys(a: &Atom<R>, b: &Atom<R>) -> bool {
         match (a, b) {
             (Atom::KeyConst(ka), Atom::KeyConst(kb)) => match (ka, kb) {
-                (KeyConst::F64(_), _) | (_, KeyConst::F64(_)) => false,
+                (KeyConst::F32(_) | KeyConst::F64(_), _)
+                | (_, KeyConst::F32(_) | KeyConst::F64(_)) => false,
                 _ => ka != kb,
             },
             _ => false,

@@ -478,8 +478,20 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             emit_js_f64(f64::from_bits(*bits), &mut s);
             w.line(&format!("        $r{d} = {s};"));
         }
-        Instruction::BoxF64(r) | Instruction::UnboxF64(r) | Instruction::BitcastF64ToU64(r) => {
+        Instruction::BoxF64(r) | Instruction::UnboxF64(r) => {
             w.line(&format!("        $r{d} = $r{};", r.0));
+        }
+        Instruction::BitcastF64ToU64(r) => {
+            w.line(&format!(
+                "        $r{d} = (new BigUint64Array(new Float64Array([$r{}]).buffer))[0];",
+                r.0
+            ));
+        }
+        Instruction::BitcastU64ToF64(r) => {
+            w.line(&format!(
+                "        $r{d} = (new Float64Array(new BigUint64Array([BigInt.asUintN(64, $r{})]).buffer))[0];",
+                r.0
+            ));
         }
         Instruction::FloatBinOp { op, left, right } => {
             let op_s = match op {
@@ -519,6 +531,68 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
         }
         Instruction::IntToF64(r) => {
             w.line(&format!("        $r{d} = Number($r{});", r.0));
+        }
+        Instruction::F32Const(bits) => {
+            let mut s = String::new();
+            emit_js_f64(f64::from(f32::from_bits(*bits)), &mut s);
+            w.line(&format!("        $r{d} = Math.fround({s});"));
+        }
+        Instruction::BoxF32(r) | Instruction::UnboxF32(r) | Instruction::F32ToF64(r) => {
+            w.line(&format!("        $r{d} = $r{};", r.0));
+        }
+        Instruction::F64ToF32(r) => {
+            w.line(&format!("        $r{d} = Math.fround($r{});", r.0));
+        }
+        Instruction::F32BinOp { op, left, right } => {
+            let op_s = match op {
+                FloatBinOp::Add => "+",
+                FloatBinOp::Sub => "-",
+                FloatBinOp::Mul => "*",
+                FloatBinOp::Div => "/",
+            };
+            w.line(&format!(
+                "        $r{d} = Math.fround($r{} {op_s} $r{});",
+                left.0, right.0
+            ));
+        }
+        Instruction::F32Cmp { op, left, right } => {
+            let op_s = match op {
+                FloatCmpOp::Eq => "===",
+                FloatCmpOp::Ne => "!==",
+                FloatCmpOp::Lt => "<",
+                FloatCmpOp::Le => "<=",
+                FloatCmpOp::Gt => ">",
+                FloatCmpOp::Ge => ">=",
+            };
+            w.line(&format!(
+                "        $r{d} = ($r{} {op_s} $r{});",
+                left.0, right.0
+            ));
+        }
+        Instruction::F32UnaryOp { op, value } => {
+            let expr = match op {
+                FloatUnaryOp::Neg => format!("(-$r{})", value.0),
+                FloatUnaryOp::Sqrt => format!("Math.fround(Math.sqrt($r{}))", value.0),
+                FloatUnaryOp::Floor => format!("Math.fround(Math.floor($r{}))", value.0),
+                FloatUnaryOp::Ceil => format!("Math.fround(Math.ceil($r{}))", value.0),
+                FloatUnaryOp::Trunc => format!("Math.fround(Math.trunc($r{}))", value.0),
+            };
+            w.line(&format!("        $r{d} = {expr};"));
+        }
+        Instruction::IntToF32(r) => {
+            w.line(&format!("        $r{d} = Math.fround(Number($r{}));", r.0));
+        }
+        Instruction::BitcastF32ToU32(r) => {
+            w.line(&format!(
+                "        $r{d} = BigInt((new Uint32Array(new Float32Array([$r{}]).buffer))[0]);",
+                r.0
+            ));
+        }
+        Instruction::BitcastU32ToF32(r) => {
+            w.line(&format!(
+                "        $r{d} = (new Float32Array(new Uint32Array([Number($r{}) >>> 0]).buffer))[0];",
+                r.0
+            ));
         }
         Instruction::Text(bytes) => {
             let text = std::str::from_utf8(bytes).unwrap_or("");
@@ -913,7 +987,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::BoxI64
         | RuntimeOp::UnboxI64 => a0,
         RuntimeOp::ToF64 | RuntimeOp::ToF64Raw => format!("Number({a0})"),
+        RuntimeOp::ToF32 | RuntimeOp::ToF32Raw => format!("Math.fround(Number({a0}))"),
         RuntimeOp::F64RemRaw => format!("({a0} % {a1})"),
+        RuntimeOp::F32RemRaw => format!("Math.fround({a0} % {a1})"),
 
         // Arithmetic, bitwise, comparison
         RuntimeOp::IntAdd => format!("({a0} + {a1})"),
@@ -973,6 +1049,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         // Numeric & Math
         RuntimeOp::Trunc => format!("$ops.trunc($rt, {a0})"),
         RuntimeOp::ParseF64 => format!("$parseF64({a0})"),
+        RuntimeOp::ParseF32 => format!(
+            "((__p) => (__p && __p.tag === 1 && Number.isFinite(Math.fround(__p.value))) ? {{ tag: 1, value: Math.fround(__p.value) }} : {{ tag: 0 }})($parseF64({a0}))"
+        ),
         RuntimeOp::ParseIntRadix => format!("$ops.parseIntRadix($rt, {a0}, {a1})"),
         RuntimeOp::FormatIntRadix => format!("$ops.formatIntRadix($rt, {a0}, {a1})"),
         RuntimeOp::MathFloor => format!("Math.floor({a0})"),
@@ -987,6 +1066,14 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::MathCos | RuntimeOp::MathCosRaw => format!("Math.cos({a0})"),
         RuntimeOp::MathTan | RuntimeOp::MathTanRaw => format!("Math.tan({a0})"),
         RuntimeOp::MathAtan2 | RuntimeOp::MathAtan2Raw => format!("Math.atan2({a0}, {a1})"),
+        RuntimeOp::MathRoundF32Raw => format!("Math.fround($mathRound({a0}))"),
+        RuntimeOp::MathPowF32Raw => format!("Math.fround(Math.pow({a0}, {a1}))"),
+        RuntimeOp::MathExpF32Raw => format!("Math.fround(Math.exp({a0}))"),
+        RuntimeOp::MathLnF32Raw => format!("Math.fround(Math.log({a0}))"),
+        RuntimeOp::MathSinF32Raw => format!("Math.fround(Math.sin({a0}))"),
+        RuntimeOp::MathCosF32Raw => format!("Math.fround(Math.cos({a0}))"),
+        RuntimeOp::MathTanF32Raw => format!("Math.fround(Math.tan({a0}))"),
+        RuntimeOp::MathAtan2F32Raw => format!("Math.fround(Math.atan2({a0}, {a1}))"),
 
         // Panic, strings, bytes
         RuntimeOp::Panic => format!("$ops.panic($rt, {a0})"),

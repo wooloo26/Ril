@@ -293,9 +293,20 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                 | Instruction::FloatConst(_)
                 | Instruction::UnboxF64(_)
                 | Instruction::BitcastF64ToU64(_)
+                | Instruction::BitcastU64ToF64(_)
                 | Instruction::FloatBinOp { .. }
                 | Instruction::FloatUnaryOp { .. }
-                | Instruction::IntToF64(_) => {
+                | Instruction::IntToF64(_)
+                | Instruction::F32Const(_)
+                | Instruction::BoxF32(_)
+                | Instruction::UnboxF32(_)
+                | Instruction::F32BinOp { .. }
+                | Instruction::F32UnaryOp { .. }
+                | Instruction::IntToF32(_)
+                | Instruction::F32ToF64(_)
+                | Instruction::F64ToF32(_)
+                | Instruction::BitcastF32ToU32(_)
+                | Instruction::BitcastU32ToF32(_) => {
                     if function
                         .reg_types
                         .get(dst.0)
@@ -424,6 +435,8 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                 }
                 Instruction::FloatConst(_)
                 | Instruction::UnboxF64(_)
+                | Instruction::BitcastU64ToF64(_)
+                | Instruction::F32ToF64(_)
                 | Instruction::FloatBinOp { .. }
                 | Instruction::FloatUnaryOp { .. }
                 | Instruction::IntToF64(_)
@@ -434,14 +447,53 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                         format!("float instruction dst {:?} must be MirTy::RawF64", dst),
                     ));
                 }
+                Instruction::F32Const(_)
+                | Instruction::UnboxF32(_)
+                | Instruction::F32BinOp { .. }
+                | Instruction::F32UnaryOp { .. }
+                | Instruction::IntToF32(_)
+                | Instruction::F64ToF32(_)
+                | Instruction::BitcastU32ToF32(_)
+                    if function.reg_types.get(dst.0).copied() != Some(MirTy::RawF32) =>
+                {
+                    return Err(err(
+                        function,
+                        format!("f32 instruction dst {:?} must be MirTy::RawF32", dst),
+                    ));
+                }
                 Instruction::BoxF64(r)
                 | Instruction::BitcastF64ToU64(r)
+                | Instruction::F64ToF32(r)
                 | Instruction::FloatUnaryOp { value: r, .. }
                     if !is_raw_f64(*r) =>
                 {
                     return Err(err(
                         function,
                         format!("float op operand {:?} must be MirTy::RawF64", r),
+                    ));
+                }
+                Instruction::BoxF32(r)
+                | Instruction::F32ToF64(r)
+                | Instruction::BitcastF32ToU32(r)
+                | Instruction::F32UnaryOp { value: r, .. }
+                    if function.reg_types.get(r.0).copied() != Some(MirTy::RawF32) =>
+                {
+                    return Err(err(
+                        function,
+                        format!("f32 op operand {:?} must be MirTy::RawF32", r),
+                    ));
+                }
+                Instruction::F32BinOp { left, right, .. }
+                | Instruction::F32Cmp { left, right, .. }
+                    if function.reg_types.get(left.0).copied() != Some(MirTy::RawF32)
+                        || function.reg_types.get(right.0).copied() != Some(MirTy::RawF32) =>
+                {
+                    return Err(err(
+                        function,
+                        format!(
+                            "f32 binary operands {:?}, {:?} must be MirTy::RawF32",
+                            left, right
+                        ),
                     ));
                 }
                 Instruction::FloatBinOp { left, right, .. }
@@ -477,28 +529,36 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                     }
                     for (&arg, &expected_ty) in arguments.iter().zip(meta.params) {
                         let expect_f64 = expected_ty == AbiTy::F64;
-                        if is_raw_f64(arg) != expect_f64 {
+                        let expect_f32 = expected_ty == AbiTy::F32;
+                        let actual_f32 =
+                            function.reg_types.get(arg.0).copied() == Some(MirTy::RawF32);
+                        if is_raw_f64(arg) != expect_f64 || actual_f32 != expect_f32 {
                             return Err(err(
                                 function,
                                 format!(
-                                    "runtime call {} arg {:?} RawF64={} mismatches ABI {:?}",
+                                    "runtime call {} arg {:?} RawF64={} RawF32={} mismatches ABI {:?}",
                                     meta.symbol,
                                     arg,
                                     is_raw_f64(arg),
+                                    actual_f32,
                                     expected_ty
                                 ),
                             ));
                         }
                     }
                     let expect_ret_f64 = meta.ret == AbiTy::F64;
-                    if is_raw_f64(*dst) != expect_ret_f64 {
+                    let expect_ret_f32 = meta.ret == AbiTy::F32;
+                    let actual_ret_f32 =
+                        function.reg_types.get(dst.0).copied() == Some(MirTy::RawF32);
+                    if is_raw_f64(*dst) != expect_ret_f64 || actual_ret_f32 != expect_ret_f32 {
                         return Err(err(
                             function,
                             format!(
-                                "runtime call {} result {:?} RawF64={} mismatches ABI {:?}",
+                                "runtime call {} result {:?} RawF64={} RawF32={} mismatches ABI {:?}",
                                 meta.symbol,
                                 dst,
                                 is_raw_f64(*dst),
+                                actual_ret_f32,
                                 meta.ret
                             ),
                         ));

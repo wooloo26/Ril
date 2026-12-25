@@ -7,8 +7,8 @@ use super::{BLOCK_SIZE, FIRST_USABLE_OFFSET};
 use crate::map::{RtMap, RtStr};
 
 pub(crate) use lang_abi::heap::{
-    FLAG_NON_GC, KIND_PACKED_ARRAY, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U8,
-    PACKED_U16, PACKED_U32, packed_elem_size,
+    FLAG_NON_GC, KIND_PACKED_ARRAY, PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64,
+    PACKED_U8, PACKED_U16, PACKED_U32, packed_elem_size,
 };
 pub(crate) use lang_abi::value::{TAG_ERR, TAG_NONE, TAG_OK, TAG_SET, TAG_SOME};
 pub use lang_abi::{
@@ -51,6 +51,20 @@ impl Value {
             Self::TRUE => Some(true),
             Self::FALSE => Some(false),
             _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn from_f32(value: f32) -> Self {
+        Self(lang_abi::value::tag_f32(value.to_bits()))
+    }
+
+    #[inline]
+    pub fn as_f32(self) -> Option<f32> {
+        if lang_abi::value::is_f32_value(self.0) {
+            Some(f32::from_bits(lang_abi::value::untag_f32(self.0)))
+        } else {
+            None
         }
     }
 
@@ -374,8 +388,54 @@ impl GcPackedArray {
         v
     }
 
+    #[inline]
+    pub fn get_f32(&self, idx: usize) -> Option<f32> {
+        if idx >= self.len || self.ptr.is_null() || self.header.aux != PACKED_F32 {
+            return None;
+        }
+        // SAFETY: `idx < self.len`, `ptr` is 8-byte aligned and sized for `len` `f32`s.
+        unsafe { Some(f32::from_bits(self.ptr.cast::<u32>().add(idx).read())) }
+    }
+
+    #[inline]
+    pub fn set_f32(&mut self, idx: usize, v: f32) -> bool {
+        if idx >= self.len || self.ptr.is_null() || self.header.aux != PACKED_F32 {
+            return false;
+        }
+        // SAFETY: `idx < self.len`, `ptr` is 8-byte aligned.
+        unsafe {
+            self.ptr.cast::<u32>().add(idx).write(v.to_bits());
+        }
+        true
+    }
+
+    #[inline]
+    pub fn push_f32(&mut self, v: f32) {
+        self.reserve_one();
+        let idx = self.len;
+        self.len += 1;
+        let _ = self.set_f32(idx, v);
+    }
+
+    #[inline]
+    pub fn pop_f32(&mut self) -> Option<f32> {
+        if self.len == 0 || self.header.aux != PACKED_F32 {
+            return None;
+        }
+        let v = self.get_f32(self.len - 1);
+        self.len -= 1;
+        v
+    }
+
     pub fn swap(&mut self, i: usize, j: usize) {
         if i >= self.len || j >= self.len || i == j {
+            return;
+        }
+        if self.header.aux == PACKED_F32 {
+            if let (Some(a), Some(b)) = (self.get_f32(i), self.get_f32(j)) {
+                let _ = self.set_f32(i, b);
+                let _ = self.set_f32(j, a);
+            }
             return;
         }
         let Some(a) = self.get_i128(i) else {
@@ -401,7 +461,7 @@ impl GcPackedArray {
                 PACKED_U16 | PACKED_I16 => {
                     std::slice::from_raw_parts_mut(self.ptr.cast::<u16>(), self.len).reverse();
                 }
-                PACKED_U32 | PACKED_I32 => {
+                PACKED_U32 | PACKED_I32 | PACKED_F32 => {
                     std::slice::from_raw_parts_mut(self.ptr.cast::<u32>(), self.len).reverse();
                 }
                 _ => {
@@ -437,6 +497,21 @@ impl GcPackedArray {
                 PACKED_I32 => {
                     std::slice::from_raw_parts_mut(self.ptr.cast::<i32>(), self.len)
                         .sort_unstable();
+                }
+                PACKED_F32 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<f32>(), self.len).sort_by(
+                        |a, b| {
+                            a.partial_cmp(b).unwrap_or_else(|| {
+                                if a.is_nan() && b.is_nan() {
+                                    std::cmp::Ordering::Equal
+                                } else if a.is_nan() {
+                                    std::cmp::Ordering::Greater
+                                } else {
+                                    std::cmp::Ordering::Less
+                                }
+                            })
+                        },
+                    );
                 }
                 PACKED_I64 => {
                     std::slice::from_raw_parts_mut(self.ptr.cast::<i64>(), self.len)

@@ -566,7 +566,7 @@ impl Checker<'_> {
                 let is_float = lo.into_iter().chain(hi).any(|b| {
                     self.types
                         .get(&self.ast(def_file).expr(b).span)
-                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                        .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                 });
                 let lo_val = match lo {
                     Some(e) => Some(Box::new(self.eval_guard_arg(
@@ -607,7 +607,7 @@ impl Checker<'_> {
                 let is_float = (*start).into_iter().chain(*end).any(|b| {
                     self.types
                         .get(&ast.expr(b).span)
-                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                        .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                 });
                 let lo = match start {
                     Some(e) => Some(Box::new(self.eval_guard_arg(
@@ -689,6 +689,9 @@ impl Checker<'_> {
                 let inner = self.eval_guard_arg(def_file, ProofAstArg::Expr(*value), mapping)?;
                 match inner {
                     ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
+                    ProofArgVal::KeyConst(KeyConst::F32(bits)) => Some(ProofArgVal::KeyConst(
+                        KeyConst::F32((-f32::from_bits(bits)).to_bits()),
+                    )),
                     ProofArgVal::KeyConst(KeyConst::F64(bits)) => Some(ProofArgVal::KeyConst(
                         KeyConst::F64((-f64::from_bits(bits)).to_bits()),
                     )),
@@ -831,6 +834,7 @@ enum GuardArgMap<'a> {
 fn value_to_proof_arg_val(val: &Value) -> Option<ProofArgVal> {
     match val {
         Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+        Value::F32(bits) => Some(ProofArgVal::KeyConst(KeyConst::F32(*bits))),
         Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
         Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),

@@ -359,7 +359,7 @@ fn render_safe_subject_type(
             }
             if matches!(
                 seg.name.value.as_str(),
-                "int" | "f64" | "bool" | "str" | "bytes" | "never"
+                "int" | "f32" | "f64" | "bool" | "str" | "bytes" | "never"
             ) {
                 return Some(seg.name.value.clone());
             }

@@ -177,6 +177,7 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.integer(&negated))
             }
             TirExpr::Unary { op, value: val_id } => {
+                let is_f32 = self.is_f32_expr(*val_id);
                 let is_f64 = self.is_f64_expr(*val_id);
                 let val_bounds = self.expr_int_bounds_of(*val_id);
                 let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
@@ -192,6 +193,14 @@ impl<'a> Builder<'_, 'a> {
                 match op {
                     TirUnaryOp::Propagate => self.propagate(value),
                     TirUnaryOp::Not => Ok(self.instruction(Instruction::BoolNot(value))),
+                    TirUnaryOp::Neg if is_f32 => {
+                        let raw = self.instruction(Instruction::UnboxF32(value));
+                        let neg = self.instruction(Instruction::F32UnaryOp {
+                            op: FloatUnaryOp::Neg,
+                            value: raw,
+                        });
+                        Ok(self.instruction(Instruction::BoxF32(neg)))
+                    }
                     TirUnaryOp::Neg if is_f64 => {
                         let raw = self.instruction(Instruction::UnboxF64(value));
                         let neg = self.instruction(Instruction::FloatUnaryOp {
@@ -1140,6 +1149,10 @@ impl<'a> Builder<'_, 'a> {
             Value::Unit => self.unit(),
             Value::Bool(value) => self.boolean(*value),
             Value::Int(value) => self.integer(&value.to_string()),
+            Value::F32(bits) => {
+                let raw = self.instruction(Instruction::F32Const(*bits));
+                self.instruction(Instruction::BoxF32(raw))
+            }
             Value::F64(bits) => {
                 let raw = self.instruction(Instruction::FloatConst(*bits));
                 self.instruction(Instruction::BoxF64(raw))
@@ -1378,8 +1391,12 @@ impl<'a> Builder<'_, 'a> {
             MirTy::Unit
                 | MirTy::Bool
                 | MirTy::SmallInt
+                | MirTy::F32
+                | MirTy::RawF32
                 | MirTy::RawF64
                 | MirTy::RawU64
+                | MirTy::IntU64
+                | MirTy::IntI64
                 | MirTy::RawFnPtr
                 | MirTy::Never
         )

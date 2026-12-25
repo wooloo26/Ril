@@ -98,15 +98,15 @@ impl Checker<'_> {
             ProofArgVal::Expr(e) => self
                 .types
                 .get(&self.ast(env.ctx.file).expr(*e).span)
-                .is_some_and(|t| t.erased_base() == Ty::F64),
+                .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64)),
             ProofArgVal::Place(p) => {
                 p.path.is_empty()
                     && self
                         .bindings
                         .get(&p.root)
-                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                        .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
             }
-            ProofArgVal::KeyConst(KeyConst::F64(_)) => true,
+            ProofArgVal::KeyConst(KeyConst::F32(_) | KeyConst::F64(_)) => true,
             _ => false,
         }
     }
@@ -193,7 +193,7 @@ impl Checker<'_> {
                         || start.into_iter().chain(end).any(|b| {
                             self.types
                                 .get(&self.ast(env.ctx.file).expr(b).span)
-                                .is_some_and(|t| t.erased_base() == Ty::F64)
+                                .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                         });
                     let lo_tf = start.map(|lo_e| {
                         let slot = extended.len();
@@ -476,7 +476,7 @@ impl Checker<'_> {
                         self.normalize(&ty).erased_base()
                     });
                     let is_bool = param_base == Some(Ty::Bool);
-                    let is_f64 = param_base == Some(Ty::F64);
+                    let is_f64 = matches!(param_base, Some(Ty::F32 | Ty::F64));
                     let bound_local = match arg {
                         TfLocal::Place(p) if is_bool => TfLocal::Pred(ProofPred::Bool {
                             atom: ProofAtom::Val(p.clone()),
@@ -892,7 +892,7 @@ impl Checker<'_> {
                         self.normalize(&ty).erased_base()
                     });
                     let is_bool = param_base == Some(Ty::Bool);
-                    let is_f64 = param_base == Some(Ty::F64);
+                    let is_f64 = matches!(param_base, Some(Ty::F32 | Ty::F64));
                     if is_bool {
                         locals.insert(
                             id,

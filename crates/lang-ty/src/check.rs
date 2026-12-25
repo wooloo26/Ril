@@ -1097,6 +1097,7 @@ impl<'a> Checker<'a> {
             Ty::Unit
             | Ty::Bool
             | Ty::Int
+            | Ty::F32
             | Ty::F64
             | Ty::Str
             | Ty::Bytes
@@ -1334,6 +1335,7 @@ impl<'a> Checker<'a> {
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
             Ty::Unit | Ty::Never => Some(Some((0, 1))),
             Ty::Bool => Some(Some((1, 1))),
+            Ty::F32 => Some(Some((4, 4))),
             Ty::F64 => Some(Some((8, 8))),
             Ty::Literal(lit) => match lit {
                 crate::Value::Bool(_) => Some(Some((1, 1))),
@@ -1857,6 +1859,7 @@ impl<'a> Checker<'a> {
         match norm {
             Ty::Bool
             | Ty::Int
+            | Ty::F32
             | Ty::F64
             | Ty::Str
             | Ty::Bytes

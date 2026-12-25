@@ -68,7 +68,37 @@ crate::__define_runtime_functions! {
             0.0
         }
     }
+    fn lrt_to_f32_raw(rt, value: Value) -> f32 {
+        if let Some(number) = rt.gc.integer(value) {
+            number.to_f32().unwrap_or_else(|| {
+                if number.is_negative() {
+                    f32::NEG_INFINITY
+                } else {
+                    f32::INFINITY
+                }
+            })
+        } else {
+            rt.raise("expected int");
+            0.0
+        }
+    }
+    fn lrt_to_f32(rt, value: Value) -> Value {
+        if let Some(number) = rt.gc.integer(value) {
+            let f = number.to_f32().unwrap_or_else(|| {
+                if number.is_negative() {
+                    f32::NEG_INFINITY
+                } else {
+                    f32::INFINITY
+                }
+            });
+            Value::from_f32(f)
+        } else {
+            rt.raise("expected int");
+            Value::UNIT
+        }
+    }
     fn lrt_f64_rem_raw(_rt, a: f64, b: f64) -> f64 { a % b }
+    fn lrt_f32_rem_raw(_rt, a: f32, b: f32) -> f32 { a % b }
     fn lrt_string(rt, data: *const u8, len: usize) -> Value {
         // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
         let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
@@ -143,6 +173,18 @@ crate::__define_runtime_functions! {
         let item = parsed.map(|v| rt.gc.alloc_f64(v.to_bits()));
         text::option(&mut rt.gc, item)
     }
+    fn lrt_parse_f32(rt, text: Value) -> Value {
+        let parsed = match borrow_str(rt, text) {
+            Some(s) => {
+                (!s.is_empty() && !s.as_bytes().iter().any(u8::is_ascii_whitespace))
+                    .then(|| s.parse::<f32>().ok().filter(|v| v.is_finite()))
+                    .flatten()
+            }
+            _ => return rt.checked(Err("Numeric::parse_f32 requires str")),
+        };
+        let item = parsed.map(Value::from_f32);
+        text::option(&mut rt.gc, item)
+    }
     fn lrt_parse_int_radix(rt, text: Value, radix: Value) -> Value {
         let Some(r) = rt.gc.integer(radix).and_then(|v| v.to_u32()) else {
             return rt.checked(Err("Numeric::parse_int_radix invalid radix"));
@@ -196,6 +238,14 @@ crate::__define_runtime_functions! {
     fn lrt_math_cos_raw(_rt, value: f64) -> f64 { value.cos() }
     fn lrt_math_tan_raw(_rt, value: f64) -> f64 { value.tan() }
     fn lrt_math_atan2_raw(_rt, y: f64, x: f64) -> f64 { y.atan2(x) }
+    fn lrt_math_round_f32_raw(_rt, value: f32) -> f32 { value.round() }
+    fn lrt_math_pow_f32_raw(_rt, a: f32, b: f32) -> f32 { a.powf(b) }
+    fn lrt_math_exp_f32_raw(_rt, value: f32) -> f32 { value.exp() }
+    fn lrt_math_ln_f32_raw(_rt, value: f32) -> f32 { value.ln() }
+    fn lrt_math_sin_f32_raw(_rt, value: f32) -> f32 { value.sin() }
+    fn lrt_math_cos_f32_raw(_rt, value: f32) -> f32 { value.cos() }
+    fn lrt_math_tan_f32_raw(_rt, value: f32) -> f32 { value.tan() }
+    fn lrt_math_atan2_f32_raw(_rt, y: f32, x: f32) -> f32 { y.atan2(x) }
     fn lrt_print(rt, value: Value) -> Value { print(rt, value) }
     fn lrt_panic(rt, message: Value) -> Value {
         let text = read_text(rt, message).unwrap_or_else(|message| message.into());

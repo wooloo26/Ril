@@ -136,6 +136,36 @@ impl Checker<'_> {
                     }
                     Ok(Value::Bool(true))
                 }
+                Value::F32(v_bits) => {
+                    let v = f32::from_bits(v_bits);
+                    if v.is_nan() {
+                        return Ok(Value::Bool(false));
+                    }
+                    if let Some(lo) = start {
+                        match self.evaluate(env, slots, *lo, fuel)? {
+                            Value::F32(a_bits) => {
+                                if !matches!(
+                                    v.partial_cmp(&f32::from_bits(a_bits)),
+                                    Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                                ) {
+                                    return Ok(Value::Bool(false));
+                                }
+                            }
+                            _ => return Err(defect(span, "expected f32 range bound")),
+                        }
+                    }
+                    if let Some(hi) = end {
+                        match self.evaluate(env, slots, *hi, fuel)? {
+                            Value::F32(b_bits) => {
+                                let b = f32::from_bits(b_bits);
+                                let ok = if *inclusive { v <= b } else { v < b };
+                                return Ok(Value::Bool(ok));
+                            }
+                            _ => return Err(defect(span, "expected f32 range bound")),
+                        }
+                    }
+                    Ok(Value::Bool(true))
+                }
                 Value::F64(v_bits) => {
                     let v = f64::from_bits(v_bits);
                     if v.is_nan() {

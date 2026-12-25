@@ -329,7 +329,7 @@ impl Checker<'_> {
     ) -> bool {
         let immutable = |m: &Member| m.mode == crate::MemberMode::PLAIN;
         match self.normalize(ty) {
-            Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
             Ty::Array(member) => immutable(&member) && self.eligible_key(env, &member.ty, seen),
             Ty::Map(key, member) => {
                 immutable(&member)

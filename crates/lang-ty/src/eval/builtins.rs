@@ -207,6 +207,32 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                 .flatten();
             Ok(option(parsed.map(|v| Value::F64(v.to_bits()))))
         }
+        (NumericParseF32, [Value::Str(text)]) => {
+            let parsed = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
+                .then(|| text.parse::<f32>().ok().filter(|v| v.is_finite()))
+                .flatten();
+            Ok(option(parsed.map(|v| Value::F32(v.to_bits()))))
+        }
+        (NumericF32ToF64, [Value::F32(bits)]) => {
+            Ok(Value::F64(f64::from(f32::from_bits(*bits)).to_bits()))
+        }
+        (NumericF64ToF32, [Value::F64(bits)]) => {
+            Ok(Value::F32((f64::from_bits(*bits) as f32).to_bits()))
+        }
+        (NumericF32ToBits, [Value::F32(bits)]) => Ok(Value::Int(BigInt::from(*bits))),
+        (NumericF32FromBits, [Value::Int(n)]) => {
+            let Some(bits) = n.to_u32() else {
+                return Some(Err(defect(span, "Numeric::f32_from_bits requires U32")));
+            };
+            Ok(Value::F32(bits))
+        }
+        (NumericF64ToBits, [Value::F64(bits)]) => Ok(Value::Int(BigInt::from(*bits))),
+        (NumericF64FromBits, [Value::Int(n)]) => {
+            let Some(bits) = n.to_u64() else {
+                return Some(Err(defect(span, "Numeric::f64_from_bits requires U64")));
+            };
+            Ok(Value::F64(bits))
+        }
         (NumericParseIntRadix, [Value::Str(text), Value::Int(radix)]) => {
             let Some(r) = radix.to_u32().filter(|r| (2..=36).contains(r)) else {
                 return Some(Err(defect(
@@ -264,6 +290,28 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathTan, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).tan().to_bits())),
         (MathAtan2, [Value::F64(y), Value::F64(x)]) => Ok(Value::F64(
             f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
+        )),
+        (MathFloorF32, [Value::F32(bits)]) => {
+            Ok(Value::F32(f32::from_bits(*bits).floor().to_bits()))
+        }
+        (MathCeilF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ceil().to_bits())),
+        (MathRoundF32, [Value::F32(bits)]) => {
+            Ok(Value::F32(f32::from_bits(*bits).round().to_bits()))
+        }
+        (MathTruncF32, [Value::F32(bits)]) => {
+            Ok(Value::F32(f32::from_bits(*bits).trunc().to_bits()))
+        }
+        (MathSqrtF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sqrt().to_bits())),
+        (MathPowF32, [Value::F32(a), Value::F32(b)]) => Ok(Value::F32(
+            f32::from_bits(*a).powf(f32::from_bits(*b)).to_bits(),
+        )),
+        (MathExpF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).exp().to_bits())),
+        (MathLnF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ln().to_bits())),
+        (MathSinF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sin().to_bits())),
+        (MathCosF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).cos().to_bits())),
+        (MathTanF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).tan().to_bits())),
+        (MathAtan2F32, [Value::F32(y), Value::F32(x)]) => Ok(Value::F32(
+            f32::from_bits(*y).atan2(f32::from_bits(*x)).to_bits(),
         )),
         (SysClzU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
@@ -388,6 +436,13 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | BytesToHex
             | BytesFromHex
             | NumericParseF64
+            | NumericParseF32
+            | NumericF32ToF64
+            | NumericF64ToF32
+            | NumericF32ToBits
+            | NumericF32FromBits
+            | NumericF64ToBits
+            | NumericF64FromBits
             | NumericParseIntRadix
             | NumericFormatIntRadix
             | MathFloor
@@ -402,6 +457,18 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | MathCos
             | MathTan
             | MathAtan2
+            | MathFloorF32
+            | MathCeilF32
+            | MathRoundF32
+            | MathTruncF32
+            | MathSqrtF32
+            | MathPowF32
+            | MathExpF32
+            | MathLnF32
+            | MathSinF32
+            | MathCosF32
+            | MathTanF32
+            | MathAtan2F32
             | SysClzU64
             | SysCtzU64
             | SysPopcountU64
@@ -487,9 +554,13 @@ impl Checker<'_> {
                     Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
                         return Err(Signal::Dependent(span));
                     }
-                    Ty::Bool | Ty::Int | Ty::F64 | Ty::Str | Ty::Bytes | Ty::Literal(_) => {
-                        "Primitive"
-                    }
+                    Ty::Bool
+                    | Ty::Int
+                    | Ty::F32
+                    | Ty::F64
+                    | Ty::Str
+                    | Ty::Bytes
+                    | Ty::Literal(_) => "Primitive",
                     Ty::Unit => "Unit",
                     Ty::Never => "Never",
                     Ty::Record(..) => "Record",
@@ -613,6 +684,18 @@ impl Checker<'_> {
                             f64::NEG_INFINITY
                         } else {
                             f64::INFINITY
+                        }
+                    })
+                    .to_bits(),
+            )),
+            (NumericToF32, [Value::Int(value)]) => Ok(Value::F32(
+                value
+                    .to_f32()
+                    .unwrap_or_else(|| {
+                        if value.is_negative() {
+                            f32::NEG_INFINITY
+                        } else {
+                            f32::INFINITY
                         }
                     })
                     .to_bits(),

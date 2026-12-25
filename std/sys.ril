@@ -174,13 +174,13 @@ pub sub Buf {
             match <T> {
                 <U8> | <I8> -> 1
                 <U16> | <I16> -> 2
-                <U32> | <I32> -> 4
+                <U32> | <I32> | <f32> -> 4
                 _ -> 8
             }
         }
     }
 
-    meta fn elem_kind<T>() -> |> 0..=5 {
+    meta fn elem_kind<T>() -> |> 0..=6 {
         if flat_record_field_count<T>() > 0 {
             3
         } else {
@@ -189,6 +189,7 @@ pub sub Buf {
                 <f64> -> 2
                 <U64> -> 4
                 <I64> -> 5
+                <f32> -> 6
                 _ -> 0
             }
         }
@@ -366,6 +367,14 @@ pub sub Layout {
                         val
                     }
                     Super::Endian::write_u64_le(mut dst, off, u)
+                }
+            <f32> ->
+                if 4 <= total && off <= total - 4 {
+                    Super::Endian::write_f32_le(mut dst, off, val)
+                }
+            <f64> ->
+                if 8 <= total && off <= total - 8 {
+                    Super::Endian::write_f64_le(mut dst, off, val)
                 }
             <_::(.{ .. })> -> {
                 let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
@@ -728,6 +737,7 @@ pub sub Bits {
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Endian {
     use std/core::(ByteSeq, Len, MutByteSeq, U16, U32, U64)
+    use std/numeric
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
     pub fn read_u16_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 2)) -> |> U16 {
@@ -817,6 +827,46 @@ pub sub Endian {
         buf[off + 5] = (val >> 40) & 0xFF
         buf[off + 6] = (val >> 48) & 0xFF
         buf[off + 7] = (val >> 56) & 0xFF
+    }
+
+    -- Reads a big-endian IEEE-754 `f32` at `buf[off..off + 4]`.
+    pub fn read_f32_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> f32 {
+        Numeric::f32_from_bits(read_u32_be(buf, off))
+    }
+
+    -- Reads a little-endian IEEE-754 `f32` at `buf[off..off + 4]`.
+    pub fn read_f32_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> f32 {
+        Numeric::f32_from_bits(read_u32_le(buf, off))
+    }
+
+    -- Reads a big-endian IEEE-754 `f64` at `buf[off..off + 8]`.
+    pub fn read_f64_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> f64 {
+        Numeric::f64_from_bits(read_u64_be(buf, off))
+    }
+
+    -- Reads a little-endian IEEE-754 `f64` at `buf[off..off + 8]`.
+    pub fn read_f64_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> f64 {
+        Numeric::f64_from_bits(read_u64_le(buf, off))
+    }
+
+    -- Writes a big-endian IEEE-754 `f32` into `buf[off..off + 4]`.
+    pub fn write_f32_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val: f32) -> () {
+        write_u32_be(mut buf, off, Numeric::f32_to_bits(val))
+    }
+
+    -- Writes a little-endian IEEE-754 `f32` into `buf[off..off + 4]`.
+    pub fn write_f32_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val: f32) -> () {
+        write_u32_le(mut buf, off, Numeric::f32_to_bits(val))
+    }
+
+    -- Writes a big-endian IEEE-754 `f64` into `buf[off..off + 8]`.
+    pub fn write_f64_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val: f64) -> () {
+        write_u64_be(mut buf, off, Numeric::f64_to_bits(val))
+    }
+
+    -- Writes a little-endian IEEE-754 `f64` into `buf[off..off + 8]`.
+    pub fn write_f64_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val: f64) -> () {
+        write_u64_le(mut buf, off, Numeric::f64_to_bits(val))
     }
 }
 

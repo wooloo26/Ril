@@ -104,7 +104,7 @@ impl TypedProgram {
 
     fn is_immediate_nogc_scalar_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> bool {
         match ty {
-            Ty::Bool | Ty::Unit | Ty::Never | Ty::F64 => true,
+            Ty::Bool | Ty::Unit | Ty::Never | Ty::F32 | Ty::F64 => true,
             Ty::Literal(Value::Bool(_)) => true,
             Ty::Literal(Value::Int(n)) => {
                 num_traits::ToPrimitive::to_i128(n).is_some_and(|v| fits_machine_int64(v, v))

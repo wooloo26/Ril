@@ -25,6 +25,7 @@ impl fmt::Display for Display<'_> {
             Ty::Unit => f.write_str("()"),
             Ty::Bool => f.write_str("bool"),
             Ty::Int => f.write_str("int"),
+            Ty::F32 => f.write_str("f32"),
             Ty::F64 => f.write_str("f64"),
             Ty::Str => f.write_str("str"),
             Ty::Bytes => f.write_str("bytes"),

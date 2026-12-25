@@ -11,6 +11,8 @@ pub enum AbiTy {
     I64,
     /// Unboxed IEEE-754 binary64 (`f64`).
     F64,
+    /// Unboxed IEEE-754 binary32 (`f32`).
+    F32,
     /// 32-bit signed integer (`i32`, used by `lrt_finish`).
     I32,
     /// Void (`()`).
@@ -195,7 +197,9 @@ define_runtime_ops! {
     BoxI64 => { sym: "lrt_box_i64", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None },
     UnboxI64 => { sym: "lrt_unbox_i64", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     ToF64Raw => { sym: "lrt_to_f64_raw", takes_rt: true, params: [I64], ret: F64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ToF32Raw => { sym: "lrt_to_f32_raw", takes_rt: true, params: [I64], ret: F32, nounwind: false, may_alloc: false, mem: Pure, inline: None },
     F64RemRaw => { sym: "lrt_f64_rem_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    F32RemRaw => { sym: "lrt_f32_rem_raw", takes_rt: true, params: [F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     MathRoundRaw => { sym: "lrt_math_round_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     MathPowRaw => { sym: "lrt_math_pow_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     MathExpRaw => { sym: "lrt_math_exp_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
@@ -204,6 +208,14 @@ define_runtime_ops! {
     MathCosRaw => { sym: "lrt_math_cos_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     MathTanRaw => { sym: "lrt_math_tan_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     MathAtan2Raw => { sym: "lrt_math_atan2_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathRoundF32Raw => { sym: "lrt_math_round_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathPowF32Raw => { sym: "lrt_math_pow_f32_raw", takes_rt: true, params: [F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathExpF32Raw => { sym: "lrt_math_exp_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathLnF32Raw => { sym: "lrt_math_ln_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathSinF32Raw => { sym: "lrt_math_sin_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathCosF32Raw => { sym: "lrt_math_cos_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathTanF32Raw => { sym: "lrt_math_tan_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    MathAtan2F32Raw => { sym: "lrt_math_atan2_f32_raw", takes_rt: true, params: [F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     StringLit => { sym: "lrt_string", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     BytesLit => { sym: "lrt_bytes", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     StaticString => { sym: "lrt_static_string", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
@@ -261,8 +273,10 @@ define_runtime_ops! {
 
     // Numeric & Math
     ToF64 => { sym: "lrt_to_f64", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
+    ToF32 => { sym: "lrt_to_f32", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
     Trunc => { sym: "lrt_trunc", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     ParseF64 => { sym: "lrt_parse_f64", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
+    ParseF32 => { sym: "lrt_parse_f32", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     ParseIntRadix => { sym: "lrt_parse_int_radix", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     FormatIntRadix => { sym: "lrt_format_int_radix", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     MathFloor => { sym: "lrt_math_floor", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },

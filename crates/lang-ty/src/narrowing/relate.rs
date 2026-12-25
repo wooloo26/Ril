@@ -163,7 +163,7 @@ impl Checker<'_> {
             let span = ast.expr(e).span;
             self.types
                 .get(&span)
-                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
+                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
                 || matches!(
                     &ast.expr(e).value,
                     Expr::Literal(lit) if matches!(crate::literal(lit), Ok(Value::F64(_)))
@@ -648,7 +648,7 @@ impl Checker<'_> {
             let span = ast.expr(e).span;
             self.types
                 .get(&span)
-                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
+                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
                 || matches!(
                     &ast.expr(e).value,
                     Expr::Literal(lit) if matches!(crate::literal(lit), Ok(Value::F64(_)))
@@ -663,6 +663,9 @@ impl Checker<'_> {
                 matches!(
                     self.key_expr_to_atom(dctx, dbm, e),
                     Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                ) || matches!(
+                    self.key_expr_to_atom(dctx, dbm, e),
+                    Some(Atom::KeyConst(KeyConst::F32(bits))) if f32::from_bits(bits) == 0.0
                 )
             };
             let self_sub_place = |e: ExprId| -> Option<Place> {
@@ -710,13 +713,25 @@ impl Checker<'_> {
         // On `truth == false`, IEEE-754 `<`/`<=`/`>`/`>=` can be false either because
         // one operand is NaN OR because the flipped ordering holds:
         // emit the 100%-sound clause `(!NonNaN(a) || !NonNaN(b) || flipped_cmp(a, b))`.
+        let extract_float_const = |atom: Option<Atom>| -> Option<(f64, Atom)> {
+            match atom? {
+                Atom::KeyConst(KeyConst::F64(bits)) => {
+                    Some((f64::from_bits(bits), Atom::KeyConst(KeyConst::F64(bits))))
+                }
+                Atom::KeyConst(KeyConst::F32(bits)) => Some((
+                    f32::from_bits(bits) as f64,
+                    Atom::KeyConst(KeyConst::F32(bits)),
+                )),
+                _ => None,
+            }
+        };
         if !truth {
             if op == "==" {
                 // `!(x == 0.0)` when `x` is already known `NonNaN` proves `NonZero`.
                 if let Some(lp) = self.resolve_place_in(dctx.file, left)
-                    && let Some(Atom::KeyConst(KeyConst::F64(bits))) =
-                        self.key_expr_to_atom(dctx, dbm, right)
-                    && f64::from_bits(bits) == 0.0
+                    && let Some((v, _)) =
+                        extract_float_const(self.key_expr_to_atom(dctx, dbm, right))
+                    && v == 0.0
                     && dbm.entails_float_bound(
                         &Atom::Val(lp.clone()),
                         FloatConstraint::NonNaN,
@@ -737,11 +752,11 @@ impl Checker<'_> {
                     if let Some(p) = self.resolve_place_in(dctx.file, e) {
                         return Some(Atom::Val(p));
                     }
-                    if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
-                        self.key_expr_to_atom(dctx, dbm, e)
-                        && !f64::from_bits(bits).is_nan()
+                    if let Some((v, atom)) =
+                        extract_float_const(self.key_expr_to_atom(dctx, dbm, e))
+                        && !v.is_nan()
                     {
-                        return Some(Atom::KeyConst(KeyConst::F64(bits)));
+                        return Some(atom);
                     }
                     None
                 };
@@ -775,10 +790,8 @@ impl Checker<'_> {
             }
             return;
         }
-        let apply_place_const = |dbm: &mut Dbm, place: Place, cmp: &str, bits: u64| {
-            let v = f64::from_bits(bits);
+        let apply_place_const = |dbm: &mut Dbm, place: Place, cmp: &str, v: f64, rhs: Atom| {
             let at = Atom::Val(place);
-            let rhs = Atom::KeyConst(KeyConst::F64(bits));
             match cmp {
                 "!=" if v == 0.0 => {
                     if dbm.entails_float_bound(&at, FloatConstraint::NonNaN, None, false) {
@@ -802,13 +815,11 @@ impl Checker<'_> {
             }
         };
         if let Some(lp) = self.resolve_place_in(dctx.file, left)
-            && let Some(Atom::KeyConst(KeyConst::F64(bits))) =
-                self.key_expr_to_atom(dctx, dbm, right)
+            && let Some((v, rhs)) = extract_float_const(self.key_expr_to_atom(dctx, dbm, right))
         {
-            apply_place_const(dbm, lp, op, bits);
+            apply_place_const(dbm, lp, op, v, rhs);
         } else if let Some(rp) = self.resolve_place_in(dctx.file, right)
-            && let Some(Atom::KeyConst(KeyConst::F64(bits))) =
-                self.key_expr_to_atom(dctx, dbm, left)
+            && let Some((v, rhs)) = extract_float_const(self.key_expr_to_atom(dctx, dbm, left))
         {
             let flipped = match op {
                 "<" => ">",
@@ -817,7 +828,7 @@ impl Checker<'_> {
                 ">=" => "<=",
                 other => other,
             };
-            apply_place_const(dbm, rp, flipped, bits);
+            apply_place_const(dbm, rp, flipped, v, rhs);
         } else if let (Some(lp), Some(rp)) = (
             self.resolve_place_in(dctx.file, left),
             self.resolve_place_in(dctx.file, right),

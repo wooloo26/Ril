@@ -55,13 +55,24 @@ crate::__define_runtime_functions! {
                     return Value::UNIT;
                 }
             },
-            Some(ObjRef::PackedArray(arr)) => match arr.get_i128(idx) {
-                Some(v) => return rt.gc.int_i128(v),
-                None => {
-                    rt.raise("index out of bounds");
-                    return Value::UNIT;
+            Some(ObjRef::PackedArray(arr)) => {
+                if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                    match arr.get_f32(idx) {
+                        Some(f) => return Value::from_f32(f),
+                        None => {
+                            rt.raise("index out of bounds");
+                            return Value::UNIT;
+                        }
+                    }
                 }
-            },
+                match arr.get_i128(idx) {
+                    Some(v) => return rt.gc.int_i128(v),
+                    None => {
+                        rt.raise("index out of bounds");
+                        return Value::UNIT;
+                    }
+                }
+            }
             _ => {
                 rt.raise("expected array");
                 return Value::UNIT;
@@ -100,7 +111,19 @@ crate::__define_runtime_functions! {
             rt.raise("index out of bounds");
             return Value::UNIT;
         };
-        if matches!(rt.gc.object(target), Some(ObjRef::PackedArray(_))) {
+        if let Some(ObjRef::PackedArray(arr)) = rt.gc.object(target) {
+            if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                let Some(f) = value.as_f32() else {
+                    rt.raise("expected f32");
+                    return Value::UNIT;
+                };
+                if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target)
+                    && !arr.set_f32(idx, f)
+                {
+                    rt.raise("index out of bounds");
+                }
+                return Value::UNIT;
+            }
             let Some(v) = rt.gc.integer(value).and_then(|n| n.to_i128()) else {
                 rt.raise("expected integer");
                 return Value::UNIT;
@@ -504,8 +527,12 @@ crate::__define_runtime_functions! {
                 popped.map(|f| rt.gc.alloc_f64(f.to_bits()))
             }
             Some(ObjMut::PackedArray(arr)) => {
-                let popped = arr.pop_i128();
-                popped.map(|v| rt.gc.int_i128(v))
+                if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                    arr.pop_f32().map(Value::from_f32)
+                } else {
+                    let popped = arr.pop_i128();
+                    popped.map(|v| rt.gc.int_i128(v))
+                }
             }
             _ => return rt.checked(Err("Array::pop requires an array")),
         };
@@ -735,6 +762,9 @@ fn cmp_f64_nan_last(a: f64, b: f64) -> std::cmp::Ordering {
 fn cmp_orderable(gc: &crate::GcRuntime, a: Value, b: Value) -> std::cmp::Ordering {
     if let (Some(x), Some(y)) = (a.small_int(), b.small_int()) {
         return x.cmp(&y);
+    }
+    if let (Some(fa), Some(fb)) = (a.as_f32(), b.as_f32()) {
+        return cmp_f64_nan_last(f64::from(fa), f64::from(fb));
     }
     if let (Some(x), Some(y)) = (gc.integer(a), gc.integer(b)) {
         return x.compare(y);

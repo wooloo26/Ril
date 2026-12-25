@@ -1184,7 +1184,7 @@ fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
         let immutable = |m: &lang_ty::Member| m.mode == lang_ty::MemberMode::PLAIN;
         match ty {
             Ty::Refined(base, _) => walk(program, base, seen),
-            Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
             Ty::Array(m) => immutable(m) && walk(program, &m.ty, seen),
             Ty::Map(k, v) => immutable(v) && walk(program, k, seen) && walk(program, &v.ty, seen),
             Ty::Record(fields, open) => {

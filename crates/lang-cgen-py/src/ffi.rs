@@ -103,7 +103,13 @@ pub(crate) fn emit_schema_py(schema: &FfiSchema, out: &mut String) {
             }
             out.push('}');
         }
-        FfiSchema::F64 {
+        FfiSchema::F32 {
+            finite,
+            non_nan,
+            min,
+            max,
+        }
+        | FfiSchema::F64 {
             finite,
             non_nan,
             min,
@@ -322,7 +328,7 @@ pub(crate) fn schema_to_py_type(schema: &FfiSchema, mode: FfiMode, for_return: b
         FfiSchema::Unit => "None".to_owned(),
         FfiSchema::Bool => "bool".to_owned(),
         FfiSchema::Int { .. } => "int".to_owned(),
-        FfiSchema::F64 { .. } => "float".to_owned(),
+        FfiSchema::F32 { .. } | FfiSchema::F64 { .. } => "float".to_owned(),
         FfiSchema::Str => "str".to_owned(),
         FfiSchema::Bytes => {
             if for_return {

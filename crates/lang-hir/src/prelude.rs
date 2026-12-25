@@ -11,7 +11,7 @@ use crate::{DefinitionKind, Entry, PrimitivePhase, Program, ScopeId, Target, bui
 const LANGUAGE_PRIMITIVES: &[(PrimitivePhase, Visibility, &[&str])] = &[(
     PrimitivePhase::Both,
     Visibility::Public,
-    &["bool", "int", "f64", "str", "bytes", "never", "Type"],
+    &["bool", "int", "f32", "f64", "str", "bytes", "never", "Type"],
 )];
 
 impl Program {

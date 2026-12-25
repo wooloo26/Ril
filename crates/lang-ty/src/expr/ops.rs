@@ -349,7 +349,7 @@ impl Checker<'_> {
         expected: Option<&Ty>,
     ) -> Ty {
         let inner_expected = match op.value.as_str() {
-            "ref" | "^mut" | "new" => expected,
+            "ref" | "^mut" | "new" | "-" => expected,
             _ => None,
         };
         let ty = self.expr(env, value, inner_expected);
@@ -361,7 +361,7 @@ impl Checker<'_> {
                 Ty::Bool
             }
             "-" => {
-                self.require_domain(env, &ty, &[Ty::Int, Ty::F64], op.span);
+                self.require_domain(env, &ty, &[Ty::Int, Ty::F32, Ty::F64], op.span);
                 ty
             }
             "~" => {
@@ -412,19 +412,33 @@ impl Checker<'_> {
         if name == "=" {
             env.flags.map_store = Some(ast.expr(left).span);
         }
-        let a = self.expr(
-            env,
-            left,
-            if name == "??" {
-                None
-            } else {
-                expected.filter(|_| matches!(name, "+" | "-" | "*" | "/" | "%"))
-            },
-        );
+        let defer_left_float_lit = !assignment
+            && expected.is_none_or(|e| e.erased_base() != Ty::F32)
+            && matches!(
+                name,
+                "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">="
+            )
+            && self.is_float_literal_expr(env.ctx.file, left)
+            && !self.is_float_literal_expr(env.ctx.file, right);
+        let mut a = if defer_left_float_lit {
+            Ty::F64
+        } else {
+            self.expr(
+                env,
+                left,
+                if name == "??" {
+                    None
+                } else {
+                    expected.filter(|_| matches!(name, "+" | "-" | "*" | "/" | "%"))
+                },
+            )
+        };
         env.flags.unrefined = previous;
         env.flags.map_store = previous_map_store;
-        let a = self.normalize(&a);
-        let right_expected = if name == "??" {
+        a = self.normalize(&a);
+        let right_expected = if defer_left_float_lit {
+            None
+        } else if name == "??" {
             a.as_option(self.hir)
         } else if matches!(name, "<<" | ">>") {
             None
@@ -449,6 +463,16 @@ impl Checker<'_> {
         };
         let b = self.expr(env, right, right_expected);
         env.frame.staging_gates.truncate(gate_depth);
+        if defer_left_float_lit {
+            let b_norm = self.normalize(&b);
+            let left_exp = if b_norm.erased_base() == Ty::F32 {
+                Some(&Ty::F32)
+            } else {
+                None
+            };
+            a = self.expr(env, left, left_exp);
+            a = self.normalize(&a);
+        }
         if let Some(saved) = saved_refinements {
             let mut merged_call_proofs = saved.call_proofs.clone();
             merged_call_proofs.extend(
@@ -564,11 +588,16 @@ impl Checker<'_> {
         match base {
             "" => {}
             "+" | "-" | "*" | "/" | "%" => {
-                self.require_domain(env, &a, &[Ty::Int, Ty::F64], op.span);
+                self.require_domain(env, &a, &[Ty::Int, Ty::F32, Ty::F64], op.span);
             }
             "&" | "|" | "^" | "<<" | ">>" => self.require_domain(env, &a, &[Ty::Int], op.span),
             "<" | ">" | "<=" | ">=" => {
-                self.require_domain(env, &a, &[Ty::Int, Ty::F64, Ty::Str, Ty::Bytes], op.span);
+                self.require_domain(
+                    env,
+                    &a,
+                    &[Ty::Int, Ty::F32, Ty::F64, Ty::Str, Ty::Bytes],
+                    op.span,
+                );
             }
             "==" | "!="
                 if !(self.is_none(env, left) || self.is_none(env, right))
@@ -789,6 +818,7 @@ impl Checker<'_> {
                 let val_base = self.normalize(&val_ty).erased_base();
                 let elem_ty = match val_base {
                     Ty::Int => Ty::Int,
+                    Ty::F32 => Ty::F32,
                     Ty::F64 => Ty::F64,
                     Ty::Unknown | Ty::Never | Ty::Infer(_) => {
                         let inferred = start
@@ -796,6 +826,7 @@ impl Checker<'_> {
                             .map(|b| self.expr(env, b, None))
                             .map(|t| self.normalize(&t).erased_base());
                         let chosen = match inferred {
+                            Some(Ty::F32) => Ty::F32,
                             Some(Ty::F64) => Ty::F64,
                             _ => Ty::Int,
                         };
@@ -812,7 +843,7 @@ impl Checker<'_> {
                             Code::E0327,
                             self.ast(env.ctx.file).expr(value).span,
                             format!(
-                                "'in(value, range)' requires int or f64, found {}",
+                                "'in(value, range)' requires int, f32, or f64, found {}",
                                 val_ty.display(self.hir)
                             ),
                         );

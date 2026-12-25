@@ -395,6 +395,9 @@ impl GcRuntime {
         if let Some(n) = value.small_int() {
             return mix64(0x1001_u64 ^ u64::from_ne_bytes(n.to_ne_bytes()));
         }
+        if let Some(f) = value.as_f32() {
+            return hash_f64_bits(f64::from(f).to_bits());
+        }
         if let Some(tag_id) = value.unit_tag_id() {
             return mix64(0x2003_u64 ^ u64::from(tag_id));
         }
@@ -441,6 +444,19 @@ impl GcRuntime {
             }
             Some(ObjRef::PackedArray(arr)) => {
                 let mut h = mix64(0x2001_u64 ^ (arr.len() as u64));
+                if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                    for i in 0..arr.len() {
+                        let elem_h = if depth <= 1 {
+                            DEPTH_SENTINEL
+                        } else if let Some(f) = arr.get_f32(i) {
+                            hash_f64_bits(f64::from(f).to_bits())
+                        } else {
+                            0
+                        };
+                        h = mix64(h.wrapping_add(elem_h));
+                    }
+                    return h;
+                }
                 let hash_big = |big: &num_bigint::BigInt| -> u64 {
                     let tag: u64 = match big.sign() {
                         num_bigint::Sign::Minus => 0x1011,

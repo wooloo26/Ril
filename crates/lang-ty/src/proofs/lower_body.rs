@@ -343,14 +343,20 @@ impl Checker<'_> {
                 };
                 let is_float = matches!(
                     lo.as_deref(),
-                    Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+                    Some(
+                        TfLocal::FloatPlace(_)
+                            | TfLocal::Const(KeyConst::F32(_) | KeyConst::F64(_))
+                    )
                 ) || matches!(
                     hi.as_deref(),
-                    Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+                    Some(
+                        TfLocal::FloatPlace(_)
+                            | TfLocal::Const(KeyConst::F32(_) | KeyConst::F64(_))
+                    )
                 ) || (*start).into_iter().chain(*end).any(|b| {
                     self.types
                         .get(&self.ast(file).expr(b).span)
-                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                        .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                 });
                 return Ok(TfLocal::Range {
                     lo,
@@ -404,18 +410,32 @@ impl Checker<'_> {
         let ast = self.ast(file);
         match &ast.expr(expr).value {
             Expr::Unit => Some(KeyConst::Unit),
-            Expr::Literal(lit) => match crate::literal(lit).ok()? {
-                Value::Int(n) => n.to_i128().map(KeyConst::Int),
-                Value::F64(bits) => Some(KeyConst::F64(bits)),
-                Value::Str(s) => Some(KeyConst::str(&s)),
-                Value::Bool(b) => Some(KeyConst::Bool(b)),
-                Value::Bytes(b) => Some(KeyConst::Bytes(b)),
-                _ => None,
-            },
+            Expr::Literal(lit) => {
+                let is_f32 = lit.kind == lang_syntax::syntax::LiteralKind::F64
+                    && self
+                        .types
+                        .get(&ast.expr(expr).span)
+                        .is_some_and(|t| t.erased_base() == Ty::F32);
+                let parsed = if is_f32 {
+                    crate::value::literal_f32(lit).ok()?
+                } else {
+                    crate::literal(lit).ok()?
+                };
+                match parsed {
+                    Value::Int(n) => n.to_i128().map(KeyConst::Int),
+                    Value::F32(bits) => Some(KeyConst::F32(bits)),
+                    Value::F64(bits) => Some(KeyConst::F64(bits)),
+                    Value::Str(s) => Some(KeyConst::str(&s)),
+                    Value::Bool(b) => Some(KeyConst::Bool(b)),
+                    Value::Bytes(b) => Some(KeyConst::Bytes(b)),
+                    _ => None,
+                }
+            }
             Expr::Unary { op, value } if op.value == "-" => match self
                 .lower_tf_key_const(file, *value)
             {
                 Some(KeyConst::Int(c)) => c.checked_neg().map(KeyConst::Int),
+                Some(KeyConst::F32(bits)) => Some(KeyConst::F32((-f32::from_bits(bits)).to_bits())),
                 Some(KeyConst::F64(bits)) => Some(KeyConst::F64((-f64::from_bits(bits)).to_bits())),
                 _ => None,
             },
@@ -423,6 +443,7 @@ impl Checker<'_> {
                 let id = self.resolve(path.span)?;
                 match self.static_constant_value(id)? {
                     Value::Int(n) => n.to_i128().map(KeyConst::Int),
+                    Value::F32(bits) => Some(KeyConst::F32(*bits)),
                     Value::F64(bits) => Some(KeyConst::F64(*bits)),
                     Value::Str(s) => Some(KeyConst::str(s)),
                     Value::Bool(b) => Some(KeyConst::Bool(*b)),

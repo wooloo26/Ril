@@ -446,10 +446,23 @@ impl<'a> TirLowerer<'a> {
 
         let kind = match &node.value {
             Expr::Unit => TirExpr::Unit,
-            Expr::Literal(lit) => match crate::literal(lit) {
-                Ok(val) => TirExpr::Lit(val),
-                Err(_) => TirExpr::Unsupported,
-            },
+            Expr::Literal(lit) => {
+                let is_f32 = lit.kind == lang_syntax::syntax::LiteralKind::F64
+                    && self
+                        .typed
+                        .types
+                        .get(&span)
+                        .is_some_and(|t| t.erased_base() == Ty::F32);
+                let parsed = if is_f32 {
+                    crate::value::literal_f32(lit)
+                } else {
+                    crate::literal(lit)
+                };
+                match parsed {
+                    Ok(val) => TirExpr::Lit(val),
+                    Err(_) => TirExpr::Unsupported,
+                }
+            }
             Expr::Path(path) => TirExpr::Path {
                 def: self.resolve(path.span),
                 path_span: path.span,
@@ -1035,10 +1048,23 @@ impl<'a> TirLowerer<'a> {
                 def: self.resolve(name.span),
                 name: name.value.clone(),
             },
-            Pattern::Literal(lit) => match crate::literal(lit) {
-                Ok(v) => TirPat::Lit(v),
-                Err(_) => TirPat::Wildcard,
-            },
+            Pattern::Literal(lit) => {
+                let is_f32 = lit.kind == lang_syntax::syntax::LiteralKind::F64
+                    && self
+                        .typed
+                        .types
+                        .get(&span)
+                        .is_some_and(|t| t.erased_base() == Ty::F32);
+                let parsed = if is_f32 {
+                    crate::value::literal_f32(lit)
+                } else {
+                    crate::literal(lit)
+                };
+                match parsed {
+                    Ok(v) => TirPat::Lit(v),
+                    Err(_) => TirPat::Wildcard,
+                }
+            }
             Pattern::Wrap(_, items) => {
                 let (before, rest, after) = ast.slice_parts(items);
                 TirPat::Wrap {

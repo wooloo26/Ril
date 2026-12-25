@@ -210,10 +210,25 @@ impl Builder<'_, '_> {
             }),
         };
         let lhs_is_f64 = self.is_f64_expr(left);
+        let lhs_is_f32 = self.is_f32_expr(left);
         let mut right = self.expr(right)?;
         if let (Some(current), TirAssignOp::Compound(bop)) = (current, op) {
             let token = bop.token();
-            right = if lhs_is_f64 && let Some(fop) = FloatBinOp::from_token(token) {
+            right = if lhs_is_f32 && let Some(fop) = FloatBinOp::from_token(token) {
+                let a = self.instruction(Instruction::UnboxF32(current));
+                let b = self.instruction(Instruction::UnboxF32(right));
+                let res = self.instruction(Instruction::F32BinOp {
+                    op: fop,
+                    left: a,
+                    right: b,
+                });
+                self.instruction(Instruction::BoxF32(res))
+            } else if lhs_is_f32 && bop == TirBinaryOp::Rem {
+                let a = self.instruction(Instruction::UnboxF32(current));
+                let b = self.instruction(Instruction::UnboxF32(right));
+                let res = self.runtime(RuntimeOp::F32RemRaw, vec![a, b]);
+                self.instruction(Instruction::BoxF32(res))
+            } else if lhs_is_f64 && let Some(fop) = FloatBinOp::from_token(token) {
                 let a = self.instruction(Instruction::UnboxF64(current));
                 let b = self.instruction(Instruction::UnboxF64(right));
                 let res = self.instruction(Instruction::FloatBinOp {
@@ -362,6 +377,7 @@ impl Builder<'_, '_> {
             return self.short_circuit(left, right, bop);
         }
         let token = bop.token();
+        let is_f32 = self.is_f32_expr(left);
         let is_f64 = self.is_f64_expr(left);
         let left_is_int = self
             .tir()
@@ -374,6 +390,33 @@ impl Builder<'_, '_> {
         let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
         let left = self.expr(left)?;
         let right = self.expr(right)?;
+        if is_f32 {
+            if let Some(op) = FloatBinOp::from_token(token) {
+                let a = self.instruction(Instruction::UnboxF32(left));
+                let b = self.instruction(Instruction::UnboxF32(right));
+                let res = self.instruction(Instruction::F32BinOp {
+                    op,
+                    left: a,
+                    right: b,
+                });
+                return Ok(self.instruction(Instruction::BoxF32(res)));
+            }
+            if bop == TirBinaryOp::Rem {
+                let a = self.instruction(Instruction::UnboxF32(left));
+                let b = self.instruction(Instruction::UnboxF32(right));
+                let res = self.runtime(RuntimeOp::F32RemRaw, vec![a, b]);
+                return Ok(self.instruction(Instruction::BoxF32(res)));
+            }
+            if let Some(op) = FloatCmpOp::from_token(token) {
+                let a = self.instruction(Instruction::UnboxF32(left));
+                let b = self.instruction(Instruction::UnboxF32(right));
+                return Ok(self.instruction(Instruction::F32Cmp {
+                    op,
+                    left: a,
+                    right: b,
+                }));
+            }
+        }
         if is_f64 {
             if let Some(op) = FloatBinOp::from_token(token) {
                 let a = self.instruction(Instruction::UnboxF64(left));
@@ -484,6 +527,48 @@ impl Builder<'_, '_> {
         Ok(self.runtime(name, vec![left, right]))
     }
 
+    pub(super) fn range_cmp(
+        &mut self,
+        typed_expr: TirExprId,
+        left: Register,
+        right: Register,
+        op: IntBinOp,
+    ) -> Register {
+        let base = self
+            .tir()
+            .expr(typed_expr)
+            .ty
+            .as_ref()
+            .map(|t| self.concrete(t).erased_base());
+        let fcmp = match op {
+            IntBinOp::Ge => FloatCmpOp::Ge,
+            IntBinOp::Le => FloatCmpOp::Le,
+            IntBinOp::Lt => FloatCmpOp::Lt,
+            IntBinOp::Gt => FloatCmpOp::Gt,
+            IntBinOp::Eq => FloatCmpOp::Eq,
+            _ => FloatCmpOp::Ne,
+        };
+        if base == Some(Ty::F32) {
+            let a = self.instruction(Instruction::UnboxF32(left));
+            let b = self.instruction(Instruction::UnboxF32(right));
+            return self.instruction(Instruction::F32Cmp {
+                op: fcmp,
+                left: a,
+                right: b,
+            });
+        }
+        if base == Some(Ty::F64) {
+            let a = self.instruction(Instruction::UnboxF64(left));
+            let b = self.instruction(Instruction::UnboxF64(right));
+            return self.instruction(Instruction::FloatCmp {
+                op: fcmp,
+                left: a,
+                right: b,
+            });
+        }
+        self.instruction(Instruction::IntBinOp { op, left, right })
+    }
+
     pub(super) fn in_range(
         &mut self,
         value: TirExprId,
@@ -495,11 +580,7 @@ impl Builder<'_, '_> {
         match (start, end) {
             (Some(lo), Some(hi)) => {
                 let lo_reg = self.expr(lo)?;
-                let ge = self.instruction(Instruction::IntBinOp {
-                    op: IntBinOp::Ge,
-                    left: lhs,
-                    right: lo_reg,
-                });
+                let ge = self.range_cmp(value, lhs, lo_reg, IntBinOp::Ge);
                 let names: Vec<_> = self.locals.keys().copied().collect();
                 let rhs = self.block(0);
                 let early = self.block(0);
@@ -514,37 +595,35 @@ impl Builder<'_, '_> {
                 self.join_with(join, &names, false_val);
                 self.current = Some(rhs);
                 let hi_reg = self.expr(hi)?;
-                let hi_cmp = self.instruction(Instruction::IntBinOp {
-                    op: if inclusive {
+                let hi_cmp = self.range_cmp(
+                    value,
+                    lhs,
+                    hi_reg,
+                    if inclusive {
                         IntBinOp::Le
                     } else {
                         IntBinOp::Lt
                     },
-                    left: lhs,
-                    right: hi_reg,
-                });
+                );
                 self.join_with(join, &names, hi_cmp);
                 Ok(self.join_result(join, &names))
             }
             (Some(lo), None) => {
                 let lo_reg = self.expr(lo)?;
-                Ok(self.instruction(Instruction::IntBinOp {
-                    op: IntBinOp::Ge,
-                    left: lhs,
-                    right: lo_reg,
-                }))
+                Ok(self.range_cmp(value, lhs, lo_reg, IntBinOp::Ge))
             }
             (None, Some(hi)) => {
                 let hi_reg = self.expr(hi)?;
-                Ok(self.instruction(Instruction::IntBinOp {
-                    op: if inclusive {
+                Ok(self.range_cmp(
+                    value,
+                    lhs,
+                    hi_reg,
+                    if inclusive {
                         IntBinOp::Le
                     } else {
                         IntBinOp::Lt
                     },
-                    left: lhs,
-                    right: hi_reg,
-                }))
+                ))
             }
             (None, None) => Ok(self.boolean(true)),
         }

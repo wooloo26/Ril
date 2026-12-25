@@ -74,7 +74,7 @@ pub(crate) fn int_c_type(min: Option<i128>, max: Option<i128>) -> (&'static str,
 /// Returns `true` if a `Sys::Buffer<T>` element type is stored as raw C values (untagged) in memory.
 pub(crate) fn buffer_elem_is_raw_c(schema: &FfiSchema) -> bool {
     match schema {
-        FfiSchema::F64 { .. } => true,
+        FfiSchema::F32 { .. } | FfiSchema::F64 { .. } => true,
         FfiSchema::Int { min, max, .. } => {
             matches!(
                 (min, max),
@@ -136,6 +136,7 @@ fn sum_has_payloads(variants: &[lang_mir::FfiVariant]) -> bool {
 
 fn buffer_elem_header_spec(schema: &FfiSchema) -> (u32, u16) {
     match schema {
+        FfiSchema::F32 { .. } => (4, 6),
         FfiSchema::F64 { .. } => (8, 2),
         FfiSchema::Int { min, max, .. } => match (*min, *max) {
             (Some(0), Some(255)) => (1, 0),
@@ -170,7 +171,13 @@ fn schema_needs_validation(schema: &FfiSchema) -> bool {
             ),
             _ => true,
         },
-        FfiSchema::F64 {
+        FfiSchema::F32 {
+            finite,
+            non_nan,
+            min,
+            max,
+        }
+        | FfiSchema::F64 {
             finite,
             non_nan,
             min,
@@ -224,6 +231,7 @@ impl CTypeRegistry {
             FfiSchema::Unit => "unit".to_owned(),
             FfiSchema::Bool => "bool".to_owned(),
             FfiSchema::Int { min, max, .. } => int_c_type(*min, *max).1.to_owned(),
+            FfiSchema::F32 { .. } => "f32".to_owned(),
             FfiSchema::F64 { .. } => "f64".to_owned(),
             FfiSchema::Str => "str".to_owned(),
             FfiSchema::Bytes => "bytes".to_owned(),
@@ -273,6 +281,7 @@ impl CTypeRegistry {
             FfiSchema::Unit => Ok("uint8_t".to_owned()),
             FfiSchema::Bool => Ok("bool".to_owned()),
             FfiSchema::Int { min, max, .. } => Ok(int_c_type(*min, *max).0.to_owned()),
+            FfiSchema::F32 { .. } => Ok("float".to_owned()),
             FfiSchema::F64 { .. } => Ok("double".to_owned()),
             FfiSchema::Str => Ok("RilStrView".to_owned()),
             FfiSchema::Bytes => {
@@ -328,14 +337,24 @@ impl CTypeRegistry {
                         }
                     } else {
                         for (idx, f) in fields.iter().enumerate() {
-                            let fty = self.value_c_type(&f.schema)?;
+                            let (fty, array_suffix) = match &f.schema {
+                                FfiSchema::Array {
+                                    elem,
+                                    fixed_len: Some(n),
+                                    ..
+                                } => (self.value_c_type(elem)?, format!("[{}]", (*n).max(1))),
+                                _ => (self.value_c_type(&f.schema)?, String::new()),
+                            };
                             let fname = sanitize_ident(&f.name);
                             if idx == 0
                                 && let Some(a) = min_align
                             {
-                                let _ = writeln!(body, "    _Alignas({a}) {fty} {fname};");
+                                let _ = writeln!(
+                                    body,
+                                    "    _Alignas({a}) {fty} {fname}{array_suffix};"
+                                );
                             } else {
-                                let _ = writeln!(body, "    {fty} {fname};");
+                                let _ = writeln!(body, "    {fty} {fname}{array_suffix};");
                             }
                         }
                     }
@@ -705,6 +724,7 @@ pub fn emit_native_decl_c_artifacts(
         r#"#define RIL_TAG_UNIT UINT64_C(0)
 #define RIL_TAG_FALSE UINT64_C(2)
 #define RIL_TAG_TRUE UINT64_C(6)
+#define RIL_TAG_F32 UINT64_C(10)
 #define RIL_SMALL_INT_TAG UINT64_C(1)
 #define RIL_UNIT_TAG_BITS UINT64_C(4)
 #define RIL_KIND_FLOAT_ARRAY 6u
@@ -717,6 +737,20 @@ pub fn emit_native_decl_c_artifacts(
 #define RIL_PACKED_I16 6u
 #define RIL_PACKED_U32 7u
 #define RIL_PACKED_I32 8u
+#define RIL_PACKED_F32 9u
+
+static inline uint64_t ril_tag_f32(float f) {
+    uint32_t u = 0;
+    memcpy(&u, &f, sizeof(u));
+    return (((uint64_t)u) << 32) | RIL_TAG_F32;
+}
+
+static inline float ril_untag_f32(uint64_t v) {
+    uint32_t u = (uint32_t)(v >> 32);
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
 
 typedef struct RilThunkSysBufHeader {
     uint8_t *ptr;
@@ -1005,6 +1039,7 @@ static inline uint64_t ril_ffi_arr_get(const RilThunkRawVec *v, size_t idx) {
             case RIL_PACKED_I16: return ril_tag_int((int64_t)((const int16_t *)(const void *)v->ptr)[idx]);
             case RIL_PACKED_U32: return ril_tag_int((int64_t)((const uint32_t *)(const void *)v->ptr)[idx]);
             case RIL_PACKED_I32: return ril_tag_int((int64_t)((const int32_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_F32: return (((uint64_t)((const uint32_t *)(const void *)v->ptr)[idx]) << 32) | RIL_TAG_F32;
             default: return v->ptr[idx];
         }
     }
@@ -1020,6 +1055,7 @@ static inline void ril_ffi_arr_set(RilThunkRawVec *v, size_t idx, uint64_t val) 
             case RIL_PACKED_I16: ((int16_t *)(void *)v->ptr)[idx] = (int16_t)ril_untag_int(val); return;
             case RIL_PACKED_U32: ((uint32_t *)(void *)v->ptr)[idx] = (uint32_t)ril_untag_int(val); return;
             case RIL_PACKED_I32: ((int32_t *)(void *)v->ptr)[idx] = (int32_t)ril_untag_int(val); return;
+            case RIL_PACKED_F32: ((uint32_t *)(void *)v->ptr)[idx] = (uint32_t)(val >> 32); return;
             default: v->ptr[idx] = val; return;
         }
     }
@@ -1040,6 +1076,7 @@ static inline void ril_ffi_arr_set(RilThunkRawVec *v, size_t idx, uint64_t val) 
             case RIL_PACKED_I16: return ril_tag_int((int64_t)((const int16_t *)(const void *)v->ptr)[idx]);
             case RIL_PACKED_U32: return ril_tag_int((int64_t)((const uint32_t *)(const void *)v->ptr)[idx]);
             case RIL_PACKED_I32: return ril_tag_int((int64_t)((const int32_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_F32: return (((uint64_t)((const uint32_t *)(const void *)v->ptr)[idx]) << 32) | RIL_TAG_F32;
             default: return v->ptr[idx];
         }
     }
@@ -1055,6 +1092,7 @@ static inline void ril_ffi_arr_set(RilRawVec *v, size_t idx, uint64_t val) {
             case RIL_PACKED_I16: ((int16_t *)(void *)v->ptr)[idx] = (int16_t)ril_untag_int(val); return;
             case RIL_PACKED_U32: ((uint32_t *)(void *)v->ptr)[idx] = (uint32_t)ril_untag_int(val); return;
             case RIL_PACKED_I32: ((int32_t *)(void *)v->ptr)[idx] = (int32_t)ril_untag_int(val); return;
+            case RIL_PACKED_F32: ((uint32_t *)(void *)v->ptr)[idx] = (uint32_t)(val >> 32); return;
             default: v->ptr[idx] = val; return;
         }
     }
@@ -1272,7 +1310,13 @@ fn emit_validate_c_value(
                 let _ = writeln!(out, "{indent}}}");
             }
         }
-        FfiSchema::F64 {
+        FfiSchema::F32 {
+            finite,
+            non_nan,
+            min,
+            max,
+        }
+        | FfiSchema::F64 {
             finite,
             non_nan,
             min,
@@ -1439,6 +1483,9 @@ fn emit_c_to_ril(
                 out,
                 "{indent}{dst_var} = ril_tag_int((int64_t)({src_expr}));"
             );
+        }
+        FfiSchema::F32 { .. } => {
+            let _ = writeln!(out, "{indent}{dst_var} = ril_tag_f32((float)({src_expr}));");
         }
         FfiSchema::F64 { .. } => {
             let _ = writeln!(
@@ -1671,6 +1718,9 @@ fn emit_ril_to_c(
         FfiSchema::Int { min, max, .. } => {
             let (cty, _) = int_c_type(*min, *max);
             let _ = writeln!(out, "{indent}{dst_var} = ({cty})ril_untag_int({src_expr});");
+        }
+        FfiSchema::F32 { .. } => {
+            let _ = writeln!(out, "{indent}{dst_var} = ril_untag_f32({src_expr});");
         }
         FfiSchema::F64 { .. } => {
             if is_raw_f64 {

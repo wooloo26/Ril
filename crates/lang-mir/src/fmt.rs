@@ -13,6 +13,8 @@ fn fmt_ty(ty: MirTy) -> &'static str {
         MirTy::Int => "int",
         MirTy::IntU64 => "raw_u64",
         MirTy::IntI64 => "raw_i64",
+        MirTy::F32 => "f32",
+        MirTy::RawF32 => "raw_f32",
         MirTy::F64 => "f64",
         MirTy::RawF64 => "raw_f64",
         MirTy::Never => "never",
@@ -198,6 +200,9 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::BitcastF64ToU64(r) => {
             let _ = write!(out, "bitcast_f64_u64 r{}", r.0);
         }
+        Instruction::BitcastU64ToF64(r) => {
+            let _ = write!(out, "bitcast_u64_f64 r{}", r.0);
+        }
         Instruction::FloatBinOp { op, left, right } => {
             let _ = write!(out, "{} r{}, r{}", fmt_float_bin(*op), left.0, right.0);
         }
@@ -209,6 +214,39 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         }
         Instruction::IntToF64(r) => {
             let _ = write!(out, "int_to_f64 r{}", r.0);
+        }
+        Instruction::F32Const(bits) => {
+            let _ = write!(out, "const.raw_f32 {}", f32::from_bits(*bits));
+        }
+        Instruction::BoxF32(r) => {
+            let _ = write!(out, "box_f32 r{}", r.0);
+        }
+        Instruction::UnboxF32(r) => {
+            let _ = write!(out, "unbox_f32 r{}", r.0);
+        }
+        Instruction::F32BinOp { op, left, right } => {
+            let _ = write!(out, "f32.{} r{}, r{}", fmt_float_bin(*op), left.0, right.0);
+        }
+        Instruction::F32Cmp { op, left, right } => {
+            let _ = write!(out, "f32.{} r{}, r{}", fmt_float_cmp(*op), left.0, right.0);
+        }
+        Instruction::F32UnaryOp { op, value } => {
+            let _ = write!(out, "f32.{} r{}", fmt_float_un(*op), value.0);
+        }
+        Instruction::IntToF32(r) => {
+            let _ = write!(out, "int_to_f32 r{}", r.0);
+        }
+        Instruction::F32ToF64(r) => {
+            let _ = write!(out, "f32_to_f64 r{}", r.0);
+        }
+        Instruction::F64ToF32(r) => {
+            let _ = write!(out, "f64_to_f32 r{}", r.0);
+        }
+        Instruction::BitcastF32ToU32(r) => {
+            let _ = write!(out, "bitcast_f32_u32 r{}", r.0);
+        }
+        Instruction::BitcastU32ToF32(r) => {
+            let _ = write!(out, "bitcast_u32_f32 r{}", r.0);
         }
         Instruction::Text(bytes) => {
             let s = String::from_utf8_lossy(bytes);
@@ -255,6 +293,7 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
                 StackArrayElem::I16 => "i16",
                 StackArrayElem::U32 => "u32",
                 StackArrayElem::I32 => "i32",
+                StackArrayElem::F32 => "f32",
             };
             let _ = write!(out, "stack_array_init {kind}[{count}]");
         }

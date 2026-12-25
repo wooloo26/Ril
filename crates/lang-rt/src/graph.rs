@@ -11,6 +11,9 @@ use crate::{
 impl GcRuntime {
     pub fn equal(&self, a: Value, b: Value) -> Result<bool, &'static str> {
         if a.is_immediate() || b.is_immediate() {
+            if let (Some(fa), Some(fb)) = (a.as_f32(), b.as_f32()) {
+                return Ok(fa == fb);
+            }
             return Ok(a == b);
         }
         // Fast path for non-recursive leaf objects (avoids BTreeSet + Vec allocation).
@@ -45,6 +48,19 @@ impl GcRuntime {
                 if x.len() != y.len() {
                     return Ok(false);
                 }
+                if x.elem_kind() == lang_abi::heap::PACKED_F32
+                    || y.elem_kind() == lang_abi::heap::PACKED_F32
+                {
+                    if x.elem_kind() != y.elem_kind() {
+                        return Ok(false);
+                    }
+                    for i in 0..x.len() {
+                        if x.get_f32(i) != y.get_f32(i) {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
                 if x.elem_kind() == y.elem_kind() {
                     return Ok(x.byte_slice() == y.byte_slice());
                 }
@@ -59,6 +75,17 @@ impl GcRuntime {
             | (Some(ObjRef::Array(y)), Some(ObjRef::PackedArray(x))) => {
                 if x.len() != y.len() {
                     return Ok(false);
+                }
+                if x.elem_kind() == lang_abi::heap::PACKED_F32 {
+                    for (i, &vy) in y.iter().enumerate() {
+                        let Some(fy) = vy.as_f32() else {
+                            return Ok(false);
+                        };
+                        if x.get_f32(i) != Some(fy) {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
                 }
                 for (i, &vy) in y.iter().enumerate() {
                     let Some(int_y) = self.integer(vy).and_then(|n| n.to_i128()) else {
@@ -108,6 +135,12 @@ impl GcRuntime {
         let mut pending = vec![(a, b)];
         while let Some((a, b)) = pending.pop() {
             if a.is_immediate() || b.is_immediate() {
+                if let (Some(fa), Some(fb)) = (a.as_f32(), b.as_f32()) {
+                    if fa != fb {
+                        return Ok(false);
+                    }
+                    continue;
+                }
                 if a != b {
                     return Ok(false);
                 }
@@ -126,7 +159,18 @@ impl GcRuntime {
                 (Some(ObjRef::PackedArray(a)), Some(ObjRef::PackedArray(b)))
                     if a.len() == b.len() =>
                 {
-                    if a.elem_kind() == b.elem_kind() {
+                    if a.elem_kind() == lang_abi::heap::PACKED_F32
+                        || b.elem_kind() == lang_abi::heap::PACKED_F32
+                    {
+                        if a.elem_kind() != b.elem_kind() {
+                            return Ok(false);
+                        }
+                        for i in 0..a.len() {
+                            if a.get_f32(i) != b.get_f32(i) {
+                                return Ok(false);
+                            }
+                        }
+                    } else if a.elem_kind() == b.elem_kind() {
                         if a.byte_slice() != b.byte_slice() {
                             return Ok(false);
                         }
@@ -142,12 +186,23 @@ impl GcRuntime {
                 | (Some(ObjRef::Array(y)), Some(ObjRef::PackedArray(x)))
                     if x.len() == y.len() =>
                 {
-                    for (i, &vy) in y.iter().enumerate() {
-                        let Some(int_y) = self.integer(vy).and_then(|n| n.to_i128()) else {
-                            return Ok(false);
-                        };
-                        if x.get_i128(i) != Some(int_y) {
-                            return Ok(false);
+                    if x.elem_kind() == lang_abi::heap::PACKED_F32 {
+                        for (i, &vy) in y.iter().enumerate() {
+                            let Some(fy) = vy.as_f32() else {
+                                return Ok(false);
+                            };
+                            if x.get_f32(i) != Some(fy) {
+                                return Ok(false);
+                            }
+                        }
+                    } else {
+                        for (i, &vy) in y.iter().enumerate() {
+                            let Some(int_y) = self.integer(vy).and_then(|n| n.to_i128()) else {
+                                return Ok(false);
+                            };
+                            if x.get_i128(i) != Some(int_y) {
+                                return Ok(false);
+                            }
                         }
                     }
                 }
@@ -524,6 +579,9 @@ impl GcRuntime {
         if let Some(integer) = value.small_int() {
             return integer.to_string();
         }
+        if let Some(float) = value.as_f32() {
+            return format!("{float:?}");
+        }
         if !active.insert(value) {
             return "...".into();
         }
@@ -566,13 +624,25 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(ObjRef::PackedArray(arr)) => format!(
-                    "[{}]",
-                    (0..arr.len())
-                        .filter_map(|i| arr.get_i128(i).map(|v| v.to_string()))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                Some(ObjRef::PackedArray(arr)) => {
+                    if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                        format!(
+                            "[{}]",
+                            (0..arr.len())
+                                .filter_map(|i| arr.get_f32(i).map(|v| format!("{v:?}")))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    } else {
+                        format!(
+                            "[{}]",
+                            (0..arr.len())
+                                .filter_map(|i| arr.get_i128(i).map(|v| v.to_string()))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                }
                 Some(ObjRef::Array(items)) => {
                     let index = self.integer(descriptor_handle).map(|_| descriptor_handle);
                     format!(

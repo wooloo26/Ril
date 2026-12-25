@@ -672,7 +672,7 @@ fn check_redundant_nominal_invariant_syntax(
     };
     let is_prim_num = base_path.segments.len() == 1
         && base_path.segments.first().is_some_and(|s| {
-            matches!(s.name.value.as_str(), "int" | "f64") && s.arguments.is_empty()
+            matches!(s.name.value.as_str(), "int" | "f32" | "f64") && s.arguments.is_empty()
         });
     if !is_prim_num {
         return;

@@ -1715,7 +1715,7 @@ impl Checker<'_> {
     fn is_total_c_type(&mut self, env: &Env, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
         let ty = self.normalize(ty);
         match ty {
-            Ty::Unit | Ty::Bool | Ty::F64 => true,
+            Ty::Unit | Ty::Bool | Ty::F32 | Ty::F64 => true,
             Ty::Refined(base, refs) => match base.as_ref() {
                 Ty::Int => {
                     if let [

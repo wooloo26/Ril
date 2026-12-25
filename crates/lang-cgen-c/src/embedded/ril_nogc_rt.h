@@ -166,6 +166,7 @@ static inline void ril_free_mem(void *p) {
 #define RIL_TAG_UNIT UINT64_C(0)
 #define RIL_TAG_FALSE UINT64_C(2)
 #define RIL_TAG_TRUE UINT64_C(6)
+#define RIL_TAG_F32 UINT64_C(10)
 #define RIL_SMALL_INT_TAG UINT64_C(1)
 #define RIL_UNIT_TAG_BITS UINT64_C(4)
 
@@ -188,6 +189,7 @@ static inline void ril_free_mem(void *p) {
 #define RIL_PACKED_I16 ((uint32_t)6)
 #define RIL_PACKED_U32 ((uint32_t)7)
 #define RIL_PACKED_I32 ((uint32_t)8)
+#define RIL_PACKED_F32 ((uint32_t)9)
 
 #define RIL_FLAG_NON_GC ((uint8_t)0x10)
 #define RIL_FLAG_ARENA ((uint8_t)0x20)
@@ -220,6 +222,30 @@ static inline double ril_u64_to_f64(uint64_t u) {
     double d = 0.0;
     ril_memcpy(&d, &u, sizeof(d));
     return d;
+}
+
+static inline uint32_t ril_f32_to_u32(float f) {
+    uint32_t u = 0;
+    ril_memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+static inline float ril_u32_to_f32(uint32_t u) {
+    float f = 0.0f;
+    ril_memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static inline uint64_t ril_tag_f32(float f) {
+    return (((uint64_t)ril_f32_to_u32(f)) << 32) | RIL_TAG_F32;
+}
+
+static inline float ril_untag_f32(uint64_t v) {
+    return ril_u32_to_f32((uint32_t)(v >> 32));
+}
+
+static inline bool ril_is_f32(uint64_t v) {
+    return (v & UINT64_C(0xFFFFFFFF)) == RIL_TAG_F32;
 }
 
 #ifndef RIL_FREESTANDING
@@ -266,6 +292,18 @@ static inline double ril_f64_sqrt(double x) {
     }
     return g;
 }
+#endif
+
+#ifndef RIL_FREESTANDING
+static inline float ril_f32_sqrt(float x) { return sqrtf(x); }
+static inline float ril_f32_floor(float x) { return floorf(x); }
+static inline float ril_f32_ceil(float x) { return ceilf(x); }
+static inline float ril_f32_trunc(float x) { return truncf(x); }
+#else
+static inline float ril_f32_trunc(float x) { return (float)ril_f64_trunc((double)x); }
+static inline float ril_f32_floor(float x) { return (float)ril_f64_floor((double)x); }
+static inline float ril_f32_ceil(float x) { return (float)ril_f64_ceil((double)x); }
+static inline float ril_f32_sqrt(float x) { return (float)ril_f64_sqrt((double)x); }
 #endif
 
 static inline uint64_t ril_iadd(uint64_t a, uint64_t b) {
@@ -674,7 +712,7 @@ static inline uint64_t ril_sys_buf_alloc(
     }
     int64_t raw_size = ril_untag_int(elem_size_val);
     int64_t raw_kind = ril_untag_int(elem_kind_val);
-    if (raw_size <= 0 || raw_kind < 0 || raw_kind > 5) {
+    if (raw_size <= 0 || raw_kind < 0 || raw_kind > 6) {
         return ril_tag_int(0);
     }
     uint32_t elem_size = (uint32_t)raw_size;
@@ -721,7 +759,7 @@ static inline uint64_t ril_sys_buf_alloc(
             dst[i] = raw;
         }
     } else if (elem_size == 4u) {
-        uint32_t raw = (uint32_t)ril_untag_int(init);
+        uint32_t raw = (elem_kind == 6u) ? (uint32_t)(init >> 32) : (uint32_t)ril_untag_int(init);
         uint32_t *dst = (uint32_t *)(void *)data;
         for (size_t i = 0; i < len; i++) {
             dst[i] = raw;
@@ -826,6 +864,9 @@ static inline uint64_t ril_sys_buf_get(RilNogcRuntime *rt, uint64_t handle, uint
     }
     if (hdr->elem_size == 4u) {
         uint32_t raw = ((const uint32_t *)(const void *)hdr->ptr)[i];
+        if (hdr->elem_kind == 6u) {
+            return (((uint64_t)raw) << 32) | RIL_TAG_F32;
+        }
         return ril_tag_int(hdr->elem_kind == 1u ? (int64_t)(int32_t)raw : (int64_t)raw);
     }
     return ((const uint64_t *)(const void *)hdr->ptr)[i];
@@ -847,7 +888,7 @@ static inline uint64_t ril_sys_buf_set(RilNogcRuntime *rt, uint64_t handle, uint
     } else if (hdr->elem_size == 2u) {
         ((uint16_t *)(void *)hdr->ptr)[i] = (uint16_t)ril_untag_int(val);
     } else if (hdr->elem_size == 4u) {
-        ((uint32_t *)(void *)hdr->ptr)[i] = (uint32_t)ril_untag_int(val);
+        ((uint32_t *)(void *)hdr->ptr)[i] = (hdr->elem_kind == 6u) ? (uint32_t)(val >> 32) : (uint32_t)ril_untag_int(val);
     } else {
         ((uint64_t *)(void *)hdr->ptr)[i] = val;
     }
@@ -929,7 +970,7 @@ static inline uint64_t ril_sys_buf_fill(RilNogcRuntime *rt, uint64_t handle, uin
             dst[i] = raw;
         }
     } else if (hdr->elem_size == 4u) {
-        uint32_t raw = (uint32_t)ril_untag_int(val);
+        uint32_t raw = (hdr->elem_kind == 6u) ? (uint32_t)(val >> 32) : (uint32_t)ril_untag_int(val);
         uint32_t *dst = (uint32_t *)(void *)hdr->ptr;
         for (size_t i = 0; i < hdr->len; i++) {
             dst[i] = raw;
@@ -1025,6 +1066,16 @@ static inline uint64_t ril_sys_buf_equal(RilNogcRuntime *rt, uint64_t a_h, uint6
         }
         return RIL_TAG_TRUE;
     }
+    if (a->elem_kind == 6u) {
+        const float *fa = (const float *)(const void *)a->ptr;
+        const float *fb = (const float *)(const void *)b->ptr;
+        for (size_t i = 0; i < a->len; i++) {
+            if (!(fa[i] == fb[i])) {
+                return RIL_TAG_FALSE;
+            }
+        }
+        return RIL_TAG_TRUE;
+    }
     size_t bytes = a->len * (size_t)a->elem_size;
     return (ril_memcmp(a->ptr, b->ptr, bytes) == 0) ? RIL_TAG_TRUE : RIL_TAG_FALSE;
 }
@@ -1075,7 +1126,7 @@ static inline uint64_t ril_sys_buf_resize(RilNogcRuntime *rt, uint64_t handle, u
                 dst[i] = raw;
             }
         } else if (hdr->elem_size == 4u) {
-            uint32_t raw = (uint32_t)ril_untag_int(fill);
+            uint32_t raw = (hdr->elem_kind == 6u) ? (uint32_t)(fill >> 32) : (uint32_t)ril_untag_int(fill);
             uint32_t *dst = (uint32_t *)(void *)next;
             for (size_t i = old_len; i < new_len; i++) {
                 dst[i] = raw;
@@ -1578,7 +1629,8 @@ static inline size_t ril_packed_elem_size(uint32_t kind) {
         case RIL_PACKED_U16:
         case RIL_PACKED_I16: return 2u;
         case RIL_PACKED_U32:
-        case RIL_PACKED_I32: return 4u;
+        case RIL_PACKED_I32:
+        case RIL_PACKED_F32: return 4u;
         default: return 8u;
     }
 }
@@ -1592,14 +1644,19 @@ static inline uint64_t ril_packed_read_tagged(const RilRawVec *v, size_t idx) {
         case RIL_PACKED_I16: return ril_tag_int((int64_t)((const int16_t *)(const void *)p)[idx]);
         case RIL_PACKED_U32: return ril_tag_int((int64_t)((const uint32_t *)(const void *)p)[idx]);
         case RIL_PACKED_I32: return ril_tag_int((int64_t)((const int32_t *)(const void *)p)[idx]);
+        case RIL_PACKED_F32: return (((uint64_t)((const uint32_t *)(const void *)p)[idx]) << 32) | RIL_TAG_F32;
         case RIL_PACKED_I64: return ril_tag_int((int64_t)v->ptr[idx]);
         default: return ril_tag_int((int64_t)v->ptr[idx]);
     }
 }
 
 static inline void ril_packed_write_tagged(RilRawVec *v, size_t idx, uint64_t val) {
-    int64_t raw = ril_untag_int(val);
     uint8_t *p = (uint8_t *)(void *)v->ptr;
+    if (v->header.aux == RIL_PACKED_F32) {
+        ((uint32_t *)(void *)p)[idx] = (uint32_t)(val >> 32);
+        return;
+    }
+    int64_t raw = ril_untag_int(val);
     switch (v->header.aux) {
         case RIL_PACKED_U8:
         case RIL_PACKED_I8: p[idx] = (uint8_t)raw; break;
@@ -2765,6 +2822,17 @@ static inline double ril_math_sin_raw(RilNogcRuntime *rt, double a) { (void)rt; 
 static inline double ril_math_cos_raw(RilNogcRuntime *rt, double a) { (void)rt; return cos(a); }
 static inline double ril_math_tan_raw(RilNogcRuntime *rt, double a) { (void)rt; return tan(a); }
 static inline double ril_math_atan2_raw(RilNogcRuntime *rt, double y, double x) { (void)rt; return atan2(y, x); }
+static inline float ril_f32_rem_raw(RilNogcRuntime *rt, float a, float b) { (void)rt; return fmodf(a, b); }
+static inline float ril_to_f32_raw(RilNogcRuntime *rt, uint64_t a) { (void)rt; return (float)ril_untag_int(a); }
+static inline uint64_t ril_to_f32(RilNogcRuntime *rt, uint64_t a) { (void)rt; return ril_tag_f32((float)ril_untag_int(a)); }
+static inline float ril_math_round_f32_raw(RilNogcRuntime *rt, float a) { (void)rt; return roundf(a); }
+static inline float ril_math_pow_f32_raw(RilNogcRuntime *rt, float a, float b) { (void)rt; return powf(a, b); }
+static inline float ril_math_exp_f32_raw(RilNogcRuntime *rt, float a) { (void)rt; return expf(a); }
+static inline float ril_math_ln_f32_raw(RilNogcRuntime *rt, float a) { (void)rt; return logf(a); }
+static inline float ril_math_sin_f32_raw(RilNogcRuntime *rt, float a) { (void)rt; return sinf(a); }
+static inline float ril_math_cos_f32_raw(RilNogcRuntime *rt, float a) { (void)rt; return cosf(a); }
+static inline float ril_math_tan_f32_raw(RilNogcRuntime *rt, float a) { (void)rt; return tanf(a); }
+static inline float ril_math_atan2_f32_raw(RilNogcRuntime *rt, float y, float x) { (void)rt; return atan2f(y, x); }
 #else
 static inline double ril_f64_rem_raw(RilNogcRuntime *rt, double a, double b) {
     (void)rt;
@@ -2774,9 +2842,27 @@ static inline double ril_f64_rem_raw(RilNogcRuntime *rt, double a, double b) {
     return a - ril_f64_trunc(a / b) * b;
 }
 
+static inline float ril_f32_rem_raw(RilNogcRuntime *rt, float a, float b) {
+    return (float)ril_f64_rem_raw(rt, (double)a, (double)b);
+}
+
+static inline float ril_to_f32_raw(RilNogcRuntime *rt, uint64_t a) {
+    (void)rt;
+    return (float)ril_untag_int(a);
+}
+
+static inline uint64_t ril_to_f32(RilNogcRuntime *rt, uint64_t a) {
+    (void)rt;
+    return ril_tag_f32((float)ril_untag_int(a));
+}
+
 static inline double ril_math_round_raw(RilNogcRuntime *rt, double a) {
     (void)rt;
     return (a >= 0.0) ? ril_f64_floor(a + 0.5) : ril_f64_ceil(a - 0.5);
+}
+
+static inline float ril_math_round_f32_raw(RilNogcRuntime *rt, float a) {
+    return (float)ril_math_round_raw(rt, (double)a);
 }
 #endif
 

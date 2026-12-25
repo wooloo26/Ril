@@ -601,6 +601,7 @@ impl TypedProgram {
             Ty::Unit
             | Ty::Bool
             | Ty::Int
+            | Ty::F32
             | Ty::F64
             | Ty::Str
             | Ty::Bytes
@@ -716,6 +717,7 @@ impl TypedProgram {
                 | Ty::Unit
                 | Ty::Bool
                 | Ty::Int
+                | Ty::F32
                 | Ty::F64
                 | Ty::Str
                 | Ty::Bytes
@@ -819,7 +821,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_) => None,
-            Ty::Unit | Ty::Never | Ty::Bool | Ty::Int => Some(0),
+            Ty::Unit | Ty::Never | Ty::Bool | Ty::Int | Ty::F32 => Some(0),
             Ty::F64 => Some(if allow_unboxed_f64 { 0 } else { 24 }),
             Ty::Literal(crate::Value::Bool(_)) => Some(0),
             Ty::Literal(crate::Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
@@ -1148,6 +1150,7 @@ impl TypedProgram {
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
             Ty::Unit | Ty::Never => Some(Some((0, 1))),
             Ty::Bool => Some(Some((1, 1))),
+            Ty::F32 => Some(Some((4, 4))),
             Ty::F64 => Some(Some((8, 8))),
             Ty::Literal(lit) => match lit {
                 crate::Value::Bool(_) => Some(Some((1, 1))),

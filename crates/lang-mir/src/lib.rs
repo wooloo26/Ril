@@ -133,6 +133,8 @@ pub enum MirTy {
     Int,
     IntU64,
     IntI64,
+    F32,
+    RawF32,
     F64,
     RawF64,
     Never,
@@ -161,6 +163,8 @@ impl MirTy {
                 | Self::SmallInt
                 | Self::IntU64
                 | Self::IntI64
+                | Self::F32
+                | Self::RawF32
                 | Self::RawF64
                 | Self::Never
                 | Self::RawFnPtr
@@ -455,6 +459,7 @@ pub enum StackArrayElem {
     I16,
     U32,
     I32,
+    F32,
 }
 
 impl StackArrayElem {
@@ -468,6 +473,7 @@ impl StackArrayElem {
             Self::I16 => Some(lang_abi::heap::PACKED_I16),
             Self::U32 => Some(lang_abi::heap::PACKED_U32),
             Self::I32 => Some(lang_abi::heap::PACKED_I32),
+            Self::F32 => Some(lang_abi::heap::PACKED_F32),
             Self::Value | Self::F64 => None,
         }
     }
@@ -476,7 +482,7 @@ impl StackArrayElem {
         match self {
             Self::U8 | Self::I8 => 1,
             Self::U16 | Self::I16 => 2,
-            Self::U32 | Self::I32 => 4,
+            Self::U32 | Self::I32 | Self::F32 => 4,
             Self::Value | Self::F64 | Self::U64 | Self::I64 => 8,
         }
     }
@@ -589,6 +595,7 @@ pub enum Instruction {
     BoxF64(Register),
     UnboxF64(Register),
     BitcastF64ToU64(Register),
+    BitcastU64ToF64(Register),
     FloatBinOp {
         op: FloatBinOp,
         left: Register,
@@ -604,6 +611,28 @@ pub enum Instruction {
         value: Register,
     },
     IntToF64(Register),
+    F32Const(u32),
+    BoxF32(Register),
+    UnboxF32(Register),
+    F32BinOp {
+        op: FloatBinOp,
+        left: Register,
+        right: Register,
+    },
+    F32Cmp {
+        op: FloatCmpOp,
+        left: Register,
+        right: Register,
+    },
+    F32UnaryOp {
+        op: FloatUnaryOp,
+        value: Register,
+    },
+    IntToF32(Register),
+    F32ToF64(Register),
+    F64ToF32(Register),
+    BitcastF32ToU32(Register),
+    BitcastU32ToF32(Register),
     Text(Box<[u8]>),
     Bytes(Box<[u8]>),
     StaticText(usize),
@@ -659,6 +688,15 @@ impl Instruction {
             | Self::BoxF64(value)
             | Self::UnboxF64(value)
             | Self::BitcastF64ToU64(value)
+            | Self::BitcastU64ToF64(value)
+            | Self::F32UnaryOp { value, .. }
+            | Self::BoxF32(value)
+            | Self::UnboxF32(value)
+            | Self::IntToF32(value)
+            | Self::F32ToF64(value)
+            | Self::F64ToF32(value)
+            | Self::BitcastF32ToU32(value)
+            | Self::BitcastU32ToF32(value)
             | Self::BoxU64(value)
             | Self::UnboxU64(value)
             | Self::BoxI64(value)
@@ -675,7 +713,9 @@ impl Instruction {
             | Self::I64BinOp { left, right, .. }
             | Self::U64WrapOp { left, right, .. }
             | Self::FloatBinOp { left, right, .. }
-            | Self::FloatCmp { left, right, .. } => {
+            | Self::FloatCmp { left, right, .. }
+            | Self::F32BinOp { left, right, .. }
+            | Self::F32Cmp { left, right, .. } => {
                 visit(*left);
                 visit(*right);
             }
@@ -694,6 +734,7 @@ impl Instruction {
             | Self::Integer(_)
             | Self::Float(_)
             | Self::FloatConst(_)
+            | Self::F32Const(_)
             | Self::Text(_)
             | Self::Bytes(_)
             | Self::StaticText(_)
@@ -713,6 +754,15 @@ impl Instruction {
             | Self::BoxF64(value)
             | Self::UnboxF64(value)
             | Self::BitcastF64ToU64(value)
+            | Self::BitcastU64ToF64(value)
+            | Self::F32UnaryOp { value, .. }
+            | Self::BoxF32(value)
+            | Self::UnboxF32(value)
+            | Self::IntToF32(value)
+            | Self::F32ToF64(value)
+            | Self::F64ToF32(value)
+            | Self::BitcastF32ToU32(value)
+            | Self::BitcastU32ToF32(value)
             | Self::BoxU64(value)
             | Self::UnboxU64(value)
             | Self::BoxI64(value)
@@ -729,7 +779,9 @@ impl Instruction {
             | Self::I64BinOp { left, right, .. }
             | Self::U64WrapOp { left, right, .. }
             | Self::FloatBinOp { left, right, .. }
-            | Self::FloatCmp { left, right, .. } => {
+            | Self::FloatCmp { left, right, .. }
+            | Self::F32BinOp { left, right, .. }
+            | Self::F32Cmp { left, right, .. } => {
                 remap(left);
                 remap(right);
             }
@@ -748,6 +800,7 @@ impl Instruction {
             | Self::Integer(_)
             | Self::Float(_)
             | Self::FloatConst(_)
+            | Self::F32Const(_)
             | Self::Text(_)
             | Self::Bytes(_)
             | Self::StaticText(_)

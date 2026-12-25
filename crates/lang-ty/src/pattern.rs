@@ -49,7 +49,7 @@ impl Checker<'_> {
             }
             Pattern::Wildcard | Pattern::Rest(None) => {}
             Pattern::Literal(syntax) => {
-                let ty = self.literal_type(syntax, node.span);
+                let ty = self.literal_type(syntax, Some(&normalized), node.span);
                 self.require(env, node.span, &ty, &normalized);
             }
             Pattern::RangeBind { .. } => {
@@ -66,10 +66,15 @@ impl Checker<'_> {
             } => {
                 let base = normalized.erased_base();
                 let elem_ty = match base {
+                    Ty::F32 => Ty::F32,
                     Ty::F64 => Ty::F64,
                     Ty::Int | Ty::Unknown | Ty::Never | Ty::Infer(_) => Ty::Int,
                     _ => {
-                        self.error(Code::E0348, node.span, "range patterns require int or f64");
+                        self.error(
+                            Code::E0348,
+                            node.span,
+                            "range patterns require int, f32, or f64",
+                        );
                         Ty::Int
                     }
                 };

@@ -604,7 +604,8 @@ impl<'a> Builder<'_, 'a> {
             Instruction::Handle(2 | 6)
             | Instruction::BoolNot(_)
             | Instruction::EqConst { .. }
-            | Instruction::FloatCmp { .. } => MirTy::Bool,
+            | Instruction::FloatCmp { .. }
+            | Instruction::F32Cmp { .. } => MirTy::Bool,
             Instruction::Handle(v) if (v & 0b111) == 0b100 => MirTy::Unit,
             Instruction::Handle(_) => MirTy::Any,
             Instruction::ConstSmallInt(_) => MirTy::SmallInt,
@@ -640,16 +641,27 @@ impl<'a> Builder<'_, 'a> {
                 }
                 crate::BitUnaryOp::Bswap | crate::BitUnaryOp::RevBits => MirTy::IntU64,
             },
-            Instruction::RawU64(_) | Instruction::BitcastF64ToU64(_) => MirTy::RawU64,
+            Instruction::RawU64(_) => MirTy::RawU64,
+            Instruction::BitcastF64ToU64(_) | Instruction::BitcastF32ToU32(_) => MirTy::IntU64,
             Instruction::FunctionAddress(_) => MirTy::RawFnPtr,
             Instruction::Environment => MirTy::Obj,
             Instruction::Integer(_) => MirTy::Int,
             Instruction::Float(_) | Instruction::BoxF64(_) => MirTy::F64,
             Instruction::FloatConst(_)
             | Instruction::UnboxF64(_)
+            | Instruction::BitcastU64ToF64(_)
+            | Instruction::F32ToF64(_)
             | Instruction::FloatBinOp { .. }
             | Instruction::FloatUnaryOp { .. }
             | Instruction::IntToF64(_) => MirTy::RawF64,
+            Instruction::BoxF32(_) => MirTy::F32,
+            Instruction::F32Const(_)
+            | Instruction::UnboxF32(_)
+            | Instruction::F32BinOp { .. }
+            | Instruction::F32UnaryOp { .. }
+            | Instruction::IntToF32(_)
+            | Instruction::F64ToF32(_)
+            | Instruction::BitcastU32ToF32(_) => MirTy::RawF32,
             Instruction::Text(_) | Instruction::StaticText(_) => MirTy::Str,
             Instruction::Bytes(_) | Instruction::StaticBytes(_) => MirTy::Bytes,
             Instruction::IntBinOp { op, .. } => op.result_ty(),
@@ -666,7 +678,27 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::StrEndsWith
                 | RuntimeOp::StrContains => MirTy::Bool,
                 RuntimeOp::F64Literal => MirTy::F64,
-                RuntimeOp::F64RemRaw => MirTy::RawF64,
+                RuntimeOp::ToF32 => MirTy::F32,
+                RuntimeOp::F64RemRaw
+                | RuntimeOp::ToF64Raw
+                | RuntimeOp::MathRoundRaw
+                | RuntimeOp::MathPowRaw
+                | RuntimeOp::MathExpRaw
+                | RuntimeOp::MathLnRaw
+                | RuntimeOp::MathSinRaw
+                | RuntimeOp::MathCosRaw
+                | RuntimeOp::MathTanRaw
+                | RuntimeOp::MathAtan2Raw => MirTy::RawF64,
+                RuntimeOp::F32RemRaw
+                | RuntimeOp::ToF32Raw
+                | RuntimeOp::MathRoundF32Raw
+                | RuntimeOp::MathPowF32Raw
+                | RuntimeOp::MathExpF32Raw
+                | RuntimeOp::MathLnF32Raw
+                | RuntimeOp::MathSinF32Raw
+                | RuntimeOp::MathCosF32Raw
+                | RuntimeOp::MathTanF32Raw
+                | RuntimeOp::MathAtan2F32Raw => MirTy::RawF32,
                 RuntimeOp::ArrayNew
                 | RuntimeOp::F64ArrayNew
                 | RuntimeOp::Raw64ArrayNew
@@ -866,6 +898,17 @@ impl<'a> Builder<'_, 'a> {
         self.is_f64_ty(self.tir().expr(expr).ty.as_ref())
     }
 
+    pub(super) fn is_f32_ty(&self, ty: Option<&Ty>) -> bool {
+        let Some(ty) = ty else {
+            return false;
+        };
+        self.concrete(ty).erased_base() == Ty::F32
+    }
+
+    pub(super) fn is_f32_expr(&self, expr: TirExprId) -> bool {
+        self.is_f32_ty(self.tir().expr(expr).ty.as_ref())
+    }
+
     pub(super) fn is_f64_array_ty(&self, ty: Option<&Ty>) -> bool {
         let Some(ty) = ty else {
             return false;
@@ -956,6 +999,9 @@ impl<'a> Builder<'_, 'a> {
         let Ty::Array(elem) = concrete.base_ty() else {
             return None;
         };
+        if elem.ty.erased_base() == Ty::F32 {
+            return Some(crate::StackArrayElem::F32);
+        }
         let (lo, hi) = self.ty_int_bounds(Some(&elem.ty))?;
         if lo >= 0 && hi <= u8::MAX as i128 {
             Some(crate::StackArrayElem::U8)

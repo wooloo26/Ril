@@ -27,7 +27,71 @@ fn round_up(v: f64) -> f64 {
     }
 }
 
-/// Isolated IEEE-754 `f64` classification and constant-interval abstract domain per atom.
+/// IEEE-754 floating-point precision width for Layer 3 abstract interval reasoning.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum FloatWidth {
+    /// IEEE-754 binary32 (`f32`, exact integer range `±2^24`, finite max `f32::MAX`).
+    F32,
+    /// IEEE-754 binary64 (`f64`, exact integer range `±2^53`, finite max `f64::MAX`).
+    #[default]
+    F64,
+}
+
+impl FloatWidth {
+    #[inline]
+    const fn exact_int_max(self) -> u128 {
+        match self {
+            Self::F32 => 1u128 << 24,
+            Self::F64 => 1u128 << 53,
+        }
+    }
+
+    #[inline]
+    fn round_down(self, v: f64) -> f64 {
+        match self {
+            Self::F32 => {
+                if !v.is_finite() {
+                    return v;
+                }
+                let f = v as f32;
+                if !f.is_finite() {
+                    f64::from(f)
+                } else {
+                    canon_zero(f64::from(f.next_down()))
+                }
+            }
+            Self::F64 => round_down(v),
+        }
+    }
+
+    #[inline]
+    fn round_up(self, v: f64) -> f64 {
+        match self {
+            Self::F32 => {
+                if !v.is_finite() {
+                    return v;
+                }
+                let f = v as f32;
+                if !f.is_finite() {
+                    f64::from(f)
+                } else {
+                    canon_zero(f64::from(f.next_up()))
+                }
+            }
+            Self::F64 => round_up(v),
+        }
+    }
+
+    #[inline]
+    fn is_finite_at(self, v: f64) -> bool {
+        match self {
+            Self::F32 => v.is_finite() && (v as f32).is_finite(),
+            Self::F64 => v.is_finite(),
+        }
+    }
+}
+
+/// Isolated IEEE-754 classification and constant-interval abstract domain per atom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FloatFacts {
     pub non_nan: bool,
@@ -64,32 +128,47 @@ impl FloatFacts {
         }
     }
 
-    /// Sound `int -> f64` interval conversion:
-    /// - Never `NaN`.
-    /// - `Finite` ONLY when BOTH `lo` and `hi` are bounded `Some(i128)` (since unbounded `BigInt` can overflow `f64::MAX`).
-    /// - Outward-rounded via `next_down`/`next_up` whenever `|n| > 2^53`.
+    pub fn from_const_f32(v: f32) -> Self {
+        Self::from_const(f64::from(v))
+    }
+
+    /// Sound `int -> f64` interval conversion (default `FloatWidth::F64`).
     pub fn from_int_range(lo: Option<i128>, hi: Option<i128>) -> Self {
-        const EXACT_INT_MAX: i128 = 1i128 << 53;
+        Self::from_int_range_with(FloatWidth::F64, lo, hi)
+    }
+
+    /// Sound `int -> float` interval conversion parameterized by `FloatWidth`:
+    /// - Never `NaN`.
+    /// - `Finite` ONLY when BOTH `lo` and `hi` are bounded `Some(i128)` and finite at `width`.
+    /// - Outward-rounded via `next_down`/`next_up` whenever `|n| > 2^24` (`f32`) or `|n| > 2^53` (`f64`).
+    pub fn from_int_range_with(width: FloatWidth, lo: Option<i128>, hi: Option<i128>) -> Self {
+        let exact_max = width.exact_int_max();
         let to_lo = |n: i128| -> f64 {
-            let f = n as f64;
-            if n.unsigned_abs() <= EXACT_INT_MAX as u128 {
+            let f = match width {
+                FloatWidth::F32 => f64::from(n as f32),
+                FloatWidth::F64 => n as f64,
+            };
+            if n.unsigned_abs() <= exact_max {
                 canon_zero(f)
             } else {
-                round_down(f)
+                width.round_down(f)
             }
         };
         let to_hi = |n: i128| -> f64 {
-            let f = n as f64;
-            if n.unsigned_abs() <= EXACT_INT_MAX as u128 {
+            let f = match width {
+                FloatWidth::F32 => f64::from(n as f32),
+                FloatWidth::F64 => n as f64,
+            };
+            if n.unsigned_abs() <= exact_max {
                 canon_zero(f)
             } else {
-                round_up(f)
+                width.round_up(f)
             }
         };
         let flo = lo.map(|l| (to_lo(l), true));
         let fhi = hi.map(|h| (to_hi(h), true));
-        let finite =
-            flo.is_some_and(|(l, _)| l.is_finite()) && fhi.is_some_and(|(h, _)| h.is_finite());
+        let finite = flo.is_some_and(|(l, _)| width.is_finite_at(l))
+            && fhi.is_some_and(|(h, _)| width.is_finite_at(h));
         let non_zero = flo.is_some_and(|(l, _)| l > 0.0) || fhi.is_some_and(|(h, _)| h < 0.0);
         Self {
             non_nan: true,
@@ -99,6 +178,30 @@ impl FloatFacts {
             not_finite: false,
             lo: flo,
             hi: fhi,
+        }
+    }
+
+    /// Sound `f64 -> f32` narrowing conversion: checks `f32::MAX` overflow and widens endpoints to `f32`.
+    pub fn narrow_to_f32(&self) -> Self {
+        if self.is_nan {
+            return Self::nan();
+        }
+        if !self.is_non_nan_known() {
+            return Self::default();
+        }
+        let lo = self.lo.map(|(l, _)| (FloatWidth::F32.round_down(l), true));
+        let hi = self.hi.map(|(h, _)| (FloatWidth::F32.round_up(h), true));
+        let finite = lo.is_some_and(|(l, _)| FloatWidth::F32.is_finite_at(l))
+            && hi.is_some_and(|(h, _)| FloatWidth::F32.is_finite_at(h));
+        let non_zero = lo.is_some_and(|(l, _)| l > 0.0) || hi.is_some_and(|(h, _)| h < 0.0);
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: false,
+            lo,
+            hi,
         }
     }
 
@@ -168,6 +271,10 @@ impl FloatFacts {
     }
 
     pub fn add(&self, other: &Self) -> Self {
+        self.add_with(FloatWidth::F64, other)
+    }
+
+    pub fn add_with(&self, width: FloatWidth, other: &Self) -> Self {
         if self.is_nan || other.is_nan {
             return Self::nan();
         }
@@ -189,7 +296,7 @@ impl FloatFacts {
                 if s.is_nan() {
                     None
                 } else {
-                    Some((round_down(s), true))
+                    Some((width.round_down(s), true))
                 }
             }
             _ => None,
@@ -200,14 +307,14 @@ impl FloatFacts {
                 if s.is_nan() {
                     None
                 } else {
-                    Some((round_up(s), true))
+                    Some((width.round_up(s), true))
                 }
             }
             _ => None,
         };
-        // Explicit overflow guard: `Finite` only when BOTH resulting endpoints are finite.
-        let finite =
-            lo.is_some_and(|(l, _)| l.is_finite()) && hi.is_some_and(|(h, _)| h.is_finite());
+        // Explicit overflow guard: `Finite` only when BOTH resulting endpoints are finite at `width`.
+        let finite = lo.is_some_and(|(l, _)| width.is_finite_at(l))
+            && hi.is_some_and(|(h, _)| width.is_finite_at(h));
         let non_zero = lo.is_some_and(|(l, _)| l > 0.0) || hi.is_some_and(|(h, _)| h < 0.0);
         Self {
             non_nan: true,
@@ -224,7 +331,15 @@ impl FloatFacts {
         self.add(&other.neg())
     }
 
+    pub fn sub_with(&self, width: FloatWidth, other: &Self) -> Self {
+        self.add_with(width, &other.neg())
+    }
+
     pub fn mul(&self, other: &Self) -> Self {
+        self.mul_with(FloatWidth::F64, other)
+    }
+
+    pub fn mul_with(&self, width: FloatWidth, other: &Self) -> Self {
         if self.is_nan || other.is_nan {
             return Self::nan();
         }
@@ -244,9 +359,9 @@ impl FloatFacts {
             }
             let min_p = ps.iter().copied().fold(f64::INFINITY, f64::min);
             let max_p = ps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let lo_v = round_down(min_p);
-            let hi_v = round_up(max_p);
-            let finite = lo_v.is_finite() && hi_v.is_finite();
+            let lo_v = width.round_down(min_p);
+            let hi_v = width.round_up(max_p);
+            let finite = width.is_finite_at(lo_v) && width.is_finite_at(hi_v);
             // Do NOT blindly propagate `non_zero` through `*`: tiny subnormals can underflow to 0.0.
             let non_zero = lo_v > 0.0 || hi_v < 0.0;
             return Self {
@@ -278,6 +393,10 @@ impl FloatFacts {
     }
 
     pub fn div(&self, other: &Self) -> Self {
+        self.div_with(FloatWidth::F64, other)
+    }
+
+    pub fn div_with(&self, width: FloatWidth, other: &Self) -> Self {
         if self.is_nan || other.is_nan {
             return Self::nan();
         }
@@ -308,9 +427,9 @@ impl FloatFacts {
             }
             let min_q = qs.iter().copied().fold(f64::INFINITY, f64::min);
             let max_q = qs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let lo_v = round_down(min_q);
-            let hi_v = round_up(max_q);
-            let finite = lo_v.is_finite() && hi_v.is_finite();
+            let lo_v = width.round_down(min_q);
+            let hi_v = width.round_up(max_q);
+            let finite = width.is_finite_at(lo_v) && width.is_finite_at(hi_v);
             let non_zero = lo_v > 0.0 || hi_v < 0.0;
             return Self {
                 non_nan: true,
@@ -339,6 +458,10 @@ impl FloatFacts {
     }
 
     pub fn sqrt(&self) -> Self {
+        self.sqrt_with(FloatWidth::F64)
+    }
+
+    pub fn sqrt_with(&self, width: FloatWidth) -> Self {
         if self.is_nan {
             return Self::nan();
         }
@@ -349,11 +472,11 @@ impl FloatFacts {
             if l <= 0.0 {
                 (0.0, li)
             } else {
-                (round_down(l.sqrt()).max(0.0), true)
+                (width.round_down(l.sqrt()).max(0.0), true)
             }
         });
-        let hi = self.hi.map(|(h, _)| (round_up(h.sqrt()), true));
-        let finite = self.is_finite_known() || hi.is_some_and(|(h, _)| h.is_finite());
+        let hi = self.hi.map(|(h, _)| (width.round_up(h.sqrt()), true));
+        let finite = self.is_finite_known() || hi.is_some_and(|(h, _)| width.is_finite_at(h));
         let non_zero = self.non_zero || lo.is_some_and(|(l, inc)| l > 0.0 || (l == 0.0 && !inc));
         Self {
             non_nan: true,
@@ -659,6 +782,10 @@ impl FloatFacts {
 impl<R: RootId> Dbm<R> {
     pub(crate) fn resolve_float_const(&self, atom: &Atom<R>) -> Option<f64> {
         match atom {
+            Atom::KeyConst(KeyConst::F32(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F32(bits))) => {
+                Some(f64::from(f32::from_bits(*bits)))
+            }
             Atom::KeyConst(KeyConst::F64(bits))
             | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) => Some(f64::from_bits(*bits)),
             _ => {
@@ -933,10 +1060,16 @@ impl<R: RootId> Dbm<R> {
     }
 
     pub fn float_facts_of(&self, atom: &Atom<R>) -> FloatFacts {
-        if let Atom::KeyConst(KeyConst::F64(bits))
-        | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) = atom
-        {
-            return FloatFacts::from_const(f64::from_bits(*bits));
+        match atom {
+            Atom::KeyConst(KeyConst::F32(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F32(bits))) => {
+                return FloatFacts::from_const_f32(f32::from_bits(*bits));
+            }
+            Atom::KeyConst(KeyConst::F64(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) => {
+                return FloatFacts::from_const(f64::from_bits(*bits));
+            }
+            _ => {}
         }
         self.float_facts.get(atom).cloned().unwrap_or_default()
     }
@@ -1008,10 +1141,16 @@ impl<R: RootId> Dbm<R> {
             return true;
         }
         if negated {
-            if let Atom::KeyConst(KeyConst::F64(bits))
-            | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) = atom
-            {
-                let v = f64::from_bits(*bits);
+            let const_val = match atom {
+                Atom::KeyConst(KeyConst::F32(bits))
+                | Atom::Proof(ProofAtom::Const(KeyConst::F32(bits))) => {
+                    Some(f64::from(f32::from_bits(*bits)))
+                }
+                Atom::KeyConst(KeyConst::F64(bits))
+                | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) => Some(f64::from_bits(*bits)),
+                _ => None,
+            };
+            if let Some(v) = const_val {
                 return match constraint {
                     FloatConstraint::NonNaN => v.is_nan(),
                     FloatConstraint::Finite => !v.is_finite(),
@@ -1029,10 +1168,16 @@ impl<R: RootId> Dbm<R> {
                 });
         }
         let rhs_val = rhs.and_then(|r| self.resolve_float_const(r));
-        if let Atom::KeyConst(KeyConst::F64(bits))
-        | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) = atom
-        {
-            let v = f64::from_bits(*bits);
+        let const_val = match atom {
+            Atom::KeyConst(KeyConst::F32(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F32(bits))) => {
+                Some(f64::from(f32::from_bits(*bits)))
+            }
+            Atom::KeyConst(KeyConst::F64(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) => Some(f64::from_bits(*bits)),
+            _ => None,
+        };
+        if let Some(v) = const_val {
             return match constraint {
                 FloatConstraint::NonNaN => !v.is_nan(),
                 FloatConstraint::Finite => v.is_finite(),

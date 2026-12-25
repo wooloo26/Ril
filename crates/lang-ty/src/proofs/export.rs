@@ -1410,7 +1410,7 @@ impl Checker<'_> {
                 let is_float = lo.into_iter().chain(hi).any(|b| {
                     self.types
                         .get(&self.ast(file).expr(b).span)
-                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                        .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                 });
                 let lo_tf = lo
                     .and_then(|e| self.lower_export_arg_ast(file, ProofAstArg::Expr(e), locals))
@@ -1438,7 +1438,7 @@ impl Checker<'_> {
                     let is_float = start.into_iter().chain(end).any(|b| {
                         self.types
                             .get(&self.ast(file).expr(b).span)
-                            .is_some_and(|t| t.erased_base() == Ty::F64)
+                            .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                     });
                     let lo = match start {
                         Some(e) => Some(Box::new(self.lower_export_arg(file, e, locals)?)),

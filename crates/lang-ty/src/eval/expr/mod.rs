@@ -10,7 +10,7 @@ use lang_syntax::syntax::{
 
 use super::{Budget, Eval, Frame, Signal, defect, none, nonstatic, optional_payload};
 use crate::{
-    GenericValue, Value, arithmetic,
+    GenericValue, Ty, Value, arithmetic,
     check::{Checker, Env},
     literal, render,
     value::{decode_text, ieee_equal},
@@ -77,7 +77,17 @@ impl Checker<'_> {
         }
         match &node.value {
             Expr::Literal(value) => {
-                literal(value).map_err(|_| defect(span, "invalid static literal"))
+                let is_f32 = value.kind == lang_syntax::syntax::LiteralKind::F64
+                    && self
+                        .types
+                        .get(&span)
+                        .is_some_and(|t| self.normalize(t).erased_base() == Ty::F32);
+                if is_f32 {
+                    crate::value::literal_f32(value)
+                } else {
+                    literal(value)
+                }
+                .map_err(|_| defect(span, "invalid static literal"))
             }
             Expr::Unit => Ok(Value::Unit),
             Expr::Path(path) => self.eval_path(env, slots, path, fuel),
@@ -104,6 +114,7 @@ impl Checker<'_> {
                 let value = self.evaluate(env, slots, *value, fuel)?;
                 match (op.value.as_str(), value) {
                     ("-", Value::Int(v)) => Ok(Value::Int(-v)),
+                    ("-", Value::F32(v)) => Ok(Value::F32((-f32::from_bits(v)).to_bits())),
                     ("-", Value::F64(v)) => Ok(Value::F64((-f64::from_bits(v)).to_bits())),
                     ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
                     ("~", Value::Int(v)) => Ok(Value::Int(!v)),

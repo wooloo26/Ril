@@ -638,3 +638,31 @@ fn main() @io -> () {
     let expected = (s1 ^ a.swap_bytes()).wrapping_add(c);
     assert_eq!(stdout.trim(), format!("{expected}:{}", i64::MIN >> 3));
 }
+
+#[test]
+fn js_target_f32_rounding_bitcast_and_math_parity() {
+    let source = r#"
+use std/io
+use std/sys
+
+fn main() @io -> () {
+    let p24: f32 = 16777216.0
+    let rounded = p24 + 1.0 == p24
+    let r = Math::F32::sqrt(9.0) + 1.5
+    let bits = Numeric::f32_to_bits(r)
+    let mut raw: [4]U8 = [in(let _, 0..4) -> 0]
+    Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))
+    let rt_bits = Numeric::f32_to_bits(Sys::Endian::read_f32_le(ref raw, 0))
+    let f64_bits = Numeric::f64_to_bits(Numeric::f32_to_f64(r))
+    Io::with_output_host(\ -> Io::println("{rounded}:{rt_bits}:{f64_bits}"))
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "f32_js.ril")
+        .unwrap_or_else(|diags| panic!("f32 js compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(
+        stdout.trim(),
+        format!("true:{}:{}", 4.5f32.to_bits(), 4.5f64.to_bits())
+    );
+}

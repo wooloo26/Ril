@@ -444,6 +444,12 @@ impl Lowering<'_> {
                 max: None,
                 safe_js_number: false,
             },
+            Ty::F32 => FfiSchema::F32 {
+                finite: false,
+                non_nan: false,
+                min: None,
+                max: None,
+            },
             Ty::F64 => FfiSchema::F64 {
                 finite: false,
                 non_nan: false,
@@ -764,7 +770,13 @@ impl Lowering<'_> {
                     }
                 }
                 TypeRefinement::FloatRange { lo, hi, .. } => {
-                    if let FfiSchema::F64 {
+                    if let FfiSchema::F32 {
+                        finite,
+                        non_nan,
+                        min,
+                        max,
+                    }
+                    | FfiSchema::F64 {
                         finite,
                         non_nan,
                         min,
@@ -796,15 +808,21 @@ impl Lowering<'_> {
                     let gname = self.typed.hir.definition(*tf_id).name.value.as_str();
                     match (&mut schema, gname) {
                         (
-                            FfiSchema::F64 {
+                            FfiSchema::F32 {
+                                finite, non_nan, ..
+                            }
+                            | FfiSchema::F64 {
                                 finite, non_nan, ..
                             },
-                            "Finite",
+                            "Finite" | "Finite32",
                         ) => {
                             *finite = true;
                             *non_nan = true;
                         }
-                        (FfiSchema::F64 { non_nan, .. }, "NonNaN") => {
+                        (
+                            FfiSchema::F32 { non_nan, .. } | FfiSchema::F64 { non_nan, .. },
+                            "NonNaN" | "NonNaN32",
+                        ) => {
                             *non_nan = true;
                         }
                         (

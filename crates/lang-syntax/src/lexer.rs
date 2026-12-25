@@ -172,6 +172,7 @@ impl Kw {
 pub enum Prim {
     Bool,
     Int,
+    F32,
     F64,
     Str,
     Bytes,
@@ -183,6 +184,7 @@ impl Prim {
         match word {
             "bool" => Some(Self::Bool),
             "int" => Some(Self::Int),
+            "f32" => Some(Self::F32),
             "f64" => Some(Self::F64),
             "str" => Some(Self::Str),
             "bytes" => Some(Self::Bytes),
@@ -195,6 +197,7 @@ impl Prim {
         match self {
             Self::Bool => "bool",
             Self::Int => "int",
+            Self::F32 => "f32",
             Self::F64 => "f64",
             Self::Str => "str",
             Self::Bytes => "bytes",
@@ -209,7 +212,7 @@ pub const KEYWORDS: &[&str] = &[
     "via", "where", "with",
 ];
 
-pub const PRIMITIVES: &[&str] = &["bool", "int", "f64", "str", "bytes", "never"];
+pub const PRIMITIVES: &[&str] = &["bool", "int", "f32", "f64", "str", "bytes", "never"];
 
 pub fn word_kind(word: &str) -> Option<Word> {
     if matches!(word, "true" | "false") {

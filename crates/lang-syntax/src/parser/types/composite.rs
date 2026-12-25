@@ -670,7 +670,7 @@ impl Parser<'_> {
                     if seg.arguments.is_empty()
                         && matches!(
                             seg.name.value.as_str(),
-                            "bool" | "int" | "f64" | "str" | "bytes" | "never"
+                            "bool" | "int" | "f32" | "f64" | "str" | "bytes" | "never"
                         )
             ),
             _ => false,

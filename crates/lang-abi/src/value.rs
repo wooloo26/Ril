@@ -12,6 +12,34 @@ pub const TAG_FALSE: u64 = 0b010;
 /// Immediate bit pattern for `true`.
 pub const TAG_TRUE: u64 = 0b110;
 
+/// Low-32-bit immediate tag for IEEE-754 binary32 `f32` (`(f32_bits << 32) | 0b1010`).
+///
+/// Shares low-3-bit pattern `0b010` with `TAG_FALSE`, so `is_immediate()` is always `true`,
+/// while bit 3 (`1`) makes it strictly disjoint from `TAG_UNIT` (`0`), `TAG_FALSE` (`2`),
+/// `TAG_TRUE` (`6`), `SmallInt` (odd), `UNIT_TAG_BITS` (`0b100`), and 8-byte heap pointers.
+pub const TAG_F32: u64 = 0b1010;
+
+/// Low-32-bit mask for identifying immediate `f32` values (`(v & TAG_F32_MASK) == TAG_F32`).
+pub const TAG_F32_MASK: u64 = 0xFFFF_FFFF;
+
+/// Encodes an IEEE-754 binary32 bit pattern as a tagged 64-bit immediate `Value`.
+#[inline]
+pub const fn tag_f32(bits: u32) -> u64 {
+    ((bits as u64) << 32) | TAG_F32
+}
+
+/// Reports whether a 64-bit `Value` bit pattern holds an immediate `f32`.
+#[inline]
+pub const fn is_f32_value(raw: u64) -> bool {
+    (raw & TAG_F32_MASK) == TAG_F32
+}
+
+/// Extracts the IEEE-754 binary32 bit pattern from a tagged immediate `f32` `Value`.
+#[inline]
+pub const fn untag_f32(raw: u64) -> u32 {
+    (raw >> 32) as u32
+}
+
 /// Low-bit tag for 63-bit signed SmallInt immediates (`(n << 1) | 1`).
 pub const SMALL_INT_TAG: u64 = 0b001;
 

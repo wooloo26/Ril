@@ -27,7 +27,7 @@ pub type Ordering {
 }
 
 -- Closed type set of built-in totally ordered primitive types.
-pub type Orderable = int | f64 | str | bytes
+pub type Orderable = int | f32 | f64 | str | bytes
 
 -- Closed type set of read-only indexable byte sequences (`bytes`, `[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
 pub type ByteSeq = bytes | []U8 | Buffer<U8>
@@ -191,6 +191,18 @@ pub type IffFinite = \ok: bool, x: f64 -> if ok { Finite<x> } else { !Finite<x> 
 
 -- Bi-conditional NaN postcondition on a `bool` result: `ok == !NonNaN<x>`.
 pub type IffNaN = \ok: bool, x: f64 -> if ok { !NonNaN<x> } else { NonNaN<x> }
+
+-- Static predicate that `f32` value `x` is not IEEE-754 NaN (`x == x`).
+pub type NonNaN32 = \x: f32 -> x == x
+
+-- Static predicate that `f32` value `x` is finite, i.e. neither NaN nor ±Infinity (`(x - x) == 0.0`).
+pub type Finite32 = \x: f32 -> (x - x) == 0.0
+
+-- Bi-conditional finiteness postcondition on a `bool` result for `f32`: `ok == Finite32<x>`.
+pub type IffFinite32 = \ok: bool, x: f32 -> if ok { Finite32<x> } else { !Finite32<x> }
+
+-- Bi-conditional NaN postcondition on a `bool` result for `f32`: `ok == !NonNaN32<x>`.
+pub type IffNaN32 = \ok: bool, x: f32 -> if ok { !NonNaN32<x> } else { NonNaN32<x> }
 
 -- Static predicate that `x` is non-NaN and non-zero.
 pub type NonZeroF = \x: f64 -> NonNaN<x> && x != 0.0

@@ -277,10 +277,10 @@ impl RootLayout {
                 stack_slot_locs.push(SlotLoc::Gc(offset));
             } else {
                 let offset = i32::try_from(raw_slot_idx * 8).unwrap_or(0);
-                let clif_ty = if ty == MirTy::RawF64 {
-                    types::F64
-                } else {
-                    types::I64
+                let clif_ty = match ty {
+                    MirTy::RawF64 => types::F64,
+                    MirTy::RawF32 => types::F32,
+                    _ => types::I64,
                 };
                 raw_slot_idx += 1;
                 stack_slot_locs.push(SlotLoc::Raw(offset, clif_ty));

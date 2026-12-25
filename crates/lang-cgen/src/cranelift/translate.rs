@@ -126,10 +126,10 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         .copied()
                         .ok_or_else(|| diagnostic("entry argument count"))?
                 } else {
-                    let param_ty = if function.reg_types.get(register.0) == Some(&MirTy::RawF64) {
-                        types::F64
-                    } else {
-                        types::I64
+                    let param_ty = match function.reg_types.get(register.0) {
+                        Some(MirTy::RawF64) => types::F64,
+                        Some(MirTy::RawF32) => types::F32,
+                        _ => types::I64,
                     };
                     builder.append_block_param(labels(id)?, param_ty)
                 };
@@ -467,6 +467,13 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             .bitcast(types::I64, ir::MemFlagsData::new(), v);
                         registers.insert(*result, bits);
                     }
+                    Instruction::BitcastU64ToF64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let f = builder
+                            .ins()
+                            .bitcast(types::F64, ir::MemFlagsData::new(), v);
+                        registers.insert(*result, f);
+                    }
                     Instruction::FloatBinOp { op, left, right } => {
                         let a = reg(&registers, *left)?;
                         let b = reg(&registers, *right)?;
@@ -516,6 +523,110 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             }
                             _ => self.emit_int_to_f64(&mut builder, rt, a, false)?,
                         };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::F32Const(bits) => {
+                        let val = builder.ins().f32const(f32::from_bits(*bits));
+                        registers.insert(*result, val);
+                    }
+                    Instruction::BoxF32(value) => {
+                        let a = reg(&registers, *value)?;
+                        let bits32 = builder
+                            .ins()
+                            .bitcast(types::I32, ir::MemFlagsData::new(), a);
+                        let bits64 = builder.ins().uextend(types::I64, bits32);
+                        let shifted = builder.ins().ishl_imm_s(bits64, 32);
+                        let tagged = builder
+                            .ins()
+                            .bor_imm_s(shifted, lang_abi::value::TAG_F32 as i64);
+                        registers.insert(*result, tagged);
+                    }
+                    Instruction::UnboxF32(value) => {
+                        let a = reg(&registers, *value)?;
+                        let shifted = builder.ins().ushr_imm_s(a, 32);
+                        let bits32 = builder.ins().ireduce(types::I32, shifted);
+                        let out =
+                            builder
+                                .ins()
+                                .bitcast(types::F32, ir::MemFlagsData::new(), bits32);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::F32BinOp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let out = match op {
+                            FloatBinOp::Add => builder.ins().fadd(a, b),
+                            FloatBinOp::Sub => builder.ins().fsub(a, b),
+                            FloatBinOp::Mul => builder.ins().fmul(a, b),
+                            FloatBinOp::Div => builder.ins().fdiv(a, b),
+                        };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::F32Cmp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let cc = match op {
+                            FloatCmpOp::Eq => FloatCC::Equal,
+                            FloatCmpOp::Ne => FloatCC::NotEqual,
+                            FloatCmpOp::Lt => FloatCC::LessThan,
+                            FloatCmpOp::Le => FloatCC::LessThanOrEqual,
+                            FloatCmpOp::Gt => FloatCC::GreaterThan,
+                            FloatCmpOp::Ge => FloatCC::GreaterThanOrEqual,
+                        };
+                        let cond = builder.ins().fcmp(cc, a, b);
+                        let t_val = builder.ins().iconst(types::I64, TAG_TRUE);
+                        let f_val = builder.ins().iconst(types::I64, TAG_FALSE);
+                        let out = builder.ins().select(cond, t_val, f_val);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::F32UnaryOp { op, value } => {
+                        let a = reg(&registers, *value)?;
+                        let out = match op {
+                            FloatUnaryOp::Neg => builder.ins().fneg(a),
+                            FloatUnaryOp::Sqrt => builder.ins().sqrt(a),
+                            FloatUnaryOp::Floor => builder.ins().floor(a),
+                            FloatUnaryOp::Ceil => builder.ins().ceil(a),
+                            FloatUnaryOp::Trunc => builder.ins().trunc(a),
+                        };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::IntToF32(value) => {
+                        let a = reg(&registers, *value)?;
+                        let out = match function.reg_types.get(value.0).copied() {
+                            Some(MirTy::IntU64) => builder.ins().fcvt_from_uint(types::F32, a),
+                            Some(MirTy::IntI64) => builder.ins().fcvt_from_sint(types::F32, a),
+                            Some(MirTy::SmallInt) => {
+                                self.emit_int_to_f32(&mut builder, rt, a, true)?
+                            }
+                            _ => self.emit_int_to_f32(&mut builder, rt, a, false)?,
+                        };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::F32ToF64(value) => {
+                        let a = reg(&registers, *value)?;
+                        let out = builder.ins().fpromote(types::F64, a);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::F64ToF32(value) => {
+                        let a = reg(&registers, *value)?;
+                        let out = builder.ins().fdemote(types::F32, a);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::BitcastF32ToU32(value) => {
+                        let a = reg(&registers, *value)?;
+                        let bits32 = builder
+                            .ins()
+                            .bitcast(types::I32, ir::MemFlagsData::new(), a);
+                        let bits64 = builder.ins().uextend(types::I64, bits32);
+                        registers.insert(*result, bits64);
+                    }
+                    Instruction::BitcastU32ToF32(value) => {
+                        let a = reg(&registers, *value)?;
+                        let bits32 = builder.ins().ireduce(types::I32, a);
+                        let out =
+                            builder
+                                .ins()
+                                .bitcast(types::F32, ir::MemFlagsData::new(), bits32);
                         registers.insert(*result, out);
                     }
                     Instruction::ConstU64(n) => {
@@ -659,6 +770,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                                             | MirTy::Bool
                                             | MirTy::Unit
                                             | MirTy::RawU64
+                                            | MirTy::F32
+                                            | MirTy::RawF32
                                             | MirTy::RawF64
                                             | MirTy::IntU64
                                             | MirTy::IntI64
@@ -1417,6 +1530,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let to_clif = |ty: AbiTy| match ty {
             AbiTy::I64 => Some(types::I64),
             AbiTy::F64 => Some(types::F64),
+            AbiTy::F32 => Some(types::F32),
             AbiTy::I32 => Some(types::I32),
             AbiTy::Void => None,
         };
@@ -2483,6 +2597,57 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .ok_or_else(|| diagnostic("missing merge param for IntToF64"))
     }
 
+    fn emit_int_to_f32(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        a: Value,
+        arg_known_small: bool,
+    ) -> Result<Value> {
+        let one = builder.ins().iconst(types::I64, 1);
+        if arg_known_small {
+            let untagged = builder.ins().sshr(a, one);
+            return Ok(builder.ins().fcvt_from_sint(types::F32, untagged));
+        }
+        let is_small = builder.ins().band(a, one);
+
+        let fast_block = builder.create_block();
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::F32);
+        builder.set_cold_block(slow_block);
+
+        builder
+            .ins()
+            .brif(is_small, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let untagged = builder.ins().sshr(a, one);
+        let fast = builder.ins().fcvt_from_sint(types::F32, untagged);
+        builder.ins().jump(merge_block, &[BlockArg::Value(fast)]);
+
+        builder.switch_to_block(slow_block);
+        let fallback = self
+            .native_typed(
+                builder,
+                "lrt_to_f32_raw",
+                &[types::I64, types::I64],
+                &[rt, a],
+                Some(types::F32),
+            )?
+            .ok_or_else(|| diagnostic("lrt_to_f32_raw must return f32"))?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fallback)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for IntToF32"))
+    }
+
     fn instruction(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -2504,10 +2669,22 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::BoxF64(_)
             | Instruction::UnboxF64(_)
             | Instruction::BitcastF64ToU64(_)
+            | Instruction::BitcastU64ToF64(_)
             | Instruction::FloatBinOp { .. }
             | Instruction::FloatCmp { .. }
             | Instruction::FloatUnaryOp { .. }
             | Instruction::IntToF64(_)
+            | Instruction::F32Const(_)
+            | Instruction::BoxF32(_)
+            | Instruction::UnboxF32(_)
+            | Instruction::F32BinOp { .. }
+            | Instruction::F32Cmp { .. }
+            | Instruction::F32UnaryOp { .. }
+            | Instruction::IntToF32(_)
+            | Instruction::F32ToF64(_)
+            | Instruction::F64ToF32(_)
+            | Instruction::BitcastF32ToU32(_)
+            | Instruction::BitcastU32ToF32(_)
             | Instruction::ConstU64(_)
             | Instruction::ConstI64(_)
             | Instruction::BoxU64(_)

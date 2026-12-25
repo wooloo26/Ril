@@ -1068,6 +1068,7 @@ fn ast_type_matches_concrete_depth(
             match name {
                 "bool" => matches!(actual, Ty::Bool),
                 "int" => matches!(actual, Ty::Int),
+                "f32" => matches!(actual, Ty::F32),
                 "f64" => matches!(actual, Ty::F64),
                 "str" => matches!(actual, Ty::Str),
                 "bytes" => matches!(actual, Ty::Bytes),
@@ -1138,6 +1139,7 @@ fn unify_ty(
         (Ty::Unit, Ty::Unit)
         | (Ty::Bool, Ty::Bool)
         | (Ty::Int, Ty::Int)
+        | (Ty::F32, Ty::F32)
         | (Ty::F64, Ty::F64)
         | (Ty::Str, Ty::Str)
         | (Ty::Bytes, Ty::Bytes) => Some(100),

@@ -244,6 +244,12 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
             kind: 7,
             doc: "Copy-by-value arbitrary-precision signed integer. Overflow cannot wrap; division or shift defects panic (or fail static evaluation with `E0831`). Forbids `ref`, `mut`, and `^mut` access modes.",
         },
+        "f32" => BuiltinDoc {
+            signature: "primitive type f32",
+            detail: "built-in value type",
+            kind: 7,
+            doc: "Copy-by-value IEEE 754 binary32 floating-point number (4-byte flat scalar, immediate tagged value with zero heap allocation). Float literals infer `f32` contextually. Convert explicitly with `Numeric::to_f32`, `Numeric::f32_to_f64`, or `Numeric::f64_to_f32`. Not eligible as a `Map` key or `Set` element (`E0328`).",
+        },
         "f64" => BuiltinDoc {
             signature: "primitive type f64",
             detail: "built-in value type",
@@ -376,7 +382,7 @@ mod tests {
 
     #[test]
     fn builtin_doc_covers_all_language_primitives() {
-        for name in ["bool", "int", "f64", "str", "bytes", "never", "Type"] {
+        for name in ["bool", "int", "f32", "f64", "str", "bytes", "never", "Type"] {
             let info =
                 builtin_doc(name).unwrap_or_else(|| panic!("missing builtin_doc for {name}"));
             assert!(!info.signature.is_empty());

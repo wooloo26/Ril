@@ -201,11 +201,7 @@ impl Builder<'_, '_> {
             } => match (*start, *end) {
                 (Some(lo), Some(hi)) => {
                     let lower = self.expr(lo)?;
-                    let low = self.instruction(Instruction::IntBinOp {
-                        op: IntBinOp::Ge,
-                        left: value,
-                        right: lower,
-                    });
+                    let low = self.range_cmp(lo, value, lower, IntBinOp::Ge);
                     let next = self.block(0);
                     self.terminate(Terminator::Branch {
                         condition: low,
@@ -214,15 +210,16 @@ impl Builder<'_, '_> {
                     });
                     self.current = Some(next);
                     let upper = self.expr(hi)?;
-                    let high = self.instruction(Instruction::IntBinOp {
-                        op: if *inclusive {
+                    let high = self.range_cmp(
+                        hi,
+                        value,
+                        upper,
+                        if *inclusive {
                             IntBinOp::Le
                         } else {
                             IntBinOp::Lt
                         },
-                        left: value,
-                        right: upper,
-                    });
+                    );
                     self.terminate(Terminator::Branch {
                         condition: high,
                         yes,
@@ -231,11 +228,7 @@ impl Builder<'_, '_> {
                 }
                 (Some(lo), None) => {
                     let lower = self.expr(lo)?;
-                    let low = self.instruction(Instruction::IntBinOp {
-                        op: IntBinOp::Ge,
-                        left: value,
-                        right: lower,
-                    });
+                    let low = self.range_cmp(lo, value, lower, IntBinOp::Ge);
                     self.terminate(Terminator::Branch {
                         condition: low,
                         yes,
@@ -244,15 +237,16 @@ impl Builder<'_, '_> {
                 }
                 (None, Some(hi)) => {
                     let upper = self.expr(hi)?;
-                    let high = self.instruction(Instruction::IntBinOp {
-                        op: if *inclusive {
+                    let high = self.range_cmp(
+                        hi,
+                        value,
+                        upper,
+                        if *inclusive {
                             IntBinOp::Le
                         } else {
                             IntBinOp::Lt
                         },
-                        left: value,
-                        right: upper,
-                    });
+                    );
                     self.terminate(Terminator::Branch {
                         condition: high,
                         yes,

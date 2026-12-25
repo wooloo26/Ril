@@ -49,6 +49,7 @@ fn schema_needs_common_prelude(schema: &FfiSchema) -> bool {
 
 fn buffer_elem_layout(elem: &FfiSchema) -> Result<(u32, u16), Diagnostic> {
     match elem {
+        FfiSchema::F32 { .. } => Ok((4, 6)),
         FfiSchema::F64 { .. } => Ok((8, 2)),
         FfiSchema::Int { min, max, .. } => match (*min, *max) {
             (Some(0), Some(255)) => Ok((1, 0)),
@@ -99,6 +100,9 @@ fn emit_c_val_to_ril_word(
                 ctx.out,
                 "{indent}{dst_var} = ril_tag_int((int64_t)({c_expr}));"
             );
+        }
+        FfiSchema::F32 { .. } => {
+            let _ = writeln!(ctx.out, "{indent}{dst_var} = ril_tag_f32({c_expr});");
         }
         FfiSchema::F64 { .. } => {
             if as_record_field {
@@ -182,6 +186,74 @@ fn emit_c_val_to_ril_word(
                 "{indent}{dst_var} = (uint64_t)(uintptr_t)&{rec_var};"
             );
         }
+        FfiSchema::Array {
+            elem,
+            fixed_len: Some(n),
+            ..
+        } => {
+            let count = (*n).max(1);
+            let arr_var = format!("_arr_{id}");
+            let data_var = format!("_adata_{id}");
+            let j_var = format!("_j_{id}");
+            if matches!(elem.as_ref(), FfiSchema::F64 { .. }) {
+                let _ = writeln!(ctx.out, "{indent}double {data_var}[{count}];");
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}ril_memset({data_var}, 0, sizeof({data_var}));"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}for (size_t {j_var} = 0; {j_var} < {n}u; {j_var}++) {data_var}[{j_var}] = ({c_expr})[{j_var}];"
+                );
+                let _ = writeln!(ctx.out, "{indent}RilF64Vec {arr_var};");
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}ril_memset(&{arr_var}, 0, sizeof({arr_var}));"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}{arr_var}.header.kind = RIL_KIND_FLOAT_ARRAY;"
+                );
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.header.flags = RIL_FLAG_NON_GC;");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.ptr = {data_var};");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.len = {n}u;");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.cap = {n}u;");
+            } else {
+                let _ = writeln!(ctx.out, "{indent}uint64_t {data_var}[{count}];");
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}ril_memset({data_var}, 0, sizeof({data_var}));"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}for (size_t {j_var} = 0; {j_var} < {n}u; {j_var}++) {{"
+                );
+                emit_c_val_to_ril_word(
+                    ctx,
+                    elem,
+                    &format!("({c_expr})[{j_var}]"),
+                    &format!("{data_var}[{j_var}]"),
+                    false,
+                    &format!("{indent}    "),
+                    &format!("{id}_e"),
+                )?;
+                let _ = writeln!(ctx.out, "{indent}}}");
+                let _ = writeln!(ctx.out, "{indent}RilRawVec {arr_var};");
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}ril_memset(&{arr_var}, 0, sizeof({arr_var}));"
+                );
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.header.kind = RIL_KIND_ARRAY;");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.header.flags = RIL_FLAG_NON_GC;");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.ptr = {data_var};");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.len = {n}u;");
+                let _ = writeln!(ctx.out, "{indent}{arr_var}.cap = {n}u;");
+            }
+            let _ = writeln!(
+                ctx.out,
+                "{indent}{dst_var} = (uint64_t)(uintptr_t)&{arr_var};"
+            );
+        }
         FfiSchema::Option { inner, .. } => {
             let some_id = find_tag_id(ctx.program, "Some");
             let none_id = find_tag_id(ctx.program, "None");
@@ -254,6 +326,9 @@ fn emit_ril_word_to_c_val(
                 "{indent}{c_dst} = ({cty})ril_untag_int({ril_expr});"
             );
         }
+        FfiSchema::F32 { .. } => {
+            let _ = writeln!(ctx.out, "{indent}{c_dst} = ril_untag_f32({ril_expr});");
+        }
         FfiSchema::F64 { .. } => {
             if from_record_field {
                 let _ = writeln!(ctx.out, "{indent}{c_dst} = ril_u64_to_f64({ril_expr});");
@@ -313,6 +388,69 @@ fn emit_ril_word_to_c_val(
                         &format!("{id}_f{fi}"),
                     )?;
                 }
+            }
+            let _ = writeln!(ctx.out, "{indent}}}");
+        }
+        FfiSchema::Array {
+            elem,
+            fixed_len: Some(n),
+            ..
+        } => {
+            let j_var = format!("_j_{id}");
+            let h_var = format!("_ah_{id}");
+            let _ = writeln!(
+                ctx.out,
+                "{indent}if (({ril_expr}) != 0 && (({ril_expr}) & 7u) == 0) {{"
+            );
+            let _ = writeln!(
+                ctx.out,
+                "{indent}    const RilHeader *{h_var} = (const RilHeader *)(uintptr_t)({ril_expr});"
+            );
+            if matches!(elem.as_ref(), FfiSchema::F64 { .. }) {
+                let fv = format!("_afv_{id}");
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}    if ({h_var}->kind == RIL_KIND_FLOAT_ARRAY) {{"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}        const RilF64Vec *{fv} = (const RilF64Vec *)(uintptr_t)({ril_expr});"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}        for (size_t {j_var} = 0; {j_var} < {n}u && {j_var} < {fv}->len; {j_var}++) ({c_dst})[{j_var}] = {fv}->ptr[{j_var}];"
+                );
+                let _ = writeln!(ctx.out, "{indent}    }}");
+            } else {
+                let rv = format!("_arv_{id}");
+                let wv = format!("_aw_{id}");
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}    if ({h_var}->kind == RIL_KIND_ARRAY || {h_var}->kind == RIL_KIND_PACKED_ARRAY) {{"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}        const RilRawVec *{rv} = (const RilRawVec *)(uintptr_t)({ril_expr});"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}        for (size_t {j_var} = 0; {j_var} < {n}u && {j_var} < {rv}->len; {j_var}++) {{"
+                );
+                let _ = writeln!(
+                    ctx.out,
+                    "{indent}            uint64_t {wv} = ({h_var}->kind == RIL_KIND_PACKED_ARRAY) ? ril_packed_read_tagged({rv}, {j_var}) : {rv}->ptr[{j_var}];"
+                );
+                emit_ril_word_to_c_val(
+                    ctx,
+                    elem,
+                    &wv,
+                    &format!("({c_dst})[{j_var}]"),
+                    false,
+                    &format!("{indent}            "),
+                    &format!("{id}_e"),
+                )?;
+                let _ = writeln!(ctx.out, "{indent}        }}");
+                let _ = writeln!(ctx.out, "{indent}    }}");
             }
             let _ = writeln!(ctx.out, "{indent}}}");
         }
@@ -561,6 +699,9 @@ pub(crate) fn emit_exports(
                 FfiSchema::Unit => call_args.push("RIL_TAG_UNIT".to_owned()),
                 FfiSchema::Bool => {
                     call_args.push(format!("({pname} ? RIL_TAG_TRUE : RIL_TAG_FALSE)"));
+                }
+                FfiSchema::F32 { .. } => {
+                    call_args.push(format!("ril_tag_f32({pname})"));
                 }
                 FfiSchema::F64 { .. } => {
                     if param_abi.is_f64() {
@@ -845,6 +986,10 @@ pub(crate) fn emit_exports(
                 FfiSchema::Bool => {
                     let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
                     let _ = writeln!(wrappers, "    return raw == RIL_TAG_TRUE;");
+                }
+                FfiSchema::F32 { .. } => {
+                    let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+                    let _ = writeln!(wrappers, "    return ril_untag_f32(raw);");
                 }
                 FfiSchema::F64 { .. } => {
                     let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");

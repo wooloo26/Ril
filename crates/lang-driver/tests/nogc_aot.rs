@@ -2208,3 +2208,52 @@ fn main() @io -> () {
     assert_eq!(gc_out.stdout, b"260|190|100047|true\n");
     Ok(())
 }
+
+#[test]
+fn nogc_aot_f32_math_packed_array_and_buffer() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+fn main() @io @no(gc, panic, abort, diverge) -> () {
+    let mut arr: [4]f32 = [0.0, 2.5, 3.5, 9.0]
+    arr[0] = 1.0
+    let s = Math::F32::sqrt(arr[0] + arr[1] + arr[2] + arr[3])
+    let mut buf = Sys::Buf::alloc_or_exit<f32>(2, 1.5)
+    defer Sys::Buf::free(buf)
+    buf[1] = s
+    let sum = buf[0] + buf[1]
+    -- 1.5 + 4.0 = 5.5 -> IEEE-754 f32 bits 0x40B00000 = 1085276160
+    let bits = Numeric::f32_to_bits(sum)
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    match Sys::Fmt::write_u32(mut out, bits) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("nogc_f32{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("nogc_f32 compile failed: {diags:#?}"))?;
+
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    assert!(
+        output.status.success(),
+        "nogc_f32 failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"1085276160\n");
+    Ok(())
+}

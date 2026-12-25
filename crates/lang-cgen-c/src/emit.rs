@@ -63,15 +63,19 @@ pub(crate) fn live_rpo(program: &Program, func: &Function) -> Vec<BlockId> {
 }
 
 fn c_reg_type(ty: MirTy) -> &'static str {
-    if ty == MirTy::RawF64 {
-        "double"
-    } else {
-        "uint64_t"
+    match ty {
+        MirTy::RawF64 => "double",
+        MirTy::RawF32 => "float",
+        _ => "uint64_t",
     }
 }
 
 fn c_reg_zero(ty: MirTy) -> &'static str {
-    if ty == MirTy::RawF64 { "0.0" } else { "0" }
+    match ty {
+        MirTy::RawF64 => "0.0",
+        MirTy::RawF32 => "0.0f",
+        _ => "0",
+    }
 }
 
 fn c_fn_proto(func: &Function) -> String {
@@ -143,6 +147,9 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::ArenaTagNew => "ril_arena_tag_new",
         RuntimeOp::SretCopy => "ril_sret_copy",
         RuntimeOp::F64RemRaw => "ril_f64_rem_raw",
+        RuntimeOp::F32RemRaw => "ril_f32_rem_raw",
+        RuntimeOp::ToF32Raw => "ril_to_f32_raw",
+        RuntimeOp::ToF32 => "ril_to_f32",
         RuntimeOp::MathRoundRaw => "ril_math_round_raw",
         RuntimeOp::MathPowRaw => "ril_math_pow_raw",
         RuntimeOp::MathExpRaw => "ril_math_exp_raw",
@@ -151,6 +158,14 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::MathCosRaw => "ril_math_cos_raw",
         RuntimeOp::MathTanRaw => "ril_math_tan_raw",
         RuntimeOp::MathAtan2Raw => "ril_math_atan2_raw",
+        RuntimeOp::MathRoundF32Raw => "ril_math_round_f32_raw",
+        RuntimeOp::MathPowF32Raw => "ril_math_pow_f32_raw",
+        RuntimeOp::MathExpF32Raw => "ril_math_exp_f32_raw",
+        RuntimeOp::MathLnF32Raw => "ril_math_ln_f32_raw",
+        RuntimeOp::MathSinF32Raw => "ril_math_sin_f32_raw",
+        RuntimeOp::MathCosF32Raw => "ril_math_cos_f32_raw",
+        RuntimeOp::MathTanF32Raw => "ril_math_tan_f32_raw",
+        RuntimeOp::MathAtan2F32Raw => "ril_math_atan2_f32_raw",
         RuntimeOp::SysBufAlloc => "ril_sys_buf_alloc",
         RuntimeOp::SysBufAllocF64 => "ril_sys_buf_alloc_f64",
         RuntimeOp::SysBufFree => "ril_sys_buf_free",
@@ -496,7 +511,7 @@ fn emit_function(
                                 writeln!(out, "    _Alignas(8) uint16_t stk_data_{sid}[{slots}];");
                             let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
                         }
-                        StackArrayElem::U32 | StackArrayElem::I32 => {
+                        StackArrayElem::U32 | StackArrayElem::I32 | StackArrayElem::F32 => {
                             let _ =
                                 writeln!(out, "    _Alignas(8) uint32_t stk_data_{sid}[{slots}];");
                             let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
@@ -639,6 +654,9 @@ fn emit_instruction(
         Instruction::BitcastF64ToU64(v) => {
             assign(out, &format!("ril_f64_to_u64(r{})", v.0));
         }
+        Instruction::BitcastU64ToF64(v) => {
+            assign(out, &format!("ril_u64_to_f64(r{})", v.0));
+        }
         Instruction::UnboxF64(v) => {
             assign(out, &format!("ril_unbox_f64(r{})", v.0));
         }
@@ -649,6 +667,72 @@ fn emit_instruction(
                 _ => format!("(double)ril_untag_int(r{})", v.0),
             };
             assign(out, &rhs);
+        }
+        Instruction::F32Const(bits) => {
+            assign(out, &format!("ril_u32_to_f32(UINT32_C({bits}))"));
+        }
+        Instruction::BoxF32(v) => {
+            assign(out, &format!("ril_tag_f32(r{})", v.0));
+        }
+        Instruction::UnboxF32(v) => {
+            assign(out, &format!("ril_untag_f32(r{})", v.0));
+        }
+        Instruction::F32BinOp { op, left, right } => {
+            let sym = match op {
+                FloatBinOp::Add => "+",
+                FloatBinOp::Sub => "-",
+                FloatBinOp::Mul => "*",
+                FloatBinOp::Div => "/",
+            };
+            assign(out, &format!("(float)(r{} {sym} r{})", left.0, right.0));
+        }
+        Instruction::F32Cmp { op, left, right } => {
+            let sym = match op {
+                FloatCmpOp::Eq => "==",
+                FloatCmpOp::Ne => "!=",
+                FloatCmpOp::Lt => "<",
+                FloatCmpOp::Le => "<=",
+                FloatCmpOp::Gt => ">",
+                FloatCmpOp::Ge => ">=",
+            };
+            assign(
+                out,
+                &format!(
+                    "(r{} {sym} r{}) ? RIL_TAG_TRUE : RIL_TAG_FALSE",
+                    left.0, right.0
+                ),
+            );
+        }
+        Instruction::F32UnaryOp { op, value } => {
+            let v = value.0;
+            let rhs = match op {
+                FloatUnaryOp::Neg => format!("-r{v}"),
+                FloatUnaryOp::Sqrt => format!("ril_f32_sqrt(r{v})"),
+                FloatUnaryOp::Floor => format!("ril_f32_floor(r{v})"),
+                FloatUnaryOp::Ceil => format!("ril_f32_ceil(r{v})"),
+                FloatUnaryOp::Trunc => format!("ril_f32_trunc(r{v})"),
+            };
+            assign(out, &rhs);
+        }
+        Instruction::IntToF32(v) => {
+            let rhs = match func.reg_types.get(v.0).copied() {
+                Some(MirTy::IntU64) => format!("(float)r{}", v.0),
+                Some(MirTy::IntI64) => format!("(float)(int64_t)r{}", v.0),
+                _ => format!("(float)ril_untag_int(r{})", v.0),
+            };
+            assign(out, &rhs);
+        }
+        Instruction::F32ToF64(v) => {
+            assign(out, &format!("(double)r{}", v.0));
+        }
+        Instruction::F64ToF32(v) => {
+            assign(out, &format!("(float)r{}", v.0));
+        }
+        Instruction::BitcastF32ToU32(v) => {
+            assign(out, &format!("(uint64_t)ril_f32_to_u32(r{})", v.0));
+        }
+        Instruction::BitcastU32ToF32(v) => {
+            assign(out, &format!("ril_u32_to_f32((uint32_t)r{})", v.0));
         }
         Instruction::ConstU64(n) => {
             assign(out, &format!("UINT64_C({n})"));
@@ -833,6 +917,7 @@ fn emit_instruction(
                 StackArrayElem::I16 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I16"),
                 StackArrayElem::U32 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_U32"),
                 StackArrayElem::I32 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I32"),
+                StackArrayElem::F32 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_F32"),
             };
             let _ = writeln!(out, "    stk_vec_{sid}.header.next = NULL;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.kind = {kind};");

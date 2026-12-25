@@ -140,6 +140,7 @@ impl Checker<'_> {
                     KeyConst::Bool(b) => Value::Bool(*b),
                     KeyConst::Bytes(b) => Value::Bytes(b.clone()),
                     KeyConst::Unit => Value::Unit,
+                    KeyConst::F32(bits) => Value::F32(*bits),
                     KeyConst::F64(bits) => Value::F64(*bits),
                 }),
                 ProofArgVal::Atom(a) => {
@@ -283,6 +284,20 @@ impl Checker<'_> {
                         .is_none_or(|hi| if inclusive { val <= &hi } else { val < &hi });
                     Some(lo_ok && hi_ok)
                 }
+                Some(Value::F32(bits)) => {
+                    let val = f64::from(f32::from_bits(*bits));
+                    if val.is_nan() {
+                        Some(false)
+                    } else {
+                        let lo_ok = start
+                            .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                            .is_none_or(|lo| val >= lo);
+                        let hi_ok = end
+                            .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                            .is_none_or(|hi| if inclusive { val <= hi } else { val < hi });
+                        Some(lo_ok && hi_ok)
+                    }
+                }
                 Some(Value::F64(bits)) => {
                     let val = f64::from_bits(*bits);
                     if val.is_nan() {
@@ -323,6 +338,7 @@ impl Checker<'_> {
                     .iter()
                     .filter_map(|v| match v {
                         Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
+                        Value::F32(bits) => Some(ProofArgVal::KeyConst(KeyConst::F32(*bits))),
                         Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
                         Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
                         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
@@ -465,6 +481,7 @@ impl Checker<'_> {
                     .iter()
                     .filter_map(|v| match v {
                         Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
+                        Value::F32(bits) => Some(ProofArgVal::KeyConst(KeyConst::F32(*bits))),
                         Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
                         Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::str(s))),
                         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),

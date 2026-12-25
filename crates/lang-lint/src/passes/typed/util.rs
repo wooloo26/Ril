@@ -360,7 +360,9 @@ pub(super) fn pattern_binds_any_name(ast: &Ast, pat_id: lang_syntax::syntax::Pat
 
 pub(super) fn may_contain_f64(ty: &Ty) -> bool {
     match ty {
-        Ty::F64 | Ty::Param(_) | Ty::Projection(_, _) | Ty::Infer(_) | Ty::Unknown => true,
+        Ty::F32 | Ty::F64 | Ty::Param(_) | Ty::Projection(_, _) | Ty::Infer(_) | Ty::Unknown => {
+            true
+        }
         Ty::Domain(members) => members.iter().any(may_contain_f64),
         Ty::Tuple(members) => members.iter().any(|m| may_contain_f64(&m.ty)),
         Ty::Record(fields, _) => fields.values().any(|m| may_contain_f64(&m.ty)),

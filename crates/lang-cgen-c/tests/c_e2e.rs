@@ -2387,3 +2387,167 @@ int main(void) {
     );
     Ok(())
 }
+
+#[test]
+fn c_target_f32_vertex_layout_buffer_math_and_c11_abi_parity() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+meta(Sys::Layout::C, Sys::Layout::Align::(16))
+pub let type Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
+
+meta let VERTEX_SIZE: int = Meta::size_of(<Vertex>)
+meta let VERTEX_ALIGN: int = Meta::align_of(<Vertex>)
+meta let OFF_POS: int = Meta::offset_of(<Vertex>, "pos")
+meta let OFF_PAD: int = Meta::offset_of(<Vertex>, "pad")
+meta let OFF_UV: int = Meta::offset_of(<Vertex>, "uv")
+
+pub fn verify_vertex_layout() @no(gc, panic, abort, diverge) -> int |> U32 {
+    if VERTEX_SIZE == 32 && VERTEX_ALIGN == 16 && OFF_POS == 0 && OFF_PAD == 12 && OFF_UV == 16 {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn sum_f32_slice(ref xs: Sys::Buffer<f32>) @no(gc, panic, abort, diverge) -> f32 {
+    let n = len(ref xs)
+    let zero: f32 = 0.0
+    recur 0..n as i, zero as acc: f32 {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+pub fn f32_math_and_bits(x: f32) @no(gc, panic, abort, diverge) -> int |> U32 {
+    let r = Math::F32::sqrt(x)
+    let fl = Math::F32::floor(r + 0.75)
+    let bits = Numeric::f32_to_bits(fl)
+    let back = Numeric::f32_from_bits(bits)
+    let mut raw: [4]U8 = [in(let _, 0..4) -> 0]
+    Sys::Endian::write_f32_le(mut raw, 0, back)
+    let rt = Sys::Endian::read_f32_le(ref raw, 0)
+    Numeric::f32_to_bits(rt)
+}
+
+pub fn vertex_bytes_check(v: Vertex) @no(gc, panic) -> int |> U32 {
+    let mut dst: [32]U8 = [in(let _, 0..32) -> 0xFF]
+    match Sys::Layout::write_bytes(v, mut dst, 0) {
+        Ok(n) -> {
+            let x0 = Sys::Endian::read_f32_le(ref dst, 0)
+            let u0 = Sys::Endian::read_f32_le(ref dst, 16)
+            -- Trailing padding bytes [24..32] must be deterministically zeroed
+            if n == 32 && x0 == 1.5 && u0 == 0.25 && dst[24] == 0 && dst[31] == 0 {
+                1
+            } else {
+                0
+            }
+        }
+        Err(_) -> 0
+    }
+}
+"#;
+
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "vtx_mod".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("c_target_f32 compile failed: {diags:#?}"))?;
+
+    let obj_path = dir.path().join("vtx_mod.o");
+    let cc = find_c_compiler(None).ok_or_else(|| "no C11 compiler found".to_string())?;
+    let cc_out = Command::new(&cc)
+        .args([
+            "-std=c11",
+            "-ffreestanding",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-c",
+        ])
+        .arg(&artifacts.c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
+    if !cc_out.status.success() {
+        return Err(format!(
+            "freestanding f32 compile failed:\n{}",
+            String::from_utf8_lossy(&cc_out.stderr)
+        ));
+    }
+
+    let caller_c = dir.path().join("vtx_caller.c");
+    std::fs::write(
+        &caller_c,
+        r#"
+#include <stdalign.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "vtx_mod.h"
+
+_Static_assert(sizeof(RilRec_Vertex) == 32, "Vertex size");
+_Static_assert(alignof(RilRec_Vertex) == 16, "Vertex align");
+_Static_assert(offsetof(RilRec_Vertex, pos) == 0, "Vertex.pos");
+_Static_assert(offsetof(RilRec_Vertex, pad) == 12, "Vertex.pad");
+_Static_assert(offsetof(RilRec_Vertex, uv) == 16, "Vertex.uv");
+
+int main(void) {
+    uint32_t lm = vtx_mod_verify_vertex_layout();
+    float arr[3] = { 1.5f, 2.25f, -0.75f };
+    RilSlice_f32 sl = { arr, 3 };
+    float s = vtx_mod_sum_f32_slice(sl);
+    uint32_t bits = vtx_mod_f32_math_and_bits(9.0f);
+    RilRec_Vertex v = { { 1.5f, 2.0f, 3.0f }, 0.0f, { 0.25f, 0.75f } };
+    uint32_t vb = vtx_mod_vertex_bytes_check(v);
+    printf("%u %.2f %08x %u\n", lm, (double)s, bits, vb);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let bin_path = dir.path().join("vtx_test_bin");
+    let link_out = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg(&caller_c)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to link: {e}"))?;
+    if !link_out.status.success() {
+        return Err(format!(
+            "f32 link failed:\n{}",
+            String::from_utf8_lossy(&link_out.stderr)
+        ));
+    }
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run vtx_test_bin: {e}"))?;
+    assert!(
+        run_out.status.success(),
+        "vtx_test_bin exited {:?}: stdout={:?} stderr={:?}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+    // sqrt(9.0) = 3.0, floor(3.75) = 3.0 -> 0x40400000
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout),
+        "1 3.00 40400000 1\n"
+    );
+    Ok(())
+}

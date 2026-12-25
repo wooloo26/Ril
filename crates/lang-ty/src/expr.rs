@@ -66,7 +66,7 @@ impl Checker<'_> {
         let ty = match &node.value {
             Expr::Path(path) => self.path_expr(env, path, expected, false),
             Expr::Unit => Ty::Unit,
-            Expr::Literal(value) => self.literal_type(value, span),
+            Expr::Literal(value) => self.literal_type(value, expected, span),
             Expr::Interpolated(parts) => {
                 for part in parts {
                     if let syntax::StringPart::Interpolation(value) = part {
@@ -74,12 +74,18 @@ impl Checker<'_> {
                         let base_ty = self.normalize(&ty).erased_base();
                         if !matches!(
                             base_ty,
-                            Ty::Str | Ty::Bool | Ty::Int | Ty::F64 | Ty::Unknown | Ty::Never
+                            Ty::Str
+                                | Ty::Bool
+                                | Ty::Int
+                                | Ty::F32
+                                | Ty::F64
+                                | Ty::Unknown
+                                | Ty::Never
                         ) {
                             self.error(
                                 Code::E0301,
                                 self.ast(env.ctx.file).expr(*value).span,
-                                "interpolation requires str, bool, int, or f64",
+                                "interpolation requires str, bool, int, f32, or f64",
                             );
                         }
                     }
@@ -1077,9 +1083,31 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn literal_type(&mut self, syntax: &syntax::Literal, span: Span) -> Ty {
+    pub(super) fn literal_type(
+        &mut self,
+        syntax: &syntax::Literal,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        if syntax.kind == syntax::LiteralKind::F64
+            && expected.is_some_and(|t| t.erased_base() == Ty::F32)
+        {
+            return match crate::value::literal_f32(syntax) {
+                Ok(Value::F32(_)) => Ty::F32,
+                Err(LiteralError::Overflow) => {
+                    self.error(
+                        Code::E0326,
+                        span,
+                        "floating literal is outside the finite f32 range",
+                    );
+                    Ty::Unknown
+                }
+                _ => Ty::Unknown,
+            };
+        }
         match literal(syntax) {
             Ok(Value::Int(_)) => Ty::Int,
+            Ok(Value::F32(_)) => Ty::F32,
             Ok(Value::F64(_)) => Ty::F64,
             Ok(Value::Str(_)) => Ty::Str,
             Ok(Value::Bytes(_)) => Ty::Bytes,
@@ -1093,6 +1121,17 @@ impl Checker<'_> {
                 Ty::Unknown
             }
             _ => Ty::Unknown,
+        }
+    }
+
+    pub(super) fn is_float_literal_expr(&self, file: FileId, id: ExprId) -> bool {
+        let ast = self.ast(file);
+        match &ast.expr(id).value {
+            Expr::Literal(lit) => lit.kind == syntax::LiteralKind::F64,
+            Expr::Unary { op, value } if op.value == "-" => {
+                self.is_float_literal_expr(file, *value)
+            }
+            _ => false,
         }
     }
 

@@ -692,6 +692,7 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
                 eq3('i', 'n', 't') -> 31
                 eq3('f', '6', '4') -> 32
                 eq3('s', 't', 'r') -> 33
+                eq3('f', '3', '2') -> 36
                 _ -> -1
             }
         4 ->
@@ -815,6 +816,7 @@ fn word_tag_to_kind(tag: int) -> new Kind {
         33 -> Kind::Primitive(Prim::Str)
         34 -> Kind::Primitive(Prim::Bytes)
         35 -> Kind::Primitive(Prim::Never)
+        36 -> Kind::Primitive(Prim::F32)
         40 -> Kind::Bool
         50 -> Kind::Ident(IdentKind::Value)
         51 -> Kind::Ident(IdentKind::Pascal)

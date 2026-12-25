@@ -62,6 +62,13 @@ pub enum FfiSchema {
         max: Option<i128>,
         safe_js_number: bool,
     },
+    /// IEEE-754 `f32` with optional `Finite` / `NonNaN` / interval constraints.
+    F32 {
+        finite: bool,
+        non_nan: bool,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
     /// IEEE-754 `f64` with optional `Finite` / `NonNaN` / interval constraints.
     F64 {
         finite: bool,

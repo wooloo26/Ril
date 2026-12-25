@@ -22,13 +22,14 @@ pub const PACKED_U16: u32 = 5;
 pub const PACKED_I16: u32 = 6;
 pub const PACKED_U32: u32 = 7;
 pub const PACKED_I32: u32 = 8;
+pub const PACKED_F32: u32 = 9;
 
 /// Element byte size for a `KIND_PACKED_ARRAY` `GcHeader::aux` tag.
 pub const fn packed_elem_size(kind: u32) -> usize {
     match kind {
         PACKED_U8 | PACKED_I8 => 1,
         PACKED_U16 | PACKED_I16 => 2,
-        PACKED_U32 | PACKED_I32 => 4,
+        PACKED_U32 | PACKED_I32 | PACKED_F32 => 4,
         _ => 8,
     }
 }

@@ -7,6 +7,7 @@ use crate::path::{Place, ProofPlace};
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum KeyConst {
     Int(i128),
+    F32(u32),
     F64(u64),
     Str(Symbol),
     Bool(bool),

@@ -349,6 +349,38 @@ def _f64_eq(a: float, b: float) -> bool:
     return a == b
 
 
+def _f32(x: float) -> float:
+    import struct
+    if math.isnan(x):
+        return float("nan")
+    if math.isinf(x):
+        return x
+    try:
+        return struct.unpack("<f", struct.pack("<f", float(x)))[0]
+    except OverflowError:
+        return float("-inf") if x < 0.0 else float("inf")
+
+
+def _f32_to_bits(x: float) -> int:
+    import struct
+    return struct.unpack("<I", struct.pack("<f", _f32(x)))[0]
+
+
+def _f32_from_bits(u: int) -> float:
+    import struct
+    return struct.unpack("<f", struct.pack("<I", int(u) & 0xFFFFFFFF))[0]
+
+
+def _f64_to_bits(x: float) -> int:
+    import struct
+    return struct.unpack("<Q", struct.pack("<d", float(x)))[0]
+
+
+def _f64_from_bits(u: int) -> float:
+    import struct
+    return struct.unpack("<d", struct.pack("<Q", int(u) & 0xFFFFFFFFFFFFFFFF))[0]
+
+
 def _eq(rt: _RilRuntime, a: Any, b: Any) -> bool:
     stack: list[tuple[Any, Any]] = [(a, b)]
     seen: set[tuple[int, int]] = set()
@@ -603,6 +635,22 @@ def _parse_f64(s: Any) -> Any:
     try:
         val = float(txt)
         if math.isnan(val):
+            return _NONE
+        return _some(val)
+    except ValueError:
+        return _NONE
+
+
+def _parse_f32(s: Any) -> Any:
+    raw = _unwrap_draft(s)
+    if type(raw) is not _RilStr:
+        return _NONE
+    txt = raw.v
+    if not txt or any(ch.isspace() for ch in txt):
+        return _NONE
+    try:
+        val = _f32(float(txt))
+        if not math.isfinite(val):
             return _NONE
         return _some(val)
     except ValueError:

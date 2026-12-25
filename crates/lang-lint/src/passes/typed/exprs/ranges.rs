@@ -148,7 +148,7 @@ pub(in crate::passes::typed) fn check_prefer_in_range(
                 if !matches!(var_ty, Some(Ty::Int)) {
                     continue;
                 }
-            } else if !matches!(var_ty, Some(Ty::Int | Ty::F64)) {
+            } else if !matches!(var_ty, Some(Ty::Int | Ty::F32 | Ty::F64)) {
                 continue;
             }
             let lo_span = ast.expr(lo_expr).span;

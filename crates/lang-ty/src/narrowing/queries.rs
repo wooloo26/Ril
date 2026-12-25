@@ -140,6 +140,7 @@ impl Checker<'_> {
         if let Some(val) = self.staging.static_values.get(&span) {
             match val {
                 Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
+                Value::F32(bits) => return Some(Atom::KeyConst(KeyConst::F32(*bits))),
                 Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(*bits))),
                 Value::Str(s) => return Some(Atom::KeyConst(KeyConst::str(s))),
                 Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(*b))),
@@ -150,18 +151,36 @@ impl Checker<'_> {
         }
         match &ast.expr(expr).value {
             Expr::Unit => return Some(Atom::KeyConst(KeyConst::Unit)),
-            Expr::Literal(lit) => match crate::literal(lit).ok()? {
-                Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
-                Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(bits))),
-                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::str(&s))),
-                Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(b))),
-                Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b))),
-                _ => return None,
-            },
+            Expr::Literal(lit) => {
+                let is_f32 = lit.kind == lang_syntax::syntax::LiteralKind::F64
+                    && self
+                        .types
+                        .get(&span)
+                        .is_some_and(|t| self.normalize(t).erased_base() == Ty::F32);
+                let parsed = if is_f32 {
+                    crate::value::literal_f32(lit).ok()?
+                } else {
+                    crate::literal(lit).ok()?
+                };
+                match parsed {
+                    Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
+                    Value::F32(bits) => return Some(Atom::KeyConst(KeyConst::F32(bits))),
+                    Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(bits))),
+                    Value::Str(s) => return Some(Atom::KeyConst(KeyConst::str(&s))),
+                    Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(b))),
+                    Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b))),
+                    _ => return None,
+                }
+            }
             Expr::Unary { op, value } if op.value == "-" => {
                 match self.key_expr_to_atom(dctx, dbm, *value) {
                     Some(Atom::KeyConst(KeyConst::Int(c))) => {
                         return c.checked_neg().map(|nc| Atom::KeyConst(KeyConst::Int(nc)));
+                    }
+                    Some(Atom::KeyConst(KeyConst::F32(bits))) => {
+                        return Some(Atom::KeyConst(KeyConst::F32(
+                            (-f32::from_bits(bits)).to_bits(),
+                        )));
                     }
                     Some(Atom::KeyConst(KeyConst::F64(bits))) => {
                         return Some(Atom::KeyConst(KeyConst::F64(
@@ -194,7 +213,7 @@ impl Checker<'_> {
         seen: &mut HashSet<DefinitionId>,
     ) -> bool {
         match self.normalize(ty) {
-            Ty::F64 => true,
+            Ty::F32 | Ty::F64 => true,
             Ty::Param(id) => generics.domains.get(&id).is_none_or(|dom| {
                 dom.iter()
                     .any(|t| self.ty_contains_f64_rec(generics, t, seen))

@@ -114,7 +114,7 @@ fn validate_function(
                         func.name
                     )));
                 }
-                Instruction::IntToF64(arg)
+                Instruction::IntToF64(arg) | Instruction::IntToF32(arg)
                     if !matches!(
                         func.reg_types.get(arg.0),
                         Some(MirTy::SmallInt | MirTy::IntU64 | MirTy::IntI64)

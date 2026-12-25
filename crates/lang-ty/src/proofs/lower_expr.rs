@@ -281,14 +281,17 @@ impl Checker<'_> {
                             });
                         }
                     }
-                    // Isolated IEEE-754 `f64` identities:
+                    // Isolated IEEE-754 `f32`/`f64` identities:
                     // `(x - x) == 0.0` (or `0.0 == (x - x)`) <-> `Finite(x)`,
                     // `x == x` <-> `NonNaN(x)`.
                     if matches!(op.value.as_str(), "==" | "!=") {
-                        let is_f64_zero = |e: ExprId| -> bool {
+                        let is_float_zero = |e: ExprId| -> bool {
                             matches!(
                                 self.lower_tf_key_atom(file, e, locals),
                                 Some(ProofAtom::Const(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                            ) || matches!(
+                                self.lower_tf_key_atom(file, e, locals),
+                                Some(ProofAtom::Const(KeyConst::F32(bits))) if f32::from_bits(bits) == 0.0
                             )
                         };
                         let self_sub_place = |e: ExprId| -> Option<ProofPlace> {
@@ -308,9 +311,9 @@ impl Checker<'_> {
                             }
                             None
                         };
-                        let finite_place = if is_f64_zero(*right) {
+                        let finite_place = if is_float_zero(*right) {
                             self_sub_place(*left)
-                        } else if is_f64_zero(*left) {
+                        } else if is_float_zero(*left) {
                             self_sub_place(*right)
                         } else {
                             None
@@ -342,10 +345,13 @@ impl Checker<'_> {
                     {
                         let atom = ProofAtom::Val(p);
                         if op.value == "!="
-                            && matches!(
+                            && (matches!(
                                 rhs_atom,
                                 ProofAtom::Const(KeyConst::F64(bits)) if f64::from_bits(bits) == 0.0
-                            )
+                            ) || matches!(
+                                rhs_atom,
+                                ProofAtom::Const(KeyConst::F32(bits)) if f32::from_bits(bits) == 0.0
+                            ))
                         {
                             return Ok(ProofPred::FloatBound {
                                 atom,

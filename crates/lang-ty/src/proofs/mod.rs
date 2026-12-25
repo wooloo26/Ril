@@ -272,11 +272,11 @@ fn lower_range_pred(
         || matches!(subject, TfLocal::FloatPlace(_))
         || matches!(
             lo,
-            Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+            Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F32(_) | KeyConst::F64(_)))
         )
         || matches!(
             hi,
-            Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+            Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F32(_) | KeyConst::F64(_)))
         );
     if treat_as_float {
         let to_atom = |v: &TfLocal| -> Option<ProofAtom> {

@@ -1041,7 +1041,7 @@ impl Checker<'_> {
             let ret_is_f64 = self
                 .types
                 .get(&self.ast(env.ctx.file).expr(call_expr).span)
-                .is_some_and(|t| t.erased_base() == Ty::F64);
+                .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64));
             let subj_place = ProofPlace {
                 param_idx: 0,
                 path: Vec::new(),
@@ -1071,7 +1071,7 @@ impl Checker<'_> {
                             || start.into_iter().chain(end).any(|b| {
                                 self.types
                                     .get(&self.ast(def_file).expr(b).span)
-                                    .is_some_and(|t| t.erased_base() == Ty::F64)
+                                    .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                             });
                         let lo_tf = start.map(|lo_e| {
                             let resolved = self.resolve_callee_guard_arg_for_return(
@@ -1131,7 +1131,7 @@ impl Checker<'_> {
                             || start.into_iter().chain(end).any(|b| {
                                 self.types
                                     .get(&self.ast(def_file).expr(b).span)
-                                    .is_some_and(|t| t.erased_base() == Ty::F64)
+                                    .is_some_and(|t| matches!(t.erased_base(), Ty::F32 | Ty::F64))
                             });
                         let lo_tf = start.map(|lo_e| {
                             let resolved = self.resolve_callee_guard_arg_for_return(

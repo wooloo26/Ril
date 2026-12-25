@@ -571,7 +571,8 @@ fn can_also_be_type_value_expr(id: TypeId) @Parser -> bool {
             let segs = path.segments
             if len(segs) == 1 && len(segs[0].arguments) == 0 {
                 let n = segs[0].name.value
-                n != "bool" && n != "int" && n != "f64" && n != "str" && n != "bytes" &&
+                n != "bool" && n != "int" && n != "f32" && n != "f64" && n != "str" &&
+                    n != "bytes" &&
                     n != "never"
             } else {
                 true

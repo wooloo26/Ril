@@ -35,6 +35,11 @@ impl<R: RootId> Dbm<R> {
         }
         if let (Some(ka), Some(kb)) = (Self::key_const_non_int(a), Self::key_const_non_int(b)) {
             return match (ka, kb) {
+                (KeyConst::F32(ba), KeyConst::F32(bb)) => {
+                    let fa = f32::from_bits(*ba);
+                    let fb = f32::from_bits(*bb);
+                    !fa.is_nan() && !fb.is_nan() && fa == fb
+                }
                 (KeyConst::F64(ba), KeyConst::F64(bb)) => {
                     let fa = f64::from_bits(*ba);
                     let fb = f64::from_bits(*bb);
@@ -55,6 +60,11 @@ impl<R: RootId> Dbm<R> {
         }
         if let (Some(ka), Some(kb)) = (Self::key_const_non_int(a), Self::key_const_non_int(b)) {
             return match (ka, kb) {
+                (KeyConst::F32(ba), KeyConst::F32(bb)) => {
+                    let fa = f32::from_bits(*ba);
+                    let fb = f32::from_bits(*bb);
+                    !fa.is_nan() && !fb.is_nan() && fa != fb
+                }
                 (KeyConst::F64(ba), KeyConst::F64(bb)) => {
                     let fa = f64::from_bits(*ba);
                     let fb = f64::from_bits(*bb);

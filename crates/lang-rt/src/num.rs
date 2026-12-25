@@ -155,6 +155,8 @@ impl GcRuntime {
             "<" | "<=" | ">" | ">=" => {
                 let order = if let (Some(a), Some(b)) = integers {
                     Some(a.compare(b))
+                } else if let (Some(fa), Some(fb)) = (a.as_f32(), b.as_f32()) {
+                    fa.partial_cmp(&fb)
                 } else {
                     match objects {
                         (Some(ObjRef::F64(a)), Some(ObjRef::F64(b))) => {
@@ -184,6 +186,17 @@ impl GcRuntime {
             }
             let result = big_arithmetic(op, &a.into_big(), &b.into_big())?;
             return Ok(self.int(result).into());
+        }
+        if let (Some(fa), Some(fb)) = (a.as_f32(), b.as_f32()) {
+            let res = match op {
+                "+" => fa + fb,
+                "-" => fa - fb,
+                "*" => fa * fb,
+                "/" => fa / fb,
+                "%" => fa % fb,
+                _ => return Err("invalid floating-point operator"),
+            };
+            return Ok(Value::from_f32(res));
         }
         let bits = match objects {
             (Some(ObjRef::F64(a)), Some(ObjRef::F64(b))) => {
@@ -216,6 +229,11 @@ impl GcRuntime {
             ("-", Some(Integer::Large(number))) => return Ok(self.int(-number).into()),
             ("~", Some(Integer::Large(number))) => return Ok(self.int(!number).into()),
             _ => {}
+        }
+        if op == "-"
+            && let Some(f) = value.as_f32()
+        {
+            return Ok(Value::from_f32(-f));
         }
         let bits = match (op, object) {
             ("-", Some(ObjRef::F64(bits))) => (-f64::from_bits(bits)).to_bits(),

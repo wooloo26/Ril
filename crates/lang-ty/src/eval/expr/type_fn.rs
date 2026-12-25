@@ -14,6 +14,7 @@ impl Checker<'_> {
             Value::Unit => Ty::Unit,
             Value::Bool(_) => Ty::Bool,
             Value::Int(_) => Ty::Int,
+            Value::F32(_) => Ty::F32,
             Value::F64(_) => Ty::F64,
             Value::Str(_) => Ty::Str,
             Value::Bytes(_) => Ty::Bytes,
@@ -23,10 +24,19 @@ impl Checker<'_> {
                 Box::new(crate::Member::plain(Ty::Unknown)),
             ),
             Value::Range { lo, hi, .. } => {
-                let is_float = matches!(lo.as_deref(), Some(Value::F64(_)))
-                    || matches!(hi.as_deref(), Some(Value::F64(_)));
+                let param_ty = if matches!(lo.as_deref(), Some(Value::F32(_)))
+                    || matches!(hi.as_deref(), Some(Value::F32(_)))
+                {
+                    Ty::F32
+                } else if matches!(lo.as_deref(), Some(Value::F64(_)))
+                    || matches!(hi.as_deref(), Some(Value::F64(_)))
+                {
+                    Ty::F64
+                } else {
+                    Ty::Int
+                };
                 Ty::TypeFn {
-                    params: vec![if is_float { Ty::F64 } else { Ty::Int }],
+                    params: vec![param_ty],
                     result: Box::new(Ty::Bool),
                 }
             }
@@ -68,6 +78,26 @@ impl Checker<'_> {
                                 } else {
                                     val < b
                                 }
+                            }
+                            None => true,
+                            _ => return Err(nonstatic(span)),
+                        };
+                        Ok(Value::Bool(lo_ok && hi_ok))
+                    }
+                    Value::F32(bits) => {
+                        let val = f32::from_bits(*bits);
+                        if val.is_nan() {
+                            return Ok(Value::Bool(false));
+                        }
+                        let lo_ok = match lo.as_deref() {
+                            Some(Value::F32(a)) => val >= f32::from_bits(*a),
+                            None => true,
+                            _ => return Err(nonstatic(span)),
+                        };
+                        let hi_ok = match hi.as_deref() {
+                            Some(Value::F32(b)) => {
+                                let b = f32::from_bits(*b);
+                                if *inclusive { val <= b } else { val < b }
                             }
                             None => true,
                             _ => return Err(nonstatic(span)),

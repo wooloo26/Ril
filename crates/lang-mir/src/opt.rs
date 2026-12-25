@@ -1506,6 +1506,7 @@ fn propagate_mir_types(function: &mut Function) -> bool {
 fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
     let order = function.rpo();
     let mut boxed_f64: HashMap<Register, Register> = HashMap::new();
+    let mut boxed_f32: HashMap<Register, Register> = HashMap::new();
     let mut boxed_u64: HashMap<Register, Register> = HashMap::new();
     let mut boxed_i64: HashMap<Register, Register> = HashMap::new();
     let mut small_consts: HashMap<Register, i64> = HashMap::new();
@@ -1517,6 +1518,9 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
             match inst {
                 Instruction::BoxF64(raw) => {
                     boxed_f64.insert(dst, *raw);
+                }
+                Instruction::BoxF32(raw) => {
+                    boxed_f32.insert(dst, *raw);
                 }
                 Instruction::BoxU64(raw) | Instruction::U64ToSmallInt(raw) => {
                     boxed_u64.insert(dst, *raw);
@@ -1541,6 +1545,11 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
             match inst {
                 Instruction::UnboxF64(src) => {
                     if let Some(&raw) = boxed_f64.get(src) {
+                        replacements.insert(*dst, raw);
+                    }
+                }
+                Instruction::UnboxF32(src) => {
+                    if let Some(&raw) = boxed_f32.get(src) {
                         replacements.insert(*dst, raw);
                     }
                 }

@@ -17,7 +17,7 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 | :--- | :--- |
 | Slot vs. access mode | `let` (fixed/pinned) and `var` (reassignable) govern slot replacement; immutable (unmarked), `ref`, `mut`, `^mut`, and `new` govern access authority |
 | Provenance & `new` | `new` marks unbound newly constructed `SharedObject` graphs (plus exiting-scope promotion of pinned `let mut` locals and `new` parameters at block/function exit); targets choose access modes for `new` subgraphs while nested existing sources retain their authority and aliases |
-| Value vs. shared object | `bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, and nominal wrappers over value types copy by value; records, nonempty tuples, collections, sums, and wrappers over shared objects have automatically reclaimed object identity |
+| Value vs. shared object | `bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, and nominal wrappers over value types copy by value; records, nonempty tuples, collections, sums, and wrappers over shared objects have automatically reclaimed object identity |
 | Records & constructors | Anonymous records and record type aliases attach `.{...}` (`Alias.{ id: 1 }`); sum variants are default-qualified (`Shape::Rect(10.0, 20.0)`; prelude `Ok(42)`, `Some(x)`) with tight `(...)`; payload nominal types wrap via tight `::(...)` (`UserId::(42)`, `User::(.{ id: 1 })`) |
 | Type forms | Transparent aliases (`type A = B`) and closed type sets (`Orderable`); erased nominal types (`type A(B)` / `type A`) and sums (`type S { ... }`); unified `sub`/`pkg` representation visibility; must-consume `linear type`s; zero-overhead refinements (`\|>`), ranges (`0..n`), sized arrays (`[n]T`), literal unions, Sigma records, and nominal invariants |
 | Reachable authority use | `var` requires slot replacement, `mut` requires writable use, `^mut` parameters require surviving retention, and named effect/state clauses must be minimal (`E0527`, `E0529`, `E0626`) |
@@ -325,7 +325,7 @@ type     use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
-- **Protected Names (`bool`, `int`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
+- **Protected Names (`bool`, `int`, `f32`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
 - **Contextual Identifiers (`linear`, `std`, `io`, `capture`, `up`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let linear = true`, `let io = 1`, `use std/io`). Recognized contextually only in `[linear] type`, `use std/...`, `@io`, `&capture`, and `&up` / `&up(...)`.
 
 ```ril
@@ -342,7 +342,7 @@ let io = 1                             -- OK: contextual outside '@io'
 
 ### Numeric Literals
 
-Ril has two numeric types: arbitrary-precision signed `int` and IEEE-754 binary64 `f64`, with no width suffixes.
+Ril has three numeric types: arbitrary-precision signed `int`, IEEE-754 binary32 `f32`, and IEEE-754 binary64 `f64`, with no width suffixes. Float literals default to `f64` and infer `f32` contextually from expected types, unary `-`, binary arithmetic/comparison peers, and range patterns.
 
 ```ril
 let big   = 1_000_000_000_000_000_000_000_000_000_000
@@ -355,7 +355,7 @@ let ratio = 3.14159e-2
 -- let bad_inf = 1.0e999               -- Error [E0326]: f64 literal overflows finite binary64
 ```
 
-- Malformed digits, trailing `_`, or invalid suffixes fail `E0111`; `f64` overflow beyond finite binary64 fails `E0326`.
+- Malformed digits, trailing `_`, or invalid suffixes fail `E0111`; floating-point overflow beyond finite binary32 (`f32`) or binary64 (`f64`) fails `E0326`.
 - Numeric literals lex uniformly as `IntLiteral` or `FloatLiteral`. In member-access position (after `.` or `?.`), plain decimal integer tokens (`0`, `1`) and two-part plain decimal floats (`0.1`, split into chained `.0` then `.1`, with `?.` applying only to the first step) parse as tuple indices; radix prefixes, `_` separators, and exponents are rejected with `E0120`.
 
 ```ebnf
@@ -398,7 +398,7 @@ let _: bool = url == "https://ril.dev:443/v1" && len(magic) == 8 && len(http_lin
 -- let bad_interp = "val={}"           -- Error [E0112]: empty interpolation expression
 ```
 
-- **Interpolation (`E0112`, `E0301`)**: `"{expr}"` inside `"..."` accepts `str`, `int`, `f64`, or `bool` (`E0301` otherwise; `E0112` on empty `{}` or malformed braces; `{{` and `}}` escape literal braces).
+- **Interpolation (`E0112`, `E0301`)**: `"{expr}"` inside `"..."` accepts `str`, `int`, `f32`, `f64`, or `bool` (`E0301` otherwise; `E0112` on empty `{}` or malformed braces; `{{` and `}}` escape literal braces).
 - **Strings (`E0107`–`E0109`)**: `"..."` is single-line (`E0107` on newline/EOF) with escapes `\\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{H+}` (1–6 hex digits; `E0109` on surrogates or `> 0x10FFFF`).
 - **Character literals (`E0105`, `E0107`–`E0109`)**: `'...'` denotes a single Unicode scalar code point of type `int` (exact integer singleton constant, e.g., `'a' == 97`, `'\n' == 10`, `'λ' == 955`). Accepts one printable scalar or escape `\\`, `\'`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{H+}`. Empty `''`, multi-scalar `'ab'`, or unterminated `'a` fail `E0107`; unknown escapes fail `E0108`; invalid Unicode scalar escapes fail `E0109`; raw disallowed control characters fail `E0105`. Valid anywhere an integer literal is accepted (expressions, `match` patterns, ranges `'0'..='9'`, type literals, `meta`).
 - **Raw strings (`E0107`)**: Open with $k \ge 1$ `#` tightly before `"` and close at the first `"` tightly followed by $k$ `#`; multiline (`CRLF -> LF`) with no escapes or interpolation.
@@ -428,7 +428,7 @@ Literal ::= IntLiteral | CharLiteral | FloatLiteral | StringLiteral | RawStringL
 Type expressions follow a strict six-level precedence hierarchy from lowest to highest: refinement (`|>`), union (`|`), prefix (`?`, array `[...]`), range (`..`, `..=`), postfix projection (`.`, `._`), and atomic types (`PrimitiveType`, paths, value literals, records, maps, callables, parenthesized types or static expressions, and unquotes).
 
 ```ebnf
-PrimitiveType         ::= "bool" | "int" | "f64" | "str" | "bytes" | "never"
+PrimitiveType         ::= "bool" | "int" | "f32" | "f64" | "str" | "bytes" | "never"
 TypeExpression        ::= TypeRefinement
 TypeRefinement        ::= TypeUnion { "|>" RefinementPred }
 RefinementPred        ::= QualifiedName [ GenericArgs ]
@@ -482,7 +482,7 @@ TypeReference         ::= QualifiedName [ GenericArgs ]
 
 ### Value Types
 
-`bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`, unit nominal types (`type Marker`), pure-tag sum types where every variant has no payload (e.g., `type Color { Red; Green; Blue }`), and nominal types wrapping a value type (e.g., `type UserId(int)`, `type Report(sub str)`) copy by value and have no object identity.
+`bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominal types (`type Marker`), pure-tag sum types where every variant has no payload (e.g., `type Color { Red; Green; Blue }`), and nominal types wrapping a value type (e.g., `type UserId(int)`, `type Report(sub str)`) copy by value and have no object identity.
 
 ```ril
 let a = "hello"
@@ -734,7 +734,7 @@ close_conn(dial(open_raw(), 3))
 | Form | Example | Identity & runtime representation |
 | :--- | :--- | :--- |
 | Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Method = "GET" \| "POST"` | Transparently equivalent to target; zero overhead |
-| Closed type set | `type Orderable = int \| f64 \| str \| bytes` | Compile-time generic domain only (`E0318` in runtime storage) |
+| Closed type set | `type Orderable = int \| f32 \| f64 \| str \| bytes` | Compile-time generic domain only (`E0318` in runtime storage) |
 | Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Token(sub str)` | Compile-time erased distinct type (`<A> != <B>`, `E0305`); wraps via `::(...)`, unwraps via `._` |
 | Deeply immutable nominal | `let type Span(.{ start: int, end: int })` | Deeply immutable `SharedObject` nominal born `let`; omits `-> new`, supports `derive`, forbids `mut`/`^mut`/`ref`/`via` |
 | Linear type | `linear type File(sub .{ fd: int, var pos: int })` | Must-consume nominal or sum (`E0625` / `E0549`); supports scoped `ref`/`mut` access |
@@ -1192,19 +1192,19 @@ let _: bool = safe_div_shift(40, 5, 1) == 4
 ```
 
 - **Arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`)**:
-  - Defined exclusively on `(int, int) -> int` and `(f64, f64) -> f64` (`E0327` on `str`, `bytes`, or `bool`; strings combine via interpolation `"{a}{b}"`).
+  - Defined exclusively on `(int, int) -> int`, `(f32, f32) -> f32`, and `(f64, f64) -> f64` (`E0327` on `str`, `bytes`, or `bool`; strings combine via interpolation `"{a}{b}"`).
   - Integer `/` truncates toward zero and `%` satisfies `(a / b) * b + (a % b) == a`.
   - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, refinement/range types (`d |> NonZero`, `d |> Positive`), or `if`/`recur`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`).
-  - Numeric conversions (`int` ↔ `f64`), text parsing, and refined numeric/IEEE-754 math helpers are explicit library functions in prelude `Numeric` (`std/numeric.ril`) and `Math` (`std/math.ril`).
+  - Numeric conversions (`int` ↔ `f32` ↔ `f64`, IEEE-754 bitcasts `f32_to_bits`/`f32_from_bits`/`f64_to_bits`/`f64_from_bits`), text parsing (`parse_f32`/`parse_f64`), and refined numeric/IEEE-754 math helpers are explicit library functions in prelude `Numeric` (`std/numeric.ril`) and `Math` / `Math::F32` (`std/math.ril`).
 - **Bitwise & Shifts (`~`, `&`, `|`, `^`, `<<`, `>>`)**:
   - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
   - Right shifts `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise); left shifts `<<` require a static proof that `0 <= k <= 65536` (`E0361` otherwise), preventing unbounded BigInt allocation aborts while preserving arbitrary-precision shifts such as `1 << 100`. Both are satisfied by in-range literals/`meta let` constants, `k |> 0..=65536` / `k |> Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
   - `==` / `!=` require same-type operands (`E0301`, `E0305` on distinct nominals) recursively excluding callables and `ctl(...)` continuations (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
-  - `f64` follows IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
-  - Map keys and `Set` elements additionally forbid `f64` and mutable member modes (`E0328`).
+  - `f32` and `f64` follow IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
+  - Map keys and `Set` elements additionally forbid `f32`, `f64`, and mutable member modes (`E0328`).
   - Static type-value exception: `Type<A>` and `Type<B>` may represent different types; `<A> == <B>` holds iff `A` and `B` are type-equivalent (`!=` is its complement), regardless of value equality.
-  - `<`, `<=`, `>`, `>=` apply to same-type `int`, `f64`, `str` (lexicographic UTF-8 scalar order), and `bytes` (`E0327` elsewhere).
+  - `<`, `<=`, `>`, `>=` apply to same-type `int`, `f32`, `f64`, `str` (lexicographic UTF-8 scalar order), and `bytes` (`E0327` elsewhere).
 - **Logical (`!`, `&&`, `||`)**: Require `bool` operands (`E0350`); `&&` and `||` short-circuit left-to-right.
 
 ### Indexing, Slicing, and Static Field Projection
@@ -3168,7 +3168,7 @@ test_proofs()
   | Equality, containers & cardinality | Congruence over immutable paths and fields; array read-over-write (`Select`/`Store`/`Swap`); distinct-key `Map`/`Set` cardinality bounds (`Len<c> >= k`) |
   | Integer arithmetic & bitwise | Difference bounds and linear integer arithmetic over values, fields, and `Len<...>`; disequalities (`a != b`) and disjunctive clauses (`\|\|`); exact truncating `/` and `%`; arithmetic shifts `<<`/`>>` and bitwise known-bits (`&`, `\|`, `^`, `~`, power-of-two checks) |
   | Product strides & container elements | Multi-dimensional stride bounds ($2 \le k \le 4$ factors); universally quantified container invariants (`All<xs, P>`, refined array elements preserved across indexing, `push`, `xs[i] = v`, and permutations `swap`/`reverse`/`sort`/`sort_by`); sum variant tags (`IsTag` / `!IsTag`) |
-  | IEEE-754 `f64` | Strict classification, interval, and transitive ordering (`NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `f64` ranges, outward-rounded integer conversions, and `+0.0 == -0.0` soundness) |
+  | IEEE-754 `f32` / `f64` | Width-aware strict classification, interval, and transitive ordering (`NonNaN`, `Finite`, `NonNaN32`, `Finite32`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `f32`/`f64` ranges, outward-rounded integer conversions, and `+0.0 == -0.0` soundness) |
 
 - **Termination (`where recur(...)` & automatic termination checking, `E0323`, `E0709`, `E0120`)**:
   - Both `recur` loops (excluding `recur in`) and named functions accept `where recur(e1, e2, ...)` (with tight `(`) lexicographic non-negative integer termination measures (`E0323` on failure; `where -> recur(...)`, empty `where recur()`, or `where recur(...)` on `eff` operations / `recur in` fails `E0120`).
@@ -3570,7 +3570,7 @@ Target-scoped `[pub | pkg] decl <PascalCase>: <TargetPath> { ... }` blocks decla
 ### Prelude Scope
 
 The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. This specification defines only the language-coupled bindings below; full standard-library APIs are documented directly in `std/*.ril`:
-- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
+- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, closed type set `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
 - **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::unwind`, the five irreducible erased `std/core` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), polymorphic `In`, and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Core`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Ctl` and `Range` from `std/core`).
 - **Opt-in standard library (`std/*`)**: Host/capability modules (`ffi`, `sys`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or in-memory test doubles such as `Fs::with_memory` and `Net::with_memory`, plus `std/sys` providing zero-GC linear packed `Buffer` (unified with `Core::len`/`Len`/`LenEq`/`InBounds`, supporting `n == 0`, scalars including `U64`/`I64`, and `Meta::FlatRecord` records, proved indexing, and bulk `fill`/`copy_from`/`copy_within`/`equal`/`resize`), `Layout` (`C`/`Align`/`Packed` + zero-padding `write_bytes`), `Region` handles, lexical `Sys::Arena::scope`, `Bits`, `Endian`, `Fmt` (`write_u32`/`write_u64`/`parse_u32`/`parse_u62` returning flat `!<..., FmtErr>`), and polymorphic `ByteSeq`/`MutByteSeq` zero-copy `Sys::Io` with linear `Fd` `open`/`close`/`read_fd`/`write_fd`/`poll_fd`/`ioctl_int`/`read_bytes`/`write_bytes`) and pure utility/testing modules (`cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.

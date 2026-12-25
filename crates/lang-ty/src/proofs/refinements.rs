@@ -53,11 +53,14 @@ impl Checker<'_> {
 
     pub(crate) fn eval_const_f64_bound(&self, file: FileId, expr: ExprId) -> Option<f64> {
         let node = self.ast(file).expr(expr);
-        if let Some(Value::F64(bits)) = self.staging.static_values.get(&node.span) {
-            return Some(f64::from_bits(*bits));
+        match self.staging.static_values.get(&node.span) {
+            Some(Value::F32(bits)) => return Some(f64::from(f32::from_bits(*bits))),
+            Some(Value::F64(bits)) => return Some(f64::from_bits(*bits)),
+            _ => {}
         }
         match &node.value {
             Expr::Literal(lit) => match crate::literal(lit).ok()? {
+                Value::F32(bits) => Some(f64::from(f32::from_bits(bits))),
                 Value::F64(bits) => Some(f64::from_bits(bits)),
                 _ => None,
             },
@@ -66,10 +69,11 @@ impl Checker<'_> {
             }
             Expr::Path(path) => {
                 let id = self.resolve(path.span)?;
-                if let Some(Value::F64(bits)) = self.static_constant_value(id) {
-                    return Some(f64::from_bits(*bits));
+                match self.static_constant_value(id) {
+                    Some(Value::F32(bits)) => Some(f64::from(f32::from_bits(*bits))),
+                    Some(Value::F64(bits)) => Some(f64::from_bits(*bits)),
+                    _ => None,
                 }
-                None
             }
             _ => None,
         }

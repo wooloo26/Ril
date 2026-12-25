@@ -439,14 +439,26 @@ impl Checker<'_> {
         dbm: &mut Dbm,
         expr: ExprId,
     ) -> lang_dbm::FloatFacts {
-        use lang_dbm::FloatFacts;
+        use lang_dbm::{FloatFacts, FloatWidth};
+        let ast = self.ast(dctx.file);
+        let width = if self
+            .types
+            .get(&ast.expr(expr).span)
+            .is_some_and(|t| self.normalize(t).erased_base() == Ty::F32)
+        {
+            FloatWidth::F32
+        } else {
+            FloatWidth::F64
+        };
         if let Some(v) = self.eval_const_f64_bound(dctx.file, expr) {
-            return FloatFacts::from_const(v);
+            return match width {
+                FloatWidth::F32 => FloatFacts::from_const_f32(v as f32),
+                FloatWidth::F64 => FloatFacts::from_const(v),
+            };
         }
         if let Some(place) = self.resolve_place_in(dctx.file, expr) {
             return dbm.float_facts_of(&Atom::Val(place));
         }
-        let ast = self.ast(dctx.file);
         match &ast.expr(expr).value {
             Expr::Unary { op, value } if op.value == "-" => {
                 self.eval_f64_facts(dctx, dbm, *value).neg()
@@ -455,10 +467,10 @@ impl Checker<'_> {
                 let fa = self.eval_f64_facts(dctx, dbm, *left);
                 let fb = self.eval_f64_facts(dctx, dbm, *right);
                 match op.value.as_str() {
-                    "+" => fa.add(&fb),
-                    "-" => fa.sub(&fb),
-                    "*" => fa.mul(&fb),
-                    "/" => fa.div(&fb),
+                    "+" => fa.add_with(width, &fb),
+                    "-" => fa.sub_with(width, &fb),
+                    "*" => fa.mul_with(width, &fb),
+                    "/" => fa.div_with(width, &fb),
                     _ => FloatFacts::default(),
                 }
             }
@@ -473,34 +485,62 @@ impl Checker<'_> {
                             (Some("Numeric" | "Numeric::NoGc"), "to_f64") => {
                                 if let [arg] = args.as_slice() {
                                     let a = self.expr_to_atom(dctx, dbm, arg.value);
-                                    return FloatFacts::from_int_range(dbm.lb(&a), dbm.ub(&a));
+                                    return FloatFacts::from_int_range_with(
+                                        FloatWidth::F64,
+                                        dbm.lb(&a),
+                                        dbm.ub(&a),
+                                    );
                                 }
                             }
-                            (Some("Math"), "abs") => {
+                            (Some("Numeric" | "Numeric::NoGc"), "to_f32") => {
+                                if let [arg] = args.as_slice() {
+                                    let a = self.expr_to_atom(dctx, dbm, arg.value);
+                                    return FloatFacts::from_int_range_with(
+                                        FloatWidth::F32,
+                                        dbm.lb(&a),
+                                        dbm.ub(&a),
+                                    );
+                                }
+                            }
+                            (Some("Numeric" | "Numeric::NoGc"), "f32_to_f64") => {
+                                if let [arg] = args.as_slice() {
+                                    return self.eval_f64_facts(dctx, dbm, arg.value);
+                                }
+                            }
+                            (Some("Numeric" | "Numeric::NoGc"), "f64_to_f32") => {
+                                if let [arg] = args.as_slice() {
+                                    return self
+                                        .eval_f64_facts(dctx, dbm, arg.value)
+                                        .narrow_to_f32();
+                                }
+                            }
+                            (Some("Math" | "Math::F32"), "abs") => {
                                 if let [arg] = args.as_slice() {
                                     return self.eval_f64_facts(dctx, dbm, arg.value).abs();
                                 }
                             }
-                            (Some("Math"), "sqrt") => {
+                            (Some("Math" | "Math::F32"), "sqrt") => {
                                 if let [arg] = args.as_slice() {
-                                    return self.eval_f64_facts(dctx, dbm, arg.value).sqrt();
+                                    return self
+                                        .eval_f64_facts(dctx, dbm, arg.value)
+                                        .sqrt_with(width);
                                 }
                             }
-                            (Some("Math"), "min") => {
+                            (Some("Math" | "Math::F32"), "min") => {
                                 if let [a, b] = args.as_slice() {
                                     let fa = self.eval_f64_facts(dctx, dbm, a.value);
                                     let fb = self.eval_f64_facts(dctx, dbm, b.value);
                                     return fa.min(&fb);
                                 }
                             }
-                            (Some("Math"), "max") => {
+                            (Some("Math" | "Math::F32"), "max") => {
                                 if let [a, b] = args.as_slice() {
                                     let fa = self.eval_f64_facts(dctx, dbm, a.value);
                                     let fb = self.eval_f64_facts(dctx, dbm, b.value);
                                     return fa.max(&fb);
                                 }
                             }
-                            (Some("Math"), "clamp") => {
+                            (Some("Math" | "Math::F32"), "clamp") => {
                                 if let [x, lo, hi] = args.as_slice() {
                                     let fx = self.eval_f64_facts(dctx, dbm, x.value);
                                     let flo = self.eval_f64_facts(dctx, dbm, lo.value);

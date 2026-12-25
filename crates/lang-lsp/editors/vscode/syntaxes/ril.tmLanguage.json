@@ -160,7 +160,7 @@
         },
         {
           "name": "support.type.primitive.ril",
-          "match": "\\b(?:bool|int|f64|str|bytes|never)\\b"
+          "match": "\\b(?:bool|int|f32|f64|str|bytes|never)\\b"
         },
         {
           "name": "entity.other.attribute-name.effect.ril",

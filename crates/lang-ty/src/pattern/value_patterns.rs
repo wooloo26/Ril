@@ -439,6 +439,45 @@ impl Checker<'_> {
                     end,
                     inclusive,
                 },
+                Value::F32(value_bits),
+            ) => {
+                let value = f32::from_bits(*value_bits);
+                if value.is_nan() {
+                    return Ok(false);
+                }
+                if let Some(lo_expr) = start {
+                    match self.evaluate_static(env, *lo_expr)? {
+                        Value::F32(a_bits) => {
+                            if !matches!(
+                                value.partial_cmp(&f32::from_bits(a_bits)),
+                                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                            ) {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                if let Some(hi_expr) = end {
+                    match self.evaluate_static(env, *hi_expr)? {
+                        Value::F32(b_bits) => {
+                            let b = f32::from_bits(b_bits);
+                            let ok = if *inclusive { value <= b } else { value < b };
+                            if !ok {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            (
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
                 Value::F64(value_bits),
             ) => {
                 let value = f64::from_bits(*value_bits);

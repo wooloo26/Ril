@@ -25,7 +25,17 @@ crate::__define_runtime_functions! {
         } else {
             value
         };
-        if matches!(rt.gc.object(target), Some(ObjRef::PackedArray(_))) {
+        if let Some(ObjRef::PackedArray(arr)) = rt.gc.object(target) {
+            if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                let Some(f) = value.as_f32() else {
+                    rt.raise("expected f32");
+                    return Value::UNIT;
+                };
+                if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target) {
+                    arr.push_f32(f);
+                }
+                return Value::UNIT;
+            }
             let Some(v) = rt.gc.integer(value).and_then(|n| n.to_i128()) else {
                 rt.raise("expected integer");
                 return Value::UNIT;
@@ -134,19 +144,32 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
         value
     };
     match rt.gc.object(target) {
-        Some(ObjRef::PackedArray(_)) => {
+        Some(ObjRef::PackedArray(arr)) => {
+            let is_f32 = arr.elem_kind() == lang_abi::heap::PACKED_F32;
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
-            let Some(v) = rt.gc.integer(value).and_then(|n| n.to_i128()) else {
-                rt.raise("expected integer");
-                return Value::UNIT;
-            };
-            if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target)
-                && !index.is_some_and(|i| arr.set_i128(i, v))
-            {
-                rt.raise("index out of bounds");
+            if is_f32 {
+                let Some(f) = value.as_f32() else {
+                    rt.raise("expected f32");
+                    return Value::UNIT;
+                };
+                if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target)
+                    && !index.is_some_and(|i| arr.set_f32(i, f))
+                {
+                    rt.raise("index out of bounds");
+                }
+            } else {
+                let Some(v) = rt.gc.integer(value).and_then(|n| n.to_i128()) else {
+                    rt.raise("expected integer");
+                    return Value::UNIT;
+                };
+                if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target)
+                    && !index.is_some_and(|i| arr.set_i128(i, v))
+                {
+                    rt.raise("index out of bounds");
+                }
             }
         }
         Some(ObjRef::FloatArray(_)) => {
@@ -267,6 +290,9 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            if arr.elem_kind() == lang_abi::heap::PACKED_F32 {
+                return Some(Value::from_f32(arr.get_f32(index)?));
+            }
             let v = arr.get_i128(index)?;
             return Some(rt.gc.int_i128(v));
         }

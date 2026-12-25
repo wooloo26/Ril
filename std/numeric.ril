@@ -1,16 +1,37 @@
 -- Standard Numeric module: numeric conversions, parsing, formatting, and proved integer helpers.
 
-use std/core::(Finite, Implies, Nat, NonZero, None, Some)
+use std/core::(Finite, Finite32, Implies, Nat, NonZero, None, Some)
 use std/math
 use std/string
 
 -- Zero-GC scalar conversions and ordering helpers.
 sub NoGc {
     use @no(gc)
-    use std/core::(AtLeast, AtMost, Between, Ordering)
+    use std/core::(AtLeast, AtMost, Between, Ordering, U32, U64)
 
     -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).
     pub fn to_f64(n: int) -> f64
+
+    -- Converts an arbitrary-precision `int` to IEEE-754 binary32 `f32` (saturating to `±inf` on overflow).
+    pub fn to_f32(n: int) -> f32
+
+    -- Losslessly widens an IEEE-754 binary32 `f32` to `f64`.
+    pub fn f32_to_f64(x: f32) -> f64
+
+    -- Rounds an IEEE-754 binary64 `f64` to binary32 `f32` (round-to-nearest-even).
+    pub fn f64_to_f32(x: f64) -> f32
+
+    -- Reinterprets the raw IEEE-754 binary32 bit pattern of `x` as `U32`.
+    pub fn f32_to_bits(x: f32) -> |> U32
+
+    -- Reinterprets a raw 32-bit IEEE-754 binary32 bit pattern as `f32`.
+    pub fn f32_from_bits(bits |> U32) -> f32
+
+    -- Reinterprets the raw IEEE-754 binary64 bit pattern of `x` as `U64`.
+    pub fn f64_to_bits(x: f64) -> |> U64
+
+    -- Reinterprets a raw 64-bit IEEE-754 binary64 bit pattern as `f64`.
+    pub fn f64_from_bits(bits |> U64) -> f64
 
     -- Total ordering on `int`.
     pub fn cmp(a: int, b: int) -> Ordering {
@@ -49,7 +70,20 @@ sub NoGc {
     }
 }
 
-pub use NoGc::(clamp, cmp, max, min, to_f64)
+pub use NoGc::(
+    clamp,
+    cmp,
+    f32_from_bits,
+    f32_to_bits,
+    f32_to_f64,
+    f64_from_bits,
+    f64_to_bits,
+    f64_to_f32,
+    max,
+    min,
+    to_f32,
+    to_f64,
+)
 
 -- Truncates finite `x` toward zero into `Some(int)`, returning `None` for `NaN` or `±inf`.
 pub fn to_int_trunc(x: f64) -> new ?int
@@ -57,6 +91,10 @@ pub fn to_int_trunc(x: f64) -> new ?int
 -- Parses a finite base-10 / scientific `f64` literal without surrounding whitespace.
 -- Returns `None` for invalid syntax, whitespace, `NaN`, or `±inf`.
 pub fn parse_f64(text: str) -> new ?f64 |> Finite
+
+-- Parses a finite base-10 / scientific `f32` literal without surrounding whitespace.
+-- Returns `None` for invalid syntax, whitespace, overflow outside `f32`, `NaN`, or `±inf`.
+pub fn parse_f32(text: str) -> new ?f32 |> Finite32
 
 -- Converts finite integer-valued `x` into `Some(int)`, returning `None` when `x` is
 -- non-finite or has a nonzero fractional part.

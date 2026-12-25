@@ -194,7 +194,7 @@ pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
                     | Instruction::BoxU64(_)
                     | Instruction::BoxI64(_)
                     | Instruction::Integer(_) => return false,
-                    Instruction::IntToF64(arg)
+                    Instruction::IntToF64(arg) | Instruction::IntToF32(arg)
                         if !matches!(
                             func.reg_types.get(arg.0),
                             Some(
@@ -405,6 +405,10 @@ pub fn cgu_fingerprint(
                         h.update([13]);
                         h.update((r.0 as u64).to_le_bytes());
                     }
+                    Instruction::BitcastU64ToF64(r) => {
+                        h.update([130]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
                     Instruction::FloatBinOp { op, left, right } => {
                         h.update([14, *op as u8]);
                         h.update((left.0 as u64).to_le_bytes());
@@ -421,6 +425,52 @@ pub fn cgu_fingerprint(
                     }
                     Instruction::IntToF64(r) => {
                         h.update([17]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::F32Const(bits) => {
+                        h.update([131]);
+                        h.update(bits.to_le_bytes());
+                    }
+                    Instruction::BoxF32(r) => {
+                        h.update([132]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::UnboxF32(r) => {
+                        h.update([133]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::F32BinOp { op, left, right } => {
+                        h.update([134, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::F32Cmp { op, left, right } => {
+                        h.update([135, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::F32UnaryOp { op, value } => {
+                        h.update([136, *op as u8]);
+                        h.update((value.0 as u64).to_le_bytes());
+                    }
+                    Instruction::IntToF32(r) => {
+                        h.update([137]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::F32ToF64(r) => {
+                        h.update([138]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::F64ToF32(r) => {
+                        h.update([139]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::BitcastF32ToU32(r) => {
+                        h.update([140]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::BitcastU32ToF32(r) => {
+                        h.update([141]);
                         h.update((r.0 as u64).to_le_bytes());
                     }
                     Instruction::Text(b) => {

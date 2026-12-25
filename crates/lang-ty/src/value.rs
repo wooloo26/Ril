@@ -25,6 +25,7 @@ pub enum Value {
     Unit,
     Bool(bool),
     Int(BigInt),
+    F32(u32),
     F64(u64),
     Str(String),
     Bytes(Vec<u8>),
@@ -63,6 +64,22 @@ impl Value {
 pub enum LiteralError {
     Invalid,
     Overflow,
+}
+
+pub(crate) fn literal_f32(literal: &Literal) -> Result<Value, LiteralError> {
+    let invalid = LiteralError::Invalid;
+    if literal.kind != LiteralKind::F64 {
+        return self::literal(literal);
+    }
+    let float = literal
+        .text
+        .replace('_', "")
+        .parse::<f32>()
+        .map_err(|_| invalid)?;
+    if !float.is_finite() {
+        return Err(LiteralError::Overflow);
+    }
+    Ok(Value::F32(float.to_bits()))
 }
 
 pub fn literal(literal: &Literal) -> Result<Value, LiteralError> {
@@ -215,6 +232,7 @@ pub fn render(value: &Value) -> String {
         Value::Unit => "()".into(),
         Value::Bool(value) => value.to_string(),
         Value::Int(value) => value.to_string(),
+        Value::F32(value) => format!("{:?}", f32::from_bits(*value)),
         Value::F64(value) => format!("{:?}", f64::from_bits(*value)),
         Value::Str(value) => inspect_string(value),
         Value::Bytes(value) => inspect_bytes(value),
@@ -431,6 +449,7 @@ fn render_list(values: &[Value]) -> String {
 
 pub(super) fn ieee_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
+        (Value::F32(left), Value::F32(right)) => f32::from_bits(*left) == f32::from_bits(*right),
         (Value::F64(left), Value::F64(right)) => f64::from_bits(*left) == f64::from_bits(*right),
         (Value::Tuple(left) | Value::Array(left), Value::Tuple(right) | Value::Array(right)) => {
             items_equal(left, right)
@@ -469,6 +488,9 @@ pub fn arithmetic(op: &str, left: Value, right: Value) -> Result<Value, &'static
     if matches!(op, "<" | "<=" | ">" | ">=") {
         let order = match (&left, &right) {
             (Value::Int(left), Value::Int(right)) => Some(left.cmp(right)),
+            (Value::F32(left), Value::F32(right)) => {
+                f32::from_bits(*left).partial_cmp(&f32::from_bits(*right))
+            }
             (Value::F64(left), Value::F64(right)) => {
                 f64::from_bits(*left).partial_cmp(&f64::from_bits(*right))
             }
@@ -524,6 +546,18 @@ pub fn arithmetic(op: &str, left: Value, right: Value) -> Result<Value, &'static
                 _ => return Err("invalid integer operator"),
             }))
         }
+        (Value::F32(left), Value::F32(right)) => {
+            let (left, right) = (f32::from_bits(left), f32::from_bits(right));
+            let value = match op {
+                "+" => left + right,
+                "-" => left - right,
+                "*" => left * right,
+                "/" => left / right,
+                "%" => left % right,
+                _ => return Err("invalid floating-point operator"),
+            };
+            Ok(Value::F32(value.to_bits()))
+        }
         (Value::F64(left), Value::F64(right)) => {
             let (left, right) = (f64::from_bits(left), f64::from_bits(right));
             let value = match op {
@@ -542,6 +576,7 @@ pub fn arithmetic(op: &str, left: Value, right: Value) -> Result<Value, &'static
 
 pub(super) fn static_argument(value: Value) -> Value {
     match value {
+        Value::F32(bits) if f32::from_bits(bits).is_nan() => Value::F32(f32::NAN.to_bits()),
         Value::F64(bits) if f64::from_bits(bits).is_nan() => Value::F64(f64::NAN.to_bits()),
         Value::Tuple(items) => Value::Tuple(items.into_iter().map(static_argument).collect()),
         Value::Array(items) => Value::Array(items.into_iter().map(static_argument).collect()),

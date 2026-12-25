@@ -667,7 +667,7 @@ impl Checker<'_> {
             return Ty::Unknown;
         };
         match last.name.value.as_str() {
-            "bool" | "int" | "f64" | "str" | "bytes" | "never" => {
+            "bool" | "int" | "f32" | "f64" | "str" | "bytes" | "never" => {
                 if !last.arguments.is_empty() {
                     self.error(
                         Code::E0340,
@@ -678,6 +678,7 @@ impl Checker<'_> {
                 return match last.name.value.as_str() {
                     "bool" => Ty::Bool,
                     "int" => Ty::Int,
+                    "f32" => Ty::F32,
                     "f64" => Ty::F64,
                     "str" => Ty::Str,
                     "bytes" => Ty::Bytes,

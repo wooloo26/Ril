@@ -49,10 +49,13 @@ impl Checker<'_> {
                         return LinExpr::compare(&op.value, l, r);
                     }
                     if matches!(op.value.as_str(), "==" | "!=") {
-                        let is_f64_zero = |e: ExprId, dbm: &mut Dbm| -> bool {
+                        let is_float_zero = |e: ExprId, dbm: &mut Dbm| -> bool {
                             matches!(
                                 self.key_expr_to_atom(dctx, dbm, e),
                                 Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                            ) || matches!(
+                                self.key_expr_to_atom(dctx, dbm, e),
+                                Some(Atom::KeyConst(KeyConst::F32(bits))) if f32::from_bits(bits) == 0.0
                             )
                         };
                         let ast = self.ast(dctx.file);
@@ -73,9 +76,9 @@ impl Checker<'_> {
                             }
                             None
                         };
-                        let finite_place = if is_f64_zero(*right, dbm) {
+                        let finite_place = if is_float_zero(*right, dbm) {
                             self_sub_place(*left)
-                        } else if is_f64_zero(*left, dbm) {
+                        } else if is_float_zero(*left, dbm) {
                             self_sub_place(*right)
                         } else {
                             None
@@ -92,10 +95,9 @@ impl Checker<'_> {
                             self.resolve_place_in(dctx.file, *left),
                             self.resolve_place_in(dctx.file, *right),
                         ) && lp == rp
-                            && self
-                                .types
-                                .get(&ast.expr(*left).span)
-                                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
+                            && self.types.get(&ast.expr(*left).span).is_some_and(|t| {
+                                matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64)
+                            })
                         {
                             return Some(ProofPred::FloatBound {
                                 atom: Atom::Val(lp),

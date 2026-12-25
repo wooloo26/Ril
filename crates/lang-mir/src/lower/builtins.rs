@@ -83,6 +83,93 @@ impl Builder<'_, '_> {
                 .collect::<Result<Vec<_>>>()?
         };
         match (intrinsic, values.as_slice()) {
+            (Some(Intrinsic::NumericToF32), [x]) => {
+                let res = self.instruction(Instruction::IntToF32(*x));
+                return Ok(self.instruction(Instruction::BoxF32(res)));
+            }
+            (Some(Intrinsic::NumericF32ToF64), [x]) => {
+                let raw = self.instruction(Instruction::UnboxF32(*x));
+                let widened = self.instruction(Instruction::F32ToF64(raw));
+                return Ok(self.instruction(Instruction::BoxF64(widened)));
+            }
+            (Some(Intrinsic::NumericF64ToF32), [x]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let narrowed = self.instruction(Instruction::F64ToF32(raw));
+                return Ok(self.instruction(Instruction::BoxF32(narrowed)));
+            }
+            (Some(Intrinsic::NumericF32ToBits), [x]) => {
+                let raw = self.instruction(Instruction::UnboxF32(*x));
+                let bits = self.instruction(Instruction::BitcastF32ToU32(raw));
+                return Ok(self.instruction(Instruction::U64ToSmallInt(bits)));
+            }
+            (Some(Intrinsic::NumericF32FromBits), [x]) => {
+                let bits = self.instruction(Instruction::UnboxU64(*x));
+                let raw = self.instruction(Instruction::BitcastU32ToF32(bits));
+                return Ok(self.instruction(Instruction::BoxF32(raw)));
+            }
+            (Some(Intrinsic::NumericF64ToBits), [x]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let bits = self.instruction(Instruction::BitcastF64ToU64(raw));
+                return Ok(self.instruction(Instruction::BoxU64(bits)));
+            }
+            (Some(Intrinsic::NumericF64FromBits), [x]) => {
+                let bits = self.instruction(Instruction::UnboxU64(*x));
+                let raw = self.instruction(Instruction::BitcastU64ToF64(bits));
+                return Ok(self.instruction(Instruction::BoxF64(raw)));
+            }
+            (
+                Some(
+                    intr @ (Intrinsic::MathSqrtF32
+                    | Intrinsic::MathFloorF32
+                    | Intrinsic::MathCeilF32
+                    | Intrinsic::MathTruncF32),
+                ),
+                [x],
+            ) => {
+                let raw = self.instruction(Instruction::UnboxF32(*x));
+                let op = match intr {
+                    Intrinsic::MathSqrtF32 => FloatUnaryOp::Sqrt,
+                    Intrinsic::MathFloorF32 => FloatUnaryOp::Floor,
+                    Intrinsic::MathCeilF32 => FloatUnaryOp::Ceil,
+                    _ => FloatUnaryOp::Trunc,
+                };
+                let res = self.instruction(Instruction::F32UnaryOp { op, value: raw });
+                return Ok(self.instruction(Instruction::BoxF32(res)));
+            }
+            (
+                Some(
+                    intr @ (Intrinsic::MathRoundF32
+                    | Intrinsic::MathExpF32
+                    | Intrinsic::MathLnF32
+                    | Intrinsic::MathSinF32
+                    | Intrinsic::MathCosF32
+                    | Intrinsic::MathTanF32),
+                ),
+                [x],
+            ) => {
+                let raw_op = match intr {
+                    Intrinsic::MathRoundF32 => RuntimeOp::MathRoundF32Raw,
+                    Intrinsic::MathExpF32 => RuntimeOp::MathExpF32Raw,
+                    Intrinsic::MathLnF32 => RuntimeOp::MathLnF32Raw,
+                    Intrinsic::MathSinF32 => RuntimeOp::MathSinF32Raw,
+                    Intrinsic::MathCosF32 => RuntimeOp::MathCosF32Raw,
+                    _ => RuntimeOp::MathTanF32Raw,
+                };
+                let raw = self.instruction(Instruction::UnboxF32(*x));
+                let res = self.runtime(raw_op, vec![raw]);
+                return Ok(self.instruction(Instruction::BoxF32(res)));
+            }
+            (Some(intr @ (Intrinsic::MathPowF32 | Intrinsic::MathAtan2F32)), [a, b]) => {
+                let raw_op = if intr == Intrinsic::MathPowF32 {
+                    RuntimeOp::MathPowF32Raw
+                } else {
+                    RuntimeOp::MathAtan2F32Raw
+                };
+                let ra = self.instruction(Instruction::UnboxF32(*a));
+                let rb = self.instruction(Instruction::UnboxF32(*b));
+                let res = self.runtime(raw_op, vec![ra, rb]);
+                return Ok(self.instruction(Instruction::BoxF32(res)));
+            }
             (
                 Some(
                     intr @ (Intrinsic::SysClzU64
