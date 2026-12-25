@@ -602,8 +602,11 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             };
             let _ = writeln!(out, "            _r{d} = {expr}");
         }
-        Instruction::StackCompositeInit { .. } | Instruction::StackSretBuf(_) => {
+        Instruction::StackCompositeInit { .. } => {
             let _ = writeln!(out, "            _r{d} = _UNIT");
+        }
+        Instruction::StackSretBuf(_) => {
+            let _ = writeln!(out, "            _r{d} = [_UNIT]");
         }
         Instruction::RuntimeCall { op, arguments } => {
             let expr = emit_sync_runtime_expr(*op, arguments);
@@ -695,6 +698,40 @@ fn emit_terminator(out: &mut String, func: &Function, term: &Terminator) {
                         DraftOp::Abort => format!("_draft_abort(_rt, {args_csv})"),
                     };
                     emit_sync_invoke_res(out, &call, *cleanup);
+                }
+                Target::Runtime(RuntimeOp::ParJoin) => {
+                    let l_fn = reg_at(arguments, 0);
+                    let l_env = reg_at(arguments, 1);
+                    let l_buf = reg_at(arguments, 2);
+                    let r_fn = reg_at(arguments, 3);
+                    let r_env = reg_at(arguments, 4);
+                    let r_buf = reg_at(arguments, 5);
+                    let flags = reg_at(arguments, 6);
+                    let _ = writeln!(
+                        out,
+                        "            _l_args = [_UNIT] if (int({flags}) & 4) else []"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "            _r_args = [_UNIT] if (int({flags}) & 8) else []"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "            _l_res = yield (_OP_CALL, {l_fn}, {l_env}, _l_args, False)"
+                    );
+                    let _ = writeln!(out, "            {l_buf}[0] = _l_res[1]");
+                    out.push_str(
+                        "            _saved_unwind = _rt.save_unwind() if _l_res[0] else None\n",
+                    );
+                    let _ = writeln!(
+                        out,
+                        "            _r_res = yield (_OP_CALL, {r_fn}, {r_env}, _r_args, False)"
+                    );
+                    let _ = writeln!(out, "            {r_buf}[0] = _r_res[1]");
+                    out.push_str(
+                        "            if _saved_unwind is not None:\n                _rt.restore_unwind(_saved_unwind)\n",
+                    );
+                    out.push_str("            _res = (_l_res[0] or _r_res[0], _UNIT)\n");
                 }
                 Target::Runtime(op) => {
                     if let Some(cmd) = emit_trampoline_runtime_cmd(*op, arguments, *cleanup) {
@@ -1065,6 +1102,33 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
 
         RuntimeOp::SretCopy => a1.to_string(),
         RuntimeOp::NogcToGc => a0.to_string(),
+        RuntimeOp::OutBufRead => format!("{a0}[0]"),
+        RuntimeOp::ArraySplitView => format!("_Ops.array_split_view(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ArraySplitCommit => format!("_Ops.array_split_commit(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SyncFence => "_UNIT".to_owned(),
+        RuntimeOp::AtomicInitStack => format!("_Ops.atomic_init_stack(_rt, {a0}, {a1})"),
+        RuntimeOp::AtomicAlloc => format!("_Ops.atomic_alloc(_rt, {a0})"),
+        RuntimeOp::AtomicFree => format!("_Ops.atomic_free(_rt, {a0})"),
+        RuntimeOp::AtomicLoad => format!("_Ops.atomic_load(_rt, {a0}, {a1})"),
+        RuntimeOp::AtomicStore => format!("_Ops.atomic_store(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicSwap => format!("_Ops.atomic_swap(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicFetchAdd => format!("_Ops.atomic_fetch_add(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicFetchSub => format!("_Ops.atomic_fetch_sub(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicCas => format!("_Ops.atomic_cas(_rt, {a0}, {a1}, {a2}, {a3}, {a4})"),
+        RuntimeOp::AtomicFence => "_UNIT".to_owned(),
+        RuntimeOp::ParAvailable => "1".to_owned(),
+        RuntimeOp::ParJoin => "_rt.raise_panic('ParJoin in straight-line position')".to_owned(),
+        RuntimeOp::MutexNew => format!("_Ops.mutex_new(_rt, {a0}, {a1})"),
+        RuntimeOp::MutexLock => format!("_Ops.mutex_lock(_rt, {a0})"),
+        RuntimeOp::MutexTryLock => format!("_Ops.mutex_try_lock(_rt, {a0}, {a1})"),
+        RuntimeOp::MutexUnlock => format!("_Ops.mutex_unlock(_rt, {a0})"),
+        RuntimeOp::MutexSet => format!("_Ops.mutex_set(_rt, {a0}, {a1})"),
+        RuntimeOp::MutexFree => format!("_Ops.mutex_free(_rt, {a0})"),
+        RuntimeOp::ChanNew => format!("_Ops.chan_new(_rt, {a0}, {a1})"),
+        RuntimeOp::ChanSend => format!("_Ops.chan_send(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ChanRecv => format!("_Ops.chan_recv(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ChanCloseTx => format!("_Ops.chan_close_tx(_rt, {a0})"),
+        RuntimeOp::ChanCloseRx => format!("_Ops.chan_close_rx(_rt, {a0})"),
 
         RuntimeOp::CallFnHandler0
         | RuntimeOp::CallFnHandler1

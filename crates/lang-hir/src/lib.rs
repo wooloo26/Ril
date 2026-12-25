@@ -133,6 +133,7 @@ pub enum Intrinsic {
     MathTanF32,
     MathAtan2F32,
     ArrayWithCapacity,
+    ArrayWithSplitMut,
     ArrayPush,
     ArrayPop,
     ArraySwap,
@@ -248,6 +249,51 @@ pub enum Intrinsic {
     NetUdpRecvFrom,
     NetUdpClose,
     NetUdpLocalAddr,
+    MetaIsThreadLocal,
+    SyncFenceRaw,
+    AtomicWithU64,
+    AtomicWithI64,
+    AtomicWithBool,
+    AtomicAllocU64,
+    AtomicAllocI64,
+    AtomicAllocBool,
+    AtomicFree,
+    AtomicLoadU64,
+    AtomicStoreU64,
+    AtomicSwapU64,
+    AtomicFetchAddU64,
+    AtomicFetchSubU64,
+    AtomicCasU64,
+    AtomicLoadI64,
+    AtomicStoreI64,
+    AtomicSwapI64,
+    AtomicFetchAddI64,
+    AtomicFetchSubI64,
+    AtomicCasI64,
+    AtomicLoadBool,
+    AtomicStoreBool,
+    AtomicSwapBool,
+    AtomicCasBool,
+    AtomicFence,
+    ParJoin,
+    ParAvailable,
+    MutexCreate,
+    MutexWith,
+    MutexLock,
+    MutexTryLock,
+    MutexGet,
+    MutexSet,
+    MutexFree,
+    ChanBounded,
+    ChanSend,
+    ChanSendNew,
+    ChanTrySend,
+    ChanTrySendNew,
+    ChanRecv,
+    ChanRecvNew,
+    ChanTryRecv,
+    ChanCloseTx,
+    ChanCloseRx,
 }
 
 impl Intrinsic {
@@ -320,6 +366,12 @@ pub enum StdType {
     SysLayoutC,
     SysLayoutAlign,
     SysLayoutPacked,
+    SysAtomicU64,
+    SysAtomicI64,
+    SysAtomicBool,
+    SyncMutexLock,
+    SyncChanTx,
+    SyncChanRx,
 }
 
 /// Metadata recorded for each bodyless foreign function declared inside a `decl Name: <target> { ... }` block.
@@ -610,6 +662,25 @@ impl Program {
 
     pub fn is_sys_region_token(&self, id: DefinitionId) -> bool {
         self.std_type(id) == Some(StdType::SysRegionToken)
+    }
+
+    pub fn is_sys_atomic(&self, id: DefinitionId) -> bool {
+        matches!(
+            self.std_type(id),
+            Some(StdType::SysAtomicU64 | StdType::SysAtomicI64 | StdType::SysAtomicBool)
+        )
+    }
+
+    pub fn is_sync_mutex_lock(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::SyncMutexLock)
+    }
+
+    pub fn is_sync_chan_tx(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::SyncChanTx)
+    }
+
+    pub fn is_sync_chan_rx(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::SyncChanRx)
     }
 
     pub fn is_embedded_stdlib_file(&self, file: FileId) -> bool {

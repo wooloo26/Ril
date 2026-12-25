@@ -45,6 +45,7 @@ fn diagnostic(error: impl std::fmt::Display) -> Diagnostic {
     Diagnostic::unsupported(format!("native code generation: {error}"))
 }
 
+#[cfg(feature = "native-runtime")]
 fn target(pic: bool, opt_level: OptLevel) -> Result<isa::OwnedTargetIsa> {
     target_for_triple(pic, opt_level, None)
 }

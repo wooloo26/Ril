@@ -124,6 +124,13 @@ impl TypedProgram {
                     AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition)
                             || self.hir.is_sys_buffer(adt.definition)
+                            || self.hir.is_sys_region_token(adt.definition)
+                            || self.hir.is_ffi_owned_handle(adt.definition)
+                            || self.hir.is_ffi_cfn(adt.definition)
+                            || self.hir.is_sys_atomic(adt.definition)
+                            || self.hir.is_sync_mutex_lock(adt.definition)
+                            || self.hir.is_sync_chan_tx(adt.definition)
+                            || self.hir.is_sync_chan_rx(adt.definition)
                             || (self
                                 .hir
                                 .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
@@ -590,6 +597,7 @@ impl TypedProgram {
                     | Intrinsic::ArraySwap
                     | Intrinsic::ArrayReverse
                     | Intrinsic::ArraySort
+                    | Intrinsic::ArrayWithSplitMut
                     | Intrinsic::SysArenaFixed
                     | Intrinsic::SysWriteBuf
                     | Intrinsic::SysReadBuf

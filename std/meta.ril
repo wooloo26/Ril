@@ -165,6 +165,20 @@ pub type SharedObject = \T ->
         compile_error_code("E0301", "type does not satisfy SharedObject")
     }
 
+-- Reports whether `target` is thread-local and cannot safely cross OS thread boundaries
+-- (for example `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `ctl(...)`, `^mut` graphs,
+-- or closures capturing mutable/shared state).
+pub meta fn is_thread_local<T>(target: Type<T>) -> bool
+
+-- Static check accepting types that may safely cross OS thread boundaries
+-- (`Par::join`, `Mutex`, `Channel`). Rejects thread-local handles, continuations, and `^mut` graphs.
+pub type Portable = \T ->
+    if !is_thread_local(<T>) {
+        true
+    } else {
+        compile_error_code("E0301", "type is thread-local and cannot cross thread boundaries")
+    }
+
 -- Static check accepting declared nominal or sum types (targets that may carry `meta(...)`).
 pub type DeclaredTarget = \T ->
     if type_kind(<T>) == TypeKind::Nominal || type_kind(<T>) == TypeKind::Sum {

@@ -743,3 +743,96 @@ console.log(String(jsCustomAdd(19, 23)));
     assert_eq!(lcode, 0, "stderr:\n{lerr}\nstdout:\n{lout}");
     assert_eq!(lout.trim(), "42");
 }
+
+#[test]
+fn js_target_par_join_split_mut_atomic_mutex_and_channel() {
+    let source = r#"
+use std/io
+use std/panic
+use std/par
+use std/sync
+use std/sys
+
+type Counter = .{ var total: int }
+
+fn par_double(mut xs: [n]int) @no(Suspend) -> () {
+    let m = len(ref xs)
+    if m <= 2 {
+        recur 0..m as i {
+            xs[i] = xs[i] * 2
+            recur(i + 1)
+        }
+    } else {
+        let mid = m / 2
+        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(\-> par_double(mut left), \-> par_double(mut right))
+            ()
+        })
+    }
+}
+
+fn main() @io -> () {
+    Io::with_host(\-> {
+        Sync::with_host(\-> {
+            let mut arr = [1, 2, 3, 4, 5, 6]
+            par_double(mut arr)
+            let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
+
+            let sibling_ran = Sys::Atomic::with_u64(0, \a -> {
+                let res = Panic::recover(\-> {
+                    with Sync::fence = \-> ()
+                    let _ = Par::join<int, int>(
+                        \-> { panic("left_boom"); 0 },
+                        \-> { let _ = Sys::Atomic::fetch_add_u64(a, 7); 1 },
+                    )
+                    0
+                })
+                let ok_p = match res {
+                    Err(_) -> true
+                    Ok(_) -> false
+                }
+                if ok_p { Sys::Atomic::load_u64(a) } else { 0 }
+            })
+
+            let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \m -> {
+                let _ = Par::join(
+                    \-> Sync::Mutex::lock(m, \mut c -> { c.total += 5 }),
+                    \-> Sync::Mutex::lock(m, \mut c -> { c.total += 7 }),
+                )
+                Sync::Mutex::get(m).total
+            }) {
+                Ok(v) -> v
+                Err(_) -> 0
+            }
+
+            let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
+                Ok(p) -> p
+                Err(_) -> panic("oom")
+            }
+            defer Sync::Channel::close_rx(rx)
+            let shared = [1, 2]
+            match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
+            match Sync::Channel::try_send_new(tx, [3, 4]) { Ok(()) -> (); Err(_) -> () }
+            Sync::Channel::close_tx(tx)
+            let Ok(mut g1) = Sync::Channel::recv_new(ref rx) else {
+                panic("closed")
+            }
+            if len(ref g1) > 0 { g1[0] = 88 }
+            let Ok(mut g2) = Sync::Channel::recv_new(ref rx) else {
+                panic("closed")
+            }
+            if len(ref g2) > 0 { g2[0] = 99 }
+            let g1_0 = g1?[0] ?? 0
+            let g2_0 = g2?[0] ?? 0
+            let cpus = Par::available_parallelism()
+            Io::println("{sum}:{sibling_ran}:{mval}:{shared[0]}:{g1_0}:{g2_0}:{cpus}")
+        })
+    })
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "par_js.ril")
+        .unwrap_or_else(|diags| panic!("par js compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "42:7:22:1:88:99:1");
+}

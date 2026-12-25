@@ -1203,3 +1203,355 @@ pub sub Io {
         raw_read_bytes(fd, mut buf, off, count)
     }
 }
+
+-- Hardware atomic memory cells and fences with compile-time memory ordering validation.
+-- Compatible with `@no(gc)`, `@no(alloc)` (via `with_*`), `--target c --freestanding`, JS, and Python.
+pub sub Atomic {
+    use std/core::(Err, I64, Ok, Suspend, Sync, U64)
+    use std/meta
+
+    -- Memory ordering constraint for atomic operations (validated at compile time via `meta order`).
+    pub type Order {
+        Relaxed
+        Acquire
+        Release
+        AcqRel
+        SeqCst
+    }
+
+    -- Portable 64-bit unsigned atomic memory cell handle.
+    pub type AtomicU64(pkg I64)
+
+    -- Portable 64-bit signed atomic memory cell handle.
+    pub type AtomicI64(pkg I64)
+
+    -- Portable boolean atomic memory cell handle.
+    pub type AtomicBool(pkg I64)
+
+    meta fn load_order_code(o: Order) -> |> 0..=4 {
+        match o {
+            Order::Relaxed -> 0
+            Order::Acquire -> 1
+            Order::SeqCst -> 4
+            Order::Release | Order::AcqRel ->
+                Meta::compile_error("Atomic load ordering cannot be Release or AcqRel")
+        }
+    }
+
+    meta fn store_order_code(o: Order) -> |> 0..=4 {
+        match o {
+            Order::Relaxed -> 0
+            Order::Release -> 2
+            Order::SeqCst -> 4
+            Order::Acquire | Order::AcqRel ->
+                Meta::compile_error("Atomic store ordering cannot be Acquire or AcqRel")
+        }
+    }
+
+    meta fn rmw_order_code(o: Order) -> |> 0..=4 {
+        match o {
+            Order::Relaxed -> 0
+            Order::Acquire -> 1
+            Order::Release -> 2
+            Order::AcqRel -> 3
+            Order::SeqCst -> 4
+        }
+    }
+
+    meta fn fence_order_code(o: Order) -> |> 0..=4 {
+        match o {
+            Order::Acquire -> 1
+            Order::Release -> 2
+            Order::AcqRel -> 3
+            Order::SeqCst -> 4
+            Order::Relaxed -> Meta::compile_error("Atomic fence ordering cannot be Relaxed")
+        }
+    }
+
+    fn raw_alloc_u64(init |> U64) -> |> I64
+    fn raw_alloc_i64(init |> I64) -> |> I64
+    fn raw_alloc_bool(init: bool) -> |> I64
+    fn raw_free(handle |> I64) @Sync -> ()
+    fn raw_load_u64(handle |> I64, order |> 0..=4) @Sync -> |> U64
+    fn raw_store_u64(handle |> I64, val |> U64, order |> 0..=4) @Sync -> ()
+    fn raw_swap_u64(handle |> I64, val |> U64, order |> 0..=4) @Sync -> |> U64
+    fn raw_fetch_add_u64(handle |> I64, delta |> U64, order |> 0..=4) @Sync -> |> U64
+    fn raw_fetch_sub_u64(handle |> I64, delta |> U64, order |> 0..=4) @Sync -> |> U64
+    fn raw_cas_u64(
+        handle |> I64,
+        expected |> U64,
+        desired |> U64,
+        succ |> 0..=4,
+        fail |> 0..=4,
+    ) @Sync -> new !<U64, U64>
+    fn raw_load_i64(handle |> I64, order |> 0..=4) @Sync -> |> I64
+    fn raw_store_i64(handle |> I64, val |> I64, order |> 0..=4) @Sync -> ()
+    fn raw_swap_i64(handle |> I64, val |> I64, order |> 0..=4) @Sync -> |> I64
+    fn raw_fetch_add_i64(handle |> I64, delta |> I64, order |> 0..=4) @Sync -> |> I64
+    fn raw_fetch_sub_i64(handle |> I64, delta |> I64, order |> 0..=4) @Sync -> |> I64
+    fn raw_cas_i64(
+        handle |> I64,
+        expected |> I64,
+        desired |> I64,
+        succ |> 0..=4,
+        fail |> 0..=4,
+    ) @Sync -> new !<I64, I64>
+    fn raw_load_bool(handle |> I64, order |> 0..=4) @Sync -> bool
+    fn raw_store_bool(handle |> I64, val: bool, order |> 0..=4) @Sync -> ()
+    fn raw_swap_bool(handle |> I64, val: bool, order |> 0..=4) @Sync -> bool
+    fn raw_cas_bool(
+        handle |> I64,
+        expected: bool,
+        desired: bool,
+        succ |> 0..=4,
+        fail |> 0..=4,
+    ) @Sync -> new !<bool, bool>
+    fn raw_fence(order |> 0..=4) @Sync -> ()
+
+    -- Runs `action` with a zero-allocation stack-resident `AtomicU64` initialized to `init`.
+    -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
+    pub fn with_u64<R, @E>(
+        init |> U64,
+        via action: fn(AtomicU64) @E @no(ctl) & -> infer R,
+    ) @E @no(ctl) -> infer R
+
+    -- Runs `action` with a zero-allocation stack-resident `AtomicI64` initialized to `init`.
+    -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
+    pub fn with_i64<R, @E>(
+        init |> I64,
+        via action: fn(AtomicI64) @E @no(ctl) & -> infer R,
+    ) @E @no(ctl) -> infer R
+
+    -- Runs `action` with a zero-allocation stack-resident `AtomicBool` initialized to `init`.
+    -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
+    pub fn with_bool<R, @E>(
+        init: bool,
+        via action: fn(AtomicBool) @E @no(ctl) & -> infer R,
+    ) @E @no(ctl) -> infer R
+
+    -- Allocates a heap-backed `AtomicU64` initialized to `init`.
+    pub fn create_u64(init |> U64)
+        @no(gc, Suspend, panic, abort, diverge)
+        -> new !<AtomicU64, Super::AllocErr> {
+        let h = raw_alloc_u64(init)
+        if h == 0 {
+            Err(Super::AllocErr::OutOfMemory)
+        } else {
+            Ok(AtomicU64::(h))
+        }
+    }
+
+    -- Allocates a heap-backed `AtomicI64` initialized to `init`.
+    pub fn create_i64(init |> I64)
+        @no(gc, Suspend, panic, abort, diverge)
+        -> new !<AtomicI64, Super::AllocErr> {
+        let h = raw_alloc_i64(init)
+        if h == 0 {
+            Err(Super::AllocErr::OutOfMemory)
+        } else {
+            Ok(AtomicI64::(h))
+        }
+    }
+
+    -- Allocates a heap-backed `AtomicBool` initialized to `init`.
+    pub fn create_bool(init: bool)
+        @no(gc, Suspend, panic, abort, diverge)
+        -> new !<AtomicBool, Super::AllocErr> {
+        let h = raw_alloc_bool(init)
+        if h == 0 {
+            Err(Super::AllocErr::OutOfMemory)
+        } else {
+            Ok(AtomicBool::(h))
+        }
+    }
+
+    -- Frees a heap-backed `AtomicU64` allocated by `create_u64`.
+    pub fn free_u64(a: AtomicU64) @Sync @no(gc, Suspend, panic, abort, diverge) -> () {
+        raw_free(a._)
+    }
+
+    -- Frees a heap-backed `AtomicI64` allocated by `create_i64`.
+    pub fn free_i64(a: AtomicI64) @Sync @no(gc, Suspend, panic, abort, diverge) -> () {
+        raw_free(a._)
+    }
+
+    -- Frees a heap-backed `AtomicBool` allocated by `create_bool`.
+    pub fn free_bool(a: AtomicBool) @Sync @no(gc, Suspend, panic, abort, diverge) -> () {
+        raw_free(a._)
+    }
+
+    -- Atomically loads the current `U64` value from `a` using `order` (default `SeqCst`).
+    pub fn load_u64(
+        a: AtomicU64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+        raw_load_u64(a._, meta load_order_code(order))
+    }
+
+    -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
+    pub fn store_u64(
+        a: AtomicU64,
+        val |> U64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+        raw_store_u64(a._, val, meta store_order_code(order))
+    }
+
+    -- Atomically replaces `a` with `val` and returns the previous value.
+    pub fn swap_u64(
+        a: AtomicU64,
+        val |> U64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+        raw_swap_u64(a._, val, meta rmw_order_code(order))
+    }
+
+    -- Atomically adds `delta` to `a` (wrapping modulo 2^64) and returns the previous value.
+    pub fn fetch_add_u64(
+        a: AtomicU64,
+        delta |> U64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+        raw_fetch_add_u64(a._, delta, meta rmw_order_code(order))
+    }
+
+    -- Atomically subtracts `delta` from `a` (wrapping modulo 2^64) and returns the previous value.
+    pub fn fetch_sub_u64(
+        a: AtomicU64,
+        delta |> U64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+        raw_fetch_sub_u64(a._, delta, meta rmw_order_code(order))
+    }
+
+    -- Atomically compares `a` against `expected` and swaps in `desired` on match.
+    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
+    pub fn compare_exchange_u64(
+        a: AtomicU64,
+        expected |> U64,
+        desired |> U64,
+        meta success: Order = Order::SeqCst,
+        meta failure: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> new !<U64, U64> {
+        raw_cas_u64(
+            a._,
+            expected,
+            desired,
+            meta rmw_order_code(success),
+            meta load_order_code(failure),
+        )
+    }
+
+    -- Atomically loads the current `I64` value from `a` using `order` (default `SeqCst`).
+    pub fn load_i64(
+        a: AtomicI64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+        raw_load_i64(a._, meta load_order_code(order))
+    }
+
+    -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
+    pub fn store_i64(
+        a: AtomicI64,
+        val |> I64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+        raw_store_i64(a._, val, meta store_order_code(order))
+    }
+
+    -- Atomically replaces `a` with `val` and returns the previous value.
+    pub fn swap_i64(
+        a: AtomicI64,
+        val |> I64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+        raw_swap_i64(a._, val, meta rmw_order_code(order))
+    }
+
+    -- Atomically adds `delta` to `a` (two's-complement wrapping) and returns the previous value.
+    pub fn fetch_add_i64(
+        a: AtomicI64,
+        delta |> I64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+        raw_fetch_add_i64(a._, delta, meta rmw_order_code(order))
+    }
+
+    -- Atomically subtracts `delta` from `a` (two's-complement wrapping) and returns the previous value.
+    pub fn fetch_sub_i64(
+        a: AtomicI64,
+        delta |> I64,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+        raw_fetch_sub_i64(a._, delta, meta rmw_order_code(order))
+    }
+
+    -- Atomically compares `a` against `expected` and swaps in `desired` on match.
+    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
+    pub fn compare_exchange_i64(
+        a: AtomicI64,
+        expected |> I64,
+        desired |> I64,
+        meta success: Order = Order::SeqCst,
+        meta failure: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> new !<I64, I64> {
+        raw_cas_i64(
+            a._,
+            expected,
+            desired,
+            meta rmw_order_code(success),
+            meta load_order_code(failure),
+        )
+    }
+
+    -- Atomically loads the current `bool` value from `a` using `order` (default `SeqCst`).
+    pub fn load_bool(
+        a: AtomicBool,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> bool {
+        raw_load_bool(a._, meta load_order_code(order))
+    }
+
+    -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
+    pub fn store_bool(
+        a: AtomicBool,
+        val: bool,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+        raw_store_bool(a._, val, meta store_order_code(order))
+    }
+
+    -- Atomically replaces `a` with `val` and returns the previous value.
+    pub fn swap_bool(
+        a: AtomicBool,
+        val: bool,
+        meta order: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> bool {
+        raw_swap_bool(a._, val, meta rmw_order_code(order))
+    }
+
+    -- Atomically compares `a` against `expected` and swaps in `desired` on match.
+    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
+    pub fn compare_exchange_bool(
+        a: AtomicBool,
+        expected: bool,
+        desired: bool,
+        meta success: Order = Order::SeqCst,
+        meta failure: Order = Order::SeqCst,
+    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> new !<bool, bool> {
+        raw_cas_bool(
+            a._,
+            expected,
+            desired,
+            meta rmw_order_code(success),
+            meta load_order_code(failure),
+        )
+    }
+
+    -- Emits a hardware memory fence with ordering `order` (default `SeqCst`; forbids `Relaxed`).
+    pub fn fence(meta order: Order = Order::SeqCst)
+        @Sync @no(alloc, Suspend, panic, abort, diverge)
+        -> () {
+        raw_fence(meta fence_order_code(order))
+    }
+}

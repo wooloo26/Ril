@@ -355,6 +355,14 @@ enum Work {
         tail_resume_k: Option<DefinitionId>,
         alloc_mode: AllocMode,
     },
+    ParThunk {
+        expr: TirExprId,
+        captures: Vec<DefinitionId>,
+        types: BTreeMap<DefinitionId, Ty>,
+        statics: BTreeMap<DefinitionId, Value>,
+        alloc_mode: AllocMode,
+        sret_bytes: u32,
+    },
     DeferThunk {
         expr: TirExprId,
         captures: Vec<DefinitionId>,
@@ -384,6 +392,9 @@ pub(super) enum ScopeAction {
     AbortDraft(Register),
     ExitArena(Register),
     RestoreArena(Register),
+    CommitSplit(Register, Register, Register),
+    UnlockMutex(Register),
+    FreeMutex(Register),
     Defer {
         function: FunctionId,
         capture_args: Vec<Register>,
@@ -712,7 +723,8 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ArenaF64ArrayNew
                 | RuntimeOp::ArenaF64ArrayWithCapacity
                 | RuntimeOp::ArenaRaw64ArrayNew
-                | RuntimeOp::ArenaRaw64ArrayWithCapacity => MirTy::Array,
+                | RuntimeOp::ArenaRaw64ArrayWithCapacity
+                | RuntimeOp::ArraySplitView => MirTy::Array,
                 RuntimeOp::MapNew => MirTy::Map,
                 RuntimeOp::Closure => MirTy::Closure,
                 RuntimeOp::Tag1
@@ -748,15 +760,32 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysBufSetWord
                 | RuntimeOp::SysBufFill
                 | RuntimeOp::SysBufFillF64
-                | RuntimeOp::SysArenaFree => MirTy::Unit,
+                | RuntimeOp::SysArenaFree
+                | RuntimeOp::ArraySplitCommit
+                | RuntimeOp::SyncFence
+                | RuntimeOp::AtomicFree
+                | RuntimeOp::AtomicStore
+                | RuntimeOp::AtomicFence
+                | RuntimeOp::MutexUnlock
+                | RuntimeOp::MutexSet
+                | RuntimeOp::MutexFree
+                | RuntimeOp::ChanCloseTx
+                | RuntimeOp::ChanCloseRx => MirTy::Unit,
                 RuntimeOp::ArenaTakeOom
                 | RuntimeOp::SysBufCopyFrom
                 | RuntimeOp::SysBufCopyWithin
                 | RuntimeOp::SysBufEqual
                 | RuntimeOp::SysBufResize
-                | RuntimeOp::SysBufResizeF64 => MirTy::Bool,
+                | RuntimeOp::SysBufResizeF64
+                | RuntimeOp::AtomicCas
+                | RuntimeOp::MutexTryLock => MirTy::Bool,
+                RuntimeOp::AtomicLoad
+                | RuntimeOp::AtomicSwap
+                | RuntimeOp::AtomicFetchAdd
+                | RuntimeOp::AtomicFetchSub => MirTy::IntU64,
                 RuntimeOp::TimeNowMs
                 | RuntimeOp::TimeNowNs
+                | RuntimeOp::Len
                 | RuntimeOp::SysBufAlloc
                 | RuntimeOp::SysBufAllocF64
                 | RuntimeOp::SysBufLen
@@ -774,7 +803,14 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysFdIoctl
                 | RuntimeOp::SysClzU32
                 | RuntimeOp::SysCtzU32
-                | RuntimeOp::SysPopcountU32 => MirTy::SmallInt,
+                | RuntimeOp::SysPopcountU32
+                | RuntimeOp::AtomicInitStack
+                | RuntimeOp::AtomicAlloc
+                | RuntimeOp::ParAvailable
+                | RuntimeOp::MutexNew
+                | RuntimeOp::ChanNew
+                | RuntimeOp::ChanSend
+                | RuntimeOp::ChanRecv => MirTy::SmallInt,
                 _ => {
                     if op.meta().ret == AbiTy::F64 {
                         MirTy::RawF64
@@ -1137,6 +1173,15 @@ impl<'a> Builder<'_, 'a> {
                     vec![prev],
                     true,
                 ),
+                ScopeAction::CommitSplit(arr, view, offset) => (
+                    Target::Runtime(RuntimeOp::ArraySplitCommit),
+                    vec![arr, view, offset],
+                    true,
+                ),
+                ScopeAction::UnlockMutex(m) => {
+                    (Target::Runtime(RuntimeOp::MutexUnlock), vec![m], true)
+                }
+                ScopeAction::FreeMutex(m) => (Target::Runtime(RuntimeOp::MutexFree), vec![m], true),
                 ScopeAction::Defer {
                     function,
                     capture_args,
@@ -1178,6 +1223,15 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::RestoreArena(prev) => {
                         self.runtime(RuntimeOp::ArenaInRegionExit, vec![prev]);
+                    }
+                    ScopeAction::CommitSplit(arr, view, offset) => {
+                        self.runtime(RuntimeOp::ArraySplitCommit, vec![arr, view, offset]);
+                    }
+                    ScopeAction::UnlockMutex(m) => {
+                        self.runtime(RuntimeOp::MutexUnlock, vec![m]);
+                    }
+                    ScopeAction::FreeMutex(m) => {
+                        self.runtime(RuntimeOp::MutexFree, vec![m]);
                     }
                     ScopeAction::Defer {
                         function,

@@ -358,6 +358,18 @@ impl GcRuntime {
                 }
             }
         }
+        // Keep GC objects stored inside active `Sync::Mutex` and `Sync::Channel` rooted.
+        // SAFETY: `visit_sync_roots` walks live sync structures under its registry lock.
+        unsafe {
+            lang_rt_nogc::visit_sync_roots(|raw| {
+                if let Some(p) = Value(raw).as_ptr() {
+                    let flags = std::ptr::read(&raw const (*p).flags);
+                    if (flags & FLAG_YOUNG) != 0 {
+                        pending.push(p);
+                    }
+                }
+            });
+        }
         let frame_start = pending.len();
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {
@@ -492,6 +504,15 @@ impl GcRuntime {
             if let Some(p) = v.as_ptr() {
                 pending.push(p);
             }
+        }
+        // Keep GC objects stored inside active `Sync::Mutex` and `Sync::Channel` rooted.
+        // SAFETY: `visit_sync_roots` walks live sync structures under its registry lock.
+        unsafe {
+            lang_rt_nogc::visit_sync_roots(|raw| {
+                if let Some(p) = Value(raw).as_ptr() {
+                    pending.push(p);
+                }
+            });
         }
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {

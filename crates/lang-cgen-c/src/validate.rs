@@ -70,6 +70,20 @@ fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
             | lang_abi::ops::RuntimeOp::SysFdPoll
             | lang_abi::ops::RuntimeOp::SysFdIoctl
             | lang_abi::ops::RuntimeOp::SysExit
+            | lang_abi::ops::RuntimeOp::AtomicAlloc
+            | lang_abi::ops::RuntimeOp::AtomicFree
+            | lang_abi::ops::RuntimeOp::ParAvailable
+            | lang_abi::ops::RuntimeOp::MutexNew
+            | lang_abi::ops::RuntimeOp::MutexLock
+            | lang_abi::ops::RuntimeOp::MutexTryLock
+            | lang_abi::ops::RuntimeOp::MutexUnlock
+            | lang_abi::ops::RuntimeOp::MutexSet
+            | lang_abi::ops::RuntimeOp::MutexFree
+            | lang_abi::ops::RuntimeOp::ChanNew
+            | lang_abi::ops::RuntimeOp::ChanSend
+            | lang_abi::ops::RuntimeOp::ChanRecv
+            | lang_abi::ops::RuntimeOp::ChanCloseTx
+            | lang_abi::ops::RuntimeOp::ChanCloseRx
     )
 }
 

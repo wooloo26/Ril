@@ -213,7 +213,7 @@ impl<'a> Lowering<'a> {
                 self.named_index.entry(id).or_default().push(function);
                 function
             }
-            Work::Closure { expr, .. } => {
+            Work::Closure { expr, .. } | Work::ParThunk { expr, .. } => {
                 let key = *expr;
                 if let Some(bucket) = self.closure_index.get(&key)
                     && let Some(&func) = bucket
@@ -366,6 +366,7 @@ impl<'a> Lowering<'a> {
         let mut named_def: Option<DefinitionId> = None;
         let mut closure_expr_id: Option<TirExprId> = None;
         let mut explicit_alloc_mode: Option<AllocMode> = None;
+        let mut par_thunk_sret: Option<u32> = None;
         let (kind_tag, fn_span, name, body, params, captures, types, statics) = match work {
             Work::Constructor(id, arity) => {
                 let def = self.typed.hir.definition(id);
@@ -471,6 +472,42 @@ impl<'a> Lowering<'a> {
                     ),
                     body,
                     params,
+                    captures,
+                    types,
+                    statics,
+                )
+            }
+            Work::ParThunk {
+                expr,
+                captures,
+                types,
+                statics,
+                alloc_mode,
+                sret_bytes,
+            } => {
+                closure_expr_id = Some(expr);
+                explicit_alloc_mode = Some(alloc_mode);
+                par_thunk_sret = Some(sret_bytes);
+                let node = self.tir.expr(expr);
+                let body = match &node.kind {
+                    TirExpr::Closure { body, .. } => NativeBody::Expression(*body),
+                    _ => return Err(Diagnostic::unsupported("invalid Par::join thunk body")),
+                };
+                let tag = if alloc_mode == AllocMode::Stack {
+                    "par_thunk_stack"
+                } else {
+                    "par_thunk"
+                };
+                (
+                    tag,
+                    node.span,
+                    format!(
+                        "{}:{tag}@{}",
+                        self.typed.hir.file(node.span.file).path.display(),
+                        node.span.start
+                    ),
+                    body,
+                    &[][..],
                     captures,
                     types,
                     statics,
@@ -591,22 +628,30 @@ impl<'a> Lowering<'a> {
             },
         };
         let initial_arena_depth = usize::from(fn_alloc_mode == AllocMode::Arena);
-        let sret_bytes = named_def
-            .map(|id| self.named_sret_bytes(id, &types, fn_alloc_mode))
-            .unwrap_or(0);
-        let pending_sret_bytes = if fn_alloc_mode == AllocMode::Stack && named_def.is_none() {
-            closure_expr_id
-                .and_then(|eid| self.tir.expr(eid).ty.as_ref())
-                .and_then(|ty| match self.typed.specialize_ty(ty, &statics, &types) {
-                    Ty::Callable(c) => self.typed.flat_sret_bytes(&c.result),
-                    _ => None,
-                })
-                .filter(|&b| b > 0)
-                .map_or(0, |b| b as u32)
+        let sret_bytes = par_thunk_sret.unwrap_or_else(|| {
+            named_def
+                .map(|id| self.named_sret_bytes(id, &types, fn_alloc_mode))
+                .unwrap_or(0)
+        });
+        let pending_sret_bytes =
+            if par_thunk_sret.is_none() && fn_alloc_mode == AllocMode::Stack && named_def.is_none()
+            {
+                closure_expr_id
+                    .and_then(|eid| self.tir.expr(eid).ty.as_ref())
+                    .and_then(|ty| match self.typed.specialize_ty(ty, &statics, &types) {
+                        Ty::Callable(c) => self.typed.flat_sret_bytes(&c.result),
+                        _ => None,
+                    })
+                    .filter(|&b| b > 0)
+                    .map_or(0, |b| b as u32)
+            } else {
+                0
+            };
+        let total_arity = if par_thunk_sret.is_some() {
+            1
         } else {
-            0
+            arity + usize::from(sret_bytes > 0)
         };
-        let total_arity = arity + usize::from(sret_bytes > 0);
         let mut builder = Builder {
             global: self,
             function: Function {
@@ -643,7 +688,16 @@ impl<'a> Lowering<'a> {
             flat_var_bufs: HashMap::new(),
         };
         let entry = builder.block(total_arity);
-        if sret_bytes > 0
+        if par_thunk_sret.is_some()
+            && let Some(&sret_reg) = builder.params(entry).first()
+        {
+            if let Some(slot) = builder.function.reg_types.get_mut(sret_reg.0) {
+                *slot = MirTy::RawU64;
+            }
+            if sret_bytes > 0 {
+                builder.sret_param = Some(sret_reg);
+            }
+        } else if sret_bytes > 0
             && let Some(&sret_reg) = builder.params(entry).get(arity)
         {
             if let Some(slot) = builder.function.reg_types.get_mut(sret_reg.0) {

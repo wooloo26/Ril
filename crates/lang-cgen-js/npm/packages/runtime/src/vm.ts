@@ -333,10 +333,19 @@ export interface RilRuntime extends RilRuntimeBase {
   readonly arenaFrames: Map<number, JsArenaFrame>;
   nextArenaId: number;
   activeArena: JsArena | null;
+  readonly atomics: Map<number, bigint>;
+  readonly mutexes: Map<number, { val: RilValue; locked: boolean }>;
+  readonly channels: Map<
+    number,
+    { cap: number; buf: [RilValue, boolean][]; txClosed: boolean; rxClosed: boolean }
+  >;
+  nextSyncId: number;
   raise(message: string): void;
   setExit(code: number | bigint): void;
   enterCleanup(): void;
   leaveCleanup(): void;
+  saveUnwind(): SuspendedUnwind;
+  restoreUnwind(saved: SuspendedUnwind): void;
   formatStackTrace(): string;
 }
 
@@ -406,6 +415,10 @@ export function createRuntime(options: RilRuntimeOptions = {}): RilRuntime {
     arenaFrames: new Map(),
     nextArenaId: 1,
     activeArena: null,
+    atomics: new Map(),
+    mutexes: new Map(),
+    channels: new Map(),
+    nextSyncId: 1,
     raise(message: string): void {
       const f = this.activeFiber;
       if (
@@ -447,6 +460,29 @@ export function createRuntime(options: RilRuntimeOptions = {}): RilRuntime {
         f.exitCode = prev.exitCode;
         f.ctlAbortTarget = prev.ctlAbortTarget;
       }
+    },
+    saveUnwind(): SuspendedUnwind {
+      const f = this.activeFiber;
+      const saved: SuspendedUnwind = {
+        state: f.unwindState,
+        panicMessage: f.panicMessage,
+        panicTrace: f.panicTrace,
+        exitCode: f.exitCode,
+        ctlAbortTarget: f.ctlAbortTarget,
+      };
+      f.unwindState = UNWIND_NONE;
+      f.panicMessage = null;
+      f.panicTrace = null;
+      f.ctlAbortTarget = null;
+      return saved;
+    },
+    restoreUnwind(saved: SuspendedUnwind): void {
+      const f = this.activeFiber;
+      f.unwindState = saved.state;
+      f.panicMessage = saved.panicMessage;
+      f.panicTrace = saved.panicTrace;
+      f.exitCode = saved.exitCode;
+      f.ctlAbortTarget = saved.ctlAbortTarget;
     },
     formatStackTrace(): string {
       const stack = this.activeFiber.callStack;
@@ -1037,6 +1073,35 @@ export interface RilRuntimeOps {
   recordNew(rt: RilRuntime, shape: RilValue, len: RilValue): RilValue;
   tagNNew(rt: RilRuntime, tagId: RilValue, len: RilValue): RilValue;
   ffiSameHandle(rt: RilRuntime, a: RilValue, b: RilValue): boolean;
+  arraySplitView(rt: RilRuntime, arr: RilValue, offset: RilValue, len: RilValue): RilValue;
+  arraySplitCommit(rt: RilRuntime, arr: RilValue, view: RilValue, offset: RilValue): RilValue;
+  atomicInitStack(rt: RilRuntime, slot: RilValue, rawInit: RilValue): bigint;
+  atomicAlloc(rt: RilRuntime, rawInit: RilValue): bigint;
+  atomicFree(rt: RilRuntime, handle: RilValue): RilValue;
+  atomicLoad(rt: RilRuntime, handle: RilValue, ord: RilValue): bigint;
+  atomicStore(rt: RilRuntime, handle: RilValue, val: RilValue, ord: RilValue): RilValue;
+  atomicSwap(rt: RilRuntime, handle: RilValue, val: RilValue, ord: RilValue): bigint;
+  atomicFetchAdd(rt: RilRuntime, handle: RilValue, delta: RilValue, ord: RilValue): bigint;
+  atomicFetchSub(rt: RilRuntime, handle: RilValue, delta: RilValue, ord: RilValue): bigint;
+  atomicCas(
+    rt: RilRuntime,
+    handle: RilValue,
+    expected: RilValue,
+    desired: RilValue,
+    ord: RilValue,
+    outPrev: RilValue[],
+  ): boolean;
+  mutexNew(rt: RilRuntime, initVal: RilValue, payloadBytes: RilValue): bigint;
+  mutexLock(rt: RilRuntime, handle: RilValue): RilValue;
+  mutexTryLock(rt: RilRuntime, handle: RilValue, outVal: RilValue[]): boolean;
+  mutexUnlock(rt: RilRuntime, handle: RilValue): RilValue;
+  mutexSet(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue;
+  mutexFree(rt: RilRuntime, handle: RilValue): RilValue;
+  chanNew(rt: RilRuntime, cap: RilValue, elemBytes: RilValue): bigint;
+  chanSend(rt: RilRuntime, handle: RilValue, val: RilValue, modeFlags: RilValue): bigint;
+  chanRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[], modeFlags: RilValue): bigint;
+  chanCloseTx(rt: RilRuntime, handle: RilValue): RilValue;
+  chanCloseRx(rt: RilRuntime, handle: RilValue): RilValue;
   finish(rt: RilRuntime, value: RilValue): number;
 }
 
@@ -1853,6 +1918,174 @@ export const $ops: RilRuntimeOps = {
     return (
       $isRilObj(va) && $isRilObj(vb) && va.k === K_HANDLE && vb.k === K_HANDLE && va.ref === vb.ref
     );
+  },
+  arraySplitView(_rt: RilRuntime, arr: RilValue, offset: RilValue, len: RilValue): RilValue {
+    const a = $unwrapDraft(arr);
+    if (!$isRilObj(a) || a.k !== K_ARR) return arr;
+    const o = Math.max(0, Number(offset));
+    const l = Math.max(0, Number(len));
+    return $mkArr(a.e.slice(o, o + l));
+  },
+  arraySplitCommit(_rt: RilRuntime, arr: RilValue, view: RilValue, offset: RilValue): RilValue {
+    const a = $unwrapDraft(arr);
+    const v = $unwrapDraft(view);
+    if (!$isRilObj(a) || a.k !== K_ARR || !$isRilObj(v) || v.k !== K_ARR) return $UNIT;
+    const o = Math.max(0, Number(offset));
+    for (let i = 0; i < v.e.length && o + i < a.e.length; i++) {
+      a.e[o + i] = v.e[i]!;
+    }
+    return $UNIT;
+  },
+  atomicInitStack(rt: RilRuntime, _slot: RilValue, rawInit: RilValue): bigint {
+    const id = rt.nextSyncId++;
+    rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit as bigint | number)));
+    return BigInt(id);
+  },
+  atomicAlloc(rt: RilRuntime, rawInit: RilValue): bigint {
+    const id = rt.nextSyncId++;
+    rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit as bigint | number)));
+    return BigInt(id);
+  },
+  atomicFree(rt: RilRuntime, handle: RilValue): RilValue {
+    rt.atomics.delete(Number(handle));
+    return $UNIT;
+  },
+  atomicLoad(rt: RilRuntime, handle: RilValue, _ord: RilValue): bigint {
+    return rt.atomics.get(Number(handle)) ?? 0n;
+  },
+  atomicStore(rt: RilRuntime, handle: RilValue, val: RilValue, _ord: RilValue): RilValue {
+    rt.atomics.set(Number(handle), BigInt.asUintN(64, BigInt(val as bigint | number)));
+    return $UNIT;
+  },
+  atomicSwap(rt: RilRuntime, handle: RilValue, val: RilValue, _ord: RilValue): bigint {
+    const id = Number(handle);
+    const prev = rt.atomics.get(id) ?? 0n;
+    rt.atomics.set(id, BigInt.asUintN(64, BigInt(val as bigint | number)));
+    return prev;
+  },
+  atomicFetchAdd(rt: RilRuntime, handle: RilValue, delta: RilValue, _ord: RilValue): bigint {
+    const id = Number(handle);
+    const prev = rt.atomics.get(id) ?? 0n;
+    rt.atomics.set(id, BigInt.asUintN(64, prev + BigInt(delta as bigint | number)));
+    return prev;
+  },
+  atomicFetchSub(rt: RilRuntime, handle: RilValue, delta: RilValue, _ord: RilValue): bigint {
+    const id = Number(handle);
+    const prev = rt.atomics.get(id) ?? 0n;
+    rt.atomics.set(id, BigInt.asUintN(64, prev - BigInt(delta as bigint | number)));
+    return prev;
+  },
+  atomicCas(
+    rt: RilRuntime,
+    handle: RilValue,
+    expected: RilValue,
+    desired: RilValue,
+    _ord: RilValue,
+    outPrev: RilValue[],
+  ): boolean {
+    const id = Number(handle);
+    const cur = rt.atomics.get(id) ?? 0n;
+    outPrev[0] = cur;
+    if (cur === BigInt.asUintN(64, BigInt(expected as bigint | number))) {
+      rt.atomics.set(id, BigInt.asUintN(64, BigInt(desired as bigint | number)));
+      return true;
+    }
+    return false;
+  },
+  mutexNew(rt: RilRuntime, initVal: RilValue, _payloadBytes: RilValue): bigint {
+    const id = rt.nextSyncId++;
+    rt.mutexes.set(id, { val: initVal, locked: false });
+    return BigInt(id);
+  },
+  mutexLock(rt: RilRuntime, handle: RilValue): RilValue {
+    const entry = rt.mutexes.get(Number(handle));
+    if (!entry) return $UNIT;
+    if (entry.locked) {
+      rt.raise("re-entrant Mutex::lock deadlock");
+      return $UNIT;
+    }
+    entry.locked = true;
+    return entry.val;
+  },
+  mutexTryLock(rt: RilRuntime, handle: RilValue, outVal: RilValue[]): boolean {
+    const entry = rt.mutexes.get(Number(handle));
+    if (!entry || entry.locked) return false;
+    entry.locked = true;
+    outVal[0] = entry.val;
+    return true;
+  },
+  mutexUnlock(rt: RilRuntime, handle: RilValue): RilValue {
+    const entry = rt.mutexes.get(Number(handle));
+    if (entry) entry.locked = false;
+    return $UNIT;
+  },
+  mutexSet(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue {
+    const entry = rt.mutexes.get(Number(handle));
+    if (!entry) return $UNIT;
+    if (entry.locked) {
+      rt.raise("re-entrant Mutex::set deadlock");
+      return $UNIT;
+    }
+    entry.val = val;
+    return $UNIT;
+  },
+  mutexFree(rt: RilRuntime, handle: RilValue): RilValue {
+    rt.mutexes.delete(Number(handle));
+    return $UNIT;
+  },
+  chanNew(rt: RilRuntime, cap: RilValue, _elemBytes: RilValue): bigint {
+    const c = Number(cap);
+    if (c <= 0) return 0n;
+    const id = rt.nextSyncId++;
+    rt.channels.set(id, { cap: c, buf: [], txClosed: false, rxClosed: false });
+    return BigInt(id);
+  },
+  chanSend(rt: RilRuntime, handle: RilValue, val: RilValue, modeFlags: RilValue): bigint {
+    const ch = rt.channels.get(Number(handle));
+    if (!ch || ch.rxClosed || ch.txClosed) return 2n;
+    const flags = Number(modeFlags);
+    const isTry = (flags & 1) !== 0;
+    const isNew = (flags & 2) !== 0;
+    if (ch.buf.length < ch.cap) {
+      ch.buf.push([val, isNew]);
+      return 0n;
+    }
+    if (isTry) return 1n;
+    rt.raise("Channel::send blocked on full channel in single-threaded JS runtime");
+    return 2n;
+  },
+  chanRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[], modeFlags: RilValue): bigint {
+    const ch = rt.channels.get(Number(handle));
+    if (!ch) return 2n;
+    const flags = Number(modeFlags);
+    const isTry = (flags & 1) !== 0;
+    const isRecvNew = (flags & 2) !== 0;
+    if (ch.buf.length > 0) {
+      const [rawVal, wasNew] = ch.buf.shift()!;
+      outBuf[0] = isRecvNew && !wasNew ? $clone(rt, rawVal) : rawVal;
+      return 0n;
+    }
+    if (ch.txClosed) return 2n;
+    if (isTry) return 1n;
+    rt.raise("Channel::recv blocked on empty channel in single-threaded JS runtime");
+    return 2n;
+  },
+  chanCloseTx(rt: RilRuntime, handle: RilValue): RilValue {
+    const ch = rt.channels.get(Number(handle));
+    if (ch) {
+      ch.txClosed = true;
+      if (ch.rxClosed) rt.channels.delete(Number(handle));
+    }
+    return $UNIT;
+  },
+  chanCloseRx(rt: RilRuntime, handle: RilValue): RilValue {
+    const ch = rt.channels.get(Number(handle));
+    if (ch) {
+      ch.rxClosed = true;
+      ch.buf.length = 0;
+      if (ch.txClosed) rt.channels.delete(Number(handle));
+    }
+    return $UNIT;
   },
   finish(rt: RilRuntime, value: RilValue): number {
     if (rt.unwindState === UNWIND_PANIC) {

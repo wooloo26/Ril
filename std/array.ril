@@ -23,7 +23,7 @@ fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
 sub NoGc {
     use @no(gc)
     use std/core
-    use std/core::(InBounds, Orderable)
+    use std/core::(InBounds, LenEq, Orderable, WithinLen)
 
     -- Swaps the elements at `i` and `j` in `xs` in place.
     pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
@@ -46,9 +46,16 @@ sub NoGc {
             false
         }
     }
+    -- Splits `xs` into two disjoint mutable views `[0..mid)` and `[mid..len)` for the duration of `body`.
+    -- Zero-copy on native and C11 targets; both halves may be mutated in parallel via `Par::join`.
+    pub fn with_split_mut<T, R, @E>(
+        mut xs: [n]T,
+        mid |> 0..=n,
+        via body: fn(mut [mid]T, mut [n - mid]T) @E @no(ctl) & -> infer R,
+    ) @E @no(ctl) -> infer R
 }
 
-pub use NoGc::(contains, reverse, sort, swap)
+pub use NoGc::(contains, reverse, sort, swap, with_split_mut)
 
 -- Creates a new empty array with pre-allocated capacity for at least `cap` elements.
 pub fn with_capacity<T>(cap |> Nat) -> new []T

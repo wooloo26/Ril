@@ -31,7 +31,7 @@ fn strict_compile_and_run(
     }
     cmd.arg("-o").arg(&exe);
     if !cfg!(target_os = "windows") {
-        cmd.arg("-lm");
+        cmd.arg("-lm").arg("-lpthread");
     }
     let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
     if !build.status.success() {
@@ -3069,5 +3069,263 @@ int main(void) {
         .map_err(|e| format!("run check_align failed: {e}"))?;
     assert!(run_out.status.success());
     assert_eq!(run_out.stdout, b"1:60:0:0\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_hosted_par_join_split_mut_atomic_mutex_channel_and_freestanding_rules()
+-> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+
+    // 1. Hosted C11 (-std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -lm -lpthread):
+    //    real pthread multi-core Par::join + Array::with_split_mut + Atomic + Mutex + Channel.
+    let hosted_src = r#"
+use @no(gc)
+use std/par
+use std/sync
+use std/sys
+
+type Counter = .{ var total |> U32, var hits |> U32 }
+type Packet = .{ a |> U32, b |> U32 }
+
+fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Suspend, panic) -> () {
+    let m = len(ref xs)
+    if m <= 32 {
+        recur 0..m as i {
+            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            recur(i + 1)
+        }
+    } else {
+        let mid = m / 2
+        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(
+                \-> par_scale(mut left, factor),
+                \-> par_scale(mut right, factor),
+            )
+            ()
+        })
+    }
+}
+
+fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+    recur 0..n as i {
+        let _ = Sys::Atomic::fetch_add_u64(a, 1)
+        recur(i + 1)
+    }
+}
+
+fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+    recur 0..n as i {
+        Sync::Mutex::lock(m, \mut c -> {
+            c.total = Sys::Bits::wrapping_add_u32(c.total, 2)
+            c.hits = Sys::Bits::wrapping_add_u32(c.hits, 1)
+            ()
+        })
+        recur(i + 1)
+    }
+}
+
+fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
+    let mut line: [32]U8 = [in(let _, 0..32) -> 0]
+    match Sys::Fmt::write_u64(mut line, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref line, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+
+fn main() @io @no(gc) -> () {
+    let mut arr: [128]U32 = [in(let i, 0..128) -> i + 1]
+    par_scale(mut arr, 3)
+    let arr_sum = recur 0..128 as i, 0 as acc
+    where 0 <= acc && acc <= 0xFFFFFFFF {
+        recur(i + 1, Sys::Bits::wrapping_add_u32(acc, arr[i]))
+    } else {
+        acc
+    }
+
+    with Sync::with_host()
+
+    let atomic_total = Sys::Atomic::with_u64<U64>(0, \a -> {
+        let _ = Par::join(
+            \-> Par::join(\-> bump_atomic(a, 4000), \-> bump_atomic(a, 4000)),
+            \-> Par::join(\-> bump_atomic(a, 4000), \-> bump_atomic(a, 4000)),
+        )
+        match Sys::Atomic::compare_exchange_u64(a, 16000, 16007) {
+            Ok(_) -> Sys::Atomic::load_u64(a)
+            Err(_) -> 0
+        }
+    })
+
+    let mutex_total = match Sync::Mutex::scoped<Counter, U32>(Counter.{ total: 0, hits: 0 }, \m -> {
+        let _ = Par::join(
+            \-> bump_mutex(m, 2000),
+            \-> bump_mutex(m, 2000),
+        )
+        let snap = Sync::Mutex::get(m)
+        if snap.hits == 4000 { snap.total } else { 0 }
+    }) {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+
+    let chan_total = match Sync::Channel::bounded<Packet>(4) {
+        Ok((tx, rx)) -> {
+            defer Sync::Channel::close_rx(rx)
+            match Sync::Channel::try_send(tx, Packet.{ a: 11, b: 22 }) { Ok(()) -> (); Err(_) -> () }
+            match Sync::Channel::try_send(tx, Packet.{ a: 33, b: 44 }) { Ok(()) -> (); Err(_) -> () }
+            Sync::Channel::close_tx(tx)
+            let s1 = match Sync::Channel::recv(ref rx) {
+                Ok(p) -> Sys::Bits::wrapping_add_u32(p.a, p.b)
+                Err(_) -> 0
+            }
+            let s2 = match Sync::Channel::recv(ref rx) {
+                Ok(p) -> Sys::Bits::wrapping_add_u32(p.a, p.b)
+                Err(_) -> 0
+            }
+            Sys::Bits::wrapping_add_u32(s1, s2)
+        }
+        Err(_) -> 0
+    }
+
+    write_u64_line(arr_sum)
+    write_u64_line(atomic_total)
+    write_u64_line(mutex_total)
+    write_u64_line(chan_total)
+}
+"#;
+    let out_dir = dir.path().join("hosted_par");
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), hosted_src.as_bytes().to_vec());
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "hosted_par".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, &out_dir, None, &opts)
+        .map_err(|diags| format!("hosted_par emit failed: {diags:#?}"))?;
+    let out = strict_compile_and_run(&out_dir, &[artifacts.c_path.as_path()], "hosted_par")?;
+    assert!(
+        out.status.success(),
+        "hosted_par failed status={:?} stdout={:?} stderr={:?}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // sum(3*(1..=128)) = 3 * 128 * 129 / 2 = 24768
+    assert_eq!(out.stdout, b"24768\n16007\n8000\n110\n");
+
+    // 2. Freestanding C11 (-ffreestanding -DRIL_FREESTANDING):
+    //    `Atomic::with_u64`, `Array::with_split_mut`, and sequential `Par::join` MUST compile cleanly!
+    let fs_ok_src = r#"
+use @no(alloc)
+use std/core::Sync
+use std/par
+use std/sys
+
+pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+    let mut arr: [16]U32 = [in(let i, 0..16) -> i]
+    Array::with_split_mut(mut arr, 8, \mut left, mut right -> {
+        let _ = Par::join(
+            \-> { if len(ref left) > 0 { left[0] = 10 }; () },
+            \-> { if len(ref right) > 0 { right[0] = 20 }; () },
+        )
+        ()
+    })
+    Sys::Atomic::with_u64<U64>(seed, \a -> {
+        let _ = Sys::Atomic::fetch_add_u64(a, 5)
+        Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
+        Sys::Atomic::load_u64(a)
+    })
+}
+"#;
+    let fs_dir = dir.path().join("fs_par");
+    let mut fs_pkg = VirtualPackage::new(Unit::Lib);
+    fs_pkg.target = CompileTarget::C;
+    fs_pkg.no = NoProfile::NOALLOC;
+    fs_pkg.insert(fs_pkg.entry.clone(), fs_ok_src.as_bytes().to_vec());
+    let fs_opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "fs_par".to_owned(),
+    };
+    let fs_artifacts = Compiler::default()
+        .build_c_to_dir(&fs_pkg, &fs_dir, None, &fs_opts)
+        .map_err(|diags| format!("freestanding par/atomic emit failed: {diags:#?}"))?;
+    let cc = find_c_compiler(None).ok_or("no C11 compiler found")?;
+    let fs_obj = fs_dir.join("fs_par.o");
+    let cc_out = Command::new(&cc)
+        .args([
+            "-std=c11",
+            "-ffreestanding",
+            "-DRIL_FREESTANDING",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-O2",
+            "-c",
+            "-I",
+            fs_dir.to_str().unwrap(),
+            fs_artifacts.c_path.to_str().unwrap(),
+            "-o",
+            fs_obj.to_str().unwrap(),
+        ])
+        .output()
+        .map_err(|e| format!("spawn {cc}: {e}"))?;
+    assert!(
+        cc_out.status.success(),
+        "freestanding par/atomic compile failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    // 3. Freestanding C11 MUST statically reject `Mutex` and `Channel`.
+    for bad_src in [
+        r#"
+use @no(gc)
+use std/sync
+pub fn bad_mutex() @no(gc) -> int {
+    match Sync::Mutex::create(1) {
+        Ok(m) -> {
+            let _ = m
+            1
+        }
+        Err(_) -> 0
+    }
+}
+"#,
+        r#"
+use @no(gc)
+use std/sync
+pub fn bad_chan() @no(gc) -> int {
+    match Sync::Channel::bounded<int>(2) {
+        Ok((_tx, rx)) -> {
+            defer Sync::Channel::close_rx(rx)
+            1
+        }
+        Err(_) -> 0
+    }
+}
+"#,
+    ] {
+        let mut bad_pkg = VirtualPackage::new(Unit::Lib);
+        bad_pkg.target = CompileTarget::C;
+        bad_pkg.no = NoProfile::NOGC;
+        bad_pkg.insert(bad_pkg.entry.clone(), bad_src.as_bytes().to_vec());
+        let res = Compiler::default().compile_c(&bad_pkg, &fs_opts);
+        assert!(
+            res.is_err(),
+            "freestanding C11 must statically reject OS-dependent Mutex/Channel:\n{bad_src}"
+        );
+    }
     Ok(())
 }

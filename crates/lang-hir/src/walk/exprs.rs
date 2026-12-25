@@ -26,7 +26,7 @@ impl Walk<'_> {
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 let has_ctl = handlers.iter().any(|handler| handler.is_ctl);
                 for handler in handlers {
-                    self.path(&handler.operation);
+                    self.resolve_handler_operation(&handler.operation);
                     self.expr(handler.value);
                 }
                 if has_ctl {

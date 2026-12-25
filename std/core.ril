@@ -296,3 +296,10 @@ pub sub Range {
         }
     }
 }
+
+-- Capability effect governing cross-thread shared synchronization operations (`Sys::Atomic`,
+-- `Sync::Mutex`, `Sync::Channel`) so observational purity is preserved across thread boundaries.
+-- Bridged to `@io` via `Sync::with_host`.
+pub eff Sync {
+    fn fence() -> ()
+}

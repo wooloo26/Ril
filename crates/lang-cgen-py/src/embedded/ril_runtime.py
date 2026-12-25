@@ -268,6 +268,10 @@ class _RilRuntime:
         self._arena_frames: dict[int, tuple[_PyArena | None, _PyArena, int, bool]] = {}
         self._next_arena_id = 1
         self._active_arena: _PyArena | None = None
+        self._atomics: dict[int, int] = {}
+        self._mutexes: dict[int, list[Any]] = {}
+        self._channels: dict[int, dict[str, Any]] = {}
+        self._next_sync_id = 1
 
     @property
     def fiber(self) -> _FiberState:
@@ -305,6 +309,17 @@ class _RilRuntime:
             if f.unwind_state == _UNWIND_NONE:
                 f.unwind_state = st
                 f.panic_msg = msg
+
+    def save_unwind(self) -> tuple[int, str | None]:
+        f = self.fiber
+        saved = (f.unwind_state, f.panic_msg)
+        f.unwind_state = _UNWIND_NONE
+        f.panic_msg = None
+        return saved
+
+    def restore_unwind(self, saved: tuple[int, str | None]) -> None:
+        f = self.fiber
+        f.unwind_state, f.panic_msg = saved
 
     def tag_id(self, name: str) -> int:
         return self._tag_id_by_name.get(name, 0)
@@ -1757,6 +1772,193 @@ class _Ops:
             return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
         except OSError as exc:
             return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def array_split_view(rt: _RilRuntime, arr: Any, offset: int, length: int) -> Any:
+        a = _unwrap_draft(arr)
+        o = max(0, int(offset))
+        l = max(0, int(length))
+        view = _RilArr(list(a.items[o : o + l]))
+        return view
+
+    @staticmethod
+    def array_split_commit(rt: _RilRuntime, arr: Any, view: Any, offset: int) -> Any:
+        a = _unwrap_draft(arr)
+        v = _unwrap_draft(view)
+        o = max(0, int(offset))
+        a.items[o : o + len(v.items)] = v.items
+        return _UNIT
+
+    @staticmethod
+    def atomic_init_stack(rt: _RilRuntime, slot: Any, raw_init: int) -> int:
+        hid = rt._next_sync_id
+        rt._next_sync_id += 1
+        rt._atomics[hid] = int(raw_init) & 0xFFFFFFFFFFFFFFFF
+        return hid
+
+    @staticmethod
+    def atomic_alloc(rt: _RilRuntime, raw_init: int) -> int:
+        hid = rt._next_sync_id
+        rt._next_sync_id += 1
+        rt._atomics[hid] = int(raw_init) & 0xFFFFFFFFFFFFFFFF
+        return hid
+
+    @staticmethod
+    def atomic_free(rt: _RilRuntime, handle: int) -> Any:
+        rt._atomics.pop(int(handle), None)
+        return _UNIT
+
+    @staticmethod
+    def atomic_load(rt: _RilRuntime, handle: int, _ord: int) -> int:
+        return rt._atomics.get(int(handle), 0)
+
+    @staticmethod
+    def atomic_store(rt: _RilRuntime, handle: int, val: int, _ord: int) -> Any:
+        rt._atomics[int(handle)] = int(val) & 0xFFFFFFFFFFFFFFFF
+        return _UNIT
+
+    @staticmethod
+    def atomic_swap(rt: _RilRuntime, handle: int, val: int, _ord: int) -> int:
+        h = int(handle)
+        prev = rt._atomics.get(h, 0)
+        rt._atomics[h] = int(val) & 0xFFFFFFFFFFFFFFFF
+        return prev
+
+    @staticmethod
+    def atomic_fetch_add(rt: _RilRuntime, handle: int, delta: int, _ord: int) -> int:
+        h = int(handle)
+        prev = rt._atomics.get(h, 0)
+        rt._atomics[h] = (prev + int(delta)) & 0xFFFFFFFFFFFFFFFF
+        return prev
+
+    @staticmethod
+    def atomic_fetch_sub(rt: _RilRuntime, handle: int, delta: int, _ord: int) -> int:
+        h = int(handle)
+        prev = rt._atomics.get(h, 0)
+        rt._atomics[h] = (prev - int(delta)) & 0xFFFFFFFFFFFFFFFF
+        return prev
+
+    @staticmethod
+    def atomic_cas(rt: _RilRuntime, handle: int, expected: int, desired: int, _ord: int, out_prev: list[Any]) -> bool:
+        h = int(handle)
+        cur = rt._atomics.get(h, 0)
+        out_prev[0] = cur
+        if cur == (int(expected) & 0xFFFFFFFFFFFFFFFF):
+            rt._atomics[h] = int(desired) & 0xFFFFFFFFFFFFFFFF
+            return True
+        return False
+
+    @staticmethod
+    def mutex_new(rt: _RilRuntime, init_val: Any, _payload_bytes: int) -> int:
+        hid = rt._next_sync_id
+        rt._next_sync_id += 1
+        rt._mutexes[hid] = [init_val, False]
+        return hid
+
+    @staticmethod
+    def mutex_lock(rt: _RilRuntime, handle: int) -> Any:
+        entry = rt._mutexes.get(int(handle))
+        if entry is None:
+            return _UNIT
+        if entry[1]:
+            return rt.raise_panic("re-entrant Mutex::lock deadlock")
+        entry[1] = True
+        return entry[0]
+
+    @staticmethod
+    def mutex_try_lock(rt: _RilRuntime, handle: int, out_val: list[Any]) -> bool:
+        entry = rt._mutexes.get(int(handle))
+        if entry is None or entry[1]:
+            return False
+        entry[1] = True
+        out_val[0] = entry[0]
+        return True
+
+    @staticmethod
+    def mutex_unlock(rt: _RilRuntime, handle: int) -> Any:
+        entry = rt._mutexes.get(int(handle))
+        if entry is not None:
+            entry[1] = False
+        return _UNIT
+
+    @staticmethod
+    def mutex_set(rt: _RilRuntime, handle: int, val: Any) -> Any:
+        entry = rt._mutexes.get(int(handle))
+        if entry is None:
+            return _UNIT
+        if entry[1]:
+            return rt.raise_panic("re-entrant Mutex::set deadlock")
+        entry[0] = val
+        return _UNIT
+
+    @staticmethod
+    def mutex_free(rt: _RilRuntime, handle: int) -> Any:
+        rt._mutexes.pop(int(handle), None)
+        return _UNIT
+
+    @staticmethod
+    def chan_new(rt: _RilRuntime, cap: int, _elem_bytes: int) -> int:
+        c = int(cap)
+        if c <= 0:
+            return 0
+        hid = rt._next_sync_id
+        rt._next_sync_id += 1
+        rt._channels[hid] = {"cap": c, "buf": [], "tx_closed": False, "rx_closed": False}
+        return hid
+
+    @staticmethod
+    def chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> int:
+        ch = rt._channels.get(int(handle))
+        if ch is None or ch["rx_closed"] or ch["tx_closed"]:
+            return 2
+        is_try = (int(mode_flags) & 1) != 0
+        is_new = (int(mode_flags) & 2) != 0
+        if len(ch["buf"]) < ch["cap"]:
+            ch["buf"].append((val, is_new))
+            return 0
+        if is_try:
+            return 1
+        rt.raise_panic("Channel::send blocked on full channel in single-threaded Python runtime")
+        return 2
+
+    @staticmethod
+    def chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: int) -> int:
+        ch = rt._channels.get(int(handle))
+        if ch is None:
+            return 2
+        is_try = (int(mode_flags) & 1) != 0
+        is_recv_new = (int(mode_flags) & 2) != 0
+        if ch["buf"]:
+            val, was_new = ch["buf"].pop(0)
+            if is_recv_new and not was_new:
+                val = _clone(rt, val)
+            out_buf[0] = val
+            return 0
+        if ch["tx_closed"]:
+            return 2
+        if is_try:
+            return 1
+        rt.raise_panic("Channel::recv blocked on empty channel in single-threaded Python runtime")
+        return 2
+
+    @staticmethod
+    def chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
+        ch = rt._channels.get(int(handle))
+        if ch is not None:
+            ch["tx_closed"] = True
+            if ch["rx_closed"]:
+                rt._channels.pop(int(handle), None)
+        return _UNIT
+
+    @staticmethod
+    def chan_close_rx(rt: _RilRuntime, handle: int) -> Any:
+        ch = rt._channels.get(int(handle))
+        if ch is not None:
+            ch["rx_closed"] = True
+            ch["buf"].clear()
+            if ch["tx_closed"]:
+                rt._channels.pop(int(handle), None)
+        return _UNIT
 
 
 # ---------------- Plain Generator Trampoline + Async Driver ----------------

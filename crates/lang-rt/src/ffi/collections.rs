@@ -558,6 +558,14 @@ crate::__define_runtime_functions! {
     fn lrt_map(rt) -> Value { rt.gc.alloc(Object::Map(RtMap::new())) }
     fn lrt_array_pop(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
+        if let Some(p) = target.as_ptr() {
+            // SAFETY: live heap or stack-view array header.
+            let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+            if (flags & lang_abi::heap::FLAG_SLICE_VIEW) != 0 {
+                rt.raise("cannot resize a fixed split slice view");
+                return Value::UNIT;
+            }
+        }
         let item = match rt.gc.object_mut(target) {
             Some(ObjMut::Array(values)) => values.pop(),
             Some(ObjMut::FloatArray(values)) => {

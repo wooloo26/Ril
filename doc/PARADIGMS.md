@@ -278,3 +278,50 @@ sub Kernel {
     }
 }
 ```
+
+### Structured data parallelism and synchronization (`Par`, `Sync`)
+
+Combine `Array::with_split_mut` and `Par::join` for race-free divide-and-conquer parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across both GC and `@no(gc)` code:
+
+```ril
+use std/par
+use std/sync
+
+fn par_scale(mut xs: [n]int, factor: int) @no(Suspend) -> () {
+    let m = len(ref xs)
+    if m <= 16 {
+        recur 0..m as i {
+            xs[i] = xs[i] * factor
+            recur(i + 1)
+        }
+    } else {
+        let mid = m / 2
+        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(
+                \-> par_scale(mut left, factor),
+                \-> par_scale(mut right, factor),
+            )
+            ()
+        })
+    }
+}
+
+type Counter = .{ var total: int }
+
+fn parallel_demo() @io -> int {
+    with Sync::with_host()
+    let mut xs = [1, 2, 3, 4]
+    par_scale(mut xs, 2)
+    let mtotal = match Sync::Mutex::scoped(Counter.{ total: 0 }, \m -> {
+        let _ = Par::join(
+            \-> Sync::Mutex::lock(m, \mut c -> { c.total += 10 }),
+            \-> Sync::Mutex::lock(m, \mut c -> { c.total += 20 }),
+        )
+        Sync::Mutex::get(m).total
+    }) {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+    xs[0] + mtotal
+}
+```

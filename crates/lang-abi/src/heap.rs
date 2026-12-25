@@ -49,3 +49,5 @@ pub const FLAG_NON_GC: u8 = 0x10;
 pub const FLAG_ARENA: u8 = 0x20;
 /// Non-GC stack composite has an 8-byte `ptr_mask` stored at `ptr - 8` listing nested pointer fields.
 pub const FLAG_HAS_NESTED_PTRS: u8 = 0x40;
+/// Non-owning disjoint slice view created by `Array::with_split_mut` (fixed capacity, zero-copy).
+pub const FLAG_SLICE_VIEW: u8 = 0x80;

@@ -140,6 +140,115 @@ impl<'a> Collector<'a> {
             }
             return;
         }
+        // Special-case `Par::join(left, right)` BEFORE walking `args` so both branches are
+        // walked with `target_depth = 0` (isolated from any enclosing thread-local `Arena`),
+        // and enforce `@no(Suspend)` (`blocking` + `ctl`) on both closures.
+        if let Expr::Path(path) = &callee_node.value
+            && let Some(def_id) = self.resolve_def(path.span)
+            && self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin)
+        {
+            for &branch_arg in args.iter().take(2) {
+                let branch_node = self.ast(ctx.file).expr(branch_arg);
+                if let Expr::Closure {
+                    params,
+                    obligations,
+                    body,
+                } = &branch_node.value
+                {
+                    self.walk_closure_expr(
+                        ctx,
+                        branch_node.span,
+                        params,
+                        obligations,
+                        *body,
+                        0,
+                        all_fns,
+                    );
+                } else {
+                    self.walk_expr(ctx, branch_arg, all_fns);
+                }
+                let cb_owner = self.callable_owner(ctx, branch_arg);
+                let actual_ty = self.program.types.get(&branch_node.span);
+                if let Some(owner) = cb_owner {
+                    let origin = RuleOrigin {
+                        at: Some(call_span),
+                        call: Some("Par::join".into()),
+                        cause: None,
+                        detail: None,
+                        follow_premise: Some(0),
+                    };
+                    self.link_in_ctx(owner, ctx, BKind::Gc, origin.clone());
+                    if ctx.arena_depth > 0 {
+                        // A `Par::join` branch runs outside any enclosing thread-local `Arena`;
+                        // dynamic `GcAlloc` inside the branch cannot be routed into the outer
+                        // arena and therefore requires real `Gc`.
+                        self.push_rule(
+                            horn::Rule {
+                                premises: vec![BFact {
+                                    owner,
+                                    kind: BKind::GcAlloc,
+                                }],
+                                conclusion: BFact {
+                                    owner: ctx.owner,
+                                    kind: BKind::Gc,
+                                },
+                            },
+                            origin.clone(),
+                        );
+                    } else {
+                        self.link_in_ctx(owner, ctx, BKind::GcAlloc, origin.clone());
+                    }
+                    self.link_in_ctx(owner, ctx, BKind::Alloc, origin.clone());
+                    self.link_in_ctx(owner, ctx, BKind::Ctl, origin.clone());
+                    self.link_in_ctx(owner, ctx, BKind::Blocking, origin.clone());
+                    self.link_in_ctx(owner, ctx, BKind::Panic, origin.clone());
+                    self.link_in_ctx(owner, ctx, BKind::Abort, origin.clone());
+                    self.link_in_ctx(owner, ctx, BKind::Diverge, origin);
+                }
+                let target = if let Some(owner) = cb_owner {
+                    Some(super::ForbidTarget::Owner(owner))
+                } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Blocking))
+                {
+                    None
+                } else {
+                    Some(super::ForbidTarget::OpaqueMissing)
+                };
+                if let Some(target) = target {
+                    self.forbid_checks.push(super::ForbidCheck {
+                        span: branch_node.span,
+                        behavior: lang_syntax::syntax::ForbiddenBehavior::Blocking,
+                        target,
+                        message: "callable argument does not satisfy `@no(blocking)` required by `Par::join`"
+                            .into(),
+                        is_coercion: true,
+                    });
+                }
+            }
+            if let Some(ret_ty) = self.program.types.get(&call_span)
+                && self.program.flat_sret_bytes(ret_ty).is_none()
+            {
+                match self.program.is_flat_nogc_layout(ret_ty) {
+                    Some(true) => {
+                        self.seed_gc_alloc(
+                            ctx,
+                            call_span,
+                            WitnessCause::GcAlloc,
+                            "Par::join result tuple exceeds 512-byte stack sret limit outside Sys::Arena",
+                        );
+                    }
+                    Some(false) => {
+                        self.seed_gc(
+                            ctx,
+                            call_span,
+                            WitnessCause::GcAlloc,
+                            "Par::join result tuple allocates on the GC heap",
+                        );
+                    }
+                    None => {}
+                }
+            }
+            return;
+        }
         for &arg in args {
             self.walk_expr(ctx, arg, all_fns);
         }
@@ -268,6 +377,129 @@ impl<'a> Collector<'a> {
                         return;
                     }
                     Intrinsic::UnwindCtl => {
+                        return;
+                    }
+                    Intrinsic::ArrayWithSplitMut => {
+                        if let Some(&body_arg) = args.get(2)
+                            && let Some(cb_owner) = self.callable_owner(ctx, body_arg)
+                        {
+                            self.link_all_in_ctx(
+                                cb_owner,
+                                ctx,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("Array::with_split_mut".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    Intrinsic::AtomicWithU64
+                    | Intrinsic::AtomicWithI64
+                    | Intrinsic::AtomicWithBool => {
+                        if let Some(&action_arg) = args.get(1)
+                            && let Some(cb_owner) = self.callable_owner(ctx, action_arg)
+                        {
+                            self.link_all_in_ctx(
+                                cb_owner,
+                                ctx,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("Sys::Atomic::with_*".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    Intrinsic::MutexWith => {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Alloc,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: Some("Sync::Mutex::scoped".into()),
+                                cause: Some(WitnessCause::OsAlloc),
+                                detail: Some(
+                                    "Sync::Mutex::scoped allocates an OS mutex box".into(),
+                                ),
+                                follow_premise: None,
+                            },
+                        );
+                        if let Some(&body_arg) = args.get(1)
+                            && let Some(cb_owner) = self.callable_owner(ctx, body_arg)
+                        {
+                            self.link_all_in_ctx(
+                                cb_owner,
+                                ctx,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("Sync::Mutex::scoped".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    Intrinsic::MutexLock | Intrinsic::MutexTryLock => {
+                        let cname = if intrinsic == Intrinsic::MutexLock {
+                            "Sync::Mutex::lock"
+                        } else {
+                            "Sync::Mutex::try_lock"
+                        };
+                        if let Some(&body_arg) = args.get(1) {
+                            let body_span = self.ast(ctx.file).expr(body_arg).span;
+                            let cb_owner = self.callable_owner(ctx, body_arg);
+                            let actual_ty = self.program.types.get(&body_span);
+                            if let Some(owner) = cb_owner {
+                                self.link_all_in_ctx(
+                                    owner,
+                                    ctx,
+                                    RuleOrigin {
+                                        at: Some(call_span),
+                                        call: Some(cname.into()),
+                                        cause: None,
+                                        detail: None,
+                                        follow_premise: Some(0),
+                                    },
+                                );
+                            }
+                            for behavior in [
+                                lang_syntax::syntax::ForbiddenBehavior::Blocking,
+                                lang_syntax::syntax::ForbiddenBehavior::Panic,
+                            ] {
+                                let target = if let Some(owner) = cb_owner {
+                                    super::ForbidTarget::Owner(owner)
+                                } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
+                                {
+                                    continue;
+                                } else {
+                                    super::ForbidTarget::OpaqueMissing
+                                };
+                                self.forbid_checks.push(super::ForbidCheck {
+                                    span: body_span,
+                                    behavior,
+                                    target,
+                                    message: format!(
+                                        "callable argument does not satisfy `@no({})` required by `{cname}`",
+                                        behavior.as_str()
+                                    ),
+                                    is_coercion: true,
+                                });
+                            }
+                        }
+                        return;
+                    }
+                    Intrinsic::AtomicCasU64
+                    | Intrinsic::AtomicCasI64
+                    | Intrinsic::AtomicCasBool => {
                         return;
                     }
                     Intrinsic::ArrayWithCapacity => {

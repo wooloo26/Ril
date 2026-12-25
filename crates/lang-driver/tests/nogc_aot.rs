@@ -2820,3 +2820,542 @@ int main(void) {
     assert!(cdylib_artifacts.rili_path.exists());
     Ok(())
 }
+
+#[test]
+fn nogc_aot_par_join_split_mut_atomic_mutex_and_channel_multicore() -> Result<(), String> {
+    // 1. Native `--no gc` AOT multi-core: Par::join + Array::with_split_mut + Atomic contention
+    //    + Mutex flat-record contention + Channel with flat records & linear Sys::Buffer<U8>.
+    let nogc_src = r#"
+use @no(gc)
+use std/par
+use std/sync
+use std/sys
+
+type Counter = .{ var total |> U64, var hits |> U32 }
+type Packet = .{ a |> U32, b |> U32 }
+
+fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Suspend, panic) -> () {
+    let m = len(ref xs)
+    if m <= 32 {
+        recur 0..m as i {
+            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            recur(i + 1)
+        }
+    } else {
+        let mid = m / 2
+        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(
+                \-> par_scale(mut left, factor),
+                \-> par_scale(mut right, factor),
+            )
+            ()
+        })
+    }
+}
+
+fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U32 {
+    recur 0..n as i {
+        let _ = Sys::Atomic::fetch_add_u64(a, 1)
+        recur(i + 1)
+    } else {
+        n
+    }
+}
+
+fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+    recur 0..n as i {
+        Sync::Mutex::lock(m, \mut c -> {
+            c.total = Sys::Bits::wrapping_add_u64(c.total, 3)
+            c.hits = Sys::Bits::wrapping_add_u32(c.hits, 1)
+            ()
+        })
+        recur(i + 1)
+    }
+}
+
+fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
+    let mut line: [32]U8 = [in(let _, 0..32) -> 0]
+    match Sys::Fmt::write_u64(mut line, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref line, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+
+fn main() @io @no(gc) -> () {
+    let mut arr: [256]U32 = [in(let i, 0..256) -> i + 1]
+    par_scale(mut arr, 2)
+    let arr_sum = recur 0..256 as i, 0 as acc
+    where 0 <= acc && acc <= 0xFFFFFFFF {
+        recur(i + 1, Sys::Bits::wrapping_add_u32(acc, arr[i]))
+    } else {
+        acc
+    }
+
+    with Sync::with_host()
+
+    let atomic_total = Sys::Atomic::with_u64<U64>(0, \a -> {
+        let _ = Par::join(
+            \-> Par::join(\-> bump_atomic(a, 5000), \-> bump_atomic(a, 5000)),
+            \-> Par::join(\-> bump_atomic(a, 5000), \-> bump_atomic(a, 5000)),
+        )
+        let cas1 = match Sys::Atomic::compare_exchange_u64(a, 20000, 20042) {
+            Ok(p) -> p == 20000
+            Err(_) -> false
+        }
+        let cas2 = match Sys::Atomic::compare_exchange_u64(a, 0, 1) {
+            Err(cur) -> cur == 20042
+            Ok(_) -> false
+        }
+        Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
+        if cas1 && cas2 { Sys::Atomic::load_u64(a) } else { 0 }
+    })
+
+    let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ total: 0, hits: 0 }, \m -> {
+        let _ = Par::join(
+            \-> Par::join(\-> bump_mutex(m, 1000), \-> bump_mutex(m, 1000)),
+            \-> Par::join(\-> bump_mutex(m, 1000), \-> bump_mutex(m, 1000)),
+        )
+        let tried = match Sync::Mutex::try_lock(m, \mut c -> {
+            c.hits = Sys::Bits::wrapping_add_u32(c.hits, 1)
+            c.hits
+        }) {
+            Some(h) -> h
+            None -> 0
+        }
+        let snap = Sync::Mutex::get(m)
+        if tried == 4001 && snap.hits == 4001 { snap.total } else { 0 }
+    })
+    let mutex_total = match mutex_res {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+
+    -- Bounded channel transferring flat records AND linear Sys::Buffer<U8>.
+    let chan_sum = match Sync::Channel::bounded<Packet>(4) {
+        Ok((tx, rx)) -> {
+            defer Sync::Channel::close_rx(rx)
+            match Sync::Channel::try_send(tx, Packet.{ a: 10, b: 20 }) { Ok(()) -> (); Err(_) -> () }
+            match Sync::Channel::try_send(tx, Packet.{ a: 30, b: 40 }) { Ok(()) -> (); Err(_) -> () }
+            Sync::Channel::close_tx(tx)
+            let p1 = match Sync::Channel::recv(ref rx) {
+                Ok(p) -> Sys::Bits::wrapping_add_u32(p.a, p.b)
+                Err(_) -> 0
+            }
+            let p2 = match Sync::Channel::recv(ref rx) {
+                Ok(p) -> Sys::Bits::wrapping_add_u32(p.a, p.b)
+                Err(_) -> 0
+            }
+            let closed = match Sync::Channel::recv(ref rx) {
+                Err(Sync::Channel::RecvErr::Closed) -> 1
+                _ -> 0
+            }
+            Sys::Bits::wrapping_add_u32(Sys::Bits::wrapping_add_u32(p1, p2), closed)
+        }
+        Err(_) -> 0
+    }
+
+    let buf_val = match Sync::Channel::bounded<Sys::Buffer<U8>>(2) {
+        Ok((tx, rx)) -> {
+            defer Sync::Channel::close_rx(rx)
+            match Sys::Buf::alloc<U8>(4, 7) {
+                Ok(mut b) -> {
+                    b[2] = 99
+                    match Sync::Channel::try_send(tx, b) {
+                        Ok(()) -> ()
+                        Err(Sync::Channel::TrySendErr::Full(ret_b)) -> Sys::Buf::free(ret_b)
+                        Err(Sync::Channel::TrySendErr::Closed(ret_b)) -> Sys::Buf::free(ret_b)
+                    }
+                    Sync::Channel::close_tx(tx)
+                    match Sync::Channel::recv(ref rx) {
+                        Ok(got) -> {
+                            defer Sys::Buf::free(got)
+                            if len(ref got) > 2 { got[2] } else { 0 }
+                        }
+                        Err(_) -> 0
+                    }
+                }
+                Err(_) -> 0
+            }
+        }
+        Err(_) -> 0
+    }
+
+    let cpus = Par::available_parallelism()
+    let cpus_ok = if cpus >= 1 { 1 } else { 0 }
+    write_u64_line(arr_sum)
+    write_u64_line(atomic_total)
+    write_u64_line(mutex_total)
+    write_u64_line(chan_sum)
+    write_u64_line(buf_val)
+    write_u64_line(cpus_ok)
+}
+"#;
+    let mut nogc_pkg = VirtualPackage::new(Unit::Bin);
+    nogc_pkg.no = NoProfile::NOGC;
+    nogc_pkg.insert(nogc_pkg.entry.clone(), nogc_src.as_bytes().to_vec());
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("stage3_multicore{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&nogc_pkg, &exe)
+        .map_err(|diags| format!("stage3_multicore AOT compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let out = run_worker(&mut cmd).map_err(|e| e.to_string())?;
+    assert!(
+        out.status.success(),
+        "stage3_multicore failed status={:?} stdout={:?} stderr={:?}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // sum(2*(1..=256)) = 2 * 256 * 257 / 2 = 65792
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "65792\n20042\n12000\n101\n99\n1\n"
+    );
+
+    // 2. Native GC JIT: Par::join panic waits for sibling to finish + Channel::send_new/recv_new isolation.
+    let gc_src = r#"
+use std/io
+use std/panic
+use std/par
+use std/sync
+use std/sys
+
+fn spin_inc(a: Sys::Atomic::AtomicU64, n: int) @Sync @no(Suspend) -> int {
+    recur 0..n as i {
+        let _ = Sys::Atomic::fetch_add_u64(a, 1)
+        recur(i + 1)
+    } else {
+        n
+    }
+}
+
+fn main() @io -> () {
+    Io::with_host(\-> {
+        Sync::with_host(\-> {
+            let panic_sibling_count = Sys::Atomic::with_u64(0, \a -> {
+                let res = Panic::recover(\-> {
+                    with Sync::fence = \-> ()
+                    let _ = Par::join<int, int>(
+                        \-> { panic("left_boom"); 0 },
+                        \-> spin_inc(a, 5000),
+                    )
+                    0
+                })
+                let panicked = match res {
+                    Err(_) -> true
+                    Ok(_) -> false
+                }
+                let final_c = Sys::Atomic::load_u64(a)
+                if panicked { final_c } else { 0 }
+            })
+
+            let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
+                Ok(pair) -> pair
+                Err(_) -> panic("oom")
+            }
+            defer Sync::Channel::close_rx(rx)
+            let shared = [1, 2, 3]
+            match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
+            match Sync::Channel::try_send_new(tx, [10, 20]) { Ok(()) -> (); Err(_) -> () }
+            Sync::Channel::close_tx(tx)
+
+            let Ok(mut got1) = Sync::Channel::recv_new(ref rx) else {
+                panic("closed")
+            }
+            if len(ref got1) > 0 { got1[0] = 999 }
+            let Ok(mut got2) = Sync::Channel::recv_new(ref rx) else {
+                panic("closed")
+            }
+            if len(ref got2) > 0 { got2[0] = 777 }
+            let g1_0 = got1?[0] ?? 0
+            let g2_0 = got2?[0] ?? 0
+            Io::println("{panic_sibling_count}:{shared[0]}:{g1_0}:{g2_0}")
+        })
+    })
+}
+"#;
+    let mut gc_pkg = VirtualPackage::new(Unit::Bin);
+    gc_pkg.insert(gc_pkg.entry.clone(), gc_src.as_bytes().to_vec());
+    let gc_out = Driver
+        .execute_jit(&gc_pkg)
+        .map_err(|diags| format!("stage3 GC JIT failed: {diags:#?}"))?;
+    assert!(
+        gc_out.status.success(),
+        "stage3 GC JIT status={:?} stdout={:?} stderr={:?}",
+        gc_out.status,
+        String::from_utf8_lossy(&gc_out.stdout),
+        String::from_utf8_lossy(&gc_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&gc_out.stdout).trim(),
+        "5000:1:999:777"
+    );
+    Ok(())
+}
+
+#[test]
+fn stage3_concurrency_static_safety_and_compile_fail_guards() {
+    let cases: &[(&str, Code, NoProfile)] = &[
+        // 1. Par::join conflicting `mut` captures -> E0523
+        (
+            r#"
+use std/par
+type Cell = .{ var v: int }
+fn main() -> () {
+    let mut c = Cell.{ v: 0 }
+    let _ = Par::join(\-> { c.v = 10 }, \-> { c.v = 20 })
+    ()
+}
+"#,
+            Code::E0523,
+            NoProfile::NONE,
+        ),
+        // 2. Par::join capturing thread-local `Sys::Region` -> E0301
+        (
+            r#"
+use std/par
+use std/sys
+fn main() -> () {
+    match Sys::Arena::create(1024) {
+        Ok(r) -> {
+            defer Sys::Arena::free(r)
+            let _ = Par::join(\-> Sys::Arena::used(ref r), \-> 1)
+            ()
+        }
+        Err(_) -> ()
+    }
+}
+"#,
+            Code::E0301,
+            NoProfile::NONE,
+        ),
+        // 3. Par::join capturing `^mut` -> E0301
+        (
+            r#"
+use std/par
+type Cell = .{ var v: int }
+fn f(^mut c: Cell) -> () {
+    let _ = Par::join(\-> { c.v = 1 }, \-> 2)
+    ()
+}
+fn main() -> () { () }
+"#,
+            Code::E0301,
+            NoProfile::NONE,
+        ),
+        // 4. Par::join allocating inside outer `Sys::Arena::fixed` without own Arena -> E0628
+        (
+            r#"
+use @no(gc)
+use std/par
+use std/sys
+fn main() @no(gc) -> () {
+    let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
+    match Sys::Arena::fixed(mut backing, \-> {
+        let _ = Par::join(
+            \-> {
+                let mut a: []U32 = Array::with_capacity(4)
+                Array::push(mut a, 1)
+                len(ref a)
+            },
+            \-> 1,
+        )
+        ()
+    }) {
+        Ok(_) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+            Code::E0628,
+            NoProfile::NOGC,
+        ),
+        // 5. Par::join calling blocking `Channel::recv` -> E0534 (`@no(blocking)`)
+        (
+            r#"
+use std/par
+use std/sync
+fn main() @io -> () {
+    Sync::with_host(\-> {
+        match Sync::Channel::bounded<int>(2) {
+            Ok((tx, rx)) -> {
+                defer Sync::Channel::close_rx(rx)
+                let _ = Par::join(
+                    \-> match Sync::Channel::try_send(tx, 1) { Ok(()) -> (); Err(_) -> () },
+                    \-> match Sync::Channel::recv(ref rx) { Ok(_) -> (); Err(_) -> () },
+                )
+                ()
+            }
+            Err(_) -> ()
+        }
+    })
+}
+"#,
+            Code::E0534,
+            NoProfile::NONE,
+        ),
+        // 6. Array::with_split_mut forbids resizing split slice view -> E0306 (fixed `[mid]T` view!)
+        (
+            r#"
+fn main() -> () {
+    let mut xs = [1, 2, 3, 4]
+    Array::with_split_mut(mut xs, 2, \mut left, mut right -> {
+        Array::push(mut left, 99)
+        right[0] = 1
+    })
+}
+"#,
+            Code::E0306,
+            NoProfile::NONE,
+        ),
+        // 7. Array::with_split_mut forbids aliasing outer `xs` inside body -> E0523
+        (
+            r#"
+fn main() -> () {
+    let mut xs = [1, 2, 3, 4]
+    Array::with_split_mut(mut xs, 2, \mut left, mut right -> {
+        if len(ref left) > 0 && len(ref xs) > 0 {
+            left[0] = xs[0]
+        }
+        if len(ref right) > 0 {
+            right[0] = 1
+        }
+    })
+}
+"#,
+            Code::E0523,
+            NoProfile::NONE,
+        ),
+        // 8. Sys::Atomic::with_u64 handle escape -> E0607
+        (
+            r#"
+use std/sys
+fn main() -> () {
+    let _leaked = Sys::Atomic::with_u64(0, \a -> a)
+    ()
+}
+"#,
+            Code::E0607,
+            NoProfile::NONE,
+        ),
+        // 9. Sys::Atomic invalid compile-time ordering -> E0832
+        (
+            r#"
+use std/sync
+use std/sys
+fn main() @io -> () {
+    Sync::with_host(\-> {
+        Sys::Atomic::with_u64(0, \a -> {
+            let _ = Sys::Atomic::load_u64(a, order: Sys::Atomic::Order::Release)
+            ()
+        })
+    })
+}
+"#,
+            Code::E0832,
+            NoProfile::NONE,
+        ),
+        // 10. Sync::Mutex::scoped handle escape -> E0607
+        (
+            r#"
+use std/sync
+fn main() -> () {
+    let _ = Sync::Mutex::scoped(1, \m -> m)
+    ()
+}
+"#,
+            Code::E0607,
+            NoProfile::NONE,
+        ),
+        // 11. Sync::Mutex::lock panicking body rejected (`@no(Suspend, panic)`) -> E0534
+        (
+            r#"
+use std/sync
+type Boxed = .{ var v: int }
+fn run_bad(flag: bool) @io -> () {
+    Sync::with_host(\-> {
+        match Sync::Mutex::scoped(Boxed.{ v: 0 }, \m -> {
+            Sync::Mutex::lock(m, \mut b -> {
+                b.v = 1
+                if flag { panic("boom") }
+                ()
+            })
+        }) {
+            Ok(_) -> ()
+            Err(_) -> ()
+        }
+    })
+}
+fn main() @io -> () { run_bad(true) }
+"#,
+            Code::E0534,
+            NoProfile::NONE,
+        ),
+        // 12. Local-arena dynamic array cannot enter Mutex/Channel -> E0607
+        (
+            r#"
+use @no(gc)
+use std/sync
+use std/sys
+fn main() @io @no(gc) -> () {
+    Sync::with_host(\-> {
+        match Sync::Channel::bounded<[]U32>(2) {
+            Ok((tx, rx)) -> {
+                defer Sync::Channel::close_rx(rx)
+                let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
+                match Sys::Arena::fixed(mut backing, \-> {
+                    let mut local_arr: []U32 = Array::with_capacity(4)
+                    Array::push(mut local_arr, 7)
+                    match Sync::Channel::try_send(tx, local_arr) { Ok(()) -> (); Err(_) -> () }
+                }) {
+                    Ok(_) -> ()
+                    Err(_) -> ()
+                }
+            }
+            Err(_) -> ()
+        }
+    })
+}
+"#,
+            Code::E0607,
+            NoProfile::NOGC,
+        ),
+        // 13. Unconsumed `Channel::Rx<T>` linear leak -> E0625
+        (
+            r#"
+use std/sync
+fn main() -> () {
+    match Sync::Channel::bounded<int>(2) {
+        Ok((_tx, _rx)) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+            Code::E0625,
+            NoProfile::NONE,
+        ),
+    ];
+
+    for (idx, &(src, expected_code, no_prof)) in cases.iter().enumerate() {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.no = no_prof;
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, Stage::Access);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(expected_code)),
+            "case #{} expected {expected_code:?}, got diagnostics: {:#?}",
+            idx + 1,
+            checked.result.diagnostics
+        );
+    }
+}

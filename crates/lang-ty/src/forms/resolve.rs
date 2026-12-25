@@ -718,7 +718,13 @@ impl Checker<'_> {
                     | StdType::SysRegionToken
                     | StdType::SysLayoutC
                     | StdType::SysLayoutAlign
-                    | StdType::SysLayoutPacked => {}
+                    | StdType::SysLayoutPacked
+                    | StdType::SysAtomicU64
+                    | StdType::SysAtomicI64
+                    | StdType::SysAtomicBool
+                    | StdType::SyncMutexLock
+                    | StdType::SyncChanTx
+                    | StdType::SyncChanRx => {}
                     StdType::FfiAsync => {
                         self.error(
                             Code::E0306,

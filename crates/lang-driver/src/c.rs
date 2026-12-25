@@ -240,6 +240,9 @@ impl Compiler {
         cmd.arg("-o").arg(output_bin);
         if !cfg!(target_os = "windows") {
             cmd.arg("-lm");
+            if !options.freestanding {
+                cmd.arg("-lpthread");
+            }
         }
         cmd.args(extra_ldflags);
 
@@ -362,6 +365,9 @@ impl Compiler {
         cmd.arg("-o").arg(&dylib_path);
         if !cfg!(target_os = "windows") {
             cmd.arg("-lm");
+            if !options.freestanding {
+                cmd.arg("-lpthread");
+            }
         }
         cmd.args(extra_ldflags);
 

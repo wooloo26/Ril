@@ -483,6 +483,162 @@ crate::__define_runtime_functions! {
         }
         val
     }
+    fn lrt_out_buf_read(_rt, buf: u64) -> Value {
+        // SAFETY: `buf` is an 8-byte aligned stack slot from `StackSretBuf`.
+        Value(unsafe { lang_rt_nogc::sync::out_buf_read(buf) })
+    }
+    fn lrt_array_split_view(_rt, arr: Value, offset: Value, len: Value, dst_buf: u64) -> Value {
+        // SAFETY: `arr` is a live array and `dst_buf` is a 48-byte `StackSretBuf`.
+        Value(unsafe { lang_rt_nogc::sync::array_split_view(arr.0, offset.0, len.0, dst_buf) })
+    }
+    fn lrt_array_split_commit(_rt, arr: Value, view: Value, offset: Value) {
+        lang_rt_nogc::sync::array_split_commit(arr.0, view.0, offset.0);
+    }
+    fn lrt_sync_fence(_rt) -> Value {
+        Value(lang_rt_nogc::sync::sync_fence())
+    }
+    fn lrt_atomic_init_stack(_rt, slot_buf: u64, raw_init: u64) -> Value {
+        // SAFETY: `slot_buf` is an 8-byte aligned `StackSretBuf(8)`.
+        Value(unsafe { lang_rt_nogc::sync::atomic_init_stack(slot_buf, raw_init) })
+    }
+    fn lrt_atomic_alloc(_rt, raw_init: u64) -> Value {
+        Value(lang_rt_nogc::sync::atomic_alloc(raw_init))
+    }
+    fn lrt_atomic_free(_rt, handle: Value) {
+        // SAFETY: `handle` came from `atomic_alloc`.
+        unsafe { lang_rt_nogc::sync::atomic_free(handle.0) };
+    }
+    fn lrt_atomic_load(_rt, handle: Value, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live atomic slot.
+        unsafe { lang_rt_nogc::sync::atomic_load(handle.0, ord) }
+    }
+    fn lrt_atomic_store(_rt, handle: Value, val: u64, ord: u64) {
+        // SAFETY: `handle` points to a live atomic slot.
+        unsafe { lang_rt_nogc::sync::atomic_store(handle.0, val, ord) };
+    }
+    fn lrt_atomic_swap(_rt, handle: Value, val: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live atomic slot.
+        unsafe { lang_rt_nogc::sync::atomic_swap(handle.0, val, ord) }
+    }
+    fn lrt_atomic_fetch_add(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live atomic slot.
+        unsafe { lang_rt_nogc::sync::atomic_fetch_add(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_fetch_sub(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live atomic slot.
+        unsafe { lang_rt_nogc::sync::atomic_fetch_sub(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_cas(_rt, handle: Value, expected: u64, desired: u64, packed_orders: u64, out_prev: u64) -> Value {
+        // SAFETY: `handle` and `out_prev` are valid live pointers.
+        Value(unsafe { lang_rt_nogc::sync::atomic_cas(handle.0, expected, desired, packed_orders, out_prev) })
+    }
+    fn lrt_atomic_fence(_rt, ord: u64) {
+        lang_rt_nogc::sync::atomic_fence(ord);
+    }
+    fn lrt_par_available(_rt) -> Value {
+        Value(lang_rt_nogc::sync::par_available())
+    }
+    fn lrt_par_join(rt, left_fn: u64, left_env: u64, left_buf: u64, right_fn: u64, right_env: u64, right_buf: u64, flags: u64) -> Value {
+        type ParThunkFn = unsafe extern "C" fn(*mut crate::Runtime, u64, u64) -> u64;
+        type ParZeroFn = unsafe extern "C" fn(*mut crate::Runtime, u64) -> u64;
+        let raw_rt: *mut crate::Runtime = rt;
+        let run_one = |fn_ptr: u64, env: u64, out_buf: u64, sret: bool, is_thunk: bool| {
+            let sret_ptr = if sret { out_buf.wrapping_add(8) } else { 0 };
+            let val = if is_thunk {
+                // SAFETY: `fn_ptr` is a compiled `Work::ParThunk`.
+                let f: ParThunkFn = unsafe { std::mem::transmute::<u64, ParThunkFn>(fn_ptr) };
+                // SAFETY: `raw_rt`, `env`, and `sret_ptr` match the `Work::ParThunk` ABI.
+                unsafe { f(raw_rt, env, sret_ptr) }
+            } else {
+                // SAFETY: `fn_ptr` is a compiled 0-arity closure.
+                let f: ParZeroFn = unsafe { std::mem::transmute::<u64, ParZeroFn>(fn_ptr) };
+                // SAFETY: `raw_rt` and `env` match the 0-arity closure ABI.
+                unsafe { f(raw_rt, env) }
+            };
+            if out_buf != 0 {
+                // SAFETY: `out_buf` is an 8-byte aligned stack slot.
+                unsafe { *(out_buf as *mut u64) = val };
+            }
+        };
+        let l_sret = (flags & 1) != 0;
+        let r_sret = (flags & 2) != 0;
+        let l_thunk = (flags & 4) != 0;
+        let r_thunk = (flags & 8) != 0;
+        run_one(left_fn, left_env, left_buf, l_sret, l_thunk);
+        // Always execute sibling `right` to completion even if `left` panicked.
+        let left_unwind = if rt.unwinding != 0 {
+            Some(rt.take_unwind_raw())
+        } else {
+            None
+        };
+        run_one(right_fn, right_env, right_buf, r_sret, r_thunk);
+        if let Some(saved) = left_unwind {
+            rt.restore_unwind_raw(saved);
+        }
+        Value::UNIT
+    }
+    fn lrt_mutex_new(_rt, init_val: Value, payload_bytes: u64) -> Value {
+        // SAFETY: `init_val` is a valid Ril ABI word.
+        Value(unsafe { lang_rt_nogc::sync::mutex_new(init_val.0, payload_bytes) })
+    }
+    fn lrt_mutex_lock(_rt, handle: Value) -> Value {
+        // SAFETY: `handle` came from `lrt_mutex_new`.
+        Value(unsafe { lang_rt_nogc::sync::mutex_lock(handle.0) })
+    }
+    fn lrt_mutex_try_lock(_rt, handle: Value, out_val: u64) -> Value {
+        // SAFETY: `handle` came from `lrt_mutex_new` and `out_val` is an 8-byte slot.
+        Value(unsafe { lang_rt_nogc::sync::mutex_try_lock(handle.0, out_val) })
+    }
+    fn lrt_mutex_unlock(_rt, handle: Value) {
+        // SAFETY: caller holds `handle`.
+        unsafe { lang_rt_nogc::sync::mutex_unlock(handle.0) };
+    }
+    fn lrt_mutex_set(_rt, handle: Value, val: Value) {
+        // SAFETY: `handle` came from `lrt_mutex_new`.
+        unsafe { lang_rt_nogc::sync::mutex_set(handle.0, val.0) };
+    }
+    fn lrt_mutex_free(_rt, handle: Value) {
+        // SAFETY: `handle` came from `lrt_mutex_new`.
+        unsafe { lang_rt_nogc::sync::mutex_free(handle.0) };
+    }
+    fn lrt_chan_new(_rt, cap: Value, elem_bytes: u64) -> Value {
+        // SAFETY: allocates bounded channel ring buffer.
+        Value(unsafe { lang_rt_nogc::sync::chan_new(cap.0, elem_bytes) })
+    }
+    fn lrt_chan_send(_rt, handle: Value, val: Value, mode_flags: u64) -> Value {
+        // SAFETY: `handle` came from `lrt_chan_new`.
+        Value(unsafe { lang_rt_nogc::sync::chan_send(handle.0, val.0, mode_flags) })
+    }
+    fn lrt_chan_recv(rt, handle: Value, out_buf: u64, mode_flags: u64) -> Value {
+        // SAFETY: `handle` came from `lrt_chan_new` and `out_buf` is valid.
+        let (status, was_new) = unsafe { lang_rt_nogc::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
+        let is_recv_new = (mode_flags & 2) != 0;
+        if status == 1 && is_recv_new && !was_new && out_buf != 0 {
+            // Mix of `Channel::send(shared_gc_obj)` + `Channel::recv_new()`: deep-clone GC
+            // payload to uphold `new T` isolation without breaking memory safety.
+            // SAFETY: `out_buf` holds the received value word.
+            let raw = unsafe { *(out_buf as *const u64) };
+            if raw != 0 && (raw & 7) == 0 {
+                // SAFETY: aligned non-null pointer has valid header.
+                let flags = unsafe { *(raw as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF) };
+                if (flags & lang_abi::heap::FLAG_NON_GC) == 0
+                    && let Ok(cloned) = rt.gc.clone_graph(Value(raw))
+                {
+                    // SAFETY: overwrite `out_buf` with isolated GC clone.
+                    unsafe { *(out_buf as *mut u64) = cloned.0 };
+                }
+            }
+        }
+        Value(status)
+    }
+    fn lrt_chan_close_tx(_rt, handle: Value) {
+        // SAFETY: `handle` came from `lrt_chan_new`.
+        unsafe { lang_rt_nogc::sync::chan_close_tx(handle.0) };
+    }
+    fn lrt_chan_close_rx(_rt, handle: Value) {
+        // SAFETY: `handle` came from `lrt_chan_new`.
+        unsafe { lang_rt_nogc::sync::chan_close_rx(handle.0) };
+    }
 }
 
 #[unsafe(no_mangle)]

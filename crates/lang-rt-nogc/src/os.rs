@@ -41,6 +41,138 @@ mod imp {
         fn cos(x: f64) -> f64;
         fn tan(x: f64) -> f64;
         fn atan2(y: f64, x: f64) -> f64;
+        fn sysconf(name: i32) -> isize;
+        fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> i32;
+        fn pthread_mutex_destroy(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_lock(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_trylock(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_unlock(mutex: *mut c_void) -> i32;
+        fn pthread_cond_init(cond: *mut c_void, attr: *const c_void) -> i32;
+        fn pthread_cond_destroy(cond: *mut c_void) -> i32;
+        fn pthread_cond_wait(cond: *mut c_void, mutex: *mut c_void) -> i32;
+        fn pthread_cond_signal(cond: *mut c_void) -> i32;
+        fn pthread_cond_broadcast(cond: *mut c_void) -> i32;
+        fn pthread_create(
+            thread: *mut usize,
+            attr: *const c_void,
+            start_routine: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+            arg: *mut c_void,
+        ) -> i32;
+        fn pthread_detach(thread: usize) -> i32;
+    }
+
+    #[cfg(target_os = "macos")]
+    const SC_NPROCESSORS_ONLN: i32 = 58;
+    #[cfg(not(target_os = "macos"))]
+    const SC_NPROCESSORS_ONLN: i32 = 84;
+
+    #[repr(C, align(8))]
+    pub(crate) struct OsMutex {
+        raw: [u64; 8],
+    }
+
+    impl OsMutex {
+        pub(crate) const fn uninit() -> Self {
+            Self { raw: [0; 8] }
+        }
+        pub(crate) unsafe fn init(&mut self) {
+            // SAFETY: 64-byte 8-byte-aligned buffer covers Linux/macOS `pthread_mutex_t`.
+            unsafe {
+                let _ =
+                    pthread_mutex_init(self.raw.as_mut_ptr().cast::<c_void>(), core::ptr::null());
+            }
+        }
+        pub(crate) unsafe fn destroy(&mut self) {
+            // SAFETY: initialized mutex.
+            unsafe {
+                let _ = pthread_mutex_destroy(self.raw.as_mut_ptr().cast::<c_void>());
+            }
+        }
+        pub(crate) unsafe fn lock(&mut self) {
+            // SAFETY: initialized mutex.
+            unsafe {
+                let _ = pthread_mutex_lock(self.raw.as_mut_ptr().cast::<c_void>());
+            }
+        }
+        pub(crate) unsafe fn try_lock(&mut self) -> bool {
+            // SAFETY: initialized mutex.
+            unsafe { pthread_mutex_trylock(self.raw.as_mut_ptr().cast::<c_void>()) == 0 }
+        }
+        pub(crate) unsafe fn unlock(&mut self) {
+            // SAFETY: caller holds this mutex.
+            unsafe {
+                let _ = pthread_mutex_unlock(self.raw.as_mut_ptr().cast::<c_void>());
+            }
+        }
+    }
+
+    #[repr(C, align(8))]
+    pub(crate) struct OsCondvar {
+        raw: [u64; 8],
+    }
+
+    impl OsCondvar {
+        pub(crate) const fn uninit() -> Self {
+            Self { raw: [0; 8] }
+        }
+        pub(crate) unsafe fn init(&mut self) {
+            // SAFETY: 64-byte 8-byte-aligned buffer covers Linux/macOS `pthread_cond_t`.
+            unsafe {
+                let _ =
+                    pthread_cond_init(self.raw.as_mut_ptr().cast::<c_void>(), core::ptr::null());
+            }
+        }
+        pub(crate) unsafe fn destroy(&mut self) {
+            // SAFETY: initialized condvar.
+            unsafe {
+                let _ = pthread_cond_destroy(self.raw.as_mut_ptr().cast::<c_void>());
+            }
+        }
+        pub(crate) unsafe fn wait(&mut self, mutex: &mut OsMutex) {
+            // SAFETY: initialized condvar and locked mutex.
+            unsafe {
+                let _ = pthread_cond_wait(
+                    self.raw.as_mut_ptr().cast::<c_void>(),
+                    mutex.raw.as_mut_ptr().cast::<c_void>(),
+                );
+            }
+        }
+        pub(crate) unsafe fn signal(&mut self) {
+            // SAFETY: initialized condvar.
+            unsafe {
+                let _ = pthread_cond_signal(self.raw.as_mut_ptr().cast::<c_void>());
+            }
+        }
+        pub(crate) unsafe fn broadcast(&mut self) {
+            // SAFETY: initialized condvar.
+            unsafe {
+                let _ = pthread_cond_broadcast(self.raw.as_mut_ptr().cast::<c_void>());
+            }
+        }
+    }
+
+    pub(crate) fn available_parallelism() -> usize {
+        // SAFETY: POSIX sysconf query.
+        let n = unsafe { sysconf(SC_NPROCESSORS_ONLN) };
+        if n > 0 { n as usize } else { 1 }
+    }
+
+    pub(crate) unsafe fn spawn_detached(
+        entry: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+        arg: *mut c_void,
+    ) -> bool {
+        let mut tid: usize = 0;
+        // SAFETY: creates detached POSIX worker thread.
+        let rc = unsafe { pthread_create(&raw mut tid, core::ptr::null(), entry, arg) };
+        if rc == 0 {
+            // SAFETY: detaches newly created thread.
+            unsafe {
+                let _ = pthread_detach(tid);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) unsafe fn alloc(layout: Layout) -> *mut u8 {
@@ -305,14 +437,146 @@ mod imp {
     pub(crate) fn math_atan2(y: f64, x: f64) -> f64 {
         y.atan2(x)
     }
+
+    pub(crate) struct OsMutex {
+        inner: *mut std::sync::Mutex<bool>,
+        cv: *mut std::sync::Condvar,
+    }
+
+    impl OsMutex {
+        pub(crate) const fn uninit() -> Self {
+            Self {
+                inner: core::ptr::null_mut(),
+                cv: core::ptr::null_mut(),
+            }
+        }
+        pub(crate) unsafe fn init(&mut self) {
+            self.inner = Box::into_raw(Box::new(std::sync::Mutex::new(false)));
+            self.cv = Box::into_raw(Box::new(std::sync::Condvar::new()));
+        }
+        pub(crate) unsafe fn destroy(&mut self) {
+            if !self.inner.is_null() {
+                // SAFETY: allocated by `init`.
+                unsafe {
+                    drop(Box::from_raw(self.inner));
+                }
+                self.inner = core::ptr::null_mut();
+            }
+            if !self.cv.is_null() {
+                // SAFETY: allocated by `init`.
+                unsafe {
+                    drop(Box::from_raw(self.cv));
+                }
+                self.cv = core::ptr::null_mut();
+            }
+        }
+        pub(crate) unsafe fn lock(&mut self) {
+            // SAFETY: initialized by `init`.
+            let (inner, cv) = unsafe { (&*self.inner, &*self.cv) };
+            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            while *guard {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            *guard = true;
+        }
+        pub(crate) unsafe fn try_lock(&mut self) -> bool {
+            // SAFETY: initialized by `init`.
+            let inner = unsafe { &*self.inner };
+            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard {
+                false
+            } else {
+                *guard = true;
+                true
+            }
+        }
+        pub(crate) unsafe fn unlock(&mut self) {
+            // SAFETY: initialized by `init`.
+            let (inner, cv) = unsafe { (&*self.inner, &*self.cv) };
+            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = false;
+            drop(guard);
+            cv.notify_one();
+        }
+    }
+
+    pub(crate) struct OsCondvar {
+        cv: *mut std::sync::Condvar,
+    }
+
+    impl OsCondvar {
+        pub(crate) const fn uninit() -> Self {
+            Self {
+                cv: core::ptr::null_mut(),
+            }
+        }
+        pub(crate) unsafe fn init(&mut self) {
+            self.cv = Box::into_raw(Box::new(std::sync::Condvar::new()));
+        }
+        pub(crate) unsafe fn destroy(&mut self) {
+            if !self.cv.is_null() {
+                // SAFETY: allocated by `init`.
+                unsafe {
+                    drop(Box::from_raw(self.cv));
+                }
+                self.cv = core::ptr::null_mut();
+            }
+        }
+        pub(crate) unsafe fn wait(&mut self, mutex: &mut OsMutex) {
+            // SAFETY: initialized by `init` and caller holds `mutex`.
+            let (inner, m_cv, self_cv) = unsafe { (&*mutex.inner, &*mutex.cv, &*self.cv) };
+            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = false;
+            m_cv.notify_one();
+            guard = self_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            while *guard {
+                guard = m_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            *guard = true;
+        }
+        pub(crate) unsafe fn signal(&mut self) {
+            // SAFETY: initialized by `init`.
+            unsafe {
+                (&*self.cv).notify_one();
+            }
+        }
+        pub(crate) unsafe fn broadcast(&mut self) {
+            // SAFETY: initialized by `init`.
+            unsafe {
+                (&*self.cv).notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn available_parallelism() -> usize {
+        std::thread::available_parallelism()
+            .map(core::num::NonZeroUsize::get)
+            .unwrap_or(1)
+    }
+
+    pub(crate) unsafe fn spawn_detached(
+        entry: unsafe extern "C" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void,
+        arg: *mut core::ffi::c_void,
+    ) -> bool {
+        let addr = arg as usize;
+        std::thread::Builder::new()
+            .name("ril-par-worker".into())
+            .spawn(move || {
+                // SAFETY: caller guarantees `entry` and `arg` are valid for the worker lifetime.
+                unsafe {
+                    let _ = entry(addr as *mut core::ffi::c_void);
+                }
+            })
+            .is_ok()
+    }
 }
 
 pub use imp::os_abort;
 #[cfg_attr(not(feature = "c-abi"), allow(dead_code, unused_imports))]
 pub(crate) use imp::{
-    alloc, dealloc, last_os_error, math_atan2, math_cos, math_exp, math_ln, math_pow, math_round,
-    math_sin, math_tan, monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms, write_fd,
-    write_stderr_all,
+    OsCondvar, OsMutex, alloc, available_parallelism, dealloc, last_os_error, math_atan2, math_cos,
+    math_exp, math_ln, math_pow, math_round, math_sin, math_tan, monotonic_now_ns, os_exit,
+    read_fd, realloc_mem, sleep_ms, spawn_detached, write_fd, write_stderr_all,
 };
 
 /// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.

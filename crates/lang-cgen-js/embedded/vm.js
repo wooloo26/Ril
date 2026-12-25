@@ -146,6 +146,10 @@ export function createRuntime(options = {}) {
         arenaFrames: new Map(),
         nextArenaId: 1,
         activeArena: null,
+        atomics: new Map(),
+        mutexes: new Map(),
+        channels: new Map(),
+        nextSyncId: 1,
         raise(message) {
             const f = this.activeFiber;
             if (f.unwindState === UNWIND_PANIC ||
@@ -185,6 +189,29 @@ export function createRuntime(options = {}) {
                 f.exitCode = prev.exitCode;
                 f.ctlAbortTarget = prev.ctlAbortTarget;
             }
+        },
+        saveUnwind() {
+            const f = this.activeFiber;
+            const saved = {
+                state: f.unwindState,
+                panicMessage: f.panicMessage,
+                panicTrace: f.panicTrace,
+                exitCode: f.exitCode,
+                ctlAbortTarget: f.ctlAbortTarget,
+            };
+            f.unwindState = UNWIND_NONE;
+            f.panicMessage = null;
+            f.panicTrace = null;
+            f.ctlAbortTarget = null;
+            return saved;
+        },
+        restoreUnwind(saved) {
+            const f = this.activeFiber;
+            f.unwindState = saved.state;
+            f.panicMessage = saved.panicMessage;
+            f.panicTrace = saved.panicTrace;
+            f.exitCode = saved.exitCode;
+            f.ctlAbortTarget = saved.ctlAbortTarget;
         },
         formatStackTrace() {
             const stack = this.activeFiber.callStack;
@@ -1461,6 +1488,181 @@ export const $ops = {
         const va = $unwrapDraft(a);
         const vb = $unwrapDraft(b);
         return ($isRilObj(va) && $isRilObj(vb) && va.k === K_HANDLE && vb.k === K_HANDLE && va.ref === vb.ref);
+    },
+    arraySplitView(_rt, arr, offset, len) {
+        const a = $unwrapDraft(arr);
+        if (!$isRilObj(a) || a.k !== K_ARR)
+            return arr;
+        const o = Math.max(0, Number(offset));
+        const l = Math.max(0, Number(len));
+        return $mkArr(a.e.slice(o, o + l));
+    },
+    arraySplitCommit(_rt, arr, view, offset) {
+        const a = $unwrapDraft(arr);
+        const v = $unwrapDraft(view);
+        if (!$isRilObj(a) || a.k !== K_ARR || !$isRilObj(v) || v.k !== K_ARR)
+            return $UNIT;
+        const o = Math.max(0, Number(offset));
+        for (let i = 0; i < v.e.length && o + i < a.e.length; i++) {
+            a.e[o + i] = v.e[i];
+        }
+        return $UNIT;
+    },
+    atomicInitStack(rt, _slot, rawInit) {
+        const id = rt.nextSyncId++;
+        rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit)));
+        return BigInt(id);
+    },
+    atomicAlloc(rt, rawInit) {
+        const id = rt.nextSyncId++;
+        rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit)));
+        return BigInt(id);
+    },
+    atomicFree(rt, handle) {
+        rt.atomics.delete(Number(handle));
+        return $UNIT;
+    },
+    atomicLoad(rt, handle, _ord) {
+        return rt.atomics.get(Number(handle)) ?? 0n;
+    },
+    atomicStore(rt, handle, val, _ord) {
+        rt.atomics.set(Number(handle), BigInt.asUintN(64, BigInt(val)));
+        return $UNIT;
+    },
+    atomicSwap(rt, handle, val, _ord) {
+        const id = Number(handle);
+        const prev = rt.atomics.get(id) ?? 0n;
+        rt.atomics.set(id, BigInt.asUintN(64, BigInt(val)));
+        return prev;
+    },
+    atomicFetchAdd(rt, handle, delta, _ord) {
+        const id = Number(handle);
+        const prev = rt.atomics.get(id) ?? 0n;
+        rt.atomics.set(id, BigInt.asUintN(64, prev + BigInt(delta)));
+        return prev;
+    },
+    atomicFetchSub(rt, handle, delta, _ord) {
+        const id = Number(handle);
+        const prev = rt.atomics.get(id) ?? 0n;
+        rt.atomics.set(id, BigInt.asUintN(64, prev - BigInt(delta)));
+        return prev;
+    },
+    atomicCas(rt, handle, expected, desired, _ord, outPrev) {
+        const id = Number(handle);
+        const cur = rt.atomics.get(id) ?? 0n;
+        outPrev[0] = cur;
+        if (cur === BigInt.asUintN(64, BigInt(expected))) {
+            rt.atomics.set(id, BigInt.asUintN(64, BigInt(desired)));
+            return true;
+        }
+        return false;
+    },
+    mutexNew(rt, initVal, _payloadBytes) {
+        const id = rt.nextSyncId++;
+        rt.mutexes.set(id, { val: initVal, locked: false });
+        return BigInt(id);
+    },
+    mutexLock(rt, handle) {
+        const entry = rt.mutexes.get(Number(handle));
+        if (!entry)
+            return $UNIT;
+        if (entry.locked) {
+            rt.raise("re-entrant Mutex::lock deadlock");
+            return $UNIT;
+        }
+        entry.locked = true;
+        return entry.val;
+    },
+    mutexTryLock(rt, handle, outVal) {
+        const entry = rt.mutexes.get(Number(handle));
+        if (!entry || entry.locked)
+            return false;
+        entry.locked = true;
+        outVal[0] = entry.val;
+        return true;
+    },
+    mutexUnlock(rt, handle) {
+        const entry = rt.mutexes.get(Number(handle));
+        if (entry)
+            entry.locked = false;
+        return $UNIT;
+    },
+    mutexSet(rt, handle, val) {
+        const entry = rt.mutexes.get(Number(handle));
+        if (!entry)
+            return $UNIT;
+        if (entry.locked) {
+            rt.raise("re-entrant Mutex::set deadlock");
+            return $UNIT;
+        }
+        entry.val = val;
+        return $UNIT;
+    },
+    mutexFree(rt, handle) {
+        rt.mutexes.delete(Number(handle));
+        return $UNIT;
+    },
+    chanNew(rt, cap, _elemBytes) {
+        const c = Number(cap);
+        if (c <= 0)
+            return 0n;
+        const id = rt.nextSyncId++;
+        rt.channels.set(id, { cap: c, buf: [], txClosed: false, rxClosed: false });
+        return BigInt(id);
+    },
+    chanSend(rt, handle, val, modeFlags) {
+        const ch = rt.channels.get(Number(handle));
+        if (!ch || ch.rxClosed || ch.txClosed)
+            return 2n;
+        const flags = Number(modeFlags);
+        const isTry = (flags & 1) !== 0;
+        const isNew = (flags & 2) !== 0;
+        if (ch.buf.length < ch.cap) {
+            ch.buf.push([val, isNew]);
+            return 0n;
+        }
+        if (isTry)
+            return 1n;
+        rt.raise("Channel::send blocked on full channel in single-threaded JS runtime");
+        return 2n;
+    },
+    chanRecv(rt, handle, outBuf, modeFlags) {
+        const ch = rt.channels.get(Number(handle));
+        if (!ch)
+            return 2n;
+        const flags = Number(modeFlags);
+        const isTry = (flags & 1) !== 0;
+        const isRecvNew = (flags & 2) !== 0;
+        if (ch.buf.length > 0) {
+            const [rawVal, wasNew] = ch.buf.shift();
+            outBuf[0] = isRecvNew && !wasNew ? $clone(rt, rawVal) : rawVal;
+            return 0n;
+        }
+        if (ch.txClosed)
+            return 2n;
+        if (isTry)
+            return 1n;
+        rt.raise("Channel::recv blocked on empty channel in single-threaded JS runtime");
+        return 2n;
+    },
+    chanCloseTx(rt, handle) {
+        const ch = rt.channels.get(Number(handle));
+        if (ch) {
+            ch.txClosed = true;
+            if (ch.rxClosed)
+                rt.channels.delete(Number(handle));
+        }
+        return $UNIT;
+    },
+    chanCloseRx(rt, handle) {
+        const ch = rt.channels.get(Number(handle));
+        if (ch) {
+            ch.rxClosed = true;
+            ch.buf.length = 0;
+            if (ch.txClosed)
+                rt.channels.delete(Number(handle));
+        }
+        return $UNIT;
     },
     finish(rt, value) {
         if (rt.unwindState === UNWIND_PANIC) {

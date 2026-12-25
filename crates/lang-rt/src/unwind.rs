@@ -144,6 +144,18 @@ impl Runtime {
         self.unwinding = UNWIND_OOM;
     }
 
+    pub(crate) fn take_unwind_raw(&mut self) -> (u8, UnwindState) {
+        let code = self.unwinding;
+        self.unwinding = UNWIND_NONE;
+        let state = std::mem::replace(&mut self.unwind_state, UnwindState::None);
+        (code, state)
+    }
+
+    pub(crate) fn restore_unwind_raw(&mut self, saved: (u8, UnwindState)) {
+        self.unwinding = saved.0;
+        self.unwind_state = saved.1;
+    }
+
     pub(crate) fn take_oom(&mut self) -> bool {
         if self.unwinding == UNWIND_OOM || matches!(self.unwind_state, UnwindState::Oom) {
             self.unwinding = UNWIND_NONE;

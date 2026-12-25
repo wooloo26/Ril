@@ -180,6 +180,8 @@ struct ContextInner {
     runtime: bool,
     arena_stack: Vec<ArenaFrame>,
     active_region: AllocRegion,
+    scoped_param_token: Option<Span>,
+    fixed_slice_param_region: Option<AllocRegion>,
 }
 
 type Context = Box<ContextInner>;
@@ -220,6 +222,8 @@ impl ContextInner {
             runtime: true,
             arena_stack: Vec::new(),
             active_region: AllocRegion::CallerAlloc,
+            scoped_param_token: None,
+            fixed_slice_param_region: None,
         })
     }
 
@@ -383,6 +387,7 @@ struct ClosureModes {
 struct Analyzer<'a> {
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
+    no: lang_source::target::NoProfile,
     diagnostics: Vec<Diagnostic>,
     rules: Vec<Rule<Fact>>,
     requirements: Vec<Requirement>,
@@ -482,6 +487,7 @@ impl Analyzer<'_> {
 fn collect<'a>(
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
+    no: lang_source::target::NoProfile,
     reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
     storage_read_sites: BTreeMap<storage::ReadSite, usize>,
@@ -489,6 +495,7 @@ fn collect<'a>(
     collect_scoped(
         program,
         imports,
+        no,
         reachable_stdlib,
         recursive_storage,
         storage_read_sites,
@@ -499,6 +506,7 @@ fn collect<'a>(
 fn collect_scoped<'a>(
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
+    no: lang_source::target::NoProfile,
     reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
     storage_read_sites: BTreeMap<storage::ReadSite, usize>,
@@ -507,6 +515,7 @@ fn collect_scoped<'a>(
     let mut analyzer = Analyzer {
         program,
         imports,
+        no,
         diagnostics: Vec::new(),
         rules: Vec::new(),
         requirements: Vec::new(),
@@ -680,7 +689,7 @@ fn analyze_with_mode_inner(
 ) -> (Analysis, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let mut analyzer =
-        storage::solve_recursive_storage(program, imports, reachable_stdlib.as_ref());
+        storage::solve_recursive_storage(program, imports, no, reachable_stdlib.as_ref());
     analyzer.link_higher_order_calls();
     analyzer.check_snapshot_calls();
     let facts = horn::solve(&analyzer.rules);

@@ -769,8 +769,11 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             };
             w.line(&format!("        $r{d} = {expr};"));
         }
-        Instruction::StackCompositeInit { .. } | Instruction::StackSretBuf(_) => {
+        Instruction::StackCompositeInit { .. } => {
             w.line(&format!("        $r{d} = $UNIT;"));
+        }
+        Instruction::StackSretBuf(_) => {
+            w.line(&format!("        $r{d} = [$UNIT];"));
         }
         Instruction::RuntimeCall { op, arguments } => {
             let expr = emit_sync_runtime_expr(*op, arguments);
@@ -857,6 +860,34 @@ fn emit_terminator(w: &mut JsWriter, func: &Function, term: &Terminator) {
                         DraftOp::Abort => format!("$draftAbort($rt, {args_csv})"),
                     };
                     emit_sync_invoke_res(w, &call, *cleanup);
+                }
+                Target::Runtime(RuntimeOp::ParJoin) => {
+                    let l_fn = reg_at(arguments, 0);
+                    let l_env = reg_at(arguments, 1);
+                    let l_buf = reg_at(arguments, 2);
+                    let r_fn = reg_at(arguments, 3);
+                    let r_env = reg_at(arguments, 4);
+                    let r_buf = reg_at(arguments, 5);
+                    let flags = reg_at(arguments, 6);
+                    w.line(&format!(
+                        "        const $lArgs = (Number({flags}) & 4) !== 0 ? [$UNIT] : [];"
+                    ));
+                    w.line(&format!(
+                        "        const $rArgs = (Number({flags}) & 8) !== 0 ? [$UNIT] : [];"
+                    ));
+                    w.line(&format!(
+                        "        const $lRes = yield {{ op: OP_CALL, fn: {l_fn}, env: {l_env}, args: $lArgs, cleanup: false }};"
+                    ));
+                    w.line(&format!("        {l_buf}[0] = $lRes.v;"));
+                    w.line("        const $savedUnwind = $lRes.u ? $rt.saveUnwind() : null;");
+                    w.line(&format!(
+                        "        const $rRes = yield {{ op: OP_CALL, fn: {r_fn}, env: {r_env}, args: $rArgs, cleanup: false }};"
+                    ));
+                    w.line(&format!("        {r_buf}[0] = $rRes.v;"));
+                    w.line(
+                        "        if ($savedUnwind !== null) { $rt.restoreUnwind($savedUnwind); }",
+                    );
+                    w.line("        const $res = { u: $lRes.u || $rRes.u, v: $UNIT };");
                 }
                 Target::Runtime(op) => {
                     if let Some(yield_cmd) = emit_trampoline_runtime_cmd(*op, arguments, *cleanup) {
@@ -1284,6 +1315,33 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
 
         RuntimeOp::SretCopy => a1.to_string(),
         RuntimeOp::NogcToGc => a0.to_string(),
+        RuntimeOp::OutBufRead => format!("{a0}[0]"),
+        RuntimeOp::ArraySplitView => format!("$ops.arraySplitView($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ArraySplitCommit => format!("$ops.arraySplitCommit($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SyncFence => "$UNIT".to_owned(),
+        RuntimeOp::AtomicInitStack => format!("$ops.atomicInitStack($rt, {a0}, {a1})"),
+        RuntimeOp::AtomicAlloc => format!("$ops.atomicAlloc($rt, {a0})"),
+        RuntimeOp::AtomicFree => format!("$ops.atomicFree($rt, {a0})"),
+        RuntimeOp::AtomicLoad => format!("$ops.atomicLoad($rt, {a0}, {a1})"),
+        RuntimeOp::AtomicStore => format!("$ops.atomicStore($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicSwap => format!("$ops.atomicSwap($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicFetchAdd => format!("$ops.atomicFetchAdd($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicFetchSub => format!("$ops.atomicFetchSub($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::AtomicCas => format!("$ops.atomicCas($rt, {a0}, {a1}, {a2}, {a3}, {a4})"),
+        RuntimeOp::AtomicFence => "$UNIT".to_owned(),
+        RuntimeOp::ParAvailable => "1n".to_owned(),
+        RuntimeOp::ParJoin => "($rt.raise(\"ParJoin in straight-line position\"), $UNIT)".to_owned(),
+        RuntimeOp::MutexNew => format!("$ops.mutexNew($rt, {a0}, {a1})"),
+        RuntimeOp::MutexLock => format!("$ops.mutexLock($rt, {a0})"),
+        RuntimeOp::MutexTryLock => format!("$ops.mutexTryLock($rt, {a0}, {a1})"),
+        RuntimeOp::MutexUnlock => format!("$ops.mutexUnlock($rt, {a0})"),
+        RuntimeOp::MutexSet => format!("$ops.mutexSet($rt, {a0}, {a1})"),
+        RuntimeOp::MutexFree => format!("$ops.mutexFree($rt, {a0})"),
+        RuntimeOp::ChanNew => format!("$ops.chanNew($rt, {a0}, {a1})"),
+        RuntimeOp::ChanSend => format!("$ops.chanSend($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ChanRecv => format!("$ops.chanRecv($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ChanCloseTx => format!("$ops.chanCloseTx($rt, {a0})"),
+        RuntimeOp::ChanCloseRx => format!("$ops.chanCloseRx($rt, {a0})"),
 
         // Trampoline ops (handled via emit_trampoline_runtime_cmd in Terminator::Invoke)
         RuntimeOp::CallFnHandler0

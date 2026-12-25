@@ -17,6 +17,14 @@ crate::__define_runtime_functions! {
         } else {
             target
         };
+        if let Some(p) = target.as_ptr() {
+            // SAFETY: live heap or stack-view array header.
+            let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+            if (flags & lang_abi::heap::FLAG_SLICE_VIEW) != 0 {
+                rt.raise("cannot resize a fixed split slice view");
+                return Value::UNIT;
+            }
+        }
         let value = if has_drafts {
             match rt.gc.draft_insertion(target, value) {
                 Ok(value) => value,

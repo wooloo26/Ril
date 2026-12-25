@@ -503,6 +503,41 @@ define_runtime_ops! {
     ArenaTagNew => { sym: "lrt_arena_tag_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
     SretCopy => { sym: "lrt_sret_copy", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     NogcToGc => { sym: "lrt_nogc_to_gc", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
+    OutBufRead => { sym: "lrt_out_buf_read", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Disjoint zero-copy array splitting (`Array::with_split_mut`)
+    ArraySplitView => { sym: "lrt_array_split_view", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ArraySplitCommit => { sym: "lrt_array_split_commit", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Hardware atomics (`std/sys::Atomic`)
+    SyncFence => { sym: "lrt_sync_fence", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicInitStack => { sym: "lrt_atomic_init_stack", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicAlloc => { sym: "lrt_atomic_alloc", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicFree => { sym: "lrt_atomic_free", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicLoad => { sym: "lrt_atomic_load", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicStore => { sym: "lrt_atomic_store", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicSwap => { sym: "lrt_atomic_swap", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicFetchAdd => { sym: "lrt_atomic_fetch_add", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicFetchSub => { sym: "lrt_atomic_fetch_sub", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicCas => { sym: "lrt_atomic_cas", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    AtomicFence => { sym: "lrt_atomic_fence", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Fork-join data parallelism (`std/par`)
+    ParAvailable => { sym: "lrt_par_available", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ParJoin => { sym: "lrt_par_join", takes_rt: true, params: [I64, I64, I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+
+    // Synchronization primitives (`std/sync`: Mutex & bounded Channel)
+    MutexNew => { sym: "lrt_mutex_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    MutexLock => { sym: "lrt_mutex_lock", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    MutexTryLock => { sym: "lrt_mutex_try_lock", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    MutexUnlock => { sym: "lrt_mutex_unlock", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    MutexSet => { sym: "lrt_mutex_set", takes_rt: true, params: [I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    MutexFree => { sym: "lrt_mutex_free", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ChanNew => { sym: "lrt_chan_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ChanSend => { sym: "lrt_chan_send", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ChanRecv => { sym: "lrt_chan_recv", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ChanCloseTx => { sym: "lrt_chan_close_tx", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ChanCloseRx => { sym: "lrt_chan_close_rx", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
 }
 
 impl RuntimeOp {
@@ -557,6 +592,33 @@ impl RuntimeOp {
                 | Self::ArenaTupleNew
                 | Self::ArenaTagNew
                 | Self::SretCopy
+                | Self::OutBufRead
+                | Self::ArraySplitView
+                | Self::ArraySplitCommit
+                | Self::SyncFence
+                | Self::AtomicInitStack
+                | Self::AtomicAlloc
+                | Self::AtomicFree
+                | Self::AtomicLoad
+                | Self::AtomicStore
+                | Self::AtomicSwap
+                | Self::AtomicFetchAdd
+                | Self::AtomicFetchSub
+                | Self::AtomicCas
+                | Self::AtomicFence
+                | Self::ParAvailable
+                | Self::ParJoin
+                | Self::MutexNew
+                | Self::MutexLock
+                | Self::MutexTryLock
+                | Self::MutexUnlock
+                | Self::MutexSet
+                | Self::MutexFree
+                | Self::ChanNew
+                | Self::ChanSend
+                | Self::ChanRecv
+                | Self::ChanCloseTx
+                | Self::ChanCloseRx
                 | Self::F64RemRaw
                 | Self::MathRoundRaw
                 | Self::MathPowRaw

@@ -308,6 +308,34 @@ impl<'p> Analyzer<'p> {
         );
         self.check_argument_authority_conflicts(ctx, ledger, &values, &value_spans);
 
+        if module == Some("Array")
+            && matches!(
+                name,
+                "push"
+                    | "pop"
+                    | "pop_front"
+                    | "insert"
+                    | "remove"
+                    | "clear"
+                    | "retain"
+                    | "extend"
+                    | "truncate"
+                    | "append"
+            )
+            && values
+                .iter()
+                .find(|(idx, _, _)| *idx == 0)
+                .is_some_and(|(_, _, target)| {
+                    target.origins().any(|origin| origin.fixed_slice_view)
+                })
+        {
+            self.error(
+                Code::E0520,
+                span,
+                "cannot resize a fixed split slice view from Array::with_split_mut",
+            );
+        }
+
         if !choices.is_empty() {
             if all_aliases_known {
                 self.mode_uses
@@ -633,6 +661,35 @@ impl<'p> Analyzer<'p> {
                         .and_then(|(_, _, tok)| tok.token_region)
                         .unwrap_or(AllocRegion::CallerAlloc);
                     arg_ctx.active_region = target_region;
+                    self.closure(&arg_ctx, ledger, arg.value, true)
+                } else if index == 2 && intrinsic == Some(lang_hir::Intrinsic::ArrayWithSplitMut) {
+                    let mut arg_ctx = ctx.clone();
+                    let xs_region = values
+                        .iter()
+                        .find(|(pos, _, _)| *pos == 0)
+                        .and_then(|(_, _, xs)| xs.roots.first().map(|r| r.alloc_region))
+                        .unwrap_or(ctx.active_region);
+                    arg_ctx.fixed_slice_param_region = Some(xs_region);
+                    self.closure(&arg_ctx, ledger, arg.value, true)
+                } else if index == 1
+                    && matches!(
+                        intrinsic,
+                        Some(
+                            lang_hir::Intrinsic::AtomicWithU64
+                                | lang_hir::Intrinsic::AtomicWithI64
+                                | lang_hir::Intrinsic::AtomicWithBool
+                                | lang_hir::Intrinsic::MutexWith
+                        )
+                    )
+                {
+                    let mut arg_ctx = ctx.clone();
+                    arg_ctx.scoped_param_token = Some(call_span);
+                    self.closure(&arg_ctx, ledger, arg.value, true)
+                } else if matches!(index, 0 | 1) && intrinsic == Some(lang_hir::Intrinsic::ParJoin)
+                {
+                    let mut arg_ctx = ctx.clone();
+                    arg_ctx.arena_stack.clear();
+                    arg_ctx.active_region = AllocRegion::StaticOrGc;
                     self.closure(&arg_ctx, ledger, arg.value, true)
                 } else if parameter.is_some_and(|p| p.mode == Mode::New) {
                     let mut arg_ctx = ctx.clone();

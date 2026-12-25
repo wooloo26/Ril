@@ -33,6 +33,7 @@ impl Datum {
                 draft: None,
                 alloc_region: AllocRegion::StaticOrGc,
                 region_token_scope: None,
+                fixed_slice_view: false,
             }],
             requires_new: new,
             ..DatumInner::default()

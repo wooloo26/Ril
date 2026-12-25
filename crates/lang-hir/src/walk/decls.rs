@@ -214,7 +214,7 @@ impl Walk<'_> {
                 self.funcs = prev_funcs;
             }
             StmtKind::With(handler) => {
-                self.path(&handler.operation);
+                self.resolve_handler_operation(&handler.operation);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.expr(handler.value);
                 self.fn_top_block = prev_top;
@@ -398,6 +398,34 @@ impl Walk<'_> {
         }
     }
 
+    pub(super) fn resolve_handler_operation(&mut self, op: &Path) {
+        let before = self.errors.len();
+        self.path(op);
+        if self.definition_at(op.span).is_none()
+            && let [mod_seg, op_seg] = op.segments.as_slice()
+            && let Some(crate::Resolution::Module(mod_scope)) =
+                self.program.resolutions.get(&mod_seg.name.span).copied()
+            && let Ok(crate::Target::Def(eff_def)) =
+                self.program
+                    .lookup(self.scope, mod_scope, &mod_seg.name, Code::E0209)
+            && let DefinitionKind::Effect(eff_scope) = self.program.definition(eff_def).kind
+            && let Ok(crate::Target::Def(op_def)) =
+                self.program
+                    .lookup(self.scope, eff_scope, &op_seg.name, Code::E0209)
+        {
+            self.errors.truncate(before);
+            self.program
+                .resolutions
+                .insert(mod_seg.name.span, crate::Resolution::Definition(eff_def));
+            self.program
+                .resolutions
+                .insert(op_seg.name.span, crate::Resolution::Definition(op_def));
+            self.program
+                .resolutions
+                .insert(op.span, crate::Resolution::Definition(op_def));
+        }
+    }
+
     pub(super) fn resolve_effect_path(&mut self, effect: &Path) {
         self.resolve_effect_atom(effect, false, true);
     }
@@ -420,6 +448,25 @@ impl Walk<'_> {
         }
         let before = self.errors.len();
         self.path(effect);
+        if self.definition_at(effect.span).is_none()
+            && let [seg] = effect.segments.as_slice()
+            && let Some(crate::Resolution::Module(mod_scope)) =
+                self.program.resolutions.get(&effect.span).copied()
+            && let Ok(crate::Target::Def(def)) =
+                self.program
+                    .lookup(self.scope, mod_scope, &seg.name, Code::E0620)
+            && matches!(
+                self.program.definition(def).kind,
+                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+            )
+        {
+            self.program
+                .resolutions
+                .insert(effect.span, crate::Resolution::Definition(def));
+            self.program
+                .resolutions
+                .insert(seg.name.span, crate::Resolution::Definition(def));
+        }
         if let Some(def) = self.definition_at(effect.span) {
             if !matches!(
                 self.program.definition(def).kind,

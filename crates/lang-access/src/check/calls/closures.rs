@@ -502,7 +502,7 @@ impl Analyzer<'_> {
         {
             self.error(Code::E0538, node.span, "closure captures are inferred");
         }
-        for p in params {
+        for (param_index, p) in params.iter().enumerate() {
             if let Some(name) = &p.name {
                 self.binding_scopes.insert(name.span, inner.scope);
                 if p.mode == Mode::New {
@@ -530,7 +530,10 @@ impl Analyzer<'_> {
                         "new parameter requires a non-linear shared object",
                     );
                 }
-                let mut value = if is_value && !is_must_consume {
+                let mut value = if is_value
+                    && !is_must_consume
+                    && !(param_index == 0 && ctx.scoped_param_token.is_some())
+                {
                     Datum::default()
                 } else {
                     let mut datum = Datum::source(name.span, mode, p.mode == Mode::New);
@@ -572,6 +575,17 @@ impl Analyzer<'_> {
                 value.transform(&mut |origin| {
                     origin.dependencies.insert(name.span.into());
                     origin.enter_formal(inner.owner, p.mode);
+                    if param_index == 0
+                        && let Some(scope) = ctx.scoped_param_token
+                    {
+                        origin.region_token_scope = Some(scope);
+                    }
+                    if param_index < 2
+                        && let Some(region) = ctx.fixed_slice_param_region
+                    {
+                        origin.fixed_slice_view = true;
+                        origin.alloc_region = region;
+                    }
                 });
                 locals.slots.insert(
                     name.span,

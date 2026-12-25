@@ -998,6 +998,10 @@ impl TypedProgram {
                             || self.hir.is_sys_region_token(adt.definition)
                             || self.hir.is_ffi_owned_handle(adt.definition)
                             || self.hir.is_ffi_cfn(adt.definition)
+                            || self.hir.is_sys_atomic(adt.definition)
+                            || self.hir.is_sync_mutex_lock(adt.definition)
+                            || self.hir.is_sync_chan_tx(adt.definition)
+                            || self.hir.is_sync_chan_rx(adt.definition)
                             || (self
                                 .hir
                                 .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
@@ -1086,6 +1090,157 @@ impl TypedProgram {
         let mut active = Vec::new();
         self.flat_layout_info_inner_nominal_rep(ty, None, LayoutAttrs::default(), &mut active)
             .map(|opt| opt.is_some())
+    }
+
+    /// Returns `Some(true)` if `ty` is thread-local and cannot safely cross OS thread boundaries
+    /// (`Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `ctl(...)`, `^mut` fields/elements,
+    /// capturing/open callables, or composites containing any thread-local type).
+    pub fn is_thread_local(&self, ty: &Ty) -> Option<bool> {
+        let mut active = Vec::new();
+        self.is_thread_local_inner(ty, &mut active)
+    }
+
+    fn is_thread_local_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> Option<bool> {
+        match ty {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Unit | Ty::Never | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 | Ty::Str | Ty::Bytes => {
+                Some(false)
+            }
+            Ty::Refined(base, _) => self.is_thread_local_inner(base, active),
+            Ty::TypeValue(_) | Ty::TypeFn { .. } | Ty::Domain(_) | Ty::Literal(_) => Some(false),
+            Ty::Callable(sig) => {
+                let tl = sig.is_ctl
+                    || sig.open_state
+                    || sig.state.iter().any(|s| {
+                        matches!(
+                            s,
+                            crate::StateClause::Share
+                                | crate::StateClause::Capture
+                                | crate::StateClause::Up
+                        )
+                    });
+                Some(tl)
+            }
+            Ty::Array(member) => {
+                if matches!(member.mode.mode, Mode::Shared | Mode::Ref) {
+                    return Some(true);
+                }
+                self.is_thread_local_inner(&member.ty, active)
+            }
+            Ty::Map(key, value) => {
+                if matches!(value.mode.mode, Mode::Shared | Mode::Ref) {
+                    return Some(true);
+                }
+                match (
+                    self.is_thread_local_inner(key, active),
+                    self.is_thread_local_inner(&value.ty, active),
+                ) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                }
+            }
+            Ty::Tuple(items) => {
+                let mut unknown = false;
+                for m in items {
+                    if matches!(m.mode.mode, Mode::Shared | Mode::Ref) {
+                        return Some(true);
+                    }
+                    match self.is_thread_local_inner(&m.ty, active) {
+                        Some(true) => return Some(true),
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if unknown { None } else { Some(false) }
+            }
+            Ty::Record(fields, _) => {
+                let mut unknown = false;
+                for m in fields.values() {
+                    if matches!(m.mode.mode, Mode::Shared | Mode::Ref) {
+                        return Some(true);
+                    }
+                    match self.is_thread_local_inner(&m.ty, active) {
+                        Some(true) => return Some(true),
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if unknown { None } else { Some(false) }
+            }
+            Ty::Adt(adt) => {
+                if self.hir.is_ffi_handle(adt.definition)
+                    || self.hir.is_sys_region_token(adt.definition)
+                    || (self
+                        .hir
+                        .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
+                        && self.hir.definition(adt.definition).name.value == "Region")
+                {
+                    return Some(true);
+                }
+                if self.hir.is_ffi_owned_handle(adt.definition)
+                    || self.hir.is_ffi_cfn(adt.definition)
+                    || self.hir.is_sys_atomic(adt.definition)
+                {
+                    return Some(false);
+                }
+                if self.hir.is_sys_buffer(adt.definition)
+                    || self.hir.is_sync_mutex_lock(adt.definition)
+                    || self.hir.is_sync_chan_tx(adt.definition)
+                    || self.hir.is_sync_chan_rx(adt.definition)
+                {
+                    return match adt.arguments.first() {
+                        Some(crate::GenericValue::Type(inner)) => {
+                            self.is_thread_local_inner(inner, active)
+                        }
+                        _ => Some(false),
+                    };
+                }
+                if active.contains(&adt.definition) {
+                    return Some(false);
+                }
+                active.push(adt.definition);
+                let res = match adt.kind {
+                    AdtKind::Nominal => {
+                        if let Some(rep) = self.nominal_layout(adt) {
+                            self.is_thread_local_inner(&rep, active)
+                        } else {
+                            Some(false)
+                        }
+                    }
+                    AdtKind::Sum => {
+                        let mut unknown = false;
+                        let mut found_tl = false;
+                        if let Some(variants) = self.sum_variants_instantiated(adt) {
+                            for payloads in variants.values() {
+                                for pty in payloads {
+                                    match self.is_thread_local_inner(pty, active) {
+                                        Some(true) => {
+                                            found_tl = true;
+                                            break;
+                                        }
+                                        None => unknown = true,
+                                        Some(false) => {}
+                                    }
+                                }
+                                if found_tl {
+                                    break;
+                                }
+                            }
+                        }
+                        if found_tl {
+                            Some(true)
+                        } else if unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    }
+                };
+                active.pop();
+                res
+            }
+        }
     }
 
     fn int_refinement_fits_machine_width(refs: &[crate::TypeRefinement]) -> Option<(u64, u64)> {
@@ -1359,6 +1514,10 @@ impl TypedProgram {
                             || self.hir.is_ffi_cfn(adt.definition)
                             || self.hir.is_sys_buffer(adt.definition)
                             || self.hir.is_sys_region_token(adt.definition)
+                            || self.hir.is_sys_atomic(adt.definition)
+                            || self.hir.is_sync_mutex_lock(adt.definition)
+                            || self.hir.is_sync_chan_tx(adt.definition)
+                            || self.hir.is_sync_chan_rx(adt.definition)
                             || (self
                                 .hir
                                 .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)

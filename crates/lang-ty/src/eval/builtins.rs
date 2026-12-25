@@ -602,6 +602,14 @@ impl Checker<'_> {
                     None => Err(Signal::Dependent(span)),
                 }
             }
+            (MetaIsThreadLocal, [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                let mut active = Vec::new();
+                match self.is_thread_local_ty(env, &target, &mut active) {
+                    Some(v) => Ok(Value::Bool(v)),
+                    None => Err(Signal::Dependent(span)),
+                }
+            }
             (ReflectSizeOf, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
                 match self.flat_layout_info_ty(env, &target) {

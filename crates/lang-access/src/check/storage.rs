@@ -164,11 +164,13 @@ fn function_depth(function: &DefinitionCheck) -> usize {
 pub(super) fn solve_recursive_storage<'a>(
     program: &'a TypedProgram,
     imports: &'a crate::ImportedAccess,
+    no: lang_source::target::NoProfile,
     reachable_stdlib: Option<&std::collections::HashSet<lang_hir::DefinitionId>>,
 ) -> Analyzer<'a> {
     let discovery = collect(
         program,
         imports,
+        no,
         reachable_stdlib,
         BTreeMap::new(),
         BTreeMap::new(),
@@ -222,6 +224,7 @@ pub(super) fn solve_recursive_storage<'a>(
             let pass = collect_scoped(
                 program,
                 imports,
+                no,
                 reachable_stdlib,
                 summaries.clone(),
                 reads,
@@ -272,7 +275,7 @@ pub(super) fn solve_recursive_storage<'a>(
             if next == summaries {
                 // Summaries have stabilized over the recursive closure; run one final
                 // full-program pass with the converged recursive summaries.
-                return collect(program, imports, reachable_stdlib, summaries, reads);
+                return collect(program, imports, no, reachable_stdlib, summaries, reads);
             }
             summaries = next;
         }

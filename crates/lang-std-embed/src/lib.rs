@@ -117,6 +117,18 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/sys.ril")),
     ),
     (
+        "Par",
+        "std/par",
+        "std/par.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/par.ril")),
+    ),
+    (
+        "Sync",
+        "std/sync",
+        "std/sync.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/sync.ril")),
+    ),
+    (
         "Time",
         "std/time",
         "std/time.ril",

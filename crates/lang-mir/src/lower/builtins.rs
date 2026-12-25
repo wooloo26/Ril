@@ -42,6 +42,102 @@ impl Builder<'_, '_> {
         {
             return self.lower_array_with_capacity(cap_arg.value, span);
         }
+        if intrinsic == Some(Intrinsic::ArrayWithSplitMut)
+            && let [xs_arg, mid_arg, body_arg] = args
+        {
+            return self.lower_array_with_split_mut(
+                xs_arg.value,
+                mid_arg.value,
+                body_arg.value,
+                span,
+            );
+        }
+        if let Some(
+            intr
+            @ (Intrinsic::AtomicWithU64 | Intrinsic::AtomicWithI64 | Intrinsic::AtomicWithBool),
+        ) = intrinsic
+            && let [init_arg, action_arg] = args
+        {
+            return self.lower_atomic_with(intr, init_arg.value, action_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::ParJoin)
+            && let [left_arg, right_arg] = args
+        {
+            return self.lower_par_join(left_arg.value, right_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::MutexWith)
+            && let [init_arg, body_arg] = args
+        {
+            return self.lower_mutex_with(init_arg.value, body_arg.value, span);
+        }
+        if let Some(intr @ (Intrinsic::MutexLock | Intrinsic::MutexTryLock)) = intrinsic
+            && let [m_arg, body_arg] = args
+        {
+            return self.lower_mutex_lock(intr, m_arg.value, body_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::MutexCreate)
+            && let [init_arg] = args
+        {
+            return self.lower_mutex_create(init_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::MutexGet)
+            && let [m_arg] = args
+        {
+            return self.lower_mutex_get(m_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::MutexSet)
+            && let [m_arg, val_arg] = args
+        {
+            let m = self.expr(m_arg.value)?;
+            let val = self.expr(val_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::MutexSet, vec![m, val]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::MutexFree)
+            && let [m_arg] = args
+        {
+            let m = self.expr(m_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::MutexFree, vec![m]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::ChanBounded)
+            && let [cap_arg] = args
+        {
+            return self.lower_chan_bounded(cap_arg.value, span);
+        }
+        if let Some(
+            intr @ (Intrinsic::ChanSend
+            | Intrinsic::ChanSendNew
+            | Intrinsic::ChanTrySend
+            | Intrinsic::ChanTrySendNew),
+        ) = intrinsic
+            && let [tx_arg, val_arg] = args
+        {
+            return self.lower_chan_send(intr, tx_arg.value, val_arg.value, args, span);
+        }
+        if let Some(intr @ (Intrinsic::ChanRecv | Intrinsic::ChanRecvNew | Intrinsic::ChanTryRecv)) =
+            intrinsic
+            && let [rx_arg] = args
+        {
+            return self.lower_chan_recv(intr, rx_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::ChanCloseTx)
+            && let [tx_arg] = args
+        {
+            let tx = self.expr(tx_arg.value)?;
+            self.runtime(RuntimeOp::ChanCloseTx, vec![tx]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::ChanCloseRx)
+            && let [rx_arg] = args
+        {
+            let rx = self.expr(rx_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::ChanCloseRx, vec![rx]);
+            return Ok(self.unit());
+        }
         if intrinsic == Some(Intrinsic::MetaDispatch)
             && let [value_arg, handler_arg] = args
         {
@@ -239,6 +335,200 @@ impl Builder<'_, '_> {
                     right: rb,
                 });
                 return Ok(self.instruction(Instruction::BoxU64(res)));
+            }
+            (Some(Intrinsic::AtomicAllocU64), [init]) => {
+                let raw = self.instruction(Instruction::UnboxU64(*init));
+                return Ok(self.runtime(RuntimeOp::AtomicAlloc, vec![raw]));
+            }
+            (Some(Intrinsic::AtomicAllocI64), [init]) => {
+                let raw = self.instruction(Instruction::UnboxI64(*init));
+                return Ok(self.runtime(RuntimeOp::AtomicAlloc, vec![raw]));
+            }
+            (Some(Intrinsic::AtomicAllocBool), [init]) => {
+                let raw = self.bool_to_raw_u64(*init);
+                return Ok(self.runtime(RuntimeOp::AtomicAlloc, vec![raw]));
+            }
+            (Some(Intrinsic::AtomicFree), [handle]) => {
+                self.runtime(RuntimeOp::AtomicFree, vec![*handle]);
+                return Ok(self.unit());
+            }
+            (Some(Intrinsic::AtomicLoadU64), [handle, ord]) => {
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let raw = self.runtime(RuntimeOp::AtomicLoad, vec![*handle, raw_ord]);
+                return Ok(self.box_u64_for_target(raw));
+            }
+            (Some(Intrinsic::AtomicLoadI64), [handle, ord]) => {
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let raw = self.runtime(RuntimeOp::AtomicLoad, vec![*handle, raw_ord]);
+                if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                    *slot = crate::MirTy::IntI64;
+                }
+                return Ok(self.box_i64_for_target(raw));
+            }
+            (Some(Intrinsic::AtomicLoadBool), [handle, ord]) => {
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let raw = self.runtime(RuntimeOp::AtomicLoad, vec![*handle, raw_ord]);
+                return Ok(self.raw_u64_to_bool(raw));
+            }
+            (Some(Intrinsic::AtomicStoreU64), [handle, val, ord]) => {
+                let raw_val = self.instruction(Instruction::UnboxU64(*val));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                self.runtime(RuntimeOp::AtomicStore, vec![*handle, raw_val, raw_ord]);
+                return Ok(self.unit());
+            }
+            (Some(Intrinsic::AtomicStoreI64), [handle, val, ord]) => {
+                let raw_val = self.instruction(Instruction::UnboxI64(*val));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                self.runtime(RuntimeOp::AtomicStore, vec![*handle, raw_val, raw_ord]);
+                return Ok(self.unit());
+            }
+            (Some(Intrinsic::AtomicStoreBool), [handle, val, ord]) => {
+                let raw_val = self.bool_to_raw_u64(*val);
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                self.runtime(RuntimeOp::AtomicStore, vec![*handle, raw_val, raw_ord]);
+                return Ok(self.unit());
+            }
+            (Some(Intrinsic::AtomicSwapU64), [handle, val, ord]) => {
+                let raw_val = self.instruction(Instruction::UnboxU64(*val));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicSwap, vec![*handle, raw_val, raw_ord]);
+                return Ok(self.box_u64_for_target(prev));
+            }
+            (Some(Intrinsic::AtomicSwapI64), [handle, val, ord]) => {
+                let raw_val = self.instruction(Instruction::UnboxI64(*val));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicSwap, vec![*handle, raw_val, raw_ord]);
+                if let Some(slot) = self.function.reg_types.get_mut(prev.0) {
+                    *slot = crate::MirTy::IntI64;
+                }
+                return Ok(self.box_i64_for_target(prev));
+            }
+            (Some(Intrinsic::AtomicSwapBool), [handle, val, ord]) => {
+                let raw_val = self.bool_to_raw_u64(*val);
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicSwap, vec![*handle, raw_val, raw_ord]);
+                return Ok(self.raw_u64_to_bool(prev));
+            }
+            (Some(Intrinsic::AtomicFetchAddU64), [handle, delta, ord]) => {
+                let raw_d = self.instruction(Instruction::UnboxU64(*delta));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicFetchAdd, vec![*handle, raw_d, raw_ord]);
+                return Ok(self.box_u64_for_target(prev));
+            }
+            (Some(Intrinsic::AtomicFetchAddI64), [handle, delta, ord]) => {
+                let raw_d = self.instruction(Instruction::UnboxI64(*delta));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicFetchAdd, vec![*handle, raw_d, raw_ord]);
+                if let Some(slot) = self.function.reg_types.get_mut(prev.0) {
+                    *slot = crate::MirTy::IntI64;
+                }
+                return Ok(self.box_i64_for_target(prev));
+            }
+            (Some(Intrinsic::AtomicFetchSubU64), [handle, delta, ord]) => {
+                let raw_d = self.instruction(Instruction::UnboxU64(*delta));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicFetchSub, vec![*handle, raw_d, raw_ord]);
+                return Ok(self.box_u64_for_target(prev));
+            }
+            (Some(Intrinsic::AtomicFetchSubI64), [handle, delta, ord]) => {
+                let raw_d = self.instruction(Instruction::UnboxI64(*delta));
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                let prev = self.runtime(RuntimeOp::AtomicFetchSub, vec![*handle, raw_d, raw_ord]);
+                if let Some(slot) = self.function.reg_types.get_mut(prev.0) {
+                    *slot = crate::MirTy::IntI64;
+                }
+                return Ok(self.box_i64_for_target(prev));
+            }
+            (
+                Some(
+                    intr @ (Intrinsic::AtomicCasU64
+                    | Intrinsic::AtomicCasI64
+                    | Intrinsic::AtomicCasBool),
+                ),
+                [handle, expected, desired, succ, fail],
+            ) => {
+                let (raw_exp, raw_des) = match intr {
+                    Intrinsic::AtomicCasU64 => (
+                        self.instruction(Instruction::UnboxU64(*expected)),
+                        self.instruction(Instruction::UnboxU64(*desired)),
+                    ),
+                    Intrinsic::AtomicCasI64 => (
+                        self.instruction(Instruction::UnboxI64(*expected)),
+                        self.instruction(Instruction::UnboxI64(*desired)),
+                    ),
+                    _ => (
+                        self.bool_to_raw_u64(*expected),
+                        self.bool_to_raw_u64(*desired),
+                    ),
+                };
+                let raw_succ = self.instruction(Instruction::UnboxU64(*succ));
+                let raw_fail = self.instruction(Instruction::UnboxU64(*fail));
+                let shift = self.instruction(Instruction::ConstU64(8));
+                let hi = self.instruction(Instruction::U64BinOp {
+                    op: crate::IntBinOp::Shl,
+                    left: raw_fail,
+                    right: shift,
+                });
+                let packed = self.instruction(Instruction::U64BinOp {
+                    op: crate::IntBinOp::BitOr,
+                    left: raw_succ,
+                    right: hi,
+                });
+                let out_prev = self.instruction(Instruction::StackSretBuf(8));
+                let ok_bool = self.runtime(
+                    RuntimeOp::AtomicCas,
+                    vec![*handle, raw_exp, raw_des, packed, out_prev],
+                );
+                let prev_raw = self.runtime(RuntimeOp::OutBufRead, vec![out_prev]);
+                let prev_val = match intr {
+                    Intrinsic::AtomicCasU64 => {
+                        if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
+                            *slot = crate::MirTy::IntU64;
+                        }
+                        if self.use_stack_flat() {
+                            self.instruction(Instruction::U64ToSmallInt(prev_raw))
+                        } else {
+                            self.instruction(Instruction::BoxU64(prev_raw))
+                        }
+                    }
+                    Intrinsic::AtomicCasI64 => {
+                        if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
+                            *slot = crate::MirTy::IntI64;
+                        }
+                        if self.use_stack_flat() {
+                            self.instruction(Instruction::I64ToSmallInt(prev_raw))
+                        } else {
+                            self.instruction(Instruction::BoxI64(prev_raw))
+                        }
+                    }
+                    _ => {
+                        if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
+                            *slot = crate::MirTy::IntU64;
+                        }
+                        self.raw_u64_to_bool(prev_raw)
+                    }
+                };
+                let ok_blk = self.block(0);
+                let err_blk = self.block(0);
+                let join = self.block(1);
+                self.terminate(Terminator::Branch {
+                    condition: ok_bool,
+                    yes: ok_blk,
+                    no: err_blk,
+                });
+                self.current = Some(ok_blk);
+                let ok_res = self.tag_in("Ok", vec![prev_val], self.arena_depth > 0);
+                self.terminate(Terminator::Jump(join, vec![ok_res]));
+                self.current = Some(err_blk);
+                let err_res = self.tag_in("Err", vec![prev_val], self.arena_depth > 0);
+                self.terminate(Terminator::Jump(join, vec![err_res]));
+                self.current = Some(join);
+                return Ok(self.result_param(join));
+            }
+            (Some(Intrinsic::AtomicFence), [ord]) => {
+                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
+                self.runtime(RuntimeOp::AtomicFence, vec![raw_ord]);
+                return Ok(self.unit());
             }
             _ => {}
         }
@@ -664,6 +954,637 @@ impl Builder<'_, '_> {
             .first()
             .copied()
             .ok_or_else(|| self.unsupported(span, "panic boundary result"))
+    }
+
+    fn bool_to_raw_u64(&mut self, val: Register) -> Register {
+        let yes = self.block(0);
+        let no = self.block(0);
+        let join = self.block(1);
+        if let Some(p) = self.params(join).first()
+            && let Some(slot) = self.function.reg_types.get_mut(p.0)
+        {
+            *slot = crate::MirTy::IntU64;
+        }
+        self.terminate(Terminator::Branch {
+            condition: val,
+            yes,
+            no,
+        });
+        self.current = Some(yes);
+        let one = self.instruction(Instruction::ConstU64(1));
+        self.terminate(Terminator::Jump(join, vec![one]));
+        self.current = Some(no);
+        let zero = self.instruction(Instruction::ConstU64(0));
+        self.terminate(Terminator::Jump(join, vec![zero]));
+        self.current = Some(join);
+        self.result_param(join)
+    }
+
+    fn raw_u64_to_bool(&mut self, raw: Register) -> Register {
+        let zero = self.instruction(Instruction::ConstU64(0));
+        self.instruction(Instruction::U64BinOp {
+            op: crate::IntBinOp::Ne,
+            left: raw,
+            right: zero,
+        })
+    }
+
+    fn box_u64_for_target(&mut self, raw: Register) -> Register {
+        if self.use_stack_flat() {
+            self.instruction(Instruction::U64ToSmallInt(raw))
+        } else {
+            self.instruction(Instruction::BoxU64(raw))
+        }
+    }
+
+    fn box_i64_for_target(&mut self, raw: Register) -> Register {
+        if self.use_stack_flat() {
+            self.instruction(Instruction::I64ToSmallInt(raw))
+        } else {
+            self.instruction(Instruction::BoxI64(raw))
+        }
+    }
+
+    fn flat_payload_sret_bytes(&self, ty: &Ty) -> u32 {
+        if !self.use_stack_flat() {
+            return 0;
+        }
+        let concrete = self.concrete(ty);
+        match self.global.typed.flat_sret_bytes(&concrete) {
+            Some(b) if b > 0 => ((b as u32) + 7) & !7,
+            _ => 0,
+        }
+    }
+
+    fn invoke_inline_or_closure(
+        &mut self,
+        callback_expr: TirExprId,
+        arg_regs: Vec<Register>,
+        span: Span,
+    ) -> Result<Register> {
+        let inline_info = match &self.tir().expr(callback_expr).kind {
+            TirExpr::Closure { params, body } => {
+                let runtime_params: Vec<_> =
+                    params.iter().filter(|p| !p.is_meta).cloned().collect();
+                (runtime_params.len() == arg_regs.len()).then_some((runtime_params, *body))
+            }
+            _ => None,
+        };
+        if let Some((runtime_params, body)) = inline_info {
+            let saved_locals = self.locals.clone();
+            let names: Vec<_> = saved_locals.keys().copied().collect();
+            let scope_depth = self.scopes.len();
+            let end = self.block(names.len() + 1);
+            for (param, reg) in runtime_params.iter().zip(arg_regs) {
+                if let Some(pat) = param.pattern {
+                    if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
+                        &self.tir().pat(pat).kind
+                    {
+                        self.bind_param_def(*def, reg);
+                    } else {
+                        self.bind(pat, reg)?;
+                    }
+                } else if let Some(def) = param.def {
+                    self.bind_param_def(def, reg);
+                }
+            }
+            let old_inline_return = self
+                .inline_return
+                .replace((end, scope_depth, names.clone()));
+            let body_res = self.expr(body);
+            self.inline_return = old_inline_return;
+            let body_val = body_res?;
+            if self.current.is_some() {
+                self.unwind_scopes_to(scope_depth);
+                self.join_with(end, &names, body_val);
+            }
+            self.current = Some(end);
+            self.locals.clear();
+            for (id, param) in names
+                .iter()
+                .copied()
+                .zip(self.params(end).into_iter().skip(1))
+            {
+                self.locals.insert(id, param);
+            }
+            self.params(end)
+                .first()
+                .copied()
+                .ok_or_else(|| self.unsupported(span, "inline callback result"))
+        } else {
+            let closure = self.expr(callback_expr)?;
+            Ok(self.invoke_closure(closure, arg_regs))
+        }
+    }
+
+    fn lower_array_with_split_mut(
+        &mut self,
+        xs_expr: TirExprId,
+        mid_expr: TirExprId,
+        body_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let xs_reg = self.expr(xs_expr)?;
+        let mid_reg = self.expr(mid_expr)?;
+        if let Some(slot) = self.function.reg_types.get_mut(mid_reg.0)
+            && matches!(*slot, crate::MirTy::Any | crate::MirTy::Int)
+        {
+            *slot = crate::MirTy::SmallInt;
+        }
+        let len_reg = self.runtime(RuntimeOp::Len, vec![xs_reg]);
+        let right_len = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Sub,
+            left: len_reg,
+            right: mid_reg,
+        });
+        if let Some(slot) = self.function.reg_types.get_mut(right_len.0) {
+            *slot = crate::MirTy::SmallInt;
+        }
+        let zero = self.integer("0");
+        let left_buf = self.instruction(Instruction::StackSretBuf(48));
+        let right_buf = self.instruction(Instruction::StackSretBuf(48));
+        let left_view = self.runtime(
+            RuntimeOp::ArraySplitView,
+            vec![xs_reg, zero, mid_reg, left_buf],
+        );
+        let right_view = self.runtime(
+            RuntimeOp::ArraySplitView,
+            vec![xs_reg, mid_reg, right_len, right_buf],
+        );
+        self.scopes
+            .push(super::ScopeAction::CommitSplit(xs_reg, left_view, zero));
+        self.scopes
+            .push(super::ScopeAction::CommitSplit(xs_reg, right_view, mid_reg));
+        let res = self.invoke_inline_or_closure(body_expr, vec![left_view, right_view], span)?;
+        let _ = self.scopes.pop();
+        let _ = self.scopes.pop();
+        self.runtime(
+            RuntimeOp::ArraySplitCommit,
+            vec![xs_reg, right_view, mid_reg],
+        );
+        self.runtime(RuntimeOp::ArraySplitCommit, vec![xs_reg, left_view, zero]);
+        Ok(res)
+    }
+
+    fn lower_atomic_with(
+        &mut self,
+        intr: Intrinsic,
+        init_expr: TirExprId,
+        action_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let init_val = self.expr(init_expr)?;
+        let raw_init = match intr {
+            Intrinsic::AtomicWithU64 => self.instruction(Instruction::UnboxU64(init_val)),
+            Intrinsic::AtomicWithI64 => self.instruction(Instruction::UnboxI64(init_val)),
+            _ => self.bool_to_raw_u64(init_val),
+        };
+        let slot = self.instruction(Instruction::StackSretBuf(8));
+        let handle = self.runtime(RuntimeOp::AtomicInitStack, vec![slot, raw_init]);
+        self.invoke_inline_or_closure(action_expr, vec![handle], span)
+    }
+
+    fn lower_par_join(
+        &mut self,
+        left_expr: TirExprId,
+        right_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let (left_ty, right_ty) = self
+            .global
+            .typed
+            .types
+            .get(&span)
+            .map(|ty| match self.concrete(ty).base_ty() {
+                Ty::Tuple(items) => match items.as_slice() {
+                    [a, b, ..] => (a.ty.clone(), b.ty.clone()),
+                    _ => (Ty::Unknown, Ty::Unknown),
+                },
+                _ => (Ty::Unknown, Ty::Unknown),
+            })
+            .unwrap_or((Ty::Unknown, Ty::Unknown));
+        let thunk_alloc = if self.alloc_mode == super::AllocMode::Arena {
+            super::AllocMode::Stack
+        } else {
+            self.alloc_mode
+        };
+        let mut prepare_side = |expr_id: TirExprId,
+                                side_ty: &Ty|
+         -> Result<(Register, Register, Register, bool, u32)> {
+            let node = self.tir().expr(expr_id);
+            let side_span = node.span;
+            let is_inline = matches!(&node.kind, TirExpr::Closure { params, .. } if params.iter().all(|p| p.is_meta));
+            if is_inline {
+                let sret_bytes = self.flat_payload_sret_bytes(side_ty);
+                let captures = self.collect_captures_in_spans(std::iter::once(side_span));
+                let env = self.environment(&captures);
+                let fn_id = self.global.queue(super::Work::ParThunk {
+                    expr: expr_id,
+                    captures,
+                    types: self.types.clone(),
+                    statics: self.statics.clone(),
+                    alloc_mode: thunk_alloc,
+                    sret_bytes,
+                });
+                let fn_addr = self.instruction(Instruction::FunctionAddress(fn_id));
+                let out_buf = self.instruction(Instruction::StackSretBuf(8 + sret_bytes));
+                Ok((fn_addr, env, out_buf, true, sret_bytes))
+            } else {
+                let closure = self.expr(expr_id)?;
+                let zero = self.instruction(Instruction::RawU64(0));
+                let fn_addr = self.runtime(RuntimeOp::ClosureAddress, vec![closure, zero]);
+                let env = self.runtime(RuntimeOp::ClosureEnvironment, vec![closure]);
+                let out_buf = self.instruction(Instruction::StackSretBuf(8));
+                Ok((fn_addr, env, out_buf, false, 0))
+            }
+        };
+        let (l_fn, l_env, l_buf, l_thunk, l_sret) = prepare_side(left_expr, &left_ty)?;
+        let (r_fn, r_env, r_buf, r_thunk, r_sret) = prepare_side(right_expr, &right_ty)?;
+        let mut flags = 0u64;
+        if l_sret > 0 {
+            flags |= 1;
+        }
+        if r_sret > 0 {
+            flags |= 2;
+        }
+        if l_thunk {
+            flags |= 4;
+        }
+        if r_thunk {
+            flags |= 8;
+        }
+        let flags_reg = self.instruction(Instruction::RawU64(flags));
+        self.runtime(
+            RuntimeOp::ParJoin,
+            vec![l_fn, l_env, l_buf, r_fn, r_env, r_buf, flags_reg],
+        );
+        let l_val = self.runtime(RuntimeOp::OutBufRead, vec![l_buf]);
+        let r_val = self.runtime(RuntimeOp::OutBufRead, vec![r_buf]);
+        Ok(self.build_tuple_in(vec![l_val, r_val], self.arena_depth > 0))
+    }
+
+    fn lower_mutex_create(&mut self, init_expr: TirExprId, span: Span) -> Result<Register> {
+        let init_ty = self.tir().expr(init_expr).ty.clone().unwrap_or(Ty::Unknown);
+        let payload_bytes = self.flat_payload_sret_bytes(&init_ty);
+        let init_val = self.expr(init_expr)?;
+        let sz_reg = self.instruction(Instruction::RawU64(u64::from(payload_bytes)));
+        let handle = self.runtime(RuntimeOp::MutexNew, vec![init_val, sz_reg]);
+        let zero = self.integer("0");
+        let is_oom = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: handle,
+            right: zero,
+        });
+        let oom_blk = self.block(0);
+        let ok_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_oom,
+            yes: oom_blk,
+            no: ok_blk,
+        });
+        self.current = Some(oom_blk);
+        let oom_tag = self.tag("OutOfMemory", Vec::new());
+        let err_res = self.tag_in("Err", vec![oom_tag], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![err_res]));
+        self.current = Some(ok_blk);
+        let ok_res = self.tag_in("Ok", vec![handle], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+        self.current = Some(join);
+        let _ = span;
+        Ok(self.result_param(join))
+    }
+
+    fn lower_mutex_with(
+        &mut self,
+        init_expr: TirExprId,
+        body_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let init_ty = self.tir().expr(init_expr).ty.clone().unwrap_or(Ty::Unknown);
+        let payload_bytes = self.flat_payload_sret_bytes(&init_ty);
+        let init_val = self.expr(init_expr)?;
+        let sz_reg = self.instruction(Instruction::RawU64(u64::from(payload_bytes)));
+        let handle = self.runtime(RuntimeOp::MutexNew, vec![init_val, sz_reg]);
+        let zero = self.integer("0");
+        let is_oom = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: handle,
+            right: zero,
+        });
+        let saved_locals = self.locals.clone();
+        let names: Vec<_> = saved_locals.keys().copied().collect();
+        let oom_blk = self.block(0);
+        let ok_blk = self.block(0);
+        let join = self.block(names.len() + 1);
+        self.terminate(Terminator::Branch {
+            condition: is_oom,
+            yes: oom_blk,
+            no: ok_blk,
+        });
+        self.current = Some(oom_blk);
+        let oom_tag = self.tag("OutOfMemory", Vec::new());
+        let err_res = self.tag_in("Err", vec![oom_tag], self.arena_depth > 0);
+        self.join_with(join, &names, err_res);
+
+        self.current = Some(ok_blk);
+        self.locals = saved_locals;
+        self.scopes.push(super::ScopeAction::FreeMutex(handle));
+        let body_val = self.invoke_inline_or_closure(body_expr, vec![handle], span)?;
+        let _ = self.scopes.pop();
+        self.runtime(RuntimeOp::MutexFree, vec![handle]);
+        let ok_res = self.tag_in("Ok", vec![body_val], self.arena_depth > 0);
+        self.join_with(join, &names, ok_res);
+
+        self.current = Some(join);
+        self.locals.clear();
+        for (id, param) in names
+            .iter()
+            .copied()
+            .zip(self.params(join).into_iter().skip(1))
+        {
+            self.locals.insert(id, param);
+        }
+        self.params(join)
+            .first()
+            .copied()
+            .ok_or_else(|| self.unsupported(span, "Mutex::with result"))
+    }
+
+    fn lower_mutex_lock(
+        &mut self,
+        intr: Intrinsic,
+        m_expr: TirExprId,
+        body_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let m = self.expr(m_expr)?;
+        if intr == Intrinsic::MutexLock {
+            let val = self.runtime(RuntimeOp::MutexLock, vec![m]);
+            self.scopes.push(super::ScopeAction::UnlockMutex(m));
+            let res = self.invoke_inline_or_closure(body_expr, vec![val], span)?;
+            let _ = self.scopes.pop();
+            self.runtime(RuntimeOp::MutexUnlock, vec![m]);
+            return Ok(res);
+        }
+        let out_val = self.instruction(Instruction::StackSretBuf(8));
+        let acquired = self.runtime(RuntimeOp::MutexTryLock, vec![m, out_val]);
+        let saved_locals = self.locals.clone();
+        let names: Vec<_> = saved_locals.keys().copied().collect();
+        let yes_blk = self.block(0);
+        let no_blk = self.block(0);
+        let join = self.block(names.len() + 1);
+        self.terminate(Terminator::Branch {
+            condition: acquired,
+            yes: yes_blk,
+            no: no_blk,
+        });
+        self.current = Some(yes_blk);
+        let val = self.runtime(RuntimeOp::OutBufRead, vec![out_val]);
+        self.scopes.push(super::ScopeAction::UnlockMutex(m));
+        let body_val = self.invoke_inline_or_closure(body_expr, vec![val], span)?;
+        let _ = self.scopes.pop();
+        self.runtime(RuntimeOp::MutexUnlock, vec![m]);
+        let some_res = self.tag_in("Some", vec![body_val], self.arena_depth > 0);
+        self.join_with(join, &names, some_res);
+
+        self.current = Some(no_blk);
+        self.locals = saved_locals;
+        let none_res = self.tag("None", Vec::new());
+        self.join_with(join, &names, none_res);
+
+        self.current = Some(join);
+        self.locals.clear();
+        for (id, param) in names
+            .iter()
+            .copied()
+            .zip(self.params(join).into_iter().skip(1))
+        {
+            self.locals.insert(id, param);
+        }
+        self.params(join)
+            .first()
+            .copied()
+            .ok_or_else(|| self.unsupported(span, "Mutex::try_lock result"))
+    }
+
+    fn lower_mutex_get(&mut self, m_expr: TirExprId, span: Span) -> Result<Register> {
+        let ret_ty = self
+            .global
+            .typed
+            .types
+            .get(&span)
+            .cloned()
+            .unwrap_or(Ty::Unknown);
+        let payload_bytes = self.flat_payload_sret_bytes(&ret_ty);
+        let m = self.expr(m_expr)?;
+        let val = self.runtime(RuntimeOp::MutexLock, vec![m]);
+        let copied = if payload_bytes > 0 {
+            let sbuf = self.instruction(Instruction::StackSretBuf(payload_bytes));
+            self.runtime(RuntimeOp::SretCopy, vec![sbuf, val])
+        } else {
+            val
+        };
+        self.runtime(RuntimeOp::MutexUnlock, vec![m]);
+        Ok(copied)
+    }
+
+    fn lower_chan_bounded(&mut self, cap_expr: TirExprId, span: Span) -> Result<Register> {
+        let elem_ty = self
+            .global
+            .typed
+            .types
+            .get(&span)
+            .and_then(|ty| {
+                let concrete = self.concrete(ty);
+                concrete
+                    .as_result(&self.global.typed.hir)
+                    .and_then(|(ok_ty, _)| match ok_ty.base_ty() {
+                        Ty::Tuple(items) => items.first().and_then(|m| match m.ty.base_ty() {
+                            Ty::Adt(adt) => adt.arguments.first().and_then(|g| match g {
+                                lang_ty::GenericValue::Type(inner) => Some(inner.clone()),
+                                _ => None,
+                            }),
+                            _ => None,
+                        }),
+                        _ => None,
+                    })
+            })
+            .unwrap_or(Ty::Unknown);
+        let elem_bytes = self.flat_payload_sret_bytes(&elem_ty);
+        let cap = self.expr(cap_expr)?;
+        let sz_reg = self.instruction(Instruction::RawU64(u64::from(elem_bytes)));
+        let handle = self.runtime(RuntimeOp::ChanNew, vec![cap, sz_reg]);
+        let zero = self.integer("0");
+        let is_oom = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: handle,
+            right: zero,
+        });
+        let oom_blk = self.block(0);
+        let ok_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_oom,
+            yes: oom_blk,
+            no: ok_blk,
+        });
+        self.current = Some(oom_blk);
+        let oom_tag = self.tag("OutOfMemory", Vec::new());
+        let err_res = self.tag_in("Err", vec![oom_tag], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![err_res]));
+        self.current = Some(ok_blk);
+        let pair = self.build_tuple_in(vec![handle, handle], self.arena_depth > 0);
+        let ok_res = self.tag_in("Ok", vec![pair], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+        self.current = Some(join);
+        Ok(self.result_param(join))
+    }
+
+    fn lower_chan_send(
+        &mut self,
+        intr: Intrinsic,
+        tx_expr: TirExprId,
+        val_expr: TirExprId,
+        args: &[TirArg],
+        _span: Span,
+    ) -> Result<Register> {
+        let tx = self.expr(tx_expr)?;
+        let val = self.expr(val_expr)?;
+        self.disarm_consumed_args(args);
+        let is_try = matches!(intr, Intrinsic::ChanTrySend | Intrinsic::ChanTrySendNew);
+        let is_new = matches!(intr, Intrinsic::ChanSendNew | Intrinsic::ChanTrySendNew);
+        let flags = u64::from(is_try) | (u64::from(is_new) << 1);
+        let flags_reg = self.instruction(Instruction::RawU64(flags));
+        let st = self.runtime(RuntimeOp::ChanSend, vec![tx, val, flags_reg]);
+        let zero = self.integer("0");
+        let is_ok = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: st,
+            right: zero,
+        });
+        let ok_blk = self.block(0);
+        let fail_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_ok,
+            yes: ok_blk,
+            no: fail_blk,
+        });
+        self.current = Some(ok_blk);
+        let unit = self.unit();
+        let ok_res = self.tag_in("Ok", vec![unit], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+
+        self.current = Some(fail_blk);
+        if is_try {
+            let one = self.integer("1");
+            let is_full = self.instruction(Instruction::IntBinOp {
+                op: crate::IntBinOp::Eq,
+                left: st,
+                right: one,
+            });
+            let full_blk = self.block(0);
+            let closed_blk = self.block(0);
+            self.terminate(Terminator::Branch {
+                condition: is_full,
+                yes: full_blk,
+                no: closed_blk,
+            });
+            self.current = Some(full_blk);
+            let full_tag = self.tag_in("Full", vec![val], self.arena_depth > 0);
+            let err_full = self.tag_in("Err", vec![full_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_full]));
+
+            self.current = Some(closed_blk);
+            let closed_tag = self.tag_in("Closed", vec![val], self.arena_depth > 0);
+            let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        } else {
+            let closed_tag = self.tag_in("Closed", vec![val], self.arena_depth > 0);
+            let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        }
+        self.current = Some(join);
+        Ok(self.result_param(join))
+    }
+
+    fn lower_chan_recv(
+        &mut self,
+        intr: Intrinsic,
+        rx_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let elem_ty = self
+            .global
+            .typed
+            .types
+            .get(&span)
+            .and_then(|ty| {
+                let concrete = self.concrete(ty);
+                concrete
+                    .as_result(&self.global.typed.hir)
+                    .map(|(ok_ty, _)| ok_ty.clone())
+            })
+            .unwrap_or(Ty::Unknown);
+        let elem_bytes = self.flat_payload_sret_bytes(&elem_ty);
+        let rx = self.expr(rx_expr)?;
+        let out_buf = self.instruction(Instruction::StackSretBuf(8 + elem_bytes));
+        let is_try = intr == Intrinsic::ChanTryRecv;
+        let is_new = intr == Intrinsic::ChanRecvNew;
+        let flags = u64::from(is_try) | (u64::from(is_new) << 1);
+        let flags_reg = self.instruction(Instruction::RawU64(flags));
+        let st = self.runtime(RuntimeOp::ChanRecv, vec![rx, out_buf, flags_reg]);
+        let zero = self.integer("0");
+        let is_ok = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: st,
+            right: zero,
+        });
+        let ok_blk = self.block(0);
+        let fail_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_ok,
+            yes: ok_blk,
+            no: fail_blk,
+        });
+        self.current = Some(ok_blk);
+        let val = self.runtime(RuntimeOp::OutBufRead, vec![out_buf]);
+        let ok_res = self.tag_in("Ok", vec![val], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+
+        self.current = Some(fail_blk);
+        if is_try {
+            let one = self.integer("1");
+            let is_empty = self.instruction(Instruction::IntBinOp {
+                op: crate::IntBinOp::Eq,
+                left: st,
+                right: one,
+            });
+            let empty_blk = self.block(0);
+            let closed_blk = self.block(0);
+            self.terminate(Terminator::Branch {
+                condition: is_empty,
+                yes: empty_blk,
+                no: closed_blk,
+            });
+            self.current = Some(empty_blk);
+            let empty_tag = self.tag("Empty", Vec::new());
+            let err_empty = self.tag_in("Err", vec![empty_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_empty]));
+
+            self.current = Some(closed_blk);
+            let closed_tag = self.tag("Closed", Vec::new());
+            let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        } else {
+            let closed_tag = self.tag("Closed", Vec::new());
+            let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        }
+        self.current = Some(join);
+        Ok(self.result_param(join))
     }
 
     fn lower_meta_dispatch(

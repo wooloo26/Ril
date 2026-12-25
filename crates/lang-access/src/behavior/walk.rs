@@ -2433,6 +2433,52 @@ impl<'a> Collector<'a> {
                 | SysBswapU64
                 | SysReverseBitsU64
                 | SysExit
+                | ArrayWithSplitMut
+                | MetaIsThreadLocal
+                | AtomicWithU64
+                | AtomicWithI64
+                | AtomicWithBool
+                | AtomicAllocU64
+                | AtomicAllocI64
+                | AtomicAllocBool
+                | AtomicFree
+                | AtomicLoadU64
+                | AtomicStoreU64
+                | AtomicSwapU64
+                | AtomicFetchAddU64
+                | AtomicFetchSubU64
+                | AtomicCasU64
+                | AtomicLoadI64
+                | AtomicStoreI64
+                | AtomicSwapI64
+                | AtomicFetchAddI64
+                | AtomicFetchSubI64
+                | AtomicCasI64
+                | AtomicLoadBool
+                | AtomicStoreBool
+                | AtomicSwapBool
+                | AtomicCasBool
+                | AtomicFence
+                | ParJoin
+                | ParAvailable
+                | SyncFenceRaw
+                | MutexCreate
+                | MutexWith
+                | MutexLock
+                | MutexTryLock
+                | MutexGet
+                | MutexSet
+                | MutexFree
+                | ChanBounded
+                | ChanSend
+                | ChanSendNew
+                | ChanTrySend
+                | ChanTrySendNew
+                | ChanRecv
+                | ChanRecvNew
+                | ChanTryRecv
+                | ChanCloseTx
+                | ChanCloseRx
         )
     }
 
@@ -2444,6 +2490,12 @@ impl<'a> Collector<'a> {
                 | Intrinsic::SysArenaNew
                 | Intrinsic::SysArenaFrame
                 | Intrinsic::SysArenaScoped
+                | Intrinsic::AtomicAllocU64
+                | Intrinsic::AtomicAllocI64
+                | Intrinsic::AtomicAllocBool
+                | Intrinsic::MutexCreate
+                | Intrinsic::MutexWith
+                | Intrinsic::ChanBounded
         )
     }
 
@@ -2485,6 +2537,10 @@ impl<'a> Collector<'a> {
                 | NetUdpBind
                 | NetUdpSendTo
                 | NetUdpRecvFrom
+                | ChanSend
+                | ChanSendNew
+                | ChanRecv
+                | ChanRecvNew
         )
     }
 }

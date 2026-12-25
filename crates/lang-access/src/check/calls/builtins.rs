@@ -235,6 +235,442 @@ impl Analyzer<'_> {
                 }
                 return self.snapshot_value(span);
             }
+            Some(Intrinsic::ArrayWithSplitMut) => {
+                if let (Some(xs), Some((_, _, callback))) =
+                    (first, args.iter().find(|(i, _, _)| *i == 2))
+                {
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if callback.uses_ctl_handler
+                        || callback
+                            .latent_operations
+                            .iter()
+                            .any(|op| self.program.hir.is_ctl_operation(op.0))
+                    {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "ctl cannot be performed across Array::with_split_mut",
+                        );
+                    }
+                    let aliases_xs = callback.members.values().any(|cap| {
+                        conflicts(cap, Mode::Ref, xs, Mode::Mut).next().is_some()
+                            || cap.origins().any(|co| {
+                                xs.origins().any(|xo| co.region.source == xo.region.source)
+                            })
+                    });
+                    if aliases_xs {
+                        self.error(
+                            Code::E0523,
+                            span,
+                            "cannot access array inside Array::with_split_mut while it is split",
+                        );
+                    }
+                    if let Some(body_arg) = syntax.get(2) {
+                        let body_span = self.ast(ctx.file).expr(body_arg.value).span;
+                        if let Some(modes) = self.closure_modes.get(&body_span).cloned()
+                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
+                        {
+                            return combined;
+                        }
+                    }
+                    if callback.result_fresh {
+                        return Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                    }
+                }
+                return self.snapshot_value(span);
+            }
+            Some(
+                Intrinsic::AtomicWithU64 | Intrinsic::AtomicWithI64 | Intrinsic::AtomicWithBool,
+            ) => {
+                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if callback.uses_ctl_handler
+                        || callback
+                            .latent_operations
+                            .iter()
+                            .any(|op| self.program.hir.is_ctl_operation(op.0))
+                    {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "ctl cannot be performed across Sys::Atomic::with_*",
+                        );
+                    }
+                    if let Some(action_arg) = syntax.get(1) {
+                        let action_span = self.ast(ctx.file).expr(action_arg.value).span;
+                        if let Some(modes) = self.closure_modes.get(&action_span).cloned() {
+                            let mut combined: Option<Datum> = None;
+                            let mut escaped = false;
+                            for ret in &modes.returns {
+                                if ret.origins().any(|o| {
+                                    o.region_token_scope
+                                        .is_some_and(|s| ContextInner::span_encloses(span, s))
+                                }) {
+                                    escaped = true;
+                                }
+                                combined = Some(match combined {
+                                    Some(prev) => prev.joined(ret.clone()),
+                                    None => ret.clone(),
+                                });
+                            }
+                            if escaped {
+                                self.error(
+                                    Code::E0607,
+                                    span,
+                                    "scoped atomic handle cannot escape Sys::Atomic::with_*",
+                                );
+                            }
+                            if let Some(ret_datum) = combined {
+                                return ret_datum;
+                            }
+                        }
+                    }
+                    if callback.result_fresh {
+                        return Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                    }
+                }
+                return self.snapshot_value(span);
+            }
+            Some(Intrinsic::ParJoin) => {
+                let left_arg = args.iter().find(|(i, _, _)| *i == 0).map(|(_, _, d)| d);
+                let right_arg = args.iter().find(|(i, _, _)| *i == 1).map(|(_, _, d)| d);
+                let left_span = syntax
+                    .first()
+                    .map(|a| self.ast(ctx.file).expr(a.value).span);
+                let right_span = syntax.get(1).map(|a| self.ast(ctx.file).expr(a.value).span);
+                let mut left_payload = self.snapshot_value(span);
+                let mut right_payload = self.snapshot_value(span);
+                for (cb_opt, cb_span_opt, payload_slot) in [
+                    (left_arg, left_span, &mut left_payload),
+                    (right_arg, right_span, &mut right_payload),
+                ] {
+                    let Some(cb) = cb_opt else {
+                        continue;
+                    };
+                    self.invoke_callable_obligations(ctx, ledger, cb, span);
+                    if cb.uses_ctl_handler
+                        || cb
+                            .latent_operations
+                            .iter()
+                            .any(|op| self.program.hir.is_ctl_operation(op.0))
+                    {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "ctl cannot be performed inside Par::join",
+                        );
+                    }
+                    for (op_id, eff) in &cb.latent_operations {
+                        let op_key = crate::check::Operation {
+                            id: *op_id,
+                            effect: eff.clone(),
+                        };
+                        if let Some(handler_datum) = ctx.handlers.get(&op_key)
+                            && (handler_datum.contains_live_callable_environment()
+                                || handler_datum
+                                    .members
+                                    .values()
+                                    .flat_map(Datum::origins)
+                                    .any(|o| o.mode != Access::Immutable))
+                        {
+                            self.error(
+                                Code::E0523,
+                                span,
+                                "Par::join cannot invoke stateful outer effect handler across parallel threads",
+                            );
+                            break;
+                        }
+                    }
+                    if let Some(cb_span) = cb_span_opt {
+                        if let Some(caps) = self.closure_captures.get(&cb_span).cloned() {
+                            for (decl, mode) in &caps {
+                                if *mode == Mode::Shared {
+                                    self.error(
+                                        Code::E0301,
+                                        cb_span,
+                                        "Par::join cannot capture ^mut shared-mutable binding",
+                                    );
+                                }
+                                if let Some(ty) = self
+                                    .definition(*decl)
+                                    .and_then(|id| self.program.bindings.get(&id))
+                                    && self.program.is_thread_local(ty) == Some(true)
+                                {
+                                    self.error(
+                                        Code::E0301,
+                                        cb_span,
+                                        "Par::join cannot capture thread-local value",
+                                    );
+                                }
+                            }
+                        }
+                        if cb
+                            .members
+                            .values()
+                            .flat_map(Datum::origins)
+                            .any(|o| o.mode == Access::Shared)
+                        {
+                            self.error(
+                                Code::E0301,
+                                cb_span,
+                                "Par::join cannot capture ^mut shared-mutable state",
+                            );
+                        }
+                        if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
+                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
+                        {
+                            *payload_slot = combined;
+                        } else if cb.result_fresh {
+                            *payload_slot =
+                                Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
+                        }
+                    }
+                }
+                // Cross-closure capture disjointness check (`E0523`).
+                if let (Some(l_span), Some(r_span)) = (left_span, right_span)
+                    && let (Some(l_caps), Some(r_caps)) = (
+                        self.closure_captures.get(&l_span).cloned(),
+                        self.closure_captures.get(&r_span).cloned(),
+                    )
+                {
+                    let mut reported = false;
+                    for (l_decl, l_mode) in &l_caps {
+                        for (r_decl, r_mode) in &r_caps {
+                            if l_decl == r_decl
+                                && (matches!(l_mode, Mode::Mut | Mode::Shared)
+                                    || matches!(r_mode, Mode::Mut | Mode::Shared))
+                            {
+                                self.error(
+                                    Code::E0523,
+                                    span,
+                                    "Par::join branches cannot share mutable binding",
+                                );
+                                reported = true;
+                                break;
+                            }
+                        }
+                        if reported {
+                            break;
+                        }
+                    }
+                }
+                if let (Some(l_cb), Some(r_cb)) = (left_arg, right_arg) {
+                    let cap_mode = |d: &Datum| {
+                        if d.origins().any(|o| o.mode == Access::Shared) {
+                            Mode::Shared
+                        } else if d.origins().any(|o| o.mode == Access::Mut) {
+                            Mode::Mut
+                        } else if d.origins().any(|o| o.mode == Access::Ref) {
+                            Mode::Ref
+                        } else {
+                            Mode::Plain
+                        }
+                    };
+                    let mut reported = false;
+                    for l_cap in l_cb.members.values() {
+                        let lm = cap_mode(l_cap);
+                        for r_cap in r_cb.members.values() {
+                            let rm = cap_mode(r_cap);
+                            if (matches!(lm, Mode::Mut | Mode::Shared)
+                                || matches!(rm, Mode::Mut | Mode::Shared))
+                                && conflicts(l_cap, lm, r_cap, rm).next().is_some()
+                            {
+                                self.error(
+                                    Code::E0523,
+                                    span,
+                                    "Par::join branches capture overlapping mutable regions",
+                                );
+                                reported = true;
+                                break;
+                            }
+                        }
+                        if reported {
+                            break;
+                        }
+                    }
+                }
+                let mut tuple = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                tuple
+                    .members
+                    .insert(Coordinate::Index("0".into()), left_payload);
+                tuple
+                    .members
+                    .insert(Coordinate::Index("1".into()), right_payload);
+                return tuple;
+            }
+            Some(
+                intr @ (Intrinsic::MutexCreate
+                | Intrinsic::MutexWith
+                | Intrinsic::MutexSet
+                | Intrinsic::ChanSend
+                | Intrinsic::ChanSendNew
+                | Intrinsic::ChanTrySend
+                | Intrinsic::ChanTrySendNew),
+            ) => {
+                let val_idx = match intr {
+                    Intrinsic::MutexCreate | Intrinsic::MutexWith => 0,
+                    _ => 1,
+                };
+                if let Some((_, _, val_datum)) = args.iter().find(|(i, _, _)| *i == val_idx) {
+                    let val_span = syntax
+                        .get(val_idx)
+                        .map_or(span, |a| self.ast(ctx.file).expr(a.value).span);
+                    let val_ty = self.ty(val_span);
+                    let is_flat_copy = self.program.is_immediate_nogc_scalar(val_ty)
+                        || self.program.flat_sret_bytes(val_ty).is_some();
+                    if val_datum.origins().any(|o| o.region_token_scope.is_some()) {
+                        self.error(
+                            Code::E0607,
+                            val_span,
+                            "scoped handle or region token cannot escape into Mutex or Channel",
+                        );
+                    }
+                    if !is_flat_copy
+                        && val_datum.origins().any(|o| {
+                            matches!(o.alloc_region, AllocRegion::Local { .. })
+                                || (self.no.gc && o.alloc_region == AllocRegion::CallerAlloc)
+                        })
+                    {
+                        self.error(
+                            Code::E0607,
+                            val_span,
+                            "arena-allocated value cannot be sent across threads via Mutex or Channel",
+                        );
+                    }
+                }
+                if intr == Intrinsic::MutexWith {
+                    let mut payload = self.snapshot_value(span);
+                    if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                        self.invoke_callable_obligations(ctx, ledger, callback, span);
+                        if callback.uses_ctl_handler
+                            || callback
+                                .latent_operations
+                                .iter()
+                                .any(|op| self.program.hir.is_ctl_operation(op.0))
+                        {
+                            self.error(
+                                Code::E0616,
+                                span,
+                                "ctl cannot be performed across Sync::Mutex::scoped",
+                            );
+                        }
+                        if let Some(body_arg) = syntax.get(1) {
+                            let body_span = self.ast(ctx.file).expr(body_arg.value).span;
+                            if let Some(modes) = self.closure_modes.get(&body_span).cloned() {
+                                let mut combined: Option<Datum> = None;
+                                let mut escaped = false;
+                                for ret in &modes.returns {
+                                    if ret.origins().any(|o| {
+                                        o.region_token_scope
+                                            .is_some_and(|s| ContextInner::span_encloses(span, s))
+                                    }) {
+                                        escaped = true;
+                                    }
+                                    combined = Some(match combined {
+                                        Some(prev) => prev.joined(ret.clone()),
+                                        None => ret.clone(),
+                                    });
+                                }
+                                if escaped {
+                                    self.error(
+                                        Code::E0607,
+                                        span,
+                                        "scoped mutex handle cannot escape Sync::Mutex::scoped",
+                                    );
+                                }
+                                if let Some(ret_datum) = combined {
+                                    payload = ret_datum;
+                                }
+                            } else if callback.result_fresh {
+                                payload =
+                                    Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                            }
+                        }
+                    }
+                    let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                    res.members.insert(Coordinate::Index("0".into()), payload);
+                    return res;
+                }
+                if intr == Intrinsic::MutexCreate {
+                    let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                    res.members.insert(
+                        Coordinate::Index("0".into()),
+                        Datum::source_in(span, Access::Immutable, false, AllocRegion::OwnedHeap),
+                    );
+                    return res;
+                }
+                if intr == Intrinsic::MutexSet {
+                    return Datum::default();
+                }
+                return Datum::source_in(span, Access::Mut, true, ctx.active_region);
+            }
+            Some(intr @ (Intrinsic::MutexLock | Intrinsic::MutexTryLock)) => {
+                let mut payload = self.snapshot_value(span);
+                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if callback.uses_ctl_handler
+                        || callback
+                            .latent_operations
+                            .iter()
+                            .any(|op| self.program.hir.is_ctl_operation(op.0))
+                    {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "ctl cannot be performed inside Sync::Mutex::lock",
+                        );
+                    }
+                    if let Some(body_arg) = syntax.get(1) {
+                        let body_span = self.ast(ctx.file).expr(body_arg.value).span;
+                        if let Some(modes) = self.closure_modes.get(&body_span).cloned()
+                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
+                        {
+                            payload = combined;
+                        } else if callback.result_fresh {
+                            payload = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                        }
+                    }
+                }
+                if intr == Intrinsic::MutexTryLock {
+                    let mut opt = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                    opt.members.insert(Coordinate::Index("0".into()), payload);
+                    return opt;
+                }
+                return payload;
+            }
+            Some(Intrinsic::ChanBounded) => {
+                let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                let mut pair = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                pair.members.insert(
+                    Coordinate::Index("0".into()),
+                    Datum::source_in(span, Access::Immutable, false, AllocRegion::OwnedHeap),
+                );
+                pair.members.insert(
+                    Coordinate::Index("1".into()),
+                    Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap),
+                );
+                res.members.insert(Coordinate::Index("0".into()), pair);
+                return res;
+            }
+            Some(
+                intr @ (Intrinsic::ChanRecv | Intrinsic::ChanRecvNew | Intrinsic::ChanTryRecv),
+            ) => {
+                let ok_ty = self
+                    .ty(span)
+                    .as_result(&self.program.hir)
+                    .map(|(ok, _)| ok.clone())
+                    .unwrap_or(Ty::Unknown);
+                let payload = if intr == Intrinsic::ChanRecvNew {
+                    Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc)
+                } else if self.program.is_linear_root(&ok_ty) {
+                    Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap)
+                } else {
+                    self.snapshot_value(span)
+                };
+                let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                res.members.insert(Coordinate::Index("0".into()), payload);
+                return res;
+            }
             Some(Intrinsic::ArrayWithCapacity) => {
                 return Datum::source_in(span, Access::Mut, true, ctx.active_region);
             }

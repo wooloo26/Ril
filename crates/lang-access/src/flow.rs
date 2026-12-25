@@ -287,6 +287,7 @@ pub(super) struct Origin {
     pub draft: Option<Span>,
     pub alloc_region: AllocRegion,
     pub region_token_scope: Option<Span>,
+    pub fixed_slice_view: bool,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
