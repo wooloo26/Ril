@@ -86,6 +86,10 @@ pub enum FfiSchema {
     Handle {
         name: String,
     },
+    /// 8-byte register-passed must-consume linear `Ffi::OwnedHandle<Tag>` for `decl c`.
+    OwnedHandle {
+        tag: String,
+    },
     Option {
         inner: Box<FfiSchema>,
         /// Flatten to `T | null` only when `inner` is neither `Option` nor `Unit`.
@@ -130,6 +134,8 @@ pub enum FfiSchema {
         result: Box<FfiSchema>,
         is_async: bool,
         shared: bool,
+        #[serde(default)]
+        zero_capture: bool,
     },
     /// Opaque `sub`/`pkg`-sealed non-handle Ril type passed across FFI without field exposure.
     Opaque {
@@ -169,6 +175,8 @@ pub struct ForeignFn {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExportedFn {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
     pub function: FunctionId,
     pub params: Vec<ForeignParam>,
     pub result: FfiSchema,

@@ -106,8 +106,8 @@ fn run_all() @io @no(gc, panic, abort, diverge) -> |> I32 {
     -- Bump arena with overflow chunks and nested evacuation
     let mut arena = Sys::Arena::create_or_exit(128)
     defer Sys::Arena::free(arena)
-    let arena_ans: int |> U32 = {
-        with Sys::Arena::scope<U32>(mut arena)
+    let arena_res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::frame(mut arena)
         let mut pts: []Pt = []
         recur in(let i, 0..32) {
             Array::push(mut pts, .{ x: i, y: i * 2 })
@@ -118,6 +118,10 @@ fn run_all() @io @no(gc, panic, abort, diverge) -> |> I32 {
         } else {
             0
         }
+    }
+    let arena_ans: int |> U32 = match arena_res {
+        Ok(v) -> v
+        Err(_) -> 0
     }
     if arena_ans != 93 || Sys::Arena::used(ref arena) != 0 {
         return 4
@@ -338,8 +342,8 @@ fn main() @io @no(gc) -> () {
     let mut arena = Sys::Arena::create_or_exit(4096)
     defer Sys::Arena::free(arena)
 
-    {
-        with Sys::Arena::scope(mut arena)
+    let res = {
+        with Sys::Arena::frame(mut arena)
         let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
         defer Sys::Buf::free(buf)
         -- 1. Pure @no(all) C helper
@@ -404,6 +408,10 @@ fn main() @io @no(gc) -> () {
         let bh_u16 = if b_handle >= 0 && b_handle <= 65535 { b_handle } else { 0 }
         let score_sum = b1 + b2 + b4 + b8 + b16 + b32 + b64 + b128 + bh_u16 + b2048
         emit_u32(score_sum)
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
     }
 }
 "#;
@@ -676,35 +684,41 @@ fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut arena = Sys::Arena::create_or_exit(4096)
     defer Sys::Arena::free(arena)
-    with Sys::Arena::scope(mut arena)
+    let res = {
+        with Sys::Arena::frame(mut arena)
 
-    let mut ring =
-        Sys::Buf::alloc_or_exit<ImuSample>(4, ImuSample::(.{ ax: 0.0, ay: 0.0, az: 0.0, ts: 0 }))
-    defer Sys::Buf::free(ring)
+        let mut ring =
+            Sys::Buf::alloc_or_exit<ImuSample>(4, ImuSample::(.{ ax: 0.0, ay: 0.0, az: 0.0, ts: 0 }))
+        defer Sys::Buf::free(ring)
 
-    push_imu(mut ring, 0, 1.0, 2.0, 3.0, 100)
-    push_imu(mut ring, 1, 0.5, 0.5, 0.5, 200)
-    push_imu(mut ring, 2, 2.0, 2.0, 2.0, 300)
+        push_imu(mut ring, 0, 1.0, 2.0, 3.0, 100)
+        push_imu(mut ring, 1, 0.5, 0.5, 0.5, 200)
+        push_imu(mut ring, 2, 2.0, 2.0, 2.0, 300)
 
-    -- Copy slot 0 into slot 3 via full-record arena read + write.
-    let copy_ok = if len(ring) >= 4 {
-        let s0 = ring[0]
-        ring[3] = s0
-        ring[3]._.ts == 100
-    } else {
-        false
-    }
-
-    let total = read_sum(ref ring)
-    let ans = if copy_ok && total <= 10000 { total + 1 } else { 0 }
-
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
-    defer Sys::Buf::free(out)
-    match Sys::Fmt::write_u32(mut out, ans) {
-        Ok(n) -> {
-            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
-            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        -- Copy slot 0 into slot 3 via full-record arena read + write.
+        let copy_ok = if len(ring) >= 4 {
+            let s0 = ring[0]
+            ring[3] = s0
+            ring[3]._.ts == 100
+        } else {
+            false
         }
+
+        let total = read_sum(ref ring)
+        let ans = if copy_ok && total <= 10000 { total + 1 } else { 0 }
+
+        let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+        defer Sys::Buf::free(out)
+        match Sys::Fmt::write_u32(mut out, ans) {
+            Ok(n) -> {
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+            }
+            Err(_) -> ()
+        }
+    }
+    match res {
+        Ok(()) -> ()
         Err(_) -> ()
     }
 }
@@ -1453,48 +1467,55 @@ use std/sys
 fn write_and_read() @io -> |> I32 {{
     let mut arena = Sys::Arena::create_or_exit(4096)
     defer Sys::Arena::free(arena)
-    with Sys::Arena::scope<I32>(mut arena)
-    let mut path = Sys::Buf::alloc_or_exit<U8>({path_len}, 0)
-    defer Sys::Buf::free(path)
+    let res: !<I32, Sys::AllocErr> = {{
+        with Sys::Arena::frame(mut arena)
+        let mut path = Sys::Buf::alloc_or_exit<U8>({path_len}, 0)
+        defer Sys::Buf::free(path)
 {fill_path}
-    let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    let ok_w = match Sys::Io::open(ref path, flags, 420) {{
-        Ok(fd) -> {{
-            defer {{
-                let _ = Sys::Io::close(fd)
+        let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
+        let ok_w = match Sys::Io::open(ref path, flags, 420) {{
+            Ok(fd) -> {{
+                defer {{
+                    let _ = Sys::Io::close(fd)
+                }}
+                let mut payload = Sys::Buf::alloc_or_exit<U8>(4, 0)
+                defer Sys::Buf::free(payload)
+                payload[0] = 87
+                payload[1] = 69
+                payload[2] = 73
+                payload[3] = 33
+                let revents = Sys::Io::poll_fd(ref fd, Sys::Io::POLLOUT, 0)
+                let nw = Sys::Io::write_fd(ref fd, ref payload, 0, 4)
+                if revents >= 0 && nw == 4 {{ 1 }} else {{ 0 }}
             }}
-            let mut payload = Sys::Buf::alloc_or_exit<U8>(4, 0)
-            defer Sys::Buf::free(payload)
-            payload[0] = 87
-            payload[1] = 69
-            payload[2] = 73
-            payload[3] = 33
-            let revents = Sys::Io::poll_fd(ref fd, Sys::Io::POLLOUT, 0)
-            let nw = Sys::Io::write_fd(ref fd, ref payload, 0, 4)
-            if revents >= 0 && nw == 4 {{ 1 }} else {{ 0 }}
+            Err(_) -> 0
         }}
-        Err(_) -> 0
-    }}
-    if ok_w != 1 {{
-        return 1
-    }}
-    match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
-        Ok(fd) -> {{
-            defer {{
-                let _ = Sys::Io::close(fd)
-            }}
-            let mut dst = Sys::Buf::alloc_or_exit<U8>(4, 0)
-            defer Sys::Buf::free(dst)
-            let rev = Sys::Io::poll_fd(ref fd, Sys::Io::POLLIN, 0)
-            let nr = Sys::Io::read_fd(ref fd, mut dst, 0, 4)
-            if rev >= 0 && nr == 4 {{
-                let _ = Sys::Io::write_bytes(1, ref dst, 0, 4)
-                0
-            }} else {{
-                2
+        if ok_w != 1 {{
+            1
+        }} else {{
+            match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
+                Ok(fd) -> {{
+                    defer {{
+                        let _ = Sys::Io::close(fd)
+                    }}
+                    let mut dst = Sys::Buf::alloc_or_exit<U8>(4, 0)
+                    defer Sys::Buf::free(dst)
+                    let rev = Sys::Io::poll_fd(ref fd, Sys::Io::POLLIN, 0)
+                    let nr = Sys::Io::read_fd(ref fd, mut dst, 0, 4)
+                    if rev >= 0 && nr == 4 {{
+                        let _ = Sys::Io::write_bytes(1, ref dst, 0, 4)
+                        0
+                    }} else {{
+                        2
+                    }}
+                }}
+                Err(_) -> 3
             }}
         }}
-        Err(_) -> 3
+    }}
+    match res {{
+        Ok(v) -> v
+        Err(_) -> 4
     }}
 }}
 
@@ -2630,5 +2651,423 @@ fn main() @io -> () {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.stdout, b"42\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_arena_fixed_freestanding_oom_lifo_defer_and_dual_arena() -> Result<(), String> {
+    // 1. `--target c --freestanding` compiles `@no(Unbounded)` `Arena::fixed` + `Array::with_capacity`
+    //    + cross-frame OOM unwind + LIFO `defer` with `-ffreestanding -nostdlib`.
+    let fs_source = r#"
+use std/sys
+
+type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
+
+fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
+    defer { log.b = 2 }
+    let mut xs: []U32 = Array::with_capacity(n)
+    recur in(let i, 0..n) {
+        Array::push(mut xs, i)
+    }
+    if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
+}
+
+pub fn probe_fixed(n |> U32) @no(Unbounded) -> |> U32 {
+    let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
+    let res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::fixed(mut backing)
+        defer { log.c = 3 }
+        log.a = 1
+        inner_alloc(n, mut log)
+    }
+    match res {
+        Ok(v) -> v
+        Err(Sys::AllocErr::OutOfMemory) ->
+            if log.a == 1 && log.b == 2 && log.c == 3 { 777 } else { 999 }
+        Err(_) -> 888
+    }
+}
+"#;
+    let mut fs_pkg = VirtualPackage::new(Unit::Lib);
+    fs_pkg.target = CompileTarget::C;
+    fs_pkg.no = NoProfile::parse_csv("alloc").map_err(|e| e.to_string())?;
+    fs_pkg.insert(fs_pkg.entry.clone(), fs_source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let fs_dir = dir.path().join("fs_fixed");
+    let fs_opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "fs_fixed".to_owned(),
+    };
+    let fs_out = Compiler::default()
+        .build_c_to_dir(&fs_pkg, &fs_dir, None, &fs_opts)
+        .map_err(|diags| format!("freestanding Arena::fixed emit failed: {diags:#?}"))?;
+    let fs_obj = fs_dir.join("fs_fixed.o");
+    let cc_fs = Command::new("cc")
+        .args([
+            "-std=c11",
+            "-ffreestanding",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            fs_out.c_path.to_str().unwrap(),
+            "-o",
+            fs_obj.to_str().unwrap(),
+        ])
+        .output()
+        .map_err(|e| format!("cc freestanding failed: {e}"))?;
+    assert!(
+        cc_fs.status.success(),
+        "freestanding Arena::fixed compile failed:\n{}",
+        String::from_utf8_lossy(&cc_fs.stderr)
+    );
+
+    // 2. Hosted C11 execution of `Arena::fixed` OOM + LIFO `defer`, `Arena::scoped`, `Arena::current`,
+    //    `Arena::in_region`, and `Array::with_capacity`.
+    let hosted_source = r#"
+use @no(panic, abort, diverge)
+use std/sys
+
+type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
+
+fn inner_alloc(n |> U32, mut log: Log) -> |> U32 {
+    defer { log.b = 2 }
+    let mut xs: []U32 = Array::with_capacity(n)
+    recur in(let i, 0..n) {
+        Array::push(mut xs, i)
+    }
+    if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
+}
+
+fn probe_oom() @no(Unbounded) -> |> U32 {
+    let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
+    let res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::fixed(mut backing)
+        defer { log.c = 3 }
+        log.a = 1
+        inner_alloc(64, mut log)
+    }
+    match res {
+        Err(Sys::AllocErr::OutOfMemory) ->
+            if log.a == 1 && log.b == 2 && log.c == 3 { 100 } else { 1 }
+        _ -> 2
+    }
+}
+
+fn probe_dual() @no(gc) -> new !<U32, Sys::AllocErr> {
+    with Sys::Arena::scoped(2048)
+    let outer = Sys::Arena::current()
+    let mut keep: []U32 = Array::with_capacity(4)
+    let inner_res = {
+        with Sys::Arena::scoped(512)
+        let tmp: []U32 = [10, 20, 30]
+        recur in(let v, tmp) {
+            with Sys::Arena::in_region(outer)
+            let w |> U32 = if v < 1000 { v + 5 } else { 0 }
+            Array::push(mut keep, w)
+        }
+    }
+    let inner_ok = match inner_res {
+        Ok(()) -> true
+        Err(_) -> false
+    }
+    if inner_ok && len(ref keep) == 3 {
+        let s = keep[0] + keep[1] + keep[2]
+        if s <= 1000 { s } else { 0 }
+    } else {
+        0
+    }
+}
+
+fn main() @io @no(gc) -> () {
+    let a = probe_oom()
+    let b = match probe_dual() {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+    -- a=100, b=15+25+35=75 -> 175
+    let total = if a <= 500 && b <= 500 { a + b } else { 0 }
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    match Sys::Fmt::write_u32(mut out, total) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+"#;
+    let mut hosted_pkg = VirtualPackage::new(Unit::Bin);
+    hosted_pkg.target = CompileTarget::C;
+    hosted_pkg.no = NoProfile::NOGC;
+    hosted_pkg.insert(hosted_pkg.entry.clone(), hosted_source.as_bytes().to_vec());
+
+    let exe_path = dir
+        .path()
+        .join(format!("c_arena_2b{}", std::env::consts::EXE_SUFFIX));
+    let hosted_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "c_arena_2b".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(
+            &hosted_pkg,
+            &exe_path,
+            None,
+            &hosted_opts,
+            None,
+            &[],
+            &[],
+            false,
+        )
+        .map_err(|diags| format!("compile_c_binary c_arena_2b failed: {diags:#?}"))?;
+    let out = Command::new(&exe_path)
+        .output()
+        .map_err(|e| format!("run c_arena_2b failed: {e}"))?;
+    assert!(
+        out.status.success(),
+        "c_arena_2b failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"175\n");
+    Ok(())
+}
+
+#[test]
+fn c_target_safe_ffi_owned_handle_cfn_symbol_and_slice_alignment_guard() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+
+    // 1. `decl c` using `linear Ffi::OwnedHandle<Tag>` + zero-capture `Ffi::Cfn`.
+    let ril_src = r#"
+use @no(gc)
+use std/ffi
+use std/sys
+
+type CounterTag
+
+decl Host: c {
+    fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
+    fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> |> U32
+    fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
+    fn apply_pair(a |> U32, b |> U32, f: Ffi::Cfn<fn(U32, U32) @no(Managed) -> |> U32>) @no(io, Managed) -> |> U32
+}
+
+fn main() @io -> () {
+    let total_res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::scoped(1024)
+        let cb: Ffi::Cfn<fn(U32, U32) @no(Managed) -> |> U32> =
+            Ffi::Cfn::(\a, b -> Sys::Bits::wrapping_add_u32(a, b))
+        let cfn_val = Host::apply_pair(17, 25, cb)
+        let h_val = match Host::open_counter(50) {
+            Ok(h) -> {
+                defer Host::close_counter(h)
+                Host::read_counter(ref h)
+            }
+            Err(_) -> 0
+        }
+        let null_err = match Host::open_counter(0) {
+            Err(Ffi::Fault::InvalidHandle) -> 8
+            Ok(h) -> { Host::close_counter(h); 0 }
+            Err(_) -> 0
+        }
+        -- 42 + 50 + 8 = 100
+        Sys::Bits::wrapping_add_u32(Sys::Bits::wrapping_add_u32(cfn_val, h_val), null_err)
+    }
+    let total = match total_res {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    match Sys::Fmt::write_u32(mut out, total) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+"#;
+    let ffi_c = r#"
+#include "main.decl.h"
+#include <stdlib.h>
+
+typedef struct { uint32_t value; } CounterBox;
+
+RilResult_owned_handle host_open_counter(uint32_t init) {
+    RilResult_owned_handle r;
+    if (init == 0) {
+        r.ok = true;
+        r.value.raw = (uintptr_t)0;
+        r.fault.tag = RIL_FAULT_INVALID_HANDLE;
+        r.fault.host_code = 0;
+        return r;
+    }
+    CounterBox *box = (CounterBox *)malloc(sizeof(CounterBox));
+    if (!box) {
+        r.ok = false;
+        r.value.raw = 0;
+        r.fault.tag = RIL_FAULT_OUT_OF_MEMORY;
+        r.fault.host_code = 0;
+        return r;
+    }
+    box->value = init;
+    r.ok = true;
+    r.value.raw = (uintptr_t)box;
+    r.fault.tag = RIL_FAULT_OUT_OF_RANGE;
+    r.fault.host_code = 0;
+    return r;
+}
+
+uint32_t host_read_counter(RilOwnedHandle h) {
+    CounterBox *box = (CounterBox *)h.raw;
+    return box ? box->value : 0;
+}
+
+void host_close_counter(RilOwnedHandle h) {
+    free((void *)h.raw);
+}
+
+uint32_t host_apply_pair(uint32_t a, uint32_t b, RilCFn_i64_u32_u32 f) {
+    return (uint32_t)f(a, b);
+}
+"#;
+    let src_dir = dir.path().join("owned_cfn_src");
+    let out_dir = dir.path().join("owned_cfn_out");
+    std::fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    let entry_path = src_dir.join("main.ril");
+    std::fs::write(&entry_path, ril_src).map_err(|e| e.to_string())?;
+    std::fs::write(src_dir.join("main.ffi.c"), ffi_c).map_err(|e| e.to_string())?;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.entry = entry_path.clone();
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(entry_path, ril_src.as_bytes().to_vec());
+
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "c_owned_cfn".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, &out_dir, Some(&src_dir), &opts)
+        .map_err(|diags| format!("build_c_to_dir c_owned_cfn failed: {diags:#?}"))?;
+    let mut c_files: Vec<&Path> = vec![&artifacts.c_path];
+    for f in &artifacts.ffi_c_paths {
+        c_files.push(f.as_path());
+    }
+    let out = strict_compile_and_run(&out_dir, &c_files, "c_owned_cfn")?;
+    assert!(
+        out.status.success(),
+        "c_owned_cfn failed status={:?} stdout={:?} stderr={:?}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"100\n");
+
+    // 2. `--target c --unit lib` with `meta(Ffi::Symbol::("custom_c_sum"))` and misaligned slice guard.
+    let lib_src = r#"
+use @no(gc)
+use std/ffi
+use std/sys
+
+meta(Ffi::Symbol::("custom_c_sum"))
+pub fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> new !<U32, Ffi::Fault> {
+    let n = len(ref xs)
+    let s = recur 0..n as i, 0 as acc
+    where 0 <= acc && acc <= 0xFFFFFFFF {
+        recur(i + 1, Sys::Bits::wrapping_add_u32(acc, xs[i]))
+    } else {
+        acc
+    }
+    Ok(s)
+}
+"#;
+    let lib_dir = dir.path().join("c_sym_lib");
+    let mut lib_pkg = VirtualPackage::new(Unit::Lib);
+    lib_pkg.target = CompileTarget::C;
+    lib_pkg.no = NoProfile::NOGC;
+    lib_pkg.insert(lib_pkg.entry.clone(), lib_src.as_bytes().to_vec());
+    let lib_opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "sym_lib".to_owned(),
+    };
+    let emitted = Compiler::default()
+        .build_c_to_dir(&lib_pkg, &lib_dir, None, &lib_opts)
+        .map_err(|diags| format!("sym_lib emit failed: {diags:#?}"))?;
+    let hdr = std::fs::read_to_string(emitted.header_path.as_ref().unwrap())
+        .map_err(|e| e.to_string())?;
+    assert!(hdr.contains("custom_c_sum"), "header:\n{hdr}");
+
+    let driver_c = lib_dir.join("check_align.c");
+    std::fs::write(
+        &driver_c,
+        r#"
+#include "sym_lib.h"
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void) {
+    uint32_t aligned[3] = { 10, 20, 30 };
+    RilSlice_u32 ok_s = { .ptr = aligned, .len = 3 };
+    RilResult_u32 r1 = custom_c_sum(ok_s);
+
+    uint8_t raw[16] = {0};
+    RilSlice_u32 mis_s = { .ptr = (const uint32_t*)(raw + 1), .len = 2 };
+    RilResult_u32 r2 = custom_c_sum(mis_s);
+
+    RilSlice_u32 null_s = { .ptr = NULL, .len = 1 };
+    RilResult_u32 r3 = custom_c_sum(null_s);
+
+    printf("%d:%u:%d:%d\n", r1.ok ? 1 : 0, r1.value, r2.ok ? 1 : 0, r3.ok ? 1 : 0);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let check_bin = lib_dir.join("check_align");
+    let cc_out = Command::new("cc")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            lib_dir.to_str().unwrap(),
+            emitted.c_path.to_str().unwrap(),
+            driver_c.to_str().unwrap(),
+            "-lm",
+            "-o",
+            check_bin.to_str().unwrap(),
+        ])
+        .output()
+        .map_err(|e| format!("cc align test failed: {e}"))?;
+    assert!(
+        cc_out.status.success(),
+        "cc align test failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+    let run_out = Command::new(&check_bin)
+        .output()
+        .map_err(|e| format!("run check_align failed: {e}"))?;
+    assert!(run_out.status.success());
+    assert_eq!(run_out.stdout, b"1:60:0:0\n");
     Ok(())
 }

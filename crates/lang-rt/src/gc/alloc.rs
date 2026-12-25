@@ -498,6 +498,27 @@ impl GcRuntime {
         self.record_old_alloc(hdr, bytes)
     }
 
+    pub fn alloc_packed_array_with_capacity(&mut self, elem_kind: u32, cap: usize) -> Value {
+        let es = lang_abi::heap::packed_elem_size(elem_kind);
+        let bytes = std::mem::size_of::<GcPackedArray>() + cap.saturating_mul(es);
+        if self.should_collect_old(bytes) {
+            self.collect_major(&[]);
+        }
+        let node = Box::new(GcPackedArray::with_capacity(
+            GcHeader {
+                next: self.all_objects,
+                kind: KIND_PACKED_ARRAY,
+                flags: self.mark_bit,
+                age: 0,
+                _pad: 0,
+                aux: elem_kind,
+            },
+            cap,
+        ));
+        let hdr = Box::into_raw(node).cast::<GcHeader>();
+        self.record_old_alloc(hdr, bytes)
+    }
+
     pub fn alloc_packed_array(&mut self, elem_kind: u32, len: usize, raw_bytes: &[u8]) -> Value {
         let bytes = std::mem::size_of::<GcPackedArray>() + raw_bytes.len();
         if self.should_collect_old(bytes) {

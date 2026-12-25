@@ -14,8 +14,9 @@ use super::{
     Access, Analysis, CallbackModeCall, EffectUse, Input, Invocation, InvocationMode, ReturnSource,
     StorageUpdate, Summary, ViaDomain,
     flow::{
-        AccessConflict, ConflictKind, Coordinate, Datum, HoldKind, Ledger, LinearOccurrence,
-        Origin, Reception, Region, Replacement, ResultOccurrence, Slot, StorageFlow, conflicts,
+        AccessConflict, AllocRegion, ConflictKind, Coordinate, Datum, HoldKind, Ledger,
+        LinearOccurrence, Origin, Reception, Region, Replacement, ResultOccurrence, Slot,
+        StorageFlow, conflicts,
     },
     horn::{self, Rule},
 };
@@ -44,6 +45,7 @@ use via_summary::{collect_axes, member_axes};
 enum Obligation {
     Write(Span),
     WriteExisting(Span),
+    AllocIntoMut(Span),
     Schema(Region, SchemaRequirement),
     Replace(Span),
     SharedReception(Span),
@@ -136,6 +138,13 @@ struct RecurSlotAccess {
     is_must_consume: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ArenaFrame {
+    scope: Span,
+    depth: u32,
+    is_fixed: bool,
+}
+
 #[derive(Clone)]
 struct ContextInner {
     owner: Span,
@@ -169,6 +178,8 @@ struct ContextInner {
     probing_defer: bool,
     in_function: bool,
     runtime: bool,
+    arena_stack: Vec<ArenaFrame>,
+    active_region: AllocRegion,
 }
 
 type Context = Box<ContextInner>;
@@ -207,7 +218,55 @@ impl ContextInner {
             probing_defer: false,
             in_function: false,
             runtime: true,
+            arena_stack: Vec::new(),
+            active_region: AllocRegion::CallerAlloc,
         })
+    }
+
+    fn span_encloses(outer: Span, inner: Span) -> bool {
+        outer.file == inner.file && outer.start <= inner.start && inner.end <= outer.end
+    }
+
+    fn region_dominates(&self, val: AllocRegion, target: AllocRegion) -> bool {
+        match (val, target) {
+            (AllocRegion::StaticOrGc | AllocRegion::OwnedHeap, _) => true,
+            (AllocRegion::CallerAlloc, AllocRegion::CallerAlloc | AllocRegion::Local { .. }) => {
+                true
+            }
+            (AllocRegion::CallerAlloc, AllocRegion::StaticOrGc | AllocRegion::OwnedHeap) => true,
+            (
+                AllocRegion::Local {
+                    scope: s1,
+                    depth: d1,
+                },
+                AllocRegion::Local {
+                    scope: s2,
+                    depth: d2,
+                },
+            ) => {
+                if s1 == s2 {
+                    true
+                } else if d1 < d2 {
+                    self.arena_stack
+                        .get((d1 as usize).saturating_sub(1))
+                        .is_some_and(|f| f.scope == s1)
+                        && self
+                            .arena_stack
+                            .get((d2 as usize).saturating_sub(1))
+                            .is_some_and(|f| f.scope == s2)
+                } else {
+                    false
+                }
+            }
+            (AllocRegion::Local { .. }, _) => false,
+        }
+    }
+
+    fn region_dominates_decl(&self, val: AllocRegion, decl: Span) -> bool {
+        match val {
+            AllocRegion::StaticOrGc | AllocRegion::OwnedHeap | AllocRegion::CallerAlloc => true,
+            AllocRegion::Local { scope, .. } => Self::span_encloses(scope, decl),
+        }
     }
 
     fn set_caller_storage(&mut self, outer: &Ledger) {
@@ -278,6 +337,8 @@ struct DefinitionCheck {
     formals: Vec<Option<Span>>,
     declared: Callable,
     return_sources: Vec<ReturnSource>,
+    region_to_return: Vec<usize>,
+    returns_caller_alloc: bool,
     returns: Vec<Datum>,
     updates: BTreeMap<Region, Replacement>,
     storage_flow: Option<StorageFlow>,

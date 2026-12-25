@@ -270,7 +270,7 @@ impl<'a> Builder<'_, 'a> {
             } => self.in_range(*value, *start, *end, *inclusive),
             TirExpr::InExpr { value, target } => self.in_expr(*value, *target),
             TirExpr::Call { callee, args } => self.call(*callee, args, span),
-            TirExpr::Wrap { args } => self.wrap(args),
+            TirExpr::Wrap { args } => self.wrap(args, span),
             TirExpr::If {
                 is_meta,
                 cond,

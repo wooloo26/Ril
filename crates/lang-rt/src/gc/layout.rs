@@ -229,6 +229,31 @@ impl GcPackedArray {
         }
     }
 
+    pub(super) fn with_capacity(header: GcHeader, cap: usize) -> Self {
+        let es = packed_elem_size(header.aux);
+        let bytes = cap.checked_mul(es).unwrap_or(0);
+        if bytes == 0 {
+            return Self {
+                header,
+                ptr: std::ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+        }
+        let layout = Layout::from_size_align(bytes, 8).unwrap_or_else(|_| std::process::abort());
+        // SAFETY: `bytes > 0` and align 8.
+        let ptr = unsafe { std::alloc::alloc(layout) };
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Self {
+            header,
+            ptr,
+            len: 0,
+            cap,
+        }
+    }
+
     #[inline]
     pub fn byte_slice(&self) -> &[u8] {
         let bytes = self.len * self.elem_size();
@@ -240,9 +265,9 @@ impl GcPackedArray {
         }
     }
 
-    fn reserve_one(&mut self) {
+    fn try_reserve_one(&mut self) -> bool {
         if self.len < self.cap {
-            return;
+            return true;
         }
         let es = self.elem_size();
         let new_cap = if self.cap == 0 {
@@ -252,6 +277,24 @@ impl GcPackedArray {
                 .checked_mul(2)
                 .unwrap_or_else(|| std::process::abort())
         };
+        if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
+            let owner = self.header.next.cast::<lang_rt_nogc::SysArenaHeader>();
+            let Some(new_bytes) = new_cap.checked_mul(es) else {
+                return false;
+            };
+            // SAFETY: `owner` is the live owning bump arena of this `FLAG_ARENA` packed array.
+            let new_ptr = unsafe { lang_rt_nogc::arena_alloc_aligned(owner, new_bytes, 8) };
+            if new_ptr.is_null() {
+                return false;
+            }
+            if self.len > 0 && !self.ptr.is_null() {
+                // SAFETY: copies `self.len * es` initialized bytes into disjoint `new_ptr`.
+                unsafe { std::ptr::copy_nonoverlapping(self.ptr, new_ptr, self.len * es) };
+            }
+            self.ptr = new_ptr;
+            self.cap = new_cap;
+            return true;
+        }
         let new_bytes = new_cap
             .checked_mul(es)
             .unwrap_or_else(|| std::process::abort());
@@ -271,6 +314,7 @@ impl GcPackedArray {
         }
         self.ptr = new_ptr;
         self.cap = new_cap;
+        true
     }
 
     pub(crate) fn drop_backing(&mut self) {
@@ -363,19 +407,25 @@ impl GcPackedArray {
     }
 
     #[inline]
-    pub fn push_i128(&mut self, v: i128) {
-        self.reserve_one();
+    pub fn try_push_i128(&mut self, v: i128) -> bool {
+        if !self.try_reserve_one() {
+            return false;
+        }
         let idx = self.len;
         self.len += 1;
         let _ = self.set_i128(idx, v);
+        true
     }
 
     #[inline]
-    pub fn push_raw64(&mut self, v: u64) {
-        self.reserve_one();
+    pub fn try_push_raw64(&mut self, v: u64) -> bool {
+        if !self.try_reserve_one() {
+            return false;
+        }
         let idx = self.len;
         self.len += 1;
         let _ = self.set_raw64(idx, v);
+        true
     }
 
     #[inline]
@@ -410,11 +460,14 @@ impl GcPackedArray {
     }
 
     #[inline]
-    pub fn push_f32(&mut self, v: f32) {
-        self.reserve_one();
+    pub fn try_push_f32(&mut self, v: f32) -> bool {
+        if !self.try_reserve_one() {
+            return false;
+        }
         let idx = self.len;
         self.len += 1;
         let _ = self.set_f32(idx, v);
+        true
     }
 
     #[inline]
@@ -586,16 +639,21 @@ impl<T> GcRawVec<T> {
         res
     }
 
-    pub(crate) fn push(&mut self, value: T) {
+    pub(crate) fn try_push(&mut self, value: T) -> bool {
         if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
             let owner = self.header.next.cast::<lang_rt_nogc::SysArenaHeader>();
             if self.len == self.cap {
                 let new_cap = self.cap.saturating_mul(2).max(4);
-                let byte_size = new_cap * std::mem::size_of::<T>();
+                let Some(byte_size) = new_cap.checked_mul(std::mem::size_of::<T>()) else {
+                    return false;
+                };
                 let align = std::mem::align_of::<T>().max(8);
                 // SAFETY: `owner` is the live owning bump arena of this `FLAG_ARENA` array.
-                let new_ptr = unsafe { lang_rt_nogc::arena_alloc_aligned(owner, byte_size, align) }
-                    .cast::<T>();
+                let raw = unsafe { lang_rt_nogc::arena_alloc_aligned(owner, byte_size, align) };
+                if raw.is_null() {
+                    return false;
+                }
+                let new_ptr = raw.cast::<T>();
                 if self.len > 0 {
                     // SAFETY: `self.ptr` holds `self.len` initialized elements; `new_ptr` does not overlap.
                     unsafe {
@@ -610,9 +668,14 @@ impl<T> GcRawVec<T> {
                 self.ptr.add(self.len).write(value);
             }
             self.len += 1;
-            return;
+            return true;
         }
         self.with_vec(|v| v.push(value));
+        true
+    }
+
+    pub(crate) fn push(&mut self, value: T) {
+        let _ = self.try_push(value);
     }
 
     pub(crate) fn pop(&mut self) -> Option<T> {

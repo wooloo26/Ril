@@ -134,6 +134,27 @@ impl<'a> Analyzer<'a> {
                             "draft cannot be assigned to an outer slot",
                         );
                     }
+                    if origin
+                        .region_token_scope
+                        .is_some_and(|scope| !ContextInner::span_encloses(scope, decl))
+                    {
+                        self.error(
+                            Code::E0607,
+                            span,
+                            "region token cannot escape its lexical scope",
+                        );
+                    }
+                }
+                if !self.program.is_immediate_nogc_scalar(self.ty(node.span))
+                    && value
+                        .origins()
+                        .any(|origin| !ctx.region_dominates_decl(origin.alloc_region, decl))
+                {
+                    self.error(
+                        Code::E0607,
+                        span,
+                        "arena-allocated value cannot escape its Arena scope",
+                    );
                 }
                 let mut value = value;
                 if mode == Mode::Shared {
@@ -216,16 +237,29 @@ impl<'a> Analyzer<'a> {
             .first()
             .and_then(|origin| origin.region.selection.last())
         {
-            let access = self
-                .member_schema(self.ast(ctx.file).expr(base).span, coordinate)
-                .0;
+            let base_span = self.ast(ctx.file).expr(base).span;
+            let access = self.member_schema(base_span, coordinate).0;
+            let is_sys_buf_copy = matches!(
+                self.ty(base_span).erased_base(),
+                Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
+            );
             if ctx.reachable
                 && !value.roots.is_empty()
                 && results::carries_result(self.program, self.hir_scope(ctx), self.ty(node.span))
             {
                 ledger.lose_collection_elements_at(prior);
             }
-            self.store_member((ctx, ledger), prior, value, access, span);
+            if is_sys_buf_copy {
+                let mut copied = value;
+                copied.transform(&mut |o| {
+                    if matches!(o.alloc_region, AllocRegion::Local { .. }) {
+                        o.alloc_region = AllocRegion::OwnedHeap;
+                    }
+                });
+                self.store_member((ctx, ledger), prior, copied, access, span);
+            } else {
+                self.store_member((ctx, ledger), prior, value, access, span);
+            }
         }
     }
 
@@ -237,16 +271,49 @@ impl<'a> Analyzer<'a> {
         access: Access,
         span: Span,
     ) {
-        if ledger
-            .loop_snapshot(&value)
-            .origins()
-            .any(|origin| origin.draft.is_some())
-        {
+        let snap_val = ledger.loop_snapshot(&value);
+        if snap_val.origins().any(|origin| origin.draft.is_some()) {
             self.error(
                 Code::E0607,
                 span,
                 "draft cannot be stored in an outer object",
             );
+        }
+        if snap_val.origins().any(|origin| {
+            origin.region_token_scope.is_some_and(|scope| {
+                place
+                    .roots
+                    .iter()
+                    .any(|p| !ContextInner::span_encloses(scope, p.region.source))
+            })
+        }) {
+            self.error(
+                Code::E0607,
+                span,
+                "region token cannot escape its lexical scope",
+            );
+        }
+        if !self.program.is_immediate_nogc_scalar(self.ty(span)) {
+            let mut region_escape = false;
+            for val_origin in snap_val.origins() {
+                if !matches!(val_origin.alloc_region, AllocRegion::Local { .. }) {
+                    continue;
+                }
+                if place.roots.iter().any(|p| {
+                    !ctx.region_dominates(val_origin.alloc_region, p.alloc_region)
+                        && !ctx.region_dominates_decl(val_origin.alloc_region, p.region.source)
+                }) {
+                    region_escape = true;
+                    break;
+                }
+            }
+            if region_escape {
+                self.error(
+                    Code::E0607,
+                    span,
+                    "arena-allocated value cannot be stored in an outer region without `Arena::in_region`",
+                );
+            }
         }
         if place.origins().any(|origin| {
             let source = origin.region.source;

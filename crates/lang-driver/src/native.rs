@@ -269,6 +269,226 @@ impl Compiler {
         }
     }
 
+    /// Compiles a `--target native --unit lib` or `--unit cdylib` package using Cranelift PIC
+    /// codegen + the unified `Program::exports` C11 header & shim, emitting `<stem>.h`,
+    /// `<stem>.rili`, `ril_nogc_rt.h`, and `lib<stem>.{a,so,dylib,dll}`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_native_library(
+        &self,
+        package: &VirtualPackage,
+        out_dir: &Path,
+        output_override: Option<&Path>,
+        module_stem: &str,
+        links: &[PathBuf],
+        cc_override: Option<&str>,
+        release: bool,
+    ) -> Result<crate::c::CdylibArtifacts> {
+        if !package.unit.is_library() {
+            return Err(vec![Diagnostic::unsupported(
+                "compile_native_library requires Unit::Lib or Unit::Cdylib",
+            )]);
+        }
+        let (typed, _, _, _) = self.analyze_arc(package)?;
+        let iface = self.interface_arc(package)?;
+        if package.unit == lang_pkg::Unit::Cdylib {
+            for (name, export) in &iface.functions {
+                if !export.public || export.compile_time {
+                    continue;
+                }
+                if export.summary.captures {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "`--unit cdylib` export `{name}` cannot capture live state across the shared-library boundary (`&capture`)"
+                    ))]);
+                }
+                if !export.summary.retained.is_empty() {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "`--unit cdylib` export `{name}` cannot retain shared mutable aliases across calls (`&^mut`)"
+                    ))]);
+                }
+                if export
+                    .parameter_modes
+                    .contains(&lang_access::iface::ExportMode::Shared)
+                {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "`--unit cdylib` export `{name}` cannot accept `^mut` parameters across the C ABI boundary"
+                    ))]);
+                }
+            }
+        }
+        let mut lower_opts = self.options().lower_options();
+        lower_opts.no = package.no;
+        let compiled = mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?;
+        let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
+        let triple = package.triple.as_deref();
+        let clif_obj_bytes =
+            cranelift::library_object_with_opt(&compiled, self.options().opt_level.to_backend())
+                .map_err(|e| vec![e])?;
+
+        let c_opts = lang_cgen_c::CEmitOptions {
+            is_executable: false,
+            emit_header: true,
+            inline_runtime: false,
+            freestanding: false,
+            module_stem: module_stem.to_owned(),
+        };
+        let (header_opt, shim_c) =
+            lang_cgen_c::header::emit_native_export_shim(&compiled, &c_opts, use_nogc)
+                .map_err(|e| vec![e])?;
+
+        let work_dir = tempfile::tempdir().map_err(failure)?;
+        let clif_obj = work_dir.path().join(format!("{module_stem}_clif.o"));
+        fs::write(&clif_obj, &clif_obj_bytes).map_err(failure)?;
+        let rt_h = work_dir.path().join("ril_nogc_rt.h");
+        fs::write(&rt_h, lang_cgen_c::RIL_NOGC_RT_H).map_err(failure)?;
+        let shim_c_path = work_dir.path().join(format!("{module_stem}_shim.c"));
+        fs::write(&shim_c_path, &shim_c).map_err(failure)?;
+        let shim_obj = work_dir.path().join(format!("{module_stem}_shim.o"));
+
+        let (cc_bin, cc_extra) =
+            resolve_cross_cc(triple, cc_override).unwrap_or_else(|| ("cc".to_owned(), Vec::new()));
+        let mut cc_cmd = Command::new(&cc_bin);
+        cc_cmd
+            .args(&cc_extra)
+            .arg("-std=c11")
+            .arg(if release { "-O2" } else { "-O0" });
+        if !cfg!(target_os = "windows") {
+            cc_cmd.arg("-fPIC");
+        }
+        cc_cmd
+            .arg("-I")
+            .arg(work_dir.path())
+            .arg("-c")
+            .arg(&shim_c_path)
+            .arg("-o")
+            .arg(&shim_obj);
+        let cc_out = cc_cmd.output().map_err(failure)?;
+        if !cc_out.status.success() {
+            return Err(failure(format!(
+                "C compiler `{cc_bin}` failed compiling native export shim:\n{}",
+                String::from_utf8_lossy(&cc_out.stderr)
+            )));
+        }
+
+        let mut extra_links: Vec<PathBuf> = links.to_vec();
+        let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
+            let (tmp, extra_objs) =
+                compile_native_decl_c_objects(package, &compiled, use_nogc, triple, cc_override)?;
+            extra_links.extend(extra_objs);
+            Some(tmp)
+        } else {
+            None
+        };
+
+        fs::create_dir_all(out_dir).map_err(failure)?;
+        let header_path = out_dir.join(format!("{module_stem}.h"));
+        if let Some(hdr) = &header_opt {
+            fs::write(&header_path, hdr).map_err(failure)?;
+        }
+        let runtime_header_path = out_dir.join("ril_nogc_rt.h");
+        fs::write(&runtime_header_path, lang_cgen_c::RIL_NOGC_RT_H).map_err(failure)?;
+        let rili_bytes = iface.encode().map_err(failure)?;
+        let rili_path = out_dir.join(format!("{module_stem}.rili"));
+        fs::write(&rili_path, &rili_bytes).map_err(failure)?;
+
+        let out_lib = match output_override {
+            Some(p) => {
+                if let Some(parent) = p.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent).map_err(failure)?;
+                }
+                p.to_path_buf()
+            }
+            None => {
+                if package.unit == lang_pkg::Unit::Cdylib {
+                    out_dir.join(crate::c::default_cdylib_filename(module_stem))
+                } else {
+                    out_dir.join(format!("lib{module_stem}.a"))
+                }
+            }
+        };
+
+        if package.unit == lang_pkg::Unit::Cdylib {
+            let runtime = if use_nogc {
+                runtime_nogc_archive_for(triple)?
+            } else {
+                runtime_archive_for(triple)?
+            };
+            let mut link_cmd = Command::new(&cc_bin);
+            link_cmd.args(&cc_extra);
+            if cfg!(target_os = "macos") {
+                link_cmd.arg("-dynamiclib");
+            } else {
+                link_cmd.arg("-shared");
+            }
+            link_cmd
+                .arg(&clif_obj)
+                .arg(&shim_obj)
+                .args(&extra_links)
+                .arg(&runtime);
+            if cfg!(target_os = "linux") {
+                link_cmd.args(["-ldl", "-lpthread", "-lm"]);
+            }
+            link_cmd.arg("-o").arg(&out_lib);
+            let link_out = link_cmd.output().map_err(failure)?;
+            if !link_out.status.success() {
+                return Err(failure(format!(
+                    "linker `{cc_bin}` failed building native cdylib:\n{}",
+                    String::from_utf8_lossy(&link_out.stderr)
+                )));
+            }
+        } else {
+            let runtime = if use_nogc {
+                runtime_nogc_archive_for(triple)?
+            } else {
+                runtime_archive_for(triple)?
+            };
+            let rt_dir = work_dir.path().join("rt_objs");
+            fs::create_dir_all(&rt_dir).map_err(failure)?;
+            let extract_out = Command::new("ar")
+                .current_dir(&rt_dir)
+                .arg("x")
+                .arg(&runtime)
+                .output()
+                .map_err(failure)?;
+            if !extract_out.status.success() {
+                return Err(failure(format!(
+                    "archiver `ar x` failed extracting runtime `{}`:\n{}",
+                    runtime.display(),
+                    String::from_utf8_lossy(&extract_out.stderr)
+                )));
+            }
+            let mut rt_objs: Vec<PathBuf> = fs::read_dir(&rt_dir)
+                .map_err(failure)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(OsStr::to_str) == Some("o"))
+                .collect();
+            rt_objs.sort();
+            let mut ar_cmd = Command::new("ar");
+            ar_cmd
+                .arg("rcs")
+                .arg(&out_lib)
+                .arg(&clif_obj)
+                .arg(&shim_obj)
+                .args(&extra_links)
+                .args(&rt_objs);
+            let ar_out = ar_cmd.output().map_err(failure)?;
+            if !ar_out.status.success() {
+                return Err(failure(format!(
+                    "archiver `ar` failed building native static lib:\n{}",
+                    String::from_utf8_lossy(&ar_out.stderr)
+                )));
+            }
+        }
+
+        Ok(crate::c::CdylibArtifacts {
+            dylib_path: out_lib,
+            header_path,
+            rili_path,
+            runtime_header_path: Some(runtime_header_path),
+        })
+    }
+
     /// Compile and execute a package directly in the current process via Cranelift JIT
     /// without spawning a worker subprocess. Returns the program's integer exit status.
     pub fn execute_jit_in_process(&self, package: &VirtualPackage) -> Result<i32> {

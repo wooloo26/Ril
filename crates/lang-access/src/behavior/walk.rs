@@ -670,6 +670,7 @@ impl<'a> Collector<'a> {
             file,
             in_defer: false,
             arena_depth: 0,
+            region_tokens: BTreeMap::new(),
             formal_indices,
             parametric_formals,
             local_closures: BTreeMap::new(),
@@ -823,6 +824,14 @@ impl<'a> Collector<'a> {
                                 ctx.local_closures
                                     .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
                             }
+                            if let Expr::Call { callee, .. } = &self.ast(ctx.file).expr(*expr).value
+                                && let Expr::Path(p) = &self.ast(ctx.file).expr(*callee).value
+                                && let Some(cid) = self.resolve_def(p.span)
+                                && self.program.hir.intrinsic(cid)
+                                    == Some(Intrinsic::SysArenaCurrent)
+                            {
+                                ctx.region_tokens.insert(binding_id, ctx.arena_depth);
+                            }
                             let immutable_slot = !binding.storage.variable
                                 && binding.storage.slot_path.is_none()
                                 && binding.storage.slot_expr.is_none()
@@ -853,6 +862,7 @@ impl<'a> Collector<'a> {
                         file: ctx.file,
                         in_defer: true,
                         arena_depth: ctx.arena_depth,
+                        region_tokens: ctx.region_tokens.clone(),
                         formal_indices: ctx.formal_indices.clone(),
                         parametric_formals: ctx.parametric_formals.clone(),
                         local_closures: ctx.local_closures.clone(),
@@ -1505,7 +1515,7 @@ impl<'a> Collector<'a> {
                         ctx,
                         span,
                         WitnessCause::GcAlloc,
-                        "indexing composite Sys::Buffer<T> allocates a record copy outside Sys::Arena::scope",
+                        "indexing composite Sys::Buffer<T> allocates a record copy outside Sys::Arena",
                     );
                 }
                 if !*safe && !self.program.proofs.proved_ops.contains(&span) {
@@ -1549,7 +1559,7 @@ impl<'a> Collector<'a> {
                                     ctx,
                                     span,
                                     WitnessCause::GcAlloc,
-                                    "multi-field nominal wrapper exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                                    "multi-field nominal wrapper exceeds 512-byte stack sret limit outside Sys::Arena",
                                 );
                             }
                             Some(false) => {
@@ -1583,7 +1593,7 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 span,
                                 WitnessCause::GcAlloc,
-                                "record exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                                "record exceeds 512-byte stack sret limit outside Sys::Arena",
                             );
                         }
                         Some(false) => {
@@ -1624,7 +1634,7 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 span,
                                 WitnessCause::GcAlloc,
-                                "constructing array allocates on the GC heap outside Sys::Arena::scope",
+                                "constructing array allocates on the GC heap outside Sys::Arena",
                             );
                         }
                         Some(false) => {
@@ -1653,7 +1663,7 @@ impl<'a> Collector<'a> {
                                     ctx,
                                     span,
                                     WitnessCause::GcAlloc,
-                                    "tuple exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                                    "tuple exceeds 512-byte stack sret limit outside Sys::Arena",
                                 );
                             }
                             Some(false) => {
@@ -1768,7 +1778,7 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 span,
                                 WitnessCause::GcAlloc,
-                                "array comprehension allocates on the GC heap outside Sys::Arena::scope",
+                                "array comprehension allocates on the GC heap outside Sys::Arena",
                             );
                         }
                         Some(false) => {
@@ -2289,6 +2299,7 @@ impl<'a> Collector<'a> {
             file: ctx.file,
             in_defer: false,
             arena_depth,
+            region_tokens: ctx.region_tokens.clone(),
             formal_indices,
             parametric_formals,
             local_closures: BTreeMap::new(),
@@ -2392,11 +2403,14 @@ impl<'a> Collector<'a> {
                 | SysBufEqual
                 | SysBufResize
                 | SysArenaNew
-                | SysArenaReset
                 | SysArenaUsed
                 | SysArenaCap
                 | SysArenaFree
-                | SysArenaScope
+                | SysArenaFixed
+                | SysArenaFrame
+                | SysArenaScoped
+                | SysArenaCurrent
+                | SysArenaInRegion
                 | SysWriteBuf
                 | SysReadBuf
                 | SysFdOpen
@@ -2425,7 +2439,11 @@ impl<'a> Collector<'a> {
     pub(super) fn intrinsic_may_os_alloc(intrinsic: Intrinsic) -> bool {
         matches!(
             intrinsic,
-            Intrinsic::SysBufAlloc | Intrinsic::SysBufResize | Intrinsic::SysArenaNew
+            Intrinsic::SysBufAlloc
+                | Intrinsic::SysBufResize
+                | Intrinsic::SysArenaNew
+                | Intrinsic::SysArenaFrame
+                | Intrinsic::SysArenaScoped
         )
     }
 

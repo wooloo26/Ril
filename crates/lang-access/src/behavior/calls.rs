@@ -18,15 +18,69 @@ impl<'a> Collector<'a> {
         all_fns: &mut Vec<DefinitionId>,
     ) {
         let callee_node = self.ast(ctx.file).expr(callee_expr);
-        // Special-case `Sys::Arena::scope(mut arena, action)` BEFORE walking `args` so the
-        // inline `action` closure body is walked directly with `arena_depth + 1`.
+        // Special-case `Sys::Arena::{fixed, frame, scoped, in_region}` BEFORE walking `args` so
+        // the inline `action` closure body is walked with the target `arena_depth`.
         if let Expr::Path(path) = &callee_node.value
             && let Some(def_id) = self.resolve_def(path.span)
-            && self.program.hir.intrinsic(def_id) == Some(Intrinsic::SysArenaScope)
+            && let Some(
+                intr @ (Intrinsic::SysArenaFixed
+                | Intrinsic::SysArenaFrame
+                | Intrinsic::SysArenaScoped
+                | Intrinsic::SysArenaInRegion),
+            ) = self.program.hir.intrinsic(def_id)
         {
-            if let Some(&arena_arg) = args.first() {
-                self.walk_expr(ctx, arena_arg, all_fns);
+            if let Some(&arg0) = args.first() {
+                self.walk_expr(ctx, arg0, all_fns);
             }
+            let (call_name, target_depth) = match intr {
+                Intrinsic::SysArenaFixed => ("Sys::Arena::fixed", ctx.arena_depth + 1),
+                Intrinsic::SysArenaFrame => {
+                    self.seed_in_ctx(
+                        ctx,
+                        BKind::Alloc,
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: Some("Sys::Arena::frame".into()),
+                            cause: Some(WitnessCause::OsAlloc),
+                            detail: Some(
+                                "Sys::Arena::frame may grow overflow chunks via OS allocator"
+                                    .into(),
+                            ),
+                            follow_premise: None,
+                        },
+                    );
+                    ("Sys::Arena::frame", ctx.arena_depth + 1)
+                }
+                Intrinsic::SysArenaScoped => {
+                    self.seed_in_ctx(
+                        ctx,
+                        BKind::Alloc,
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: Some("Sys::Arena::scoped".into()),
+                            cause: Some(WitnessCause::OsAlloc),
+                            detail: Some(
+                                "Sys::Arena::scoped allocates a temporary OS-backed arena".into(),
+                            ),
+                            follow_premise: None,
+                        },
+                    );
+                    ("Sys::Arena::scoped", ctx.arena_depth + 1)
+                }
+                Intrinsic::SysArenaInRegion => {
+                    let tok_depth = args
+                        .first()
+                        .and_then(|&arg0| match &self.ast(ctx.file).expr(arg0).value {
+                            Expr::Path(p) => self
+                                .resolve_def(p.span)
+                                .and_then(|id| ctx.region_tokens.get(&id).copied()),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    ("Sys::Arena::in_region", tok_depth)
+                }
+                _ => unreachable!(),
+            };
             if let Some(&action_arg) = args.get(1) {
                 let action_node = self.ast(ctx.file).expr(action_arg);
                 if let Expr::Closure {
@@ -41,36 +95,47 @@ impl<'a> Collector<'a> {
                         params,
                         obligations,
                         *body,
-                        ctx.arena_depth + 1,
+                        target_depth,
                         all_fns,
                     );
                 } else {
                     self.walk_expr(ctx, action_arg, all_fns);
                 }
                 if let Some(cb_owner) = self.callable_owner(ctx, action_arg) {
-                    self.link_all_in_ctx(
-                        cb_owner,
-                        ctx,
-                        RuleOrigin {
-                            at: Some(call_span),
-                            call: Some("Sys::Arena::scope".into()),
-                            cause: None,
-                            detail: None,
-                            follow_premise: Some(0),
-                        },
-                    );
+                    let origin = RuleOrigin {
+                        at: Some(call_span),
+                        call: Some(call_name.into()),
+                        cause: None,
+                        detail: None,
+                        follow_premise: Some(0),
+                    };
+                    self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Blocking, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Panic, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
+                    if intr == Intrinsic::SysArenaInRegion && target_depth == 0 {
+                        let target_owner = ctx.enclosing_fn.map_or(ctx.owner, Owner::Fn);
+                        self.link(cb_owner, target_owner, BKind::GcAlloc, origin);
+                    }
                 }
             }
-            // Outermost `Sys::Arena::scope` returning a non-immediate composite evacuates to GC.
-            if ctx.arena_depth == 0
+            if intr != Intrinsic::SysArenaInRegion
+                && ctx.arena_depth == 0
                 && let Some(ret_ty) = self.program.types.get(&call_span)
-                && !self.program.is_immediate_nogc_scalar(ret_ty)
+                && let Some((ok_ty, _)) = ret_ty.as_result(&self.program.hir)
+                && !self.program.is_immediate_nogc_scalar(ok_ty)
+                && self.program.flat_sret_bytes(ok_ty).is_none()
             {
                 self.seed_gc(
                     ctx,
                     call_span,
                     WitnessCause::GcAlloc,
-                    "returning composite value from outermost Sys::Arena::scope evacuates onto the GC heap",
+                    format!(
+                        "returning non-flat value from outermost {call_name} evacuates onto the GC heap"
+                    ),
                 );
             }
             return;
@@ -205,6 +270,26 @@ impl<'a> Collector<'a> {
                     Intrinsic::UnwindCtl => {
                         return;
                     }
+                    Intrinsic::ArrayWithCapacity => {
+                        let elem_flat = self.program.types.get(&call_span).and_then(|ty| match ty
+                            .base_ty()
+                        {
+                            lang_ty::Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty),
+                            _ => None,
+                        });
+                        match elem_flat {
+                            Some(true) | None => {
+                                self.seed_gc_alloc(
+                                    ctx,
+                                    call_span,
+                                    WitnessCause::GcAlloc,
+                                    "Array::with_capacity allocates on the GC heap outside an Arena boundary",
+                                );
+                                return;
+                            }
+                            Some(false) => {}
+                        }
+                    }
                     Intrinsic::ArrayPush => {
                         let elem_flat = args.first().and_then(|&arr_arg| {
                             let inner = match &self.ast(ctx.file).expr(arr_arg).value {
@@ -227,7 +312,7 @@ impl<'a> Collector<'a> {
                                     ctx,
                                     call_span,
                                     WitnessCause::GcAlloc,
-                                    "Array::push grows array on the GC heap outside Sys::Arena::scope",
+                                    "Array::push grows array on the GC heap outside Sys::Arena",
                                 );
                                 return;
                             }
@@ -367,7 +452,7 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 call_span,
                                 WitnessCause::GcAlloc,
-                                "sum variant exceeds 512-byte stack sret limit outside Sys::Arena::scope",
+                                "sum variant exceeds 512-byte stack sret limit outside Sys::Arena",
                             );
                         }
                         Some(false) => {
@@ -753,13 +838,14 @@ impl<'a> Collector<'a> {
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin.clone());
-            // When calling a generic/allocating helper inside `Sys::Arena::scope` with a
+            // When calling a generic/allocating helper inside `Sys::Arena::{fixed, frame, scoped}` with a
             // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
             // `GcAlloc` — propagate it as non-replaceable `BKind::Gc`.
             if ctx.arena_depth > 0
                 && let Some(ret_ty) = self.program.types.get(&call_span)
             {
                 let arena_ok = match ret_ty.base_ty() {
+                    lang_ty::Ty::Int => self.expr_fits_machine_int(call_span),
                     lang_ty::Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
                     _ => self.program.is_flat_nogc_layout(ret_ty) == Some(true),
                 };

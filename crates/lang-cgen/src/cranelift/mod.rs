@@ -126,7 +126,27 @@ pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Resu
     object.unwind_info(!triple_is_macos(triple));
     let mut module = ObjectModule::new(object);
     let use_nogc = program_uses_nogc_runtime(program);
-    let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc)?;
+    let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc, false)?;
+    module.finish().emit().map_err(diagnostic)
+}
+
+/// Emits a PIC native object file for `--target native --unit lib/cdylib` where every
+/// `program.exports` MIR function is exported (`Linkage::Export`) and no `main` entry is emitted.
+pub fn library_object_with_opt(
+    program: &lang_mir::Program,
+    opt_level: OptLevel,
+) -> Result<Vec<u8>> {
+    let triple = program.target_triple.as_deref();
+    let mut object = ObjectBuilder::new(
+        target_for_triple(true, opt_level, triple)?,
+        "program",
+        default_libcall_names(),
+    )
+    .map_err(diagnostic)?;
+    object.unwind_info(false);
+    let mut module = ObjectModule::new(object);
+    let use_nogc = program_uses_nogc_runtime(program);
+    let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc, true)?;
     module.finish().emit().map_err(diagnostic)
 }
 
@@ -984,7 +1004,8 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         program: &lang_mir::Program,
         emit_text: bool,
     ) -> Result<(FuncId, String, Vec<FuncId>)> {
-        let (entry, ir, functions) = Self::compile_unit(module, program, None, emit_text, false)?;
+        let (entry, ir, functions) =
+            Self::compile_unit(module, program, None, emit_text, false, false)?;
         let entry = entry.ok_or_else(|| diagnostic("missing executable entry wrapper"))?;
         let functions = functions
             .into_iter()
@@ -1000,7 +1021,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         cgu: usize,
     ) -> Result<()> {
         let use_nogc = program_uses_nogc_runtime(program);
-        let _ = Self::compile_unit(module, program, Some((owners, cgu)), false, use_nogc)?;
+        let _ = Self::compile_unit(module, program, Some((owners, cgu)), false, use_nogc, false)?;
         Ok(())
     }
 
@@ -1010,6 +1031,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         cgu_partition: Option<(&[usize], usize)>,
         emit_text: bool,
         use_nogc_wrapper: bool,
+        is_library: bool,
     ) -> Result<(Option<FuncId>, String, Vec<Option<FuncId>>)> {
         let mut compiler = MirToClifTranslator {
             module,
@@ -1074,6 +1096,8 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             cgu_partition.is_none_or(|(owners, cgu)| owners.get(index).copied() == Some(cgu))
                 && is_live(index)
         };
+        let exported_fns: std::collections::HashSet<usize> =
+            program.exports.iter().map(|e| e.function.0).collect();
         for (index, function) in program.functions.iter().enumerate() {
             if !is_live(index) {
                 compiler.functions.push(None);
@@ -1081,6 +1105,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             }
             let signature = compiler.mir_function_signature(function);
             let linkage = match cgu_partition {
+                None if is_library && exported_fns.contains(&index) => Linkage::Export,
                 None => Linkage::Local,
                 Some(_) if owned(index) => Linkage::Export,
                 Some(_) => Linkage::Import,
@@ -1108,7 +1133,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
                 .map_err(diagnostic)?;
             }
         }
-        let entry = if cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
+        let entry = if !is_library && cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
             let (entry, wrapper) = if use_nogc_wrapper {
                 compiler.wrapper_nogc(program.entry)?
             } else {

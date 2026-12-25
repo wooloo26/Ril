@@ -107,6 +107,13 @@ pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
                 serde_json::to_string(name).unwrap_or_else(|_| "\"Handle\"".to_owned())
             );
         }
+        FfiSchema::OwnedHandle { tag } => {
+            let _ = write!(
+                out,
+                "{{ kind: \"opaque\", name: {} }}",
+                serde_json::to_string(tag).unwrap_or_else(|_| "\"OwnedHandle\"".to_owned())
+            );
+        }
         FfiSchema::Opaque { name } => {
             let _ = write!(
                 out,
@@ -261,6 +268,7 @@ pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
             result,
             is_async,
             shared,
+            ..
         } => {
             let _ = write!(
                 out,
@@ -322,6 +330,11 @@ pub(crate) fn schema_to_ts(schema: &FfiSchema, mode: FfiMode, for_return: bool) 
         FfiSchema::Handle { name } => {
             let escaped = serde_json::to_string(name).unwrap_or_else(|_| "\"Handle\"".to_owned());
             format!("RilHandle<{escaped}>")
+        }
+        FfiSchema::OwnedHandle { tag } => {
+            let escaped =
+                serde_json::to_string(tag).unwrap_or_else(|_| "\"OwnedHandle\"".to_owned());
+            format!("RilOpaque<{escaped}>")
         }
         FfiSchema::Opaque { name } => {
             let escaped = serde_json::to_string(name).unwrap_or_else(|_| "\"Opaque\"".to_owned());

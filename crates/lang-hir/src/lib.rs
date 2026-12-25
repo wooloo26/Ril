@@ -132,6 +132,7 @@ pub enum Intrinsic {
     MathCosF32,
     MathTanF32,
     MathAtan2F32,
+    ArrayWithCapacity,
     ArrayPush,
     ArrayPop,
     ArraySwap,
@@ -203,11 +204,14 @@ pub enum Intrinsic {
     SysBufEqual,
     SysBufResize,
     SysArenaNew,
-    SysArenaReset,
     SysArenaUsed,
     SysArenaCap,
     SysArenaFree,
-    SysArenaScope,
+    SysArenaFixed,
+    SysArenaFrame,
+    SysArenaScoped,
+    SysArenaCurrent,
+    SysArenaInRegion,
     SysWriteBuf,
     SysReadBuf,
     SysFdOpen,
@@ -261,10 +265,10 @@ impl Intrinsic {
             | NetUdpLocalAddr => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
-            | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysArenaNew
-            | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysArenaScope
-            | SysWriteBuf | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl
-            | SysExit => TargetCapability::NativeSys,
+            | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysWriteBuf
+            | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl | SysExit => {
+                TargetCapability::NativeSys
+            }
             _ => TargetCapability::All,
         }
     }
@@ -306,10 +310,13 @@ pub enum StdType {
     IsTag,
     All,
     FfiHandle,
+    FfiOwnedHandle,
+    FfiCFn,
     FfiError,
     FfiFault,
     FfiAsync,
     SysBuffer,
+    SysRegionToken,
     SysLayoutC,
     SysLayoutAlign,
     SysLayoutPacked,
@@ -581,6 +588,14 @@ impl Program {
         self.std_type(id) == Some(StdType::FfiHandle)
     }
 
+    pub fn is_ffi_owned_handle(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::FfiOwnedHandle)
+    }
+
+    pub fn is_ffi_cfn(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::FfiCFn)
+    }
+
     pub fn is_ffi_error(&self, id: DefinitionId) -> bool {
         self.std_type(id) == Some(StdType::FfiError)
     }
@@ -591,6 +606,10 @@ impl Program {
 
     pub fn is_sys_buffer(&self, id: DefinitionId) -> bool {
         self.std_type(id) == Some(StdType::SysBuffer)
+    }
+
+    pub fn is_sys_region_token(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::SysRegionToken)
     }
 
     pub fn is_embedded_stdlib_file(&self, file: FileId) -> bool {

@@ -137,11 +137,20 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::Store => "ril_store",
         RuntimeOp::IsTagId => "ril_is_tag_id",
         RuntimeOp::ArenaScopeEnter => "ril_arena_scope_enter",
+        RuntimeOp::ArenaFixedEnter => "ril_arena_fixed_enter",
+        RuntimeOp::ArenaScopedEnter => "ril_arena_scoped_enter",
         RuntimeOp::ArenaScopeExit => "ril_arena_scope_exit",
         RuntimeOp::ArenaScopeAbort => "ril_arena_scope_abort",
+        RuntimeOp::ArenaCurrent => "ril_arena_current",
+        RuntimeOp::ArenaInRegionEnter => "ril_arena_in_region_enter",
+        RuntimeOp::ArenaInRegionExit => "ril_arena_in_region_exit",
+        RuntimeOp::ArenaTakeOom => "ril_arena_take_oom",
         RuntimeOp::ArenaArrayNew => "ril_arena_array_new",
+        RuntimeOp::ArenaArrayWithCapacity => "ril_arena_array_with_capacity",
         RuntimeOp::ArenaF64ArrayNew => "ril_arena_f64_array_new",
+        RuntimeOp::ArenaF64ArrayWithCapacity => "ril_arena_f64_array_with_capacity",
         RuntimeOp::ArenaRaw64ArrayNew => "ril_arena_raw64_array_new",
+        RuntimeOp::ArenaRaw64ArrayWithCapacity => "ril_arena_raw64_array_with_capacity",
         RuntimeOp::ArenaRecordNew => "ril_arena_record_new",
         RuntimeOp::ArenaTupleNew => "ril_arena_tuple_new",
         RuntimeOp::ArenaTagNew => "ril_arena_tag_new",
@@ -185,7 +194,6 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::SysBufResize => "ril_sys_buf_resize",
         RuntimeOp::SysBufResizeF64 => "ril_sys_buf_resize_f64",
         RuntimeOp::SysArenaNew => "ril_sys_arena_new",
-        RuntimeOp::SysArenaReset => "ril_sys_arena_reset",
         RuntimeOp::SysArenaUsed => "ril_sys_arena_used",
         RuntimeOp::SysArenaCap => "ril_sys_arena_cap",
         RuntimeOp::SysArenaFree => "ril_sys_arena_free",
@@ -1110,7 +1118,7 @@ fn emit_terminator(
             arguments,
             normal,
             unwind,
-            cleanup: _,
+            cleanup,
             keep_result,
         } => {
             let (call_expr, callee_ret_f64, callee_nounwind) = match target {
@@ -1195,7 +1203,26 @@ fn emit_terminator(
             } else {
                 None
             };
-            if let Some(res_reg) = normal_param {
+            if *cleanup {
+                let _ = writeln!(out, "    {{");
+                let _ = writeln!(out, "        uint64_t _cl = ril_cleanup_enter(rt);");
+                if let Some(res_reg) = normal_param {
+                    let res_ty = func.reg_types.get(res_reg.0).copied().unwrap_or(MirTy::Any);
+                    if (res_ty == MirTy::RawF64) == callee_ret_f64 {
+                        let _ = writeln!(out, "        r{} = {call_expr};", res_reg.0);
+                    } else if callee_ret_f64 {
+                        let _ =
+                            writeln!(out, "        r{} = ril_f64_to_u64({call_expr});", res_reg.0);
+                    } else {
+                        let _ =
+                            writeln!(out, "        r{} = ril_u64_to_f64({call_expr});", res_reg.0);
+                    }
+                } else {
+                    let _ = writeln!(out, "        (void){call_expr};");
+                }
+                let _ = writeln!(out, "        ril_cleanup_leave(rt, _cl);");
+                let _ = writeln!(out, "    }}");
+            } else if let Some(res_reg) = normal_param {
                 let res_ty = func.reg_types.get(res_reg.0).copied().unwrap_or(MirTy::Any);
                 if (res_ty == MirTy::RawF64) == callee_ret_f64 {
                     let _ = writeln!(out, "    r{} = {call_expr};", res_reg.0);
@@ -1207,7 +1234,7 @@ fn emit_terminator(
             } else {
                 let _ = writeln!(out, "    (void){call_expr};");
             }
-            if !callee_nounwind && unwind != normal {
+            if (!callee_nounwind || *cleanup) && unwind != normal {
                 let _ = writeln!(out, "    if (rt->unwinding) goto bb_{};", unwind.0);
             }
             let _ = writeln!(out, "    goto bb_{};", normal.0);

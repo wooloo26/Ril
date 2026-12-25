@@ -443,6 +443,8 @@ impl Datum {
                 root.snapshot_provider = origin.snapshot_provider;
                 root.detached_snapshot = origin.detached_snapshot;
                 root.inherits_mode = origin.inherits_mode;
+                root.alloc_region = origin.alloc_region;
+                root.region_token_scope = origin.region_token_scope;
                 root.entry_graph = origin.entry_graph.as_ref().map(|entry| EntryGraph {
                     callable: entry.callable,
                     new_qualified: entry.new_qualified,
@@ -457,6 +459,7 @@ impl Datum {
             roots: roots.into_iter().collect(),
             requires_new: self.requires_new,
             live_callable_state,
+            token_region: self.token_region,
             ..DatumInner::default()
         });
     }

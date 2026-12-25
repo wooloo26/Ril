@@ -333,17 +333,20 @@ define_runtime_ops! {
 
     // Arrays, float arrays, tuples, records, maps & sums
     ArrayNew => { sym: "lrt_array", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None },
+    ArrayWithCapacity => { sym: "lrt_array_with_capacity", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     ArrayGet => { sym: "lrt_array_get", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: ColdSafepoint },
     ArrayGetProved => { sym: "lrt_array_get_proved", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: FastNoAlloc },
     ArraySet => { sym: "lrt_array_set", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteArray, inline: ColdSafepoint },
     ArraySetProved => { sym: "lrt_array_set_proved", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: WriteArray, inline: FastNoAlloc },
     F64ArrayNew => { sym: "lrt_f64_array", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None },
+    F64ArrayWithCapacity => { sym: "lrt_f64_array_with_capacity", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     F64ArrayPush => { sym: "lrt_f64_array_push", takes_rt: true, params: [I64, F64], ret: I64, nounwind: false, may_alloc: true, mem: WriteF64ArrayLen, inline: None },
     F64ArrayGet => { sym: "lrt_f64_array_get", takes_rt: true, params: [I64, I64], ret: F64, nounwind: false, may_alloc: false, mem: Pure, inline: FastNoAlloc },
     F64ArrayGetProved => { sym: "lrt_f64_array_get_proved", takes_rt: true, params: [I64, I64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: FastNoAlloc },
     F64ArraySet => { sym: "lrt_f64_array_set", takes_rt: true, params: [I64, I64, F64], ret: I64, nounwind: false, may_alloc: true, mem: WriteF64Array, inline: ColdSafepoint },
     F64ArraySetProved => { sym: "lrt_f64_array_set_proved", takes_rt: true, params: [I64, I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: WriteF64Array, inline: FastNoAlloc },
     Raw64ArrayNew => { sym: "lrt_raw64_array", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None },
+    Raw64ArrayWithCapacity => { sym: "lrt_raw64_array_with_capacity", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None },
     Raw64ArrayPush => { sym: "lrt_raw64_array_push", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteArrayLen, inline: None },
     Raw64ArrayGet => { sym: "lrt_raw64_array_get", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: FastNoAlloc },
     Raw64ArrayGetProved => { sym: "lrt_raw64_array_get_proved", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: FastNoAlloc },
@@ -449,7 +452,6 @@ define_runtime_ops! {
     SysBufResize => { sym: "lrt_sys_buf_resize", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysBufResizeF64 => { sym: "lrt_sys_buf_resize_f64", takes_rt: true, params: [I64, I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysArenaNew => { sym: "lrt_sys_arena_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
-    SysArenaReset => { sym: "lrt_sys_arena_reset", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     SysArenaUsed => { sym: "lrt_sys_arena_used", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysArenaCap => { sym: "lrt_sys_arena_cap", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
     SysArenaFree => { sym: "lrt_sys_arena_free", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
@@ -480,16 +482,25 @@ define_runtime_ops! {
     NetUdpClose => { sym: "lrt_net_udp_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     NetUdpLocalAddr => { sym: "lrt_net_udp_local_addr", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
 
-    // Lexical bump-arena scopes (`FLAG_NON_GC | FLAG_ARENA`)
-    ArenaScopeEnter => { sym: "lrt_arena_scope_enter", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
-    ArenaScopeExit => { sym: "lrt_arena_scope_exit", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    // Lexical bump-arena boundaries (`FLAG_NON_GC | FLAG_ARENA`) & cross-frame OOM unwind
+    ArenaScopeEnter => { sym: "lrt_arena_scope_enter", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+    ArenaFixedEnter => { sym: "lrt_arena_fixed_enter", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ArenaScopedEnter => { sym: "lrt_arena_scoped_enter", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
+    ArenaScopeExit => { sym: "lrt_arena_scope_exit", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None },
     ArenaScopeAbort => { sym: "lrt_arena_scope_abort", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
-    ArenaArrayNew => { sym: "lrt_arena_array_new", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    ArenaF64ArrayNew => { sym: "lrt_arena_f64_array_new", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    ArenaRaw64ArrayNew => { sym: "lrt_arena_raw64_array_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    ArenaRecordNew => { sym: "lrt_arena_record_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    ArenaTupleNew => { sym: "lrt_arena_tuple_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
-    ArenaTagNew => { sym: "lrt_arena_tag_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    ArenaCurrent => { sym: "lrt_arena_current", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None },
+    ArenaInRegionEnter => { sym: "lrt_arena_in_region_enter", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ArenaInRegionExit => { sym: "lrt_arena_in_region_exit", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ArenaTakeOom => { sym: "lrt_arena_take_oom", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
+    ArenaArrayNew => { sym: "lrt_arena_array_new", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaArrayWithCapacity => { sym: "lrt_arena_array_with_capacity", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaF64ArrayNew => { sym: "lrt_arena_f64_array_new", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaF64ArrayWithCapacity => { sym: "lrt_arena_f64_array_with_capacity", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaRaw64ArrayNew => { sym: "lrt_arena_raw64_array_new", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaRaw64ArrayWithCapacity => { sym: "lrt_arena_raw64_array_with_capacity", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaRecordNew => { sym: "lrt_arena_record_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaTupleNew => { sym: "lrt_arena_tuple_new", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
+    ArenaTagNew => { sym: "lrt_arena_tag_new", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None },
     SretCopy => { sym: "lrt_sret_copy", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None },
     NogcToGc => { sym: "lrt_nogc_to_gc", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None },
 }
@@ -528,11 +539,20 @@ impl RuntimeOp {
                 | Self::Store
                 | Self::IsTagId
                 | Self::ArenaScopeEnter
+                | Self::ArenaFixedEnter
+                | Self::ArenaScopedEnter
                 | Self::ArenaScopeExit
                 | Self::ArenaScopeAbort
+                | Self::ArenaCurrent
+                | Self::ArenaInRegionEnter
+                | Self::ArenaInRegionExit
+                | Self::ArenaTakeOom
                 | Self::ArenaArrayNew
+                | Self::ArenaArrayWithCapacity
                 | Self::ArenaF64ArrayNew
+                | Self::ArenaF64ArrayWithCapacity
                 | Self::ArenaRaw64ArrayNew
+                | Self::ArenaRaw64ArrayWithCapacity
                 | Self::ArenaRecordNew
                 | Self::ArenaTupleNew
                 | Self::ArenaTagNew
@@ -565,7 +585,6 @@ impl RuntimeOp {
                 | Self::SysBufResize
                 | Self::SysBufResizeF64
                 | Self::SysArenaNew
-                | Self::SysArenaReset
                 | Self::SysArenaUsed
                 | Self::SysArenaCap
                 | Self::SysArenaFree

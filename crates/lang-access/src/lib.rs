@@ -19,7 +19,7 @@ use lang_source::diag::Diagnostic;
 use lang_syntax::syntax::Mode;
 use lang_ty::TypedProgram;
 
-pub use flow::{Access, Coordinate};
+pub use flow::{Access, AllocRegion, Coordinate};
 pub use modes::{CallbackModeCall, ModeAxis, ModeExpression, ModeStep};
 pub use summary::{
     ArrayExtent, CallbackArgument, CallbackReturn, EffectUse, Input, Instance, Invocation,

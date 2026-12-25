@@ -60,6 +60,10 @@ impl<'program> Analyzer<'program> {
                             export.summary.retained.contains(&index),
                             Obligation::StoreShare(formal),
                         ),
+                        (
+                            export.summary.alloc_into_mut.contains(&index),
+                            Obligation::AllocIntoMut(formal),
+                        ),
                     ] {
                         if selected {
                             self.rules.push(Rule {
@@ -275,6 +279,26 @@ impl<'program> Analyzer<'program> {
                         }
                     }
                 }
+                if summary.alloc_into_mut.contains(position) {
+                    let growth_escape = argument.roots.iter().any(|origin| {
+                        !ctx.region_dominates(ctx.active_region, origin.alloc_region)
+                            && !ctx.region_dominates_decl(ctx.active_region, origin.region.source)
+                    });
+                    if growth_escape {
+                        self.error(
+                            Code::E0607,
+                            span,
+                            "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
+                        );
+                    }
+                    if ctx.active_region == crate::flow::AllocRegion::CallerAlloc {
+                        for origin in &argument.roots {
+                            if ctx.formals.contains(&Some(origin.region.source)) {
+                                self.seed(ctx, Obligation::AllocIntoMut(origin.region.source));
+                            }
+                        }
+                    }
+                }
                 if summary.independent_retention.contains(position) {
                     for source in argument.root_dependencies() {
                         self.seed(ctx, Obligation::Retain(source));
@@ -305,14 +329,39 @@ impl<'program> Analyzer<'program> {
             ledger: &observed,
             ..entry
         };
-        self.imported_result(
+        let mut out = self.imported_result(
             function.name.span,
             &formals,
             &via,
             summary,
             self.ty(span),
             &entry,
-        )
+        );
+        if summary.returns_caller_alloc {
+            for root in &mut out.roots {
+                if root.alloc_region == crate::flow::AllocRegion::StaticOrGc {
+                    root.alloc_region = ctx.active_region;
+                }
+            }
+        }
+        for &param_idx in &summary.region_to_return {
+            if let Some((_, _, arg_datum)) = arguments.iter().find(|(pos, _, _)| *pos == param_idx)
+            {
+                for origin in arg_datum.origins() {
+                    if matches!(origin.alloc_region, crate::flow::AllocRegion::Local { .. }) {
+                        let extra = Datum::source_in(
+                            function.name.span,
+                            Access::Immutable,
+                            false,
+                            origin.alloc_region,
+                        );
+                        let key = Coordinate::Field(format!("__region_{}", out.members.len()));
+                        out.members.insert(key, extra);
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn imported_draft_storage(

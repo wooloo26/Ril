@@ -11,7 +11,52 @@ use super::{Builder, Result, Work};
 use crate::{Instruction, Register, RuntimeOp, Target};
 
 impl Builder<'_, '_> {
-    pub(super) fn wrap(&mut self, args: &[TirExprId]) -> Result<Register> {
+    pub(super) fn wrap(&mut self, args: &[TirExprId], span: Span) -> Result<Register> {
+        let is_ffi_cfn = self.global.typed.types.get(&span).is_some_and(|ty| {
+            matches!(
+                ty.base_ty(),
+                Ty::Adt(adt) if self.global.typed.hir.is_ffi_cfn(adt.definition)
+            )
+        });
+        if is_ffi_cfn && let [arg] = args {
+            let arg_node = self.tir().expr(*arg);
+            match &arg_node.kind {
+                TirExpr::Closure { .. } => {
+                    let work = Work::Closure {
+                        expr: *arg,
+                        captures: Vec::new(),
+                        types: self.types.clone(),
+                        statics: self.statics.clone(),
+                        tail_resume_k: None,
+                        alloc_mode: self.alloc_mode,
+                    };
+                    let function = self.global.queue(work);
+                    return Ok(self.instruction(Instruction::FunctionAddress(function)));
+                }
+                TirExpr::Path {
+                    def: Some(source),
+                    path_span,
+                } if self.global.typed.hir.definition(*source).kind == DefinitionKind::Function
+                    && self.global.declaration(*source).is_some() =>
+                {
+                    let (types, statics) =
+                        self.project_callee_env(*source, *path_span, BTreeMap::new());
+                    let id = self.global.queue(Work::Named(
+                        *source,
+                        types,
+                        Vec::new(),
+                        statics,
+                        self.alloc_mode,
+                    ));
+                    return Ok(self.instruction(Instruction::FunctionAddress(id)));
+                }
+                _ => {
+                    let reg = self.expr(*arg)?;
+                    self.disarm_consumed_expr(*arg);
+                    return Ok(reg);
+                }
+            }
+        }
         match args {
             [] => Ok(self.unit()),
             [arg] => {
@@ -52,6 +97,12 @@ impl Builder<'_, '_> {
                 self.disarm_consumed_args(args);
                 return Ok(self.invoke_closure(value, lowered_args));
             }
+            let callee_is_cfn = callee_node.ty.as_ref().is_some_and(|t| {
+                matches!(
+                    self.concrete(t).base_ty(),
+                    Ty::Adt(adt) if self.global.typed.hir.is_ffi_cfn(adt.definition)
+                )
+            });
             let callee_span = callee_node.span;
             let callee_ty = callee_node.ty.as_ref();
             let value = self.expr(callee)?;
@@ -60,6 +111,17 @@ impl Builder<'_, '_> {
             if self.is_ctl_callable(callee_span) {
                 let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
                 return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![value, arg]));
+            }
+            if callee_is_cfn {
+                let unit = self.unit();
+                return Ok(self.invoke(
+                    Target::Indirect {
+                        address: value,
+                        environment: unit,
+                    },
+                    lowered_args,
+                    false,
+                ));
             }
             return Ok(self.invoke_closure(value, lowered_args));
         };

@@ -666,3 +666,80 @@ fn main() @io -> () {
         format!("true:{}:{}", 4.5f32.to_bits(), 4.5f64.to_bits())
     );
 }
+
+#[test]
+fn js_target_arena_fixed_oom_scoped_in_region_with_capacity_and_symbol_export() {
+    let source = r#"
+use std/io
+use std/sys
+
+type Log = .{ var a |> U8, var b |> U8 }
+
+fn inner_fill(n |> U32, mut log: Log) -> |> U32 {
+    defer { log.a = 9 }
+    let mut xs: []U32 = Array::with_capacity(n)
+    recur in(let i, 0..n) {
+        Array::push(mut xs, i)
+    }
+    if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
+}
+
+fn main() @io -> () {
+    let mut small: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut log: Log = Log.{ a: 0, b: 0 }
+    let oom_res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::fixed(mut small)
+        defer { log.b = 8 }
+        inner_fill(32, mut log)
+    }
+    let oom_ok = match oom_res {
+        Err(Sys::AllocErr::OutOfMemory) -> log.a == 9 && log.b == 8
+        _ -> false
+    }
+
+    let outer = Sys::Arena::current()
+    let mut keep: []int = Array::with_capacity(4)
+    let dual_res = {
+        with Sys::Arena::scoped(1024)
+        let scratch: []U32 = [3, 6, 9]
+        recur in(let x, scratch) {
+            with Sys::Arena::in_region(outer)
+            Array::push(mut keep, x + 1)
+        }
+    }
+    let dual_ok = match dual_res {
+        Ok(()) -> keep == [4, 7, 10]
+        Err(_) -> false
+    }
+    Io::with_output_host(\-> Io::println("{oom_ok}:{dual_ok}"))
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "arena_js.ril")
+        .unwrap_or_else(|diags| panic!("arena js compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "true:true");
+
+    let lib_src = r#"
+use std/ffi
+
+meta(Ffi::Symbol::("jsCustomAdd"))
+pub fn add_pair(a |> U32, b |> U32) -> int {
+    a + b
+}
+"#;
+    let lib_out = compile_ril_to_js(lib_src, CompileTarget::JsNode, Unit::Lib, "sym_js.ril")
+        .unwrap_or_else(|diags| panic!("sym js lib compile failed: {diags:#?}"));
+    let dts = lib_out.dts.expect("dts expected");
+    assert!(
+        dts.contains("export declare function jsCustomAdd("),
+        "dts:\n{dts}"
+    );
+    let harness = r#"
+import { jsCustomAdd } from "./sym_js.mjs";
+console.log(String(jsCustomAdd(19, 23)));
+"#;
+    let (lcode, lout, lerr) = run_js_in_node(harness, &[("sym_js.mjs", &lib_out.js)]);
+    assert_eq!(lcode, 0, "stderr:\n{lerr}\nstdout:\n{lout}");
+    assert_eq!(lout.trim(), "42");
+}

@@ -24,10 +24,23 @@ impl Builder<'_, '_> {
         {
             return self.absorb(action.value, span);
         }
-        if intrinsic == Some(Intrinsic::SysArenaScope)
-            && let [arena_arg, action_arg] = args
+        if let Some(
+            intr
+            @ (Intrinsic::SysArenaFixed | Intrinsic::SysArenaFrame | Intrinsic::SysArenaScoped),
+        ) = intrinsic
+            && let [arg0, action_arg] = args
         {
-            return self.lower_arena_scope(arena_arg.value, action_arg.value, span);
+            return self.lower_arena_boundary(intr, arg0.value, action_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::SysArenaInRegion)
+            && let [token_arg, action_arg] = args
+        {
+            return self.lower_arena_in_region(token_arg.value, action_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::ArrayWithCapacity)
+            && let [cap_arg] = args
+        {
+            return self.lower_array_with_capacity(cap_arg.value, span);
         }
         if intrinsic == Some(Intrinsic::MetaDispatch)
             && let [value_arg, handler_arg] = args
@@ -388,16 +401,211 @@ impl Builder<'_, '_> {
         Ok(self.runtime(op, values))
     }
 
-    fn lower_arena_scope(
+    fn lower_array_with_capacity(&mut self, cap_expr: TirExprId, span: Span) -> Result<Register> {
+        let cap = self.expr(cap_expr)?;
+        let ret_ty = self.global.typed.types.get(&span).cloned();
+        if self.is_f64_array_ty(ret_ty.as_ref()) {
+            let op = if self.arena_depth > 0 {
+                RuntimeOp::ArenaF64ArrayWithCapacity
+            } else {
+                RuntimeOp::F64ArrayWithCapacity
+            };
+            return Ok(self.runtime(op, vec![cap]));
+        }
+        if let Some(elem) = self.raw64_array_elem_ty(ret_ty.as_ref()) {
+            let kind_tag = match elem {
+                crate::StackArrayElem::I64 => u64::from(lang_abi::heap::PACKED_I64),
+                _ => u64::from(lang_abi::heap::PACKED_U64),
+            };
+            let kind_reg = self.instruction(Instruction::RawU64(kind_tag));
+            let op = if self.arena_depth > 0 {
+                RuntimeOp::ArenaRaw64ArrayWithCapacity
+            } else {
+                RuntimeOp::Raw64ArrayWithCapacity
+            };
+            return Ok(self.runtime(op, vec![kind_reg, cap]));
+        }
+        if let Some(elem) = self.packed_small_int_elem_ty(ret_ty.as_ref())
+            && let Some(kind_tag) = elem.packed_kind()
+        {
+            let kind_reg = self.instruction(Instruction::RawU64(u64::from(kind_tag)));
+            let op = if self.arena_depth > 0 {
+                RuntimeOp::ArenaRaw64ArrayWithCapacity
+            } else {
+                RuntimeOp::Raw64ArrayWithCapacity
+            };
+            return Ok(self.runtime(op, vec![kind_reg, cap]));
+        }
+        let elem_flat = ret_ty
+            .as_ref()
+            .and_then(|ty| match self.concrete(ty).base_ty() {
+                Ty::Array(m) => self.global.typed.is_flat_nogc_layout(&m.ty),
+                _ => None,
+            })
+            == Some(true);
+        let op = if self.arena_depth > 0 && elem_flat {
+            RuntimeOp::ArenaArrayWithCapacity
+        } else {
+            RuntimeOp::ArrayWithCapacity
+        };
+        Ok(self.runtime(op, vec![cap]))
+    }
+
+    fn lower_arena_boundary(
         &mut self,
-        arena_expr: TirExprId,
+        kind: Intrinsic,
+        arg0_expr: TirExprId,
         action_expr: TirExprId,
         span: Span,
     ) -> Result<Register> {
-        let arena_reg = self.expr(arena_expr)?;
-        let token = self.runtime(RuntimeOp::ArenaScopeEnter, vec![arena_reg]);
+        let arg0_reg = self.expr(arg0_expr)?;
+        let outer_scope_depth = self.scopes.len();
+        let saved_locals = self.locals.clone();
+        let is_inline_closure = matches!(
+            &self.tir().expr(action_expr).kind,
+            TirExpr::Closure { params, .. } if params.is_empty()
+        );
+        let names: Vec<_> = if is_inline_closure {
+            saved_locals.keys().copied().collect()
+        } else {
+            Vec::new()
+        };
+        let caught = self.block(0);
+        let join = self.block(names.len() + 1);
+        self.traps.push((outer_scope_depth, caught));
+
+        let token = match kind {
+            Intrinsic::SysArenaFixed => {
+                // 160 bytes stack-resident `SysArenaHeader` + `ArenaChunk` + `ArenaScopeFrame` (0 malloc).
+                let state_buf = self.instruction(Instruction::StackSretBuf(160));
+                self.runtime(RuntimeOp::ArenaFixedEnter, vec![state_buf, arg0_reg])
+            }
+            Intrinsic::SysArenaFrame => self.runtime(RuntimeOp::ArenaScopeEnter, vec![arg0_reg]),
+            Intrinsic::SysArenaScoped => self.runtime(RuntimeOp::ArenaScopedEnter, vec![arg0_reg]),
+            _ => unreachable!(),
+        };
         self.scopes.push(super::ScopeAction::ExitArena(token));
         self.arena_depth += 1;
+
+        let result = if let TirExpr::Closure { params, body } = &self.tir().expr(action_expr).kind
+            && params.is_empty()
+        {
+            let body = *body;
+            let body_scope_depth = self.scopes.len();
+            let end = self.block(names.len() + 1);
+            let old_inline_return =
+                self.inline_return
+                    .replace((end, body_scope_depth, names.clone()));
+            let body_res = self.expr(body);
+            self.inline_return = old_inline_return;
+            let body_val = body_res?;
+            if self.current.is_some() {
+                self.unwind_scopes_to(body_scope_depth);
+                self.join_with(end, &names, body_val);
+            }
+            self.current = Some(end);
+            for (id, param) in names
+                .iter()
+                .copied()
+                .zip(self.params(end).into_iter().skip(1))
+            {
+                self.locals.insert(id, param);
+            }
+            self.params(end)
+                .first()
+                .copied()
+                .ok_or_else(|| self.unsupported(span, "arena boundary result"))?
+        } else {
+            let closure = self.expr(action_expr)?;
+            self.invoke_closure(closure, Vec::new())
+        };
+
+        self.arena_depth -= 1;
+        let _ = self.scopes.pop();
+        let _ = self.traps.pop();
+
+        // Normal exit: copy flat composite out of the exiting arena onto the caller's stack frame
+        // when returning from an outermost arena in `AllocMode::Stack` (`@no(gc)`/`@no(alloc)`).
+        let ok_sret_bytes = if self.use_stack_flat() {
+            self.global
+                .typed
+                .types
+                .get(&span)
+                .and_then(|ty| {
+                    let concrete = self.concrete(ty);
+                    concrete
+                        .as_result(&self.global.typed.hir)
+                        .and_then(|(ok_ty, _)| self.global.typed.flat_sret_bytes(ok_ty))
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let to_exit = if ok_sret_bytes > 0 {
+            let sret_buf = self.instruction(Instruction::StackSretBuf(ok_sret_bytes as u32));
+            self.runtime(RuntimeOp::SretCopy, vec![sret_buf, result])
+        } else {
+            result
+        };
+        let evacuated = self.runtime(RuntimeOp::ArenaScopeExit, vec![token, to_exit]);
+        let ok = self.tag_in("Ok", vec![evacuated], self.arena_depth > 0);
+        if is_inline_closure {
+            self.join_with(join, &names, ok);
+        } else {
+            self.terminate(Terminator::Jump(join, vec![ok]));
+        }
+
+        // Unwind catch block: distinguish `UNWIND_OOM` from real panics/aborts.
+        self.current = Some(caught);
+        self.locals = saved_locals;
+        let is_oom = self.runtime(RuntimeOp::ArenaTakeOom, Vec::new());
+        let oom_block = self.block(0);
+        let rethrow_block = self.block(0);
+        self.terminate(Terminator::Branch {
+            condition: is_oom,
+            yes: oom_block,
+            no: rethrow_block,
+        });
+
+        self.current = Some(oom_block);
+        let oom_tag = self.tag("OutOfMemory", Vec::new());
+        let err_res = self.tag_in("Err", vec![oom_tag], self.arena_depth > 0);
+        if is_inline_closure {
+            self.join_with(join, &names, err_res);
+        } else {
+            self.terminate(Terminator::Jump(join, vec![err_res]));
+        }
+
+        self.current = Some(rethrow_block);
+        let outer_unwind = self.unwind_pad();
+        self.terminate(Terminator::Jump(outer_unwind, Vec::new()));
+
+        self.current = Some(join);
+        if is_inline_closure {
+            for (id, param) in names
+                .iter()
+                .copied()
+                .zip(self.params(join).into_iter().skip(1))
+            {
+                self.locals.insert(id, param);
+            }
+        }
+        self.params(join)
+            .first()
+            .copied()
+            .ok_or_else(|| self.unsupported(span, "arena boundary result"))
+    }
+
+    fn lower_arena_in_region(
+        &mut self,
+        token_expr: TirExprId,
+        action_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let token_reg = self.expr(token_expr)?;
+        let saved_prev = self.runtime(RuntimeOp::ArenaInRegionEnter, vec![token_reg]);
+        self.scopes
+            .push(super::ScopeAction::RestoreArena(saved_prev));
         let result = if let TirExpr::Closure { params, body } = &self.tir().expr(action_expr).kind
             && params.is_empty()
         {
@@ -427,14 +635,14 @@ impl Builder<'_, '_> {
             self.params(end)
                 .first()
                 .copied()
-                .ok_or_else(|| self.unsupported(span, "arena scope result"))?
+                .ok_or_else(|| self.unsupported(span, "arena in_region result"))?
         } else {
             let closure = self.expr(action_expr)?;
             self.invoke_closure(closure, Vec::new())
         };
-        self.arena_depth -= 1;
         let _ = self.scopes.pop();
-        Ok(self.runtime(RuntimeOp::ArenaScopeExit, vec![token, result]))
+        self.runtime(RuntimeOp::ArenaInRegionExit, vec![saved_prev]);
+        Ok(result)
     }
 
     fn absorb(&mut self, action: TirExprId, span: Span) -> Result<Register> {

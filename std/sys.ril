@@ -54,6 +54,10 @@ pub meta let STDERR_FD: int = 2
 -- Release with `Sys::Arena::free` (typically via `defer Sys::Arena::free(arena)`).
 pub linear type Region(pkg I64)
 
+-- Non-escaping lexical region token captured by `Sys::Arena::current` for
+-- dual-arena allocation switching via `Sys::Arena::in_region`.
+pub type RegionToken(pkg I64)
+
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
 pub fn exit(code |> I32) @io @no(gc, panic) -> never
 
@@ -462,13 +466,11 @@ pub sub Layout {
     }
 }
 
--- Manual non-GC bump arena operations.
+-- Manual non-GC bump arena boundaries and dual-region switching.
 pub sub Arena {
-    use std/core::(Err, I64, Nat, Ok, Positive)
-    use std/meta
+    use std/core::(Err, I64, MutByteSeq, Nat, Ok, Positive)
 
     fn raw_new(size: int) -> |> I64
-    fn raw_reset(handle |> I64) -> ()
     fn raw_used(handle |> I64) -> |> Nat
     fn raw_cap(handle |> I64) -> |> Nat
     fn raw_free(handle |> I64) -> ()
@@ -494,11 +496,6 @@ pub sub Arena {
         Super::Region::(h)
     }
 
-    -- Resets the bump cursor of `arena` back to `0` in `O(1)`.
-    pub fn reset(mut arena: Super::Region) -> () {
-        raw_reset(arena._)
-    }
-
     -- Returns the number of bytes currently used in `arena`.
     pub fn used(ref arena: Super::Region) -> |> Nat {
         raw_used(arena._)
@@ -515,14 +512,39 @@ pub sub Arena {
         raw_free(h)
     }
 
-    -- Runs `action` with `arena` installed as the active lexical bump allocator.
-    -- Standard `[]T` arrays and flat composites allocated inside `action` bump-allocate
-    -- directly from `arena` without touching the GC heap and are bulk-reclaimed in `O(1)`
-    -- on scope exit or unwind. Supports zero-indent `with Sys::Arena::scope(mut arena)`.
-    pub fn scope<T |> Meta::FlatTarget, @E>(
+    -- Runs `action` with `backing` installed as a fixed-capacity zero-malloc bump arena.
+    -- Exclusively locks `backing`, discharges `gc`/`alloc`/OOM without touching the OS
+    -- allocator, and returns `Err(AllocErr::OutOfMemory)` after LIFO `defer` unwind on OOM.
+    pub fn fixed<B: MutByteSeq, T, @E>(
+        mut backing: B,
+        via action: fn() @E @no(ctl) & -> infer T,
+    ) @E @no(alloc, ctl) -> new !<T, Super::AllocErr>
+
+    -- Runs `action` with `arena` installed as the active reusable bump frame.
+    -- Discharges `gc`/OOM, rewinds `arena` in `O(1)` (freeing overflow chunks) on exit or
+    -- unwind, and returns `Err(AllocErr::OutOfMemory)` on allocation failure.
+    pub fn frame<T, @E>(
         mut arena: Super::Region,
-        via action: fn() @E @no(ctl) & -> T,
-    ) @E @no(ctl) -> T
+        via action: fn() @E @no(ctl) & -> infer T,
+    ) @E @no(gc, ctl) -> new !<T, Super::AllocErr>
+
+    -- Runs `action` inside a freshly allocated temporary bump arena of `capacity` bytes,
+    -- automatically freeing it on exit or unwind and returning `Err(AllocErr::OutOfMemory)`
+    -- on allocation failure.
+    pub fn scoped<T, @E>(
+        capacity |> Nat,
+        via action: fn() @E @no(ctl) & -> infer T,
+    ) @E @no(gc, ctl) -> new !<T, Super::AllocErr>
+
+    -- Captures a non-escaping lexical token representing the currently active allocation
+    -- region (an enclosing `Arena::{fixed, frame, scoped}` or the caller/GC region).
+    pub fn current() @no(alloc, ctl) -> Super::RegionToken
+
+    -- Temporarily switches the active allocation region inside `action` to `token`.
+    pub fn in_region<T, @E>(
+        token: Super::RegionToken,
+        via action: fn() @E @no(ctl) & -> infer T,
+    ) @E @no(ctl) -> infer T
 }
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.

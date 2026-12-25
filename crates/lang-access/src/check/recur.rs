@@ -1774,6 +1774,9 @@ impl Analyzer<'_> {
             ledger.inspect(&source_datum);
         }
         if collect {
+            for root in &mut acc_datum.roots {
+                root.alloc_region = ctx.active_region;
+            }
             if elem_is_linear {
                 acc_datum.clear_linear();
                 ledger.record_linear(&mut acc_datum, span, true);

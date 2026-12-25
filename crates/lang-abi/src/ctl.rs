@@ -15,3 +15,4 @@ pub const UNWIND_PANIC: u8 = 1;
 pub const UNWIND_ABORT: u8 = 2;
 pub const UNWIND_CTL_ABORT: u8 = 3;
 pub const UNWIND_EXIT: u8 = 4;
+pub const UNWIND_OOM: u8 = 5;

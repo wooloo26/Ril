@@ -70,6 +70,7 @@ enum FinishMsg {
         args: Value,
     },
     Exit(i32),
+    Oom,
 }
 
 #[cfg(not(miri))]
@@ -479,6 +480,10 @@ mod native {
                             rt.begin_exit(code);
                             Value::UNIT
                         }
+                        FinishMsg::Oom => {
+                            rt.begin_oom();
+                            Value::UNIT
+                        }
                     };
                 }
                 CoroutineResult::Yield(YieldMsg::Perform {
@@ -590,6 +595,7 @@ mod native {
                     args,
                 },
                 UnwindState::Exit(code) => FinishMsg::Exit(code),
+                UnwindState::Oom => FinishMsg::Oom,
             }
         });
 

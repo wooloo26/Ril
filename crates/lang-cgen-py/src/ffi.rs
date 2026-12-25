@@ -137,6 +137,9 @@ pub(crate) fn emit_schema_py(schema: &FfiSchema, out: &mut String) {
         FfiSchema::Handle { name } => {
             let _ = write!(out, "{{'kind': 'handle', 'name': {}}}", py_str_lit(name));
         }
+        FfiSchema::OwnedHandle { tag } => {
+            let _ = write!(out, "{{'kind': 'opaque', 'name': {}}}", py_str_lit(tag));
+        }
         FfiSchema::Opaque { name } => {
             let _ = write!(out, "{{'kind': 'opaque', 'name': {}}}", py_str_lit(name));
         }
@@ -300,6 +303,7 @@ pub(crate) fn emit_schema_py(schema: &FfiSchema, out: &mut String) {
             result,
             is_async,
             shared,
+            ..
         } => {
             let _ = write!(
                 out,
@@ -337,9 +341,10 @@ pub(crate) fn schema_to_py_type(schema: &FfiSchema, mode: FfiMode, for_return: b
                 "bytes".to_owned()
             }
         }
-        FfiSchema::Handle { .. } | FfiSchema::Opaque { .. } | FfiSchema::Buffer { .. } => {
-            "object".to_owned()
-        }
+        FfiSchema::Handle { .. }
+        | FfiSchema::OwnedHandle { .. }
+        | FfiSchema::Opaque { .. }
+        | FfiSchema::Buffer { .. } => "object".to_owned(),
         FfiSchema::Option {
             inner,
             flatten_null,
@@ -508,10 +513,11 @@ pub(crate) fn emit_lib_pyi(exports: &[ExportedFn]) -> String {
             .collect();
         let ret_ty = schema_to_py_type(&exp.result, FfiMode::Plain, true);
         let async_kw = if exp.is_async { "async " } else { "" };
+        let export_name = exp.symbol.as_deref().unwrap_or(&exp.name);
         let _ = writeln!(
             pyi,
             "{async_kw}def {}({}) -> {ret_ty}: ...",
-            escape_py_ident(&exp.name),
+            escape_py_ident(export_name),
             params.join(", ")
         );
     }

@@ -157,8 +157,8 @@ fn buffer_elem_header_spec(schema: &FfiSchema) -> (u32, u16) {
 /// Returns `true` when post-call C validation can reject a value of `schema`.
 fn schema_needs_validation(schema: &FfiSchema) -> bool {
     match schema {
-        FfiSchema::Unit | FfiSchema::Bool | FfiSchema::Handle { .. } => false,
-        FfiSchema::Str | FfiSchema::Bytes => true,
+        FfiSchema::Unit | FfiSchema::Handle { .. } => false,
+        FfiSchema::Bool | FfiSchema::OwnedHandle { .. } | FfiSchema::Str | FfiSchema::Bytes => true,
         FfiSchema::Int { min, max, .. } => match (*min, *max) {
             (Some(lo), Some(hi)) => !matches!(
                 (lo, hi),
@@ -168,6 +168,8 @@ fn schema_needs_validation(schema: &FfiSchema) -> bool {
                     | (-32768, 32767)
                     | (0, 4_294_967_295)
                     | (-2_147_483_648, 2_147_483_647)
+                    | (0, 18_446_744_073_709_551_615)
+                    | (-9_223_372_036_854_775_808, 9_223_372_036_854_775_807)
             ),
             _ => true,
         },
@@ -236,6 +238,7 @@ impl CTypeRegistry {
             FfiSchema::Str => "str".to_owned(),
             FfiSchema::Bytes => "bytes".to_owned(),
             FfiSchema::Handle { .. } => "handle".to_owned(),
+            FfiSchema::OwnedHandle { .. } => "owned_handle".to_owned(),
             FfiSchema::Record {
                 name,
                 fields,
@@ -264,8 +267,17 @@ impl CTypeRegistry {
                 is_ffi_fault: true,
                 ..
             } => format!("res_{}", self.type_suffix(ok)?),
-            FfiSchema::Callable { params, result, .. } => {
-                format!("cb_{}", self.callback_tag(params, result)?)
+            FfiSchema::Callable {
+                params,
+                result,
+                zero_capture,
+                ..
+            } => {
+                if *zero_capture {
+                    format!("cfn_{}", self.callback_tag(params, result)?)
+                } else {
+                    format!("cb_{}", self.callback_tag(params, result)?)
+                }
             }
             other => {
                 return Err(Diagnostic::unsupported(format!(
@@ -293,6 +305,7 @@ impl CTypeRegistry {
                 Ok(name)
             }
             FfiSchema::Handle { .. } => Ok("RilFfiHandle".to_owned()),
+            FfiSchema::OwnedHandle { .. } => Ok("RilOwnedHandle".to_owned()),
             FfiSchema::Buffer { elem } | FfiSchema::Array { elem, .. } => {
                 let elem_ty = self.value_c_type(elem)?;
                 let suf = self.type_suffix(elem)?;
@@ -429,21 +442,46 @@ impl CTypeRegistry {
                 self.register_def(name.clone(), def);
                 Ok(name)
             }
-            FfiSchema::Callable { params, result, .. } => {
-                let cb_name = format!("RilCb_{}", self.callback_tag(params, result)?);
-                if !self.defined.contains(&cb_name) {
-                    let ret_ty = self.return_c_type(result)?;
-                    let mut c_params = vec!["void *ctx".to_owned()];
-                    for (m, s) in params {
-                        c_params.push(self.param_c_type(*m, s)?);
+            FfiSchema::Callable {
+                params,
+                result,
+                zero_capture,
+                ..
+            } => {
+                let tag = self.callback_tag(params, result)?;
+                if *zero_capture {
+                    let cfn_name = format!("RilCFn_{tag}");
+                    if !self.defined.contains(&cfn_name) {
+                        let ret_ty = self.return_c_type(result)?;
+                        let mut c_params = Vec::with_capacity(params.len());
+                        for (m, s) in params {
+                            c_params.push(self.param_c_type(*m, s)?);
+                        }
+                        let param_list = if c_params.is_empty() {
+                            "void".to_owned()
+                        } else {
+                            c_params.join(", ")
+                        };
+                        let def = format!("typedef {ret_ty} (*{cfn_name})({param_list});");
+                        self.register_def(cfn_name.clone(), def);
                     }
-                    let def = format!(
-                        "typedef struct {cb_name} {{\n    {ret_ty} (*fn)({});\n    void *ctx;\n}} {cb_name};",
-                        c_params.join(", ")
-                    );
-                    self.register_def(cb_name.clone(), def);
+                    Ok(cfn_name)
+                } else {
+                    let cb_name = format!("RilCb_{tag}");
+                    if !self.defined.contains(&cb_name) {
+                        let ret_ty = self.return_c_type(result)?;
+                        let mut c_params = vec!["void *ctx".to_owned()];
+                        for (m, s) in params {
+                            c_params.push(self.param_c_type(*m, s)?);
+                        }
+                        let def = format!(
+                            "typedef struct {cb_name} {{\n    {ret_ty} (*fn)({});\n    void *ctx;\n}} {cb_name};",
+                            c_params.join(", ")
+                        );
+                        self.register_def(cb_name.clone(), def);
+                    }
+                    Ok(cb_name)
                 }
-                Ok(cb_name)
             }
             other => Err(Diagnostic::unsupported(format!(
                 "type `{other:?}` is not supported across `decl c` FFI"
@@ -527,6 +565,13 @@ typedef struct RilFfiHandle {
     uint32_t slot;
     uint32_t gen;
 } RilFfiHandle;
+#endif
+
+#ifndef RIL_OWNED_HANDLE_DEFINED
+#define RIL_OWNED_HANDLE_DEFINED
+typedef struct RilOwnedHandle {
+    uintptr_t raw;
+} RilOwnedHandle;
 #endif
 
 #ifndef RIL_STR_VIEW_DEFINED
@@ -1359,6 +1404,12 @@ fn emit_validate_c_value(
                 "{indent}if (ril_ffi_handle_get(({expr}), 0u) == NULL) {{ fault.tag = RIL_FAULT_INVALID_HANDLE; fault.host_code = 0; goto {fail_label}; }}"
             );
         }
+        FfiSchema::OwnedHandle { .. } => {
+            let _ = writeln!(
+                out,
+                "{indent}if ((uint64_t)(({expr}).raw) == 0u || (uint64_t)(({expr}).raw) > UINT64_C(0x3FFFFFFFFFFFFFFF)) {{ fault.tag = RIL_FAULT_INVALID_HANDLE; fault.host_code = 0; goto {fail_label}; }}"
+            );
+        }
         FfiSchema::Record { fields, .. } => {
             for f in fields {
                 let fexpr = format!("({expr}).{}", sanitize_ident(&f.name));
@@ -1568,6 +1619,12 @@ fn emit_c_to_ril(
             let _ = writeln!(out, "{indent}    {dst_var} = _hrec_{depth};");
             let _ = writeln!(out, "{indent}}}");
         }
+        FfiSchema::OwnedHandle { .. } => {
+            let _ = writeln!(
+                out,
+                "{indent}{dst_var} = ril_tag_int((int64_t)(uint64_t)({src_expr}).raw);"
+            );
+        }
         FfiSchema::Record {
             shape_id, fields, ..
         } => {
@@ -1774,6 +1831,12 @@ fn emit_ril_to_c(
             );
             let _ = writeln!(out, "{indent}}}");
         }
+        FfiSchema::OwnedHandle { .. } => {
+            let _ = writeln!(
+                out,
+                "{indent}{dst_var}.raw = (uintptr_t)(uint64_t)ril_untag_int({src_expr});"
+            );
+        }
         FfiSchema::Record { fields, .. } => {
             for (fi, f) in fields.iter().enumerate() {
                 let _ = writeln!(out, "{indent}{{");
@@ -1882,8 +1945,20 @@ fn schema_requires_gc_runtime(schema: &FfiSchema) -> bool {
         | FfiSchema::Bytes
         | FfiSchema::Array {
             fixed_len: None, ..
+        } => true,
+        FfiSchema::Callable {
+            params,
+            result,
+            zero_capture,
+            ..
+        } => {
+            if *zero_capture {
+                params.iter().any(|(_, s)| schema_requires_gc_runtime(s))
+                    || schema_requires_gc_runtime(result)
+            } else {
+                true
+            }
         }
-        | FfiSchema::Callable { .. } => true,
         FfiSchema::Array { elem, .. } | FfiSchema::Buffer { elem } => {
             schema_requires_gc_runtime(elem)
         }
@@ -1908,38 +1983,93 @@ fn emit_callback_trampoline(
     param_idx: usize,
     cb_params: &[(FfiMode, FfiSchema)],
     cb_result: &FfiSchema,
+    zero_capture: bool,
+    target: WrapperTarget,
     reg: &mut CTypeRegistry,
     handle_shape: u32,
     out: &mut String,
 ) -> Result<(String, String), Diagnostic> {
-    let ctx_ty = format!("RilCbCtx_{}_{param_idx}", ffn.id.0);
-    let tramp_fn = format!("ril_cb_tramp_{}_{param_idx}", ffn.id.0);
     let ret_c = reg.return_c_type(cb_result)?;
-    let _ = writeln!(
-        out,
-        "typedef struct {ctx_ty} {{ void *rt; uint64_t clo; }} {ctx_ty};"
-    );
-    let _ = write!(out, "static {ret_c} {tramp_fn}(void *_raw_ctx");
-    for (ci, (cm, cs)) in cb_params.iter().enumerate() {
-        let pty = reg.param_c_type(*cm, cs)?;
-        if pty.ends_with('*') {
-            let _ = write!(out, ", {pty}_cb_c_{ci}");
+    let is_c_target = matches!(target, WrapperTarget::CTarget);
+    let rt_ptr_ty = if is_c_target {
+        "RilNogcRuntime *"
+    } else {
+        "void *"
+    };
+    let sys_buf_ty = if is_c_target {
+        "RilSysBufHeader"
+    } else {
+        "RilThunkSysBufHeader"
+    };
+    let memset_fn = if is_c_target { "ril_memset" } else { "memset" };
+
+    let (ctx_ty, tramp_fn) = if zero_capture {
+        let slot_prefix = format!("ril_cfn_{}_{param_idx}", ffn.id.0);
+        let tramp = format!("ril_cfn_tramp_{}_{param_idx}", ffn.id.0);
+        let _ = writeln!(out, "#ifdef RIL_FREESTANDING");
+        let _ = writeln!(out, "static uint64_t {slot_prefix}_addr = 0u;");
+        let _ = writeln!(out, "static {rt_ptr_ty}{slot_prefix}_rt = NULL;");
+        let _ = writeln!(out, "#else");
+        let _ = writeln!(
+            out,
+            "static _Thread_local uint64_t {slot_prefix}_addr = 0u;"
+        );
+        let _ = writeln!(
+            out,
+            "static _Thread_local {rt_ptr_ty}{slot_prefix}_rt = NULL;"
+        );
+        let _ = writeln!(out, "#endif");
+        let _ = write!(out, "static {ret_c} {tramp}(");
+        if cb_params.is_empty() {
+            let _ = write!(out, "void");
         } else {
-            let _ = write!(out, ", {pty} _cb_c_{ci}");
+            for (ci, (cm, cs)) in cb_params.iter().enumerate() {
+                if ci > 0 {
+                    let _ = write!(out, ", ");
+                }
+                let pty = reg.param_c_type(*cm, cs)?;
+                if pty.ends_with('*') {
+                    let _ = write!(out, "{pty}_cb_c_{ci}");
+                } else {
+                    let _ = write!(out, "{pty} _cb_c_{ci}");
+                }
+            }
         }
-    }
-    let _ = writeln!(out, ") {{");
-    let _ = writeln!(out, "    {ctx_ty} *_ctx = ({ctx_ty} *)_raw_ctx;");
-    let _ = writeln!(out, "    void *rt = _ctx->rt;");
-    let _ = writeln!(
-        out,
-        "    uint64_t _fn_addr = lrt_closure_address(rt, _ctx->clo, {}u);",
-        cb_params.len()
-    );
-    let _ = writeln!(
-        out,
-        "    uint64_t _fn_env = lrt_closure_environment(rt, _ctx->clo);"
-    );
+        let _ = writeln!(out, ") {{");
+        let _ = writeln!(out, "    {rt_ptr_ty}rt = {slot_prefix}_rt;");
+        let _ = writeln!(out, "    uint64_t _fn_addr = {slot_prefix}_addr;");
+        let _ = writeln!(out, "    uint64_t _fn_env = RIL_TAG_UNIT;");
+        (slot_prefix, tramp)
+    } else {
+        let ctx = format!("RilCbCtx_{}_{param_idx}", ffn.id.0);
+        let tramp = format!("ril_cb_tramp_{}_{param_idx}", ffn.id.0);
+        let _ = writeln!(
+            out,
+            "typedef struct {ctx} {{ {rt_ptr_ty}rt; uint64_t clo; }} {ctx};"
+        );
+        let _ = write!(out, "static {ret_c} {tramp}(void *_raw_ctx");
+        for (ci, (cm, cs)) in cb_params.iter().enumerate() {
+            let pty = reg.param_c_type(*cm, cs)?;
+            if pty.ends_with('*') {
+                let _ = write!(out, ", {pty}_cb_c_{ci}");
+            } else {
+                let _ = write!(out, ", {pty} _cb_c_{ci}");
+            }
+        }
+        let _ = writeln!(out, ") {{");
+        let _ = writeln!(out, "    {ctx} *_ctx = ({ctx} *)_raw_ctx;");
+        let _ = writeln!(out, "    {rt_ptr_ty}rt = _ctx->rt;");
+        let _ = writeln!(
+            out,
+            "    uint64_t _fn_addr = lrt_closure_address(rt, _ctx->clo, {}u);",
+            cb_params.len()
+        );
+        let _ = writeln!(
+            out,
+            "    uint64_t _fn_env = lrt_closure_environment(rt, _ctx->clo);"
+        );
+        (ctx, tramp)
+    };
 
     let mut ril_arg_names = Vec::with_capacity(cb_params.len());
     for (ci, (cm, cs)) in cb_params.iter().enumerate() {
@@ -1950,9 +2080,53 @@ fn emit_callback_trampoline(
                 let (elem_size, elem_kind) = buffer_elem_header_spec(elem);
                 let _ = writeln!(
                     out,
-                    "    _Alignas(8) RilThunkSysBufHeader _ext_hdr_{ci} = {{ (uint8_t *)(void *)_cb_c_{ci}.ptr, _cb_c_{ci}.len, {elem_size}u, {elem_kind}u, 1u }};"
+                    "    _Alignas(8) {sys_buf_ty} _ext_hdr_{ci} = {{ (uint8_t *)(void *)_cb_c_{ci}.ptr, _cb_c_{ci}.len, {elem_size}u, {elem_kind}u, 1u }};"
                 );
                 let _ = writeln!(out, "    uint64_t {rv} = ril_encode_ptr(&_ext_hdr_{ci});");
+            }
+            FfiSchema::Record {
+                shape_id, fields, ..
+            } if is_c_target && zero_capture => {
+                // Stack-allocate record directly on the trampoline frame (zero GC/arena).
+                let k = fields.len().max(1);
+                let rec_var = format!("_cb_srec_{ci}");
+                let src_base = if matches!(cm, FfiMode::Ref | FfiMode::Mut) {
+                    format!("(*_cb_c_{ci})")
+                } else {
+                    format!("_cb_c_{ci}")
+                };
+                let _ = writeln!(
+                    out,
+                    "    struct {{ _Alignas(8) RilSeqHeader hdr; uint64_t fields[{k}]; }} {rec_var};"
+                );
+                let _ = writeln!(out, "    ril_memset(&{rec_var}, 0, sizeof({rec_var}));");
+                let _ = writeln!(out, "    {rec_var}.hdr.header.kind = RIL_KIND_RECORD;");
+                let _ = writeln!(out, "    {rec_var}.hdr.header.flags = RIL_FLAG_NON_GC;");
+                let _ = writeln!(out, "    {rec_var}.hdr.header.aux = {shape_id}u;");
+                let _ = writeln!(out, "    {rec_var}.hdr.len = {}u;", fields.len());
+                for (fi, f) in fields.iter().enumerate() {
+                    let fname = sanitize_ident(&f.name);
+                    let fexpr = format!("{src_base}.{fname}");
+                    if matches!(f.schema, FfiSchema::F64 { .. }) {
+                        let _ = writeln!(
+                            out,
+                            "    {rec_var}.fields[{}] = ril_f64_to_u64({fexpr});",
+                            f.ril_slot
+                        );
+                    } else {
+                        emit_c_to_ril(
+                            program,
+                            &f.schema,
+                            &fexpr,
+                            &format!("{rec_var}.fields[{}]", f.ril_slot),
+                            handle_shape,
+                            "    ",
+                            ci * 10 + fi + 1,
+                            out,
+                        )?;
+                    }
+                }
+                let _ = writeln!(out, "    uint64_t {rv} = (uint64_t)(uintptr_t)&{rec_var};");
             }
             FfiSchema::Record { .. } if matches!(cm, FfiMode::Ref | FfiMode::Mut) => {
                 let _ = writeln!(out, "    uint64_t {rv} = RIL_TAG_UNIT;");
@@ -1984,7 +2158,7 @@ fn emit_callback_trampoline(
         ril_arg_names.push(rv);
     }
 
-    let mut fn_sig_tys = vec!["void *".to_owned(), "uint64_t".to_owned()];
+    let mut fn_sig_tys = vec![rt_ptr_ty.to_owned(), "uint64_t".to_owned()];
     for _ in 0..cb_params.len() {
         fn_sig_tys.push("uint64_t".to_owned());
     }
@@ -2004,7 +2178,7 @@ fn emit_callback_trampoline(
         let _ = writeln!(out, "    (void)_cb_out;");
     } else {
         let _ = writeln!(out, "    {ret_c} _cb_ret;");
-        let _ = writeln!(out, "    memset(&_cb_ret, 0, sizeof(_cb_ret));");
+        let _ = writeln!(out, "    {memset_fn}(&_cb_ret, 0, sizeof(_cb_ret));");
         emit_ril_to_c(cb_result, "_cb_out", "_cb_ret", false, "    ", 300, out)?;
         let _ = writeln!(out, "    return _cb_ret;");
     }
@@ -2041,9 +2215,25 @@ fn emit_one_wrapper(
     // Pre-emit static C callback trampolines for any `Callable` parameters.
     let mut cb_tramps: BTreeMap<usize, (String, String)> = BTreeMap::new();
     for (i, p) in ffn.params.iter().enumerate() {
-        if let FfiSchema::Callable { params, result, .. } = &p.schema {
-            let pair =
-                emit_callback_trampoline(program, ffn, i, params, result, reg, handle_shape, out)?;
+        if let FfiSchema::Callable {
+            params,
+            result,
+            zero_capture,
+            ..
+        } = &p.schema
+        {
+            let pair = emit_callback_trampoline(
+                program,
+                ffn,
+                i,
+                params,
+                result,
+                *zero_capture,
+                target,
+                reg,
+                handle_shape,
+                out,
+            )?;
             cb_tramps.insert(i, pair);
         }
     }
@@ -2614,17 +2804,37 @@ fn emit_one_wrapper(
                     }
                 }
             }
-            FfiSchema::Callable { .. } => {
+            FfiSchema::Callable { zero_capture, .. } => {
                 let cb_ty = reg.value_c_type(&p.schema)?;
-                let (ctx_ty, tramp_fn) = cb_tramps
+                let (ctx_or_slot, tramp_fn) = cb_tramps
                     .get(&i)
                     .ok_or_else(|| Diagnostic::unsupported("missing callback trampoline"))?;
-                let _ = writeln!(out, "    {ctx_ty} _cb_ctx_{i} = {{ rt, {arg_expr} }};");
-                let _ = writeln!(
-                    out,
-                    "    {cb_ty} _c_arg_{i} = {{ {tramp_fn}, &_cb_ctx_{i} }};"
-                );
-                call_args.push(format!("_c_arg_{i}"));
+                if *zero_capture {
+                    let rt_ptr_ty = match target {
+                        WrapperTarget::CTarget => "RilNogcRuntime *",
+                        WrapperTarget::NativeThunk { .. } => "void *",
+                    };
+                    let _ = writeln!(out, "    uint64_t _prev_cfn_addr_{i} = {ctx_or_slot}_addr;");
+                    let _ = writeln!(out, "    {rt_ptr_ty}_prev_cfn_rt_{i} = {ctx_or_slot}_rt;");
+                    let _ = writeln!(out, "    {ctx_or_slot}_addr = {arg_expr};");
+                    let _ = writeln!(out, "    {ctx_or_slot}_rt = rt;");
+                    let _ = writeln!(out, "    {cb_ty} _c_arg_{i} = {tramp_fn};");
+                    call_args.push(format!("_c_arg_{i}"));
+                    cleanups.push(TransactionalCleanup {
+                        validate_code: String::new(),
+                        commit_code: String::new(),
+                        free_code: format!(
+                            "    {ctx_or_slot}_addr = _prev_cfn_addr_{i};\n    {ctx_or_slot}_rt = _prev_cfn_rt_{i};\n"
+                        ),
+                    });
+                } else {
+                    let _ = writeln!(out, "    {ctx_or_slot} _cb_ctx_{i} = {{ rt, {arg_expr} }};");
+                    let _ = writeln!(
+                        out,
+                        "    {cb_ty} _c_arg_{i} = {{ {tramp_fn}, &_cb_ctx_{i} }};"
+                    );
+                    call_args.push(format!("_c_arg_{i}"));
+                }
             }
             FfiSchema::Record { fields, .. } => {
                 let rec_ty = reg.value_c_type(&p.schema)?;

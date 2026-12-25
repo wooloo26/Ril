@@ -347,17 +347,32 @@ impl Analyzer<'_> {
             if param.mode == Mode::New {
                 ctx.new_formals.insert(span);
             }
-            let mut value =
-                if self.program.is_value(&param.ty) && !self.program.is_must_consume(&param.ty) {
-                    Datum::default()
+            let is_region_token = matches!(
+                param.ty.erased_base(),
+                Ty::Adt(adt) if self.program.hir.is_sys_region_token(adt.definition)
+            );
+            let mut value = if self.program.is_value(&param.ty)
+                && !self.program.is_must_consume(&param.ty)
+                && !is_region_token
+            {
+                Datum::default()
+            } else {
+                let alloc_reg = if is_region_token {
+                    AllocRegion::StaticOrGc
                 } else {
-                    let mut datum =
-                        Datum::source(span, Access::from_mode(param.mode), param.mode == Mode::New);
-                    if param.mode == Mode::New {
-                        datum.requires_new = false;
-                    }
-                    datum
+                    AllocRegion::CallerAlloc
                 };
+                let mut datum = Datum::source_in(
+                    span,
+                    Access::from_mode(param.mode),
+                    param.mode == Mode::New,
+                    alloc_reg,
+                );
+                if param.mode == Mode::New {
+                    datum.requires_new = false;
+                }
+                datum
+            };
             value.transform(&mut |origin| {
                 origin.dependencies.insert(span.into());
                 origin.enter_formal(ctx.owner, param.mode);
@@ -473,6 +488,23 @@ impl Analyzer<'_> {
             self.check_results(&ledger, &BTreeSet::new());
             self.check_linear(&ledger, &BTreeSet::new());
         }
+        let mut region_to_return_set = BTreeSet::new();
+        let mut returns_caller_alloc = false;
+        for value in &ctx.return_values {
+            for origin in value.origins() {
+                if origin.alloc_region == AllocRegion::CallerAlloc {
+                    returns_caller_alloc = true;
+                }
+                if let Some(formal) = ctx
+                    .formals
+                    .iter()
+                    .position(|param| *param == Some(origin.region.source))
+                {
+                    region_to_return_set.insert(formal);
+                }
+            }
+        }
+        let region_to_return: Vec<usize> = region_to_return_set.into_iter().collect();
         let mut return_sources = BTreeSet::new();
         for value in &ctx.return_values {
             value.visit_origins(&mut Vec::new(), &mut |result_path, origin| {
@@ -587,7 +619,12 @@ impl Analyzer<'_> {
                 .iter()
                 .all(|d| d.is_pure_fresh_return(all_value_params, is_external))
             {
-                ctx.return_values = vec![Datum::source(ctx.owner, root_access, true)];
+                let reg = if returns_caller_alloc {
+                    AllocRegion::CallerAlloc
+                } else {
+                    AllocRegion::StaticOrGc
+                };
+                ctx.return_values = vec![Datum::source_in(ctx.owner, root_access, true, reg)];
             } else if ctx.return_values.len() > 1
                 || ctx.return_values.iter().all(|d| {
                     d.members.is_empty()
@@ -600,6 +637,9 @@ impl Analyzer<'_> {
                 let mut compact = Datum::opaque_new(ctx.owner);
                 for root in &mut compact.roots {
                     root.mode = root_access;
+                    if returns_caller_alloc {
+                        root.alloc_region = AllocRegion::CallerAlloc;
+                    }
                 }
                 ctx.return_values = vec![compact];
             }
@@ -728,6 +768,8 @@ impl Analyzer<'_> {
             via: ctx.via,
             member_axes,
             return_sources: return_sources.into_iter().collect(),
+            region_to_return,
+            returns_caller_alloc,
             returned_new,
             returns: ctx.return_values,
             updates,

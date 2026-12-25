@@ -253,8 +253,12 @@ crate::__define_runtime_functions! {
         Value::UNIT
     }
     fn lrt_panic_take(rt) -> Value {
-        let message = rt.take_panic().unwrap_or_default();
-        rt.gc.alloc(Object::Str(RtStr::new(message)))
+        if let Some(message) = rt.take_panic() {
+            rt.gc.alloc(Object::Str(RtStr::new(message)))
+        } else {
+            // Non-panic unwind (e.g. `UNWIND_OOM` or `UNWIND_EXIT`) stays armed and propagates.
+            Value::UNIT
+        }
     }
     fn lrt_len(rt, value: Value) -> Value {
         let value = if rt.gc.has_drafts == 0 {

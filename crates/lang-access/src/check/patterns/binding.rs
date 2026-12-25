@@ -185,8 +185,12 @@ impl Analyzer<'_> {
         }
         if mode == Mode::Plain {
             if !binding_is_must_consume {
+                let preserves_token = value.token_region.is_some()
+                    || value.origins().any(|o| o.region_token_scope.is_some());
                 if binding_ty.is_some_and(|ty| self.program.is_value(ty)) {
-                    value = Datum::default();
+                    if !preserves_token {
+                        value = Datum::default();
+                    }
                 } else {
                     self.freeze_value(ctx, ledger, &mut value, name.span);
                 }

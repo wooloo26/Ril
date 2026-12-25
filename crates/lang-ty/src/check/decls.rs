@@ -1538,6 +1538,78 @@ impl Checker<'_> {
                     .get(idx)
                     .and_then(|p| p.name.as_ref().map(|n| n.span))
                     .unwrap_or(fun.name.span);
+                let cfn_inner = match self.normalize(&param.ty) {
+                    Ty::Adt(adt) if self.hir.is_ffi_cfn(adt.definition) => {
+                        match adt.arguments.first() {
+                            Some(GenericValue::Type(inner)) => Some(self.normalize(inner)),
+                            _ => Some(Ty::Unknown),
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(inner) = cfn_inner {
+                    if !is_c_decl {
+                        self.error(
+                            Code::E0301,
+                            param_span,
+                            format!("Ffi::Cfn is only supported in `decl c` (found `decl {target_name}`)"),
+                        );
+                        continue;
+                    }
+                    let Ty::Callable(cb) = inner else {
+                        self.error(
+                            Code::E0301,
+                            param_span,
+                            "Ffi::Cfn requires a function type `fn(...) @no(Managed) -> R`",
+                        );
+                        continue;
+                    };
+                    if cb.is_ctl {
+                        self.error(
+                            Code::E0301,
+                            param_span,
+                            "ctl(...) continuations cannot cross a decl FFI boundary",
+                        );
+                    }
+                    if cb.open_state || !cb.state.is_empty() {
+                        self.error(
+                            Code::E0534,
+                            param_span,
+                            "Ffi::Cfn requires a zero-capture function type with an empty state set (no '&up', '&^mut', or '&capture')",
+                        );
+                    }
+                    if cb.open_effects
+                        || cb.direct_open_effects
+                        || !cb.effects.is_empty()
+                        || !cb.effect_vars.is_empty()
+                    {
+                        self.error(
+                            Code::E0616,
+                            param_span,
+                            "Ffi::Cfn function type must have an empty effect set (use '@no(Managed)')",
+                        );
+                    }
+                    if !cb.forbids_behavior(syntax::ForbiddenBehavior::Gc)
+                        || !cb.forbids_behavior(syntax::ForbiddenBehavior::Ctl)
+                        || !cb.forbids_behavior(syntax::ForbiddenBehavior::Panic)
+                    {
+                        self.error(
+                            Code::E0628,
+                            param_span,
+                            "Ffi::Cfn function type must declare '@no(Managed)' (forbidding gc, ctl, and panic)",
+                        );
+                    }
+                    if cb.parameters.iter().any(|p| p.mode == Mode::Shared)
+                        || cb.result_mode == Mode::Shared
+                    {
+                        self.error(
+                            Code::E0401,
+                            param_span,
+                            "Ffi::Cfn function type forbids '^mut' shared modes",
+                        );
+                    }
+                    continue;
+                }
                 if !caps.allows_callables && has_any_callable(&param.ty) {
                     self.error(
                         Code::E0301,
@@ -1652,6 +1724,8 @@ impl Checker<'_> {
                 | (-32768, 32767)
                 | (0, 4_294_967_295)
                 | (-2_147_483_648, 2_147_483_647)
+                | (0, 18_446_744_073_709_551_615)
+                | (-9_223_372_036_854_775_808, 9_223_372_036_854_775_807)
         )
     }
 
@@ -1715,7 +1789,11 @@ impl Checker<'_> {
     fn is_total_c_type(&mut self, env: &Env, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
         let ty = self.normalize(ty);
         match ty {
-            Ty::Unit | Ty::Bool | Ty::F32 | Ty::F64 => true,
+            // Strictly bit-valid C scalars only: `bool` is excluded because C bytes `2..=255`
+            // are not valid Ril booleans; `U62`, sum tags, and refined floats (`Finite`/`NonNaN`)
+            // are likewise excluded and require `!<T, Ffi::Fault>` or transactional rollback.
+            Ty::Unit | Ty::F32 | Ty::F64 => true,
+            Ty::Array(elem) => self.is_total_c_type(env, &elem.ty, seen),
             Ty::Refined(base, refs) => match base.as_ref() {
                 Ty::Int => {
                     if let [
@@ -1749,7 +1827,11 @@ impl Checker<'_> {
                         _ => false,
                     });
                 }
-                if self.hir.is_ffi_handle(adt.definition) {
+                if self.hir.is_ffi_handle(adt.definition)
+                    || self.hir.is_ffi_owned_handle(adt.definition)
+                    || self.hir.is_ffi_cfn(adt.definition)
+                    || self.has_type_invariants(adt.definition)
+                {
                     return false;
                 }
                 if adt.kind == AdtKind::Nominal && seen.insert(adt.definition) {

@@ -1,4 +1,6 @@
-use lang_abi::ctl::{UNWIND_ABORT, UNWIND_CTL_ABORT, UNWIND_EXIT, UNWIND_NONE, UNWIND_PANIC};
+use lang_abi::ctl::{
+    UNWIND_ABORT, UNWIND_CTL_ABORT, UNWIND_EXIT, UNWIND_NONE, UNWIND_OOM, UNWIND_PANIC,
+};
 use lang_abi::layout;
 
 use crate::{
@@ -23,6 +25,7 @@ pub(crate) enum UnwindState {
         args: Value,
     },
     Exit(i32),
+    Oom,
 }
 
 #[derive(Default)]
@@ -136,6 +139,21 @@ impl Runtime {
         self.unwinding = UNWIND_EXIT;
     }
 
+    pub(crate) fn begin_oom(&mut self) {
+        self.unwind_state = UnwindState::Oom;
+        self.unwinding = UNWIND_OOM;
+    }
+
+    pub(crate) fn take_oom(&mut self) -> bool {
+        if self.unwinding == UNWIND_OOM || matches!(self.unwind_state, UnwindState::Oom) {
+            self.unwinding = UNWIND_NONE;
+            self.unwind_state = UnwindState::None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn raise(&mut self, message: impl Into<String>) {
         if matches!(self.unwind_state, UnwindState::Panic(_))
             || self
@@ -244,6 +262,10 @@ impl Runtime {
                 UnwindState::Exit(code) => {
                     self.unwind_state = UnwindState::Exit(code);
                     self.unwinding = UNWIND_EXIT;
+                }
+                UnwindState::Oom => {
+                    self.unwind_state = UnwindState::Oom;
+                    self.unwinding = UNWIND_OOM;
                 }
             }
         }

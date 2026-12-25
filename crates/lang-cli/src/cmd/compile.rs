@@ -153,9 +153,10 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             package.triple = Some(triple.clone());
         }
         package.target.validate_no(package.no)?;
-        if unit == Unit::Cdylib && !package.target.is_c() {
+        if unit == Unit::Cdylib && !package.target.is_c() && package.target != CompileTarget::Native
+        {
             return Err(
-                "`--unit cdylib` emits a zero-GC C11 ABI shared library; use `--target c` (or omit `--target`). For JS/Python hot-reloadable modules, use `--unit lib` with `ril check --emit-interface`."
+                "`--unit cdylib` emits a C11 ABI shared library; use `--target c` or `--target native`. For JS/Python modules, use `--unit lib` with `ril check --emit-interface`."
                     .into(),
             );
         }
@@ -420,6 +421,57 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                     t0.elapsed().as_secs_f64() * 1000.0,
                     package.target.as_str(),
                 );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        if package.unit.is_library() && !args.emit_obj {
+            if args.no_emit {
+                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                if !checked.result.diagnostics.is_empty() {
+                    return render_compile_errors(
+                        &checked.result.diagnostics,
+                        &compiler,
+                        &package,
+                        MessageFormat::Human,
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let out_dir = args
+                .out_dir
+                .clone()
+                .or_else(|| {
+                    args.output
+                        .as_ref()
+                        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                        .filter(|p| !p.as_os_str().is_empty())
+                })
+                .unwrap_or_else(|| PathBuf::from("dist"));
+            let module_stem = args
+                .output
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .or_else(|| args.path.file_stem().and_then(|s| s.to_str()))
+                .unwrap_or("main")
+                .to_owned();
+            if let Some(ref out_p) = args.output
+                && same_file(&args.path, out_p)
+            {
+                return Err("output would overwrite the source file".into());
+            }
+            let is_opt = args.release || !matches!(opt_level, lang_driver::OptLevel::None);
+            if let Err(diags) = compiler.compile_native_library(
+                &package,
+                &out_dir,
+                args.output.as_deref(),
+                &module_stem,
+                &args.link,
+                args.cc.as_deref(),
+                is_opt,
+            ) {
+                return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
             }
             return Ok(ExitCode::SUCCESS);
         }

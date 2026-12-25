@@ -15,15 +15,16 @@ use core::{alloc::Layout, ffi::c_void};
 use os::{alloc, dealloc, realloc_mem};
 
 #[cfg(feature = "c-abi")]
+use lang_abi::ctl::{UNWIND_NONE, UNWIND_OOM};
+#[cfg(feature = "c-abi")]
 use lang_abi::heap::{
     PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U16, PACKED_U32, PACKED_U64,
-    packed_elem_size,
 };
 use lang_abi::{
     heap::{
         FLAG_ARENA, FLAG_HAS_NESTED_PTRS, FLAG_NON_GC, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY,
         KIND_PACKED_ARRAY, KIND_RECORD, KIND_STATIC_BYTES, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
-        KIND_TUPLE, PACKED_U8,
+        KIND_TUPLE, PACKED_U8, packed_elem_size,
     },
     value::{
         SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS,
@@ -38,7 +39,7 @@ use lang_abi::{
 #[repr(C)]
 pub struct NogcRuntime {
     pub unwinding: u8,
-    pub _pad0: [u8; 7],
+    pub saved_unwind: [u8; 7],
     pub top_frame: usize,
     pub has_drafts: u8,
     pub _pad1: [u8; 7],
@@ -53,7 +54,7 @@ impl Default for NogcRuntime {
     fn default() -> Self {
         Self {
             unwinding: 0,
-            _pad0: [0; 7],
+            saved_unwind: [0; 7],
             top_frame: 0,
             has_drafts: 0,
             _pad1: [0; 7],
@@ -97,22 +98,26 @@ const _: () = {
     assert!(core::mem::offset_of!(SysBufHeader, flags) == layout::SYS_BUF_FLAGS_OFF);
 };
 
-#[repr(C)]
+#[repr(C, align(8))]
 struct ArenaChunk {
     prev: *mut ArenaChunk,
     ptr: *mut u8,
     cap: usize,
     pos: usize,
+    is_static: u8,
+    _pad: [u8; 7],
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 pub struct SysArenaHeader {
     cur: *mut ArenaChunk,
     prev_used: usize,
     total_cap: usize,
+    is_fixed: u8,
+    _pad: [u8; 7],
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 struct ArenaScopeFrame {
     prev_active_arena: usize,
     arena_hdr: *mut SysArenaHeader,
@@ -120,7 +125,20 @@ struct ArenaScopeFrame {
     saved_pos: usize,
     saved_prev_used: usize,
     saved_total_cap: usize,
+    free_on_abort: u8,
+    _pad: [u8; 7],
 }
+
+#[repr(C, align(8))]
+struct ArenaFixedState {
+    header: SysArenaHeader,
+    chunk: ArenaChunk,
+    frame: ArenaScopeFrame,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<ArenaFixedState>() <= 160);
+};
 
 #[repr(C, align(8))]
 struct NogcHeader {
@@ -1015,6 +1033,8 @@ unsafe fn alloc_arena_chunk(cap: usize, prev: *mut ArenaChunk) -> *mut ArenaChun
             ptr,
             cap,
             pos: 0,
+            is_static: 0,
+            _pad: [0; 7],
         });
     }
     chunk_ptr
@@ -1028,9 +1048,12 @@ unsafe fn free_arena_chunk(chunk_ptr: *mut ArenaChunk) {
     if chunk_ptr.is_null() {
         return;
     }
-    // SAFETY: `chunk_ptr` was allocated by `alloc_arena_chunk`.
+    // SAFETY: `chunk_ptr` was allocated by `alloc_arena_chunk` when `is_static == 0`.
     unsafe {
         let chunk = chunk_ptr.read();
+        if chunk.is_static != 0 {
+            return;
+        }
         if let Ok(data_layout) = Layout::from_size_align(chunk.cap, 8)
             && !chunk.ptr.is_null()
         {
@@ -1042,9 +1065,10 @@ unsafe fn free_arena_chunk(chunk_ptr: *mut ArenaChunk) {
 
 /// # Safety
 /// `hdr` must be null or point to a live `SysArenaHeader` exclusively owned by the current thread.
+/// Returns `null_mut()` on OOM (fixed-capacity exhaustion or OS allocator failure).
 #[allow(
     unsafe_code,
-    reason = "bump-allocates aligned bytes from a live SysArenaHeader, chaining an overflow chunk if full"
+    reason = "bump-allocates aligned bytes from a live SysArenaHeader, returning null on OOM"
 )]
 pub unsafe fn arena_alloc_aligned(hdr: *mut SysArenaHeader, size: usize, align: usize) -> *mut u8 {
     if hdr.is_null() || size == 0 {
@@ -1054,17 +1078,27 @@ pub unsafe fn arena_alloc_aligned(hdr: *mut SysArenaHeader, size: usize, align: 
     // SAFETY: `hdr` is a live `SysArenaHeader` with a non-null `cur` chunk.
     unsafe {
         let h = &mut *hdr;
+        if h.cur.is_null() {
+            return core::ptr::null_mut();
+        }
         let cur = &mut *h.cur;
         let mask = align - 1;
-        let aligned = (cur.pos.saturating_add(mask)) & !mask;
-        if aligned.saturating_add(size) <= cur.cap {
-            cur.pos = aligned + size;
+        let Some(aligned) = cur.pos.checked_add(mask).map(|v| v & !mask) else {
+            return core::ptr::null_mut();
+        };
+        if let Some(end) = aligned.checked_add(size)
+            && end <= cur.cap
+        {
+            cur.pos = end;
             return cur.ptr.add(aligned);
+        }
+        if h.is_fixed != 0 {
+            return core::ptr::null_mut();
         }
         let next_cap = cur.cap.saturating_mul(2).max(size.saturating_add(align));
         let new_chunk = alloc_arena_chunk(next_cap, h.cur);
         if new_chunk.is_null() {
-            os::os_exit(12);
+            return core::ptr::null_mut();
         }
         h.prev_used = h.prev_used.saturating_add(cur.pos);
         h.total_cap = h.total_cap.saturating_add((*new_chunk).cap);
@@ -1105,34 +1139,11 @@ pub fn sys_arena_new(cap_val: u64) -> u64 {
             cur: base_chunk,
             prev_used: 0,
             total_cap: actual_cap,
+            is_fixed: 0,
+            _pad: [0; 7],
         });
     }
     encode_handle(hdr_ptr)
-}
-
-#[allow(
-    unsafe_code,
-    reason = "resets bump cursor of exclusively borrowed Sys::Arena and frees overflow chunks"
-)]
-pub fn sys_arena_reset(handle: u64) -> u64 {
-    let hdr_ptr = decode_handle::<SysArenaHeader>(handle);
-    if !hdr_ptr.is_null() {
-        // SAFETY: `hdr_ptr` is a live exclusively borrowed `SysArenaHeader`.
-        unsafe {
-            let h = &mut *hdr_ptr;
-            while !h.cur.is_null() && !(*h.cur).prev.is_null() {
-                let overflow = h.cur;
-                h.cur = (*overflow).prev;
-                free_arena_chunk(overflow);
-            }
-            if !h.cur.is_null() {
-                (*h.cur).pos = 0;
-                h.prev_used = 0;
-                h.total_cap = (*h.cur).cap;
-            }
-        }
-    }
-    TAG_UNIT
 }
 
 #[allow(unsafe_code, reason = "reads bump cursor of borrowed Sys::Arena")]
@@ -1184,7 +1195,125 @@ pub fn sys_arena_free(handle: u64) -> u64 {
     TAG_UNIT
 }
 
-/// Enters a lexical `Sys::Arena::scope(mut arena)` saving the previous active arena & bump mark.
+/// Extracts raw mutable byte slice `(ptr, len)` from a `MutByteSeq` (`Buffer<U8>`, `[N]U8`, `[]U8`).
+///
+/// # Safety
+/// `backing` must be a valid live Ril `MutByteSeq` value exclusively borrowed via `mut`.
+#[allow(
+    unsafe_code,
+    reason = "extracts raw backing byte slice for Arena::fixed"
+)]
+unsafe fn extract_mut_byte_slice(backing: u64) -> (*mut u8, usize) {
+    if (backing & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(backing);
+        if hdr_ptr.is_null() {
+            return (core::ptr::null_mut(), 0);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &*hdr_ptr };
+        if hdr.elem_size == 1 && !hdr.ptr.is_null() {
+            return (hdr.ptr, hdr.len);
+        }
+        return (core::ptr::null_mut(), 0);
+    }
+    if backing == 0 || (backing & 7) != 0 {
+        return (core::ptr::null_mut(), 0);
+    }
+    // SAFETY: `backing` is an 8-byte aligned non-null object pointer with `NogcHeader`.
+    let hdr = unsafe { &*(backing as *const NogcHeader) };
+    match hdr.kind {
+        KIND_PACKED_ARRAY if hdr.aux == PACKED_U8 => {
+            // SAFETY: `KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
+            let vec = unsafe { &*(backing as *const NogcRawVec<u8>) };
+            if vec.len == 0 || vec.ptr.is_null() {
+                (core::ptr::null_mut(), 0)
+            } else {
+                (vec.ptr, vec.len)
+            }
+        }
+        KIND_ARRAY => {
+            // SAFETY: `KIND_ARRAY` guarantees `NogcRawVec<u64>`.
+            let vec = unsafe { &*(backing as *const NogcRawVec<u64>) };
+            if vec.len == 0 || vec.ptr.is_null() {
+                (core::ptr::null_mut(), 0)
+            } else {
+                (vec.ptr.cast::<u8>(), vec.len.saturating_mul(8))
+            }
+        }
+        _ => (core::ptr::null_mut(), 0),
+    }
+}
+
+/// Enters a zero-malloc `Arena::fixed(mut backing)` using a stack-resident `ArenaFixedState`.
+///
+/// # Safety
+/// `active_arena_slot` must point to the runtime's `active_arena` field and `state_buf` must
+/// point to an 8-byte aligned stack slot of at least `size_of::<ArenaFixedState>()` bytes.
+#[allow(
+    unsafe_code,
+    reason = "initializes stack-resident fixed bump arena over caller MutByteSeq backing"
+)]
+pub unsafe fn arena_fixed_enter(
+    active_arena_slot: *mut usize,
+    state_buf: u64,
+    backing: u64,
+) -> u64 {
+    if active_arena_slot.is_null() || state_buf == 0 || (state_buf & 7) != 0 {
+        return 0;
+    }
+    // SAFETY: `backing` is exclusively borrowed via `mut` for the duration of `Arena::fixed`.
+    let (raw_ptr, raw_len) = unsafe { extract_mut_byte_slice(backing) };
+    let (aligned_ptr, usable) = if raw_ptr.is_null() || raw_len == 0 {
+        (core::ptr::null_mut(), 0)
+    } else {
+        let addr = raw_ptr as usize;
+        let aligned = (addr.saturating_add(7)) & !7usize;
+        let skew = aligned.saturating_sub(addr);
+        if raw_len > skew {
+            (aligned as *mut u8, raw_len - skew)
+        } else {
+            (core::ptr::null_mut(), 0)
+        }
+    };
+    // SAFETY: `state_buf` is an 8-byte aligned stack slot sized >= `size_of::<ArenaFixedState>()`.
+    unsafe {
+        let st = state_buf as *mut ArenaFixedState;
+        let prev_active_arena = *active_arena_slot;
+        let chunk_ptr = &raw mut (*st).chunk;
+        let hdr_ptr = &raw mut (*st).header;
+        let frame_ptr = &raw mut (*st).frame;
+        chunk_ptr.write(ArenaChunk {
+            prev: core::ptr::null_mut(),
+            ptr: aligned_ptr,
+            cap: usable,
+            pos: 0,
+            is_static: 1,
+            _pad: [0; 7],
+        });
+        hdr_ptr.write(SysArenaHeader {
+            cur: chunk_ptr,
+            prev_used: 0,
+            total_cap: usable,
+            is_fixed: 1,
+            _pad: [0; 7],
+        });
+        frame_ptr.write(ArenaScopeFrame {
+            prev_active_arena,
+            arena_hdr: hdr_ptr,
+            saved_cur: chunk_ptr,
+            saved_pos: 0,
+            saved_prev_used: 0,
+            saved_total_cap: usable,
+            free_on_abort: 0,
+            _pad: [0; 7],
+        });
+        *active_arena_slot = hdr_ptr as usize;
+        encode_handle(frame_ptr)
+    }
+}
+
+/// Enters a lexical `Arena::frame(mut arena)` saving the previous active arena & bump mark.
+/// Returns `0` on OOM.
 ///
 /// # Safety
 /// `active_arena_slot` must point to the live `active_arena` field of the current runtime.
@@ -1193,6 +1322,41 @@ pub fn sys_arena_free(handle: u64) -> u64 {
     reason = "installs active arena pointer and records bump-allocator mark"
 )]
 pub unsafe fn arena_scope_enter(active_arena_slot: *mut usize, arena_handle: u64) -> u64 {
+    // SAFETY: forwards to `arena_scope_enter_ex`.
+    unsafe { arena_scope_enter_ex(active_arena_slot, arena_handle, 0) }
+}
+
+/// Enters a freshly allocated temporary `Arena::scoped(cap)` freed automatically on abort/exit.
+/// Returns `0` on OOM or zero/negative capacity.
+///
+/// # Safety
+/// `active_arena_slot` must point to the live `active_arena` field of the current runtime.
+#[allow(
+    unsafe_code,
+    reason = "allocates and enters a temporary scoped bump arena"
+)]
+pub unsafe fn arena_scoped_enter(active_arena_slot: *mut usize, cap_val: u64) -> u64 {
+    let arena_handle = sys_arena_new(cap_val);
+    if arena_handle == tag_small_int(0) {
+        return 0;
+    }
+    // SAFETY: `arena_handle` is freshly allocated and exclusively owned by this scope.
+    let token = unsafe { arena_scope_enter_ex(active_arena_slot, arena_handle, 1) };
+    if token == 0 {
+        sys_arena_free(arena_handle);
+    }
+    token
+}
+
+#[allow(
+    unsafe_code,
+    reason = "installs active arena pointer and records bump-allocator mark"
+)]
+unsafe fn arena_scope_enter_ex(
+    active_arena_slot: *mut usize,
+    arena_handle: u64,
+    free_on_abort: u8,
+) -> u64 {
     let hdr = decode_handle::<SysArenaHeader>(arena_handle);
     if hdr.is_null() || active_arena_slot.is_null() {
         return 0;
@@ -1204,8 +1368,11 @@ pub unsafe fn arena_scope_enter(active_arena_slot: *mut usize, arena_handle: u64
         let saved_pos = (*saved_cur).pos;
         let saved_prev_used = (*hdr).prev_used;
         let saved_total_cap = (*hdr).total_cap;
-        let frame_ptr = arena_alloc_aligned(hdr, core::mem::size_of::<ArenaScopeFrame>(), 8)
-            .cast::<ArenaScopeFrame>();
+        let raw = arena_alloc_aligned(hdr, core::mem::size_of::<ArenaScopeFrame>(), 8);
+        if raw.is_null() {
+            return 0;
+        }
+        let frame_ptr = raw.cast::<ArenaScopeFrame>();
         frame_ptr.write(ArenaScopeFrame {
             prev_active_arena,
             arena_hdr: hdr,
@@ -1213,10 +1380,59 @@ pub unsafe fn arena_scope_enter(active_arena_slot: *mut usize, arena_handle: u64
             saved_pos,
             saved_prev_used,
             saved_total_cap,
+            free_on_abort,
+            _pad: [0; 7],
         });
         *active_arena_slot = hdr as usize;
         encode_handle(frame_ptr)
     }
+}
+
+/// Returns the currently active arena encoded as a `RegionToken` (`0` for GC/none).
+///
+/// # Safety
+/// `active_arena_slot` must point to the runtime's `active_arena` field.
+#[allow(unsafe_code, reason = "reads active_arena handle")]
+pub unsafe fn arena_current(active_arena_slot: *const usize) -> u64 {
+    if active_arena_slot.is_null() {
+        return tag_small_int(0);
+    }
+    // SAFETY: `active_arena_slot` is valid.
+    let active = unsafe { *active_arena_slot };
+    encode_handle(active as *mut SysArenaHeader)
+}
+
+/// Switches `active_arena` to `token` and returns the previous encoded handle.
+///
+/// # Safety
+/// `active_arena_slot` must point to the runtime's `active_arena` field.
+#[allow(unsafe_code, reason = "switches active_arena to lexical RegionToken")]
+pub unsafe fn arena_in_region_enter(active_arena_slot: *mut usize, token: u64) -> u64 {
+    if active_arena_slot.is_null() {
+        return tag_small_int(0);
+    }
+    // SAFETY: `active_arena_slot` is valid.
+    unsafe {
+        let prev = *active_arena_slot;
+        let next = decode_handle::<SysArenaHeader>(token) as usize;
+        *active_arena_slot = next;
+        encode_handle(prev as *mut SysArenaHeader)
+    }
+}
+
+/// Restores `active_arena` to `saved_prev` from `arena_in_region_enter`.
+///
+/// # Safety
+/// `active_arena_slot` must point to the runtime's `active_arena` field.
+#[allow(unsafe_code, reason = "restores previous active_arena after in_region")]
+pub unsafe fn arena_in_region_exit(active_arena_slot: *mut usize, saved_prev: u64) -> u64 {
+    if !active_arena_slot.is_null() {
+        // SAFETY: `active_arena_slot` is valid.
+        unsafe {
+            *active_arena_slot = decode_handle::<SysArenaHeader>(saved_prev) as usize;
+        }
+    }
+    TAG_UNIT
 }
 
 /// Returns `(exiting_arena_hdr, prev_active_arena)` for a live arena scope token.
@@ -1249,6 +1465,7 @@ pub unsafe fn is_owned_by_arena(val: u64, arena_hdr: *mut SysArenaHeader) -> boo
 }
 
 /// Deep-copies a flat composite value from an exiting arena into `dst_arena`.
+/// Returns `None` if `dst_arena` runs out of memory during evacuation.
 ///
 /// # Safety
 /// `src_arena` and `dst_arena` must be live `SysArenaHeader` pointers, and `val` must be a valid Ril ABI word.
@@ -1260,10 +1477,10 @@ pub unsafe fn arena_evacuate_to_arena(
     val: u64,
     src_arena: *mut SysArenaHeader,
     dst_arena: *mut SysArenaHeader,
-) -> u64 {
+) -> Option<u64> {
     // SAFETY: caller guarantees `val` is a valid ABI word and `src_arena` is live.
     if !unsafe { is_owned_by_arena(val, src_arena) } {
-        return val;
+        return Some(val);
     }
     // SAFETY: `val` is a valid `FLAG_ARENA` object in `src_arena`.
     unsafe {
@@ -1275,6 +1492,9 @@ pub unsafe fn arena_evacuate_to_arena(
                     .cast::<u64>()
                     .read();
                 let raw = arena_alloc_aligned(dst_arena, 24, 8);
+                if raw.is_null() {
+                    return None;
+                }
                 raw.cast::<NogcHeader>().write(NogcHeader {
                     next: dst_arena.cast::<u8>(),
                     kind: KIND_F64,
@@ -1286,13 +1506,16 @@ pub unsafe fn arena_evacuate_to_arena(
                 raw.add(lang_abi::layout::F64_BITS_OFF)
                     .cast::<u64>()
                     .write(bits);
-                raw as u64
+                Some(raw as u64)
             }
             KIND_TAG1 => {
                 let src = &*(val as *const NogcTag1);
-                let payload = arena_evacuate_to_arena(src.payload, src_arena, dst_arena);
-                let dst = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag1>(), 8)
-                    .cast::<NogcTag1>();
+                let payload = arena_evacuate_to_arena(src.payload, src_arena, dst_arena)?;
+                let raw = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag1>(), 8);
+                if raw.is_null() {
+                    return None;
+                }
+                let dst = raw.cast::<NogcTag1>();
                 dst.write(NogcTag1 {
                     header: NogcHeader {
                         next: dst_arena.cast::<u8>(),
@@ -1304,14 +1527,17 @@ pub unsafe fn arena_evacuate_to_arena(
                     },
                     payload,
                 });
-                dst as u64
+                Some(dst as u64)
             }
             KIND_TAG2 => {
                 let src = &*(val as *const NogcTag2);
-                let a = arena_evacuate_to_arena(src.a, src_arena, dst_arena);
-                let b = arena_evacuate_to_arena(src.b, src_arena, dst_arena);
-                let dst = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag2>(), 8)
-                    .cast::<NogcTag2>();
+                let a = arena_evacuate_to_arena(src.a, src_arena, dst_arena)?;
+                let b = arena_evacuate_to_arena(src.b, src_arena, dst_arena)?;
+                let raw = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag2>(), 8);
+                if raw.is_null() {
+                    return None;
+                }
+                let dst = raw.cast::<NogcTag2>();
                 dst.write(NogcTag2 {
                     header: NogcHeader {
                         next: dst_arena.cast::<u8>(),
@@ -1324,13 +1550,16 @@ pub unsafe fn arena_evacuate_to_arena(
                     a,
                     b,
                 });
-                dst as u64
+                Some(dst as u64)
             }
             KIND_RECORD | KIND_TUPLE | KIND_TAG_N => {
                 let src = &*(val as *const NogcSeqHeader);
                 let len = src.len;
                 let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
                 let dst = arena_alloc_aligned(dst_arena, total, 8);
+                if dst.is_null() {
+                    return None;
+                }
                 dst.cast::<NogcSeqHeader>().write(NogcSeqHeader {
                     header: NogcHeader {
                         next: dst_arena.cast::<u8>(),
@@ -1350,29 +1579,29 @@ pub unsafe fn arena_evacuate_to_arena(
                     let elem = src_items.add(i).read();
                     dst_items
                         .add(i)
-                        .write(arena_evacuate_to_arena(elem, src_arena, dst_arena));
+                        .write(arena_evacuate_to_arena(elem, src_arena, dst_arena)?);
                 }
-                dst as u64
+                Some(dst as u64)
             }
-            _ => val,
+            _ => Some(val),
         }
     }
 }
 
-/// Restores `active_arena` and rewinds the bump arena to the saved mark (O(1) + overflow free).
+/// Restores `active_arena` and rewinds (or frees if scoped) the bump arena.
 ///
 /// # Safety
-/// `active_arena_slot` must point to the runtime's `active_arena` field and `token` must come from `arena_scope_enter`.
+/// `active_arena_slot` must point to the runtime's `active_arena` field and `token` must come from `arena_scope_enter`/`arena_fixed_enter`/`arena_scoped_enter`.
 #[allow(
     unsafe_code,
-    reason = "rewinds bump arena and restores active_arena pointer"
+    reason = "rewinds or frees bump arena and restores active_arena pointer"
 )]
 pub unsafe fn arena_scope_abort(active_arena_slot: *mut usize, token: u64) -> u64 {
     let ptr = decode_handle::<ArenaScopeFrame>(token);
     if ptr.is_null() || active_arena_slot.is_null() {
         return TAG_UNIT;
     }
-    // SAFETY: copy `ArenaScopeFrame` onto the stack BEFORE rewinding the chunk that holds it.
+    // SAFETY: copy `ArenaScopeFrame` onto the stack BEFORE rewinding/freeing the chunk that holds it.
     unsafe {
         let frame = ptr.read();
         *active_arena_slot = frame.prev_active_arena;
@@ -1387,11 +1616,15 @@ pub unsafe fn arena_scope_abort(active_arena_slot: *mut usize, token: u64) -> u6
         }
         h.prev_used = frame.saved_prev_used;
         h.total_cap = frame.saved_total_cap;
+        if frame.free_on_abort != 0 {
+            sys_arena_free(encode_handle(frame.arena_hdr));
+        }
     }
     TAG_UNIT
 }
 
 /// Exits a lexical arena scope in `nogc` mode, evacuating `ret_val` into `prev_active_arena` if nested.
+/// Returns `None` if evacuation into the outer arena OOMs (after still aborting the inner arena).
 ///
 /// # Safety
 /// `active_arena_slot` must point to the runtime's `active_arena` field and `token` must come from `arena_scope_enter`.
@@ -1403,8 +1636,8 @@ pub unsafe fn arena_scope_exit_nogc(
     active_arena_slot: *mut usize,
     token: u64,
     ret_val: u64,
-) -> u64 {
-    let mut out = ret_val;
+) -> Option<u64> {
+    let mut out = Some(ret_val);
     // SAFETY: `token` points to a live `ArenaScopeFrame`.
     unsafe {
         if let Some((src_arena, prev_active)) = arena_scope_peek(token)
@@ -1418,23 +1651,36 @@ pub unsafe fn arena_scope_exit_nogc(
     out
 }
 
-/// Bump-allocates a `GcArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Bump-allocates a `GcArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena` with `cap` slots.
+/// Returns `0` on OOM.
 ///
 /// # Safety
 /// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
 #[allow(unsafe_code, reason = "bump-allocates GcArray inside active arena")]
-pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
+pub unsafe fn arena_array_with_capacity(active_arena: usize, cap: usize) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        os::write_stderr_all(
-            b"runtime error: arena array allocation outside active Sys::Arena::scope\n",
-        );
-        os::os_exit(1);
+        return 0;
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
-        let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8)
-            .cast::<NogcRawVec<u64>>();
+        let data_ptr = if cap > 0 {
+            let Some(bytes) = cap.checked_mul(8) else {
+                return 0;
+            };
+            let raw = arena_alloc_aligned(arena, bytes, 8);
+            if raw.is_null() {
+                return 0;
+            }
+            raw.cast::<u64>()
+        } else {
+            core::ptr::NonNull::dangling().as_ptr()
+        };
+        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8);
+        if raw_hdr.is_null() {
+            return 0;
+        }
+        let ptr = raw_hdr.cast::<NogcRawVec<u64>>();
         ptr.write(NogcRawVec {
             header: NogcHeader {
                 next: arena.cast::<u8>(),
@@ -1444,15 +1690,27 @@ pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
                 _pad: 0,
                 aux: 0,
             },
-            ptr: core::ptr::NonNull::dangling().as_ptr(),
+            ptr: data_ptr,
             len: 0,
-            cap: 0,
+            cap,
         });
         ptr as u64
     }
 }
 
-/// Bump-allocates a `GcFloatArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Bump-allocates a `GcArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Returns `0` on OOM.
+///
+/// # Safety
+/// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
+#[allow(unsafe_code, reason = "bump-allocates GcArray inside active arena")]
+pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
+    // SAFETY: forwards to `arena_array_with_capacity`.
+    unsafe { arena_array_with_capacity(active_arena, 0) }
+}
+
+/// Bump-allocates a `GcFloatArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena` with `cap` slots.
+/// Returns `0` on OOM.
 ///
 /// # Safety
 /// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
@@ -1460,18 +1718,30 @@ pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
     unsafe_code,
     reason = "bump-allocates GcFloatArray inside active arena"
 )]
-pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
+pub unsafe fn arena_f64_array_with_capacity(active_arena: usize, cap: usize) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        os::write_stderr_all(
-            b"runtime error: arena float array allocation outside active Sys::Arena::scope\n",
-        );
-        os::os_exit(1);
+        return 0;
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
-        let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<f64>>(), 8)
-            .cast::<NogcRawVec<f64>>();
+        let data_ptr = if cap > 0 {
+            let Some(bytes) = cap.checked_mul(8) else {
+                return 0;
+            };
+            let raw = arena_alloc_aligned(arena, bytes, 8);
+            if raw.is_null() {
+                return 0;
+            }
+            raw.cast::<f64>()
+        } else {
+            core::ptr::NonNull::dangling().as_ptr()
+        };
+        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<f64>>(), 8);
+        if raw_hdr.is_null() {
+            return 0;
+        }
+        let ptr = raw_hdr.cast::<NogcRawVec<f64>>();
         ptr.write(NogcRawVec {
             header: NogcHeader {
                 next: arena.cast::<u8>(),
@@ -1481,15 +1751,30 @@ pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
                 _pad: 0,
                 aux: 0,
             },
-            ptr: core::ptr::NonNull::dangling().as_ptr(),
+            ptr: data_ptr,
             len: 0,
-            cap: 0,
+            cap,
         });
         ptr as u64
     }
 }
 
-/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Bump-allocates a `GcFloatArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Returns `0` on OOM.
+///
+/// # Safety
+/// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
+#[allow(
+    unsafe_code,
+    reason = "bump-allocates GcFloatArray inside active arena"
+)]
+pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
+    // SAFETY: forwards to `arena_f64_array_with_capacity`.
+    unsafe { arena_f64_array_with_capacity(active_arena, 0) }
+}
+
+/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_NON_GC | FLAG_ARENA`) with `cap` elements.
+/// Returns `0` on OOM.
 ///
 /// # Safety
 /// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
@@ -1497,18 +1782,35 @@ pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
     unsafe_code,
     reason = "bump-allocates GcRaw64Array inside active arena"
 )]
-pub unsafe fn arena_raw64_array_new(active_arena: usize, elem_kind: u32) -> u64 {
+pub unsafe fn arena_raw64_array_with_capacity(
+    active_arena: usize,
+    elem_kind: u32,
+    cap: usize,
+) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        os::write_stderr_all(
-            b"runtime error: arena packed array allocation outside active Sys::Arena::scope\n",
-        );
-        os::os_exit(1);
+        return 0;
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
-        let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8)
-            .cast::<NogcRawVec<u64>>();
+        let es = packed_elem_size(elem_kind);
+        let data_ptr = if cap > 0 {
+            let Some(bytes) = cap.checked_mul(es) else {
+                return 0;
+            };
+            let raw = arena_alloc_aligned(arena, bytes, 8);
+            if raw.is_null() {
+                return 0;
+            }
+            raw.cast::<u64>()
+        } else {
+            core::ptr::NonNull::dangling().as_ptr()
+        };
+        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8);
+        if raw_hdr.is_null() {
+            return 0;
+        }
+        let ptr = raw_hdr.cast::<NogcRawVec<u64>>();
         ptr.write(NogcRawVec {
             header: NogcHeader {
                 next: arena.cast::<u8>(),
@@ -1518,15 +1820,30 @@ pub unsafe fn arena_raw64_array_new(active_arena: usize, elem_kind: u32) -> u64 
                 _pad: 0,
                 aux: elem_kind,
             },
-            ptr: core::ptr::NonNull::dangling().as_ptr(),
+            ptr: data_ptr,
             len: 0,
-            cap: 0,
+            cap,
         });
         ptr as u64
     }
 }
 
+/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Returns `0` on OOM.
+///
+/// # Safety
+/// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
+#[allow(
+    unsafe_code,
+    reason = "bump-allocates GcRaw64Array inside active arena"
+)]
+pub unsafe fn arena_raw64_array_new(active_arena: usize, elem_kind: u32) -> u64 {
+    // SAFETY: forwards to `arena_raw64_array_with_capacity`.
+    unsafe { arena_raw64_array_with_capacity(active_arena, elem_kind, 0) }
+}
+
 /// Bump-allocates a `GcRecordHeader` + `len` zeroed slots inside `active_arena`.
+/// Returns `0` on OOM.
 ///
 /// # Safety
 /// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
@@ -1534,13 +1851,16 @@ pub unsafe fn arena_raw64_array_new(active_arena: usize, elem_kind: u32) -> u64 
 pub unsafe fn arena_record_new(active_arena: usize, shape: u64, len: u64) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        return TAG_UNIT;
+        return 0;
     }
     let len = usize::try_from(len).unwrap_or(0);
     let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, total, 8);
+        if raw.is_null() {
+            return 0;
+        }
         raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
             header: NogcHeader {
                 next: arena.cast::<u8>(),
@@ -1561,6 +1881,7 @@ pub unsafe fn arena_record_new(active_arena: usize, shape: u64, len: u64) -> u64
 }
 
 /// Bump-allocates a `GcSeqHeader` (`KIND_TUPLE`) + `len` zeroed slots inside `active_arena`.
+/// Returns `0` on OOM.
 ///
 /// # Safety
 /// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
@@ -1568,13 +1889,16 @@ pub unsafe fn arena_record_new(active_arena: usize, shape: u64, len: u64) -> u64
 pub unsafe fn arena_tuple_new(active_arena: usize, len: u64) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        return TAG_UNIT;
+        return 0;
     }
     let len = usize::try_from(len).unwrap_or(0);
     let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, total, 8);
+        if raw.is_null() {
+            return 0;
+        }
         raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
             header: NogcHeader {
                 next: arena.cast::<u8>(),
@@ -1595,6 +1919,7 @@ pub unsafe fn arena_tuple_new(active_arena: usize, len: u64) -> u64 {
 }
 
 /// Bump-allocates a `GcTag1` / `GcTag2` / `GcSeqHeader` (`KIND_TAG_N`) inside `active_arena`.
+/// Returns `0` on OOM (when `len > 0`).
 ///
 /// # Safety
 /// `active_arena` must be `0` or a live `*mut SysArenaHeader` address.
@@ -1602,17 +1927,22 @@ pub unsafe fn arena_tuple_new(active_arena: usize, len: u64) -> u64 {
 pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     let aux = u32::try_from(tag_id).unwrap_or(0);
-    if arena.is_null() {
+    let len = usize::try_from(len).unwrap_or(0);
+    if len == 0 {
         return ((u64::from(aux)) << 3) | UNIT_TAG_BITS;
     }
-    let len = usize::try_from(len).unwrap_or(0);
+    if arena.is_null() {
+        return 0;
+    }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         match len {
-            0 => ((u64::from(aux)) << 3) | UNIT_TAG_BITS,
             1 => {
-                let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag1>(), 8)
-                    .cast::<NogcTag1>();
+                let raw = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag1>(), 8);
+                if raw.is_null() {
+                    return 0;
+                }
+                let ptr = raw.cast::<NogcTag1>();
                 ptr.write(NogcTag1 {
                     header: NogcHeader {
                         next: arena.cast::<u8>(),
@@ -1627,8 +1957,11 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
                 ptr as u64
             }
             2 => {
-                let ptr = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag2>(), 8)
-                    .cast::<NogcTag2>();
+                let raw = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag2>(), 8);
+                if raw.is_null() {
+                    return 0;
+                }
+                let ptr = raw.cast::<NogcTag2>();
                 ptr.write(NogcTag2 {
                     header: NogcHeader {
                         next: arena.cast::<u8>(),
@@ -1646,6 +1979,9 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
             _ => {
                 let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
                 let raw = arena_alloc_aligned(arena, total, 8);
+                if raw.is_null() {
+                    return 0;
+                }
                 raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
                     header: NogcHeader {
                         next: arena.cast::<u8>(),
@@ -1668,6 +2004,7 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
 }
 
 /// Pushes a 64-bit word into a `FLAG_ARENA` `GcRawVec<u64>`, growing inside its owning arena (`header.next`).
+/// Returns `false` on OOM.
 ///
 /// # Safety
 /// `arr_ptr` must be null or point to a live `FLAG_ARENA` `NogcRawVec<u64>`.
@@ -1675,9 +2012,9 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
     unsafe_code,
     reason = "grows arena-backed GcRawVec in its owning bump arena"
 )]
-pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) {
+pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) -> bool {
     if arr_ptr.is_null() {
-        return;
+        return true;
     }
     // SAFETY: `arr_ptr` points to a live `FLAG_ARENA` `NogcRawVec<u64>`.
     unsafe {
@@ -1685,7 +2022,14 @@ pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) {
         if arr.len == arr.cap {
             let new_cap = arr.cap.saturating_mul(2).max(4);
             let owner = arr.header.next.cast::<SysArenaHeader>();
-            let new_ptr = arena_alloc_aligned(owner, new_cap * 8, 8).cast::<u64>();
+            let Some(bytes) = new_cap.checked_mul(8) else {
+                return false;
+            };
+            let raw = arena_alloc_aligned(owner, bytes, 8);
+            if raw.is_null() {
+                return false;
+            }
+            let new_ptr = raw.cast::<u64>();
             if arr.len > 0 {
                 core::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len);
             }
@@ -1694,10 +2038,12 @@ pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) {
         }
         arr.ptr.add(arr.len).write(val);
         arr.len += 1;
+        true
     }
 }
 
 /// Pushes an `f64` into a `FLAG_ARENA` `GcRawVec<f64>`, growing inside its owning arena (`header.next`).
+/// Returns `false` on OOM.
 ///
 /// # Safety
 /// `arr_ptr` must be null or point to a live `FLAG_ARENA` `NogcRawVec<f64>`.
@@ -1705,9 +2051,9 @@ pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) {
     unsafe_code,
     reason = "grows arena-backed GcRawVec<f64> in its owning bump arena"
 )]
-pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) {
+pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) -> bool {
     if arr_ptr.is_null() {
-        return;
+        return true;
     }
     // SAFETY: `arr_ptr` points to a live `FLAG_ARENA` `NogcRawVec<f64>`.
     unsafe {
@@ -1715,7 +2061,14 @@ pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) {
         if arr.len == arr.cap {
             let new_cap = arr.cap.saturating_mul(2).max(4);
             let owner = arr.header.next.cast::<SysArenaHeader>();
-            let new_ptr = arena_alloc_aligned(owner, new_cap * 8, 8).cast::<f64>();
+            let Some(bytes) = new_cap.checked_mul(8) else {
+                return false;
+            };
+            let raw = arena_alloc_aligned(owner, bytes, 8);
+            if raw.is_null() {
+                return false;
+            }
+            let new_ptr = raw.cast::<f64>();
             if arr.len > 0 {
                 core::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len);
             }
@@ -1724,6 +2077,7 @@ pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) {
         }
         arr.ptr.add(arr.len).write(val);
         arr.len += 1;
+        true
     }
 }
 
@@ -2334,7 +2688,13 @@ pub mod c_abi {
         if !rt.is_null() {
             // SAFETY: `rt` is valid.
             unsafe {
-                (*rt).cleanup_depth = (*rt).cleanup_depth.saturating_add(1);
+                let r = &mut *rt;
+                let depth = r.cleanup_depth as usize;
+                if let Some(slot) = r.saved_unwind.get_mut(depth) {
+                    *slot = r.unwinding;
+                }
+                r.unwinding = UNWIND_NONE;
+                r.cleanup_depth = r.cleanup_depth.saturating_add(1);
             }
         }
         TAG_UNIT
@@ -2345,7 +2705,14 @@ pub mod c_abi {
         if !rt.is_null() {
             // SAFETY: `rt` is valid.
             unsafe {
-                (*rt).cleanup_depth = (*rt).cleanup_depth.saturating_sub(1);
+                let r = &mut *rt;
+                r.cleanup_depth = r.cleanup_depth.saturating_sub(1);
+                let depth = r.cleanup_depth as usize;
+                if r.unwinding == UNWIND_NONE
+                    && let Some(&saved) = r.saved_unwind.get(depth)
+                {
+                    r.unwinding = saved;
+                }
             }
         }
         TAG_UNIT
@@ -2360,7 +2727,39 @@ pub mod c_abi {
             return 0;
         }
         // SAFETY: `rt` is valid for the duration of the call.
-        unsafe { arena_scope_enter(&raw mut (*rt).active_arena, arena) }
+        let tok = unsafe { arena_scope_enter(&raw mut (*rt).active_arena, arena) };
+        if tok == 0 {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+        }
+        tok
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_fixed_enter(
+        rt: *mut NogcRuntime,
+        state_buf: u64,
+        backing: u64,
+    ) -> u64 {
+        if rt.is_null() {
+            return 0;
+        }
+        // SAFETY: `rt` and `state_buf` are valid.
+        unsafe { arena_fixed_enter(&raw mut (*rt).active_arena, state_buf, backing) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_scoped_enter(rt: *mut NogcRuntime, cap: u64) -> u64 {
+        if rt.is_null() {
+            return 0;
+        }
+        // SAFETY: `rt` is valid.
+        let tok = unsafe { arena_scoped_enter(&raw mut (*rt).active_arena, cap) };
+        if tok == 0 {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+        }
+        tok
     }
 
     #[unsafe(no_mangle)]
@@ -2373,7 +2772,14 @@ pub mod c_abi {
             return ret_val;
         }
         // SAFETY: `rt` is valid and `token` came from `lrt_arena_scope_enter`.
-        unsafe { arena_scope_exit_nogc(&raw mut (*rt).active_arena, token, ret_val) }
+        match unsafe { arena_scope_exit_nogc(&raw mut (*rt).active_arena, token, ret_val) } {
+            Some(out) => out,
+            None => {
+                // SAFETY: `rt` is valid.
+                unsafe { (*rt).unwinding = UNWIND_OOM };
+                TAG_UNIT
+            }
+        }
     }
 
     #[unsafe(no_mangle)]
@@ -2386,33 +2792,61 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn lrt_arena_array_new(rt: *mut NogcRuntime) -> u64 {
-        let active = if rt.is_null() {
-            0
-        } else {
-            // SAFETY: `rt` is valid.
-            unsafe { (*rt).active_arena }
-        };
-        // SAFETY: `active` is either 0 or a live `SysArenaHeader`.
-        unsafe { arena_array_new(active) }
+    pub unsafe extern "C" fn lrt_arena_current(rt: *mut NogcRuntime) -> u64 {
+        if rt.is_null() {
+            return tag_small_int(0);
+        }
+        // SAFETY: `rt` is valid.
+        unsafe { arena_current(&raw const (*rt).active_arena) }
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn lrt_arena_f64_array_new(rt: *mut NogcRuntime) -> u64 {
-        let active = if rt.is_null() {
-            0
-        } else {
-            // SAFETY: `rt` is valid.
-            unsafe { (*rt).active_arena }
-        };
-        // SAFETY: `active` is either 0 or a live `SysArenaHeader`.
-        unsafe { arena_f64_array_new(active) }
+    pub unsafe extern "C" fn lrt_arena_in_region_enter(rt: *mut NogcRuntime, token: u64) -> u64 {
+        if rt.is_null() {
+            return tag_small_int(0);
+        }
+        // SAFETY: `rt` is valid.
+        unsafe { arena_in_region_enter(&raw mut (*rt).active_arena, token) }
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn lrt_arena_raw64_array_new(
+    pub unsafe extern "C" fn lrt_arena_in_region_exit(
         rt: *mut NogcRuntime,
-        elem_kind: u64,
+        saved_prev: u64,
+    ) -> u64 {
+        if rt.is_null() {
+            return TAG_UNIT;
+        }
+        // SAFETY: `rt` is valid.
+        unsafe { arena_in_region_exit(&raw mut (*rt).active_arena, saved_prev) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_take_oom(rt: *mut NogcRuntime) -> u64 {
+        if rt.is_null() {
+            return TAG_FALSE;
+        }
+        // SAFETY: `rt` is valid.
+        unsafe {
+            if (*rt).unwinding == UNWIND_OOM {
+                (*rt).unwinding = UNWIND_NONE;
+                TAG_TRUE
+            } else {
+                TAG_FALSE
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_array_new(rt: *mut NogcRuntime) -> u64 {
+        // SAFETY: forwards to `lrt_arena_array_with_capacity`.
+        unsafe { lrt_arena_array_with_capacity(rt, tag_small_int(0)) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_array_with_capacity(
+        rt: *mut NogcRuntime,
+        cap_val: u64,
     ) -> u64 {
         let active = if rt.is_null() {
             0
@@ -2420,8 +2854,75 @@ pub mod c_abi {
             // SAFETY: `rt` is valid.
             unsafe { (*rt).active_arena }
         };
+        let cap = untag_small_int(cap_val).unwrap_or(0).max(0) as usize;
         // SAFETY: `active` is either 0 or a live `SysArenaHeader`.
-        unsafe { arena_raw64_array_new(active, elem_kind as u32) }
+        let out = unsafe { arena_array_with_capacity(active, cap) };
+        if out == 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_f64_array_new(rt: *mut NogcRuntime) -> u64 {
+        // SAFETY: forwards to `lrt_arena_f64_array_with_capacity`.
+        unsafe { lrt_arena_f64_array_with_capacity(rt, tag_small_int(0)) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_f64_array_with_capacity(
+        rt: *mut NogcRuntime,
+        cap_val: u64,
+    ) -> u64 {
+        let active = if rt.is_null() {
+            0
+        } else {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).active_arena }
+        };
+        let cap = untag_small_int(cap_val).unwrap_or(0).max(0) as usize;
+        // SAFETY: `active` is either 0 or a live `SysArenaHeader`.
+        let out = unsafe { arena_f64_array_with_capacity(active, cap) };
+        if out == 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_raw64_array_new(
+        rt: *mut NogcRuntime,
+        elem_kind: u64,
+    ) -> u64 {
+        // SAFETY: forwards to `lrt_arena_raw64_array_with_capacity`.
+        unsafe { lrt_arena_raw64_array_with_capacity(rt, elem_kind, tag_small_int(0)) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lrt_arena_raw64_array_with_capacity(
+        rt: *mut NogcRuntime,
+        elem_kind: u64,
+        cap_val: u64,
+    ) -> u64 {
+        let active = if rt.is_null() {
+            0
+        } else {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).active_arena }
+        };
+        let cap = untag_small_int(cap_val).unwrap_or(0).max(0) as usize;
+        // SAFETY: `active` is either 0 or a live `SysArenaHeader`.
+        let out = unsafe { arena_raw64_array_with_capacity(active, elem_kind as u32, cap) };
+        if out == 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
     }
 
     #[unsafe(no_mangle)]
@@ -2437,7 +2938,13 @@ pub mod c_abi {
             unsafe { (*rt).active_arena }
         };
         // SAFETY: `active` is a live `SysArenaHeader`.
-        unsafe { arena_record_new(active, shape, len) }
+        let out = unsafe { arena_record_new(active, shape, len) };
+        if out == 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
     }
 
     #[unsafe(no_mangle)]
@@ -2449,7 +2956,13 @@ pub mod c_abi {
             unsafe { (*rt).active_arena }
         };
         // SAFETY: `active` is a live `SysArenaHeader`.
-        unsafe { arena_tuple_new(active, len) }
+        let out = unsafe { arena_tuple_new(active, len) };
+        if out == 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
     }
 
     #[unsafe(no_mangle)]
@@ -2461,7 +2974,13 @@ pub mod c_abi {
             unsafe { (*rt).active_arena }
         };
         // SAFETY: `active` is a live `SysArenaHeader`.
-        unsafe { arena_tag_new(active, tag_id, len) }
+        let out = unsafe { arena_tag_new(active, tag_id, len) };
+        if out == 0 && len > 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
     }
 
     #[unsafe(no_mangle)]
@@ -2527,7 +3046,7 @@ pub mod c_abi {
         }
     }
 
-    unsafe fn arena_packed_push_tagged(arr_ptr: *mut u8, val: u64) {
+    unsafe fn arena_packed_push_tagged(arr_ptr: *mut u8, val: u64) -> bool {
         // SAFETY: `arr_ptr` is a live `FLAG_ARENA` `NogcRawVec<u8>` with `KIND_PACKED_ARRAY`.
         unsafe {
             let arr = &mut *arr_ptr.cast::<NogcRawVec<u8>>();
@@ -2535,7 +3054,13 @@ pub mod c_abi {
             if arr.len >= arr.cap {
                 let new_cap = arr.cap.saturating_mul(2).max(4);
                 let owner = arr.header.next.cast::<SysArenaHeader>();
-                let new_ptr = arena_alloc_aligned(owner, new_cap * es, 8);
+                let Some(bytes) = new_cap.checked_mul(es) else {
+                    return false;
+                };
+                let new_ptr = arena_alloc_aligned(owner, bytes, 8);
+                if new_ptr.is_null() {
+                    return false;
+                }
                 if arr.len > 0 && !arr.ptr.is_null() {
                     core::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len * es);
                 }
@@ -2545,6 +3070,7 @@ pub mod c_abi {
             let idx = arr.len;
             arr.len += 1;
             packed_write_tagged(arr, idx, val);
+            true
         }
     }
 
@@ -2586,7 +3112,7 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn lrt_append(_rt: *mut NogcRuntime, target: u64, val: u64) -> u64 {
+    pub unsafe extern "C" fn lrt_append(rt: *mut NogcRuntime, target: u64, val: u64) -> u64 {
         if target == 0 || (target & 7) != 0 {
             return TAG_UNIT;
         }
@@ -2596,7 +3122,9 @@ pub mod c_abi {
             match hdr.kind {
                 KIND_ARRAY => {
                     if (hdr.flags & FLAG_ARENA) != 0 {
-                        arena_vec_push_u64(target as *mut u8, val);
+                        if !arena_vec_push_u64(target as *mut u8, val) && !rt.is_null() {
+                            (*rt).unwinding = UNWIND_OOM;
+                        }
                     } else {
                         let arr = &mut *(target as *mut NogcRawVec<u64>);
                         raw_vec_push(arr, val);
@@ -2604,7 +3132,9 @@ pub mod c_abi {
                 }
                 KIND_PACKED_ARRAY => {
                     if (hdr.flags & FLAG_ARENA) != 0 {
-                        arena_packed_push_tagged(target as *mut u8, val);
+                        if !arena_packed_push_tagged(target as *mut u8, val) && !rt.is_null() {
+                            (*rt).unwinding = UNWIND_OOM;
+                        }
                     } else {
                         let arr = &mut *(target as *mut NogcRawVec<u8>);
                         heap_packed_push_tagged(arr, val);
@@ -2658,7 +3188,7 @@ pub mod c_abi {
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lrt_f64_array_push(
-        _rt: *mut NogcRuntime,
+        rt: *mut NogcRuntime,
         target: u64,
         val: f64,
     ) -> u64 {
@@ -2672,7 +3202,9 @@ pub mod c_abi {
                 return TAG_UNIT;
             }
             if (hdr.flags & FLAG_ARENA) != 0 {
-                arena_vec_push_f64(target as *mut u8, val);
+                if !arena_vec_push_f64(target as *mut u8, val) && !rt.is_null() {
+                    (*rt).unwinding = UNWIND_OOM;
+                }
             } else {
                 let arr = &mut *(target as *mut NogcRawVec<f64>);
                 raw_vec_push(arr, val);
@@ -2683,7 +3215,7 @@ pub mod c_abi {
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lrt_raw64_array_push(
-        _rt: *mut NogcRuntime,
+        rt: *mut NogcRuntime,
         target: u64,
         val: u64,
     ) -> u64 {
@@ -2697,7 +3229,9 @@ pub mod c_abi {
                 return TAG_UNIT;
             }
             if (hdr.flags & FLAG_ARENA) != 0 {
-                arena_vec_push_u64(target as *mut u8, val);
+                if !arena_vec_push_u64(target as *mut u8, val) && !rt.is_null() {
+                    (*rt).unwinding = UNWIND_OOM;
+                }
             } else {
                 let arr = &mut *(target as *mut NogcRawVec<u64>);
                 raw_vec_push(arr, val);
@@ -3567,11 +4101,6 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_sys_arena_reset(_rt: *mut NogcRuntime, handle: u64) -> u64 {
-        sys_arena_reset(handle)
-    }
-
-    #[unsafe(no_mangle)]
     pub extern "C" fn lrt_sys_arena_used(_rt: *mut NogcRuntime, handle: u64) -> u64 {
         sys_arena_used(handle)
     }
@@ -3820,7 +4349,13 @@ pub mod c_abi {
         // SAFETY: `rt` is a valid live `NogcRuntime`.
         let arena = unsafe { (*rt).active_arena };
         // SAFETY: `arena` is null or a live `SysArenaHeader`.
-        unsafe { arena_box_f64(arena, val) }
+        let out = unsafe { arena_box_f64(arena, val) };
+        if out == 0 && !rt.is_null() {
+            // SAFETY: `rt` is valid.
+            unsafe { (*rt).unwinding = UNWIND_OOM };
+            return TAG_UNIT;
+        }
+        out
     }
 
     #[unsafe(no_mangle)]
@@ -3953,11 +4488,14 @@ unsafe fn sret_copy_inner(dst_buf: *mut u8, cursor: &mut usize, val: u64) -> u64
 pub unsafe fn arena_box_f64(active_arena: usize, val: f64) -> u64 {
     let arena = active_arena as *mut SysArenaHeader;
     if arena.is_null() {
-        return TAG_UNIT;
+        return 0;
     }
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, 24, 8);
+        if raw.is_null() {
+            return 0;
+        }
         raw.cast::<NogcHeader>().write(NogcHeader {
             next: arena.cast::<u8>(),
             kind: KIND_F64,

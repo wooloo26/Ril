@@ -47,7 +47,12 @@ impl<'p> Analyzer<'p> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let is_let_target = self.program.is_let_type(self.ty(span));
+        let target_ty = self.ty(span).clone();
+        let is_let_target = self.program.is_let_type(&target_ty);
+        let is_ffi_cfn_target = matches!(
+            target_ty.base_ty(),
+            Ty::Adt(adt) if self.program.hir.is_ffi_cfn(adt.definition)
+        );
         match args {
             [] => Datum::default(),
             [arg] => {
@@ -57,6 +62,18 @@ impl<'p> Analyzer<'p> {
                 } else {
                     self.expr(ctx, ledger, arg.value)
                 };
+                if is_ffi_cfn_target
+                    && (!value.environments.is_empty()
+                        || value.live_callable_state
+                        || value.uses_ctl_handler
+                        || !value.members.is_empty())
+                {
+                    self.error(
+                        Code::E0534,
+                        node.span,
+                        "Ffi::Cfn requires a strictly zero-capture function or closure",
+                    );
+                }
                 let mut value = if is_let_target {
                     let mut val =
                         self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Plain);
@@ -254,6 +271,7 @@ impl<'p> Analyzer<'p> {
             },
             args,
             packed_tuple,
+            span,
         );
 
         // Constructors store identities. Materialize the argument graph for
@@ -390,6 +408,9 @@ impl<'p> Analyzer<'p> {
                 fields
             };
             let mut result = constructor(span, fields, is_let_target);
+            for root in &mut result.roots {
+                root.alloc_region = ctx.active_region;
+            }
             if def.is_some_and(|def| matches!(def.kind, DefinitionKind::Variant(_))) {
                 result.set_variant(name);
             }
@@ -533,6 +554,7 @@ impl<'p> Analyzer<'p> {
         meta: &CallTargetMeta<'_>,
         args: &[Argument],
         packed_tuple: bool,
+        call_span: Span,
     ) -> EvaluatedCallArgs {
         let ast = self.ast(ctx.file);
         let mut given = vec![
@@ -544,7 +566,7 @@ impl<'p> Analyzer<'p> {
                     .map_or(args.len(), |signature| signature.parameters.len())
             }
         ];
-        let mut values = Vec::new();
+        let mut values: Vec<CallArgument> = Vec::new();
         let mut value_spans = Vec::new();
         let mut choices = Vec::new();
         let refining_assert = (meta.primitive
@@ -579,8 +601,40 @@ impl<'p> Analyzer<'p> {
             } else {
                 meta.sig.and_then(|sig| sig.parameters.get(index))
             };
+            let intrinsic = meta.id.and_then(|id| self.program.hir.intrinsic(id));
             let value = if matches!(node.value, Expr::Closure { .. }) {
-                if parameter.is_some_and(|p| p.mode == Mode::New) {
+                if index == 1
+                    && matches!(
+                        intrinsic,
+                        Some(
+                            lang_hir::Intrinsic::SysArenaFixed
+                                | lang_hir::Intrinsic::SysArenaFrame
+                                | lang_hir::Intrinsic::SysArenaScoped
+                        )
+                    )
+                {
+                    let mut arg_ctx = ctx.clone();
+                    let depth = (arg_ctx.arena_stack.len() as u32) + 1;
+                    arg_ctx.arena_stack.push(ArenaFrame {
+                        scope: call_span,
+                        depth,
+                        is_fixed: intrinsic == Some(lang_hir::Intrinsic::SysArenaFixed),
+                    });
+                    arg_ctx.active_region = AllocRegion::Local {
+                        scope: call_span,
+                        depth,
+                    };
+                    self.closure(&arg_ctx, ledger, arg.value, true)
+                } else if index == 1 && intrinsic == Some(lang_hir::Intrinsic::SysArenaInRegion) {
+                    let mut arg_ctx = ctx.clone();
+                    let target_region = values
+                        .iter()
+                        .find(|(pos, _, _)| *pos == 0)
+                        .and_then(|(_, _, tok)| tok.token_region)
+                        .unwrap_or(AllocRegion::CallerAlloc);
+                    arg_ctx.active_region = target_region;
+                    self.closure(&arg_ctx, ledger, arg.value, true)
+                } else if parameter.is_some_and(|p| p.mode == Mode::New) {
                     let mut arg_ctx = ctx.clone();
                     arg_ctx.expected = Mode::New;
                     self.closure(&arg_ctx, ledger, arg.value, true)
@@ -969,6 +1023,26 @@ impl<'p> Analyzer<'p> {
             return false;
         };
         self.check_draft_insertion(ctx, ledger, target, value, value_span);
+        if ctx.reachable && !ctx.probing_defer {
+            let growth_escape = target.roots.iter().any(|origin| {
+                !ctx.region_dominates(ctx.active_region, origin.alloc_region)
+                    && !ctx.region_dominates_decl(ctx.active_region, origin.region.source)
+            });
+            if growth_escape {
+                self.error(
+                    Code::E0607,
+                    span,
+                    "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
+                );
+            }
+            if ctx.active_region == AllocRegion::CallerAlloc {
+                for origin in &target.roots {
+                    if ctx.formals.contains(&Some(origin.region.source)) {
+                        self.seed(ctx, Obligation::AllocIntoMut(origin.region.source));
+                    }
+                }
+            }
+        }
         if self.program.is_must_consume(self.ty(value_span)) {
             for decl in target.root_dependencies().collect::<BTreeSet<_>>() {
                 if let Some(slot) = ledger.slots.get(&decl).cloned()

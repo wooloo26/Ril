@@ -353,10 +353,14 @@ fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
     -- Dynamic allocation helper (`make_grid` -> `Array::repeat`) monomorphized into active arena!
     let mut arena = Sys::Arena::create_or_exit(1024)
     defer Sys::Arena::free(arena)
-    let grid_val: int |> U32 = {
-        with Sys::Arena::scope<U32>(mut arena)
+    let grid_res = {
+        with Sys::Arena::frame(mut arena)
         let g = make_grid(4)
         if len(ref g) == 4 { g[0] } else { 0 }
+    }
+    let grid_val: int |> U32 = match grid_res {
+        Ok(v) -> v
+        Err(_) -> 0
     }
 
     if len(ref fixed) == 3 {
@@ -455,7 +459,7 @@ fn main() -> () {
             .diagnostics
             .iter()
             .any(|d| d.code == Some(Code::E0628)),
-        "expected E0628 for dynamic Array::push outside Sys::Arena::scope, got: {:?}",
+        "expected E0628 for dynamic Array::push outside Sys::Arena, got: {:?}",
         checked.result.diagnostics
     );
 }
@@ -472,8 +476,8 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
     let mut outer = Sys::Arena::create_or_exit(128)
     defer Sys::Arena::free(outer)
 
-    let total: int |> U32 = {
-        with Sys::Arena::scope<U32>(mut outer)
+    let total_res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::frame(mut outer)
         let mut xs: []U32 = []
         recur 0..80 as i {
             Array::push(mut xs, i)
@@ -482,8 +486,8 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
         -- Nested arena returning a flat composite evacuated into `outer` before `inner` rewinds.
         let mut inner = Sys::Arena::create_or_exit(128)
         defer Sys::Arena::free(inner)
-        let pt: Pt = {
-            with Sys::Arena::scope(mut inner)
+        let pt_res = {
+            with Sys::Arena::frame(mut inner)
             let mut pts: []Pt = []
             Array::push(mut pts, .{ x: 11, y: 22 })
             Array::push(mut pts, .{ x: 33, y: 44 })
@@ -500,6 +504,10 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
             }
             out
         }
+        let pt: Pt = match pt_res {
+            Ok(p) -> p
+            Err(_) -> .{ x: 0, y: 0 }
+        }
         let inner_after = Sys::Arena::used(ref inner)
         let ans: int |> U32 = if len(ref xs) == 80 && inner_after == 0 {
             let last = xs[79]
@@ -513,6 +521,10 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
             0
         }
         ans
+    }
+    let total: int |> U32 = match total_res {
+        Ok(v) -> v
+        Err(_) -> 0
     }
     let outer_after = Sys::Arena::used(ref outer)
     if outer_after == 0 { total } else { 0 }
@@ -586,10 +598,14 @@ fn bad_escape() @io -> () {
     let mut arena = Sys::Arena::create_or_exit(1024)
     defer Sys::Arena::free(arena)
     var leaked: []U32 = []
-    {
-        with Sys::Arena::scope(mut arena)
+    let res = {
+        with Sys::Arena::frame(mut arena)
         let tmp: []U32 = [42]
         leaked = tmp
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
     }
     let _ = len(ref leaked)
 }
@@ -619,8 +635,14 @@ eff Abort {
 fn bad_ctl() @io @Abort -> () {
     let mut arena = Sys::Arena::create_or_exit(1024)
     defer Sys::Arena::free(arena)
-    with Sys::Arena::scope(mut arena)
-    Abort::stop()
+    let res = {
+        with Sys::Arena::frame(mut arena)
+        Abort::stop()
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
+    }
 }
 
 fn main() @io -> () {
@@ -633,7 +655,7 @@ fn main() @io -> () {
     let ctl_checked = Driver.check(&ctl_pkg, Stage::Access);
     assert!(
         !ctl_checked.result.diagnostics.is_empty(),
-        "expected error rejecting ctl across Sys::Arena::scope"
+        "expected error rejecting ctl across Sys::Arena::frame"
     );
 }
 
@@ -645,10 +667,10 @@ use std/testing::assert
 
 type Pair = .{ a |> U32, b |> U32 }
 
-fn make_pair() @io -> new Pair {
+fn make_pair() @io -> new !<Pair, Sys::AllocErr> {
     let mut arena = Sys::Arena::create_or_exit(256)
     defer Sys::Arena::free(arena)
-    with Sys::Arena::scope(mut arena)
+    with Sys::Arena::frame(mut arena)
     let mut scratch: []U32 = []
     Array::push(mut scratch, 19)
     Array::push(mut scratch, 23)
@@ -662,9 +684,13 @@ fn make_pair() @io -> new Pair {
 }
 
 fn main() @io -> () {
-    let p = make_pair()
-    assert(p.a == 19)
-    assert(p.b == 23)
+    match make_pair() {
+        Ok(p) -> {
+            assert(p.a == 19)
+            assert(p.b == 23)
+        }
+        Err(_) -> assert(false)
+    }
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
@@ -904,8 +930,8 @@ fn main() @io @no(gc) -> () {
     let mut arena = Sys::Arena::create_or_exit(4096)
     defer Sys::Arena::free(arena)
 
-    {
-        with Sys::Arena::scope(mut arena)
+    let res = {
+        with Sys::Arena::frame(mut arena)
         let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
         defer Sys::Buf::free(buf)
         let b1 = bit(Host::sum_bytes(ref buf) == 40, 1)
@@ -949,6 +975,10 @@ fn main() @io @no(gc) -> () {
         let bh_u16 = if b_handle >= 0 && b_handle <= 65535 { b_handle } else { 0 }
         let mask = b1 + b2 + b4 + b8 + b16 + bh_u16
         emit_u32(mask)
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
     }
 }
 "#;
@@ -2255,5 +2285,538 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"1085276160\n");
+    Ok(())
+}
+
+#[test]
+fn arena_fixed_oom_cross_frame_lifo_defer_and_dual_arena_in_nogc_and_gc() -> Result<(), String> {
+    // 1. `@no(Unbounded)` `Arena::fixed(mut backing)` + cross-frame OOM unwind + LIFO `defer`s + `Array::with_capacity`
+    //    AND `Arena::scoped` + `Arena::current` + `Arena::in_region` dual-arena in `@no(gc)` AOT!
+    let nogc_source = r#"
+use std/sys
+
+type Pt = .{ x |> U32, y |> U32 }
+type Log = .{ var a |> U8, var b |> U8, var c |> U8, var d |> U8 }
+
+fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
+    defer { log.b = 2 }
+    let mut xs: []U32 = Array::with_capacity(n)
+    recur in(let i, 0..n) {
+        Array::push(mut xs, i)
+    }
+    if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
+}
+
+fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
+    defer { log.c = 3 }
+    log.a = 1
+    push_many(n, mut log)
+}
+
+fn run_fixed_ok() @no(Unbounded) -> new !<U32, Sys::AllocErr> {
+    let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
+    let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
+    with Sys::Arena::fixed(mut backing)
+    let v = outer_helper(16, mut log)
+    if log.a == 1 && log.b == 2 && log.c == 3 && v == 15 { v } else { 0 }
+}
+
+fn run_fixed_oom(mut log: Log) @no(Unbounded) -> new !<U32, Sys::AllocErr> {
+    let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
+    with Sys::Arena::fixed(mut backing)
+    defer { log.d = 4 }
+    outer_helper(64, mut log)
+}
+
+fn run_dual_arena() @no(gc, panic, abort, diverge) -> new !<U32, Sys::AllocErr> {
+    with Sys::Arena::scoped(4096)
+    let outer = Sys::Arena::current()
+    let mut out_pts: []Pt = Array::with_capacity(8)
+    let inner_res: !<U32, Sys::AllocErr> = {
+        with Sys::Arena::scoped(512)
+        let mut scratch: []U32 = Array::with_capacity(8)
+        recur in(let i, 0..6) {
+            Array::push(mut scratch, i * 10)
+        }
+        recur in(let v, scratch) {
+            with Sys::Arena::in_region(outer)
+            let y |> U32 = if v < 1000 { v + 1 } else { 0 }
+            Array::push(mut out_pts, .{ x: v, y })
+        }
+        len(ref scratch)
+    }
+    let sc_len = match inner_res {
+        Ok(n) -> n
+        Err(_) -> 0
+    }
+    if sc_len == 6 && len(ref out_pts) == 6 {
+        let last = out_pts[5]
+        if last.x <= 100 && last.y <= 100 { last.x + last.y } else { 0 }
+    } else {
+        0
+    }
+}
+
+fn main() @io @no(gc, panic, abort, diverge) -> () {
+    let a = match run_fixed_ok() {
+        Ok(v) -> v
+        Err(_) -> 999
+    }
+    let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
+    let b = match run_fixed_oom(mut log) {
+        Err(Sys::AllocErr::OutOfMemory) ->
+            if log.a == 1 && log.b == 2 && log.c == 3 && log.d == 4 { 100 } else { 1 }
+        _ -> 2
+    }
+    let c = match run_dual_arena() {
+        Ok(v) -> v
+        Err(_) -> 999
+    }
+    -- a=15, b=100, c=50+51=101 -> sum = 216
+    let total = if a <= 1000 && b <= 1000 && c <= 1000 { a + b + c } else { 0 }
+    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(out)
+    match Sys::Fmt::write_u32(mut out, total) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), nogc_source.as_bytes().to_vec());
+
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp.path().join(format!(
+        "arena_fixed_oom_nogc{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("arena_fixed_oom_nogc compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    assert!(
+        output.status.success(),
+        "arena_fixed_oom_nogc failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"216\n");
+
+    // 2. GC-mode `Arena::current()` + `Arena::scoped` + `Arena::in_region(gc_outer)` + `Arena::fixed` OOM!
+    let gc_source = r#"
+use std/io
+use std/sys
+
+fn gc_dual_arena() -> new !<[]int, Sys::AllocErr> {
+    let outer = Sys::Arena::current()
+    let mut keep: []int = Array::with_capacity(4)
+    let inner = {
+        with Sys::Arena::scoped(1024)
+        let scratch: []U32 = [10, 20, 30]
+        recur in(let x, scratch) {
+            with Sys::Arena::in_region(outer)
+            Array::push(mut keep, x + 1)
+        }
+    }
+    inner?
+    Ok(keep)
+}
+
+fn gc_fixed_oom() -> bool {
+    let mut buf: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut mark: .{ var flag |> U8 } = .{ var flag: 0 }
+    let res = {
+        with Sys::Arena::fixed(mut buf)
+        defer { mark.flag = 7 }
+        let mut xs: []U32 = Array::with_capacity(64)
+        Array::push(mut xs, 1)
+        len(ref xs)
+    }
+    match res {
+        Err(Sys::AllocErr::OutOfMemory) -> mark.flag == 7
+        _ -> false
+    }
+}
+
+fn main() @io -> () {
+    let xs = match gc_dual_arena() {
+        Ok(v) -> v
+        Err(_) -> []
+    }
+    let oom_ok = gc_fixed_oom()
+    Io::with_host(\-> Io::println("{len(ref xs)}:{xs == [11, 21, 31]}:{oom_ok}"))
+}
+"#;
+    let mut gc_pkg = VirtualPackage::new(Unit::Bin);
+    gc_pkg.insert(gc_pkg.entry.clone(), gc_source.as_bytes().to_vec());
+    let gc_exe = tmp
+        .path()
+        .join(format!("arena_dual_gc{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&gc_pkg, &gc_exe)
+        .map_err(|diags| format!("arena_dual_gc compile failed: {diags:#?}"))?;
+    let mut gc_cmd = Command::new(&gc_exe);
+    let gc_out = run_worker(&mut gc_cmd).map_err(|err| err.to_string())?;
+    assert!(
+        gc_out.status.success(),
+        "arena_dual_gc failed: {}",
+        String::from_utf8_lossy(&gc_out.stderr)
+    );
+    assert_eq!(gc_out.stdout, b"3:true:true\n");
+    Ok(())
+}
+
+#[test]
+fn arena_horn_region_escape_and_invalid_usages_rejected() {
+    let cases = [
+        (
+            "direct push to outer array inside inner arena without in_region",
+            Code::E0607,
+            r#"
+use std/sys
+
+fn main() -> () {
+    let mut nodes: []U32 = []
+    let res = {
+        with Sys::Arena::scoped(1024)
+        Array::push(mut nodes, 7)
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
+    }
+    let _ = len(ref nodes)
+}
+"#,
+        ),
+        (
+            "helper alloc_into_mut push to outer array without in_region",
+            Code::E0607,
+            r#"
+use std/sys
+
+fn push_one(mut dst: []U32, x |> U32) -> () {
+    Array::push(mut dst, x)
+}
+
+fn main() -> () {
+    let mut nodes: []U32 = []
+    let res = {
+        with Sys::Arena::scoped(1024)
+        push_one(mut nodes, 9)
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
+    }
+    let _ = len(ref nodes)
+}
+"#,
+        ),
+        (
+            "region_to_return via plain let param leaks inner slice into outer",
+            Code::E0607,
+            r#"
+use std/sys
+
+type Holder = .{ items: []U32 }
+
+fn wrap_items(items: []U32) -> new Holder {
+    .{ items }
+}
+
+fn main() -> () {
+    let outer = Sys::Arena::current()
+    let mut out: []Holder = []
+    let res = {
+        with Sys::Arena::scoped(1024)
+        let inner: []U32 = [1, 2, 3]
+        with Sys::Arena::in_region(outer)
+        Array::push(mut out, wrap_items(inner))
+    }
+    match res {
+        Ok(()) -> ()
+        Err(_) -> ()
+    }
+    let _ = len(ref out)
+}
+"#,
+        ),
+        (
+            "returning inner arena slice directly from Arena::scoped",
+            Code::E0607,
+            r#"
+use std/sys
+
+fn bad() -> new !<[]U32, Sys::AllocErr> {
+    with Sys::Arena::scoped(1024)
+    let xs: []U32 = [1, 2, 3]
+    xs
+}
+
+fn main() -> () {
+    match bad() {
+        Ok(_) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+        ),
+        (
+            "escaping RegionToken out of Arena::scoped",
+            Code::E0607,
+            r#"
+use std/sys
+
+fn bad() -> new !<Sys::RegionToken, Sys::AllocErr> {
+    with Sys::Arena::scoped(1024)
+    Sys::Arena::current()
+}
+
+fn main() -> () {
+    match bad() {
+        Ok(_) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+        ),
+        (
+            "Arena::scoped rejected inside @no(alloc)",
+            Code::E0628,
+            r#"
+use std/sys
+
+fn bad() @no(alloc) -> new !<U32, Sys::AllocErr> {
+    with Sys::Arena::scoped(256)
+    42
+}
+
+fn main() -> () {
+    match bad() {
+        Ok(_) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+        ),
+    ];
+
+    for (label, expected_code, source) in cases {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, Stage::Access);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(expected_code)),
+            "case `{label}` expected {expected_code:?}, got: {:#?}",
+            checked.result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn native_unit_lib_and_cdylib_with_symbol_owned_handle_and_cfn() -> Result<(), String> {
+    // 1. Static safety checks for Ffi::Cfn (E0534), Ffi::OwnedHandle (E0625/E0549), and tightened is_total_c_type (E0628).
+    let reject_cases = [
+        (
+            "capturing closure into Ffi::Cfn",
+            Code::E0534,
+            r#"
+use std/ffi
+
+decl Host: c {
+    fn apply(f: Ffi::Cfn<fn(U32) @no(Managed) -> |> U32>, x |> U32) @no(io, Managed) -> |> U32
+}
+
+fn main() -> () {
+    let bias |> U32 = 5
+    let cb: Ffi::Cfn<fn(U32) @no(Managed) -> |> U32> = Ffi::Cfn::(\x -> if x <= 100 && bias <= 100 { x + bias } else { 0 })
+    let _ = Host::apply(cb, 10)
+}
+"#,
+        ),
+        (
+            "leaking linear Ffi::OwnedHandle",
+            Code::E0625,
+            r#"
+use std/ffi
+
+type ResTag
+
+decl Host: c {
+    fn open_res() @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
+}
+
+fn main() @io -> () {
+    match Host::open_res() {
+        Ok(h) -> { let _ = h }
+        Err(_) -> ()
+    }
+}
+"#,
+        ),
+        (
+            "reusing consumed Ffi::OwnedHandle",
+            Code::E0549,
+            r#"
+use std/ffi
+
+type ResTag
+
+decl Host: c {
+    fn open_res() @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
+    fn close_res(h: Ffi::OwnedHandle<ResTag>) @io @no(panic, abort, diverge) -> ()
+}
+
+fn main() @io -> () {
+    match Host::open_res() {
+        Ok(h) -> {
+            Host::close_res(h)
+            Host::close_res(h)
+        }
+        Err(_) -> ()
+    }
+}
+"#,
+        ),
+        (
+            "bare @no(panic) decl c returning bool rejected",
+            Code::E0628,
+            r#"
+decl Host: c {
+    fn bad_flag(x |> U32) @no(io, panic) -> bool
+}
+
+fn main() -> () {
+    let _ = Host::bad_flag(1)
+}
+"#,
+        ),
+    ];
+
+    for (label, expected_code, source) in reject_cases {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, Stage::Access);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(expected_code)),
+            "FFI reject case `{label}` expected {expected_code:?}, got: {:#?}",
+            checked.result.diagnostics
+        );
+    }
+
+    // 2. E2E `--target native --unit lib` and `--unit cdylib` with `meta(Ffi::Symbol("..."))`
+    //    and C entry slice alignment guard.
+    let lib_src = r#"
+use @no(gc)
+use std/ffi
+
+meta(Ffi::Symbol::("ril_native_sum_u32"))
+pub fn sum_u32(ref xs: []U32) @no(Managed) -> |> U32 {
+    let n = len(ref xs)
+    recur 0..n as i, 0 as acc
+    where 0 <= acc && acc <= 0xFFFFFFFF {
+        let next = Sys::Bits::wrapping_add_u32(acc, xs[i])
+        recur(i + 1, next)
+    } else {
+        acc
+    }
+}
+"#;
+    let lib_src = format!("use std/sys\n{lib_src}");
+
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let lib_dir = tmp.path().join("native_lib");
+    let mut lib_pkg = VirtualPackage::new(Unit::Lib);
+    lib_pkg.no = NoProfile::NOGC;
+    lib_pkg.insert(lib_pkg.entry.clone(), lib_src.as_bytes().to_vec());
+    let lib_artifacts = lang_driver::Compiler::default()
+        .compile_native_library(&lib_pkg, &lib_dir, None, "sumlib", &[], None, false)
+        .map_err(|diags| format!("compile_native_library(Lib) failed: {diags:#?}"))?;
+    let header_text = std::fs::read_to_string(&lib_artifacts.header_path)
+        .map_err(|e| format!("read header: {e}"))?;
+    assert!(
+        header_text.contains("ril_native_sum_u32"),
+        "expected custom symbol in header:\n{header_text}"
+    );
+    assert!(lib_artifacts.rili_path.exists());
+
+    // Link a C driver against the native staticlib `.a` and call `ril_native_sum_u32`.
+    let c_driver = lib_dir.join("driver.c");
+    std::fs::write(
+        &c_driver,
+        r#"
+#include "sumlib.h"
+#include <stdio.h>
+
+int main(void) {
+    uint32_t data[4] = { 10, 20, 30, 40 };
+    RilSlice_u32 s = { .ptr = data, .len = 4 };
+    uint32_t ans = ril_native_sum_u32(s);
+    printf("%u\n", ans);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let driver_exe = lib_dir.join("driver_bin");
+    let cc_out = Command::new("cc")
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            lib_dir.to_str().unwrap(),
+            c_driver.to_str().unwrap(),
+            lib_artifacts.dylib_path.to_str().unwrap(),
+            "-lm",
+            "-o",
+            driver_exe.to_str().unwrap(),
+        ])
+        .output()
+        .map_err(|e| format!("cc failed: {e}"))?;
+    assert!(
+        cc_out.status.success(),
+        "C link against native lib failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+    let run_out = Command::new(&driver_exe)
+        .output()
+        .map_err(|e| format!("run driver_bin failed: {e}"))?;
+    assert!(run_out.status.success());
+    assert_eq!(run_out.stdout, b"100\n");
+
+    // Also build `--target native --unit cdylib` and verify `.so` + `.h` + `.rili`.
+    let cdylib_dir = tmp.path().join("native_cdylib");
+    let mut cdylib_pkg = VirtualPackage::new(Unit::Cdylib);
+    cdylib_pkg.no = NoProfile::NOGC;
+    cdylib_pkg.insert(cdylib_pkg.entry.clone(), lib_src.as_bytes().to_vec());
+    let cdylib_artifacts = lang_driver::Compiler::default()
+        .compile_native_library(
+            &cdylib_pkg,
+            &cdylib_dir,
+            None,
+            "sumcdylib",
+            &[],
+            None,
+            false,
+        )
+        .map_err(|diags| format!("compile_native_library(Cdylib) failed: {diags:#?}"))?;
+    assert!(cdylib_artifacts.dylib_path.exists());
+    assert!(cdylib_artifacts.header_path.exists());
+    assert!(cdylib_artifacts.rili_path.exists());
     Ok(())
 }

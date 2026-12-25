@@ -33,6 +33,7 @@ fn find_tag_id(program: &Program, tag: &str) -> u32 {
 fn schema_needs_common_prelude(schema: &FfiSchema) -> bool {
     match schema {
         FfiSchema::Handle { .. }
+        | FfiSchema::OwnedHandle { .. }
         | FfiSchema::Result {
             is_ffi_fault: true, ..
         } => true,
@@ -44,6 +45,26 @@ fn schema_needs_common_prelude(schema: &FfiSchema) -> bool {
             .iter()
             .any(|f| schema_needs_common_prelude(&f.schema)),
         _ => false,
+    }
+}
+
+fn packed_array_kind(elem: &FfiSchema) -> Option<(&'static str, &'static str)> {
+    match elem {
+        FfiSchema::F32 { .. } => Some(("RIL_PACKED_F32", "float")),
+        FfiSchema::Int { min, max, .. } => match (*min, *max) {
+            (Some(0), Some(255)) => Some(("RIL_PACKED_U8", "uint8_t")),
+            (Some(-128), Some(127)) => Some(("RIL_PACKED_I8", "int8_t")),
+            (Some(0), Some(65_535)) => Some(("RIL_PACKED_U16", "uint16_t")),
+            (Some(-32_768), Some(32_767)) => Some(("RIL_PACKED_I16", "int16_t")),
+            (Some(0), Some(4_294_967_295)) => Some(("RIL_PACKED_U32", "uint32_t")),
+            (Some(-2_147_483_648), Some(2_147_483_647)) => Some(("RIL_PACKED_I32", "int32_t")),
+            (Some(0), Some(18_446_744_073_709_551_615)) => Some(("RIL_PACKED_U64", "uint64_t")),
+            (Some(-9_223_372_036_854_775_808), Some(9_223_372_036_854_775_807)) => {
+                Some(("RIL_PACKED_I64", "int64_t"))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -103,6 +124,12 @@ fn emit_c_val_to_ril_word(
         }
         FfiSchema::F32 { .. } => {
             let _ = writeln!(ctx.out, "{indent}{dst_var} = ril_tag_f32({c_expr});");
+        }
+        FfiSchema::OwnedHandle { .. } => {
+            let _ = writeln!(
+                ctx.out,
+                "{indent}{dst_var} = ril_tag_int((int64_t)(uint64_t)({c_expr}).raw);"
+            );
         }
         FfiSchema::F64 { .. } => {
             if as_record_field {
@@ -328,6 +355,12 @@ fn emit_ril_word_to_c_val(
         }
         FfiSchema::F32 { .. } => {
             let _ = writeln!(ctx.out, "{indent}{c_dst} = ril_untag_f32({ril_expr});");
+        }
+        FfiSchema::OwnedHandle { .. } => {
+            let _ = writeln!(
+                ctx.out,
+                "{indent}({c_dst}).raw = (uintptr_t)(uint64_t)ril_untag_int({ril_expr});"
+            );
         }
         FfiSchema::F64 { .. } => {
             if from_record_field {
@@ -598,15 +631,90 @@ fn format_export_sig(
             }
         }
     }
-    let fn_name = format!("{prefix}_{}", sanitize_ident(&exp.name));
+    let fn_name = exp
+        .symbol
+        .as_deref()
+        .map(sanitize_ident)
+        .unwrap_or_else(|| format!("{prefix}_{}", sanitize_ident(&exp.name)));
     let sig = format!("{ret_ty} {fn_name}({params_str})");
     Ok((sig, ret_ty))
+}
+
+fn emit_slice_entry_guard(
+    wrappers: &mut String,
+    pname: &str,
+    elem_c_ty: &str,
+    exp_result: &FfiSchema,
+    ret_ty: &str,
+    destroy_stmt: &str,
+) {
+    let _ = writeln!(
+        wrappers,
+        "    if ({pname}.len > 0u && ({pname}.ptr == NULL || (((uintptr_t){pname}.ptr) % _Alignof({elem_c_ty})) != 0u)) {{"
+    );
+    let _ = writeln!(wrappers, "        {destroy_stmt}");
+    if matches!(
+        exp_result,
+        FfiSchema::Result {
+            is_ffi_fault: true,
+            ..
+        }
+    ) {
+        let _ = writeln!(wrappers, "        {ret_ty} _misaligned;");
+        let _ = writeln!(
+            wrappers,
+            "        ril_memset(&_misaligned, 0, sizeof(_misaligned));"
+        );
+        let _ = writeln!(wrappers, "        _misaligned.ok = false;");
+        let _ = writeln!(
+            wrappers,
+            "        _misaligned.fault.tag = RIL_FAULT_LENGTH_MISMATCH;"
+        );
+        let _ = writeln!(wrappers, "        return _misaligned;");
+    } else {
+        let _ = writeln!(
+            wrappers,
+            "        ril_abort_trap(\"C ABI slice pointer is null or misaligned\", 1);"
+        );
+        if ret_ty == "void" {
+            let _ = writeln!(wrappers, "        return;");
+        } else {
+            let _ = writeln!(wrappers, "        {ret_ty} _zero;");
+            let _ = writeln!(wrappers, "        ril_memset(&_zero, 0, sizeof(_zero));");
+            let _ = writeln!(wrappers, "        return _zero;");
+        }
+    }
+    let _ = writeln!(wrappers, "    }}");
 }
 
 /// Emits the public C11 `.h` header and corresponding C wrapper definitions appended to `.c`.
 pub(crate) fn emit_exports(
     program: &Program,
     options: &CEmitOptions,
+) -> Result<(Option<String>, String), Diagnostic> {
+    emit_exports_with_mode(program, options, ExportEmitMode::CTarget)
+}
+
+/// Emits the public C11 `.h` header and a standalone C11 export shim `.c` translation unit
+/// that bridges C ABI callers to Cranelift-compiled `--target native --unit lib/cdylib` symbols.
+pub fn emit_native_export_shim(
+    program: &Program,
+    options: &CEmitOptions,
+    use_nogc: bool,
+) -> Result<(Option<String>, String), Diagnostic> {
+    emit_exports_with_mode(program, options, ExportEmitMode::NativeShim { use_nogc })
+}
+
+#[derive(Clone, Copy)]
+enum ExportEmitMode {
+    CTarget,
+    NativeShim { use_nogc: bool },
+}
+
+fn emit_exports_with_mode(
+    program: &Program,
+    options: &CEmitOptions,
+    mode: ExportEmitMode,
 ) -> Result<(Option<String>, String), Diagnostic> {
     if program.exports.is_empty() {
         return Ok((None, String::new()));
@@ -670,13 +778,74 @@ pub(crate) fn emit_exports(
     let _ = writeln!(hdr, "#endif /* {guard} */");
 
     let mut wrappers = String::new();
-    let _ = writeln!(
-        wrappers,
-        "\n/* --- Public C11 library export wrappers --- */"
-    );
+    match mode {
+        ExportEmitMode::CTarget => {
+            let _ = writeln!(
+                wrappers,
+                "\n/* --- Public C11 library export wrappers --- */"
+            );
+        }
+        ExportEmitMode::NativeShim { use_nogc } => {
+            let _ = writeln!(
+                wrappers,
+                "/* Generated by Ril native library export shim (`--target native --unit lib/cdylib`) */"
+            );
+            let _ = writeln!(wrappers, "#include \"ril_nogc_rt.h\"\n");
+            if !use_nogc {
+                let _ = writeln!(wrappers, "extern void *lrt_create(void);");
+                let _ = writeln!(
+                    wrappers,
+                    "extern int32_t lrt_finish(void *rt, uint64_t val);"
+                );
+            }
+            for exp in &program.exports {
+                if let Some(func) = program.functions.get(exp.function.0) {
+                    let c_ret = if func.ret_abi.is_f64() {
+                        "double"
+                    } else {
+                        "uint64_t"
+                    };
+                    let mut args_sig = vec!["void *rt".to_owned(), "uint64_t env".to_owned()];
+                    for idx in 0..func.arity {
+                        if func
+                            .param_abi
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(ScalarAbi::Value)
+                            .is_f64()
+                        {
+                            args_sig.push(format!("double a{idx}"));
+                        } else {
+                            args_sig.push(format!("uint64_t a{idx}"));
+                        }
+                    }
+                    let _ = writeln!(
+                        wrappers,
+                        "extern {c_ret} {}({});",
+                        func.symbol,
+                        args_sig.join(", ")
+                    );
+                }
+            }
+            wrappers.push('\n');
+        }
+    }
     if !typedefs_block.is_empty() {
         wrappers.push_str(&typedefs_block);
     }
+
+    let (rt_init_lines, rt_arg_expr, rt_destroy_stmt) = match mode {
+        ExportEmitMode::CTarget | ExportEmitMode::NativeShim { use_nogc: true } => (
+            "    RilNogcRuntime rt;\n    ril_nogc_rt_init(&rt);\n",
+            "&rt",
+            "ril_nogc_rt_destroy(&rt);",
+        ),
+        ExportEmitMode::NativeShim { use_nogc: false } => (
+            "    void *rt = lrt_create();\n",
+            "rt",
+            "(void)lrt_finish(rt, RIL_TAG_UNIT);",
+        ),
+    };
 
     for (exp, (sig, ret_ty)) in program.exports.iter().zip(&sigs) {
         let Some(func) = program.functions.get(exp.function.0) else {
@@ -686,10 +855,9 @@ pub(crate) fn emit_exports(
             )));
         };
         let _ = writeln!(wrappers, "{sig} {{");
-        let _ = writeln!(wrappers, "    RilNogcRuntime rt;");
-        let _ = writeln!(wrappers, "    ril_nogc_rt_init(&rt);");
+        wrappers.push_str(rt_init_lines);
 
-        let mut call_args = vec!["&rt".to_owned(), "RIL_TAG_UNIT".to_owned()];
+        let mut call_args = vec![rt_arg_expr.to_owned(), "RIL_TAG_UNIT".to_owned()];
         let mut post_writebacks: Vec<String> = Vec::new();
 
         for (i, param) in exp.params.iter().enumerate() {
@@ -702,6 +870,9 @@ pub(crate) fn emit_exports(
                 }
                 FfiSchema::F32 { .. } => {
                     call_args.push(format!("ril_tag_f32({pname})"));
+                }
+                FfiSchema::OwnedHandle { .. } => {
+                    call_args.push(format!("ril_tag_int((int64_t)(uint64_t){pname}.raw)"));
                 }
                 FfiSchema::F64 { .. } => {
                     if param_abi.is_f64() {
@@ -819,9 +990,18 @@ pub(crate) fn emit_exports(
                 FfiSchema::Buffer { elem } => {
                     if !buffer_elem_is_raw_c(elem) {
                         return Err(Diagnostic::unsupported(format!(
-                            "C11 library Sys::Buffer slice export requires raw C scalar elements (u8..i32, f64); found {elem:?}"
+                            "C11 library Sys::Buffer slice export requires raw C scalar elements (u8..i64, f32, f64); found {elem:?}"
                         )));
                     }
+                    let elem_c_ty = reg.value_c_type(elem)?;
+                    emit_slice_entry_guard(
+                        &mut wrappers,
+                        &pname,
+                        &elem_c_ty,
+                        &exp.result,
+                        ret_ty,
+                        rt_destroy_stmt,
+                    );
                     let (elem_size, elem_kind) = buffer_elem_layout(elem)?;
                     let buf_var = format!("_buf_p{i}");
                     let _ = writeln!(wrappers, "    RilSysBufHeader {buf_var};");
@@ -837,9 +1017,76 @@ pub(crate) fn emit_exports(
                 }
                 FfiSchema::Array {
                     elem,
+                    fixed_len: None,
+                    ..
+                } => {
+                    let elem_c_ty = reg.value_c_type(elem)?;
+                    emit_slice_entry_guard(
+                        &mut wrappers,
+                        &pname,
+                        &elem_c_ty,
+                        &exp.result,
+                        ret_ty,
+                        rt_destroy_stmt,
+                    );
+                    let arr_var = format!("_arr_p{i}");
+                    if matches!(elem.as_ref(), FfiSchema::F64 { .. }) {
+                        let _ = writeln!(wrappers, "    RilF64Vec {arr_var};");
+                        let _ = writeln!(
+                            wrappers,
+                            "    ril_memset(&{arr_var}, 0, sizeof({arr_var}));"
+                        );
+                        let _ = writeln!(
+                            wrappers,
+                            "    {arr_var}.header.kind = RIL_KIND_FLOAT_ARRAY;"
+                        );
+                        let _ = writeln!(wrappers, "    {arr_var}.header.flags = RIL_FLAG_NON_GC;");
+                        let _ = writeln!(
+                            wrappers,
+                            "    {arr_var}.ptr = (double *)(uintptr_t)(const void *){pname}.ptr;"
+                        );
+                        let _ = writeln!(wrappers, "    {arr_var}.len = {pname}.len;");
+                        let _ = writeln!(wrappers, "    {arr_var}.cap = {pname}.len;");
+                        call_args.push(format!("(uint64_t)(uintptr_t)&{arr_var}"));
+                    } else if let Some((packed_kind, _)) = packed_array_kind(elem) {
+                        let _ = writeln!(wrappers, "    RilRawVec {arr_var};");
+                        let _ = writeln!(
+                            wrappers,
+                            "    ril_memset(&{arr_var}, 0, sizeof({arr_var}));"
+                        );
+                        let _ = writeln!(
+                            wrappers,
+                            "    {arr_var}.header.kind = RIL_KIND_PACKED_ARRAY;"
+                        );
+                        let _ = writeln!(wrappers, "    {arr_var}.header.flags = RIL_FLAG_NON_GC;");
+                        let _ = writeln!(wrappers, "    {arr_var}.header.aux = {packed_kind};");
+                        let _ = writeln!(
+                            wrappers,
+                            "    {arr_var}.ptr = (uint64_t *)(uintptr_t)(const void *){pname}.ptr;"
+                        );
+                        let _ = writeln!(wrappers, "    {arr_var}.len = {pname}.len;");
+                        let _ = writeln!(wrappers, "    {arr_var}.cap = {pname}.len;");
+                        call_args.push(format!("(uint64_t)(uintptr_t)&{arr_var}"));
+                    } else {
+                        return Err(Diagnostic::unsupported(format!(
+                            "C11 library dynamic slice `[]T` export requires packed scalar elements (u8..i64, f32, f64); found {elem:?}"
+                        )));
+                    }
+                }
+                FfiSchema::Array {
+                    elem,
                     fixed_len: Some(n),
                     ..
                 } => {
+                    let elem_c_ty = reg.value_c_type(elem)?;
+                    emit_slice_entry_guard(
+                        &mut wrappers,
+                        &pname,
+                        &elem_c_ty,
+                        &exp.result,
+                        ret_ty,
+                        rt_destroy_stmt,
+                    );
                     let count = (*n).max(1);
                     let is_f64 = matches!(elem.as_ref(), FfiSchema::F64 { .. });
                     let arr_var = format!("_arr_p{i}");
@@ -969,13 +1216,13 @@ pub(crate) fn emit_exports(
             for wb in &post_writebacks {
                 wrappers.push_str(wb);
             }
-            let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+            let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
         } else if func.ret_abi.is_f64() {
             let _ = writeln!(wrappers, "    double out = {call_expr};");
             for wb in &post_writebacks {
                 wrappers.push_str(wb);
             }
-            let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+            let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
             let _ = writeln!(wrappers, "    return out;");
         } else {
             let _ = writeln!(wrappers, "    uint64_t raw = {call_expr};");
@@ -984,19 +1231,27 @@ pub(crate) fn emit_exports(
             }
             match &exp.result {
                 FfiSchema::Bool => {
-                    let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+                    let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
                     let _ = writeln!(wrappers, "    return raw == RIL_TAG_TRUE;");
                 }
                 FfiSchema::F32 { .. } => {
-                    let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+                    let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
                     let _ = writeln!(wrappers, "    return ril_untag_f32(raw);");
                 }
                 FfiSchema::F64 { .. } => {
-                    let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+                    let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
                     let _ = writeln!(wrappers, "    return ril_u64_to_f64(raw);");
                 }
+                FfiSchema::OwnedHandle { .. } => {
+                    let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
+                    let _ = writeln!(
+                        wrappers,
+                        "    RilOwnedHandle _oh = {{ (uintptr_t)(uint64_t)ril_untag_int(raw) }};"
+                    );
+                    let _ = writeln!(wrappers, "    return _oh;");
+                }
                 FfiSchema::Int { .. } => {
-                    let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+                    let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
                     match func.ret_abi {
                         ScalarAbi::IntU64 => {
                             let _ = writeln!(wrappers, "    return ({ret_ty})raw;");
@@ -1025,7 +1280,7 @@ pub(crate) fn emit_exports(
                         "    ",
                         "ret",
                     )?;
-                    let _ = writeln!(wrappers, "    ril_nogc_rt_destroy(&rt);");
+                    let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
                     let _ = writeln!(wrappers, "    return out;");
                 }
             }

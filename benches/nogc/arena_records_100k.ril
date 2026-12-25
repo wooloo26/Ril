@@ -1,4 +1,4 @@
--- Zero-GC Benchmark: 100,000 flat record allocations across 100 lexical `Sys::Arena::scope` frames.
+-- Zero-GC Benchmark: 100,000 flat record allocations across 100 `Sys::Arena::frame` invocations.
 -- Exercises O(1) bump allocation of flat records and bulk scope-exit rewind with zero GC overhead.
 
 use @no(gc, panic, abort, diverge)
@@ -6,27 +6,28 @@ use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_batch(mut arena: Sys::Region) -> |> U32 {
-    with Sys::Arena::scope<U32>(mut arena)
+fn run_batch(mut arena: Sys::Region) -> new !<U32, Sys::AllocErr> {
+    with Sys::Arena::frame(mut arena)
     let mut pts: []Pt = []
     recur in(let k, 0..1000) {
         Array::push(mut pts, .{ x: k, y: k * 3 + 1 })
     }
     let n = len(ref pts)
     if n != 1000 {
-        return 0
-    }
-    recur 0..1000 as i, 0 as acc
-    where 0 <= acc && acc <= 10000000 {
-        let p = pts[i]
-        let sum = (p.x + p.y) & 0xFFFF
-        let next = acc + sum
-        if next <= 10000000 {
-            recur(i + 1, next)
-        }
-        acc
+        0
     } else {
-        acc
+        recur 0..1000 as i, 0 as acc
+        where 0 <= acc && acc <= 10000000 {
+            let p = pts[i]
+            let sum = (p.x + p.y) & 0xFFFF
+            let next = acc + sum
+            if next <= 10000000 {
+                recur(i + 1, next)
+            }
+            acc
+        } else {
+            acc
+        }
     }
 }
 
@@ -36,7 +37,7 @@ fn main() @io -> () {
 
     let total = recur 0..100 as r, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
-        let batch = run_batch(mut arena)
+        let batch = Results::ok(run_batch(mut arena)) ?? 0
         recur(r + 1, Sys::Bits::wrapping_add_u32(acc, batch))
     } else {
         acc

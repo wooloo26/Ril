@@ -24,6 +24,39 @@ export const UNWIND_PANIC = 1;
 export const UNWIND_ABORT = 2;
 export const UNWIND_CTL_ABORT = 3;
 export const UNWIND_EXIT = 4;
+export const UNWIND_OOM = 5;
+const ARENA_OWNER_MAP = new WeakMap();
+function packedElemSize(kind) {
+    switch (kind) {
+        case 3:
+        case 4:
+            return 1;
+        case 5:
+        case 6:
+            return 2;
+        case 7:
+        case 8:
+        case 9:
+            return 4;
+        default:
+            return 8;
+    }
+}
+function chargeArena(rt, arena, bytes) {
+    if (!arena)
+        return true;
+    const aligned = (bytes + 7) & ~7;
+    const next = arena.used + aligned;
+    if (arena.fixed && next > arena.cap) {
+        rt.unwindState = UNWIND_OOM;
+        return false;
+    }
+    arena.used = next;
+    if (!arena.fixed && arena.used > arena.cap) {
+        arena.cap = Math.max(arena.cap * 2, arena.used);
+    }
+    return true;
+}
 // HandlerArmKind discriminants (matching lang-abi/src/ctl.rs)
 const ARM_FN = 0;
 const ARM_CTL_CORO = 1;
@@ -109,6 +142,10 @@ export function createRuntime(options = {}) {
         },
         nextPromptId: 1,
         sharedProxies: new WeakMap(),
+        arenas: new Map(),
+        arenaFrames: new Map(),
+        nextArenaId: 1,
+        activeArena: null,
         raise(message) {
             const f = this.activeFiber;
             if (f.unwindState === UNWIND_PANIC ||
@@ -624,11 +661,158 @@ export const $ops = {
         return $UNIT;
     },
     panicTake(rt) {
+        if (rt.unwindState !== UNWIND_PANIC) {
+            return $UNIT;
+        }
         const msg = rt.panicMessage ?? "panic";
         rt.unwindState = UNWIND_NONE;
         rt.panicMessage = null;
         rt.panicTrace = null;
         return $mkStr(msg);
+    },
+    sysArenaNew(rt, cap) {
+        const n = Number(cap);
+        if (!Number.isFinite(n) || n <= 0)
+            return 0n;
+        const id = rt.nextArenaId++;
+        rt.arenas.set(id, { id, cap: Math.max(64, n), used: 0, fixed: false });
+        return BigInt(id);
+    },
+    sysArenaUsed(rt, handle) {
+        const a = rt.arenas.get(Number(handle));
+        return a ? BigInt(a.used) : 0n;
+    },
+    sysArenaCap(rt, handle) {
+        const a = rt.arenas.get(Number(handle));
+        return a ? BigInt(a.cap) : 0n;
+    },
+    sysArenaFree(rt, handle) {
+        rt.arenas.delete(Number(handle));
+        return $UNIT;
+    },
+    arenaScopeEnter(rt, handle) {
+        const arena = rt.arenas.get(Number(handle));
+        if (!arena) {
+            rt.unwindState = UNWIND_OOM;
+            return 0n;
+        }
+        const fid = rt.nextArenaId++;
+        rt.arenaFrames.set(fid, {
+            prevActive: rt.activeArena,
+            arena,
+            savedUsed: arena.used,
+            freeOnAbort: false,
+        });
+        rt.activeArena = arena;
+        return BigInt(fid);
+    },
+    arenaFixedEnter(rt, backing) {
+        const b = $unwrapDraft(backing);
+        const cap = $isRilObj(b) && b.k === K_ARR ? b.e.length : 0;
+        const id = rt.nextArenaId++;
+        const arena = { id, cap, used: 0, fixed: true };
+        rt.arenas.set(id, arena);
+        const fid = rt.nextArenaId++;
+        rt.arenaFrames.set(fid, {
+            prevActive: rt.activeArena,
+            arena,
+            savedUsed: 0,
+            freeOnAbort: true,
+        });
+        rt.activeArena = arena;
+        return BigInt(fid);
+    },
+    arenaScopedEnter(rt, cap) {
+        const n = Number(cap);
+        if (!Number.isFinite(n) || n <= 0) {
+            rt.unwindState = UNWIND_OOM;
+            return 0n;
+        }
+        const id = rt.nextArenaId++;
+        const arena = { id, cap: Math.max(64, n), used: 0, fixed: false };
+        rt.arenas.set(id, arena);
+        const fid = rt.nextArenaId++;
+        rt.arenaFrames.set(fid, {
+            prevActive: rt.activeArena,
+            arena,
+            savedUsed: 0,
+            freeOnAbort: true,
+        });
+        rt.activeArena = arena;
+        return BigInt(fid);
+    },
+    arenaScopeAbort(rt, token) {
+        const fid = Number(token);
+        const frame = rt.arenaFrames.get(fid);
+        if (frame) {
+            rt.arenaFrames.delete(fid);
+            rt.activeArena = frame.prevActive;
+            frame.arena.used = frame.savedUsed;
+            if (frame.freeOnAbort) {
+                rt.arenas.delete(frame.arena.id);
+            }
+        }
+        return $UNIT;
+    },
+    arenaScopeExit(rt, token, retVal) {
+        $ops.arenaScopeAbort(rt, token);
+        return retVal;
+    },
+    arenaCurrent(rt) {
+        return rt.activeArena ? BigInt(rt.activeArena.id) : 0n;
+    },
+    arenaInRegionEnter(rt, token) {
+        const prev = rt.activeArena ? BigInt(rt.activeArena.id) : 0n;
+        const id = Number(token);
+        rt.activeArena = id === 0 ? null : (rt.arenas.get(id) ?? null);
+        return prev;
+    },
+    arenaInRegionExit(rt, savedPrev) {
+        const id = Number(savedPrev);
+        rt.activeArena = id === 0 ? null : (rt.arenas.get(id) ?? null);
+        return $UNIT;
+    },
+    arenaTakeOom(rt) {
+        if (rt.unwindState === UNWIND_OOM) {
+            rt.unwindState = UNWIND_NONE;
+            return true;
+        }
+        return false;
+    },
+    arenaArrayNew(rt, cap, elemSize) {
+        const n = Math.max(0, Number(cap));
+        if (!chargeArena(rt, rt.activeArena, 40 + n * elemSize)) {
+            return $UNIT;
+        }
+        const arr = $mkArr([]);
+        if (rt.activeArena) {
+            ARENA_OWNER_MAP.set(arr, { arena: rt.activeArena, elemSize });
+        }
+        return arr;
+    },
+    arenaRawArrayNew(rt, elemKind, cap) {
+        return $ops.arenaArrayNew(rt, cap, packedElemSize(Number(elemKind)));
+    },
+    arenaRecordNew(rt, shape, len) {
+        const n = Math.max(0, Number(len));
+        if (!chargeArena(rt, rt.activeArena, 24 + n * 8)) {
+            return $UNIT;
+        }
+        return $ops.recordNew(rt, shape, len);
+    },
+    arenaTupleNew(rt, len) {
+        const n = Math.max(0, Number(len));
+        if (!chargeArena(rt, rt.activeArena, 24 + n * 8)) {
+            return $UNIT;
+        }
+        return $ops.tupleNew(rt, len);
+    },
+    arenaTagNew(rt, tagId, len) {
+        const n = Math.max(0, Number(len));
+        if (n > 0 && !chargeArena(rt, rt.activeArena, 24 + n * 8)) {
+            return $UNIT;
+        }
+        return $ops.tagNNew(rt, tagId, len);
     },
     len(rt, val) {
         const v = $unwrapDraft(val);
@@ -923,6 +1107,10 @@ export const $ops = {
     },
     arrayPush(rt, arr, val) {
         const a = $unwrapDraft(arr);
+        const owned = ARENA_OWNER_MAP.get(a);
+        if (owned && !chargeArena(rt, owned.arena, owned.elemSize)) {
+            return $UNIT;
+        }
         a.e.push($draftInsert(rt, arr, val));
         return $UNIT;
     },

@@ -24,11 +24,14 @@ This guide documents the `ril` CLI, `ril.toml` package manifest, compilation tar
 `ril check`, `ril build`, `ril run`, and `ril inspect` accept `--no <list>` (comma-separated or repeated) over built-in lowercase behaviors and system effects:
 
 - `gc` — forbid GC heap allocation and select the standalone zero-GC runtime (valid on `native` and `c` targets).
+- `alloc` — forbid all dynamic allocation (implies `gc`; permits stack arrays, flat composites, and `Sys::Arena::fixed`).
+- `ctl` — forbid unhandled delimited `ctl` suspension.
+- `blocking` — forbid synchronous OS-thread-blocking host operations.
 - `io` — forbid ambient host `@io`.
 - `panic` — forbid reachable runtime panics.
 - `abort` — forbid developer-controllable unrecoverable aborts.
 - `diverge` — forbid unproved non-termination.
-- `all` — shorthand for `gc,io,panic,abort,diverge`.
+- `all` — shorthand for `gc,alloc,ctl,blocking,io,panic,abort,diverge`.
 
 ### Standard Library Inspection (`ril inspect std`)
 
@@ -55,7 +58,7 @@ ril inspect std --no gc,panic --pretty
 name = "firmware"
 entry = "src/main.ril"
 target = "native"                 # "native" | "c" | "js/node" | "js/browser" | "py"
-no = ["gc", "panic", "diverge"]   # built-in lowercase atoms: "gc"|"io"|"panic"|"abort"|"diverge"|"all"
+no = ["gc", "panic", "diverge"]   # built-in lowercase atoms: "gc"|"alloc"|"ctl"|"blocking"|"io"|"panic"|"abort"|"diverge"|"all"
 
 [dependencies]
 protocol = "../protocol"
@@ -96,7 +99,7 @@ emit_dts = true
 inline_runtime = false
 ```
 
-- `package.no` accepts only built-in lowercase names (`"gc"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"`). User-defined `eff` aliases are valid in `.ril` source (`use @no(MyPolicy)`), not in `ril.toml`.
+- `package.no` accepts only built-in lowercase names (`"gc"`, `"alloc"`, `"ctl"`, `"blocking"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"`). User-defined `eff` aliases are valid in `.ril` source (`use @no(MyPolicy)`), not in `ril.toml`.
 - Including `"gc"` in `package.no` (or setting `target = "c"`, which implies `"gc"`) automatically strips the GC runtime on native builds and forbids `test.gc_stress = true`.
 - `[resources] roots` controls the allowlist for declarative `use "path" as NAME: str | bytes` embedding (per-file cap 4 MiB, per-package cap 32 MiB; `ril.toml`, `.git`, `.env*`, `*.ril`, `*.rili`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519` are unconditionally denied).
 
@@ -106,14 +109,14 @@ inline_runtime = false
 
 | Target | `--target` value | Default `no` | Runtime & outputs |
 | :--- | :--- | :--- | :--- |
-| **Native (Cranelift)** | `native` | `[]` | JIT/AOT executable or object. Supports `--triple <arch>-<vendor>-<os>[-<env>]` 64-bit cross-compilation (binding `Platform::OS`/`ARCH`). Supports mixed GC and `@no(gc)` code in the same binary, linking the GC runtime only when GC features are reachable and automatically stripping to the standalone zero-GC runtime when `"gc"` is in `no` or `main` is GC-free. |
+| **Native (Cranelift)** | `native` | `[]` | JIT/AOT executable, object, static library (`--unit lib`, `.a`/`.h`/`.rili`), or shared library (`--unit cdylib`, `.so`/`.h`/`.rili`). Supports `--triple <arch>-<vendor>-<os>[-<env>]` 64-bit cross-compilation (binding `Platform::OS`/`ARCH`). Supports mixed GC and `@no(gc)` code in the same binary, linking the GC runtime only when GC features are reachable and automatically stripping to the standalone zero-GC runtime when `"gc"` is in `no` or `main` is GC-free. |
 | **Portable C11** | `c` | `["gc"]` | Strict C11 (`-std=c11 -Wall -Wextra -Werror -Wpedantic`) paired with `ril_nogc_rt.h` (standalone or `--inline-runtime`). Supports `--freestanding` (zero OS headers, 32-bit-MCU-safe), `--unit lib` rich `.h` exports (flat records, `RilOpaque_*`, `RilSlice_*`/`RilMutSlice_*`, `Option`, `Result<T, Ffi::Fault>`), and `--unit cdylib` hot-reloadable shared libraries. |
 | **JavaScript (Node / Browser)** | `js/node`, `js/browser` | `[]` | ESM `.mjs`, source maps, `.d.ts` declarations, and companion `*.decl.d.ts` FFI contracts (paired with `@ril/runtime` and `@ril/compiler` / `rilc` in `crates/lang-cgen-js/npm/`). Bridges `@Ffi::Async` to JS `Promise` with fiber-isolated concurrent execution. |
 | **Python 3** | `py` | `[]` | Python 3.10+ `.py` modules, `.pyi` stubs, and companion `*.decl.pyi` FFI contracts. Bridges `@Ffi::Async` to `asyncio` and maps immutable `bytes` zero-copy via `bytes`/`memoryview`. |
 
 ### `decl` FFI Companion Files
 
-- **`decl c`** (active on `c` and `native`): emits `<stem>.decl.h` declaring C ABI types (`RilSlice_*`, `RilMutSlice_*`, `RilStrView`, `RilSum_*`, `RilCb_*`, `RilFfiHandle`, `RilResult_*`) and links companion `<stem>.ffi.c` implementations. Native builds with GC support `str`, `bytes`, `[]T`, payload sums, callbacks, and zero-copy external `Sys::Buffer<T>` views; zero-GC / C targets support flat scalars, flat records, slices, handles, and `Ffi::Fault`.
+- **`decl c`** (active on `c` and `native`): emits `<stem>.decl.h` declaring C ABI types (`RilSlice_*`, `RilMutSlice_*`, `RilStrView`, `RilSum_*`, `RilCb_*`, `RilCFn_*`, `RilFfiHandle`, `RilOwnedHandle`, `RilResult_*`) and links companion `<stem>.ffi.c` implementations. Native builds with GC support `str`, `bytes`, `[]T`, payload sums, callbacks, and zero-copy external `Sys::Buffer<T>` views; zero-GC / C targets support flat scalars, flat records, slices (with entry null and alignment checks), zero-capture `Ffi::Cfn` function pointers, `Ffi::Handle`, linear `Ffi::OwnedHandle<Tag>`, and `Ffi::Fault`. Library root `pub fn` exports on `native`, `c`, `js/*`, and `py` accept optional `meta(Ffi::Symbol::("..."))` custom export names.
 - **`decl js` / `decl js/node` / `decl js/browser`**: validates against companion `*.decl.d.ts` and enforces runtime boundary validation, `ref`/`mut`/callback revocation, atomic `mut` rollback, and `^mut` validating proxies.
 - **`decl py`**: validates against companion `*.decl.pyi` with equivalent boundary checks and `asyncio` suspension.
 

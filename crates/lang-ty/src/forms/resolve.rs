@@ -710,9 +710,12 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError
                     | StdType::FfiHandle
+                    | StdType::FfiOwnedHandle
+                    | StdType::FfiCFn
                     | StdType::FfiError
                     | StdType::FfiFault
                     | StdType::SysBuffer
+                    | StdType::SysRegionToken
                     | StdType::SysLayoutC
                     | StdType::SysLayoutAlign
                     | StdType::SysLayoutPacked => {}

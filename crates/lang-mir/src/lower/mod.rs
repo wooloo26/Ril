@@ -383,6 +383,7 @@ pub(super) enum ScopeAction {
     LeaveFnHandler,
     AbortDraft(Register),
     ExitArena(Register),
+    RestoreArena(Register),
     Defer {
         function: FunctionId,
         capture_args: Vec<Register>,
@@ -701,11 +702,17 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::MathTanF32Raw
                 | RuntimeOp::MathAtan2F32Raw => MirTy::RawF32,
                 RuntimeOp::ArrayNew
+                | RuntimeOp::ArrayWithCapacity
                 | RuntimeOp::F64ArrayNew
+                | RuntimeOp::F64ArrayWithCapacity
                 | RuntimeOp::Raw64ArrayNew
+                | RuntimeOp::Raw64ArrayWithCapacity
                 | RuntimeOp::ArenaArrayNew
+                | RuntimeOp::ArenaArrayWithCapacity
                 | RuntimeOp::ArenaF64ArrayNew
-                | RuntimeOp::ArenaRaw64ArrayNew => MirTy::Array,
+                | RuntimeOp::ArenaF64ArrayWithCapacity
+                | RuntimeOp::ArenaRaw64ArrayNew
+                | RuntimeOp::ArenaRaw64ArrayWithCapacity => MirTy::Array,
                 RuntimeOp::MapNew => MirTy::Map,
                 RuntimeOp::Closure => MirTy::Closure,
                 RuntimeOp::Tag1
@@ -734,15 +741,16 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::F64ArraySetProved
                 | RuntimeOp::Raw64ArraySetProved
                 | RuntimeOp::ArenaScopeAbort
+                | RuntimeOp::ArenaInRegionExit
                 | RuntimeOp::SysBufFree
                 | RuntimeOp::SysBufSet
                 | RuntimeOp::SysBufSetF64
                 | RuntimeOp::SysBufSetWord
                 | RuntimeOp::SysBufFill
                 | RuntimeOp::SysBufFillF64
-                | RuntimeOp::SysArenaReset
                 | RuntimeOp::SysArenaFree => MirTy::Unit,
-                RuntimeOp::SysBufCopyFrom
+                RuntimeOp::ArenaTakeOom
+                | RuntimeOp::SysBufCopyFrom
                 | RuntimeOp::SysBufCopyWithin
                 | RuntimeOp::SysBufEqual
                 | RuntimeOp::SysBufResize
@@ -755,6 +763,9 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysArenaNew
                 | RuntimeOp::SysArenaUsed
                 | RuntimeOp::SysArenaCap
+                | RuntimeOp::ArenaFixedEnter
+                | RuntimeOp::ArenaCurrent
+                | RuntimeOp::ArenaInRegionEnter
                 | RuntimeOp::SysWriteBuf
                 | RuntimeOp::SysReadBuf
                 | RuntimeOp::SysFdOpen
@@ -870,20 +881,32 @@ impl<'a> Builder<'_, 'a> {
             return self.instruction(Instruction::RuntimeCall { op, arguments });
         }
         let result = self.invoke(Target::Runtime(op), arguments, false);
-        if op == RuntimeOp::ClosureAddress
-            && let Some(ty) = self.function.reg_types.get_mut(result.0)
+        let ty = match op {
+            RuntimeOp::ClosureAddress => Some(MirTy::RawFnPtr),
+            RuntimeOp::Len
+            | RuntimeOp::TimeNowMs
+            | RuntimeOp::TimeNowNs
+            | RuntimeOp::ArenaScopeEnter
+            | RuntimeOp::ArenaScopedEnter => Some(MirTy::SmallInt),
+            RuntimeOp::ArrayWithCapacity
+            | RuntimeOp::F64ArrayWithCapacity
+            | RuntimeOp::Raw64ArrayWithCapacity
+            | RuntimeOp::ArenaArrayNew
+            | RuntimeOp::ArenaArrayWithCapacity
+            | RuntimeOp::ArenaF64ArrayNew
+            | RuntimeOp::ArenaF64ArrayWithCapacity
+            | RuntimeOp::ArenaRaw64ArrayNew
+            | RuntimeOp::ArenaRaw64ArrayWithCapacity => Some(MirTy::Array),
+            RuntimeOp::ArenaRecordNew | RuntimeOp::ArenaTupleNew => Some(MirTy::Obj),
+            RuntimeOp::ArenaTagNew => Some(MirTy::Sum),
+            _ if op.meta().ret == AbiTy::F64 => Some(MirTy::RawF64),
+            _ if op.meta().ret == AbiTy::F32 => Some(MirTy::RawF32),
+            _ => None,
+        };
+        if let Some(ty) = ty
+            && let Some(slot) = self.function.reg_types.get_mut(result.0)
         {
-            *ty = MirTy::RawFnPtr;
-        } else if matches!(
-            op,
-            RuntimeOp::Len | RuntimeOp::TimeNowMs | RuntimeOp::TimeNowNs
-        ) && let Some(ty) = self.function.reg_types.get_mut(result.0)
-        {
-            *ty = MirTy::SmallInt;
-        } else if op.meta().ret == AbiTy::F64
-            && let Some(ty) = self.function.reg_types.get_mut(result.0)
-        {
-            *ty = MirTy::RawF64;
+            *slot = ty;
         }
         result
     }
@@ -1109,6 +1132,11 @@ impl<'a> Builder<'_, 'a> {
                     vec![token],
                     true,
                 ),
+                ScopeAction::RestoreArena(prev) => (
+                    Target::Runtime(RuntimeOp::ArenaInRegionExit),
+                    vec![prev],
+                    true,
+                ),
                 ScopeAction::Defer {
                     function,
                     capture_args,
@@ -1147,6 +1175,9 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::ExitArena(token) => {
                         self.runtime(RuntimeOp::ArenaScopeAbort, vec![token]);
+                    }
+                    ScopeAction::RestoreArena(prev) => {
+                        self.runtime(RuntimeOp::ArenaInRegionExit, vec![prev]);
                     }
                     ScopeAction::Defer {
                         function,

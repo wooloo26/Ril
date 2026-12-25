@@ -88,7 +88,17 @@ impl Analyzer<'_> {
                 }
                 return Datum::source(span, Access::Mut, true);
             }
-            Some(Intrinsic::SysArenaScope) => {
+            Some(
+                intr @ (Intrinsic::SysArenaFixed
+                | Intrinsic::SysArenaFrame
+                | Intrinsic::SysArenaScoped),
+            ) => {
+                let boundary_name = match intr {
+                    Intrinsic::SysArenaFixed => "Sys::Arena::fixed",
+                    Intrinsic::SysArenaFrame => "Sys::Arena::frame",
+                    _ => "Sys::Arena::scoped",
+                };
+                let mut payload = self.snapshot_value(span);
                 if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
                     self.invoke_callable_obligations(ctx, ledger, callback, span);
                     if callback.uses_ctl_handler
@@ -100,17 +110,136 @@ impl Analyzer<'_> {
                         self.error(
                             Code::E0616,
                             span,
-                            "ctl cannot be performed across Sys::Arena::scope",
+                            format!("ctl cannot be performed across {boundary_name}"),
+                        );
+                    }
+                    let ok_ty = self
+                        .ty(span)
+                        .as_result(&self.program.hir)
+                        .map(|(ok, _)| ok.clone())
+                        .unwrap_or(Ty::Unknown);
+                    let can_evacuate_flat = self.program.is_immediate_nogc_scalar(&ok_ty)
+                        || self.program.flat_sret_bytes(&ok_ty).is_some();
+                    if let Some(action_arg) = syntax.get(1) {
+                        let action_span = self.ast(ctx.file).expr(action_arg.value).span;
+                        if let Some(modes) = self.closure_modes.get(&action_span).cloned() {
+                            let mut combined: Option<Datum> = None;
+                            let mut token_escape = false;
+                            let mut arena_escape = false;
+                            for ret in &modes.returns {
+                                if ret.origins().any(|o| {
+                                    o.region_token_scope
+                                        .is_some_and(|s| ContextInner::span_encloses(span, s))
+                                }) {
+                                    token_escape = true;
+                                }
+                                if !can_evacuate_flat
+                                    && ret.origins().any(|o| {
+                                        matches!(
+                                            o.alloc_region,
+                                            AllocRegion::Local { scope, .. } if scope == span
+                                        )
+                                    })
+                                {
+                                    arena_escape = true;
+                                }
+                                combined = Some(match combined {
+                                    Some(prev) => prev.joined(ret.clone()),
+                                    None => ret.clone(),
+                                });
+                            }
+                            if token_escape {
+                                self.error(
+                                    Code::E0607,
+                                    span,
+                                    "region token cannot escape its Arena scope",
+                                );
+                            }
+                            if arena_escape {
+                                self.error(
+                                    Code::E0607,
+                                    span,
+                                    format!("arena-allocated value cannot escape {boundary_name}"),
+                                );
+                            }
+                            if let Some(mut ret_datum) = combined {
+                                ret_datum.transform(&mut |o| {
+                                    if matches!(
+                                        o.alloc_region,
+                                        AllocRegion::Local { scope, .. } if scope == span
+                                    ) {
+                                        o.alloc_region = ctx.active_region;
+                                    }
+                                });
+                                payload = ret_datum;
+                            }
+                        } else if !can_evacuate_flat && callback.result_fresh {
+                            self.error(
+                                Code::E0607,
+                                span,
+                                format!("arena-allocated value cannot escape {boundary_name}"),
+                            );
+                        } else if callback.result_fresh {
+                            payload = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                        }
+                    }
+                }
+                let mut result = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                result
+                    .members
+                    .insert(Coordinate::Index("0".into()), payload);
+                return result;
+            }
+            Some(Intrinsic::SysArenaCurrent) => {
+                let mut token =
+                    Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc);
+                let token_scope = ctx
+                    .arena_stack
+                    .last()
+                    .map_or(ctx.scope, |frame| frame.scope);
+                for root in &mut token.roots {
+                    root.region_token_scope = Some(token_scope);
+                }
+                token.token_region = Some(ctx.active_region);
+                return token;
+            }
+            Some(Intrinsic::SysArenaInRegion) => {
+                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if callback.uses_ctl_handler
+                        || callback
+                            .latent_operations
+                            .iter()
+                            .any(|op| self.program.hir.is_ctl_operation(op.0))
+                    {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "ctl cannot be performed across Sys::Arena::in_region",
                         );
                     }
                     if let Some(action_arg) = syntax.get(1) {
-                        self.check_arena_scope_escapes(ctx, action_arg.value);
+                        let action_span = self.ast(ctx.file).expr(action_arg.value).span;
+                        if let Some(modes) = self.closure_modes.get(&action_span).cloned()
+                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
+                        {
+                            return combined;
+                        }
                     }
                     if callback.result_fresh {
-                        return Datum::source(span, Access::Mut, true);
+                        let target_region = first
+                            .and_then(|t| t.token_region)
+                            .unwrap_or(AllocRegion::CallerAlloc);
+                        return Datum::source_in(span, Access::Mut, true, target_region);
                     }
                 }
                 return self.snapshot_value(span);
+            }
+            Some(Intrinsic::ArrayWithCapacity) => {
+                return Datum::source_in(span, Access::Mut, true, ctx.active_region);
+            }
+            Some(Intrinsic::SysBufAlloc | Intrinsic::SysArenaNew) => {
+                return Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap);
             }
             Some(Intrinsic::MetaDispatch) => {
                 if let Some(val_arg) = syntax.first() {
@@ -274,659 +403,5 @@ impl Analyzer<'_> {
             };
         }
         self.snapshot_value(span)
-    }
-
-    fn check_arena_scope_escapes(&mut self, ctx: &Context, action_expr: ExprId) {
-        use lang_hir::{DefinitionId, Resolution};
-        use lang_syntax::syntax::{Ast, ConditionItem, Expr, GuardArm, Pattern, StmtId, StmtKind};
-        use std::collections::HashSet;
-
-        let ast = self.ast(ctx.file);
-        let action_node = ast.expr(action_expr);
-        let scope_span = action_node.span;
-        let body = match &action_node.value {
-            Expr::Closure { body, .. } => *body,
-            _ => return,
-        };
-
-        let is_outer_def = |def_id: DefinitionId| -> bool {
-            let def_span = self.program.hir.definition(def_id).name.span;
-            def_span.file != scope_span.file
-                || def_span.start < scope_span.start
-                || def_span.end > scope_span.end
-        };
-
-        let root_def_of_place = |ast: &Ast, mut cur: ExprId| -> Option<DefinitionId> {
-            loop {
-                match &ast.expr(cur).value {
-                    Expr::Path(path) => {
-                        return self
-                            .program
-                            .hir
-                            .resolve(path.span)
-                            .and_then(Resolution::definition);
-                    }
-                    Expr::Unary { value, .. }
-                    | Expr::Index { base: value, .. }
-                    | Expr::Member { base: value, .. }
-                    | Expr::Raw { base: value, .. } => cur = *value,
-                    _ => return None,
-                }
-            }
-        };
-
-        let expr_is_arena_alloc = |ast: &Ast, expr_id: ExprId| -> bool {
-            let node = ast.expr(expr_id);
-            let Some(ty) = self.program.types.get(&node.span) else {
-                return false;
-            };
-            if self.program.is_immediate_nogc_scalar(ty) {
-                return false;
-            }
-            match &node.value {
-                Expr::Array(_) | Expr::ArrayComp { .. } => match ty.base_ty() {
-                    Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
-                    _ => false,
-                },
-                Expr::Record { .. } | Expr::Tuple(_) | Expr::Wrap { .. } | Expr::Index { .. } => {
-                    self.program.is_flat_nogc_layout(ty) == Some(true)
-                }
-                Expr::Call { .. } => match ty.base_ty() {
-                    Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
-                    _ => self.program.is_flat_nogc_layout(ty) == Some(true),
-                },
-                _ => false,
-            }
-        };
-
-        let mut arena_locals: HashSet<DefinitionId> = HashSet::new();
-        let mut escapes: Vec<Span> = Vec::new();
-
-        let expr_mentions_arena =
-            |ast: &Ast, expr_id: ExprId, locals: &HashSet<DefinitionId>| -> bool {
-                let node = ast.expr(expr_id);
-                if let Some(ty) = self.program.types.get(&node.span)
-                    && self.program.is_immediate_nogc_scalar(ty)
-                {
-                    return false;
-                }
-                if expr_is_arena_alloc(ast, expr_id) {
-                    return true;
-                }
-                self.program
-                    .hir
-                    .references_within(node.span)
-                    .any(|(_, def_id)| locals.contains(&def_id))
-            };
-
-        #[allow(clippy::too_many_arguments)]
-        fn walk_stmts(
-            this: &Analyzer<'_>,
-            ast: &Ast,
-            stmts: &[StmtId],
-            is_outer_def: &impl Fn(DefinitionId) -> bool,
-            root_def_of_place: &impl Fn(&Ast, ExprId) -> Option<DefinitionId>,
-            expr_is_arena_alloc: &impl Fn(&Ast, ExprId) -> bool,
-            expr_mentions_arena: &impl Fn(&Ast, ExprId, &HashSet<DefinitionId>) -> bool,
-            arena_locals: &mut HashSet<DefinitionId>,
-            escapes: &mut Vec<Span>,
-        ) {
-            for &stmt_id in stmts {
-                match &ast.stmt(stmt_id).value.kind {
-                    StmtKind::Binding(b) => {
-                        if let Some(val) = b.value {
-                            walk_expr(
-                                this,
-                                ast,
-                                val,
-                                is_outer_def,
-                                root_def_of_place,
-                                expr_is_arena_alloc,
-                                expr_mentions_arena,
-                                arena_locals,
-                                escapes,
-                            );
-                            if let Pattern::Binding(_, name) = &ast.pattern(b.pattern).value
-                                && let Some(def_id) = this.program.hir.def_by_name_span(name.span)
-                                && expr_mentions_arena(ast, val, arena_locals)
-                            {
-                                arena_locals.insert(def_id);
-                            }
-                        }
-                        if let Some(fb) = b.fallback {
-                            walk_expr(
-                                this,
-                                ast,
-                                fb,
-                                is_outer_def,
-                                root_def_of_place,
-                                expr_is_arena_alloc,
-                                expr_mentions_arena,
-                                arena_locals,
-                                escapes,
-                            );
-                        }
-                    }
-                    StmtKind::Expr(e) | StmtKind::Defer(e) => walk_expr(
-                        this,
-                        ast,
-                        *e,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    ),
-                    StmtKind::With(h) => walk_expr(
-                        this,
-                        ast,
-                        h.value,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    ),
-                    StmtKind::WithExpr { desugared, .. } => {
-                        walk_expr(
-                            this,
-                            ast,
-                            *desugared,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn walk_expr(
-            this: &Analyzer<'_>,
-            ast: &Ast,
-            expr_id: ExprId,
-            is_outer_def: &impl Fn(DefinitionId) -> bool,
-            root_def_of_place: &impl Fn(&Ast, ExprId) -> Option<DefinitionId>,
-            expr_is_arena_alloc: &impl Fn(&Ast, ExprId) -> bool,
-            expr_mentions_arena: &impl Fn(&Ast, ExprId, &HashSet<DefinitionId>) -> bool,
-            arena_locals: &mut HashSet<DefinitionId>,
-            escapes: &mut Vec<Span>,
-        ) {
-            let node = ast.expr(expr_id);
-            match &node.value {
-                Expr::Block { statements, .. } => walk_stmts(
-                    this,
-                    ast,
-                    statements,
-                    is_outer_def,
-                    root_def_of_place,
-                    expr_is_arena_alloc,
-                    expr_mentions_arena,
-                    arena_locals,
-                    escapes,
-                ),
-                Expr::With {
-                    handlers,
-                    statements,
-                    ..
-                } => {
-                    for h in handlers {
-                        walk_expr(
-                            this,
-                            ast,
-                            h.value,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                    }
-                    walk_stmts(
-                        this,
-                        ast,
-                        statements,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                }
-                Expr::Binary { op, left, right } if op.value == "=" => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *left,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    walk_expr(
-                        this,
-                        ast,
-                        *right,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    let is_sys_buf_copy_assign = matches!(
-                        &ast.expr(*left).value,
-                        Expr::Index { base, safe: false, .. }
-                            if this
-                                .program
-                                .types
-                                .get(&ast.expr(*base).span)
-                                .is_some_and(|bt| matches!(
-                                    bt.erased_base(),
-                                    Ty::Adt(adt) if this.program.hir.is_sys_buffer(adt.definition)
-                                ))
-                    );
-                    if !is_sys_buf_copy_assign
-                        && let Some(lhs_root) = root_def_of_place(ast, *left)
-                        && is_outer_def(lhs_root)
-                        && expr_mentions_arena(ast, *right, arena_locals)
-                    {
-                        escapes.push(ast.expr(*right).span);
-                    }
-                }
-                Expr::Binary { left, right, .. } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *left,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    walk_expr(
-                        this,
-                        ast,
-                        *right,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                }
-                Expr::Call { callee, args } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *callee,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    let is_nested_arena_scope = if let Expr::Path(path) = &ast.expr(*callee).value
-                        && let Some(def_id) = this
-                            .program
-                            .hir
-                            .resolve(path.span)
-                            .and_then(Resolution::definition)
-                    {
-                        this.program.hir.intrinsic(def_id)
-                            == Some(lang_hir::Intrinsic::SysArenaScope)
-                    } else {
-                        false
-                    };
-                    if is_nested_arena_scope {
-                        return;
-                    }
-                    let mut has_outer_mut_target = false;
-                    let mut arena_val_arg: Option<Span> = None;
-                    for arg in args {
-                        walk_expr(
-                            this,
-                            ast,
-                            arg.value,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                        let is_mut_arg = matches!(arg.mode, Mode::Mut | Mode::Shared)
-                            || matches!(
-                                &ast.expr(arg.value).value,
-                                Expr::Unary { op, .. } if matches!(op.value.as_str(), "mut" | "^mut")
-                            );
-                        if is_mut_arg
-                            && let Some(root) = root_def_of_place(ast, arg.value)
-                            && is_outer_def(root)
-                        {
-                            has_outer_mut_target = true;
-                        } else if !is_mut_arg && expr_mentions_arena(ast, arg.value, arena_locals) {
-                            arena_val_arg = Some(ast.expr(arg.value).span);
-                        }
-                    }
-                    if has_outer_mut_target && let Some(esc_span) = arena_val_arg {
-                        escapes.push(esc_span);
-                    }
-                }
-                Expr::If {
-                    condition, yes, no, ..
-                } => {
-                    for item in &condition.items {
-                        let e = match item {
-                            ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => *e,
-                        };
-                        walk_expr(
-                            this,
-                            ast,
-                            e,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                    }
-                    walk_expr(
-                        this,
-                        ast,
-                        *yes,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    if let Some(n) = no {
-                        walk_expr(
-                            this,
-                            ast,
-                            *n,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                    }
-                }
-                Expr::Match { value, arms, .. } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *value,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    for arm in arms {
-                        if let Some(g) = &arm.guard {
-                            for item in &g.items {
-                                let e = match item {
-                                    ConditionItem::Expr(e)
-                                    | ConditionItem::Let { value: e, .. } => *e,
-                                };
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    e,
-                                    is_outer_def,
-                                    root_def_of_place,
-                                    expr_is_arena_alloc,
-                                    expr_mentions_arena,
-                                    arena_locals,
-                                    escapes,
-                                );
-                            }
-                        }
-                        walk_expr(
-                            this,
-                            ast,
-                            arm.body,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                    }
-                }
-                Expr::GuardMatch { arms, .. } => {
-                    for arm in arms {
-                        match arm {
-                            GuardArm::Wildcard(body) => {
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    *body,
-                                    is_outer_def,
-                                    root_def_of_place,
-                                    expr_is_arena_alloc,
-                                    expr_mentions_arena,
-                                    arena_locals,
-                                    escapes,
-                                );
-                            }
-                            GuardArm::Cond { condition, body } => {
-                                for item in &condition.items {
-                                    let e = match item {
-                                        ConditionItem::Expr(e)
-                                        | ConditionItem::Let { value: e, .. } => *e,
-                                    };
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        e,
-                                        is_outer_def,
-                                        root_def_of_place,
-                                        expr_is_arena_alloc,
-                                        expr_mentions_arena,
-                                        arena_locals,
-                                        escapes,
-                                    );
-                                }
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    *body,
-                                    is_outer_def,
-                                    root_def_of_place,
-                                    expr_is_arena_alloc,
-                                    expr_mentions_arena,
-                                    arena_locals,
-                                    escapes,
-                                );
-                            }
-                        }
-                    }
-                }
-                Expr::RecurLoop {
-                    inits, body, exit, ..
-                } => {
-                    for init in inits {
-                        walk_expr(
-                            this,
-                            ast,
-                            init.value,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                    }
-                    walk_expr(
-                        this,
-                        ast,
-                        *body,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    if let Some(e) = exit {
-                        walk_expr(
-                            this,
-                            ast,
-                            *e,
-                            is_outer_def,
-                            root_def_of_place,
-                            expr_is_arena_alloc,
-                            expr_mentions_arena,
-                            arena_locals,
-                            escapes,
-                        );
-                    }
-                }
-                Expr::RecurIn { source, body, .. } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *source,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    walk_expr(
-                        this,
-                        ast,
-                        *body,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                }
-                Expr::Pipeline { value, target, .. } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *value,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    walk_expr(
-                        this,
-                        ast,
-                        *target,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                }
-                Expr::Unary { value, .. }
-                | Expr::Cast { value, .. }
-                | Expr::Raw { base: value, .. } => walk_expr(
-                    this,
-                    ast,
-                    *value,
-                    is_outer_def,
-                    root_def_of_place,
-                    expr_is_arena_alloc,
-                    expr_mentions_arena,
-                    arena_locals,
-                    escapes,
-                ),
-                Expr::Index { base, index, .. } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *base,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                    walk_expr(
-                        this,
-                        ast,
-                        *index,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                }
-                Expr::Closure { body, .. } => {
-                    walk_expr(
-                        this,
-                        ast,
-                        *body,
-                        is_outer_def,
-                        root_def_of_place,
-                        expr_is_arena_alloc,
-                        expr_mentions_arena,
-                        arena_locals,
-                        escapes,
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        walk_expr(
-            self,
-            ast,
-            body,
-            &is_outer_def,
-            &root_def_of_place,
-            &expr_is_arena_alloc,
-            &expr_mentions_arena,
-            &mut arena_locals,
-            &mut escapes,
-        );
-        for esc_span in escapes {
-            self.error(
-                Code::E0607,
-                esc_span,
-                "arena-allocated value cannot escape Sys::Arena::scope",
-            );
-        }
     }
 }

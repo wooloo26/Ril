@@ -27,6 +27,21 @@ pub(super) use conflicts::{
 };
 use datum::{join_member, merge_member};
 
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
+pub enum AllocRegion {
+    /// Static `.rodata`, immediate value, global constant, or GC heap.
+    #[default]
+    StaticOrGc,
+    /// Manually owned non-GC heap resource (`Sys::Buffer<T>`, `Sys::Region`).
+    OwnedHeap,
+    /// Caller's active allocation region inside a region-portable function.
+    CallerAlloc,
+    /// Specific lexical `Arena::{fixed, frame, scoped}` scope (`depth >= 1`).
+    Local { scope: Span, depth: u32 },
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum Access {
     Immutable,
@@ -270,6 +285,8 @@ pub(super) struct Origin {
     pub branches: Choices,
     variant: Option<String>,
     pub draft: Option<Span>,
+    pub alloc_region: AllocRegion,
+    pub region_token_scope: Option<Span>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -506,6 +523,7 @@ pub(super) struct DatumInner {
     pub live_callable_state: bool,
     pub uses_ctl_handler: bool,
     pub result_fresh: bool,
+    pub token_region: Option<AllocRegion>,
 }
 
 /// Copy-on-Write 8-byte `Arc<DatumInner>` handle with process-wide empty singleton.

@@ -232,7 +232,7 @@ fn default_port() -> Port {
 
 ### Mixed GC and `@no(gc)` code
 
-Ordinary GC code and `@no(gc)` code can live in the same program with clear boundaries and no function coloring or lifetimes. You can opt out of GC, host I/O, panics, aborts, or divergence per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function, while keeping flat composites, `derive`, closures, `eff fn`, abort-only `ctl`, stack arrays, lexical arenas (`Sys::Arena::scope`), and linear `Sys::Buffer<T>` handles. See [TOOLCHAIN.md](TOOLCHAIN.md) for targets and [INTERNALS.md](INTERNALS.md) for lowering details:
+Ordinary GC code and `@no(gc)` code can live in the same program with clear boundaries and no function coloring or lifetimes. You can opt out of GC, dynamic allocation, host I/O, panics, aborts, or divergence per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function, while keeping flat composites, `derive`, closures, `eff fn`, abort-only `ctl`, stack arrays, arena boundary functions (`Sys::Arena::{fixed, frame, scoped, in_region}`), and linear `Sys::Buffer<T>` handles. See [TOOLCHAIN.md](TOOLCHAIN.md) for targets and [INTERNALS.md](INTERNALS.md) for lowering details:
 
 ```ril
 sub Kernel {

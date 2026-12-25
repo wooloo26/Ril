@@ -2,13 +2,23 @@
 -- runtime validation errors, async host suspension effect, and symbol/module metadata.
 
 use @no(gc)
-use std/core::(I32, U32)
+use std/core::(I32, U32, U62)
 use std/meta
 
 -- Sealed opaque host object reference (`SharedObject`, non-clonable, non-derivable,
 -- non-equatable) backed by a generation-checked handle table `(slot, gen)`.
 -- Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
 pub type Handle(sub .{ slot |> U32, gen |> U32 })
+
+-- 8-byte register-passed must-consume linear handle for manually managed `decl c` resources.
+-- Marshals directly as an opaque 64-bit `RilOwnedHandle` with zero GC and static leak /
+-- use-after-close prevention (`E0625` / `E0549`).
+pub linear type OwnedHandle<Tag>(pkg U62)
+
+-- Strict zero-capture C function pointer wrapper (`Cfn<fn(...) @no(Managed) -> R>`).
+-- Enforces an empty capture/state set (no `&up`, `&^mut`, or `&capture`) and `@no(Managed)`
+-- so it lowers directly to a plain C function pointer without a closure context argument.
+pub type Cfn<F>(F)
 
 -- Reports whether `a` and `b` reference the same underlying host object identity.
 pub fn same_handle(ref a: Handle, ref b: Handle) -> bool

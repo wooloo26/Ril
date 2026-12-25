@@ -392,8 +392,10 @@ impl Lowering<'_> {
         if let Some(proofs) = self.typed.proofs.exported_return_proofs.get(&def_id) {
             apply_return_proof_bounds(&mut result, proofs);
         }
+        let symbol = self.extract_str_attr(def.name.span.file, def.stmt, "Symbol");
         Some(ExportedFn {
             name: def.name.value.clone(),
+            symbol,
             function: fn_id,
             params,
             result,
@@ -536,6 +538,7 @@ impl Lowering<'_> {
                     result,
                     is_async,
                     shared: shared_cb,
+                    zero_capture: false,
                 }
             }
             Ty::Adt(adt) => {
@@ -543,6 +546,44 @@ impl Lowering<'_> {
                 let name = self.typed.hir.definition(def_id).name.value.clone();
                 if self.typed.hir.is_ffi_handle(def_id) {
                     return FfiSchema::Handle { name };
+                }
+                if self.typed.hir.is_ffi_owned_handle(def_id) {
+                    let tag = adt
+                        .arguments
+                        .first()
+                        .and_then(|a| match a {
+                            GenericValue::Type(Ty::Adt(tag_adt)) => Some(
+                                self.typed
+                                    .hir
+                                    .definition(tag_adt.definition)
+                                    .name
+                                    .value
+                                    .clone(),
+                            ),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "Owned".to_owned());
+                    return FfiSchema::OwnedHandle { tag };
+                }
+                if self.typed.hir.is_ffi_cfn(def_id) {
+                    if let Some(GenericValue::Type(inner_ty)) = adt.arguments.first()
+                        && let FfiSchema::Callable {
+                            params,
+                            result,
+                            is_async,
+                            shared,
+                            ..
+                        } = self.lower_ffi_schema(inner_ty, false, active)
+                    {
+                        return FfiSchema::Callable {
+                            params,
+                            result,
+                            is_async,
+                            shared,
+                            zero_capture: true,
+                        };
+                    }
+                    return FfiSchema::Any;
                 }
                 match self.typed.hir.std_type(def_id) {
                     Some(StdType::SysBuffer) => {

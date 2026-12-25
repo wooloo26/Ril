@@ -20,9 +20,9 @@ use crate::{
 };
 
 use super::{
-    Access, Analyzer, ClosureModes, Context, Coordinate, Datum, Fact, Input, Ledger, ModeUse,
-    Obligation, Region, Rule, SchemaRequirement, Slot, conflicts, member_axes,
-    storage::CallStorage,
+    Access, AllocRegion, Analyzer, ArenaFrame, ClosureModes, Context, ContextInner, Coordinate,
+    Datum, Fact, Input, Ledger, ModeUse, Obligation, Region, Rule, SchemaRequirement, Slot,
+    conflicts, member_axes, storage::CallStorage,
 };
 use crate::flow::InvocationSite;
 

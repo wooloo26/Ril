@@ -37,10 +37,10 @@ pub(crate) fn emit_dts(exports: &[ExportedFn]) -> String {
         } else {
             ret_inner
         };
+        let export_name = exp.symbol.as_deref().unwrap_or(&exp.name);
         let _ = writeln!(
             out,
-            "export declare function {}({}): {ret};",
-            exp.name,
+            "export declare function {export_name}({}): {ret};",
             params.join(", ")
         );
     }

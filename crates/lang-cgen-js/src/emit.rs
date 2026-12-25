@@ -315,8 +315,9 @@ fn emit_foreign_wrapper(w: &mut JsWriter, ffn: &ForeignFn, mod_id: usize) {
 }
 
 fn emit_export_wrapper(w: &mut JsWriter, idx: usize, exp: &ExportedFn) {
+    let export_name = exp.symbol.as_deref().unwrap_or(&exp.name);
     let mut meta = String::new();
-    let name_json = serde_json::to_string(&exp.name).unwrap_or_else(|_| "\"\"".to_owned());
+    let name_json = serde_json::to_string(export_name).unwrap_or_else(|_| "\"\"".to_owned());
     let _ = write!(
         meta,
         "{{ name: {name_json}, isAsync: {}, params: [",
@@ -341,8 +342,8 @@ fn emit_export_wrapper(w: &mut JsWriter, idx: usize, exp: &ExportedFn) {
 
     w.line(&format!("const $EXPORT_META_{idx} = {meta};"));
     w.line(&format!(
-        "export const {} = $wrapRilExport($rt, $fn_{}, $EXPORT_META_{idx});",
-        exp.name, exp.function.0
+        "export const {export_name} = $wrapRilExport($rt, $fn_{}, $EXPORT_META_{idx});",
+        exp.function.0
     ));
 }
 
@@ -1113,14 +1114,31 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ArrayNew
         | RuntimeOp::F64ArrayNew
         | RuntimeOp::Raw64ArrayNew
-        | RuntimeOp::ArenaArrayNew
-        | RuntimeOp::ArenaF64ArrayNew
-        | RuntimeOp::ArenaRaw64ArrayNew => "$mkArr([])".to_owned(),
-        RuntimeOp::ArenaScopeEnter | RuntimeOp::ArenaScopeAbort => "undefined".to_owned(),
-        RuntimeOp::ArenaScopeExit => a1.to_owned(),
-        RuntimeOp::ArenaRecordNew => format!("$ops.recordNew($rt, {a0}, {a1})"),
-        RuntimeOp::ArenaTupleNew => format!("$ops.tupleNew($rt, {a0})"),
-        RuntimeOp::ArenaTagNew => format!("$ops.tagNNew($rt, {a0}, {a1})"),
+        | RuntimeOp::ArrayWithCapacity
+        | RuntimeOp::F64ArrayWithCapacity
+        | RuntimeOp::Raw64ArrayWithCapacity => "$mkArr([])".to_owned(),
+        RuntimeOp::ArenaArrayNew | RuntimeOp::ArenaF64ArrayNew => {
+            "$ops.arenaArrayNew($rt, 0n, 8)".to_owned()
+        }
+        RuntimeOp::ArenaArrayWithCapacity | RuntimeOp::ArenaF64ArrayWithCapacity => {
+            format!("$ops.arenaArrayNew($rt, {a0}, 8)")
+        }
+        RuntimeOp::ArenaRaw64ArrayNew => format!("$ops.arenaRawArrayNew($rt, {a0}, 0n)"),
+        RuntimeOp::ArenaRaw64ArrayWithCapacity => {
+            format!("$ops.arenaRawArrayNew($rt, {a0}, {a1})")
+        }
+        RuntimeOp::ArenaScopeEnter => format!("$ops.arenaScopeEnter($rt, {a0})"),
+        RuntimeOp::ArenaFixedEnter => format!("$ops.arenaFixedEnter($rt, {a1})"),
+        RuntimeOp::ArenaScopedEnter => format!("$ops.arenaScopedEnter($rt, {a0})"),
+        RuntimeOp::ArenaScopeAbort => format!("$ops.arenaScopeAbort($rt, {a0})"),
+        RuntimeOp::ArenaScopeExit => format!("$ops.arenaScopeExit($rt, {a0}, {a1})"),
+        RuntimeOp::ArenaCurrent => "$ops.arenaCurrent($rt)".to_owned(),
+        RuntimeOp::ArenaInRegionEnter => format!("$ops.arenaInRegionEnter($rt, {a0})"),
+        RuntimeOp::ArenaInRegionExit => format!("$ops.arenaInRegionExit($rt, {a0})"),
+        RuntimeOp::ArenaTakeOom => "$ops.arenaTakeOom($rt)".to_owned(),
+        RuntimeOp::ArenaRecordNew => format!("$ops.arenaRecordNew($rt, {a0}, {a1})"),
+        RuntimeOp::ArenaTupleNew => format!("$ops.arenaTupleNew($rt, {a0})"),
+        RuntimeOp::ArenaTagNew => format!("$ops.arenaTagNew($rt, {a0}, {a1})"),
         RuntimeOp::ArrayGet
         | RuntimeOp::ArrayGetProved
         | RuntimeOp::F64ArrayGet
@@ -1214,6 +1232,10 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
                 "((x) => {{ x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return BigInt((((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24); }})(Number({a0}) >>> 0)"
             )
         }
+        RuntimeOp::SysArenaNew => format!("$ops.sysArenaNew($rt, {a0})"),
+        RuntimeOp::SysArenaUsed => format!("$ops.sysArenaUsed($rt, {a0})"),
+        RuntimeOp::SysArenaCap => format!("$ops.sysArenaCap($rt, {a0})"),
+        RuntimeOp::SysArenaFree => format!("$ops.sysArenaFree($rt, {a0})"),
         RuntimeOp::SysBufAlloc
         | RuntimeOp::SysBufAllocF64
         | RuntimeOp::SysBufFree
@@ -1232,11 +1254,6 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysBufEqual
         | RuntimeOp::SysBufResize
         | RuntimeOp::SysBufResizeF64
-        | RuntimeOp::SysArenaNew
-        | RuntimeOp::SysArenaReset
-        | RuntimeOp::SysArenaUsed
-        | RuntimeOp::SysArenaCap
-        | RuntimeOp::SysArenaFree
         | RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
         | RuntimeOp::SysFdOpen

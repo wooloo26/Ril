@@ -32,6 +32,14 @@ crate::__define_runtime_functions! {
         }
     }
     fn lrt_array(rt) -> Value { rt.gc.alloc_array(Vec::new()) }
+    fn lrt_array_with_capacity(rt, cap: Value) -> Value {
+        let n = cap
+            .small_int()
+            .and_then(|v| usize::try_from(v).ok())
+            .or_else(|| rt.gc.integer(cap).and_then(|v| v.to_usize()))
+            .unwrap_or(0);
+        rt.gc.alloc_array(Vec::with_capacity(n))
+    }
     fn lrt_array_get(rt, target: Value, key: Value) -> Value {
         let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
@@ -153,6 +161,14 @@ crate::__define_runtime_functions! {
         unsafe { lrt_array_set(rt, target, key, value) }
     }
     fn lrt_f64_array(rt) -> Value { rt.gc.alloc_float_array(Vec::new()) }
+    fn lrt_f64_array_with_capacity(rt, cap: Value) -> Value {
+        let n = cap
+            .small_int()
+            .and_then(|v| usize::try_from(v).ok())
+            .or_else(|| rt.gc.integer(cap).and_then(|v| v.to_usize()))
+            .unwrap_or(0);
+        rt.gc.alloc_float_array(Vec::with_capacity(n))
+    }
     fn lrt_f64_array_push(rt, target: Value, val: f64) -> Value {
         let target = if rt.gc.has_drafts == 0 {
             target
@@ -160,12 +176,19 @@ crate::__define_runtime_functions! {
             rt.gc.draft_read(target).unwrap_or(target)
         };
         match rt.gc.object_mut(target) {
-            Some(ObjMut::FloatArray(values)) => values.push(val),
+            Some(ObjMut::FloatArray(values)) => {
+                if !values.try_push(val) {
+                    rt.begin_oom();
+                }
+            }
             Some(ObjMut::Array(_)) => {
                 let boxed = rt.gc.alloc_f64(val.to_bits());
                 if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
-                    values.push(boxed);
-                    rt.gc.write_barrier(target, boxed);
+                    if !values.try_push(boxed) {
+                        rt.begin_oom();
+                    } else {
+                        rt.gc.write_barrier(target, boxed);
+                    }
                 }
             }
             _ => rt.raise("f64 array push requires an array"),
@@ -257,6 +280,14 @@ crate::__define_runtime_functions! {
     fn lrt_raw64_array(rt, elem_kind: u64) -> Value {
         rt.gc.alloc_packed_array(elem_kind as u32, 0, &[])
     }
+    fn lrt_raw64_array_with_capacity(rt, elem_kind: u64, cap: Value) -> Value {
+        let n = cap
+            .small_int()
+            .and_then(|v| usize::try_from(v).ok())
+            .or_else(|| rt.gc.integer(cap).and_then(|v| v.to_usize()))
+            .unwrap_or(0);
+        rt.gc.alloc_packed_array_with_capacity(elem_kind as u32, n)
+    }
     fn lrt_raw64_array_push(rt, target: Value, val: u64) -> Value {
         let target = if rt.gc.has_drafts == 0 {
             target
@@ -264,12 +295,19 @@ crate::__define_runtime_functions! {
             rt.gc.draft_read(target).unwrap_or(target)
         };
         match rt.gc.object_mut(target) {
-            Some(ObjMut::PackedArray(arr)) => arr.push_raw64(val),
+            Some(ObjMut::PackedArray(arr)) => {
+                if !arr.try_push_raw64(val) {
+                    rt.begin_oom();
+                }
+            }
             Some(ObjMut::Array(_)) => {
                 let boxed = rt.gc.int_u64(val);
                 if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
-                    values.push(boxed);
-                    rt.gc.write_barrier(target, boxed);
+                    if !values.try_push(boxed) {
+                        rt.begin_oom();
+                    } else {
+                        rt.gc.write_barrier(target, boxed);
+                    }
                 }
             }
             _ => rt.raise("raw64 array push requires an array"),

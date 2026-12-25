@@ -39,6 +39,12 @@ pub struct Summary {
     pub captures: bool,
     pub constructs: bool,
     pub nonreturning: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alloc_into_mut: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub region_to_return: Vec<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returns_caller_alloc: bool,
 }
 
 impl Summary {
@@ -125,6 +131,15 @@ impl Summary {
                 .iter()
                 .all(|source| self.return_sources.contains(source))
             && self.return_allocations == revised.return_allocations
+            && revised
+                .alloc_into_mut
+                .iter()
+                .all(|param| self.alloc_into_mut.contains(param))
+            && revised
+                .region_to_return
+                .iter()
+                .all(|param| self.region_to_return.contains(param))
+            && (!revised.returns_caller_alloc || self.returns_caller_alloc)
     }
 }
 

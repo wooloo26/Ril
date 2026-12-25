@@ -83,12 +83,15 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Core", "IsTag", IsTag, None),
         ptype("Core", "All", All, None),
         ptype("Ffi", "Handle", FfiHandle, None),
+        ptype("Ffi", "OwnedHandle", FfiOwnedHandle, None),
+        ptype("Ffi", "Cfn", FfiCFn, None),
         ptype("Ffi", "Error", FfiError, None),
         ptype("Ffi", "Fault", FfiFault, None),
         ptype("Ffi", "Async", FfiAsync, None),
         ptype("Sys::Layout", "C", SysLayoutC, None),
         ptype("Sys::Layout", "Align", SysLayoutAlign, None),
         ptype("Sys::Layout", "Packed", SysLayoutPacked, None),
+        ptype("Sys", "RegionToken", SysRegionToken, None),
     ]
 };
 
@@ -476,6 +479,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Math::F32", "tan", Both, None, Some(MathTanF32)),
         prim("Math::F32", "atan2", Both, None, Some(MathAtan2F32)),
         // Array
+        prim(
+            "Array",
+            "with_capacity",
+            Runtime,
+            Some("lrt_array_with_capacity"),
+            Some(ArrayWithCapacity),
+        ),
         prim("Array", "push", Both, Some("lrt_append"), Some(ArrayPush)),
         prim("Array", "pop", Both, Some("lrt_array_pop"), Some(ArrayPop)),
         prim(
@@ -839,13 +849,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Arena",
-            "raw_reset",
-            Runtime,
-            Some("lrt_sys_arena_reset"),
-            Some(SysArenaReset),
-        ),
-        prim(
-            "Sys::Arena",
             "raw_used",
             Runtime,
             Some("lrt_sys_arena_used"),
@@ -865,7 +868,23 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("lrt_sys_arena_free"),
             Some(SysArenaFree),
         ),
-        prim("Sys::Arena", "scope", Runtime, None, Some(SysArenaScope)),
+        prim("Sys::Arena", "fixed", Runtime, None, Some(SysArenaFixed)),
+        prim("Sys::Arena", "frame", Runtime, None, Some(SysArenaFrame)),
+        prim("Sys::Arena", "scoped", Runtime, None, Some(SysArenaScoped)),
+        prim(
+            "Sys::Arena",
+            "current",
+            Runtime,
+            Some("lrt_arena_current"),
+            Some(SysArenaCurrent),
+        ),
+        prim(
+            "Sys::Arena",
+            "in_region",
+            Runtime,
+            None,
+            Some(SysArenaInRegion),
+        ),
         prim(
             "Sys::Io",
             "raw_write_bytes",
@@ -1108,9 +1127,7 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
         }
         ("Io", "with_host") => TargetCapability::Stdin,
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
-        ("Sys::Buf", _) | ("Sys::Arena", _) | ("Sys::Io", _) | ("Sys", "exit") => {
-            TargetCapability::NativeSys
-        }
+        ("Sys::Buf", _) | ("Sys::Io", _) | ("Sys", "exit") => TargetCapability::NativeSys,
         _ => TargetCapability::All,
     }
 }

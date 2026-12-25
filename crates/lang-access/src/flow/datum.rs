@@ -31,10 +31,20 @@ impl Datum {
                 branches: BTreeMap::new(),
                 variant: None,
                 draft: None,
+                alloc_region: AllocRegion::StaticOrGc,
+                region_token_scope: None,
             }],
             requires_new: new,
             ..DatumInner::default()
         })
+    }
+
+    pub(crate) fn source_in(span: Span, mode: Access, new: bool, region: AllocRegion) -> Self {
+        let mut datum = Self::source(span, mode, new);
+        for root in &mut datum.roots {
+            root.alloc_region = region;
+        }
+        datum
     }
 
     pub(crate) fn opaque_new(span: Span) -> Self {
@@ -252,6 +262,11 @@ impl Datum {
         this.live_callable_state |= other.live_callable_state;
         this.uses_ctl_handler |= other.uses_ctl_handler;
         this.result_fresh &= other.result_fresh;
+        this.token_region = match (this.token_region, other.token_region) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
         self
     }
 

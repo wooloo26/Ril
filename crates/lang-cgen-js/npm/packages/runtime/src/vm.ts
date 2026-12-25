@@ -91,13 +91,63 @@ export const UNWIND_PANIC = 1 as const;
 export const UNWIND_ABORT = 2 as const;
 export const UNWIND_CTL_ABORT = 3 as const;
 export const UNWIND_EXIT = 4 as const;
+export const UNWIND_OOM = 5 as const;
 
 export type UnwindState =
   | typeof UNWIND_NONE
   | typeof UNWIND_PANIC
   | typeof UNWIND_ABORT
   | typeof UNWIND_CTL_ABORT
-  | typeof UNWIND_EXIT;
+  | typeof UNWIND_EXIT
+  | typeof UNWIND_OOM;
+
+interface JsArena {
+  readonly id: number;
+  cap: number;
+  used: number;
+  readonly fixed: boolean;
+}
+
+interface JsArenaFrame {
+  readonly prevActive: JsArena | null;
+  readonly arena: JsArena;
+  readonly savedUsed: number;
+  readonly freeOnAbort: boolean;
+}
+
+const ARENA_OWNER_MAP = new WeakMap<object, { arena: JsArena; elemSize: number }>();
+
+function packedElemSize(kind: number): number {
+  switch (kind) {
+    case 3:
+    case 4:
+      return 1;
+    case 5:
+    case 6:
+      return 2;
+    case 7:
+    case 8:
+    case 9:
+      return 4;
+    default:
+      return 8;
+  }
+}
+
+function chargeArena(rt: RilRuntime, arena: JsArena | null, bytes: number): boolean {
+  if (!arena) return true;
+  const aligned = (bytes + 7) & ~7;
+  const next = arena.used + aligned;
+  if (arena.fixed && next > arena.cap) {
+    rt.unwindState = UNWIND_OOM;
+    return false;
+  }
+  arena.used = next;
+  if (!arena.fixed && arena.used > arena.cap) {
+    arena.cap = Math.max(arena.cap * 2, arena.used);
+  }
+  return true;
+}
 
 // HandlerArmKind discriminants (matching lang-abi/src/ctl.rs)
 const ARM_FN = 0 as const;
@@ -279,6 +329,10 @@ export interface RilRuntime extends RilRuntimeBase {
   readonly activeDrafts: Map<RilObject, RilDraft>;
   nextPromptId: number;
   readonly sharedProxies: WeakMap<object, unknown>;
+  readonly arenas: Map<number, JsArena>;
+  readonly arenaFrames: Map<number, JsArenaFrame>;
+  nextArenaId: number;
+  activeArena: JsArena | null;
   raise(message: string): void;
   setExit(code: number | bigint): void;
   enterCleanup(): void;
@@ -348,6 +402,10 @@ export function createRuntime(options: RilRuntimeOptions = {}): RilRuntime {
     },
     nextPromptId: 1,
     sharedProxies: new WeakMap(),
+    arenas: new Map(),
+    arenaFrames: new Map(),
+    nextArenaId: 1,
+    activeArena: null,
     raise(message: string): void {
       const f = this.activeFiber;
       if (
@@ -890,7 +948,25 @@ export interface RilRuntimeOps {
   readonly $intDiv: typeof $intDiv;
   readonly $intRem: typeof $intRem;
   panic(rt: RilRuntime, msg: RilValue): RilValue;
-  panicTake(rt: RilRuntime): RilStr;
+  panicTake(rt: RilRuntime): RilValue;
+  sysArenaNew(rt: RilRuntime, cap: RilValue): bigint;
+  sysArenaUsed(rt: RilRuntime, handle: RilValue): bigint;
+  sysArenaCap(rt: RilRuntime, handle: RilValue): bigint;
+  sysArenaFree(rt: RilRuntime, handle: RilValue): RilValue;
+  arenaScopeEnter(rt: RilRuntime, handle: RilValue): bigint;
+  arenaFixedEnter(rt: RilRuntime, backing: RilValue): bigint;
+  arenaScopedEnter(rt: RilRuntime, cap: RilValue): bigint;
+  arenaScopeAbort(rt: RilRuntime, token: RilValue): RilValue;
+  arenaScopeExit(rt: RilRuntime, token: RilValue, retVal: RilValue): RilValue;
+  arenaCurrent(rt: RilRuntime): bigint;
+  arenaInRegionEnter(rt: RilRuntime, token: RilValue): bigint;
+  arenaInRegionExit(rt: RilRuntime, savedPrev: RilValue): RilValue;
+  arenaTakeOom(rt: RilRuntime): boolean;
+  arenaArrayNew(rt: RilRuntime, cap: RilValue, elemSize: number): RilValue;
+  arenaRawArrayNew(rt: RilRuntime, elemKind: RilValue, cap: RilValue): RilValue;
+  arenaRecordNew(rt: RilRuntime, shape: RilValue, len: RilValue): RilValue;
+  arenaTupleNew(rt: RilRuntime, len: RilValue): RilValue;
+  arenaTagNew(rt: RilRuntime, tagId: RilValue, len: RilValue): RilValue;
   len(rt: RilRuntime, val: RilValue): bigint;
   concat(rt: RilRuntime, a: RilValue, b: RilValue): RilStr;
   concatMany(rt: RilRuntime, arr: RilValue): RilStr;
@@ -1002,12 +1078,158 @@ export const $ops: RilRuntimeOps = {
     rt.raise($isRilObj(s) && s.k === K_STR ? s.s : String(s));
     return $UNIT;
   },
-  panicTake(rt: RilRuntime): RilStr {
+  panicTake(rt: RilRuntime): RilValue {
+    if (rt.unwindState !== UNWIND_PANIC) {
+      return $UNIT;
+    }
     const msg = rt.panicMessage ?? "panic";
     rt.unwindState = UNWIND_NONE;
     rt.panicMessage = null;
     rt.panicTrace = null;
     return $mkStr(msg);
+  },
+  sysArenaNew(rt: RilRuntime, cap: RilValue): bigint {
+    const n = Number(cap);
+    if (!Number.isFinite(n) || n <= 0) return 0n;
+    const id = rt.nextArenaId++;
+    rt.arenas.set(id, { id, cap: Math.max(64, n), used: 0, fixed: false });
+    return BigInt(id);
+  },
+  sysArenaUsed(rt: RilRuntime, handle: RilValue): bigint {
+    const a = rt.arenas.get(Number(handle));
+    return a ? BigInt(a.used) : 0n;
+  },
+  sysArenaCap(rt: RilRuntime, handle: RilValue): bigint {
+    const a = rt.arenas.get(Number(handle));
+    return a ? BigInt(a.cap) : 0n;
+  },
+  sysArenaFree(rt: RilRuntime, handle: RilValue): RilValue {
+    rt.arenas.delete(Number(handle));
+    return $UNIT;
+  },
+  arenaScopeEnter(rt: RilRuntime, handle: RilValue): bigint {
+    const arena = rt.arenas.get(Number(handle));
+    if (!arena) {
+      rt.unwindState = UNWIND_OOM;
+      return 0n;
+    }
+    const fid = rt.nextArenaId++;
+    rt.arenaFrames.set(fid, {
+      prevActive: rt.activeArena,
+      arena,
+      savedUsed: arena.used,
+      freeOnAbort: false,
+    });
+    rt.activeArena = arena;
+    return BigInt(fid);
+  },
+  arenaFixedEnter(rt: RilRuntime, backing: RilValue): bigint {
+    const b = $unwrapDraft(backing);
+    const cap = $isRilObj(b) && b.k === K_ARR ? b.e.length : 0;
+    const id = rt.nextArenaId++;
+    const arena: JsArena = { id, cap, used: 0, fixed: true };
+    rt.arenas.set(id, arena);
+    const fid = rt.nextArenaId++;
+    rt.arenaFrames.set(fid, {
+      prevActive: rt.activeArena,
+      arena,
+      savedUsed: 0,
+      freeOnAbort: true,
+    });
+    rt.activeArena = arena;
+    return BigInt(fid);
+  },
+  arenaScopedEnter(rt: RilRuntime, cap: RilValue): bigint {
+    const n = Number(cap);
+    if (!Number.isFinite(n) || n <= 0) {
+      rt.unwindState = UNWIND_OOM;
+      return 0n;
+    }
+    const id = rt.nextArenaId++;
+    const arena: JsArena = { id, cap: Math.max(64, n), used: 0, fixed: false };
+    rt.arenas.set(id, arena);
+    const fid = rt.nextArenaId++;
+    rt.arenaFrames.set(fid, {
+      prevActive: rt.activeArena,
+      arena,
+      savedUsed: 0,
+      freeOnAbort: true,
+    });
+    rt.activeArena = arena;
+    return BigInt(fid);
+  },
+  arenaScopeAbort(rt: RilRuntime, token: RilValue): RilValue {
+    const fid = Number(token);
+    const frame = rt.arenaFrames.get(fid);
+    if (frame) {
+      rt.arenaFrames.delete(fid);
+      rt.activeArena = frame.prevActive;
+      frame.arena.used = frame.savedUsed;
+      if (frame.freeOnAbort) {
+        rt.arenas.delete(frame.arena.id);
+      }
+    }
+    return $UNIT;
+  },
+  arenaScopeExit(rt: RilRuntime, token: RilValue, retVal: RilValue): RilValue {
+    $ops.arenaScopeAbort(rt, token);
+    return retVal;
+  },
+  arenaCurrent(rt: RilRuntime): bigint {
+    return rt.activeArena ? BigInt(rt.activeArena.id) : 0n;
+  },
+  arenaInRegionEnter(rt: RilRuntime, token: RilValue): bigint {
+    const prev = rt.activeArena ? BigInt(rt.activeArena.id) : 0n;
+    const id = Number(token);
+    rt.activeArena = id === 0 ? null : (rt.arenas.get(id) ?? null);
+    return prev;
+  },
+  arenaInRegionExit(rt: RilRuntime, savedPrev: RilValue): RilValue {
+    const id = Number(savedPrev);
+    rt.activeArena = id === 0 ? null : (rt.arenas.get(id) ?? null);
+    return $UNIT;
+  },
+  arenaTakeOom(rt: RilRuntime): boolean {
+    if (rt.unwindState === UNWIND_OOM) {
+      rt.unwindState = UNWIND_NONE;
+      return true;
+    }
+    return false;
+  },
+  arenaArrayNew(rt: RilRuntime, cap: RilValue, elemSize: number): RilValue {
+    const n = Math.max(0, Number(cap));
+    if (!chargeArena(rt, rt.activeArena, 40 + n * elemSize)) {
+      return $UNIT;
+    }
+    const arr = $mkArr([]);
+    if (rt.activeArena) {
+      ARENA_OWNER_MAP.set(arr, { arena: rt.activeArena, elemSize });
+    }
+    return arr;
+  },
+  arenaRawArrayNew(rt: RilRuntime, elemKind: RilValue, cap: RilValue): RilValue {
+    return $ops.arenaArrayNew(rt, cap, packedElemSize(Number(elemKind)));
+  },
+  arenaRecordNew(rt: RilRuntime, shape: RilValue, len: RilValue): RilValue {
+    const n = Math.max(0, Number(len));
+    if (!chargeArena(rt, rt.activeArena, 24 + n * 8)) {
+      return $UNIT;
+    }
+    return $ops.recordNew(rt, shape, len);
+  },
+  arenaTupleNew(rt: RilRuntime, len: RilValue): RilValue {
+    const n = Math.max(0, Number(len));
+    if (!chargeArena(rt, rt.activeArena, 24 + n * 8)) {
+      return $UNIT;
+    }
+    return $ops.tupleNew(rt, len);
+  },
+  arenaTagNew(rt: RilRuntime, tagId: RilValue, len: RilValue): RilValue {
+    const n = Math.max(0, Number(len));
+    if (n > 0 && !chargeArena(rt, rt.activeArena, 24 + n * 8)) {
+      return $UNIT;
+    }
+    return $ops.tagNNew(rt, tagId, len);
   },
   len(rt: RilRuntime, val: RilValue): bigint {
     const v = $unwrapDraft(val);
@@ -1283,6 +1505,10 @@ export const $ops: RilRuntimeOps = {
   },
   arrayPush(rt: RilRuntime, arr: RilValue, val: RilValue): RilValue {
     const a = $unwrapDraft(arr) as RilArray;
+    const owned = ARENA_OWNER_MAP.get(a);
+    if (owned && !chargeArena(rt, owned.arena, owned.elemSize)) {
+      return $UNIT;
+    }
     a.e.push($draftInsert(rt, arr, val));
     return $UNIT;
   },

@@ -517,7 +517,11 @@ impl Analyzer<'_> {
                 matches!(self.ty(span), Ty::Array(_) | Ty::Map(..)),
             );
         }
-        if self.program.is_value(self.ty(span)) && !self.program.is_must_consume(self.ty(span)) {
+        if self.program.is_value(self.ty(span))
+            && !self.program.is_must_consume(self.ty(span))
+            && value.token_region.is_none()
+            && !value.origins().any(|o| o.region_token_scope.is_some())
+        {
             value.roots.clear();
             value.members.clear();
             value.requires_new = false;
@@ -690,9 +694,9 @@ impl Analyzer<'_> {
             let mut value = if self.program.is_value(self.ty(span)) {
                 Datum::default()
             } else if self.program.is_let_type(self.ty(span)) {
-                Datum::source(span, Access::Immutable, false)
+                Datum::source_in(span, Access::Immutable, false, ctx.active_region)
             } else {
-                Datum::source(span, Access::Mut, true)
+                Datum::source_in(span, Access::Mut, true, ctx.active_region)
             };
             value.set_variant(&definition.name.value);
             value
@@ -797,7 +801,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut record = Datum::source(span, Access::Mut, true);
+        let mut record = Datum::source_in(span, Access::Mut, true, ctx.active_region);
         let mut local_ledger = Box::new(ledger.clone());
         let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
         let plain = lang_syntax::syntax::Storage::default();
@@ -841,7 +845,7 @@ impl Analyzer<'_> {
             return Datum::default();
         }
         let ast = self.ast(ctx.file);
-        let mut tuple = Datum::source(span, Access::Mut, true);
+        let mut tuple = Datum::source_in(span, Access::Mut, true, ctx.active_region);
         let mut local_ledger = Box::new(ledger.clone());
         let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
         let plain = lang_syntax::syntax::Storage::default();
@@ -875,7 +879,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut result = Datum::source(span, Access::Mut, true);
+        let mut result = Datum::source_in(span, Access::Mut, true, ctx.active_region);
         if let Some(args) = args {
             for (i, arg) in args.iter().enumerate() {
                 let arg_span = ast.expr(arg.value).span;
@@ -980,7 +984,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut record = Datum::source(span, Access::Mut, true);
+        let mut record = Datum::source_in(span, Access::Mut, true, ctx.active_region);
         let mut explicit_names = std::collections::HashSet::new();
         for field in fields {
             explicit_names.insert(field.name.value.as_str());
@@ -1050,7 +1054,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut sequence = Datum::source(span, Access::Mut, true);
+        let mut sequence = Datum::source_in(span, Access::Mut, true, ctx.active_region);
         if let Ty::Array(member) = self.ty(span) {
             if higher_order::carries_callable(self.program, &member.ty) {
                 ledger.record_array_length(span, items.len());
@@ -1082,7 +1086,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut map = Datum::source(span, Access::Mut, true);
+        let mut map = Datum::source_in(span, Access::Mut, true, ctx.active_region);
         let keys: Option<Vec<_>> = entries
             .iter()
             .map(|&(id, _)| self.constant_map_key(ctx, id))

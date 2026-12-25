@@ -995,6 +995,9 @@ impl TypedProgram {
                     AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition)
                             || self.hir.is_sys_buffer(adt.definition)
+                            || self.hir.is_sys_region_token(adt.definition)
+                            || self.hir.is_ffi_owned_handle(adt.definition)
+                            || self.hir.is_ffi_cfn(adt.definition)
                             || (self
                                 .hir
                                 .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
@@ -1352,7 +1355,10 @@ impl TypedProgram {
                 match adt.kind {
                     AdtKind::Nominal => {
                         if self.hir.is_ffi_handle(adt.definition)
+                            || self.hir.is_ffi_owned_handle(adt.definition)
+                            || self.hir.is_ffi_cfn(adt.definition)
                             || self.hir.is_sys_buffer(adt.definition)
+                            || self.hir.is_sys_region_token(adt.definition)
                             || (self
                                 .hir
                                 .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)

@@ -21,6 +21,7 @@ _UNIT = object()
 _UNWIND_NONE = 0
 _UNWIND_PANIC = 1
 _UNWIND_ABORT = 2
+_UNWIND_OOM = 5
 
 _OP_CALL = 1
 _OP_CALL_FN_HANDLER = 2
@@ -54,10 +55,45 @@ class _RilBytes:
 
 
 class _RilArr:
-    __slots__ = ("items",)
+    __slots__ = ("items", "_arena_owner")
 
     def __init__(self, items: list[Any]) -> None:
         self.items = items
+        self._arena_owner: tuple[Any, int] | None = None
+
+
+class _PyArena:
+    __slots__ = ("id", "cap", "used", "fixed")
+
+    def __init__(self, aid: int, cap: int, fixed: bool) -> None:
+        self.id = aid
+        self.cap = cap
+        self.used = 0
+        self.fixed = fixed
+
+
+def _packed_elem_size(kind: int) -> int:
+    if kind in (3, 4):
+        return 1
+    if kind in (5, 6):
+        return 2
+    if kind in (7, 8, 9):
+        return 4
+    return 8
+
+
+def _charge_arena(rt: _RilRuntime, arena: _PyArena | None, nbytes: int) -> bool:
+    if arena is None:
+        return True
+    aligned = (nbytes + 7) & ~7
+    nxt = arena.used + aligned
+    if arena.fixed and nxt > arena.cap:
+        rt.fiber.unwind_state = _UNWIND_OOM
+        return False
+    arena.used = nxt
+    if not arena.fixed and arena.used > arena.cap:
+        arena.cap = max(arena.cap * 2, arena.used)
+    return True
 
 
 class _RilTup:
@@ -228,6 +264,10 @@ class _RilRuntime:
         self._next_net_id = 1
         self._t0_ns = time.monotonic_ns()
         self._tag_id_by_name = {name: idx for idx, name in enumerate(tag_names)}
+        self._arenas: dict[int, _PyArena] = {}
+        self._arena_frames: dict[int, tuple[_PyArena | None, _PyArena, int, bool]] = {}
+        self._next_arena_id = 1
+        self._active_arena: _PyArena | None = None
 
     @property
     def fiber(self) -> _FiberState:
@@ -690,12 +730,156 @@ class _Ops:
         return rt.raise_panic(s)
 
     @staticmethod
-    def panic_take(rt: _RilRuntime) -> _RilStr:
+    def panic_take(rt: _RilRuntime) -> Any:
         f = rt.fiber
+        if f.unwind_state != _UNWIND_PANIC:
+            return _UNIT
         msg = f.panic_msg or "panic"
         f.unwind_state = _UNWIND_NONE
         f.panic_msg = None
         return _RilStr(msg)
+
+    @staticmethod
+    def sys_arena_new(rt: _RilRuntime, cap: int) -> int:
+        n = int(cap)
+        if n <= 0:
+            return 0
+        aid = rt._next_arena_id
+        rt._next_arena_id += 1
+        rt._arenas[aid] = _PyArena(aid, max(64, n), False)
+        return aid
+
+    @staticmethod
+    def sys_arena_used(rt: _RilRuntime, handle: int) -> int:
+        a = rt._arenas.get(int(handle))
+        return a.used if a is not None else 0
+
+    @staticmethod
+    def sys_arena_cap(rt: _RilRuntime, handle: int) -> int:
+        a = rt._arenas.get(int(handle))
+        return a.cap if a is not None else 0
+
+    @staticmethod
+    def sys_arena_free(rt: _RilRuntime, handle: int) -> Any:
+        rt._arenas.pop(int(handle), None)
+        return _UNIT
+
+    @staticmethod
+    def arena_scope_enter(rt: _RilRuntime, handle: int) -> int:
+        arena = rt._arenas.get(int(handle))
+        if arena is None:
+            rt.fiber.unwind_state = _UNWIND_OOM
+            return 0
+        fid = rt._next_arena_id
+        rt._next_arena_id += 1
+        rt._arena_frames[fid] = (rt._active_arena, arena, arena.used, False)
+        rt._active_arena = arena
+        return fid
+
+    @staticmethod
+    def arena_fixed_enter(rt: _RilRuntime, backing: Any) -> int:
+        b = _unwrap_draft(backing)
+        cap = len(b.items) if isinstance(b, _RilArr) else 0
+        aid = rt._next_arena_id
+        rt._next_arena_id += 1
+        arena = _PyArena(aid, cap, True)
+        rt._arenas[aid] = arena
+        fid = rt._next_arena_id
+        rt._next_arena_id += 1
+        rt._arena_frames[fid] = (rt._active_arena, arena, 0, True)
+        rt._active_arena = arena
+        return fid
+
+    @staticmethod
+    def arena_scoped_enter(rt: _RilRuntime, cap: int) -> int:
+        n = int(cap)
+        if n <= 0:
+            rt.fiber.unwind_state = _UNWIND_OOM
+            return 0
+        aid = rt._next_arena_id
+        rt._next_arena_id += 1
+        arena = _PyArena(aid, max(64, n), False)
+        rt._arenas[aid] = arena
+        fid = rt._next_arena_id
+        rt._next_arena_id += 1
+        rt._arena_frames[fid] = (rt._active_arena, arena, 0, True)
+        rt._active_arena = arena
+        return fid
+
+    @staticmethod
+    def arena_scope_abort(rt: _RilRuntime, token: int) -> Any:
+        frame = rt._arena_frames.pop(int(token), None)
+        if frame is not None:
+            prev, arena, saved_used, free_on_abort = frame
+            rt._active_arena = prev
+            arena.used = saved_used
+            if free_on_abort:
+                rt._arenas.pop(arena.id, None)
+        return _UNIT
+
+    @staticmethod
+    def arena_scope_exit(rt: _RilRuntime, token: int, ret_val: Any) -> Any:
+        _Ops.arena_scope_abort(rt, token)
+        return ret_val
+
+    @staticmethod
+    def arena_current(rt: _RilRuntime) -> int:
+        return rt._active_arena.id if rt._active_arena is not None else 0
+
+    @staticmethod
+    def arena_in_region_enter(rt: _RilRuntime, token: int) -> int:
+        prev = rt._active_arena.id if rt._active_arena is not None else 0
+        tid = int(token)
+        rt._active_arena = None if tid == 0 else rt._arenas.get(tid)
+        return prev
+
+    @staticmethod
+    def arena_in_region_exit(rt: _RilRuntime, saved_prev: int) -> Any:
+        pid = int(saved_prev)
+        rt._active_arena = None if pid == 0 else rt._arenas.get(pid)
+        return _UNIT
+
+    @staticmethod
+    def arena_take_oom(rt: _RilRuntime) -> bool:
+        if rt.fiber.unwind_state == _UNWIND_OOM:
+            rt.fiber.unwind_state = _UNWIND_NONE
+            return True
+        return False
+
+    @staticmethod
+    def arena_array_new(rt: _RilRuntime, cap: int, elem_size: int) -> Any:
+        n = max(0, int(cap))
+        if not _charge_arena(rt, rt._active_arena, 40 + n * elem_size):
+            return _UNIT
+        arr = _mk_arr([])
+        if rt._active_arena is not None:
+            arr._arena_owner = (rt._active_arena, elem_size)
+        return arr
+
+    @staticmethod
+    def arena_raw_array_new(rt: _RilRuntime, elem_kind: int, cap: int) -> Any:
+        return _Ops.arena_array_new(rt, cap, _packed_elem_size(int(elem_kind)))
+
+    @staticmethod
+    def arena_record_new(rt: _RilRuntime, shape_id: int, length: int) -> Any:
+        n = max(0, int(length))
+        if not _charge_arena(rt, rt._active_arena, 24 + n * 8):
+            return _UNIT
+        return _Ops.record_new(rt, shape_id, length)
+
+    @staticmethod
+    def arena_tuple_new(rt: _RilRuntime, length: int) -> Any:
+        n = max(0, int(length))
+        if not _charge_arena(rt, rt._active_arena, 24 + n * 8):
+            return _UNIT
+        return _Ops.tuple_new(rt, length)
+
+    @staticmethod
+    def arena_tag_new(rt: _RilRuntime, tag_id: int, length: int) -> Any:
+        n = max(0, int(length))
+        if n > 0 and not _charge_arena(rt, rt._active_arena, 24 + n * 8):
+            return _UNIT
+        return _Ops.tag_n_new(rt, tag_id, length)
 
     @staticmethod
     def len(rt: _RilRuntime, v: Any) -> int:
@@ -894,7 +1078,12 @@ class _Ops:
 
     @staticmethod
     def array_push(rt: _RilRuntime, arr: Any, val: Any) -> Any:
-        _unwrap_draft(arr).items.append(val)
+        a = _unwrap_draft(arr)
+        if a._arena_owner is not None:
+            owner, es = a._arena_owner
+            if not _charge_arena(rt, owner, es):
+                return _UNIT
+        a.items.append(val)
         return _UNIT
 
     @staticmethod

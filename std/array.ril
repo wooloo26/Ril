@@ -50,6 +50,9 @@ sub NoGc {
 
 pub use NoGc::(contains, reverse, sort, swap)
 
+-- Creates a new empty array with pre-allocated capacity for at least `cap` elements.
+pub fn with_capacity<T>(cap |> Nat) -> new []T
+
 -- Appends `item` to the end of `xs` in place.
 pub fn push<T>(mut xs: [via]T, via item: T) -> ()
 

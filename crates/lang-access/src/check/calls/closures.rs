@@ -452,6 +452,8 @@ impl Analyzer<'_> {
         inner.runtime = ctx.runtime;
         inner.probing_defer = ctx.probing_defer;
         inner.reachable = ctx.reachable;
+        inner.arena_stack.clone_from(&ctx.arena_stack);
+        inner.active_region = ctx.active_region;
         inner.via.clone_from(&ctx.via);
         inner.member_via = ctx.member_via;
         inner.formals = params
@@ -721,6 +723,17 @@ impl Analyzer<'_> {
         }
         if output.origins().any(|origin| origin.draft.is_some()) {
             self.error(Code::E0607, node.span, "draft escapes closure");
+        }
+        if output.origins().any(|origin| {
+            origin
+                .region_token_scope
+                .is_some_and(|scope| ContextInner::span_encloses(node.span, scope))
+        }) {
+            self.error(
+                Code::E0607,
+                node.span,
+                "region token cannot escape its lexical scope",
+            );
         }
         let used: BTreeSet<_> = self
             .rules

@@ -365,6 +365,30 @@ impl TypedProgram {
 
     fn const_int_expr(&self, ast: &Ast, expr_id: ExprId) -> Option<i128> {
         let node = ast.expr(expr_id);
+        if let Expr::Literal(lit) = &node.value
+            && lit.kind == lang_syntax::syntax::LiteralKind::Int
+        {
+            let clean = lit.text.replace('_', "");
+            if let Some(hex) = clean
+                .strip_prefix("0x")
+                .or_else(|| clean.strip_prefix("0X"))
+            {
+                return i128::from_str_radix(hex, 16).ok();
+            }
+            if let Some(bin) = clean
+                .strip_prefix("0b")
+                .or_else(|| clean.strip_prefix("0B"))
+            {
+                return i128::from_str_radix(bin, 2).ok();
+            }
+            if let Some(oct) = clean
+                .strip_prefix("0o")
+                .or_else(|| clean.strip_prefix("0O"))
+            {
+                return i128::from_str_radix(oct, 8).ok();
+            }
+            return clean.parse::<i128>().ok();
+        }
         if let Some(&(lo, hi)) = self.proofs.expr_int_bounds.get(&node.span)
             && lo == hi
         {
@@ -508,6 +532,20 @@ impl TypedProgram {
         expr_id: ExprId,
         aliases: &HashSet<DefinitionId>,
     ) -> bool {
+        if ast.is_synthetic(expr_id) {
+            return match &ast.expr(expr_id).value {
+                Expr::Closure { body, .. } => self.expr_mentions_any(ast, *body, aliases),
+                Expr::Block {
+                    statements,
+                    helpers,
+                } => statements.iter().chain(helpers).any(|&s| {
+                    self.hir
+                        .references_within(ast.stmt(s).span)
+                        .any(|(_, def_id)| aliases.contains(&def_id))
+                }),
+                _ => false,
+            };
+        }
         let span = ast.expr(expr_id).span;
         self.hir
             .references_within(span)
@@ -552,6 +590,9 @@ impl TypedProgram {
                     | Intrinsic::ArraySwap
                     | Intrinsic::ArrayReverse
                     | Intrinsic::ArraySort
+                    | Intrinsic::SysArenaFixed
+                    | Intrinsic::SysWriteBuf
+                    | Intrinsic::SysReadBuf
             );
         }
         let callee_sig = match self.types.get(&callee_node.span) {

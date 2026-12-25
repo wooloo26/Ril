@@ -475,6 +475,44 @@ impl<'program> Analyzer<'program> {
                 .and_then(|param| param.name.as_ref())
                 .map(|name| name.span);
             if let Some(formal) = formal.filter(|_| has_body) {
+                if matches!(*mode, Mode::Mut | Mode::Shared | Mode::Via)
+                    && ctx.reachable
+                    && !ctx.probing_defer
+                {
+                    let growth_escape = value.roots.iter().any(|origin| {
+                        !ctx.region_dominates(ctx.active_region, origin.alloc_region)
+                            && !ctx.region_dominates_decl(ctx.active_region, origin.region.source)
+                    });
+                    if growth_escape {
+                        self.deferred_errors.push((
+                            vec![Fact {
+                                owner: fun.name.span,
+                                obligation: Obligation::AllocIntoMut(formal),
+                            }],
+                            Diagnostic::error(
+                                Code::E0607,
+                                span,
+                                "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
+                            ),
+                        ));
+                    }
+                    if ctx.active_region == AllocRegion::CallerAlloc {
+                        for origin in &value.roots {
+                            if ctx.formals.contains(&Some(origin.region.source)) {
+                                self.rules.push(Rule {
+                                    premises: vec![Fact {
+                                        owner: fun.name.span,
+                                        obligation: Obligation::AllocIntoMut(formal),
+                                    }],
+                                    conclusion: Fact {
+                                        owner: ctx.owner,
+                                        obligation: Obligation::AllocIntoMut(origin.region.source),
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
                 let invocation = Fact {
                     owner: fun.name.span,
                     obligation: Obligation::Invoke(formal),
@@ -694,12 +732,19 @@ impl<'program> Analyzer<'program> {
                         .clone();
                     self.prune_immutable_members(&result_ty, &mut result);
                 }
+                self.instantiate_call_regions(ctx, fun.name.span, values, &mut result);
                 return result;
             }
         }
         let sources = self.declared_sources(&fun.signature);
         let mut result = match fun.signature.result_mode {
-            Mode::New => Datum::opaque_new(span),
+            Mode::New => {
+                let mut d = Datum::opaque_new(span);
+                for root in &mut d.roots {
+                    root.alloc_region = ctx.active_region;
+                }
+                d
+            }
             Mode::Ref | Mode::Shared => {
                 let selected = fun
                     .signature
@@ -734,7 +779,57 @@ impl<'program> Analyzer<'program> {
                     .insert(Coordinate::Index(index.to_string()), value);
             }
         }
+        self.instantiate_call_regions(ctx, fun.name.span, values, &mut result);
         result
+    }
+
+    fn instantiate_call_regions(
+        &self,
+        ctx: &Context,
+        callee_owner: Span,
+        values: &[(usize, Mode, Datum)],
+        result: &mut Datum,
+    ) {
+        let checked = self.functions.iter().find(|f| f.owner == callee_owner);
+        result.transform(&mut |origin| {
+            if origin.alloc_region == AllocRegion::CallerAlloc {
+                origin.alloc_region = ctx.active_region;
+            }
+        });
+        if let Some(checked) = checked {
+            if checked.returns_caller_alloc {
+                for root in &mut result.roots {
+                    if root.alloc_region == AllocRegion::StaticOrGc {
+                        root.alloc_region = ctx.active_region;
+                    }
+                }
+            }
+            let mut local_arg_regions = Vec::new();
+            for &param_idx in &checked.region_to_return {
+                if let Some((_, _, arg_datum)) = values.iter().find(|(pos, _, _)| *pos == param_idx)
+                {
+                    for origin in arg_datum.origins() {
+                        if matches!(origin.alloc_region, AllocRegion::Local { .. })
+                            && !local_arg_regions.contains(&origin.alloc_region)
+                        {
+                            local_arg_regions.push(origin.alloc_region);
+                        }
+                    }
+                }
+            }
+            if !local_arg_regions.is_empty() {
+                for region in local_arg_regions {
+                    let mut extra =
+                        Datum::source_in(callee_owner, Access::Immutable, false, region);
+                    if result.roots.is_empty() {
+                        result.roots.append(&mut extra.roots);
+                    } else {
+                        let key = Coordinate::Field(format!("__region_{}", result.members.len()));
+                        result.members.insert(key, extra);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn applied_effect<'p>(

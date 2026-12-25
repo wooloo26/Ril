@@ -31,8 +31,10 @@ crate::__define_runtime_functions! {
                     rt.raise("expected f32");
                     return Value::UNIT;
                 };
-                if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target) {
-                    arr.push_f32(f);
+                if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target)
+                    && !arr.try_push_f32(f)
+                {
+                    rt.begin_oom();
                 }
                 return Value::UNIT;
             }
@@ -40,8 +42,10 @@ crate::__define_runtime_functions! {
                 rt.raise("expected integer");
                 return Value::UNIT;
             };
-            if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target) {
-                arr.push_i128(v);
+            if let Some(ObjMut::PackedArray(arr)) = rt.gc.object_mut(target)
+                && !arr.try_push_i128(v)
+            {
+                rt.begin_oom();
             }
             return Value::UNIT;
         }
@@ -51,15 +55,20 @@ crate::__define_runtime_functions! {
                 return Value::UNIT;
             };
             let f = f64::from_bits(bits);
-            if let Some(ObjMut::FloatArray(values)) = rt.gc.object_mut(target) {
-                values.push(f);
+            if let Some(ObjMut::FloatArray(values)) = rt.gc.object_mut(target)
+                && !values.try_push(f)
+            {
+                rt.begin_oom();
             }
             return Value::UNIT;
         }
         match rt.gc.object_mut(target) {
             Some(ObjMut::Array(values)) => {
-                values.push(value);
-                rt.gc.write_barrier(target, value);
+                if !values.try_push(value) {
+                    rt.begin_oom();
+                } else {
+                    rt.gc.write_barrier(target, value);
+                }
             }
             _ => rt.raise("append destination is not a sequence"),
         }

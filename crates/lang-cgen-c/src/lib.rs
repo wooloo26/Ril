@@ -9,7 +9,7 @@
 
 mod emit;
 pub mod ffi;
-mod header;
+pub mod header;
 mod validate;
 
 use lang_mir as mir;

@@ -391,6 +391,7 @@ struct WalkCtx {
     file: FileId,
     in_defer: bool,
     arena_depth: usize,
+    region_tokens: BTreeMap<DefinitionId, usize>,
     formal_indices: BTreeMap<DefinitionId, usize>,
     /// Formal callback parameters of this callable or any enclosing callable (parametric).
     parametric_formals: BTreeSet<DefinitionId>,

@@ -44,7 +44,7 @@ pub struct GcRuntime {
     pub has_drafts: u8,
     /// Current Major GC mark parity bit (`0` or `1`), flipped on each Major GC.
     mark_bit: u8,
-    /// Active lexical `Sys::Arena::scope` bump arena pointer (null when none active).
+    /// Active lexical `Sys::Arena::{fixed, frame, scoped}` bump arena pointer (null when none active).
     pub active_arena: *mut std::ffi::c_void,
     /// Active bump-allocation cursor and end inside the current nursery `ImmixBlock`.
     bump_cursor: *mut u8,

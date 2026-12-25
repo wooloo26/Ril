@@ -32,6 +32,8 @@ impl Analyzer<'_> {
                 .collect(),
             storage_updates: self.storage_contracts(fun),
             snapshot_inputs: self.snapshots.inputs(fun.owner, &fun.formals),
+            region_to_return: fun.region_to_return.clone(),
+            returns_caller_alloc: fun.returns_caller_alloc,
             ..Summary::default()
         };
         self.publish_snapshot_contract(fun, &mut summary);
@@ -55,6 +57,11 @@ impl Analyzer<'_> {
                 Obligation::WriteExisting(span) => {
                     if let Some(param) = fun.formals.iter().position(|decl| *decl == Some(*span)) {
                         summary.writes.push(param);
+                    }
+                }
+                Obligation::AllocIntoMut(span) => {
+                    if let Some(param) = fun.formals.iter().position(|decl| *decl == Some(*span)) {
+                        summary.alloc_into_mut.push(param);
                     }
                 }
                 Obligation::Share(span) | Obligation::StoreShare(span) => {
@@ -101,6 +108,8 @@ impl Analyzer<'_> {
         }
         summary.writes.sort_unstable();
         summary.writes.dedup();
+        summary.alloc_into_mut.sort_unstable();
+        summary.alloc_into_mut.dedup();
         summary.retained.sort_unstable();
         summary.retained.dedup();
         summary.independent_retention.sort_unstable();
