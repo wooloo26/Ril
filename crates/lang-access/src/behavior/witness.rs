@@ -286,13 +286,11 @@ impl<'a> Collector<'a> {
                         is_coercion: check.is_coercion,
                     });
                 }
-                super::ForbidTarget::Owner(owner) | super::ForbidTarget::OwnerAllowArena(owner) => {
-                    let allow_arena =
-                        matches!(check.target, super::ForbidTarget::OwnerAllowArena(_));
+                super::ForbidTarget::Owner(owner) => {
                     let fact = BFact { owner, kind };
                     let matched_fact = if facts.contains(&fact) {
                         Some(fact)
-                    } else if kind == BKind::Gc && !allow_arena {
+                    } else if kind == BKind::Gc {
                         let alloc_fact = BFact {
                             owner,
                             kind: BKind::GcAlloc,

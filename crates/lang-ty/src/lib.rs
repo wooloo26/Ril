@@ -38,7 +38,7 @@ pub use model::{
 pub use nogc::{MAX_STACK_ARRAY_LEN, StackArrays};
 pub use pattern::text_slice_fragment;
 pub use program::{
-    AdtTables, EffectTables, ImportedTables, NarrowDrop, NarrowDropCause, ProofTables,
+    AdtTables, EffectTables, ImportedTables, LayoutAttrs, NarrowDrop, NarrowDropCause, ProofTables,
     StagingTables, TypedProgram,
 };
 pub use staging::MappedIterationOverlay;

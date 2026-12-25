@@ -84,6 +84,11 @@ pub(crate) fn buffer_elem_is_raw_c(schema: &FfiSchema) -> bool {
                     | (Some(-32_768), Some(32_767))
                     | (Some(0), Some(4_294_967_295))
                     | (Some(-2_147_483_648), Some(2_147_483_647))
+                    | (Some(0), Some(18_446_744_073_709_551_615))
+                    | (
+                        Some(-9_223_372_036_854_775_808),
+                        Some(9_223_372_036_854_775_807)
+                    )
             )
         }
         _ => false,
@@ -129,7 +134,7 @@ fn sum_has_payloads(variants: &[lang_mir::FfiVariant]) -> bool {
     variants.iter().any(|v| !v.payloads.is_empty())
 }
 
-fn buffer_elem_header_spec(schema: &FfiSchema) -> (u32, u32) {
+fn buffer_elem_header_spec(schema: &FfiSchema) -> (u32, u16) {
     match schema {
         FfiSchema::F64 { .. } => (8, 2),
         FfiSchema::Int { min, max, .. } => match (*min, *max) {
@@ -139,6 +144,8 @@ fn buffer_elem_header_spec(schema: &FfiSchema) -> (u32, u32) {
             (Some(-32_768), Some(32_767)) => (2, 1),
             (Some(0), Some(4_294_967_295)) => (4, 0),
             (Some(-2_147_483_648), Some(2_147_483_647)) => (4, 1),
+            (Some(0), Some(18_446_744_073_709_551_615)) => (8, 4),
+            (Some(-9_223_372_036_854_775_808), Some(9_223_372_036_854_775_807)) => (8, 5),
             _ => (8, 1),
         },
         FfiSchema::Record { fields, .. } => ((fields.len().max(1) * 8) as u32, 3),
@@ -291,31 +298,51 @@ impl CTypeRegistry {
                 name,
                 fields,
                 sealed,
+                min_align,
+                packed,
                 ..
             } => {
                 if *sealed {
                     let op_name =
                         format!("RilOpaque_{}", stable_record_tag(name.as_deref(), fields));
                     let byte_size = fields.len().max(1) * 8;
+                    let align = min_align.unwrap_or(8).max(8);
                     let def = format!(
-                        "typedef struct {op_name} {{\n    _Alignas(8) uint8_t _opaque[{byte_size}];\n}} {op_name};"
+                        "typedef struct {op_name} {{\n    _Alignas({align}) uint8_t _opaque[{byte_size}];\n}} {op_name};"
                     );
                     self.register_def(op_name.clone(), def);
                     return Ok(op_name);
                 }
                 let rec_name = format!("RilRec_{}", stable_record_tag(name.as_deref(), fields));
                 if !self.defined.contains(&rec_name) {
-                    let mut body = format!("typedef struct {rec_name} {{\n");
+                    let mut body = String::new();
+                    if *packed {
+                        let _ = writeln!(body, "#pragma pack(push, 1)");
+                    }
+                    let _ = writeln!(body, "typedef struct {rec_name} {{");
                     if fields.is_empty() {
-                        let _ = writeln!(body, "    uint8_t _empty;");
+                        if let Some(a) = min_align {
+                            let _ = writeln!(body, "    _Alignas({a}) uint8_t _empty;");
+                        } else {
+                            let _ = writeln!(body, "    uint8_t _empty;");
+                        }
                     } else {
-                        for f in fields {
+                        for (idx, f) in fields.iter().enumerate() {
                             let fty = self.value_c_type(&f.schema)?;
                             let fname = sanitize_ident(&f.name);
-                            let _ = writeln!(body, "    {fty} {fname};");
+                            if idx == 0
+                                && let Some(a) = min_align
+                            {
+                                let _ = writeln!(body, "    _Alignas({a}) {fty} {fname};");
+                            } else {
+                                let _ = writeln!(body, "    {fty} {fname};");
+                            }
                         }
                     }
                     let _ = write!(body, "}} {rec_name};");
+                    if *packed {
+                        let _ = write!(body, "\n#pragma pack(pop)");
+                    }
                     self.register_def(rec_name.clone(), body);
                 }
                 Ok(rec_name)
@@ -681,14 +708,22 @@ pub fn emit_native_decl_c_artifacts(
 #define RIL_SMALL_INT_TAG UINT64_C(1)
 #define RIL_UNIT_TAG_BITS UINT64_C(4)
 #define RIL_KIND_FLOAT_ARRAY 6u
+#define RIL_KIND_PACKED_ARRAY 12u
+#define RIL_PACKED_U64 1u
+#define RIL_PACKED_I64 2u
+#define RIL_PACKED_U8 3u
+#define RIL_PACKED_I8 4u
+#define RIL_PACKED_U16 5u
+#define RIL_PACKED_I16 6u
+#define RIL_PACKED_U32 7u
+#define RIL_PACKED_I32 8u
 
 typedef struct RilThunkSysBufHeader {
     uint8_t *ptr;
     size_t len;
     uint32_t elem_size;
-    uint32_t elem_signed;
-    uint32_t flags;
-    uint32_t _pad;
+    uint16_t elem_kind;
+    uint16_t flags;
 } RilThunkSysBufHeader;
 
 typedef struct RilThunkHeader {
@@ -960,9 +995,73 @@ static inline uint64_t ril_ffi_tag_make(void *rt, uint32_t tag_id, const uint64_
 static inline void ril_ffi_store_field(void *rt, uint64_t obj, size_t idx, uint64_t val) {
     (void)lrt_record_set(rt, obj, (uint64_t)idx, val);
 }
+
+static inline uint64_t ril_ffi_arr_get(const RilThunkRawVec *v, size_t idx) {
+    if (v->header.kind == RIL_KIND_PACKED_ARRAY) {
+        switch (v->header.aux) {
+            case RIL_PACKED_U8:  return ril_tag_int((int64_t)((const uint8_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_I8:  return ril_tag_int((int64_t)((const int8_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_U16: return ril_tag_int((int64_t)((const uint16_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_I16: return ril_tag_int((int64_t)((const int16_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_U32: return ril_tag_int((int64_t)((const uint32_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_I32: return ril_tag_int((int64_t)((const int32_t *)(const void *)v->ptr)[idx]);
+            default: return v->ptr[idx];
+        }
+    }
+    return v->ptr[idx];
+}
+
+static inline void ril_ffi_arr_set(RilThunkRawVec *v, size_t idx, uint64_t val) {
+    if (v->header.kind == RIL_KIND_PACKED_ARRAY) {
+        switch (v->header.aux) {
+            case RIL_PACKED_U8:  ((uint8_t *)(void *)v->ptr)[idx] = (uint8_t)ril_untag_int(val); return;
+            case RIL_PACKED_I8:  ((int8_t *)(void *)v->ptr)[idx] = (int8_t)ril_untag_int(val); return;
+            case RIL_PACKED_U16: ((uint16_t *)(void *)v->ptr)[idx] = (uint16_t)ril_untag_int(val); return;
+            case RIL_PACKED_I16: ((int16_t *)(void *)v->ptr)[idx] = (int16_t)ril_untag_int(val); return;
+            case RIL_PACKED_U32: ((uint32_t *)(void *)v->ptr)[idx] = (uint32_t)ril_untag_int(val); return;
+            case RIL_PACKED_I32: ((int32_t *)(void *)v->ptr)[idx] = (int32_t)ril_untag_int(val); return;
+            default: v->ptr[idx] = val; return;
+        }
+    }
+    v->ptr[idx] = val;
+}
 "#,
             );
         }
+    }
+    if matches!(target, WrapperTarget::CTarget) {
+        out.push_str(
+            r#"static inline uint64_t ril_ffi_arr_get(const RilRawVec *v, size_t idx) {
+    if (v->header.kind == RIL_KIND_PACKED_ARRAY) {
+        switch (v->header.aux) {
+            case RIL_PACKED_U8:  return ril_tag_int((int64_t)((const uint8_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_I8:  return ril_tag_int((int64_t)((const int8_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_U16: return ril_tag_int((int64_t)((const uint16_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_I16: return ril_tag_int((int64_t)((const int16_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_U32: return ril_tag_int((int64_t)((const uint32_t *)(const void *)v->ptr)[idx]);
+            case RIL_PACKED_I32: return ril_tag_int((int64_t)((const int32_t *)(const void *)v->ptr)[idx]);
+            default: return v->ptr[idx];
+        }
+    }
+    return v->ptr[idx];
+}
+
+static inline void ril_ffi_arr_set(RilRawVec *v, size_t idx, uint64_t val) {
+    if (v->header.kind == RIL_KIND_PACKED_ARRAY) {
+        switch (v->header.aux) {
+            case RIL_PACKED_U8:  ((uint8_t *)(void *)v->ptr)[idx] = (uint8_t)ril_untag_int(val); return;
+            case RIL_PACKED_I8:  ((int8_t *)(void *)v->ptr)[idx] = (int8_t)ril_untag_int(val); return;
+            case RIL_PACKED_U16: ((uint16_t *)(void *)v->ptr)[idx] = (uint16_t)ril_untag_int(val); return;
+            case RIL_PACKED_I16: ((int16_t *)(void *)v->ptr)[idx] = (int16_t)ril_untag_int(val); return;
+            case RIL_PACKED_U32: ((uint32_t *)(void *)v->ptr)[idx] = (uint32_t)ril_untag_int(val); return;
+            case RIL_PACKED_I32: ((int32_t *)(void *)v->ptr)[idx] = (int32_t)ril_untag_int(val); return;
+            default: v->ptr[idx] = val; return;
+        }
+    }
+    v->ptr[idx] = val;
+}
+"#,
+        );
     }
     out.push_str(
         r#"static inline bool ril_ffi_valid_utf8(const uint8_t *p, size_t len) {
@@ -1452,7 +1551,8 @@ fn emit_c_to_ril(
                 }
                 let _ = writeln!(
                     out,
-                    "{indent}    ril_ffi_store_field(rt, _rec_{depth}, {fi}u, {fv});"
+                    "{indent}    ril_ffi_store_field(rt, _rec_{depth}, {}u, {fv});",
+                    f.ril_slot
                 );
             }
             let _ = writeln!(out, "{indent}    {dst_var} = _rec_{depth};");
@@ -1629,7 +1729,8 @@ fn emit_ril_to_c(
                 let _ = writeln!(out, "{indent}{{");
                 let _ = writeln!(
                     out,
-                    "{indent}    uint64_t _rf_{depth}_{fi} = ril_ffi_load_field(rt, {src_expr}, {fi}u);"
+                    "{indent}    uint64_t _rf_{depth}_{fi} = ril_ffi_load_field(rt, {src_expr}, {}u);",
+                    f.ril_slot
                 );
                 let fdst = format!("{dst_var}.{}", sanitize_ident(&f.name));
                 let next_indent = format!("{indent}    ");
@@ -1796,10 +1897,10 @@ fn emit_callback_trampoline(
         match cs {
             FfiSchema::Buffer { elem } => {
                 // Zero-copy external view: stack-allocated 8-byte aligned header with RIL_BUF_FLAG_EXTERNAL (1).
-                let (elem_size, elem_signed) = buffer_elem_header_spec(elem);
+                let (elem_size, elem_kind) = buffer_elem_header_spec(elem);
                 let _ = writeln!(
                     out,
-                    "    _Alignas(8) RilThunkSysBufHeader _ext_hdr_{ci} = {{ (uint8_t *)(void *)_cb_c_{ci}.ptr, _cb_c_{ci}.len, {elem_size}u, {elem_signed}u, 1u, 0u }};"
+                    "    _Alignas(8) RilThunkSysBufHeader _ext_hdr_{ci} = {{ (uint8_t *)(void *)_cb_c_{ci}.ptr, _cb_c_{ci}.len, {elem_size}u, {elem_kind}u, 1u }};"
                 );
                 let _ = writeln!(out, "    uint64_t {rv} = ril_encode_ptr(&_ext_hdr_{ci});");
             }
@@ -2214,9 +2315,13 @@ fn emit_one_wrapper(
                         "        size_t _an_{i} = _av_{i}->len < {n}u ? _av_{i}->len : {n}u;"
                     );
                     let _ = writeln!(out, "        for (size_t _ai = 0; _ai < _an_{i}; _ai++) {{");
+                    let _ = writeln!(
+                        out,
+                        "            uint64_t _aw_{i} = ril_ffi_arr_get(_av_{i}, _ai);"
+                    );
                     emit_ril_to_c(
                         elem,
-                        &format!("_av_{i}->ptr[_ai]"),
+                        &format!("_aw_{i}"),
                         &format!("{sh_var}[_ai]"),
                         false,
                         "            ",
@@ -2278,16 +2383,22 @@ fn emit_one_wrapper(
                             commit_code,
                             "        for (size_t _ci = 0; _ci < _anc_{i}; _ci++) {{"
                         );
+                        let _ =
+                            writeln!(commit_code, "            uint64_t _cw_{i} = RIL_TAG_UNIT;");
                         emit_c_to_ril(
                             program,
                             elem,
                             &format!("{sh_var}[_ci]"),
-                            &format!("_avc_{i}->ptr[_ci]"),
+                            &format!("_cw_{i}"),
                             handle_shape,
                             "            ",
                             i * 10 + 3,
                             &mut commit_code,
                         )?;
+                        let _ = writeln!(
+                            commit_code,
+                            "            ril_ffi_arr_set(_avc_{i}, _ci, _cw_{i});"
+                        );
                         let _ = writeln!(commit_code, "        }}");
                     }
                     let _ = writeln!(commit_code, "    }}");
@@ -2352,9 +2463,13 @@ fn emit_one_wrapper(
                             out,
                             "        for (size_t _ai = 0; _ai < _dlen_{i}; _ai++) {{"
                         );
+                        let _ = writeln!(
+                            out,
+                            "            uint64_t _daw_{i} = ril_ffi_arr_get(_dv_{i}, _ai);"
+                        );
                         emit_ril_to_c(
                             elem,
-                            &format!("_dv_{i}->ptr[_ai]"),
+                            &format!("_daw_{i}"),
                             &format!("{sh_var}[_ai]"),
                             false,
                             "            ",
@@ -2402,22 +2517,30 @@ fn emit_one_wrapper(
                         } else {
                             let _ = writeln!(
                                 commit_code,
-                                "        uint64_t *_dptr_{i} = (uint64_t *)_dv_{i}->ptr;"
+                                "        {raw_vec_ty} *_dvc_{i} = ({raw_vec_ty} *)(uintptr_t)({arg_expr});"
                             );
                             let _ = writeln!(
                                 commit_code,
                                 "        for (size_t _ci = 0; _ci < _dlen_{i}; _ci++) {{"
                             );
+                            let _ = writeln!(
+                                commit_code,
+                                "            uint64_t _dcw_{i} = RIL_TAG_UNIT;"
+                            );
                             emit_c_to_ril(
                                 program,
                                 elem,
                                 &format!("{sh_var}[_ci]"),
-                                &format!("_dptr_{i}[_ci]"),
+                                &format!("_dcw_{i}"),
                                 handle_shape,
                                 "            ",
                                 i * 10 + 3,
                                 &mut commit_code,
                             )?;
+                            let _ = writeln!(
+                                commit_code,
+                                "            ril_ffi_arr_set(_dvc_{i}, _ci, _dcw_{i});"
+                            );
                             let _ = writeln!(commit_code, "        }}");
                         }
                         let _ = writeln!(commit_code, "    }}");

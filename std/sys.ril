@@ -17,10 +17,12 @@ pub type AllocErr {
     ZeroLength
 }
 
--- Error returned when a fixed-capacity formatting buffer is too small.
+-- Error returned when a fixed-capacity formatting or parsing operation fails.
 pub type FmtErr {
     -- The destination buffer did not have enough space for the formatted output.
     BufferTooSmall
+    -- The input slice was empty, contained a non-digit byte, or overflowed the target range.
+    InvalidNumber
 }
 
 -- Structured error for low-level file-descriptor I/O.
@@ -68,6 +70,7 @@ pub sub Buf {
         U8,
         U16,
         U32,
+        U64,
         compile_error_code,
         len,
     )
@@ -113,8 +116,7 @@ pub sub Buf {
     -- supported by `Sys::Buffer<T>`. Rejects heap-allocated types and pointers.
     pub type ElemTarget = \T ->
         if (Meta::is_flat<T>(<T>) &&
-            ((Meta::type_kind<T>(<T>) == Meta::TypeKind::Primitive &&
-                (Meta::size_of<T>(<T>) <= 4 || <T> == <f64> || <T> == <Super::U62>)) ||
+            ((Meta::type_kind<T>(<T>) == Meta::TypeKind::Primitive && Meta::size_of<T>(<T>) <= 8) ||
                 (Meta::type_kind<T>(<T>) == Meta::TypeKind::Sum && Meta::size_of<T>(<T>) <= 4) ||
                 <T> == <()>)) ||
             is_flat_record_ty<T>() {
@@ -126,16 +128,17 @@ pub sub Buf {
             )
         }
 
-    fn raw_alloc<T>(count |> Super::U62, init: T, spec |> 1..=1088) -> |> I64
-    fn raw_alloc_f64(count |> Super::U62, init: f64) -> |> I64
+    fn raw_alloc<T>(
+        count |> Super::U62,
+        init: T,
+        esize |> U32,
+        ekind |> U8,
+    ) -> |> I64
     fn raw_from_handle<T>(handle |> I64, count |> Super::U62) -> Super::Buffer<T> |> LenEq<count>
     fn raw_free(handle |> I64) -> ()
     fn raw_get<T>(handle |> I64, idx |> Super::U62) -> T
     fn raw_set<T>(handle |> I64, idx |> Super::U62, val: T) -> ()
-    fn raw_get_f64(handle |> I64, idx |> Super::U62) -> f64
-    fn raw_set_f64(handle |> I64, idx |> Super::U62, val: f64) -> ()
     fn raw_fill<T>(handle |> I64, val: T) -> ()
-    fn raw_fill_f64(handle |> I64, val: f64) -> ()
     fn raw_copy_from(
         dst |> I64,
         dst_off |> Super::U62,
@@ -151,7 +154,6 @@ pub sub Buf {
     ) -> bool
     fn raw_equal(a |> I64, b |> I64) -> bool
     fn raw_resize<T>(handle |> I64, new_len |> Super::U62, fill_val: T) -> bool
-    fn raw_resize_f64(handle |> I64, new_len |> Super::U62, fill_val: f64) -> bool
 
     meta fn flat_record_field_count<T>() -> |> 0..=64 {
         meta match <T> {
@@ -164,52 +166,54 @@ pub sub Buf {
         }
     }
 
-    meta fn elem_spec<T>() -> |> 1..=1088 {
+    meta fn elem_size<T>() -> |> 1..=512 {
         let rc = flat_record_field_count<T>()
         if rc > 0 {
-            1024 + rc
+            rc * 8
         } else {
             match <T> {
-                <U8> -> 1
-                <I8> -> 257
-                <U16> -> 2
-                <I16> -> 258
-                <U32> -> 4
-                <I32> -> 260
+                <U8> | <I8> -> 1
+                <U16> | <I16> -> 2
+                <U32> | <I32> -> 4
                 _ -> 8
             }
         }
     }
 
-    fn raw_alloc_elem<T>(n |> Super::U62, init: T) -> |> I64 {
-        meta match <T> {
-            <f64> -> raw_alloc_f64(n, init)
-            _ -> raw_alloc(n, init, meta elem_spec<T>())
+    meta fn elem_kind<T>() -> |> 0..=5 {
+        if flat_record_field_count<T>() > 0 {
+            3
+        } else {
+            match <T> {
+                <I8> | <I16> | <I32> -> 1
+                <f64> -> 2
+                <U64> -> 4
+                <I64> -> 5
+                _ -> 0
+            }
         }
     }
 
     -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
+    -- `n == 0` succeeds with zero backing allocation (for example, `SoA<T, 0>`).
     pub fn alloc<T |> ElemTarget>(
         n |> Super::U62,
         init: T,
     ) -> new !<Super::Buffer<T>, Super::AllocErr> |> LenEq<n> {
-        if n == 0 {
-            return Err(Super::AllocErr::ZeroLength)
-        }
-        let h = raw_alloc_elem(n, init)
+        let h = raw_alloc(n, init, meta elem_size<T>(), meta elem_kind<T>())
         if h == 0 {
             return Err(Super::AllocErr::OutOfMemory)
         }
         Ok(raw_from_handle(h, n))
     }
 
-    -- Allocates a zero-GC heap buffer of `n > 0` elements initialized to `init`,
+    -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`,
     -- exiting with status `12` (`ENOMEM`) if the host allocator returns null.
     pub fn alloc_or_exit<T |> ElemTarget>(
-        n |> 1..=4611686018427387903,
+        n |> Super::U62,
         init: T,
     ) @io -> Super::Buffer<T> |> LenEq<n> {
-        let h = raw_alloc_elem(n, init)
+        let h = raw_alloc(n, init, meta elem_size<T>(), meta elem_kind<T>())
         if h == 0 {
             Super::exit(12)
         }
@@ -233,10 +237,7 @@ pub sub Buf {
 
     -- Overwrites every element of `buf` with `val`.
     pub fn fill<T>(mut buf: Super::Buffer<T>, val: T) -> () {
-        meta match <T> {
-            <f64> -> raw_fill_f64(buf._, val)
-            _ -> raw_fill(buf._, val)
-        }
+        raw_fill(buf._, val)
     }
 
     -- Copies `count` elements from `src[src_off..]` into `dst[dst_off..]`.
@@ -268,19 +269,187 @@ pub sub Buf {
     }
 
     -- Resizes `buf` in place to `new_len` elements, filling any newly grown tail with `fill_val`.
-    -- Returns `false` leaving `buf` unchanged when `new_len == 0` or the host allocator fails.
+    -- Returns `false` leaving `buf` unchanged if the host allocator fails.
     pub fn resize<T>(
         mut buf: Super::Buffer<T>,
         new_len |> Super::U62,
         fill_val: T,
     ) -> bool {
-        if new_len == 0 {
-            return false
-        }
+        raw_resize(buf._, new_len, fill_val)
+    }
+}
+
+-- Memory layout attributes (`Layout::C`, `Layout::Align`, `Layout::Packed`) and
+-- deterministic zero-padding byte serialization for flat zero-GC types.
+pub sub Layout {
+    use std/core::(
+        Err,
+        I8,
+        I16,
+        I32,
+        I64,
+        MutByteSeq,
+        Ok,
+        Positive,
+        U8,
+        U16,
+        U32,
+        U64,
+        len,
+    )
+    use std/meta
+
+    -- Marks a nominal record or sum type as using C-ABI field declaration order and padding.
+    meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
+    pub type C
+
+    -- Sets the minimum byte alignment (power of two, `1..=4096`) of a flat nominal or sum type.
+    meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
+    pub type Align(Positive)
+
+    -- Removes inter-field padding on a flat nominal record or sum type (`field align = 1`).
+    meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
+    pub type Packed
+
+    fn write_inner<T |> Meta::FlatTarget, B: MutByteSeq>(
+        val: T,
+        mut dst: B,
+        off |> Super::U62,
+    ) -> () {
+        let total = len(ref dst)
         meta match <T> {
-            <f64> -> raw_resize_f64(buf._, new_len, fill_val)
-            _ -> raw_resize(buf._, new_len, fill_val)
+            <()> -> ()
+            <bool> ->
+                if off < total {
+                    dst[off] = if val { 1 } else { 0 }
+                }
+            <U8> ->
+                if off < total {
+                    dst[off] = val
+                }
+            <I8> ->
+                if off < total {
+                    dst[off] = if val < 0 { val + 256 } else { val }
+                }
+            <U16> ->
+                if total >= 2 && off <= total - 2 {
+                    Super::Endian::write_u16_le(mut dst, off, val)
+                }
+            <I16> ->
+                if total >= 2 && off <= total - 2 {
+                    let u16 = if val < 0 { val + 65536 } else { val }
+                    Super::Endian::write_u16_le(mut dst, off, u16)
+                }
+            <U32> ->
+                if total >= 4 && off <= total - 4 {
+                    Super::Endian::write_u32_le(mut dst, off, val)
+                }
+            <I32> ->
+                if total >= 4 && off <= total - 4 {
+                    let u32 = if val < 0 { val + 0x100000000 } else { val }
+                    Super::Endian::write_u32_le(mut dst, off, u32)
+                }
+            <U64> ->
+                if total >= 8 && off <= total - 8 {
+                    Super::Endian::write_u64_le(mut dst, off, val)
+                }
+            <I64> ->
+                if total >= 8 && off <= total - 8 {
+                    let u |> U64 = if val < 0 {
+                        let mag |> U64 = if val == -9223372036854775808 {
+                            9223372036854775808
+                        } else {
+                            -val
+                        }
+                        Super::Bits::wrapping_sub_u64(0, mag)
+                    } else {
+                        val
+                    }
+                    Super::Endian::write_u64_le(mut dst, off, u)
+                }
+            <_::(.{ .. })> -> {
+                let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                    let foff = meta Meta::offset_of(<T>, f.key)
+                    if in(foff, 0..=total) && off <= total - foff {
+                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                        write_inner<T._.(f.key), B>(val._.(f.key), mut dst, off + foff)
+                    }
+                    ()
+                } }
+                ()
+            }
+            <.{ .. }> -> {
+                let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                    let foff = meta Meta::offset_of(<T>, f.key)
+                    if in(foff, 0..=total) && off <= total - foff {
+                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                        write_inner<T.(f.key), B>(val.(f.key), mut dst, off + foff)
+                    }
+                    ()
+                } }
+                ()
+            }
+            <_::(let Payload)> -> {
+                -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                write_inner<Payload, B>(val._, mut dst, off)
+            }
+            <[]let Elem> -> {
+                let stride = meta (((Meta::size_of(<Elem>) + Meta::align_of(<Elem>) - 1) /
+                    Meta::align_of(<Elem>)) *
+                    Meta::align_of(<Elem>))
+                let n = len(val)
+                if stride > 0 && off <= total {
+                    recur 0..n as i, off as cur
+                    where 0 <= cur && cur <= total {
+                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                        write_inner<Elem, B>(val[i], mut dst, cur)
+                        if stride <= total - cur {
+                            recur(i + 1, cur + stride)
+                        }
+                    } else {
+                        ()
+                    }
+                }
+            }
+            _ -> ()
         }
+    }
+
+    -- Serializes flat value `val` into `dst[off..off + Meta::size_of(<T>)]` in little-endian
+    -- layout order (respecting `Layout::C`, `Layout::Align`, and `Layout::Packed`),
+    -- deterministically zero-initializing every padding byte before writing fields.
+    -- Returns `Ok(size)` on success, or `Err(FmtErr::BufferTooSmall)` if `dst` is too small.
+    pub fn write_bytes<T |> Meta::FlatTarget, B: MutByteSeq>(
+        val: T,
+        mut dst: B,
+        off |> Super::U62,
+    ) -> new !<Super::U62, Super::FmtErr> {
+        let total = len(ref dst)
+        let sz = meta Meta::size_of(<T>)
+        if sz < 0 || off > total {
+            return Err(Super::FmtErr::BufferTooSmall)
+        }
+        if sz > total - off {
+            return Err(Super::FmtErr::BufferTooSmall)
+        }
+        recur sz as rem, off as pos
+        where
+            0 <= rem && 0 <= pos && pos <= total && rem <= total - pos
+            recur(rem)
+        {
+            if rem == 0 {
+                ()
+            } else {
+                dst[pos] = 0
+                recur(rem - 1, pos + 1)
+            }
+        }
+        write_inner<T, B>(val, mut dst, off)
+        Ok(sz)
     }
 }
 
@@ -654,7 +823,7 @@ pub sub Endian {
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Fmt {
-    use std/core::(ByteSeq, MutByteSeq, U32, len)
+    use std/core::(ByteSeq, Err, MutByteSeq, Ok, U32, U64, len)
 
     fn count_digits_u32(x |> U32) -> |> 1..=10 {
         recur x as v, 1 as d
@@ -670,20 +839,37 @@ pub sub Fmt {
         }
     }
 
-    -- Formats `x` in base 10 into `dst[0..count]` and returns the number of ASCII bytes written,
-    -- or `-1` if `dst` does not have enough capacity.
-    pub fn write_u32<B: MutByteSeq>(mut dst: B, x |> U32) -> |> -1..=10 {
+    fn count_digits_u64(x |> U64) -> |> 1..=20 {
+        recur x as v, 1 as d
+        where
+            0 <= v && v <= 0xFFFFFFFFFFFFFFFF && 1 <= d && d <= 20
+            recur(v)
+        {
+            match {
+                v < 10 -> d
+                d == 20 -> d
+                _ -> recur(v / 10, d + 1)
+            }
+        }
+    }
+
+    -- Formats `x` in base 10 into `dst[0..count]` and returns `Ok(count)`,
+    -- or `Err(FmtErr::BufferTooSmall)` if `dst` does not have enough capacity.
+    pub fn write_u32<B: MutByteSeq>(
+        mut dst: B,
+        x |> U32,
+    ) -> new !<Super::U62, Super::FmtErr> {
         let cap = len(ref dst)
         if cap == 0 {
-            return -1
+            return Err(Super::FmtErr::BufferTooSmall)
         }
         if x == 0 {
             dst[0] = 48
-            return 1
+            return Ok(1)
         }
         let digits = count_digits_u32(x)
         if digits > cap {
-            return -1
+            return Err(Super::FmtErr::BufferTooSmall)
         }
         let start_pos: int = digits
         recur x as v, start_pos as pos
@@ -699,22 +885,53 @@ pub sub Fmt {
                 recur(v / 10, pos - 1)
             }
         }
-        digits
+        Ok(digits)
     }
 
-    -- Parses an unsigned base-10 ASCII integer from `buf[off..off + count]`.
-    -- Returns the parsed `U32` value (`0..=4294967295`), or `-1` if empty, non-digit, or overflowing.
+    -- Formats 64-bit unsigned `x` in base 10 into `dst[0..count]` and returns `Ok(count)`,
+    -- or `Err(FmtErr::BufferTooSmall)` if `dst` does not have enough capacity.
+    pub fn write_u64<B: MutByteSeq>(
+        mut dst: B,
+        x |> U64,
+    ) -> new !<Super::U62, Super::FmtErr> {
+        let cap = len(ref dst)
+        if cap == 0 {
+            return Err(Super::FmtErr::BufferTooSmall)
+        }
+        if x == 0 {
+            dst[0] = 48
+            return Ok(1)
+        }
+        let digits = count_digits_u64(x)
+        if digits > cap {
+            return Err(Super::FmtErr::BufferTooSmall)
+        }
+        let start_pos: int = digits
+        recur x as v, start_pos as pos
+        where
+            0 <= v && v <= 0xFFFFFFFFFFFFFFFF && 0 <= pos && pos <= digits
+            recur(pos)
+        {
+            if pos == 0 {
+                ()
+            } else {
+                let digit = (v % 10) + 48
+                dst[pos - 1] = digit
+                recur(v / 10, pos - 1)
+            }
+        }
+        Ok(digits)
+    }
+
+    -- Parses an unsigned base-10 ASCII `U32` from `buf[off..off + count]`.
     pub fn parse_u32<B: ByteSeq>(
         via buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) -> |> -1..=4294967295 {
+    ) -> new !<U32, Super::FmtErr> {
         let total = len(buf)
-        if count == 0 || off >= total {
-            return -1
-        }
-        if count > total - off {
-            return -1
+        if count == 0 || off >= total || count > total - off {
+            return Err(Super::FmtErr::InvalidNumber)
         }
         let max_idx = total - 1
         recur off as idx, count as rem, 0 as acc
@@ -723,16 +940,16 @@ pub sub Fmt {
             recur(rem)
         {
             match {
-                rem == 0 -> acc
-                idx > max_idx -> -1
+                rem == 0 -> Ok(acc)
+                idx > max_idx -> Err(Super::FmtErr::InvalidNumber)
                 _ -> {
                     let b = buf[idx]
                     if !in(b, 48..=57) {
-                        -1
+                        Err(Super::FmtErr::InvalidNumber)
                     } else {
                         let next = acc * 10 + (b - 48)
                         if next > 0xFFFFFFFF {
-                            -1
+                            Err(Super::FmtErr::InvalidNumber)
                         } else {
                             recur(idx + 1, rem - 1, next)
                         }
@@ -741,11 +958,48 @@ pub sub Fmt {
             }
         }
     }
+
+    -- Parses an unsigned base-10 ASCII `U62` from `buf[off..off + count]`.
+    pub fn parse_u62<B: ByteSeq>(
+        via buf: B,
+        off |> Super::U62,
+        count |> Super::U62,
+    ) -> new !<Super::U62, Super::FmtErr> {
+        let total = len(buf)
+        if count == 0 || off >= total || count > total - off {
+            return Err(Super::FmtErr::InvalidNumber)
+        }
+        let max_idx = total - 1
+        recur off as idx, count as rem, 0 as acc
+        where
+            0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc &&
+                acc <= 4611686018427387903
+            recur(rem)
+        {
+            match {
+                rem == 0 -> Ok(acc)
+                idx > max_idx -> Err(Super::FmtErr::InvalidNumber)
+                _ -> {
+                    let b = buf[idx]
+                    if !in(b, 48..=57) || acc > 461168601842738790 {
+                        return Err(Super::FmtErr::InvalidNumber)
+                    }
+                    let d = b - 48
+                    match {
+                        acc < 461168601842738790 -> recur(idx + 1, rem - 1, acc * 10 + d)
+                        d <= 3 -> recur(idx + 1, rem - 1, acc * 10 + d)
+                        _ -> Err(Super::FmtErr::InvalidNumber)
+                    }
+                }
+            }
+        }
+    }
 }
 
 -- Zero-GC file-descriptor I/O primitives.
+-- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Io {
-    use std/core::(Err, I32, I64, Ok, U32, U64, U8)
+    use std/core::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, U32, U64)
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
@@ -781,32 +1035,31 @@ pub sub Io {
     -- Poll event bit: peer hung up.
     pub meta let POLLHUP: int = 16
 
-    fn raw_write_byte(fd |> I32, byte |> U8) @io -> |> I64
-    fn raw_write_buf(
+    fn raw_write_bytes<B: ByteSeq>(
         fd |> I32,
-        handle |> I64,
+        via buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> |> I64
-    fn raw_read_buf(
+    fn raw_read_bytes<B: MutByteSeq>(
         fd |> I32,
-        handle |> I64,
+        mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> |> I64
-    fn raw_fd_open(path_handle |> I64, flags |> I32, mode |> U32) @io -> |> I32
+    fn raw_fd_open<B: ByteSeq>(via path: B, flags |> I32, mode |> U32) @io -> |> I32
     fn raw_fd_close(fd |> I32) @io -> |> I32
     fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> |> I32
     fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> |> I64
 
     -- Opens a file or device path stored in `path` (UTF-8 bytes; no NUL terminator required).
     -- Returns a must-consume linear `Fd` on success or a negative OS error code.
-    pub fn open(
-        ref path: Super::Buffer<U8>,
+    pub fn open<B: ByteSeq>(
+        via path: B,
         flags |> I32,
         mode |> U32,
     ) @io -> new !<Fd, I32> {
-        let raw = raw_fd_open(path._, flags, mode)
+        let raw = raw_fd_open(path, flags, mode)
         if raw >= 0 { Ok(Fd::(raw)) } else { Err(raw) }
     }
 
@@ -821,26 +1074,26 @@ pub sub Io {
         fd._
     }
 
-    -- Writes `count` bytes from `buf` starting at `off` to an opened `Fd`.
+    -- Writes `count` bytes from `buf[off..]` to an opened `Fd`.
     -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
-    pub fn write_fd(
+    pub fn write_fd<B: ByteSeq>(
         ref fd: Fd,
-        ref buf: Super::Buffer<U8>,
+        via buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> |> I64 {
-        raw_write_buf(fd._, buf._, off, count)
+        raw_write_bytes(fd._, buf, off, count)
     }
 
-    -- Reads up to `count` bytes from an opened `Fd` into `buf` starting at `off`.
+    -- Reads up to `count` bytes from an opened `Fd` into `buf[off..]`.
     -- Returns the number of bytes read (`>= 0`, `0` on EOF) or a negative OS error code.
-    pub fn read_fd(
+    pub fn read_fd<B: MutByteSeq>(
         ref fd: Fd,
-        mut buf: Super::Buffer<U8>,
+        mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> |> I64 {
-        raw_read_buf(fd._, buf._, off, count)
+        raw_read_bytes(fd._, mut buf, off, count)
     }
 
     -- Polls `fd` for readiness matching `events` (`POLLIN` / `POLLOUT`) up to `timeout_ms` ms
@@ -856,31 +1109,25 @@ pub sub Io {
         raw_fd_ioctl(fd._, request, arg)
     }
 
-    -- Writes a single byte `byte` to `fd` (`1` = stdout, `2` = stderr).
-    -- Returns `1` on success or a negative OS error code.
-    pub fn write_byte(fd |> I32, byte |> U8) @io -> |> I64 {
-        raw_write_byte(fd, byte)
-    }
-
-    -- Writes `count` bytes from `buf` starting at `off` to `fd` (`1` = stdout, `2` = stderr).
+    -- Writes `count` bytes from `buf[off..]` to raw fd `fd` (`1` = stdout, `2` = stderr).
     -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
-    pub fn write_buf(
+    pub fn write_bytes<B: ByteSeq>(
         fd |> I32,
-        ref buf: Super::Buffer<U8>,
+        via buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> |> I64 {
-        raw_write_buf(fd, buf._, off, count)
+        raw_write_bytes(fd, buf, off, count)
     }
 
-    -- Reads up to `count` bytes from `fd` (`0` = stdin) into `buf` starting at `off`.
+    -- Reads up to `count` bytes from raw fd `fd` (`0` = stdin) into `buf[off..]`.
     -- Returns the number of bytes read (`>= 0`, `0` on EOF) or a negative OS error code.
-    pub fn read_buf(
+    pub fn read_bytes<B: MutByteSeq>(
         fd |> I32,
-        mut buf: Super::Buffer<U8>,
+        mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> |> I64 {
-        raw_read_buf(fd, buf._, off, count)
+        raw_read_bytes(fd, mut buf, off, count)
     }
 }

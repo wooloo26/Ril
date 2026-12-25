@@ -439,8 +439,8 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(ObjRef::Raw64Array { kind, items }) => {
-                let mut h = mix64(0x2001_u64 ^ (items.len() as u64));
+            Some(ObjRef::PackedArray(arr)) => {
+                let mut h = mix64(0x2001_u64 ^ (arr.len() as u64));
                 let hash_big = |big: &num_bigint::BigInt| -> u64 {
                     let tag: u64 = match big.sign() {
                         num_bigint::Sign::Minus => 0x1011,
@@ -453,20 +453,19 @@ impl GcRuntime {
                     }
                     bh
                 };
-                for &raw in items {
+                for i in 0..arr.len() {
                     let elem_h = if depth <= 1 {
                         DEPTH_SENTINEL
-                    } else if kind == crate::gc::PACKED_I64 {
-                        let v = raw as i64;
-                        if Value::from_small_int(v).is_some() {
-                            mix64(0x1001_u64 ^ u64::from_ne_bytes(v.to_ne_bytes()))
+                    } else if let Some(v128) = arr.get_i128(i) {
+                        if let Ok(v64) = i64::try_from(v128)
+                            && Value::from_small_int(v64).is_some()
+                        {
+                            mix64(0x1001_u64 ^ u64::from_ne_bytes(v64.to_ne_bytes()))
                         } else {
-                            hash_big(&num_bigint::BigInt::from(v))
+                            hash_big(&num_bigint::BigInt::from(v128))
                         }
-                    } else if raw <= lang_abi::value::SMALL_INT_MAX as u64 {
-                        mix64(0x1001_u64 ^ raw)
                     } else {
-                        hash_big(&num_bigint::BigInt::from(raw))
+                        0
                     };
                     h = mix64(h.wrapping_add(elem_h));
                 }

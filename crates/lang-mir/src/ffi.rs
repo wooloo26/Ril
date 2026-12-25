@@ -34,6 +34,9 @@ pub enum FfiLiteral {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FfiField {
     pub name: String,
+    /// Alphabetical slot index in Ril's runtime `GcRecordHeader.fields[]`.
+    #[serde(default)]
+    pub ril_slot: usize,
     pub slot_var: bool,
     pub mode: FfiMode,
     pub schema: FfiSchema,
@@ -104,6 +107,10 @@ pub enum FfiSchema {
         fields: Vec<FfiField>,
         acyclic: bool,
         sealed: bool,
+        #[serde(default)]
+        min_align: Option<u64>,
+        #[serde(default)]
+        packed: bool,
     },
     Sum {
         name: String,

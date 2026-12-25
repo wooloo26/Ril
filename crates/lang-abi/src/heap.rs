@@ -16,6 +16,22 @@ pub const KIND_PACKED_ARRAY: u8 = 12;
 /// Element kind stored in `GcHeader::aux` for `KIND_PACKED_ARRAY`.
 pub const PACKED_U64: u32 = 1;
 pub const PACKED_I64: u32 = 2;
+pub const PACKED_U8: u32 = 3;
+pub const PACKED_I8: u32 = 4;
+pub const PACKED_U16: u32 = 5;
+pub const PACKED_I16: u32 = 6;
+pub const PACKED_U32: u32 = 7;
+pub const PACKED_I32: u32 = 8;
+
+/// Element byte size for a `KIND_PACKED_ARRAY` `GcHeader::aux` tag.
+pub const fn packed_elem_size(kind: u32) -> usize {
+    match kind {
+        PACKED_U8 | PACKED_I8 => 1,
+        PACKED_U16 | PACKED_I16 => 2,
+        PACKED_U32 | PACKED_I32 => 4,
+        _ => 8,
+    }
+}
 
 /// Header flag bits shared between `lang-rt` and Cranelift inline write barriers:
 /// - Bit 0 (`0x01`): Major GC flip-bit mark parity.

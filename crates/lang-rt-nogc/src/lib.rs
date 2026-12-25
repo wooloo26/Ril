@@ -15,11 +15,15 @@ use core::{alloc::Layout, ffi::c_void};
 use os::{alloc, dealloc, realloc_mem};
 
 #[cfg(feature = "c-abi")]
-use lang_abi::heap::{KIND_STATIC_BYTES, PACKED_I64, PACKED_U64};
+use lang_abi::heap::{
+    PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U16, PACKED_U32, PACKED_U64,
+    packed_elem_size,
+};
 use lang_abi::{
     heap::{
         FLAG_ARENA, FLAG_HAS_NESTED_PTRS, FLAG_NON_GC, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY,
-        KIND_PACKED_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE,
+        KIND_PACKED_ARRAY, KIND_RECORD, KIND_STATIC_BYTES, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
+        KIND_TUPLE, PACKED_U8,
     },
     value::{
         SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS,
@@ -70,24 +74,26 @@ const _: () = {
     assert!(core::mem::size_of::<NogcRuntime>() == layout::NOGC_RT_SIZE);
 };
 
-const SYS_BUF_FLAG_EXTERNAL: u32 = 1;
+const SYS_BUF_FLAG_EXTERNAL: u16 = 1;
 
 #[repr(C, align(8))]
 struct SysBufHeader {
     ptr: *mut u8,
     len: usize,
     elem_size: u32,
-    elem_signed: u32,
-    flags: u32,
-    _pad: u32,
+    /// `0` = unsigned/word, `1` = signed int, `2` = unboxed f64, `3` = flat record, `4` = raw u64, `5` = raw i64.
+    elem_kind: u16,
+    flags: u16,
 }
 
 const _: () = {
     use lang_abi::layout;
+    assert!(core::mem::size_of::<SysBufHeader>() == layout::SYS_BUF_HDR_SIZE);
     assert!(core::mem::offset_of!(SysBufHeader, ptr) == layout::SYS_BUF_PTR_OFF);
     assert!(core::mem::offset_of!(SysBufHeader, len) == layout::SYS_BUF_LEN_OFF);
     assert!(core::mem::offset_of!(SysBufHeader, elem_size) == layout::SYS_BUF_ELEM_SIZE_OFF);
-    assert!(core::mem::offset_of!(SysBufHeader, elem_signed) == layout::SYS_BUF_ELEM_SIGNED_OFF);
+    assert!(core::mem::offset_of!(SysBufHeader, elem_kind) == layout::SYS_BUF_ELEM_KIND_OFF);
+    assert!(core::mem::offset_of!(SysBufHeader, flags) == layout::SYS_BUF_FLAGS_OFF);
 };
 
 #[repr(C)]
@@ -152,7 +158,6 @@ struct NogcTag2 {
     b: u64,
 }
 
-#[cfg(feature = "c-abi")]
 #[repr(C, align(8))]
 struct NogcStaticBytes {
     header: NogcHeader,
@@ -235,34 +240,50 @@ fn buf_data_layout(elem_size: u32, len: usize) -> Option<Layout> {
     unsafe_code,
     reason = "manual non-GC packed heap buffer allocation via std::alloc::alloc"
 )]
-pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
+pub fn sys_buf_alloc(count_val: u64, init: u64, elem_size_val: u64, elem_kind_val: u64) -> u64 {
     let Some(count) = untag_small_int(count_val) else {
         return tag_small_int(0);
     };
-    if count <= 0 {
+    if count < 0 {
         return tag_small_int(0);
     }
-    let spec = untag_small_int(elem_spec_val).unwrap_or(8);
-    let (elem_size, elem_signed) = if spec >= 1024 {
-        let words = (spec - 1024) as u32;
-        if words == 0 || words > 64 {
+    let raw_size = untag_small_int(elem_size_val).unwrap_or(8);
+    let raw_kind = untag_small_int(elem_kind_val).unwrap_or(0);
+    if raw_size <= 0 || !(0..=5).contains(&raw_kind) {
+        return tag_small_int(0);
+    }
+    let elem_size = raw_size as u32;
+    let elem_kind = raw_kind as u16;
+    if elem_kind == 3 {
+        if elem_size < 8 || !elem_size.is_multiple_of(8) || elem_size > 512 {
             return tag_small_int(0);
         }
-        (words * 8, 3u32)
-    } else {
-        let sz = match spec & 0xFF {
-            1 => 1u32,
-            2 => 2u32,
-            4 => 4u32,
-            _ => 8u32,
-        };
-        (sz, u32::from((spec & 0x100) != 0))
-    };
+    } else if !matches!(elem_size, 1 | 2 | 4 | 8) {
+        return tag_small_int(0);
+    }
     let len = count as usize;
+    let hdr_layout = Layout::new::<SysBufHeader>();
+    if len == 0 {
+        // SAFETY: `SysBufHeader` has non-zero size (24B) and 8-byte alignment; 0 data malloc.
+        let hdr_ptr = unsafe { alloc(hdr_layout) }.cast::<SysBufHeader>();
+        if hdr_ptr.is_null() {
+            return tag_small_int(0);
+        }
+        // SAFETY: `hdr_ptr` is newly allocated and aligned for `SysBufHeader`.
+        unsafe {
+            hdr_ptr.write(SysBufHeader {
+                ptr: core::ptr::null_mut(),
+                len: 0,
+                elem_size,
+                elem_kind,
+                flags: 0,
+            });
+        }
+        return encode_handle(hdr_ptr);
+    }
     let Some(data_layout) = buf_data_layout(elem_size, len) else {
         return tag_small_int(0);
     };
-    let hdr_layout = Layout::new::<SysBufHeader>();
     // SAFETY: `len > 0` guarantees non-zero layout size.
     let data_ptr = unsafe { alloc(data_layout) };
     if data_ptr.is_null() {
@@ -270,7 +291,7 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
     }
     // SAFETY: `data_ptr` is aligned and sized for `len` elements of `elem_size` bytes.
     unsafe {
-        if elem_signed == 3 {
+        if elem_kind == 3 {
             let src = (init as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
             let stride = elem_size as usize;
             for i in 0..len {
@@ -318,9 +339,8 @@ pub fn sys_buf_alloc(count_val: u64, init: u64, elem_spec_val: u64) -> u64 {
             ptr: data_ptr,
             len,
             elem_size,
-            elem_signed,
+            elem_kind,
             flags: 0,
-            _pad: 0,
         });
     }
     encode_handle(hdr_ptr)
@@ -341,8 +361,9 @@ pub fn sys_buf_free(handle: u64) -> u64 {
         if (hdr.flags & SYS_BUF_FLAG_EXTERNAL) != 0 {
             return TAG_UNIT;
         }
-        if let Some(data_layout) = buf_data_layout(hdr.elem_size, hdr.len)
+        if hdr.len > 0
             && !hdr.ptr.is_null()
+            && let Some(data_layout) = buf_data_layout(hdr.elem_size, hdr.len)
         {
             dealloc(hdr.ptr, data_layout);
         }
@@ -387,7 +408,7 @@ pub fn sys_buf_get(handle: u64, idx_val: u64) -> u64 {
         match hdr.elem_size {
             1 => {
                 let raw = hdr.ptr.add(i).read();
-                let n = if hdr.elem_signed != 0 {
+                let n = if hdr.elem_kind == 1 {
                     i64::from(raw as i8)
                 } else {
                     i64::from(raw)
@@ -396,7 +417,7 @@ pub fn sys_buf_get(handle: u64, idx_val: u64) -> u64 {
             }
             2 => {
                 let raw = hdr.ptr.cast::<u16>().add(i).read();
-                let n = if hdr.elem_signed != 0 {
+                let n = if hdr.elem_kind == 1 {
                     i64::from(raw as i16)
                 } else {
                     i64::from(raw)
@@ -405,7 +426,7 @@ pub fn sys_buf_get(handle: u64, idx_val: u64) -> u64 {
             }
             4 => {
                 let raw = hdr.ptr.cast::<u32>().add(i).read();
-                let n = if hdr.elem_signed != 0 {
+                let n = if hdr.elem_kind == 1 {
                     i64::from(raw as i32)
                 } else {
                     i64::from(raw)
@@ -434,7 +455,7 @@ pub fn sys_buf_set(handle: u64, idx_val: u64, val: u64) -> u64 {
         let hdr = &*hdr_ptr;
         let i = idx as usize;
         if i < hdr.len {
-            if hdr.elem_signed == 3 {
+            if hdr.elem_kind == 3 {
                 let src = (val as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
                 let stride = hdr.elem_size as usize;
                 core::ptr::copy_nonoverlapping(src, hdr.ptr.add(i * stride), stride);
@@ -526,14 +547,32 @@ pub fn sys_buf_alloc_f64(count_val: u64, init: f64) -> u64 {
     let Some(count) = untag_small_int(count_val) else {
         return tag_small_int(0);
     };
-    if count <= 0 {
+    if count < 0 {
         return tag_small_int(0);
     }
     let len = count as usize;
+    let hdr_layout = Layout::new::<SysBufHeader>();
+    if len == 0 {
+        // SAFETY: `SysBufHeader` has non-zero size (24B) and 8-byte alignment; 0 data malloc.
+        let hdr_ptr = unsafe { alloc(hdr_layout) }.cast::<SysBufHeader>();
+        if hdr_ptr.is_null() {
+            return tag_small_int(0);
+        }
+        // SAFETY: `hdr_ptr` is newly allocated and aligned for `SysBufHeader`.
+        unsafe {
+            hdr_ptr.write(SysBufHeader {
+                ptr: core::ptr::null_mut(),
+                len: 0,
+                elem_size: 8,
+                elem_kind: 2,
+                flags: 0,
+            });
+        }
+        return encode_handle(hdr_ptr);
+    }
     let Some(data_layout) = buf_data_layout(8, len) else {
         return tag_small_int(0);
     };
-    let hdr_layout = Layout::new::<SysBufHeader>();
     // SAFETY: `len > 0` guarantees non-zero layout size.
     let data_ptr = unsafe { alloc(data_layout) };
     if data_ptr.is_null() {
@@ -559,9 +598,8 @@ pub fn sys_buf_alloc_f64(count_val: u64, init: f64) -> u64 {
             ptr: data_ptr,
             len,
             elem_size: 8,
-            elem_signed: 2,
+            elem_kind: 2,
             flags: 0,
-            _pad: 0,
         });
     }
     encode_handle(hdr_ptr)
@@ -625,7 +663,10 @@ pub fn sys_buf_fill(handle: u64, val: u64) -> u64 {
     // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
     unsafe {
         let hdr = &*hdr_ptr;
-        if hdr.elem_signed == 3 {
+        if hdr.len == 0 || hdr.ptr.is_null() {
+            return TAG_UNIT;
+        }
+        if hdr.elem_kind == 3 {
             let src = (val as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
             let stride = hdr.elem_size as usize;
             for i in 0..hdr.len {
@@ -675,6 +716,9 @@ pub fn sys_buf_fill_f64(handle: u64, val: f64) -> u64 {
     // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed `mut`.
     unsafe {
         let hdr = &*hdr_ptr;
+        if hdr.len == 0 || hdr.ptr.is_null() {
+            return TAG_UNIT;
+        }
         let dst = hdr.ptr.cast::<f64>();
         for i in 0..hdr.len {
             dst.add(i).write(val);
@@ -710,7 +754,7 @@ pub fn sys_buf_copy_from(
     unsafe {
         let dst = &*dst_ptr;
         let src = &*src_ptr;
-        if dst.elem_size != src.elem_size || dst.elem_signed != src.elem_signed {
+        if dst.elem_size != src.elem_size || dst.elem_kind != src.elem_kind {
             return TAG_FALSE;
         }
         let d_off = dst_off as usize;
@@ -749,10 +793,13 @@ pub fn sys_buf_equal(a_handle: u64, b_handle: u64) -> u64 {
     unsafe {
         let a = &*a_ptr;
         let b = &*b_ptr;
-        if a.len != b.len || a.elem_size != b.elem_size || a.elem_signed != b.elem_signed {
+        if a.len != b.len || a.elem_size != b.elem_size || a.elem_kind != b.elem_kind {
             return TAG_FALSE;
         }
-        if a.elem_signed == 2 {
+        if a.len == 0 {
+            return TAG_TRUE;
+        }
+        if a.elem_kind == 2 {
             let sa = core::slice::from_raw_parts(a.ptr.cast::<f64>(), a.len);
             let sb = core::slice::from_raw_parts(b.ptr.cast::<f64>(), b.len);
             return if sa == sb { TAG_TRUE } else { TAG_FALSE };
@@ -773,7 +820,7 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
     let Some(new_len_i) = untag_small_int(new_len_val) else {
         return TAG_FALSE;
     };
-    if hdr_ptr.is_null() || new_len_i <= 0 {
+    if hdr_ptr.is_null() || new_len_i < 0 {
         return TAG_FALSE;
     }
     let new_len = new_len_i as usize;
@@ -787,13 +834,28 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
         if new_len == old_len {
             return TAG_TRUE;
         }
-        let Some(old_layout) = buf_data_layout(hdr.elem_size, old_len) else {
-            return TAG_FALSE;
-        };
+        if new_len == 0 {
+            if old_len > 0
+                && !hdr.ptr.is_null()
+                && let Some(old_layout) = buf_data_layout(hdr.elem_size, old_len)
+            {
+                dealloc(hdr.ptr, old_layout);
+            }
+            hdr.ptr = core::ptr::null_mut();
+            hdr.len = 0;
+            return TAG_TRUE;
+        }
         let Some(new_layout) = buf_data_layout(hdr.elem_size, new_len) else {
             return TAG_FALSE;
         };
-        let new_ptr = realloc_mem(hdr.ptr, old_layout, new_layout.size());
+        let new_ptr = if old_len == 0 || hdr.ptr.is_null() {
+            alloc(new_layout)
+        } else {
+            let Some(old_layout) = buf_data_layout(hdr.elem_size, old_len) else {
+                return TAG_FALSE;
+            };
+            realloc_mem(hdr.ptr, old_layout, new_layout.size())
+        };
         if new_ptr.is_null() {
             return TAG_FALSE;
         }
@@ -801,7 +863,7 @@ pub fn sys_buf_resize(handle: u64, new_len_val: u64, fill: u64) -> u64 {
         hdr.len = new_len;
         if new_len > old_len {
             let extra = new_len - old_len;
-            if hdr.elem_signed == 3 {
+            if hdr.elem_kind == 3 {
                 let src = (fill as *const u8).add(lang_abi::layout::REC_FIELDS_OFF);
                 let stride = hdr.elem_size as usize;
                 for i in old_len..new_len {
@@ -849,7 +911,7 @@ pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
     let Some(new_len_i) = untag_small_int(new_len_val) else {
         return TAG_FALSE;
     };
-    if hdr_ptr.is_null() || new_len_i <= 0 {
+    if hdr_ptr.is_null() || new_len_i < 0 {
         return TAG_FALSE;
     }
     let new_len = new_len_i as usize;
@@ -863,13 +925,28 @@ pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
         if new_len == old_len {
             return TAG_TRUE;
         }
-        let Some(old_layout) = buf_data_layout(8, old_len) else {
-            return TAG_FALSE;
-        };
+        if new_len == 0 {
+            if old_len > 0
+                && !hdr.ptr.is_null()
+                && let Some(old_layout) = buf_data_layout(8, old_len)
+            {
+                dealloc(hdr.ptr, old_layout);
+            }
+            hdr.ptr = core::ptr::null_mut();
+            hdr.len = 0;
+            return TAG_TRUE;
+        }
         let Some(new_layout) = buf_data_layout(8, new_len) else {
             return TAG_FALSE;
         };
-        let new_ptr = realloc_mem(hdr.ptr, old_layout, new_layout.size());
+        let new_ptr = if old_len == 0 || hdr.ptr.is_null() {
+            alloc(new_layout)
+        } else {
+            let Some(old_layout) = buf_data_layout(8, old_len) else {
+                return TAG_FALSE;
+            };
+            realloc_mem(hdr.ptr, old_layout, new_layout.size())
+        };
         if new_ptr.is_null() {
             return TAG_FALSE;
         }
@@ -1625,11 +1702,115 @@ pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) {
     }
 }
 
+/// Writes `bytes` completely to `fd`, returning bytes written or `-errno`.
+pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
+    let mut written_total = 0usize;
+    while written_total < bytes.len() {
+        let Some(rem) = bytes.get(written_total..) else {
+            break;
+        };
+        match os::write_fd(fd, rem) {
+            Ok(0) => break,
+            Ok(w) => written_total += w,
+            Err(code) => return -i64::from(code),
+        }
+    }
+    written_total as i64
+}
+
+/// Reads into `dst` from `fd`, returning bytes read or `-errno`.
+pub fn sys_read_raw_slice(fd: i32, dst: &mut [u8]) -> i64 {
+    if dst.is_empty() {
+        return 0;
+    }
+    match os::read_fd(fd, dst) {
+        Ok(n) => n as i64,
+        Err(code) => -i64::from(code),
+    }
+}
+
+/// Opens a file path given as raw UTF-8 bytes (no NUL terminator required).
+#[allow(unsafe_code, reason = "POSIX open for Sys::Io::Fd from raw byte slice")]
+pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
+    if path_bytes.contains(&0) {
+        return -22;
+    }
+    #[cfg(unix)]
+    {
+        let mut stack_cpath = [0u8; 512];
+        let mut heap_cpath: *mut u8 = core::ptr::null_mut();
+        let mut heap_layout = Layout::new::<u8>();
+        let cpath_ptr: *const u8 = if path_bytes.len() < stack_cpath.len()
+            && let Some(dst) = stack_cpath.get_mut(..path_bytes.len())
+        {
+            dst.copy_from_slice(path_bytes);
+            if let Some(nul) = stack_cpath.get_mut(path_bytes.len()) {
+                *nul = 0;
+            }
+            stack_cpath.as_ptr()
+        } else {
+            let Some(n) = path_bytes.len().checked_add(1) else {
+                return -22;
+            };
+            let Ok(lay) = Layout::from_size_align(n, 1) else {
+                return -12;
+            };
+            // SAFETY: allocates NUL-terminated path copy.
+            let p = unsafe { alloc(lay) };
+            if p.is_null() {
+                return -12;
+            }
+            // SAFETY: `p` has `n` bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(path_bytes.as_ptr(), p, path_bytes.len());
+                p.add(path_bytes.len()).write(0);
+            }
+            heap_cpath = p;
+            heap_layout = lay;
+            p.cast_const()
+        };
+        let mut os_flags = flags & 3;
+        #[cfg(target_os = "macos")]
+        {
+            if (flags & 64) != 0 {
+                os_flags |= 0x0200;
+            }
+            if (flags & 512) != 0 {
+                os_flags |= 0x0400;
+            }
+            if (flags & 2048) != 0 {
+                os_flags |= 0x0004;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            os_flags |= flags & (64 | 512 | 2048);
+        }
+        // SAFETY: `cpath_ptr` is NUL-terminated.
+        let fd = unsafe { unix_fd::open(cpath_ptr, os_flags as i32, mode as u32) };
+        let err = if fd < 0 { os::last_os_error(5) } else { 0 };
+        if !heap_cpath.is_null() {
+            // SAFETY: `heap_cpath` was allocated with `heap_layout`.
+            unsafe { dealloc(heap_cpath, heap_layout) };
+        }
+        if fd < 0 {
+            -i64::from(err)
+        } else {
+            i64::from(fd)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path_bytes, flags, mode);
+        -38
+    }
+}
+
 #[allow(
     unsafe_code,
-    reason = "zero-copy slice write from packed Sys::Buf<U8> to fd"
+    reason = "zero-copy slice write from ByteSeq (Buffer<U8>, bytes, []U8, [N]U8) to fd"
 )]
-pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u64 {
+pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> u64 {
     let (Some(fd), Some(off), Some(count)) = (
         untag_small_int(fd_val),
         untag_small_int(off_val),
@@ -1637,26 +1818,42 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
     ) else {
         return tag_small_int(-22);
     };
-    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
-    if hdr_ptr.is_null() || off < 0 || count < 0 {
+    if off < 0 || count < 0 {
         return tag_small_int(-22);
     }
     let off = off as usize;
     let count = count as usize;
-    // SAFETY: `hdr_ptr` is a live `SysBufHeader`; bounds are checked against `hdr.len`.
-    let hdr = unsafe { &*hdr_ptr };
-    if off.saturating_add(count) > hdr.len {
-        return tag_small_int(-22);
-    }
-    if hdr.elem_size == 1 {
-        // SAFETY: `off + count <= hdr.len` and `elem_size == 1` stores contiguous raw bytes.
-        let bytes = unsafe { core::slice::from_raw_parts(hdr.ptr.add(off), count) };
+    if (seq_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(seq_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-22);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`; bounds are checked against `hdr.len`.
+        let hdr = unsafe { &*hdr_ptr };
+        if off.saturating_add(count) > hdr.len {
+            return tag_small_int(-22);
+        }
+        if count == 0 {
+            return tag_small_int(0);
+        }
+        if hdr.elem_size == 1 {
+            // SAFETY: `off + count <= hdr.len` and `elem_size == 1` stores contiguous raw bytes.
+            let bytes = unsafe { core::slice::from_raw_parts(hdr.ptr.add(off), count) };
+            return tag_small_int(sys_write_raw_slice(fd as i32, bytes));
+        }
+        let mut stack_chunk = [0u8; 4096];
         let mut written_total = 0usize;
         while written_total < count {
-            let Some(rem) = bytes.get(written_total..) else {
+            let n = (count - written_total).min(stack_chunk.len());
+            let Some(chunk) = stack_chunk.get_mut(..n) else {
                 break;
             };
-            match os::write_fd(fd as i32, rem) {
+            for (i, slot) in chunk.iter_mut().enumerate() {
+                // SAFETY: `off + written_total + i < hdr.len`.
+                let v = unsafe { hdr.ptr.cast::<u64>().add(off + written_total + i).read() };
+                *slot = untag_small_int(v).unwrap_or(0) as u8;
+            }
+            match os::write_fd(fd as i32, chunk) {
                 Ok(0) => break,
                 Ok(w) => written_total += w,
                 Err(code) => return tag_small_int(-i64::from(code)),
@@ -1664,32 +1861,76 @@ pub fn sys_write_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> 
         }
         return tag_small_int(written_total as i64);
     }
-    let mut stack_chunk = [0u8; 4096];
-    let mut written_total = 0usize;
-    while written_total < count {
-        let n = (count - written_total).min(stack_chunk.len());
-        let Some(chunk) = stack_chunk.get_mut(..n) else {
-            break;
-        };
-        for (i, slot) in chunk.iter_mut().enumerate() {
-            // SAFETY: `off + written_total + i < hdr.len`.
-            let v = unsafe { hdr.ptr.cast::<u64>().add(off + written_total + i).read() };
-            *slot = untag_small_int(v).unwrap_or(0) as u8;
-        }
-        match os::write_fd(fd as i32, chunk) {
-            Ok(0) => break,
-            Ok(w) => written_total += w,
-            Err(code) => return tag_small_int(-i64::from(code)),
-        }
+    if seq_val == 0 || (seq_val & 7) != 0 {
+        return tag_small_int(-22);
     }
-    tag_small_int(written_total as i64)
+    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
+    let kind = unsafe { (*(seq_val as *const NogcHeader)).kind };
+    match kind {
+        KIND_STATIC_BYTES => {
+            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `NogcStaticBytes`.
+            let sb = unsafe { &*(seq_val as *const NogcStaticBytes) };
+            if off.saturating_add(count) > sb.len {
+                return tag_small_int(-22);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `off + count <= sb.len`.
+            let bytes = unsafe { core::slice::from_raw_parts(sb.ptr.add(off), count) };
+            tag_small_int(sys_write_raw_slice(fd as i32, bytes))
+        }
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>` header.
+            let vec = unsafe { &*(seq_val as *const NogcRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
+                return tag_small_int(-22);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `off + count <= vec.len` and `PACKED_U8` stores contiguous `u8`s.
+            let bytes = unsafe { core::slice::from_raw_parts(vec.ptr.add(off), count) };
+            tag_small_int(sys_write_raw_slice(fd as i32, bytes))
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
+            let vec = unsafe { &*(seq_val as *const NogcRawVec<u64>) };
+            if off.saturating_add(count) > vec.len {
+                return tag_small_int(-22);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            let mut stack_chunk = [0u8; 4096];
+            let mut written_total = 0usize;
+            while written_total < count {
+                let n = (count - written_total).min(stack_chunk.len());
+                let Some(chunk) = stack_chunk.get_mut(..n) else {
+                    break;
+                };
+                for (i, slot) in chunk.iter_mut().enumerate() {
+                    // SAFETY: `off + written_total + i < vec.len`.
+                    let v = unsafe { vec.ptr.add(off + written_total + i).read() };
+                    *slot = untag_small_int(v).unwrap_or(0) as u8;
+                }
+                match os::write_fd(fd as i32, chunk) {
+                    Ok(0) => break,
+                    Ok(w) => written_total += w,
+                    Err(code) => return tag_small_int(-i64::from(code)),
+                }
+            }
+            tag_small_int(written_total as i64)
+        }
+        _ => tag_small_int(-22),
+    }
 }
 
 #[allow(
     unsafe_code,
-    reason = "zero-copy slice read from stdin into packed Sys::Buf<U8>"
+    reason = "zero-copy slice read from fd into MutByteSeq (Buffer<U8>, []U8, [N]U8)"
 )]
-pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u64 {
+pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> u64 {
     let (Some(fd), Some(off), Some(count)) = (
         untag_small_int(fd_val),
         untag_small_int(off_val),
@@ -1697,55 +1938,100 @@ pub fn sys_read_buf(fd_val: u64, handle: u64, off_val: u64, count_val: u64) -> u
     ) else {
         return tag_small_int(-22);
     };
-    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
-    if hdr_ptr.is_null() || off < 0 || count < 0 || fd < 0 || fd == 1 || fd == 2 {
+    if off < 0 || count < 0 || fd < 0 || fd == 1 || fd == 2 {
         return tag_small_int(-9);
     }
     let off = off as usize;
     let count = count as usize;
-    // SAFETY: `hdr_ptr` is a live `SysBufHeader`; bounds are checked below.
-    let hdr = unsafe { &*hdr_ptr };
-    if off.saturating_add(count) > hdr.len {
-        return tag_small_int(-22);
-    }
-    if hdr.elem_size == 1 {
-        // SAFETY: `off + count <= hdr.len` and `hdr` is exclusively borrowed via `mut`.
-        let slice = unsafe { core::slice::from_raw_parts_mut(hdr.ptr.add(off), count) };
-        return match os::read_fd(fd as i32, slice) {
-            Ok(n) => tag_small_int(n as i64),
+    if (seq_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(seq_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-9);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`; bounds are checked below.
+        let hdr = unsafe { &*hdr_ptr };
+        if off.saturating_add(count) > hdr.len {
+            return tag_small_int(-22);
+        }
+        if count == 0 {
+            return tag_small_int(0);
+        }
+        if hdr.elem_size == 1 {
+            // SAFETY: `off + count <= hdr.len` and `hdr` is exclusively borrowed via `mut`.
+            let slice = unsafe { core::slice::from_raw_parts_mut(hdr.ptr.add(off), count) };
+            return tag_small_int(sys_read_raw_slice(fd as i32, slice));
+        }
+        let mut stack_chunk = [0u8; 4096];
+        let to_read = count.min(stack_chunk.len());
+        let Some(read_buf) = stack_chunk.get_mut(..to_read) else {
+            return tag_small_int(0);
+        };
+        return match os::read_fd(fd as i32, read_buf) {
+            Ok(n) => {
+                if let Some(filled) = read_buf.get(..n) {
+                    for (i, &byte) in filled.iter().enumerate() {
+                        let v = tag_small_int(i64::from(byte));
+                        // SAFETY: `off + i < hdr.len`.
+                        unsafe {
+                            hdr.ptr.cast::<u64>().add(off + i).write(v);
+                        }
+                    }
+                }
+                tag_small_int(n as i64)
+            }
             Err(code) => tag_small_int(-i64::from(code)),
         };
     }
-    let mut stack_chunk = [0u8; 4096];
-    let to_read = count.min(stack_chunk.len());
-    let Some(read_buf) = stack_chunk.get_mut(..to_read) else {
-        return tag_small_int(0);
-    };
-    match os::read_fd(fd as i32, read_buf) {
-        Ok(n) => {
-            if let Some(filled) = read_buf.get(..n) {
-                for (i, &byte) in filled.iter().enumerate() {
-                    let v = tag_small_int(i64::from(byte));
-                    // SAFETY: `off + i < hdr.len`.
-                    unsafe {
-                        hdr.ptr.cast::<u64>().add(off + i).write(v);
-                    }
-                }
-            }
-            tag_small_int(n as i64)
-        }
-        Err(code) => tag_small_int(-i64::from(code)),
-    }
-}
-
-pub fn sys_write_byte(fd_val: u64, byte_val: u64) -> u64 {
-    let (Some(fd), Some(b)) = (untag_small_int(fd_val), untag_small_int(byte_val)) else {
+    if seq_val == 0 || (seq_val & 7) != 0 {
         return tag_small_int(-22);
-    };
-    let buf = [b as u8];
-    match os::write_fd(fd as i32, &buf) {
-        Ok(w) => tag_small_int(w as i64),
-        Err(code) => tag_small_int(-i64::from(code)),
+    }
+    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
+    let kind = unsafe { (*(seq_val as *const NogcHeader)).kind };
+    match kind {
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
+            let vec = unsafe { &mut *(seq_val as *mut NogcRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
+                return tag_small_int(-22);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `off + count <= vec.len` and exclusively borrowed via `mut`.
+            let slice = unsafe { core::slice::from_raw_parts_mut(vec.ptr.add(off), count) };
+            tag_small_int(sys_read_raw_slice(fd as i32, slice))
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
+            let vec = unsafe { &mut *(seq_val as *mut NogcRawVec<u64>) };
+            if off.saturating_add(count) > vec.len {
+                return tag_small_int(-22);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            let mut stack_chunk = [0u8; 4096];
+            let to_read = count.min(stack_chunk.len());
+            let Some(read_buf) = stack_chunk.get_mut(..to_read) else {
+                return tag_small_int(0);
+            };
+            match os::read_fd(fd as i32, read_buf) {
+                Ok(n) => {
+                    if let Some(filled) = read_buf.get(..n) {
+                        for (i, &byte) in filled.iter().enumerate() {
+                            let v = tag_small_int(i64::from(byte));
+                            // SAFETY: `off + i < vec.len`.
+                            unsafe {
+                                vec.ptr.add(off + i).write(v);
+                            }
+                        }
+                    }
+                    tag_small_int(n as i64)
+                }
+                Err(code) => tag_small_int(-i64::from(code)),
+            }
+        }
+        _ => tag_small_int(-22),
     }
 }
 
@@ -1769,95 +2055,94 @@ mod unix_fd {
 
 #[allow(
     unsafe_code,
-    reason = "POSIX open for Sys::Io::Fd from Sys::Buffer<U8>"
+    reason = "POSIX open for Sys::Io::Fd from ByteSeq (Buffer<U8>, bytes, []U8, [N]U8)"
 )]
-pub fn sys_fd_open(path_handle: u64, flags_val: u64, mode_val: u64) -> u64 {
-    let hdr_ptr = decode_handle::<SysBufHeader>(path_handle);
+pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
     let (Some(flags), Some(mode)) = (untag_small_int(flags_val), untag_small_int(mode_val)) else {
         return tag_small_int(-22);
     };
-    if hdr_ptr.is_null() {
+    if (path_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(path_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-22);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed via `ref`.
+        let hdr = unsafe { &*hdr_ptr };
+        if hdr.elem_size != 1 || hdr.len == 0 || hdr.ptr.is_null() {
+            return tag_small_int(-22);
+        }
+        // SAFETY: `hdr.ptr` holds `hdr.len` bytes.
+        let path_bytes = unsafe { core::slice::from_raw_parts(hdr.ptr, hdr.len) };
+        return tag_small_int(sys_fd_open_raw_slice(path_bytes, flags, mode));
+    }
+    if path_val == 0 || (path_val & 7) != 0 {
         return tag_small_int(-22);
     }
-    // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed via `ref`.
-    let hdr = unsafe { &*hdr_ptr };
-    if hdr.elem_size != 1 || hdr.ptr.is_null() {
-        return tag_small_int(-22);
-    }
-    // SAFETY: `hdr.ptr` holds `hdr.len` bytes.
-    let path_bytes = unsafe { core::slice::from_raw_parts(hdr.ptr, hdr.len) };
-    if path_bytes.contains(&0) {
-        return tag_small_int(-22);
-    }
-    #[cfg(unix)]
-    {
-        let mut stack_cpath = [0u8; 512];
-        let mut heap_cpath: *mut u8 = core::ptr::null_mut();
-        let mut heap_layout = Layout::new::<u8>();
-        let cpath_ptr: *const u8 = if path_bytes.len() < stack_cpath.len()
-            && let Some(dst) = stack_cpath.get_mut(..path_bytes.len())
-        {
-            dst.copy_from_slice(path_bytes);
-            if let Some(nul) = stack_cpath.get_mut(path_bytes.len()) {
-                *nul = 0;
-            }
-            stack_cpath.as_ptr()
-        } else {
-            let Some(n) = path_bytes.len().checked_add(1) else {
+    // SAFETY: `path_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
+    let kind = unsafe { (*(path_val as *const NogcHeader)).kind };
+    match kind {
+        KIND_STATIC_BYTES => {
+            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `NogcStaticBytes`.
+            let sb = unsafe { &*(path_val as *const NogcStaticBytes) };
+            let slice = if sb.len == 0 {
+                &[]
+            } else {
+                // SAFETY: `sb.ptr` holds `sb.len` bytes.
+                unsafe { core::slice::from_raw_parts(sb.ptr, sb.len) }
+            };
+            tag_small_int(sys_fd_open_raw_slice(slice, flags, mode))
+        }
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
+            let vec = unsafe { &*(path_val as *const NogcRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 {
                 return tag_small_int(-22);
+            }
+            let slice = if vec.len == 0 {
+                &[]
+            } else {
+                // SAFETY: `vec.ptr` holds `vec.len` bytes.
+                unsafe { core::slice::from_raw_parts(vec.ptr, vec.len) }
             };
-            let Ok(lay) = Layout::from_size_align(n, 1) else {
-                return tag_small_int(-12);
-            };
-            // SAFETY: allocates NUL-terminated path copy.
-            let p = unsafe { alloc(lay) };
-            if p.is_null() {
-                return tag_small_int(-12);
-            }
-            // SAFETY: `p` has `n` bytes.
-            unsafe {
-                core::ptr::copy_nonoverlapping(path_bytes.as_ptr(), p, path_bytes.len());
-                p.add(path_bytes.len()).write(0);
-            }
-            heap_cpath = p;
-            heap_layout = lay;
-            p.cast_const()
-        };
-        // Map portable Ril Sys::Io open flags to platform POSIX flags.
-        let mut os_flags = flags & 3; // O_RDONLY=0, O_WRONLY=1, O_RDWR=2
-        #[cfg(target_os = "macos")]
-        {
-            if (flags & 64) != 0 {
-                os_flags |= 0x0200; // O_CREAT
-            }
-            if (flags & 512) != 0 {
-                os_flags |= 0x0400; // O_TRUNC
-            }
-            if (flags & 2048) != 0 {
-                os_flags |= 0x0004; // O_NONBLOCK
+            tag_small_int(sys_fd_open_raw_slice(slice, flags, mode))
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
+            let vec = unsafe { &*(path_val as *const NogcRawVec<u64>) };
+            let mut stack_buf = [0u8; 512];
+            if vec.len <= stack_buf.len()
+                && let Some(dst) = stack_buf.get_mut(..vec.len)
+            {
+                for (i, slot) in dst.iter_mut().enumerate() {
+                    // SAFETY: `i < vec.len`.
+                    let v = unsafe { vec.ptr.add(i).read() };
+                    *slot = untag_small_int(v).unwrap_or(0) as u8;
+                }
+                tag_small_int(sys_fd_open_raw_slice(dst, flags, mode))
+            } else {
+                let Ok(lay) = Layout::from_size_align(vec.len, 1) else {
+                    return tag_small_int(-12);
+                };
+                // SAFETY: allocates temporary byte buffer for long path.
+                let p = unsafe { alloc(lay) };
+                if p.is_null() {
+                    return tag_small_int(-12);
+                }
+                // SAFETY: `p` has `vec.len` bytes.
+                let slice = unsafe {
+                    for i in 0..vec.len {
+                        let v = vec.ptr.add(i).read();
+                        p.add(i).write(untag_small_int(v).unwrap_or(0) as u8);
+                    }
+                    core::slice::from_raw_parts(p, vec.len)
+                };
+                let rc = sys_fd_open_raw_slice(slice, flags, mode);
+                // SAFETY: `p` was allocated with `lay`.
+                unsafe { dealloc(p, lay) };
+                tag_small_int(rc)
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            os_flags |= flags & (64 | 512 | 2048);
-        }
-        // SAFETY: `cpath_ptr` is NUL-terminated.
-        let fd = unsafe { unix_fd::open(cpath_ptr, os_flags as i32, mode as u32) };
-        let err = if fd < 0 { os::last_os_error(5) } else { 0 };
-        if !heap_cpath.is_null() {
-            // SAFETY: `heap_cpath` was allocated with `heap_layout`.
-            unsafe { dealloc(heap_cpath, heap_layout) };
-        }
-        if fd < 0 {
-            tag_small_int(-i64::from(err))
-        } else {
-            tag_small_int(i64::from(fd))
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path_bytes, flags, mode);
-        tag_small_int(-38) // -ENOSYS
+        _ => tag_small_int(-22),
     }
 }
 
@@ -2182,22 +2467,119 @@ pub mod c_abi {
         }
     }
 
+    unsafe fn packed_read_tagged(vec: &NogcRawVec<u8>, idx: usize) -> u64 {
+        // SAFETY: `idx < vec.len` and `vec.ptr` is 8-byte aligned.
+        unsafe {
+            match vec.header.aux {
+                PACKED_U8 => tag_small_int(i64::from(vec.ptr.add(idx).read())),
+                PACKED_I8 => tag_small_int(i64::from(vec.ptr.add(idx).read() as i8)),
+                PACKED_U16 => tag_small_int(i64::from(vec.ptr.cast::<u16>().add(idx).read())),
+                PACKED_I16 => tag_small_int(i64::from(vec.ptr.cast::<i16>().add(idx).read())),
+                PACKED_U32 => tag_small_int(i64::from(vec.ptr.cast::<u32>().add(idx).read())),
+                PACKED_I32 => tag_small_int(i64::from(vec.ptr.cast::<i32>().add(idx).read())),
+                PACKED_I64 => tag_small_int(vec.ptr.cast::<i64>().add(idx).read()),
+                _ => tag_small_int(vec.ptr.cast::<u64>().add(idx).read() as i64),
+            }
+        }
+    }
+
+    unsafe fn packed_write_tagged(vec: &NogcRawVec<u8>, idx: usize, val: u64) {
+        let raw = untag_small_int(val).unwrap_or(0);
+        // SAFETY: `idx < vec.len` and `vec.ptr` is 8-byte aligned.
+        unsafe {
+            match vec.header.aux {
+                PACKED_U8 | PACKED_I8 => vec.ptr.add(idx).write(raw as u8),
+                PACKED_U16 | PACKED_I16 => vec.ptr.cast::<u16>().add(idx).write(raw as u16),
+                PACKED_U32 | PACKED_I32 => vec.ptr.cast::<u32>().add(idx).write(raw as u32),
+                _ => vec.ptr.cast::<u64>().add(idx).write(raw as u64),
+            }
+        }
+    }
+
+    unsafe fn arena_packed_push_tagged(arr_ptr: *mut u8, val: u64) {
+        // SAFETY: `arr_ptr` is a live `FLAG_ARENA` `NogcRawVec<u8>` with `KIND_PACKED_ARRAY`.
+        unsafe {
+            let arr = &mut *arr_ptr.cast::<NogcRawVec<u8>>();
+            let es = packed_elem_size(arr.header.aux);
+            if arr.len >= arr.cap {
+                let new_cap = arr.cap.saturating_mul(2).max(4);
+                let owner = arr.header.next.cast::<SysArenaHeader>();
+                let new_ptr = arena_alloc_aligned(owner, new_cap * es, 8);
+                if arr.len > 0 && !arr.ptr.is_null() {
+                    core::ptr::copy_nonoverlapping(arr.ptr, new_ptr, arr.len * es);
+                }
+                arr.ptr = new_ptr;
+                arr.cap = new_cap;
+            }
+            let idx = arr.len;
+            arr.len += 1;
+            packed_write_tagged(arr, idx, val);
+        }
+    }
+
+    unsafe fn heap_packed_push_tagged(arr: &mut NogcRawVec<u8>, val: u64) {
+        let es = packed_elem_size(arr.header.aux);
+        if arr.len >= arr.cap {
+            let new_cap = if arr.cap == 0 {
+                4
+            } else {
+                arr.cap.saturating_mul(2)
+            };
+            let Some(new_bytes) = new_cap.checked_mul(es) else {
+                os::os_exit(12);
+            };
+            let old_bytes = arr.cap.saturating_mul(es);
+            let Ok(new_layout) = Layout::from_size_align(new_bytes, 8) else {
+                os::os_exit(12);
+            };
+            let new_ptr = if arr.cap == 0 {
+                // SAFETY: allocates 8-byte aligned backing for packed array.
+                unsafe { alloc(new_layout) }
+            } else {
+                let Ok(old_layout) = Layout::from_size_align(old_bytes.max(1), 8) else {
+                    os::os_exit(12);
+                };
+                // SAFETY: grows existing 8-byte aligned packed array backing.
+                unsafe { realloc_mem(arr.ptr, old_layout, new_bytes) }
+            };
+            if new_ptr.is_null() {
+                os::os_exit(12);
+            }
+            arr.ptr = new_ptr;
+            arr.cap = new_cap;
+        }
+        let idx = arr.len;
+        arr.len += 1;
+        // SAFETY: `idx < arr.len <= arr.cap`.
+        unsafe { packed_write_tagged(arr, idx, val) };
+    }
+
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lrt_append(_rt: *mut NogcRuntime, target: u64, val: u64) -> u64 {
         if target == 0 || (target & 7) != 0 {
             return TAG_UNIT;
         }
-        // SAFETY: `target` is a live `NogcRawVec<u64>`.
+        // SAFETY: `target` is a live `NogcRawVec`.
         unsafe {
             let hdr = &*(target as *const NogcHeader);
-            if hdr.kind != KIND_ARRAY {
-                return TAG_UNIT;
-            }
-            if (hdr.flags & FLAG_ARENA) != 0 {
-                arena_vec_push_u64(target as *mut u8, val);
-            } else {
-                let arr = &mut *(target as *mut NogcRawVec<u64>);
-                raw_vec_push(arr, val);
+            match hdr.kind {
+                KIND_ARRAY => {
+                    if (hdr.flags & FLAG_ARENA) != 0 {
+                        arena_vec_push_u64(target as *mut u8, val);
+                    } else {
+                        let arr = &mut *(target as *mut NogcRawVec<u64>);
+                        raw_vec_push(arr, val);
+                    }
+                }
+                KIND_PACKED_ARRAY => {
+                    if (hdr.flags & FLAG_ARENA) != 0 {
+                        arena_packed_push_tagged(target as *mut u8, val);
+                    } else {
+                        let arr = &mut *(target as *mut NogcRawVec<u8>);
+                        heap_packed_push_tagged(arr, val);
+                    }
+                }
+                _ => {}
             }
         }
         TAG_UNIT
@@ -2414,10 +2796,19 @@ pub mod c_abi {
             let msg = b"index out of bounds";
             return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
         }
-        // SAFETY: `arr` is a live `NogcRawVec<u64>`.
+        // SAFETY: `arr` is a live `NogcRawVec`.
         unsafe {
-            let vec = &*(arr as *const NogcRawVec<u64>);
+            let hdr = &*(arr as *const NogcHeader);
             let i = idx as usize;
+            if hdr.kind == KIND_PACKED_ARRAY {
+                let vec = &*(arr as *const NogcRawVec<u8>);
+                if i >= vec.len {
+                    let msg = b"index out of bounds";
+                    return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                }
+                return packed_read_tagged(vec, i);
+            }
+            let vec = &*(arr as *const NogcRawVec<u64>);
             if i >= vec.len {
                 let msg = b"index out of bounds";
                 return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
@@ -2441,10 +2832,20 @@ pub mod c_abi {
             let msg = b"index out of bounds";
             return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
         }
-        // SAFETY: `arr` is a live `NogcRawVec<u64>`.
+        // SAFETY: `arr` is a live `NogcRawVec`.
         unsafe {
-            let vec = &*(arr as *const NogcRawVec<u64>);
+            let hdr = &*(arr as *const NogcHeader);
             let i = idx as usize;
+            if hdr.kind == KIND_PACKED_ARRAY {
+                let vec = &*(arr as *const NogcRawVec<u8>);
+                if i >= vec.len {
+                    let msg = b"index out of bounds";
+                    return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                }
+                packed_write_tagged(vec, i, val);
+                return TAG_UNIT;
+            }
+            let vec = &*(arr as *const NogcRawVec<u64>);
             if i >= vec.len {
                 let msg = b"index out of bounds";
                 return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
@@ -2527,7 +2928,7 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(arr as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY | KIND_PACKED_ARRAY => {
+                KIND_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<u64>);
                     if i >= vec.len || j >= vec.len {
                         let msg = b"index out of bounds";
@@ -2536,14 +2937,26 @@ pub mod c_abi {
                     core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
                 }
                 KIND_PACKED_ARRAY => {
-                    let vec = &*(arr as *const NogcRawVec<u64>);
-                    if vec.len > 1 {
-                        let slice = core::slice::from_raw_parts_mut(vec.ptr, vec.len);
-                        if hdr.aux == PACKED_I64 {
-                            os::heapsort_by(slice, |&a, &b| (a as i64).cmp(&(b as i64)));
-                        } else {
-                            let _ = PACKED_U64;
-                            os::heapsort_by(slice, Ord::cmp);
+                    let vec = &*(arr as *const NogcRawVec<u8>);
+                    if i >= vec.len || j >= vec.len {
+                        let msg = b"index out of bounds";
+                        return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                    }
+                    match hdr.aux {
+                        PACKED_U8 | PACKED_I8 => {
+                            core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
+                        }
+                        PACKED_U16 | PACKED_I16 => {
+                            core::slice::from_raw_parts_mut(vec.ptr.cast::<u16>(), vec.len)
+                                .swap(i, j);
+                        }
+                        PACKED_U32 | PACKED_I32 => {
+                            core::slice::from_raw_parts_mut(vec.ptr.cast::<u32>(), vec.len)
+                                .swap(i, j);
+                        }
+                        _ => {
+                            core::slice::from_raw_parts_mut(vec.ptr.cast::<u64>(), vec.len)
+                                .swap(i, j);
                         }
                     }
                 }
@@ -2570,21 +2983,31 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(arr as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY | KIND_PACKED_ARRAY => {
+                KIND_ARRAY => {
                     let vec = &*(arr as *const NogcRawVec<u64>);
                     if vec.len > 1 {
                         core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
                     }
                 }
                 KIND_PACKED_ARRAY => {
-                    let vec = &*(arr as *const NogcRawVec<u64>);
+                    let vec = &*(arr as *const NogcRawVec<u8>);
                     if vec.len > 1 {
-                        let slice = core::slice::from_raw_parts_mut(vec.ptr, vec.len);
-                        if hdr.aux == PACKED_I64 {
-                            os::heapsort_by(slice, |&a, &b| (a as i64).cmp(&(b as i64)));
-                        } else {
-                            let _ = PACKED_U64;
-                            os::heapsort_by(slice, Ord::cmp);
+                        match hdr.aux {
+                            PACKED_U8 | PACKED_I8 => {
+                                core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
+                            }
+                            PACKED_U16 | PACKED_I16 => {
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<u16>(), vec.len)
+                                    .reverse();
+                            }
+                            PACKED_U32 | PACKED_I32 => {
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<u32>(), vec.len)
+                                    .reverse();
+                            }
+                            _ => {
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<u64>(), vec.len)
+                                    .reverse();
+                            }
                         }
                     }
                 }
@@ -2623,14 +3046,44 @@ pub mod c_abi {
                     }
                 }
                 KIND_PACKED_ARRAY => {
-                    let vec = &*(arr as *const NogcRawVec<u64>);
+                    let vec = &*(arr as *const NogcRawVec<u8>);
                     if vec.len > 1 {
-                        let slice = core::slice::from_raw_parts_mut(vec.ptr, vec.len);
-                        if hdr.aux == PACKED_I64 {
-                            os::heapsort_by(slice, |&a, &b| (a as i64).cmp(&(b as i64)));
-                        } else {
-                            let _ = PACKED_U64;
-                            os::heapsort_by(slice, Ord::cmp);
+                        match hdr.aux {
+                            PACKED_U8 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr, vec.len),
+                                Ord::cmp,
+                            ),
+                            PACKED_I8 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<i8>(), vec.len),
+                                Ord::cmp,
+                            ),
+                            PACKED_U16 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<u16>(), vec.len),
+                                Ord::cmp,
+                            ),
+                            PACKED_I16 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<i16>(), vec.len),
+                                Ord::cmp,
+                            ),
+                            PACKED_U32 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<u32>(), vec.len),
+                                Ord::cmp,
+                            ),
+                            PACKED_I32 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<i32>(), vec.len),
+                                Ord::cmp,
+                            ),
+                            PACKED_I64 => os::heapsort_by(
+                                core::slice::from_raw_parts_mut(vec.ptr.cast::<i64>(), vec.len),
+                                Ord::cmp,
+                            ),
+                            _ => {
+                                let _ = PACKED_U64;
+                                os::heapsort_by(
+                                    core::slice::from_raw_parts_mut(vec.ptr.cast::<u64>(), vec.len),
+                                    Ord::cmp,
+                                );
+                            }
                         }
                     }
                 }
@@ -2726,7 +3179,7 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(obj as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY => lrt_array_get(rt, obj, key),
+                KIND_ARRAY | KIND_PACKED_ARRAY => lrt_array_get(rt, obj, key),
                 KIND_TAG1 if i == 0 => (*(obj as *const NogcTag1)).payload,
                 KIND_TAG2 if i == 0 => (*(obj as *const NogcTag2)).a,
                 KIND_TAG2 if i == 1 => (*(obj as *const NogcTag2)).b,
@@ -2767,7 +3220,7 @@ pub mod c_abi {
         unsafe {
             let hdr = &*(obj as *const NogcHeader);
             match hdr.kind {
-                KIND_ARRAY => lrt_array_set(rt, obj, key, val),
+                KIND_ARRAY | KIND_PACKED_ARRAY => lrt_array_set(rt, obj, key, val),
                 KIND_TAG1 if i == 0 => {
                     (*(obj as *mut NogcTag1)).payload = val;
                     TAG_UNIT
@@ -2834,8 +3287,13 @@ pub mod c_abi {
         if base.is_null() || idx < 0 {
             return TAG_UNIT;
         }
-        // SAFETY: `arr` is a live `GcRawVec<u64>` and `idx` is statically proved in bounds.
+        // SAFETY: `arr` is a live `NogcRawVec` and `idx` is statically proved in bounds.
         unsafe {
+            let hdr = &*(arr as *const NogcHeader);
+            if hdr.kind == KIND_PACKED_ARRAY {
+                let vec = &*(arr as *const NogcRawVec<u8>);
+                return packed_read_tagged(vec, idx as usize);
+            }
             let ptr = base
                 .add(lang_abi::layout::ARR_PTR_OFF)
                 .cast::<*const u64>()
@@ -2858,8 +3316,14 @@ pub mod c_abi {
         if base.is_null() || idx < 0 {
             return TAG_UNIT;
         }
-        // SAFETY: `arr` is a live `GcRawVec<u64>` and `idx` is statically proved in bounds.
+        // SAFETY: `arr` is a live `NogcRawVec` and `idx` is statically proved in bounds.
         unsafe {
+            let hdr = &*(arr as *const NogcHeader);
+            if hdr.kind == KIND_PACKED_ARRAY {
+                let vec = &*(arr as *const NogcRawVec<u8>);
+                packed_write_tagged(vec, idx as usize, val);
+                return TAG_UNIT;
+            }
             let ptr = base
                 .add(lang_abi::layout::ARR_PTR_OFF)
                 .cast::<*mut u64>()
@@ -2922,9 +3386,10 @@ pub mod c_abi {
         _rt: *mut NogcRuntime,
         count: u64,
         init: u64,
-        elem_spec: u64,
+        elem_size: u64,
+        elem_kind: u64,
     ) -> u64 {
-        sys_buf_alloc(count, init, elem_spec)
+        sys_buf_alloc(count, init, elem_size, elem_kind)
     }
 
     #[unsafe(no_mangle)]
@@ -3106,11 +3571,6 @@ pub mod c_abi {
         count: u64,
     ) -> u64 {
         sys_read_buf(fd, handle, off, count)
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn lrt_sys_write_byte(_rt: *mut NogcRuntime, fd: u64, byte: u64) -> u64 {
-        sys_write_byte(fd, byte)
     }
 
     #[unsafe(no_mangle)]

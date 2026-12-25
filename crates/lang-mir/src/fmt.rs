@@ -249,6 +249,12 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
                 StackArrayElem::F64 => "f64",
                 StackArrayElem::U64 => "u64",
                 StackArrayElem::I64 => "i64",
+                StackArrayElem::U8 => "u8",
+                StackArrayElem::I8 => "i8",
+                StackArrayElem::U16 => "u16",
+                StackArrayElem::I16 => "i16",
+                StackArrayElem::U32 => "u32",
+                StackArrayElem::I32 => "i32",
             };
             let _ = write!(out, "stack_array_init {kind}[{count}]");
         }

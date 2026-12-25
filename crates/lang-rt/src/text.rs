@@ -55,13 +55,20 @@ pub(crate) fn str_at(gc: &GcRuntime, text: Value, index: Value) -> Option<u32> {
 }
 
 pub(crate) fn bytes(gc: &GcRuntime, values: Value) -> Option<Vec<u8>> {
-    let ObjRef::Array(values) = gc.object(values)? else {
-        return None;
-    };
-    values
-        .iter()
-        .map(|&value| gc.integer(value)?.to_u8())
-        .collect()
+    match gc.object(values)? {
+        ObjRef::Array(values) => values
+            .iter()
+            .map(|&value| gc.integer(value)?.to_u8())
+            .collect(),
+        ObjRef::PackedArray(arr) => {
+            if arr.elem_kind() == lang_abi::heap::PACKED_U8 {
+                Some(arr.byte_slice().to_vec())
+            } else {
+                (0..arr.len()).map(|i| arr.get_i128(i)?.to_u8()).collect()
+            }
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn option(gc: &mut GcRuntime, value: Option<Value>) -> Value {

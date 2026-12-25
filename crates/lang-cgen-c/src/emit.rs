@@ -176,7 +176,6 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::SysArenaFree => "ril_sys_arena_free",
         RuntimeOp::SysWriteBuf => "ril_sys_write_buf",
         RuntimeOp::SysReadBuf => "ril_sys_read_buf",
-        RuntimeOp::SysWriteByte => "ril_sys_write_byte",
         RuntimeOp::SysFdOpen => "ril_sys_fd_open",
         RuntimeOp::SysFdClose => "ril_sys_fd_close",
         RuntimeOp::SysFdPoll => "ril_sys_fd_poll",
@@ -482,12 +481,30 @@ fn emit_function(
                     next_stk += 1;
                     stack_arr_ids.insert((bid.0, iidx), sid);
                     let slots = (*count).max(1);
-                    if *elem == StackArrayElem::F64 {
-                        let _ = writeln!(out, "    double stk_data_{sid}[{slots}];");
-                        let _ = writeln!(out, "    RilF64Vec stk_vec_{sid};");
-                    } else {
-                        let _ = writeln!(out, "    uint64_t stk_data_{sid}[{slots}];");
-                        let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
+                    match elem {
+                        StackArrayElem::F64 => {
+                            let _ = writeln!(out, "    double stk_data_{sid}[{slots}];");
+                            let _ = writeln!(out, "    RilF64Vec stk_vec_{sid};");
+                        }
+                        StackArrayElem::U8 | StackArrayElem::I8 => {
+                            let _ =
+                                writeln!(out, "    _Alignas(8) uint8_t stk_data_{sid}[{slots}];");
+                            let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
+                        }
+                        StackArrayElem::U16 | StackArrayElem::I16 => {
+                            let _ =
+                                writeln!(out, "    _Alignas(8) uint16_t stk_data_{sid}[{slots}];");
+                            let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
+                        }
+                        StackArrayElem::U32 | StackArrayElem::I32 => {
+                            let _ =
+                                writeln!(out, "    _Alignas(8) uint32_t stk_data_{sid}[{slots}];");
+                            let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
+                        }
+                        StackArrayElem::Value | StackArrayElem::U64 | StackArrayElem::I64 => {
+                            let _ = writeln!(out, "    uint64_t stk_data_{sid}[{slots}];");
+                            let _ = writeln!(out, "    RilRawVec stk_vec_{sid};");
+                        }
                     }
                 } else if let Instruction::StackCompositeInit {
                     kind,
@@ -513,6 +530,11 @@ fn emit_function(
                     stack_arr_ids.insert((bid.0, iidx), sid);
                     let words = ((*bytes as usize).div_ceil(8)).max(1);
                     let _ = writeln!(out, "    uint64_t stk_sret_{sid}[{words}];");
+                } else if let Instruction::BoxF64(_) = inst {
+                    let sid = next_stk;
+                    next_stk += 1;
+                    stack_arr_ids.insert((bid.0, iidx), sid);
+                    let _ = writeln!(out, "    RilF64 stk_f64_{sid};");
                 }
             }
         }
@@ -805,13 +827,26 @@ fn emit_instruction(
                 StackArrayElem::F64 => ("RIL_KIND_FLOAT_ARRAY", "0u"),
                 StackArrayElem::U64 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_U64"),
                 StackArrayElem::I64 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I64"),
+                StackArrayElem::U8 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_U8"),
+                StackArrayElem::I8 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I8"),
+                StackArrayElem::U16 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_U16"),
+                StackArrayElem::I16 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I16"),
+                StackArrayElem::U32 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_U32"),
+                StackArrayElem::I32 => ("RIL_KIND_PACKED_ARRAY", "RIL_PACKED_I32"),
             };
             let _ = writeln!(out, "    stk_vec_{sid}.header.next = NULL;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.kind = {kind};");
             let _ = writeln!(out, "    stk_vec_{sid}.header.flags = RIL_FLAG_NON_GC;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.age = 0u;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.aux = {aux};");
-            let _ = writeln!(out, "    stk_vec_{sid}.ptr = stk_data_{sid};");
+            if *elem == StackArrayElem::F64 {
+                let _ = writeln!(out, "    stk_vec_{sid}.ptr = stk_data_{sid};");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    stk_vec_{sid}.ptr = (uint64_t *)(void *)stk_data_{sid};"
+                );
+            }
             let _ = writeln!(out, "    stk_vec_{sid}.len = {count}u;");
             let _ = writeln!(out, "    stk_vec_{sid}.cap = {count}u;");
             assign(out, &format!("(uint64_t)(uintptr_t)&stk_vec_{sid}"));
@@ -846,26 +881,16 @@ fn emit_instruction(
             } else {
                 "RIL_FLAG_NON_GC"
             };
+            let _ = writeln!(out, "    {{");
             let _ = writeln!(
                 out,
-                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->next = NULL;"
+                "        RilHeader _stk_hdr = {{ NULL, {kind_c}, {flags_c}, 0u, {aux}u }};"
             );
             let _ = writeln!(
                 out,
-                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->kind = {kind_c};"
+                "        ril_memcpy(&stk_comp_{sid}[{hdr_word}], &_stk_hdr, sizeof(RilHeader));"
             );
-            let _ = writeln!(
-                out,
-                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->flags = {flags_c};"
-            );
-            let _ = writeln!(
-                out,
-                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->age = 0u;"
-            );
-            let _ = writeln!(
-                out,
-                "    ((RilHeader *)&stk_comp_{sid}[{hdr_word}])->aux = {aux}u;"
-            );
+            let _ = writeln!(out, "    }}");
             if write_len {
                 let _ = writeln!(out, "    stk_comp_{sid}[{}] = {len}u;", hdr_word + 2);
             }
@@ -899,9 +924,24 @@ fn emit_instruction(
             }
             assign(out, &format!("{callee}({})", args.join(", ")));
         }
+        Instruction::BoxF64(value) => {
+            let Some(&sid) = stack_arr_ids.get(&(bid, iidx)) else {
+                return Err(Diagnostic::unsupported("missing stack f64 declaration"));
+            };
+            let _ = writeln!(out, "    stk_f64_{sid}.header.next = NULL;");
+            let _ = writeln!(out, "    stk_f64_{sid}.header.kind = RIL_KIND_F64;");
+            let _ = writeln!(out, "    stk_f64_{sid}.header.flags = RIL_FLAG_NON_GC;");
+            let _ = writeln!(out, "    stk_f64_{sid}.header.age = 0u;");
+            let _ = writeln!(out, "    stk_f64_{sid}.header.aux = 0u;");
+            let _ = writeln!(
+                out,
+                "    stk_f64_{sid}.bits = ril_f64_to_u64(r{});",
+                value.0
+            );
+            assign(out, &format!("(uint64_t)(uintptr_t)&stk_f64_{sid}"));
+        }
         Instruction::Integer(_)
         | Instruction::Float(_)
-        | Instruction::BoxF64(_)
         | Instruction::BoxU64(_)
         | Instruction::BoxI64(_) => {
             return Err(Diagnostic::unsupported(format!(

@@ -555,6 +555,19 @@ impl Checker<'_> {
                     None => Err(Signal::Dependent(span)),
                 }
             }
+            (ReflectOffsetOf, [Value::Type(ty), Value::Str(key)]) => {
+                let target = self.normalize(ty);
+                match self.field_offset_of_ty(env, &target, key, span) {
+                    Ok(Some(Some(off))) => Ok(Value::Int(BigInt::from(off))),
+                    Ok(Some(None)) => Err(Signal::Error(
+                        Code::E0301,
+                        span,
+                        "Meta::offset_of requires a flat zero-GC record type",
+                    )),
+                    Ok(None) => Err(Signal::Dependent(span)),
+                    Err((code, sp, msg)) => Err(Signal::Error(code, sp, msg)),
+                }
+            }
             (SumCases, [Value::Type(ty)]) => match self.normalize(ty) {
                 Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
                     Err(Signal::Dependent(span))

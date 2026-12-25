@@ -95,6 +95,20 @@ impl ToPrimitive for Integer<'_> {
         }
     }
 
+    fn to_i128(&self) -> Option<i128> {
+        match self {
+            Self::Small(number) => Some(i128::from(*number)),
+            Self::Large(number) => number.to_i128(),
+        }
+    }
+
+    fn to_u128(&self) -> Option<u128> {
+        match self {
+            Self::Small(number) => u128::try_from(*number).ok(),
+            Self::Large(number) => number.to_u128(),
+        }
+    }
+
     fn to_f64(&self) -> Option<f64> {
         match self {
             Self::Small(number) => number.to_f64(),

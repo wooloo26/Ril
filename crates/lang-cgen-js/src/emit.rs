@@ -1152,7 +1152,6 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysArenaFree
         | RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
-        | RuntimeOp::SysWriteByte
         | RuntimeOp::SysFdOpen
         | RuntimeOp::SysFdClose
         | RuntimeOp::SysFdPoll

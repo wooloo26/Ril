@@ -130,12 +130,12 @@ pub(super) fn lower_library_with_no(
         })
         .collect();
     pub_defs.sort();
-    let export_alloc = if typed.hir.target.is_c() {
-        AllocMode::Arena
-    } else {
-        AllocMode::Gc
-    };
     for def_id in pub_defs {
+        let export_alloc = if lowering.fn_is_nogc(def_id, AllocMode::Gc) {
+            AllocMode::Stack
+        } else {
+            AllocMode::Gc
+        };
         let fn_id = lowering.queue(Work::Named(
             def_id,
             BTreeMap::new(),
@@ -724,7 +724,6 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysArenaCap
                 | RuntimeOp::SysWriteBuf
                 | RuntimeOp::SysReadBuf
-                | RuntimeOp::SysWriteByte
                 | RuntimeOp::SysFdOpen
                 | RuntimeOp::SysFdClose
                 | RuntimeOp::SysFdPoll
@@ -920,15 +919,10 @@ impl<'a> Builder<'_, 'a> {
         self.ty_int_bounds(node.ty.as_ref())
     }
 
-    pub(super) fn raw64_array_elem_ty(&self, ty: Option<&Ty>) -> Option<crate::StackArrayElem> {
+    pub(super) fn raw64_int_kind(&self, ty: &Ty) -> Option<crate::StackArrayElem> {
         const SMALL_MIN: i128 = -(1i128 << 62);
         const SMALL_MAX: i128 = (1i128 << 62) - 1;
-        let ty = ty?;
-        let concrete = self.concrete(ty);
-        let Ty::Array(elem) = concrete.base_ty() else {
-            return None;
-        };
-        let (lo, hi) = self.ty_int_bounds(Some(&elem.ty))?;
+        let (lo, hi) = self.ty_int_bounds(Some(ty))?;
         if lo >= SMALL_MIN && hi <= SMALL_MAX {
             None
         } else if lo >= 0 && hi <= u64::MAX as i128 {
@@ -940,8 +934,44 @@ impl<'a> Builder<'_, 'a> {
         }
     }
 
+    pub(super) fn raw64_array_elem_ty(&self, ty: Option<&Ty>) -> Option<crate::StackArrayElem> {
+        let ty = ty?;
+        let concrete = self.concrete(ty);
+        let Ty::Array(elem) = concrete.base_ty() else {
+            return None;
+        };
+        self.raw64_int_kind(&elem.ty)
+    }
+
     pub(super) fn raw64_array_elem_expr(&self, expr: TirExprId) -> Option<crate::StackArrayElem> {
         self.raw64_array_elem_ty(self.tir().expr(expr).ty.as_ref())
+    }
+
+    pub(super) fn packed_small_int_elem_ty(
+        &self,
+        ty: Option<&Ty>,
+    ) -> Option<crate::StackArrayElem> {
+        let ty = ty?;
+        let concrete = self.concrete(ty);
+        let Ty::Array(elem) = concrete.base_ty() else {
+            return None;
+        };
+        let (lo, hi) = self.ty_int_bounds(Some(&elem.ty))?;
+        if lo >= 0 && hi <= u8::MAX as i128 {
+            Some(crate::StackArrayElem::U8)
+        } else if lo >= i8::MIN as i128 && hi <= i8::MAX as i128 {
+            Some(crate::StackArrayElem::I8)
+        } else if lo >= 0 && hi <= u16::MAX as i128 {
+            Some(crate::StackArrayElem::U16)
+        } else if lo >= i16::MIN as i128 && hi <= i16::MAX as i128 {
+            Some(crate::StackArrayElem::I16)
+        } else if lo >= 0 && hi <= u32::MAX as i128 {
+            Some(crate::StackArrayElem::U32)
+        } else if lo >= i32::MIN as i128 && hi <= i32::MAX as i128 {
+            Some(crate::StackArrayElem::I32)
+        } else {
+            None
+        }
     }
 
     pub(super) fn is_generic_array_ty(&self, ty: Option<&Ty>) -> bool {
@@ -961,21 +991,27 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn sys_buf_elem_kind_ty(&self, ty: Option<&Ty>) -> Option<ops::SysBufElemKind> {
         let ty = ty?;
-        match self.concrete(ty).erased_base() {
+        let concrete_outer = self.concrete(ty);
+        match concrete_outer.base_ty() {
             Ty::Adt(adt) if self.global.typed.hir.is_sys_buffer(adt.definition) => {
                 let Some(lang_ty::GenericValue::Type(elem_ty)) = adt.arguments.first() else {
                     return Some(ops::SysBufElemKind::Scalar);
                 };
                 let concrete = self.concrete(elem_ty);
-                if concrete.erased_base() == Ty::F64 {
+                if concrete.base_ty() == &Ty::F64 {
                     return Some(ops::SysBufElemKind::F64);
+                }
+                match self.raw64_int_kind(&concrete) {
+                    Some(crate::StackArrayElem::U64) => return Some(ops::SysBufElemKind::RawU64),
+                    Some(crate::StackArrayElem::I64) => return Some(ops::SysBufElemKind::RawI64),
+                    _ => {}
                 }
                 if let Some((fields, false)) = self.unwrap_record_ty(&concrete)
                     && !fields.is_empty()
                 {
                     let spec = fields
                         .iter()
-                        .map(|(k, m)| (k.clone(), self.concrete(&m.ty).erased_base() == Ty::F64))
+                        .map(|(k, m)| (k.clone(), self.concrete(&m.ty).base_ty() == &Ty::F64))
                         .collect();
                     return Some(ops::SysBufElemKind::FlatRecord(spec));
                 }

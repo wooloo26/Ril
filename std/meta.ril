@@ -135,6 +135,26 @@ pub meta fn size_of<T |> FlatTarget>(target: Type<T>) -> int |> Nat
 -- Returns the target-dependent byte alignment of a flat zero-GC type.
 pub meta fn align_of<T |> FlatTarget>(target: Type<T>) -> int |> Positive
 
+-- Static check accepting fully accessible flat zero-GC record types
+-- (or nominal wrappers over flat zero-GC records).
+pub type FlatRecord = \T ->
+    if RecordTarget<T> {
+        if is_flat(<T>) {
+            true
+        } else {
+            compile_error_code("E0301", "record type does not have a flat zero-GC layout")
+        }
+    } else {
+        false
+    }
+
+-- Returns the target-dependent byte offset of field `key` within flat zero-GC record `target`.
+-- Respects `Sys::Layout::{C, Align, Packed}` attributes on nominal record declarations.
+pub meta fn offset_of<T |> FlatRecord>(
+    target: Type<T>,
+    meta key: str |> KeyOf<T>,
+) -> int |> Nat
+
 -- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
 -- arrays, maps, sums, and nominal wrappers over them).
 -- Rejects value types, callables, and static meta types.

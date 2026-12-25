@@ -235,25 +235,65 @@ impl Builder<'_, '_> {
                 };
                 return Ok(self.runtime(RuntimeOp::Raw64ArrayPush, vec![*arr, raw]));
             }
-            (RuntimeOp::SysBufAllocF64, [count, init]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*init));
-                return Ok(self.runtime(RuntimeOp::SysBufAllocF64, vec![*count, raw]));
+            (RuntimeOp::SysBufAlloc, [count, init, elem_size, elem_kind]) => {
+                let init_ty = args
+                    .get(1)
+                    .and_then(|a| self.tir().expr(a.value).ty.as_ref())
+                    .map(|t| self.concrete(t));
+                if init_ty.as_ref().is_some_and(|t| t.erased_base() == Ty::F64) {
+                    let raw = self.instruction(Instruction::UnboxF64(*init));
+                    return Ok(self.runtime(RuntimeOp::SysBufAllocF64, vec![*count, raw]));
+                }
+                if let Some(kind) = init_ty.as_ref().and_then(|t| self.raw64_int_kind(t)) {
+                    let raw = match kind {
+                        crate::StackArrayElem::I64 => {
+                            self.instruction(Instruction::UnboxI64(*init))
+                        }
+                        _ => self.instruction(Instruction::UnboxU64(*init)),
+                    };
+                    return Ok(self.runtime(
+                        RuntimeOp::SysBufAlloc,
+                        vec![*count, raw, *elem_size, *elem_kind],
+                    ));
+                }
             }
-            (RuntimeOp::SysBufGetF64, [handle, idx]) => {
-                let raw = self.runtime(RuntimeOp::SysBufGetF64, vec![*handle, *idx]);
-                return Ok(self.instruction(Instruction::BoxF64(raw)));
+            (RuntimeOp::SysBufFill, [handle, val]) => {
+                let val_ty = args
+                    .get(1)
+                    .and_then(|a| self.tir().expr(a.value).ty.as_ref())
+                    .map(|t| self.concrete(t));
+                if val_ty.as_ref().is_some_and(|t| t.erased_base() == Ty::F64) {
+                    let raw = self.instruction(Instruction::UnboxF64(*val));
+                    return Ok(self.runtime(RuntimeOp::SysBufFillF64, vec![*handle, raw]));
+                }
+                if let Some(kind) = val_ty.as_ref().and_then(|t| self.raw64_int_kind(t)) {
+                    let raw = match kind {
+                        crate::StackArrayElem::I64 => self.instruction(Instruction::UnboxI64(*val)),
+                        _ => self.instruction(Instruction::UnboxU64(*val)),
+                    };
+                    return Ok(self.runtime(RuntimeOp::SysBufFill, vec![*handle, raw]));
+                }
             }
-            (RuntimeOp::SysBufSetF64, [handle, idx, val]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*val));
-                return Ok(self.runtime(RuntimeOp::SysBufSetF64, vec![*handle, *idx, raw]));
-            }
-            (RuntimeOp::SysBufFillF64, [handle, val]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*val));
-                return Ok(self.runtime(RuntimeOp::SysBufFillF64, vec![*handle, raw]));
-            }
-            (RuntimeOp::SysBufResizeF64, [handle, new_len, fill]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*fill));
-                return Ok(self.runtime(RuntimeOp::SysBufResizeF64, vec![*handle, *new_len, raw]));
+            (RuntimeOp::SysBufResize, [handle, new_len, fill]) => {
+                let fill_ty = args
+                    .get(2)
+                    .and_then(|a| self.tir().expr(a.value).ty.as_ref())
+                    .map(|t| self.concrete(t));
+                if fill_ty.as_ref().is_some_and(|t| t.erased_base() == Ty::F64) {
+                    let raw = self.instruction(Instruction::UnboxF64(*fill));
+                    return Ok(
+                        self.runtime(RuntimeOp::SysBufResizeF64, vec![*handle, *new_len, raw])
+                    );
+                }
+                if let Some(kind) = fill_ty.as_ref().and_then(|t| self.raw64_int_kind(t)) {
+                    let raw = match kind {
+                        crate::StackArrayElem::I64 => {
+                            self.instruction(Instruction::UnboxI64(*fill))
+                        }
+                        _ => self.instruction(Instruction::UnboxU64(*fill)),
+                    };
+                    return Ok(self.runtime(RuntimeOp::SysBufResize, vec![*handle, *new_len, raw]));
+                }
             }
             _ => {}
         }

@@ -486,15 +486,32 @@ impl<'a> Builder<'_, 'a> {
                 Ok(list)
             }
             TirExpr::Array(items) => {
+                let packed_small = self.packed_small_int_elem_ty(node.ty.as_ref());
                 if let Some(&count) = self.global.stack_arrays.init_len.get(&span) {
                     let list = self.instruction(Instruction::StackArrayInit {
                         count,
-                        elem: crate::StackArrayElem::Value,
+                        elem: packed_small.unwrap_or(crate::StackArrayElem::Value),
                     });
                     for (idx, &item) in items.iter().enumerate() {
                         let value = self.expr(item)?;
                         let key = self.integer(&idx.to_string());
                         self.runtime(RuntimeOp::ArraySetProved, vec![list, key, value]);
+                    }
+                    return Ok(list);
+                }
+                if let Some(elem) = packed_small
+                    && let Some(kind_tag) = elem.packed_kind()
+                {
+                    let kind_reg = self.instruction(Instruction::RawU64(u64::from(kind_tag)));
+                    let op = if self.arena_depth > 0 {
+                        RuntimeOp::ArenaRaw64ArrayNew
+                    } else {
+                        RuntimeOp::Raw64ArrayNew
+                    };
+                    let list = self.runtime(op, vec![kind_reg]);
+                    for &item in items {
+                        let value = self.expr(item)?;
+                        self.runtime(RuntimeOp::Append, vec![list, value]);
                     }
                     return Ok(list);
                 }
@@ -528,6 +545,8 @@ impl<'a> Builder<'_, 'a> {
                     crate::StackArrayElem::F64
                 } else if let Some(raw64) = self.raw64_array_elem_ty(node.ty.as_ref()) {
                     raw64
+                } else if let Some(packed) = self.packed_small_int_elem_ty(node.ty.as_ref()) {
+                    packed
                 } else {
                     crate::StackArrayElem::Value
                 };
@@ -621,16 +640,69 @@ impl<'a> Builder<'_, 'a> {
                     );
                 }
                 let base_ty = self.tir().expr(*base).ty.as_ref();
+                let resolved_base_ty = if base_ty.and_then(|t| self.unwrap_record_ty(t)).is_some() {
+                    base_ty
+                } else if let TirExpr::Navigate { base: inner, steps } =
+                    &self.tir().expr(*base).kind
+                    && steps
+                        .iter()
+                        .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. }))
+                {
+                    self.tir().expr(*inner).ty.as_ref()
+                } else {
+                    base_ty
+                };
                 let base_reg = self.collection(*base)?;
-                if let TirMember::Name(name) = member
-                    && let Some((slot, is_f64)) = self.record_field_info(base_ty, name)
+                let static_field_name: Option<String> = match member {
+                    TirMember::Name(name) => Some(name.clone()),
+                    TirMember::Computed(key_expr) => {
+                        let key_span = self.tir().expr(*key_expr).span;
+                        self.overlays
+                            .iter()
+                            .rev()
+                            .find_map(|ov| ov.static_values.get(&key_span))
+                            .and_then(|v| match v {
+                                Value::Str(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .or_else(|| {
+                                self.global
+                                    .typed
+                                    .static_value(key_span, &self.statics, &self.types)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|v| match v {
+                                        Value::Str(s) => Some(s),
+                                        _ => None,
+                                    })
+                            })
+                    }
+                    TirMember::Index(_) => None,
+                };
+                if let Some(name) = static_field_name
+                    && let Some((slot, is_f64)) = self.record_field_info(resolved_base_ty, &name)
                 {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     if is_f64 {
                         let raw = self.runtime(RuntimeOp::RecordGetF64, vec![base_reg, idx]);
                         return Ok(self.instruction(Instruction::BoxF64(raw)));
                     }
-                    return Ok(self.runtime(RuntimeOp::RecordGet, vec![base_reg, idx]));
+                    let res = self.runtime(RuntimeOp::RecordGet, vec![base_reg, idx]);
+                    if let Some((fields, false)) =
+                        resolved_base_ty.and_then(|t| self.unwrap_record_ty(t))
+                        && let Some(member) = fields.get(&name)
+                    {
+                        const SMALL_MIN: i128 = -(1i128 << 62);
+                        const SMALL_MAX: i128 = (1i128 << 62) - 1;
+                        if let Some((lo, hi)) = self.ty_int_bounds(Some(&member.ty))
+                            && lo >= SMALL_MIN
+                            && hi <= SMALL_MAX
+                            && let Some(slot) = self.function.reg_types.get_mut(res.0)
+                        {
+                            *slot = MirTy::SmallInt;
+                        }
+                    }
+                    return Ok(res);
                 }
                 let key = self.member_key(member)?;
                 Ok(self.runtime(RuntimeOp::Load, vec![base_reg, key]))
@@ -861,13 +933,13 @@ impl<'a> Builder<'_, 'a> {
         &self,
         ty: &Ty,
     ) -> Option<(BTreeMap<String, lang_ty::Member>, bool)> {
-        let mut concrete = self.concrete(ty).erased_base();
+        let mut concrete = self.concrete(ty).base_ty().clone();
         let mut depth = 0usize;
         loop {
             match concrete {
                 Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Nominal && depth < 16 => {
                     depth += 1;
-                    concrete = self.global.typed.nominal_layout(&adt)?.erased_base();
+                    concrete = self.global.typed.nominal_layout(&adt)?.base_ty().clone();
                 }
                 Ty::Record(fields, open) => return Some((fields, open)),
                 _ => return None,

@@ -164,6 +164,7 @@ pub enum Intrinsic {
     ReflectIsFlat,
     ReflectSizeOf,
     ReflectAlignOf,
+    ReflectOffsetOf,
     PlatformTargetOs,
     PlatformTargetArch,
     PlatformTargetName,
@@ -172,20 +173,15 @@ pub enum Intrinsic {
     TimeNowNs,
     TimeSleepMs,
     SysBufAlloc,
-    SysBufAllocF64,
     SysBufWrap,
     SysBufFree,
     SysBufGet,
     SysBufSet,
-    SysBufGetF64,
-    SysBufSetF64,
     SysBufFill,
-    SysBufFillF64,
     SysBufCopyFrom,
     SysBufCopyWithin,
     SysBufEqual,
     SysBufResize,
-    SysBufResizeF64,
     SysArenaNew,
     SysArenaReset,
     SysArenaUsed,
@@ -194,7 +190,6 @@ pub enum Intrinsic {
     SysArenaScope,
     SysWriteBuf,
     SysReadBuf,
-    SysWriteByte,
     SysFdOpen,
     SysFdClose,
     SysFdPoll,
@@ -245,12 +240,11 @@ impl Intrinsic {
             | NetTcpLocalAddr | NetUdpBind | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose
             | NetUdpLocalAddr => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
-            SysBufAlloc | SysBufAllocF64 | SysBufWrap | SysBufFree | SysBufGet | SysBufSet
-            | SysBufGetF64 | SysBufSetF64 | SysBufFill | SysBufFillF64 | SysBufCopyFrom
-            | SysBufCopyWithin | SysBufEqual | SysBufResize | SysBufResizeF64 | SysArenaNew
+            SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
+            | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysArenaNew
             | SysArenaReset | SysArenaUsed | SysArenaCap | SysArenaFree | SysArenaScope
-            | SysWriteBuf | SysReadBuf | SysWriteByte | SysFdOpen | SysFdClose | SysFdPoll
-            | SysFdIoctl | SysExit => TargetCapability::NativeSys,
+            | SysWriteBuf | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl
+            | SysExit => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }
@@ -296,6 +290,9 @@ pub enum StdType {
     FfiFault,
     FfiAsync,
     SysBuffer,
+    SysLayoutC,
+    SysLayoutAlign,
+    SysLayoutPacked,
 }
 
 /// Metadata recorded for each bodyless foreign function declared inside a `decl Name: <target> { ... }` block.

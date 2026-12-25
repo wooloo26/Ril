@@ -23,10 +23,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     defer Sys::Buf::free(buf)
 
     let val = compute(10, 5)
-    let n = Sys::Fmt::write_u32(mut buf, val)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut buf, val) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref buf, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -276,10 +278,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 
     let total: int = arr_sum + (v_i8_1 + v_i8_2 - v_i8_0) + (v_i32_1 + v_i32_0)
     if total >= 0 && total <= 0xFFFFFFFF {
-        let n = Sys::Fmt::write_u32(mut b_u8, total)
-        if n > 0 {
-            let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b_u8, 0, n)
-            let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+        match Sys::Fmt::write_u32(mut b_u8, total) {
+            Ok(n) -> {
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b_u8, 0, n)
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+            }
+            Err(_) -> ()
         }
     }
 }
@@ -374,10 +378,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let res = compute_stack_and_arena()
-    let n = Sys::Fmt::write_u32(mut out, res)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut out, res) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -516,10 +522,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let res = run_arena()
-    let n = Sys::Fmt::write_u32(mut out, res)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut out, res) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -780,9 +788,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     if e2 != 0 {
         Sys::exit(e2)
     }
-    let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 79)
-    let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 75)
-    let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"OK\n", 0, 3)
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
@@ -827,10 +833,9 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 }
 
 #[test]
-fn sys_buf_rejects_non_scalar_and_i64_elements() {
+fn sys_buf_rejects_non_flat_and_nested_elements() {
     for (label, ty_arg, init_val) in [
         ("str", "str", r#""""#),
-        ("I64", "I64", "0"),
         ("non-flat record", ".{ name: str }", r#".{ name: "" }"#),
         (
             "nested record",
@@ -886,10 +891,12 @@ fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> |> U16 {
 fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -1103,10 +1110,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     if 0 <= total && total <= 4294967295 {
-        let n = Sys::Fmt::write_u32(mut out, total)
-        if n > 0 {
-            let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-            let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+        match Sys::Fmt::write_u32(mut out, total) {
+            Ok(n) -> {
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+            }
+            Err(_) -> ()
         }
     }
 }
@@ -1181,10 +1190,12 @@ fn main() @io -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     if in(code, 0..=4294967295) {
-        let n = Sys::Fmt::write_u32(mut out, code)
-        if n > 0 {
-            let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-            let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+        match Sys::Fmt::write_u32(mut out, code) {
+            Ok(n) -> {
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+                let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+            }
+            Err(_) -> ()
         }
     }
 }
@@ -1323,10 +1334,12 @@ fn swap_points(p1: Point, p2: Point, steps |> U8) -> Point {
 fn emit_u32(v |> U32) @io -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -1499,10 +1512,12 @@ fn lookup_sum(k |> U32) @Lookup -> |> U32 {
 fn emit_u32(v |> U32) @io -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -1646,10 +1661,12 @@ fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> |> U8 {
 fn emit_u32(v |> U32) @io -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -1992,5 +2009,202 @@ fn main() @io -> () {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn equal_flat_sums_packed_arrays_zero_len_buf_fmt_and_polymorphic_io() -> Result<(), String> {
+    let nogc_src = r#"
+use @no(gc, panic, abort, diverge)
+use std/meta
+use std/sys
+
+type Shape {
+    Dot
+    Circle(f64)
+    Rect(f64, f64)
+}
+
+fn make_shape(kind |> U8) -> new Shape {
+    match kind {
+        0 -> Shape::Dot
+        1 -> Shape::Circle(3.0)
+        _ -> Shape::Rect(4.0, 5.0)
+    }
+}
+
+fn shape_area(s: Shape) -> f64 {
+    match s {
+        Shape::Dot -> 0.0
+        Shape::Circle(r) -> r * r
+        Shape::Rect(w, h) -> w * h
+    }
+}
+
+fn main() @io -> () {
+    -- Equal flat layout for non-recursive user sums
+    let sum_flat = meta Meta::is_flat(<Shape>)
+    let sum_sz = meta Meta::size_of(<Shape>)
+    let sum_al = meta Meta::align_of(<Shape>)
+    let a1 = shape_area(make_shape(1))
+    let a2 = shape_area(make_shape(2))
+    let a0 = shape_area(make_shape(0))
+    if !sum_flat || sum_sz != 24 || sum_al != 8 || a1 != 9.0 || a2 != 20.0 || a0 != 0.0 {
+        Sys::exit(1)
+    }
+
+    -- Large 4096-byte stack array (breaks old 512 limit)
+    let mut big: [4096]U8 = [in(let _, 0..4096) -> 7]
+    big[0] = 42
+    big[4095] = 99
+    if big[0] != 42 || big[2048] != 7 || big[4095] != 99 {
+        Sys::exit(2)
+    }
+
+    -- n == 0 Sys::Buffer<U64> and Sys::Buffer<I64> + resize 0 -> 2 -> 0
+    let mut b64 = Sys::Buf::alloc_or_exit<U64>(0, 0)
+    defer Sys::Buf::free(b64)
+    if len(ref b64) != 0 {
+        Sys::exit(3)
+    }
+    if !Sys::Buf::resize(mut b64, 2, 0xFEDCBA9876543210) {
+        Sys::exit(4)
+    }
+    if len(ref b64) != 2 || b64[0] != 0xFEDCBA9876543210 || b64[1] != 0xFEDCBA9876543210 {
+        Sys::exit(5)
+    }
+    b64[1] = 12345678901234567890
+    if b64[1] != 12345678901234567890 {
+        Sys::exit(6)
+    }
+    if !Sys::Buf::resize(mut b64, 0, 0) || len(ref b64) != 0 {
+        Sys::exit(7)
+    }
+
+    let bi64 = Sys::Buf::alloc_or_exit<I64>(1, -9223372036854775808)
+    defer Sys::Buf::free(bi64)
+    if bi64[0] != -9223372036854775808 {
+        Sys::exit(8)
+    }
+
+    -- Sys::Fmt write_u64 + parse_u32 + parse_u62 + BufferTooSmall + InvalidNumber
+    let mut small: [3]U8 = [0, 0, 0]
+    let small_err = match Sys::Fmt::write_u32(mut small, 1234) {
+        Ok(_) -> false
+        Err(Sys::FmtErr::BufferTooSmall) -> true
+        Err(_) -> false
+    }
+    if !small_err {
+        Sys::exit(9)
+    }
+
+    let mut fbuf: [24]U8 = [in(let _, 0..24) -> 0]
+    let u64_ok = match Sys::Fmt::write_u64(mut fbuf, 18446744073709551615) {
+        Ok(n) -> n == 20 && fbuf[0] == '1' && fbuf[19] == '5'
+        Err(_) -> false
+    }
+    let p32_ok = match Sys::Fmt::parse_u32(bytes"4294967295", 0, 10) {
+        Ok(v) -> v == 4294967295
+        Err(_) -> false
+    }
+    let p32_ovf = match Sys::Fmt::parse_u32(bytes"4294967296", 0, 10) {
+        Ok(_) -> false
+        Err(Sys::FmtErr::InvalidNumber) -> true
+        Err(_) -> false
+    }
+    let p62_ok = match Sys::Fmt::parse_u62(bytes"4611686018427387903", 0, 19) {
+        Ok(v) -> v == 4611686018427387903
+        Err(_) -> false
+    }
+    if !u64_ok || !p32_ok || !p32_ovf || !p62_ok {
+        Sys::exit(10)
+    }
+
+    -- Polymorphic Sys::Io::write_bytes over bytes, [N]U8, and Sys::Buffer<U8>
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"OK:", 0, 3)
+    let arr_out: [2]U8 = ['1', 'B']
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref arr_out, 0, 2)
+    let b_nl = Sys::Buf::alloc_or_exit<U8>(1, 10)
+    defer Sys::Buf::free(b_nl)
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b_nl, 0, 1)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), nogc_src.as_bytes().to_vec());
+    let tmp = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let exe = tmp
+        .path()
+        .join(format!("stage1b_nogc{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("stage1b_nogc compile failed: {diags:#?}"))?;
+    let mut cmd = Command::new(&exe);
+    let output = run_worker(&mut cmd).map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "stage1b_nogc exited {:?}: stdout={:?} stderr={:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    assert_eq!(output.stdout, b"OK:1B\n");
+
+    let gc_src = r#"
+use std/io
+
+fn sum_ints(ref xs: []int) -> int {
+    let n = len(ref xs)
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn sorted_u8() -> new []U8 {
+    let mut bs: []U8 = [200, 10, 50]
+    Array::sort(mut bs)
+    bs
+}
+
+fn sorted_i16() -> new []I16 {
+    let mut is: []I16 = [-300, 500, -10]
+    Array::sort(mut is)
+    is
+}
+
+fn sorted_u32() -> new []U32 {
+    let mut us: []U32 = [100000, 5, 42]
+    Array::sort(mut us)
+    us
+}
+
+fn main() @io -> () {
+    let bs = sorted_u8()
+    let is = sorted_i16()
+    let us = sorted_u32()
+    let s_u8 = sum_ints(ref bs)
+    let s_i16 = sum_ints(ref is)
+    let s_u32 = sum_ints(ref us)
+    let eq_ok = bs == [10, 50, 200] && us == [5, 42, 100000]
+    Io::with_host(\-> {
+        Io::println("{s_u8}|{s_i16}|{s_u32}|{eq_ok}")
+    })
+}
+"#;
+    let mut gc_pkg = VirtualPackage::new(Unit::Bin);
+    gc_pkg.insert(gc_pkg.entry.clone(), gc_src.as_bytes().to_vec());
+    let gc_exe = tmp
+        .path()
+        .join(format!("stage1b_gc_packed{}", std::env::consts::EXE_SUFFIX));
+    Driver
+        .compile_aot(&gc_pkg, &gc_exe)
+        .map_err(|diags| format!("stage1b_gc_packed compile failed: {diags:#?}"))?;
+    let mut gc_cmd = Command::new(&gc_exe);
+    let gc_out = run_worker(&mut gc_cmd).map_err(|err| err.to_string())?;
+    assert!(gc_out.status.success());
+    assert_eq!(gc_out.stdout, b"260|190|100047|true\n");
     Ok(())
 }

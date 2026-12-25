@@ -47,14 +47,7 @@ fn schema_needs_common_prelude(schema: &FfiSchema) -> bool {
     }
 }
 
-fn schema_needs_scratch_arena(schema: &FfiSchema) -> bool {
-    matches!(
-        schema,
-        FfiSchema::Record { .. } | FfiSchema::Option { .. } | FfiSchema::Result { .. }
-    )
-}
-
-fn buffer_elem_layout(elem: &FfiSchema) -> Result<(u32, u32), Diagnostic> {
+fn buffer_elem_layout(elem: &FfiSchema) -> Result<(u32, u16), Diagnostic> {
     match elem {
         FfiSchema::F64 { .. } => Ok((8, 2)),
         FfiSchema::Int { min, max, .. } => match (*min, *max) {
@@ -64,12 +57,14 @@ fn buffer_elem_layout(elem: &FfiSchema) -> Result<(u32, u32), Diagnostic> {
             (Some(-32_768), Some(32_767)) => Ok((2, 1)),
             (Some(0), Some(4_294_967_295)) => Ok((4, 0)),
             (Some(-2_147_483_648), Some(2_147_483_647)) => Ok((4, 1)),
+            (Some(0), Some(18_446_744_073_709_551_615)) => Ok((8, 4)),
+            (Some(-9_223_372_036_854_775_808), Some(9_223_372_036_854_775_807)) => Ok((8, 5)),
             _ => Err(Diagnostic::unsupported(
                 "C11 library slice export requires fixed-width integer or f64 buffer elements",
             )),
         },
         _ => Err(Diagnostic::unsupported(format!(
-            "C11 library slice export requires raw C scalar buffer elements (u8..i32, f64); found {elem:?}"
+            "C11 library slice export requires raw C scalar buffer elements (u8..i64, f64); found {elem:?}"
         ))),
     }
 }
@@ -109,10 +104,13 @@ fn emit_c_val_to_ril_word(
             if as_record_field {
                 let _ = writeln!(ctx.out, "{indent}{dst_var} = ril_f64_to_u64({c_expr});");
             } else {
-                let _ = writeln!(
-                    ctx.out,
-                    "{indent}{dst_var} = ril_arena_box_f64(&rt, {c_expr});"
-                );
+                let fv = format!("_f64_{id}");
+                let _ = writeln!(ctx.out, "{indent}_Alignas(8) RilF64 {fv};");
+                let _ = writeln!(ctx.out, "{indent}ril_memset(&{fv}, 0, sizeof({fv}));");
+                let _ = writeln!(ctx.out, "{indent}{fv}.header.kind = RIL_KIND_F64;");
+                let _ = writeln!(ctx.out, "{indent}{fv}.header.flags = RIL_FLAG_NON_GC;");
+                let _ = writeln!(ctx.out, "{indent}{fv}.bits = ril_f64_to_u64({c_expr});");
+                let _ = writeln!(ctx.out, "{indent}{dst_var} = (uint64_t)(uintptr_t)&{fv};");
             }
         }
         FfiSchema::Sum { name, variants, .. } => {
@@ -167,7 +165,7 @@ fn emit_c_val_to_ril_word(
                 for (fi, f) in fields.iter().enumerate() {
                     let fname = sanitize_ident(&f.name);
                     let f_expr = format!("({c_expr}).{fname}");
-                    let f_dst = format!("{rec_var}.fields[{fi}]");
+                    let f_dst = format!("{rec_var}.fields[{}]", f.ril_slot);
                     emit_c_val_to_ril_word(
                         ctx,
                         &f.schema,
@@ -308,7 +306,7 @@ fn emit_ril_word_to_c_val(
                     emit_ril_word_to_c_val(
                         ctx,
                         &f.schema,
-                        &format!("{rf}[{fi}]"),
+                        &format!("{rf}[{}]", f.ril_slot),
                         &format!("({c_dst}).{fname}"),
                         true,
                         &format!("{indent}    "),
@@ -553,22 +551,6 @@ pub(crate) fn emit_exports(
         let _ = writeln!(wrappers, "    RilNogcRuntime rt;");
         let _ = writeln!(wrappers, "    ril_nogc_rt_init(&rt);");
 
-        let needs_arena = schema_needs_scratch_arena(&exp.result)
-            || exp
-                .params
-                .iter()
-                .any(|p| matches!(p.schema, FfiSchema::Option { .. }));
-        if needs_arena {
-            let _ = writeln!(wrappers, "    _Alignas(8) uint8_t _scratch[4096];");
-            let _ = writeln!(wrappers, "    RilArenaHeader _ah;");
-            let _ = writeln!(wrappers, "    RilArenaChunk _ac;");
-            let _ = writeln!(
-                wrappers,
-                "    (void)ril_sys_arena_init_static(&_ah, &_ac, _scratch, sizeof(_scratch));"
-            );
-            let _ = writeln!(wrappers, "    rt.active_arena = &_ah;");
-        }
-
         let mut call_args = vec!["&rt".to_owned(), "RIL_TAG_UNIT".to_owned()];
         let mut post_writebacks: Vec<String> = Vec::new();
 
@@ -656,7 +638,7 @@ pub(crate) fn emit_exports(
                                 &mut mctx,
                                 &f.schema,
                                 &format!("{deref}.{fname}"),
-                                &format!("{rec_var}.fields[{fi}]"),
+                                &format!("{rec_var}.fields[{}]", f.ril_slot),
                                 true,
                                 "    ",
                                 &format!("p{i}_f{fi}"),
@@ -682,7 +664,7 @@ pub(crate) fn emit_exports(
                                 emit_ril_word_to_c_val(
                                     &mut wb_ctx,
                                     &f.schema,
-                                    &format!("{rec_var}.fields[{fi}]"),
+                                    &format!("{rec_var}.fields[{}]", f.ril_slot),
                                     &format!("{pname}->{fname}"),
                                     true,
                                     "    ",
@@ -699,7 +681,7 @@ pub(crate) fn emit_exports(
                             "C11 library Sys::Buffer slice export requires raw C scalar elements (u8..i32, f64); found {elem:?}"
                         )));
                     }
-                    let (elem_size, elem_signed) = buffer_elem_layout(elem)?;
+                    let (elem_size, elem_kind) = buffer_elem_layout(elem)?;
                     let buf_var = format!("_buf_p{i}");
                     let _ = writeln!(wrappers, "    RilSysBufHeader {buf_var};");
                     let _ = writeln!(
@@ -708,9 +690,8 @@ pub(crate) fn emit_exports(
                     );
                     let _ = writeln!(wrappers, "    {buf_var}.len = {pname}.len;");
                     let _ = writeln!(wrappers, "    {buf_var}.elem_size = {elem_size}u;");
-                    let _ = writeln!(wrappers, "    {buf_var}.elem_signed = {elem_signed}u;");
+                    let _ = writeln!(wrappers, "    {buf_var}.elem_kind = {elem_kind}u;");
                     let _ = writeln!(wrappers, "    {buf_var}.flags = RIL_BUF_FLAG_EXTERNAL;");
-                    let _ = writeln!(wrappers, "    {buf_var}._pad = 0u;");
                     call_args.push(format!("ril_encode_ptr(&{buf_var})"));
                 }
                 FfiSchema::Array {
@@ -836,6 +817,11 @@ pub(crate) fn emit_exports(
             }
         }
 
+        if func.sret_bytes > 0 {
+            let words = ((func.sret_bytes as usize).div_ceil(8)).max(1);
+            let _ = writeln!(wrappers, "    uint64_t _sret_buf[{words}];");
+            call_args.push("(uint64_t)(uintptr_t)_sret_buf".to_owned());
+        }
         let call_expr = format!("{}({})", func.symbol, call_args.join(", "));
         if ret_ty == "void" {
             let _ = writeln!(wrappers, "    (void){call_expr};");

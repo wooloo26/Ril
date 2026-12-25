@@ -63,7 +63,6 @@ fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
         lang_abi::ops::RuntimeOp::TimeNowNs
             | lang_abi::ops::RuntimeOp::TimeNowMs
             | lang_abi::ops::RuntimeOp::TimeSleepMs
-            | lang_abi::ops::RuntimeOp::SysWriteByte
             | lang_abi::ops::RuntimeOp::SysWriteBuf
             | lang_abi::ops::RuntimeOp::SysReadBuf
             | lang_abi::ops::RuntimeOp::SysFdOpen
@@ -109,10 +108,7 @@ fn validate_function(
                         func.name
                     )));
                 }
-                Instruction::Float(_)
-                | Instruction::BoxF64(_)
-                | Instruction::BoxU64(_)
-                | Instruction::BoxI64(_) => {
+                Instruction::Float(_) | Instruction::BoxU64(_) | Instruction::BoxI64(_) => {
                     return Err(Diagnostic::unsupported(format!(
                         "C target forbids heap-boxed scalar operation `{inst:?}` in `{}`",
                         func.name

@@ -6,7 +6,10 @@ use super::{BLOCK_SIZE, FIRST_USABLE_OFFSET};
 
 use crate::map::{RtMap, RtStr};
 
-pub(crate) use lang_abi::heap::{FLAG_NON_GC, KIND_PACKED_ARRAY, PACKED_I64};
+pub(crate) use lang_abi::heap::{
+    FLAG_NON_GC, KIND_PACKED_ARRAY, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U8,
+    PACKED_U16, PACKED_U32, packed_elem_size,
+};
 pub(crate) use lang_abi::value::{TAG_ERR, TAG_NONE, TAG_OK, TAG_SET, TAG_SOME};
 pub use lang_abi::{
     heap::{
@@ -144,7 +147,318 @@ pub struct GcRawVec<T> {
 
 pub type GcArray = GcRawVec<Value>;
 pub type GcFloatArray = GcRawVec<f64>;
-pub(crate) type GcRaw64Array = GcRawVec<u64>;
+
+/// Tightly packed numeric array (`KIND_PACKED_ARRAY`), storing `U8..U64` / `I8..I64`
+/// contiguously with 8-byte aligned backing storage and zero GC pointer tracing.
+#[repr(C, align(8))]
+pub struct GcPackedArray {
+    pub header: GcHeader,
+    pub ptr: *mut u8,
+    pub len: usize,
+    pub cap: usize,
+}
+
+#[allow(
+    unsafe_code,
+    reason = "GcPackedArray stores raw aligned byte backing at fixed C offsets for inline Cranelift access"
+)]
+impl GcPackedArray {
+    #[inline]
+    pub const fn elem_kind(&self) -> u32 {
+        self.header.aux
+    }
+
+    #[inline]
+    pub const fn elem_size(&self) -> usize {
+        packed_elem_size(self.header.aux)
+    }
+
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub const fn cap(&self) -> usize {
+        self.cap
+    }
+
+    pub fn new_empty(header: GcHeader) -> Self {
+        Self {
+            header,
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    pub fn from_bytes(header: GcHeader, len: usize, src: &[u8]) -> Self {
+        if len == 0 || src.is_empty() {
+            return Self::new_empty(header);
+        }
+        let es = packed_elem_size(header.aux);
+        let bytes = len * es;
+        debug_assert_eq!(bytes, src.len());
+        let layout = Layout::from_size_align(bytes, 8).unwrap_or_else(|_| std::process::abort());
+        // SAFETY: `bytes > 0` and 8-byte alignment is valid.
+        let ptr = unsafe { std::alloc::alloc(layout) };
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        // SAFETY: `ptr` has `bytes` valid writable bytes; `src` has `bytes` readable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), ptr, bytes) };
+        Self {
+            header,
+            ptr,
+            len,
+            cap: len,
+        }
+    }
+
+    #[inline]
+    pub fn byte_slice(&self) -> &[u8] {
+        let bytes = self.len * self.elem_size();
+        if bytes == 0 || self.ptr.is_null() {
+            &[]
+        } else {
+            // SAFETY: `ptr` holds `len * elem_size()` initialized bytes.
+            unsafe { std::slice::from_raw_parts(self.ptr, bytes) }
+        }
+    }
+
+    fn reserve_one(&mut self) {
+        if self.len < self.cap {
+            return;
+        }
+        let es = self.elem_size();
+        let new_cap = if self.cap == 0 {
+            4
+        } else {
+            self.cap
+                .checked_mul(2)
+                .unwrap_or_else(|| std::process::abort())
+        };
+        let new_bytes = new_cap
+            .checked_mul(es)
+            .unwrap_or_else(|| std::process::abort());
+        let new_layout =
+            Layout::from_size_align(new_bytes, 8).unwrap_or_else(|_| std::process::abort());
+        let new_ptr = if self.cap == 0 || self.ptr.is_null() {
+            // SAFETY: `new_bytes > 0`.
+            unsafe { std::alloc::alloc(new_layout) }
+        } else {
+            let old_layout =
+                Layout::from_size_align(self.cap * es, 8).unwrap_or_else(|_| std::process::abort());
+            // SAFETY: `ptr` was allocated with `old_layout`.
+            unsafe { std::alloc::realloc(self.ptr, old_layout, new_bytes) }
+        };
+        if new_ptr.is_null() {
+            std::alloc::handle_alloc_error(new_layout);
+        }
+        self.ptr = new_ptr;
+        self.cap = new_cap;
+    }
+
+    pub(crate) fn drop_backing(&mut self) {
+        if self.cap > 0 && !self.ptr.is_null() && (self.header.flags & FLAG_NON_GC) == 0 {
+            let layout = Layout::from_size_align(self.cap * self.elem_size(), 8)
+                .unwrap_or_else(|_| std::process::abort());
+            // SAFETY: `ptr` was allocated with `layout`.
+            unsafe { std::alloc::dealloc(self.ptr, layout) };
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+            self.cap = 0;
+        }
+    }
+
+    #[inline]
+    pub fn get_i128(&self, idx: usize) -> Option<i128> {
+        if idx >= self.len || self.ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `idx < self.len`, `ptr` is 8-byte aligned and sized for `len` elements.
+        unsafe {
+            Some(match self.header.aux {
+                PACKED_U8 => i128::from(self.ptr.add(idx).read()),
+                PACKED_I8 => i128::from(self.ptr.add(idx).read() as i8),
+                PACKED_U16 => i128::from(self.ptr.cast::<u16>().add(idx).read()),
+                PACKED_I16 => i128::from(self.ptr.cast::<i16>().add(idx).read()),
+                PACKED_U32 => i128::from(self.ptr.cast::<u32>().add(idx).read()),
+                PACKED_I32 => i128::from(self.ptr.cast::<i32>().add(idx).read()),
+                PACKED_I64 => i128::from(self.ptr.cast::<i64>().add(idx).read()),
+                _ => i128::from(self.ptr.cast::<u64>().add(idx).read()),
+            })
+        }
+    }
+
+    #[inline]
+    pub fn get_raw64(&self, idx: usize) -> Option<u64> {
+        if idx >= self.len || self.ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `idx < self.len`, `ptr` is 8-byte aligned.
+        unsafe {
+            Some(match self.header.aux {
+                PACKED_U8 => u64::from(self.ptr.add(idx).read()),
+                PACKED_I8 => (self.ptr.add(idx).read() as i8) as i64 as u64,
+                PACKED_U16 => u64::from(self.ptr.cast::<u16>().add(idx).read()),
+                PACKED_I16 => i64::from(self.ptr.cast::<i16>().add(idx).read()) as u64,
+                PACKED_U32 => u64::from(self.ptr.cast::<u32>().add(idx).read()),
+                PACKED_I32 => i64::from(self.ptr.cast::<i32>().add(idx).read()) as u64,
+                _ => self.ptr.cast::<u64>().add(idx).read(),
+            })
+        }
+    }
+
+    #[inline]
+    pub fn set_i128(&mut self, idx: usize, v: i128) -> bool {
+        if idx >= self.len || self.ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `idx < self.len`, `ptr` is 8-byte aligned.
+        unsafe {
+            match self.header.aux {
+                PACKED_U8 => self.ptr.add(idx).write(v as u8),
+                PACKED_I8 => self.ptr.add(idx).write((v as i8) as u8),
+                PACKED_U16 => self.ptr.cast::<u16>().add(idx).write(v as u16),
+                PACKED_I16 => self.ptr.cast::<i16>().add(idx).write(v as i16),
+                PACKED_U32 => self.ptr.cast::<u32>().add(idx).write(v as u32),
+                PACKED_I32 => self.ptr.cast::<i32>().add(idx).write(v as i32),
+                PACKED_I64 => self.ptr.cast::<i64>().add(idx).write(v as i64),
+                _ => self.ptr.cast::<u64>().add(idx).write(v as u64),
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub fn set_raw64(&mut self, idx: usize, v: u64) -> bool {
+        if idx >= self.len || self.ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `idx < self.len`, `ptr` is 8-byte aligned.
+        unsafe {
+            match self.header.aux {
+                PACKED_U8 | PACKED_I8 => self.ptr.add(idx).write(v as u8),
+                PACKED_U16 | PACKED_I16 => self.ptr.cast::<u16>().add(idx).write(v as u16),
+                PACKED_U32 | PACKED_I32 => self.ptr.cast::<u32>().add(idx).write(v as u32),
+                _ => self.ptr.cast::<u64>().add(idx).write(v),
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub fn push_i128(&mut self, v: i128) {
+        self.reserve_one();
+        let idx = self.len;
+        self.len += 1;
+        let _ = self.set_i128(idx, v);
+    }
+
+    #[inline]
+    pub fn push_raw64(&mut self, v: u64) {
+        self.reserve_one();
+        let idx = self.len;
+        self.len += 1;
+        let _ = self.set_raw64(idx, v);
+    }
+
+    #[inline]
+    pub fn pop_i128(&mut self) -> Option<i128> {
+        if self.len == 0 {
+            return None;
+        }
+        let v = self.get_i128(self.len - 1);
+        self.len -= 1;
+        v
+    }
+
+    pub fn swap(&mut self, i: usize, j: usize) {
+        if i >= self.len || j >= self.len || i == j {
+            return;
+        }
+        let Some(a) = self.get_i128(i) else {
+            return;
+        };
+        let Some(b) = self.get_i128(j) else {
+            return;
+        };
+        let _ = self.set_i128(i, b);
+        let _ = self.set_i128(j, a);
+    }
+
+    pub fn reverse(&mut self) {
+        if self.len <= 1 || self.ptr.is_null() {
+            return;
+        }
+        // SAFETY: `ptr` is 8-byte aligned with `len` valid elements.
+        unsafe {
+            match self.header.aux {
+                PACKED_U8 | PACKED_I8 => {
+                    std::slice::from_raw_parts_mut(self.ptr, self.len).reverse();
+                }
+                PACKED_U16 | PACKED_I16 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<u16>(), self.len).reverse();
+                }
+                PACKED_U32 | PACKED_I32 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<u32>(), self.len).reverse();
+                }
+                _ => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<u64>(), self.len).reverse();
+                }
+            }
+        }
+    }
+
+    pub fn sort(&mut self) {
+        if self.len <= 1 || self.ptr.is_null() {
+            return;
+        }
+        // SAFETY: `ptr` is 8-byte aligned with `len` valid elements.
+        unsafe {
+            match self.header.aux {
+                PACKED_U8 => std::slice::from_raw_parts_mut(self.ptr, self.len).sort_unstable(),
+                PACKED_I8 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<i8>(), self.len).sort_unstable();
+                }
+                PACKED_U16 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<u16>(), self.len)
+                        .sort_unstable();
+                }
+                PACKED_I16 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<i16>(), self.len)
+                        .sort_unstable();
+                }
+                PACKED_U32 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<u32>(), self.len)
+                        .sort_unstable();
+                }
+                PACKED_I32 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<i32>(), self.len)
+                        .sort_unstable();
+                }
+                PACKED_I64 => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<i64>(), self.len)
+                        .sort_unstable();
+                }
+                _ => {
+                    std::slice::from_raw_parts_mut(self.ptr.cast::<u64>(), self.len)
+                        .sort_unstable();
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn slice_bytes(&self, start: usize, end: usize) -> Option<&[u8]> {
+        if start > end || end > self.len {
+            return None;
+        }
+        let es = self.elem_size();
+        self.byte_slice().get(start * es..end * es)
+    }
+}
 
 #[allow(
     unsafe_code,
@@ -314,9 +628,10 @@ pub enum Object {
     Bytes(std::borrow::Cow<'static, [u8]>),
     Array(Vec<Value>),
     FloatArray(Vec<f64>),
-    Raw64Array {
+    PackedArray {
         kind: u32,
-        values: Vec<u64>,
+        len: usize,
+        bytes: Vec<u8>,
     },
     Tuple(Vec<Value>),
     Record {
@@ -356,10 +671,7 @@ pub enum ObjRef<'a> {
     Bytes(&'a [u8]),
     Array(&'a [Value]),
     FloatArray(&'a [f64]),
-    Raw64Array {
-        kind: u32,
-        items: &'a [u64],
-    },
+    PackedArray(&'a GcPackedArray),
     Tuple(&'a [Value]),
     Record {
         shape: u32,
@@ -394,28 +706,14 @@ pub enum ObjRef<'a> {
 pub(crate) enum ObjMut<'a> {
     Array(&'a mut GcArray),
     FloatArray(&'a mut GcFloatArray),
-    Raw64Array {
-        kind: u32,
-        vec: &'a mut GcRaw64Array,
-    },
+    PackedArray(&'a mut GcPackedArray),
     Tuple(&'a mut [Value]),
-    Record {
-        fields: &'a mut [Value],
-    },
+    Record { fields: &'a mut [Value] },
     Map(&'a mut RtMap),
-    Tag1 {
-        payload: &'a mut Value,
-    },
-    Tag2 {
-        a: &'a mut Value,
-        b: &'a mut Value,
-    },
-    TagN {
-        values: &'a mut [Value],
-    },
-    Draft {
-        copy: &'a mut Option<Value>,
-    },
+    Tag1 { payload: &'a mut Value },
+    Tag2 { a: &'a mut Value, b: &'a mut Value },
+    TagN { values: &'a mut [Value] },
+    Draft { copy: &'a mut Option<Value> },
     Immutable,
 }
 

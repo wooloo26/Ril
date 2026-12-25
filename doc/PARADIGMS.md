@@ -266,9 +266,11 @@ sub Kernel {
             if moved.x > 20 {
                 Bail::fail(1)
             }
-            let n = Sys::Fmt::write_u32(mut buf, moved.x)
-            if n > 0 {
-                let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref buf, 0, n)
+            match Sys::Fmt::write_u32(mut buf, moved.x) {
+                Ok(n) -> {
+                    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref buf, 0, n)
+                }
+                Err(_) -> ()
             }
             0
         }

@@ -86,6 +86,9 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Ffi", "Error", FfiError, None),
         ptype("Ffi", "Fault", FfiFault, None),
         ptype("Ffi", "Async", FfiAsync, None),
+        ptype("Sys::Layout", "C", SysLayoutC, None),
+        ptype("Sys::Layout", "Align", SysLayoutAlign, None),
+        ptype("Sys::Layout", "Packed", SysLayoutPacked, None),
     ]
 };
 
@@ -653,6 +656,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Meta", "is_flat", Static, None, Some(ReflectIsFlat)),
         prim("Meta", "size_of", Static, None, Some(ReflectSizeOf)),
         prim("Meta", "align_of", Static, None, Some(ReflectAlignOf)),
+        prim("Meta", "offset_of", Static, None, Some(ReflectOffsetOf)),
         prim("Meta", "type_attrs", Static, None, Some(ReflectTypeAttrs)),
         prim("Meta", "field_attrs", Static, None, Some(ReflectFieldAttrs)),
         prim("Meta", "sum_attrs", Static, None, Some(ReflectSumAttrs)),
@@ -696,13 +700,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buf",
-            "raw_alloc_f64",
-            Runtime,
-            Some("lrt_sys_buf_alloc_f64"),
-            Some(SysBufAllocF64),
-        ),
-        prim(
-            "Sys::Buf",
             "raw_from_handle",
             Runtime,
             None,
@@ -731,31 +728,10 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buf",
-            "raw_get_f64",
-            Runtime,
-            Some("lrt_sys_buf_get_f64"),
-            Some(SysBufGetF64),
-        ),
-        prim(
-            "Sys::Buf",
-            "raw_set_f64",
-            Runtime,
-            Some("lrt_sys_buf_set_f64"),
-            Some(SysBufSetF64),
-        ),
-        prim(
-            "Sys::Buf",
             "raw_fill",
             Runtime,
             Some("lrt_sys_buf_fill"),
             Some(SysBufFill),
-        ),
-        prim(
-            "Sys::Buf",
-            "raw_fill_f64",
-            Runtime,
-            Some("lrt_sys_buf_fill_f64"),
-            Some(SysBufFillF64),
         ),
         prim(
             "Sys::Buf",
@@ -784,13 +760,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some("lrt_sys_buf_resize"),
             Some(SysBufResize),
-        ),
-        prim(
-            "Sys::Buf",
-            "raw_resize_f64",
-            Runtime,
-            Some("lrt_sys_buf_resize_f64"),
-            Some(SysBufResizeF64),
         ),
         prim(
             "Sys::Arena",
@@ -830,24 +799,17 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Sys::Arena", "scope", Runtime, None, Some(SysArenaScope)),
         prim(
             "Sys::Io",
-            "raw_write_buf",
+            "raw_write_bytes",
             Runtime,
             Some("lrt_sys_write_buf"),
             Some(SysWriteBuf),
         ),
         prim(
             "Sys::Io",
-            "raw_read_buf",
+            "raw_read_bytes",
             Runtime,
             Some("lrt_sys_read_buf"),
             Some(SysReadBuf),
-        ),
-        prim(
-            "Sys::Io",
-            "raw_write_byte",
-            Runtime,
-            Some("lrt_sys_write_byte"),
-            Some(SysWriteByte),
         ),
         prim(
             "Sys::Io",
@@ -1287,6 +1249,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Endian") => Some("Sys::Endian"),
         ("Sys", "Fmt") => Some("Sys::Fmt"),
         ("Sys", "Io") => Some("Sys::Io"),
+        ("Sys", "Layout") => Some("Sys::Layout"),
         _ => None,
     }
 }

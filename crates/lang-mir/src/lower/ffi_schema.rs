@@ -481,7 +481,7 @@ impl Lowering<'_> {
                 let shape_id = self.intern_record_shape(shape_fields);
                 let mut ffi_fields = Vec::with_capacity(fields.len());
                 let mut acyclic = true;
-                for (name, member) in fields {
+                for (slot_idx, (name, member)) in fields.iter().enumerate() {
                     let slot_var = member.mode.variable;
                     let mode = ffi_mode(member.mode.mode);
                     if slot_var || mode != FfiMode::Plain {
@@ -489,6 +489,7 @@ impl Lowering<'_> {
                     }
                     ffi_fields.push(FfiField {
                         name: name.clone(),
+                        ril_slot: slot_idx,
                         slot_var,
                         mode,
                         schema: self.lower_ffi_schema(&member.ty, false, active),
@@ -500,6 +501,8 @@ impl Lowering<'_> {
                     fields: ffi_fields,
                     acyclic,
                     sealed: false,
+                    min_align: None,
+                    packed: false,
                 }
             }
             Ty::Callable(sig) => {
@@ -618,15 +621,36 @@ impl Lowering<'_> {
                                         .field_visibilities
                                         .get(&def_id)
                                         .is_some_and(|m| m.values().any(|v| v.is_sealed()));
+                                let layout_attrs = self.typed.layout_attrs(def_id);
                                 let mut inner = self.lower_ffi_schema(&layout, false, active);
                                 if let FfiSchema::Record {
                                     name: rec_name,
+                                    fields,
                                     sealed,
+                                    min_align,
+                                    packed,
                                     ..
                                 } = &mut inner
                                 {
                                     *rec_name = Some(name);
                                     *sealed = is_sealed;
+                                    *min_align = layout_attrs.min_align;
+                                    *packed = layout_attrs.is_packed;
+                                    if layout_attrs.is_c
+                                        && let Some(order) = self.typed.adt_decl_field_order(def_id)
+                                        && order.len() == fields.len()
+                                    {
+                                        let mut reordered = Vec::with_capacity(fields.len());
+                                        for fname in &order {
+                                            if let Some(pos) =
+                                                fields.iter().position(|f| &f.name == fname)
+                                            {
+                                                reordered.push(fields.remove(pos));
+                                            }
+                                        }
+                                        reordered.append(fields);
+                                        *fields = reordered;
+                                    }
                                 }
                                 inner
                             }

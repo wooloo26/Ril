@@ -21,7 +21,7 @@ const fn fits_machine_int64(lo: i128, hi: i128) -> bool {
 }
 
 /// Maximum compile-time element count eligible for stack-slot array allocation (`[N]T`).
-pub const MAX_STACK_ARRAY_LEN: usize = 512;
+pub const MAX_STACK_ARRAY_LEN: usize = 8192;
 
 /// Non-escaping, fixed-length compile-time scalar arrays eligible for pure stack-slot allocation
 /// (`Instruction::StackArrayInit` — zero GC, zero `malloc`, zero `free`).

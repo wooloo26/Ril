@@ -612,37 +612,25 @@ impl Builder<'_, '_> {
                     crate::StackArrayElem::F64 => {
                         self.runtime(RuntimeOp::ArenaF64ArrayNew, Vec::new())
                     }
-                    crate::StackArrayElem::U64 => {
-                        let k = self.instruction(Instruction::RawU64(u64::from(
-                            lang_abi::heap::PACKED_U64,
-                        )));
-                        self.runtime(RuntimeOp::ArenaRaw64ArrayNew, vec![k])
-                    }
-                    crate::StackArrayElem::I64 => {
-                        let k = self.instruction(Instruction::RawU64(u64::from(
-                            lang_abi::heap::PACKED_I64,
-                        )));
-                        self.runtime(RuntimeOp::ArenaRaw64ArrayNew, vec![k])
-                    }
                     crate::StackArrayElem::Value => {
                         self.runtime(RuntimeOp::ArenaArrayNew, Vec::new())
+                    }
+                    other => {
+                        let k = self.instruction(Instruction::RawU64(u64::from(
+                            other.packed_kind().unwrap_or(lang_abi::heap::PACKED_U64),
+                        )));
+                        self.runtime(RuntimeOp::ArenaRaw64ArrayNew, vec![k])
                     }
                 }),
                 ArrayAllocKind::Gc => Some(match elem {
                     crate::StackArrayElem::F64 => self.runtime(RuntimeOp::F64ArrayNew, Vec::new()),
-                    crate::StackArrayElem::U64 => {
-                        let k = self.instruction(Instruction::RawU64(u64::from(
-                            lang_abi::heap::PACKED_U64,
-                        )));
-                        self.runtime(RuntimeOp::Raw64ArrayNew, vec![k])
-                    }
-                    crate::StackArrayElem::I64 => {
-                        let k = self.instruction(Instruction::RawU64(u64::from(
-                            lang_abi::heap::PACKED_I64,
-                        )));
-                        self.runtime(RuntimeOp::Raw64ArrayNew, vec![k])
-                    }
                     crate::StackArrayElem::Value => self.runtime(RuntimeOp::ArrayNew, Vec::new()),
+                    other => {
+                        let k = self.instruction(Instruction::RawU64(u64::from(
+                            other.packed_kind().unwrap_or(lang_abi::heap::PACKED_U64),
+                        )));
+                        self.runtime(RuntimeOp::Raw64ArrayNew, vec![k])
+                    }
                 }),
             },
             InLoopKind::Map { .. } => Some(self.runtime(RuntimeOp::MapNew, Vec::new())),
@@ -810,7 +798,7 @@ impl Builder<'_, '_> {
                                     vec![out, slot_idx, raw],
                                 );
                             }
-                            crate::StackArrayElem::Value => {
+                            _ => {
                                 self.runtime(
                                     RuntimeOp::ArraySetProved,
                                     vec![out, slot_idx, val_reg],
@@ -831,7 +819,7 @@ impl Builder<'_, '_> {
                                 let raw = self.instruction(Instruction::UnboxI64(val_reg));
                                 self.runtime(RuntimeOp::Raw64ArrayPush, vec![out, raw]);
                             }
-                            crate::StackArrayElem::Value => {
+                            _ => {
                                 self.runtime(RuntimeOp::Append, vec![out, val_reg]);
                             }
                         }

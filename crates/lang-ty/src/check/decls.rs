@@ -968,6 +968,9 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Type(decl) => {
+                if let Some(id) = self.resolve(decl.name.span) {
+                    let _ = self.adt_layout_attrs(id);
+                }
                 let mut local = env.clone();
                 self.validate_defaults(&local, &decl.generics);
                 self.generic_env(&mut local, &decl.generics);
@@ -2223,13 +2226,28 @@ impl Checker<'_> {
     ) {
         let mut seen_unique: HashSet<DefinitionId> = HashSet::new();
         for &attribute in attrs {
-            let Some((ty, _)) = self.metadata(env, attribute) else {
+            let Some((ty, val)) = self.metadata(env, attribute) else {
                 continue;
             };
             let attr_span = self.ast(env.ctx.file).expr(attribute).span;
             let Ty::Adt(attr_adt) = self.normalize(&ty) else {
                 continue;
             };
+            if self.hir.std_type(attr_adt.definition) == Some(lang_hir::StdType::SysLayoutAlign) {
+                let valid = matches!(
+                    &val,
+                    Value::Int(n)
+                        if num_traits::ToPrimitive::to_u64(n)
+                            .is_some_and(|a| a.is_power_of_two() && a <= 4096)
+                );
+                if !valid {
+                    self.error(
+                        Code::E0708,
+                        attr_span,
+                        "Sys::Layout::Align requires a power-of-two alignment between 1 and 4096",
+                    );
+                }
+            }
             let attr_def = self.hir.definition(attr_adt.definition);
             let Some(attr_stmt_id) = attr_def.stmt else {
                 continue;

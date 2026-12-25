@@ -49,8 +49,6 @@ const KIND_RECORD: i64 = lang_abi::heap::KIND_RECORD as i64;
 const KIND_ARRAY: i64 = lang_abi::heap::KIND_ARRAY as i64;
 const KIND_FLOAT_ARRAY: i64 = lang_abi::heap::KIND_FLOAT_ARRAY as i64;
 const KIND_PACKED_ARRAY: i64 = lang_abi::heap::KIND_PACKED_ARRAY as i64;
-const PACKED_U64: i64 = lang_abi::heap::PACKED_U64 as i64;
-const PACKED_I64: i64 = lang_abi::heap::PACKED_I64 as i64;
 const SMALL_INT_MAX: i64 = lang_abi::value::SMALL_INT_MAX;
 
 impl<M: Module> MirToClifTranslator<'_, M> {
@@ -212,8 +210,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     }
                     Instruction::StackArrayInit { count, elem } => {
                         const RAW_VEC_HDR_BYTES: usize = 40;
-                        let data_slots = (*count).max(1);
-                        let bytes = u32::try_from(RAW_VEC_HDR_BYTES + data_slots * 8)
+                        let raw_data_bytes = (*count).max(1) * elem.elem_bytes();
+                        let aligned_data_bytes = (raw_data_bytes + 7) & !7;
+                        let bytes = u32::try_from(RAW_VEC_HDR_BYTES + aligned_data_bytes)
                             .map_err(diagnostic)?;
                         let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
                             ir::StackSlotKind::ExplicitSlot,
@@ -229,8 +228,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let (kind_byte, aux_word) = match elem {
                             StackArrayElem::Value => (KIND_ARRAY, 0i64),
                             StackArrayElem::F64 => (KIND_FLOAT_ARRAY, 0i64),
-                            StackArrayElem::U64 => (KIND_PACKED_ARRAY, PACKED_U64),
-                            StackArrayElem::I64 => (KIND_PACKED_ARRAY, PACKED_I64),
+                            other => (
+                                KIND_PACKED_ARRAY,
+                                i64::from(
+                                    other.packed_kind().unwrap_or(lang_abi::heap::PACKED_U64),
+                                ),
+                            ),
                         };
                         let meta_word = (kind_byte & 0xFF)
                             | ((i64::from(lang_abi::heap::FLAG_NON_GC) & 0xFF) << 8)
@@ -430,9 +433,27 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let bits = builder
                             .ins()
                             .bitcast(types::I64, ir::MemFlagsData::new(), v);
-                        let boxed = self.handle(&mut builder, "lrt_f64_literal", &[rt, bits])?;
-                        registers.insert(*result, boxed);
-                        store_root(&mut builder, root_frame, &root_layout, *result, boxed);
+                        if self.use_nogc || function.is_nogc {
+                            let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
+                                ir::StackSlotKind::ExplicitSlot,
+                                24,
+                                3,
+                            ));
+                            let addr = builder.ins().stack_addr(types::I64, slot, 0);
+                            let zero64 = builder.ins().iconst(types::I64, 0);
+                            let hdr_meta =
+                                (KIND_F64 as u64) | ((lang_abi::heap::FLAG_NON_GC as u64) << 8);
+                            let meta_val = builder.ins().iconst(types::I64, hdr_meta as i64);
+                            builder.ins().stack_store(types::I64, zero64, slot, 0);
+                            builder.ins().stack_store(types::I64, meta_val, slot, 8);
+                            builder.ins().stack_store(types::I64, bits, slot, 16);
+                            registers.insert(*result, addr);
+                        } else {
+                            let boxed =
+                                self.handle(&mut builder, "lrt_f64_literal", &[rt, bits])?;
+                            registers.insert(*result, boxed);
+                            store_root(&mut builder, root_frame, &root_layout, *result, boxed);
+                        }
                     }
                     Instruction::UnboxF64(value) => {
                         let v = reg(&registers, *value)?;
@@ -1914,8 +1935,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let is_raw64 = op == RuntimeOp::Raw64ArrayGetProved;
         let val_ty = if is_f64 { types::F64 } else { types::I64 };
 
-        // Pure zero-branch fast path in nogc mode when index is statically SmallInt.
-        if self.use_nogc && key_known_small {
+        // Pure zero-branch fast path in nogc mode for F64 / Raw64 arrays when index is SmallInt.
+        if self.use_nogc && key_known_small && (is_f64 || is_raw64) {
             let idx = builder.ins().sshr_imm_s(key, 1);
             let ptr = builder
                 .ins()
@@ -1951,21 +1972,56 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             builder.ins().brif(is_small, ok_key, &[], slow_block, &[]);
             builder.switch_to_block(ok_key);
         }
-        if is_f64 || is_raw64 {
-            let expected_kind = if is_f64 {
-                KIND_FLOAT_ARRAY
-            } else {
-                KIND_PACKED_ARRAY
-            };
-            let kind =
+        let expected_kind = if is_f64 {
+            KIND_FLOAT_ARRAY
+        } else if is_raw64 {
+            KIND_PACKED_ARRAY
+        } else {
+            KIND_ARRAY
+        };
+        let kind = builder
+            .ins()
+            .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
+        let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected_kind);
+        let ok_kind = builder.create_block();
+        if !is_f64 && !is_raw64 {
+            let check_packed = builder.create_block();
+            builder.ins().brif(is_kind, ok_kind, &[], check_packed, &[]);
+            builder.switch_to_block(check_packed);
+            let is_packed = builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, kind, KIND_PACKED_ARRAY);
+            let check_u8 = builder.create_block();
+            builder
+                .ins()
+                .brif(is_packed, check_u8, &[], slow_block, &[]);
+            builder.switch_to_block(check_u8);
+            let aux = builder
+                .ins()
+                .load(types::I32, ir::MemFlagsData::trusted(), arr, HDR_AUX_OFF);
+            let is_u8 =
                 builder
                     .ins()
-                    .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
-            let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected_kind);
-            let ok_kind = builder.create_block();
+                    .icmp_imm_s(IntCC::Equal, aux, i64::from(lang_abi::heap::PACKED_U8));
+            let fast_u8 = builder.create_block();
+            builder.ins().brif(is_u8, fast_u8, &[], slow_block, &[]);
+            builder.switch_to_block(fast_u8);
+            let idx = builder.ins().sshr_imm_s(key, 1);
+            let ptr = builder
+                .ins()
+                .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+            let elem_addr = builder.ins().iadd(ptr, idx);
+            let byte = builder
+                .ins()
+                .load(types::I8, ir::MemFlagsData::trusted(), elem_addr, 0);
+            let ext = builder.ins().uextend(types::I64, byte);
+            let sh = builder.ins().ishl_imm_s(ext, 1);
+            let tagged = builder.ins().bor_imm_s(sh, 1);
+            builder.ins().jump(merge_block, &[BlockArg::Value(tagged)]);
+        } else {
             builder.ins().brif(is_kind, ok_kind, &[], slow_block, &[]);
-            builder.switch_to_block(ok_kind);
         }
+        builder.switch_to_block(ok_kind);
 
         let idx = builder.ins().sshr_imm_s(key, 1);
         let ptr = builder
@@ -2010,8 +2066,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let is_raw64 = op == RuntimeOp::Raw64ArraySetProved;
         let is_raw = is_f64 || is_raw64;
 
-        // Pure zero-branch fast path in nogc mode when index is statically SmallInt.
-        if self.use_nogc && key_known_small {
+        // Pure zero-branch fast path in nogc mode for F64 / Raw64 arrays when index is SmallInt.
+        if self.use_nogc && key_known_small && is_raw {
             let idx = builder.ins().sshr_imm_s(key, 1);
             let ptr = builder
                 .ins()
@@ -2047,21 +2103,55 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             builder.ins().brif(is_small, ok_key, &[], slow_block, &[]);
             builder.switch_to_block(ok_key);
         }
-        if is_raw {
-            let expected_kind = if is_f64 {
-                KIND_FLOAT_ARRAY
-            } else {
-                KIND_PACKED_ARRAY
-            };
-            let kind =
+        let expected_kind = if is_f64 {
+            KIND_FLOAT_ARRAY
+        } else if is_raw64 {
+            KIND_PACKED_ARRAY
+        } else {
+            KIND_ARRAY
+        };
+        let kind = builder
+            .ins()
+            .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
+        let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected_kind);
+        let ok_kind = builder.create_block();
+        if !is_raw {
+            let check_packed = builder.create_block();
+            builder.ins().brif(is_kind, ok_kind, &[], check_packed, &[]);
+            builder.switch_to_block(check_packed);
+            let is_packed = builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, kind, KIND_PACKED_ARRAY);
+            let check_u8 = builder.create_block();
+            builder
+                .ins()
+                .brif(is_packed, check_u8, &[], slow_block, &[]);
+            builder.switch_to_block(check_u8);
+            let aux = builder
+                .ins()
+                .load(types::I32, ir::MemFlagsData::trusted(), arr, HDR_AUX_OFF);
+            let is_u8 =
                 builder
                     .ins()
-                    .load(types::I8, ir::MemFlagsData::trusted(), arr, HDR_KIND_OFF);
-            let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected_kind);
-            let ok_kind = builder.create_block();
+                    .icmp_imm_s(IntCC::Equal, aux, i64::from(lang_abi::heap::PACKED_U8));
+            let fast_u8 = builder.create_block();
+            builder.ins().brif(is_u8, fast_u8, &[], slow_block, &[]);
+            builder.switch_to_block(fast_u8);
+            let idx = builder.ins().sshr_imm_s(key, 1);
+            let ptr = builder
+                .ins()
+                .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+            let elem_addr = builder.ins().iadd(ptr, idx);
+            let raw_val = builder.ins().sshr_imm_s(val, 1);
+            let byte = builder.ins().ireduce(types::I8, raw_val);
+            builder
+                .ins()
+                .store(ir::MemFlagsData::trusted(), byte, elem_addr, 0);
+            builder.ins().jump(merge_block, &[]);
+        } else {
             builder.ins().brif(is_kind, ok_kind, &[], slow_block, &[]);
-            builder.switch_to_block(ok_kind);
         }
+        builder.switch_to_block(ok_kind);
 
         let idx = builder.ins().sshr_imm_s(key, 1);
         let ptr = builder

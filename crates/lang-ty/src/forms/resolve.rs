@@ -711,7 +711,10 @@ impl Checker<'_> {
                     | StdType::FfiHandle
                     | StdType::FfiError
                     | StdType::FfiFault
-                    | StdType::SysBuffer => {}
+                    | StdType::SysBuffer
+                    | StdType::SysLayoutC
+                    | StdType::SysLayoutAlign
+                    | StdType::SysLayoutPacked => {}
                     StdType::FfiAsync => {
                         self.error(
                             Code::E0306,

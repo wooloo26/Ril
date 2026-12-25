@@ -56,8 +56,13 @@ crate::__define_runtime_functions! {
     fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value {
         Value(lang_rt_nogc::sys_ffi_same_handle(a.0, b.0))
     }
-    fn lrt_sys_buf_alloc(_rt, count: Value, init: Value, elem_spec: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_alloc(count.0, init.0, elem_spec.0))
+    fn lrt_sys_buf_alloc(_rt, count: Value, init: Value, elem_size: Value, elem_kind: Value) -> Value {
+        Value(lang_rt_nogc::sys_buf_alloc(
+            count.0,
+            init.0,
+            elem_size.0,
+            elem_kind.0,
+        ))
     }
     fn lrt_sys_buf_alloc_f64(_rt, count: Value, init: f64) -> Value {
         Value(lang_rt_nogc::sys_buf_alloc_f64(count.0, init))
@@ -129,17 +134,45 @@ crate::__define_runtime_functions! {
     fn lrt_sys_arena_free(_rt, handle: Value) -> Value {
         Value(lang_rt_nogc::sys_arena_free(handle.0))
     }
-    fn lrt_sys_write_buf(_rt, fd: Value, handle: Value, off: Value, count: Value) -> Value {
-        Value(lang_rt_nogc::sys_write_buf(fd.0, handle.0, off.0, count.0))
+    fn lrt_sys_write_buf(rt, fd: Value, seq: Value, off: Value, count: Value) -> Value {
+        if (seq.0 & 1) == 0 {
+            let (Some(fd_i), Some(off_i), Some(cnt_i)) = (
+                fd.small_int(),
+                off.small_int(),
+                count.small_int(),
+            ) else {
+                return rt.gc.int_i64(-22);
+            };
+            if off_i < 0 || cnt_i < 0 {
+                return rt.gc.int_i64(-22);
+            }
+            let (uoff, ucnt) = (off_i as usize, cnt_i as usize);
+            if let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(seq) {
+                let Some(sub) = uoff
+                    .checked_add(ucnt)
+                    .and_then(|end| slice.get(uoff..end))
+                else {
+                    return rt.gc.int_i64(-22);
+                };
+                let rc = lang_rt_nogc::sys_write_raw_slice(fd_i as i32, sub);
+                return rt.gc.int_i64(rc);
+            }
+        }
+        Value(lang_rt_nogc::sys_write_buf(fd.0, seq.0, off.0, count.0))
     }
-    fn lrt_sys_read_buf(_rt, fd: Value, handle: Value, off: Value, count: Value) -> Value {
-        Value(lang_rt_nogc::sys_read_buf(fd.0, handle.0, off.0, count.0))
+    fn lrt_sys_read_buf(_rt, fd: Value, seq: Value, off: Value, count: Value) -> Value {
+        Value(lang_rt_nogc::sys_read_buf(fd.0, seq.0, off.0, count.0))
     }
-    fn lrt_sys_write_byte(_rt, fd: Value, byte: Value) -> Value {
-        Value(lang_rt_nogc::sys_write_byte(fd.0, byte.0))
-    }
-    fn lrt_sys_fd_open(_rt, path_handle: Value, flags: Value, mode: Value) -> Value {
-        Value(lang_rt_nogc::sys_fd_open(path_handle.0, flags.0, mode.0))
+    fn lrt_sys_fd_open(rt, path: Value, flags: Value, mode: Value) -> Value {
+        if (path.0 & 1) == 0
+            && let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(path)
+        {
+            let (Some(fl), Some(mo)) = (flags.small_int(), mode.small_int()) else {
+                return rt.gc.int_i64(-22);
+            };
+            return rt.gc.int_i64(lang_rt_nogc::sys_fd_open_raw_slice(slice, fl, mo));
+        }
+        Value(lang_rt_nogc::sys_fd_open(path.0, flags.0, mode.0))
     }
     fn lrt_sys_fd_close(_rt, fd: Value) -> Value {
         Value(lang_rt_nogc::sys_fd_close(fd.0))

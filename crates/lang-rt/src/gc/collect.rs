@@ -2,7 +2,7 @@ use std::alloc::dealloc;
 
 use super::{
     BoxedObj, FLAG_IMMIX, FLAG_MARK_MASK, FLAG_NON_GC, FLAG_REMEMBERED, FLAG_YOUNG, FieldKind,
-    GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray, GcHeader, GcRaw64Array, GcRecordHeader,
+    GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray, GcHeader, GcPackedArray, GcRecordHeader,
     GcRuntime, GcSeqHeader, GcTag1, GcTag2, ImmixBlockHeader, KIND_ARRAY, KIND_BOXED, KIND_CLOSURE,
     KIND_F64, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
     KIND_TUPLE, LINE_SIZE, LINES_PER_BLOCK, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, RecordShape,
@@ -173,9 +173,9 @@ impl GcRuntime {
                 std::mem::size_of::<GcFloatArray>() + cap * std::mem::size_of::<f64>()
             }
             KIND_PACKED_ARRAY => {
-                // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `hdr` points to `GcRaw64Array`.
-                let cap = unsafe { std::ptr::read(&raw const (*hdr.cast::<GcRaw64Array>()).cap) };
-                std::mem::size_of::<GcRaw64Array>() + cap * std::mem::size_of::<u64>()
+                // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `hdr` points to `GcPackedArray`.
+                let arr = unsafe { &*hdr.cast::<GcPackedArray>() };
+                std::mem::size_of::<GcPackedArray>() + arr.cap() * arr.elem_size()
             }
             KIND_BOXED => {
                 // SAFETY: `kind == KIND_BOXED` guarantees `hdr` points to `GcBoxed`.
@@ -308,8 +308,8 @@ impl GcRuntime {
                 boxed.drop_backing();
             }
             KIND_PACKED_ARRAY => {
-                // SAFETY: allocated with `Box::into_raw(Box::new(GcRaw64Array { .. }))`.
-                let mut boxed = unsafe { Box::from_raw(hdr.cast::<GcRaw64Array>()) };
+                // SAFETY: allocated with `Box::into_raw(Box::new(GcPackedArray { .. }))`.
+                let mut boxed = unsafe { Box::from_raw(hdr.cast::<GcPackedArray>()) };
                 boxed.drop_backing();
             }
             KIND_BOXED => {

@@ -227,22 +227,13 @@ impl<'a> Collector<'a> {
                 }
             }
         } else {
-            let is_c = self.program.hir.target.is_c();
             for (def_id, span, name) in pub_fns {
                 for &(behavior, phrase) in &behaviors {
                     let atom = behavior.as_str();
-                    let target = if behavior == lang_syntax::syntax::ForbiddenBehavior::Gc
-                        && is_c
-                        && self.is_c_lib_flat_composite_return(def_id)
-                    {
-                        super::ForbidTarget::OwnerAllowArena(Owner::Fn(def_id))
-                    } else {
-                        super::ForbidTarget::Owner(Owner::Fn(def_id))
-                    };
                     self.forbid_checks.push(super::ForbidCheck {
                         span,
                         behavior,
-                        target,
+                        target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
                         message: format!(
                             "public function `{name}` {phrase} in a `no = [\"{atom}\"]` library package"
                         ),
@@ -251,13 +242,6 @@ impl<'a> Collector<'a> {
                 }
             }
         }
-    }
-
-    fn is_c_lib_flat_composite_return(&self, def_id: DefinitionId) -> bool {
-        self.program.callables.get(&def_id).is_some_and(|call| {
-            self.program.is_flat_nogc_layout(&call.result) == Some(true)
-                && !self.program.is_immediate_nogc_scalar(&call.result)
-        })
     }
 
     fn collect_package_entry_fns(
@@ -1833,12 +1817,22 @@ impl<'a> Collector<'a> {
             } => {
                 self.walk_expr(ctx, *iterable, all_fns);
                 self.walk_expr(ctx, *value, all_fns);
-                self.seed_gc(
-                    ctx,
-                    span,
-                    WitnessCause::GcAlloc,
-                    "mapped composite allocates on the GC heap",
-                );
+                let ty = self.program.types.get(&span);
+                let val_span = self.ast(ctx.file).expr(*value).span;
+                let val_ty = self.program.types.get(&val_span);
+                let is_flat_mapped = ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
+                    || val_ty.is_some_and(|vt| {
+                        self.program.is_immediate_nogc_scalar(vt)
+                            || self.program.flat_sret_bytes(vt).is_some()
+                    });
+                if !is_flat_mapped {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        "mapped composite allocates on the GC heap",
+                    );
+                }
             }
         }
     }
@@ -2280,6 +2274,7 @@ impl<'a> Collector<'a> {
                 | ReflectIsFlat
                 | ReflectSizeOf
                 | ReflectAlignOf
+                | ReflectOffsetOf
                 | PlatformTargetOs
                 | PlatformTargetArch
                 | PlatformTargetName
@@ -2288,20 +2283,15 @@ impl<'a> Collector<'a> {
                 | SumCases
                 | MetaDispatch
                 | SysBufAlloc
-                | SysBufAllocF64
                 | SysBufWrap
                 | SysBufFree
                 | SysBufGet
                 | SysBufSet
-                | SysBufGetF64
-                | SysBufSetF64
                 | SysBufFill
-                | SysBufFillF64
                 | SysBufCopyFrom
                 | SysBufCopyWithin
                 | SysBufEqual
                 | SysBufResize
-                | SysBufResizeF64
                 | SysArenaNew
                 | SysArenaReset
                 | SysArenaUsed
@@ -2310,7 +2300,6 @@ impl<'a> Collector<'a> {
                 | SysArenaScope
                 | SysWriteBuf
                 | SysReadBuf
-                | SysWriteByte
                 | SysFdOpen
                 | SysFdClose
                 | SysFdPoll

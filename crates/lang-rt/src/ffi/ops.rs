@@ -217,7 +217,7 @@ crate::__define_runtime_functions! {
             Some(ObjRef::Bytes(bytes)) => bytes.len(),
             Some(ObjRef::Array(items) | ObjRef::Tuple(items)) => items.len(),
             Some(ObjRef::FloatArray(items)) => items.len(),
-            Some(ObjRef::Raw64Array { items, .. }) => items.len(),
+            Some(ObjRef::PackedArray(arr)) => arr.len(),
             Some(ObjRef::Map(map)) => map.len(),
             _ => { rt.raise("len requires a collection, bytes, or str"); return Value::UNIT; }
         };
@@ -469,15 +469,27 @@ crate::__define_runtime_functions! {
     }
     fn lrt_str_from_scalars(rt, values: Value) -> Value {
         let values = rt.gc.draft_read(values).unwrap_or(values);
-        let Some(ObjRef::Array(items)) = rt.gc.object(values) else {
-            return rt.checked(Err("String::from_scalars requires an array"));
-        };
-        let mut out = String::with_capacity(items.len());
-        for &item in items {
-            let Some(ch) = rt.gc.integer(item).and_then(|v| v.to_u32()).and_then(char::from_u32) else {
-                return Value::NONE;
-            };
-            out.push(ch);
+        let mut out = String::new();
+        match rt.gc.object(values) {
+            Some(ObjRef::Array(items)) => {
+                out.reserve(items.len());
+                for &item in items {
+                    let Some(ch) = rt.gc.integer(item).and_then(|v| v.to_u32()).and_then(char::from_u32) else {
+                        return Value::NONE;
+                    };
+                    out.push(ch);
+                }
+            }
+            Some(ObjRef::PackedArray(arr)) => {
+                out.reserve(arr.len());
+                for i in 0..arr.len() {
+                    let Some(ch) = arr.get_i128(i).and_then(|v| u32::try_from(v).ok()).and_then(char::from_u32) else {
+                        return Value::NONE;
+                    };
+                    out.push(ch);
+                }
+            }
+            _ => return rt.checked(Err("String::from_scalars requires an array")),
         }
         let s = rt.gc.alloc(Object::Str(RtStr::new(out)));
         text::option(&mut rt.gc, Some(s))

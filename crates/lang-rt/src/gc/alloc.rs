@@ -4,7 +4,7 @@ use num_traits::ToPrimitive as _;
 
 use super::{
     BoxedObj, FLAG_IMMIX, FLAG_YOUNG, FieldKind, GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray,
-    GcHeader, GcRaw64Array, GcRecordHeader, GcRuntime, GcSeqHeader, GcTag1, GcTag2, KIND_ARRAY,
+    GcHeader, GcPackedArray, GcRecordHeader, GcRuntime, GcSeqHeader, GcTag1, GcTag2, KIND_ARRAY,
     KIND_BOXED, KIND_CLOSURE, KIND_F64, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD,
     KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, MAX_IMMIX_OBJ_SIZE, Object, Value, record_layout,
     seq_layout,
@@ -498,13 +498,12 @@ impl GcRuntime {
         self.record_old_alloc(hdr, bytes)
     }
 
-    pub fn alloc_raw64_array(&mut self, elem_kind: u32, values: Vec<u64>) -> Value {
-        let bytes =
-            std::mem::size_of::<GcRaw64Array>() + values.capacity() * std::mem::size_of::<u64>();
+    pub fn alloc_packed_array(&mut self, elem_kind: u32, len: usize, raw_bytes: &[u8]) -> Value {
+        let bytes = std::mem::size_of::<GcPackedArray>() + raw_bytes.len();
         if self.should_collect_old(bytes) {
             self.collect_major(&[]);
         }
-        let node = Box::new(GcRaw64Array::from_vec(
+        let node = Box::new(GcPackedArray::from_bytes(
             GcHeader {
                 next: self.all_objects,
                 kind: KIND_PACKED_ARRAY,
@@ -513,10 +512,20 @@ impl GcRuntime {
                 _pad: 0,
                 aux: elem_kind,
             },
-            values,
+            len,
+            raw_bytes,
         ));
         let hdr = Box::into_raw(node).cast::<GcHeader>();
         self.record_old_alloc(hdr, bytes)
+    }
+
+    pub fn int_i128(&mut self, value: i128) -> Value {
+        if let Ok(v) = i64::try_from(value)
+            && let Some(small) = Value::from_small_int(v)
+        {
+            return small;
+        }
+        self.alloc_boxed(BoxedObj::Int(num_bigint::BigInt::from(value)))
     }
 
     pub(crate) fn alloc_boxed(&mut self, payload: BoxedObj) -> Value {
@@ -561,7 +570,7 @@ impl GcRuntime {
             Object::Bytes(b) => self.alloc_boxed(BoxedObj::Bytes(b)),
             Object::Array(values) => self.alloc_array(values),
             Object::FloatArray(values) => self.alloc_float_array(values),
-            Object::Raw64Array { kind, values } => self.alloc_raw64_array(kind, values),
+            Object::PackedArray { kind, len, bytes } => self.alloc_packed_array(kind, len, &bytes),
             Object::Tuple(values) => self.alloc_tuple(&values),
             Object::Record { shape, fields } => self.alloc_record(shape, &fields),
             Object::Map(map) => self.alloc_boxed(BoxedObj::Map(map)),

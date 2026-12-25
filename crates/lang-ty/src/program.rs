@@ -84,6 +84,24 @@ pub(crate) fn is_pure_tag_sum_def(
     walk(hir, imported_meta, id, &mut HashSet::new())
 }
 
+pub(crate) fn adt_decl_field_order_hir(hir: &Program, def_id: DefinitionId) -> Option<Vec<String>> {
+    let def = hir.definition(def_id);
+    let stmt = def.stmt?;
+    let ast = &hir.file(def.name.span.file).ast;
+    let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind else {
+        return None;
+    };
+    let TypeDefinition::Data(rep) = &decl.definition else {
+        return None;
+    };
+    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+    if let Type::Record { fields, .. } = &ast.ty(peeled).value {
+        Some(fields.iter().map(|f| f.name.value.clone()).collect())
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NarrowDropCause {
     OverlappingWrite,
@@ -185,6 +203,14 @@ pub(crate) type SumVariantMap = BTreeMap<String, Vec<Ty>>;
 pub(crate) type InstantiatedNominalLayouts = Vec<(Vec<GenericValue>, Ty)>;
 pub(crate) type InstantiatedSumVariants = Vec<(Vec<GenericValue>, SumVariantMap)>;
 
+/// Parsed `Sys::Layout::{C, Align, Packed}` attributes on a nominal/sum declaration.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LayoutAttrs {
+    pub is_c: bool,
+    pub is_packed: bool,
+    pub min_align: Option<u64>,
+}
+
 /// Nominal/sum/record ADT layout tables.
 #[derive(Default)]
 pub struct AdtTables {
@@ -196,6 +222,7 @@ pub struct AdtTables {
     pub sum_must_consume: HashSet<DefinitionId>,
     pub(crate) record_adts: HashSet<DefinitionId>,
     pub field_visibilities: HashMap<DefinitionId, BTreeMap<String, RepVisibility>>,
+    pub layout_attrs: HashMap<DefinitionId, LayoutAttrs>,
     pub mutable_invariant_adts: HashSet<DefinitionId>,
     pub non_generic_known: HashSet<DefinitionId>,
     pub non_generic_must_consume: HashSet<DefinitionId>,
@@ -793,7 +820,7 @@ impl TypedProgram {
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_) => None,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::Int => Some(0),
-            Ty::F64 => allow_unboxed_f64.then_some(0),
+            Ty::F64 => Some(if allow_unboxed_f64 { 0 } else { 24 }),
             Ty::Literal(crate::Value::Bool(_)) => Some(0),
             Ty::Literal(crate::Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
                 .filter(|v| (-(1i128 << 62)..=(1i128 << 62) - 1).contains(v))
@@ -948,7 +975,7 @@ impl TypedProgram {
     /// such as a nominal constructor's payload) can be allocated inline inside `Sys::Arena`.
     pub fn is_flat_arena_layout(&self, ty: &Ty) -> Option<bool> {
         let mut active = Vec::new();
-        self.flat_layout_info_inner_nominal_rep(ty, &mut active)
+        self.flat_layout_info_inner_nominal_rep(ty, None, LayoutAttrs::default(), &mut active)
             .map(|opt| opt.is_some())
     }
 
@@ -1055,14 +1082,42 @@ impl TypedProgram {
         None
     }
 
-    fn align_up(offset: u64, align: u64) -> Option<u64> {
+    pub(crate) fn align_up(offset: u64, align: u64) -> Option<u64> {
         let a = align.max(1);
         offset.checked_add(a - 1).map(|v| (v / a) * a)
+    }
+
+    pub(crate) fn apply_layout_attrs(
+        size: u64,
+        align: u64,
+        attrs: LayoutAttrs,
+    ) -> Option<(u64, u64)> {
+        let mut final_align = if attrs.is_packed { 1 } else { align.max(1) };
+        if let Some(ma) = attrs.min_align {
+            final_align = final_align.max(ma);
+        }
+        let total = Self::align_up(size, final_align)?;
+        Some((total, final_align))
+    }
+
+    /// Returns declaration-order field names for a nominal record ADT, if defined in this crate.
+    pub fn adt_decl_field_order(&self, def_id: DefinitionId) -> Option<Vec<String>> {
+        adt_decl_field_order_hir(&self.hir, def_id)
+    }
+
+    /// Returns parsed `Sys::Layout` attributes attached to `def_id`.
+    pub fn layout_attrs(&self, def_id: DefinitionId) -> LayoutAttrs {
+        self.adts
+            .layout_attrs
+            .get(&def_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn flat_fields_layout<'a>(
         &self,
         tys: impl Iterator<Item = &'a Ty>,
+        attrs: LayoutAttrs,
         active: &mut Vec<DefinitionId>,
     ) -> Option<Option<(u64, u64)>> {
         let mut size = 0u64;
@@ -1071,8 +1126,9 @@ impl TypedProgram {
             let Some((fsz, fal)) = self.flat_layout_info_inner(fty, active)? else {
                 return Some(None);
             };
-            max_align = max_align.max(fal);
-            let Some(aligned) = Self::align_up(size, fal) else {
+            let eff_align = if attrs.is_packed { 1 } else { fal.max(1) };
+            max_align = max_align.max(eff_align);
+            let Some(aligned) = Self::align_up(size, eff_align) else {
                 return Some(None);
             };
             let Some(next) = aligned.checked_add(fsz) else {
@@ -1080,10 +1136,7 @@ impl TypedProgram {
             };
             size = next;
         }
-        let Some(total) = Self::align_up(size, max_align) else {
-            return Some(None);
-        };
-        Some(Some((total, max_align)))
+        Some(Self::apply_layout_attrs(size, max_align, attrs))
     }
 
     fn flat_layout_info_inner(
@@ -1167,7 +1220,7 @@ impl TypedProgram {
                 {
                     return Some(None);
                 }
-                self.flat_fields_layout(items.iter().map(|m| &m.ty), active)
+                self.flat_fields_layout(items.iter().map(|m| &m.ty), LayoutAttrs::default(), active)
             }
             Ty::Record(fields, open) => {
                 if *open
@@ -1177,27 +1230,43 @@ impl TypedProgram {
                 {
                     return Some(None);
                 }
-                self.flat_fields_layout(fields.values().map(|m| &m.ty), active)
+                self.flat_fields_layout(
+                    fields.values().map(|m| &m.ty),
+                    LayoutAttrs::default(),
+                    active,
+                )
             }
             Ty::Adt(adt) => {
                 if active.contains(&adt.definition) {
                     // Recursive ADT has infinite inline size -> heap-allocated.
                     return Some(None);
                 }
+                let attrs = self.layout_attrs(adt.definition);
                 match adt.kind {
                     AdtKind::Nominal => {
-                        if self.hir.is_ffi_handle(adt.definition) {
-                            return Some(Some((8, 8)));
+                        if self.hir.is_ffi_handle(adt.definition)
+                            || self.hir.is_sys_buffer(adt.definition)
+                            || (self
+                                .hir
+                                .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
+                                && self.hir.definition(adt.definition).name.value == "Region")
+                        {
+                            return Some(Self::apply_layout_attrs(8, 8, attrs));
                         }
                         if self.hir.unit_constructor(adt.definition) {
-                            return Some(Some((0, 1)));
+                            return Some(Self::apply_layout_attrs(0, 1, attrs));
                         }
                         if let Some(rep) = self.nominal_layout(adt) {
                             // Pure value wrappers, `let type`, `linear type`, and mutable
                             // stack-container nominals (e.g. `FrameBuf` over `[256]U8`) with
                             // flat inline fields all have deterministic flat layout.
                             active.push(adt.definition);
-                            let res = self.flat_layout_info_inner_nominal_rep(&rep, active);
+                            let res = self.flat_layout_info_inner_nominal_rep(
+                                &rep,
+                                Some(adt.definition),
+                                attrs,
+                                active,
+                            );
                             active.pop();
                             res
                         } else {
@@ -1211,14 +1280,8 @@ impl TypedProgram {
                                 .sum_variant_payloads
                                 .get(&adt.definition)
                                 .map_or(1, BTreeMap::len);
-                            return Some(Some(if n <= 256 { (1, 1) } else { (2, 2) }));
-                        }
-                        let is_option_or_result = matches!(
-                            self.hir.std_type(adt.definition),
-                            Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
-                        );
-                        if !adt.is_let && !is_option_or_result {
-                            return Some(None);
+                            let base = if n <= 256 { (1, 1) } else { (2, 2) };
+                            return Some(Self::apply_layout_attrs(base.0, base.1, attrs));
                         }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
                             return Some(None);
@@ -1226,9 +1289,9 @@ impl TypedProgram {
                         active.push(adt.definition);
                         let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };
                         let mut max_payload_sz = 0u64;
-                        let mut max_align = tag_sz;
+                        let mut max_align = if attrs.is_packed { 1 } else { tag_sz };
                         for payloads in variants.values() {
-                            match self.flat_fields_layout(payloads.iter(), active) {
+                            match self.flat_fields_layout(payloads.iter(), attrs, active) {
                                 None => {
                                     active.pop();
                                     return None;
@@ -1244,16 +1307,14 @@ impl TypedProgram {
                             }
                         }
                         active.pop();
-                        let Some(payload_off) = Self::align_up(tag_sz, max_align) else {
+                        let payload_align = if attrs.is_packed { 1 } else { max_align };
+                        let Some(payload_off) = Self::align_up(tag_sz, payload_align) else {
                             return Some(None);
                         };
                         let Some(raw_total) = payload_off.checked_add(max_payload_sz) else {
                             return Some(None);
                         };
-                        let Some(total) = Self::align_up(raw_total, max_align) else {
-                            return Some(None);
-                        };
-                        Some(Some((total, max_align)))
+                        Some(Self::apply_layout_attrs(raw_total, max_align, attrs))
                     }
                 }
             }
@@ -1263,6 +1324,8 @@ impl TypedProgram {
     fn flat_layout_info_inner_nominal_rep(
         &self,
         rep: &Ty,
+        adt_def: Option<DefinitionId>,
+        attrs: LayoutAttrs,
         active: &mut Vec<DefinitionId>,
     ) -> Option<Option<(u64, u64)>> {
         // Inside a nominal record like `FrameBuf(.{ sub mut data: [256]U8, sub var len: int = 0 })`
@@ -1278,7 +1341,19 @@ impl TypedProgram {
                 }) {
                     return Some(None);
                 }
-                self.flat_fields_layout(fields.values().map(|m| &m.ty), active)
+                if attrs.is_c
+                    && let Some(def_id) = adt_def
+                    && let Some(order) = self.adt_decl_field_order(def_id)
+                {
+                    let ordered: Vec<&Ty> = order
+                        .iter()
+                        .filter_map(|k| fields.get(k).map(|m| &m.ty))
+                        .collect();
+                    if ordered.len() == fields.len() {
+                        return self.flat_fields_layout(ordered.into_iter(), attrs, active);
+                    }
+                }
+                self.flat_fields_layout(fields.values().map(|m| &m.ty), attrs, active)
             }
             Ty::Tuple(items) => {
                 if items.iter().any(|m| {
@@ -1289,9 +1364,14 @@ impl TypedProgram {
                 }) {
                     return Some(None);
                 }
-                self.flat_fields_layout(items.iter().map(|m| &m.ty), active)
+                self.flat_fields_layout(items.iter().map(|m| &m.ty), attrs, active)
             }
-            other => self.flat_layout_info_inner(other, active),
+            other => {
+                let Some((sz, al)) = self.flat_layout_info_inner(other, active)? else {
+                    return Some(None);
+                };
+                Some(Self::apply_layout_attrs(sz, al, attrs))
+            }
         }
     }
 

@@ -112,11 +112,15 @@ impl Builder<'_, '_> {
                             return Ok(self.unit());
                         }
                     }
-                    Destination::SysBufElement(
-                        base_reg,
-                        idx_reg,
-                        matches!(kind, SysBufElemKind::F64),
-                    )
+                    let buf_mode = match kind {
+                        SysBufElemKind::F64 => SysBufStoreMode::F64,
+                        SysBufElemKind::RawU64 => SysBufStoreMode::RawU64,
+                        SysBufElemKind::RawI64 => SysBufStoreMode::RawI64,
+                        SysBufElemKind::Scalar | SysBufElemKind::FlatRecord(_) => {
+                            SysBufStoreMode::Value
+                        }
+                    };
+                    Destination::SysBufElement(base_reg, idx_reg, buf_mode)
                 } else if is_f64_arr {
                     Destination::FloatArrayElement(base_reg, idx_reg, proved)
                 } else if let Some(elem) = raw64_arr {
@@ -142,11 +146,25 @@ impl Builder<'_, '_> {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     self.runtime(RuntimeOp::RecordGet, vec![base, idx])
                 }
-                Destination::SysBufElement(base, idx, true) => {
+                Destination::SysBufElement(base, idx, SysBufStoreMode::F64) => {
                     let raw = self.runtime(RuntimeOp::SysBufGetF64, vec![base, idx]);
                     self.instruction(Instruction::BoxF64(raw))
                 }
-                Destination::SysBufElement(base, idx, false) => {
+                Destination::SysBufElement(base, idx, SysBufStoreMode::RawU64) => {
+                    let raw = self.runtime(RuntimeOp::SysBufGet, vec![base, idx]);
+                    if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                        *slot = MirTy::IntU64;
+                    }
+                    self.instruction(Instruction::BoxU64(raw))
+                }
+                Destination::SysBufElement(base, idx, SysBufStoreMode::RawI64) => {
+                    let raw = self.runtime(RuntimeOp::SysBufGet, vec![base, idx]);
+                    if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                        *slot = MirTy::IntI64;
+                    }
+                    self.instruction(Instruction::BoxI64(raw))
+                }
+                Destination::SysBufElement(base, idx, SysBufStoreMode::Value) => {
                     self.runtime(RuntimeOp::SysBufGet, vec![base, idx])
                 }
                 Destination::FloatArrayElement(base, idx, proved) => {
@@ -272,11 +290,19 @@ impl Builder<'_, '_> {
                 let idx = self.instruction(Instruction::RawU64(slot as u64));
                 self.runtime(RuntimeOp::RecordSet, vec![base, idx, right]);
             }
-            Destination::SysBufElement(base, idx, true) => {
+            Destination::SysBufElement(base, idx, SysBufStoreMode::F64) => {
                 let raw = self.instruction(Instruction::UnboxF64(right));
                 self.runtime(RuntimeOp::SysBufSetF64, vec![base, idx, raw]);
             }
-            Destination::SysBufElement(base, idx, false) => {
+            Destination::SysBufElement(base, idx, SysBufStoreMode::RawU64) => {
+                let raw = self.instruction(Instruction::UnboxU64(right));
+                self.runtime(RuntimeOp::SysBufSet, vec![base, idx, raw]);
+            }
+            Destination::SysBufElement(base, idx, SysBufStoreMode::RawI64) => {
+                let raw = self.instruction(Instruction::UnboxI64(right));
+                self.runtime(RuntimeOp::SysBufSet, vec![base, idx, raw]);
+            }
+            Destination::SysBufElement(base, idx, SysBufStoreMode::Value) => {
                 self.runtime(RuntimeOp::SysBufSet, vec![base, idx, right]);
             }
             Destination::FloatArrayElement(base, idx, proved) => {
@@ -619,6 +645,20 @@ impl Builder<'_, '_> {
                 let raw = self.runtime(RuntimeOp::SysBufGetF64, vec![base, key]);
                 self.instruction(Instruction::BoxF64(raw))
             }
+            SysBufElemKind::RawU64 => {
+                let raw = self.runtime(RuntimeOp::SysBufGet, vec![base, key]);
+                if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                    *slot = MirTy::IntU64;
+                }
+                self.instruction(Instruction::BoxU64(raw))
+            }
+            SysBufElemKind::RawI64 => {
+                let raw = self.runtime(RuntimeOp::SysBufGet, vec![base, key]);
+                if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                    *slot = MirTy::IntI64;
+                }
+                self.instruction(Instruction::BoxI64(raw))
+            }
             SysBufElemKind::Scalar => self.runtime(RuntimeOp::SysBufGet, vec![base, key]),
             SysBufElemKind::FlatRecord(fields) => {
                 let mut provided = BTreeMap::new();
@@ -767,16 +807,57 @@ impl Builder<'_, '_> {
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
                     }
+                    let static_name: Option<String> = match member {
+                        TirMember::Name(name) => Some(name.clone()),
+                        TirMember::Computed(key_expr) => {
+                            let key_span = self.tir().expr(*key_expr).span;
+                            self.overlays
+                                .iter()
+                                .rev()
+                                .find_map(|ov| ov.static_values.get(&key_span))
+                                .and_then(|v| match v {
+                                    Value::Str(s) => Some(s.clone()),
+                                    _ => None,
+                                })
+                                .or_else(|| {
+                                    self.global
+                                        .typed
+                                        .static_value(key_span, &self.statics, &self.types)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|v| match v {
+                                            Value::Str(s) => Some(s),
+                                            _ => None,
+                                        })
+                                })
+                        }
+                        TirMember::Index(_) => None,
+                    };
                     if !*safe
-                        && let TirMember::Name(name) = member
-                        && let Some((slot, is_f64)) = self.record_field_info(receiver, name)
+                        && let Some(name) = static_name
+                        && let Some((slot, is_f64)) = self.record_field_info(receiver, &name)
                     {
                         let idx = self.instruction(Instruction::RawU64(slot as u64));
                         value = if is_f64 {
                             let raw = self.runtime(RuntimeOp::RecordGetF64, vec![value, idx]);
                             self.instruction(Instruction::BoxF64(raw))
                         } else {
-                            self.runtime(RuntimeOp::RecordGet, vec![value, idx])
+                            let res = self.runtime(RuntimeOp::RecordGet, vec![value, idx]);
+                            if let Some((fields, false)) =
+                                receiver.and_then(|t| self.unwrap_record_ty(t))
+                                && let Some(member) = fields.get(&name)
+                            {
+                                const SMALL_MIN: i128 = -(1i128 << 62);
+                                const SMALL_MAX: i128 = (1i128 << 62) - 1;
+                                if let Some((lo, hi)) = self.ty_int_bounds(Some(&member.ty))
+                                    && lo >= SMALL_MIN
+                                    && hi <= SMALL_MAX
+                                    && let Some(slot) = self.function.reg_types.get_mut(res.0)
+                                {
+                                    *slot = MirTy::SmallInt;
+                                }
+                            }
+                            res
                         };
                     } else {
                         let key = self.member_key(member)?;
@@ -790,7 +871,13 @@ impl Builder<'_, '_> {
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
                     }
-                    receiver = step_ty.as_ref();
+                    if step_ty
+                        .as_ref()
+                        .and_then(|t| self.unwrap_record_ty(t))
+                        .is_some()
+                    {
+                        receiver = step_ty.as_ref();
+                    }
                 }
                 TirNavStep::Index {
                     safe,
@@ -954,13 +1041,23 @@ impl Builder<'_, '_> {
 pub(super) enum SysBufElemKind {
     Scalar,
     F64,
+    RawU64,
+    RawI64,
     FlatRecord(Vec<(String, bool)>),
+}
+
+#[derive(Clone, Copy)]
+enum SysBufStoreMode {
+    Value,
+    F64,
+    RawU64,
+    RawI64,
 }
 
 enum Destination {
     Local(lang_hir::DefinitionId),
     RecordField(Register, usize, bool),
-    SysBufElement(Register, Register, bool),
+    SysBufElement(Register, Register, SysBufStoreMode),
     FloatArrayElement(Register, Register, bool),
     Raw64ArrayElement(Register, Register, crate::StackArrayElem, bool),
     ArrayElement(Register, Register, bool),

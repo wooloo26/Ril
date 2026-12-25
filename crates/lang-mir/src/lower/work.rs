@@ -682,9 +682,15 @@ impl<'a> Lowering<'a> {
                 builder.mark_def_small_int(def, value);
             }
             if let Some(pattern) = param.pattern {
-                builder.bind(pattern, value)?;
+                if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
+                    &builder.tir().pat(pattern).kind
+                {
+                    builder.bind_param_def(*def, value);
+                } else {
+                    builder.bind(pattern, value)?;
+                }
             } else if let Some(def) = param.def {
-                builder.bind_def(def, value);
+                builder.bind_param_def(def, value);
             }
         }
         let result = match body {

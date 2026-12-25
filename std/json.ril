@@ -1091,6 +1091,7 @@ pub fn query<T>(val: Value, pointer: str) -> new ?T {
 sub NoGc {
     use @no(gc)
     use std/core::(None, Some)
+    use std/numeric
 
     -- Reports whether `val` is `Json::Null`.
     pub fn is_null(via val: Super::Value) -> bool {
@@ -1115,23 +1116,23 @@ sub NoGc {
             _ -> None
         }
     }
+
+    -- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
+    pub fn as_f64(via val: Super::Value) -> new ?f64 {
+        match val {
+            Super::Value::Float(f) -> Some(f)
+            Super::Value::Int(n) -> Some(Numeric::to_f64(n))
+            _ -> None
+        }
+    }
 }
 
-pub use NoGc::(as_bool, as_int, is_null)
+pub use NoGc::(as_bool, as_f64, as_int, is_null)
 
 -- Extracts a `str` from `Json::Str`.
 pub fn as_str(via val: Value) -> new ?str {
     match val {
         Str(s) -> Some(s)
-        _ -> None
-    }
-}
-
--- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
-pub fn as_f64(via val: Value) -> new ?f64 {
-    match val {
-        Float(f) -> Some(f)
-        Int(n) -> Some(Numeric::to_f64(n))
         _ -> None
     }
 }

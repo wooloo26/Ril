@@ -569,7 +569,9 @@ impl Checker<'_> {
                 "set" | "fill" | "copy_from" | "copy_within"
             ),
             Some("Sys::Endian") => def.name.value.starts_with("write_"),
-            Some("Sys::Fmt") => def.name.value == "write_u32",
+            Some("Sys::Fmt") => def.name.value.starts_with("write_"),
+            Some("Sys::Layout") => def.name.value.starts_with("write_"),
+            Some("Sys::Io") => def.name.value.starts_with("read_"),
             _ => false,
         }
     }

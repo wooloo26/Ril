@@ -53,8 +53,10 @@ pub const ARR_PTR_OFF: usize = 16;
 pub const ARR_LEN_OFF: usize = 24;
 pub const ARR_CAP_OFF: usize = 32;
 
-// `SysBufHeader` (verified in `lang-rt-nogc`)
+// `SysBufHeader` (24 bytes, verified in `lang-rt-nogc`)
 pub const SYS_BUF_PTR_OFF: usize = 0;
 pub const SYS_BUF_LEN_OFF: usize = 8;
 pub const SYS_BUF_ELEM_SIZE_OFF: usize = 16;
-pub const SYS_BUF_ELEM_SIGNED_OFF: usize = 20;
+pub const SYS_BUF_ELEM_KIND_OFF: usize = 20;
+pub const SYS_BUF_FLAGS_OFF: usize = 22;
+pub const SYS_BUF_HDR_SIZE: usize = 24;

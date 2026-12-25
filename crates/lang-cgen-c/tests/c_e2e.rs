@@ -143,10 +143,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     }
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
-    let n = Sys::Fmt::write_u32(mut out, 42)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut out, 42) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -323,10 +325,12 @@ fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> |> U16 {
 fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -594,10 +598,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
     let clamped = if res >= 42 { 42 } else { 0 }
-    let n = Sys::Fmt::write_u32(mut out, clamped)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut out, clamped) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -694,10 +700,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
-    let n = Sys::Fmt::write_u32(mut out, ans)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut out, ans) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -776,10 +784,12 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 
     let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
     defer Sys::Buf::free(out)
-    let n = Sys::Fmt::write_u32(mut out, score)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref out, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut out, score) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 "#;
@@ -1132,7 +1142,8 @@ fn main() @io -> () {
     let out = led_step(21)
     let digit = out % 10
     if digit >= 0 && digit <= 9 {
-        let _ = Sys::Io::write_byte(1, 48 + digit)
+        let one: [1]U8 = [48 + digit]
+        let _ = Sys::Io::write_bytes(1, ref one, 0, 1)
     }
 }
 "#;
@@ -1477,7 +1488,7 @@ fn write_and_read() @io -> |> I32 {{
             let rev = Sys::Io::poll_fd(ref fd, Sys::Io::POLLIN, 0)
             let nr = Sys::Io::read_fd(ref fd, mut dst, 0, 4)
             if rev >= 0 && nr == 4 {{
-                let _ = Sys::Io::write_buf(1, ref dst, 0, 4)
+                let _ = Sys::Io::write_bytes(1, ref dst, 0, 4)
                 0
             }} else {{
                 2
@@ -1490,7 +1501,7 @@ fn write_and_read() @io -> |> I32 {{
 fn main() @io -> () {{
     let rc = write_and_read()
     if rc != 0 {{
-        let _ = Sys::Io::write_byte(1, 69)
+        let _ = Sys::Io::write_bytes(1, bytes"E", 0, 1)
     }}
 }}
 "#
@@ -1864,10 +1875,12 @@ fn query(k |> U32) @Lookup -> |> U32 {
 fn emit_u32(v |> U32) @io -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -1963,10 +1976,12 @@ fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> |> U8 {
 fn emit_u32(v |> U32) @io -> () {
     let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
     defer Sys::Buf::free(b)
-    let n = Sys::Fmt::write_u32(mut b, v)
-    if n > 0 {
-        let _ = Sys::Io::write_buf(Sys::STDOUT_FD, ref b, 0, n)
-        let _ = Sys::Io::write_byte(Sys::STDOUT_FD, 10)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
     }
 }
 
@@ -2141,6 +2156,234 @@ int main(void) {
     assert_eq!(
         String::from_utf8_lossy(&run_out.stdout),
         format!("{expected_m:x} {expected_s}\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn c_target_layout_attrs_offset_of_write_bytes_u64_slices_and_c11_abi_parity() -> Result<(), String>
+{
+    // 1. Non-power-of-two `Sys::Layout::Align(3)` must be rejected with E0708.
+    let bad_align_src = r#"
+use std/sys
+
+meta(Sys::Layout::Align::(3))
+pub type BadAlign(.{ x |> U32 })
+
+pub fn ok(v: BadAlign) -> |> U32 { v._.x }
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Lib);
+    bad_pkg.target = CompileTarget::C;
+    bad_pkg.no = NoProfile::NOGC;
+    bad_pkg.insert(bad_pkg.entry.clone(), bad_align_src.as_bytes().to_vec());
+    let bad_res = Compiler::default().check(&bad_pkg, lang_pkg::Stage::Type);
+    assert!(
+        bad_res
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0708)),
+        "expected E0708 for non-power-of-two Layout::Align(3), got: {:#?}",
+        bad_res.result.diagnostics
+    );
+
+    // 2. Full C11 ABI parity for Layout::C, Layout::Align(64), Layout::Packed,
+    //    Meta::offset_of/size_of/align_of, Sys::Layout::write_bytes zero-padding,
+    //    and Sys::Buffer<U64>/Sys::Buffer<I64> zero-copy C slices.
+    let source = r#"
+use @no(gc, panic)
+use std/meta
+use std/sys
+
+meta(Sys::Layout::C)
+pub type CPacket(.{ z_tag |> U8, a_val |> U32, m_crc |> U16 })
+
+meta(Sys::Layout::C, Sys::Layout::Align::(64))
+pub type CacheLine(.{ tag |> U32, count |> U32 })
+
+meta(Sys::Layout::C, Sys::Layout::Packed)
+pub type WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
+
+pub fn layout_metrics() -> |> U32 {
+    let s1 = meta Meta::size_of(<CPacket>)
+    let a1 = meta Meta::align_of(<CPacket>)
+    let o1_z = meta Meta::offset_of(<CPacket>, "z_tag")
+    let o1_a = meta Meta::offset_of(<CPacket>, "a_val")
+    let o1_m = meta Meta::offset_of(<CPacket>, "m_crc")
+
+    let s2 = meta Meta::size_of(<CacheLine>)
+    let a2 = meta Meta::align_of(<CacheLine>)
+
+    let s3 = meta Meta::size_of(<WireHdr>)
+    let a3 = meta Meta::align_of(<WireHdr>)
+    let o3_m = meta Meta::offset_of(<WireHdr>, "magic")
+    let o3_l = meta Meta::offset_of(<WireHdr>, "length")
+    let o3_c = meta Meta::offset_of(<WireHdr>, "crc")
+
+    let ok1 = s1 == 12 && a1 == 4 && o1_z == 0 && o1_a == 4 && o1_m == 8
+    let ok2 = s2 == 64 && a2 == 64
+    let ok3 = s3 == 7 && a3 == 1 && o3_m == 0 && o3_l == 1 && o3_c == 5
+    if ok1 && ok2 && ok3 { 1 } else { 0 }
+}
+
+pub fn echo_cpacket(p: CPacket) -> CPacket {
+    p
+}
+
+pub fn echo_cacheline(c: CacheLine) -> CacheLine {
+    c
+}
+
+pub fn echo_wirehdr(w: WireHdr) -> WireHdr {
+    w
+}
+
+pub fn verify_write_bytes_zero_padding() -> |> U32 {
+    let mut dst: [16]U8 = [in(let _, 0..16) -> 0xAA]
+    let pkt = CPacket::(.{ z_tag: 0x5A, a_val: 0x11223344, m_crc: 0xBEEF })
+    match Sys::Layout::write_bytes(pkt, mut dst, 0) {
+        Ok(n) -> {
+            let hdr_ok = n == 12 && dst[0] == 0x5A
+            let pad_ok = dst[1] == 0 && dst[2] == 0 && dst[3] == 0 && dst[10] == 0 && dst[11] == 0
+            let val_ok = dst[4] == 0x44 && dst[5] == 0x33 && dst[6] == 0x22 && dst[7] == 0x11
+            let crc_ok = dst[8] == 0xEF && dst[9] == 0xBE
+            let untouched_ok = dst[12] == 0xAA
+            if hdr_ok && pad_ok && val_ok && crc_ok && untouched_ok { 1 } else { 0 }
+        }
+        Err(_) -> 0
+    }
+}
+
+pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> |> U64 {
+    let n = len(xs)
+    recur 0..n as i, 0 as acc |> U64 {
+        recur(i + 1, Sys::Bits::wrapping_add_u64(acc, xs[i]))
+    } else {
+        acc
+    }
+}
+
+pub fn first_i64_or_zero(ref xs: Sys::Buffer<I64>) -> |> I64 {
+    if len(xs) > 0 { xs[0] } else { 0 }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "lay_mod".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("layout C build failed: {diags:#?}"))?;
+
+    let cc = find_c_compiler(None).ok_or_else(|| "no C compiler found".to_owned())?;
+    let obj_path = dir.path().join("lay_mod.o");
+    let cc_out = Command::new(&cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-ffreestanding",
+            "-c",
+        ])
+        .arg(&artifacts.c_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
+    if !cc_out.status.success() {
+        return Err(format!(
+            "freestanding layout compile failed:\n{}",
+            String::from_utf8_lossy(&cc_out.stderr)
+        ));
+    }
+
+    let caller_c = dir.path().join("lay_caller.c");
+    std::fs::write(
+        &caller_c,
+        r#"
+#include <inttypes.h>
+#include <stdalign.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "lay_mod.h"
+
+_Static_assert(sizeof(RilRec_CPacket) == 12, "CPacket size");
+_Static_assert(alignof(RilRec_CPacket) == 4, "CPacket align");
+_Static_assert(offsetof(RilRec_CPacket, z_tag) == 0, "CPacket.z_tag");
+_Static_assert(offsetof(RilRec_CPacket, a_val) == 4, "CPacket.a_val");
+_Static_assert(offsetof(RilRec_CPacket, m_crc) == 8, "CPacket.m_crc");
+
+_Static_assert(sizeof(RilRec_CacheLine) == 64, "CacheLine size");
+_Static_assert(alignof(RilRec_CacheLine) == 64, "CacheLine align");
+
+_Static_assert(sizeof(RilRec_WireHdr) == 7, "WireHdr size");
+_Static_assert(alignof(RilRec_WireHdr) == 1, "WireHdr align");
+_Static_assert(offsetof(RilRec_WireHdr, magic) == 0, "WireHdr.magic");
+_Static_assert(offsetof(RilRec_WireHdr, length) == 1, "WireHdr.length");
+_Static_assert(offsetof(RilRec_WireHdr, crc) == 5, "WireHdr.crc");
+
+int main(void) {
+    uint32_t lm = lay_mod_layout_metrics();
+    uint32_t wb = lay_mod_verify_write_bytes_zero_padding();
+    RilRec_CPacket pkt = { 0x5Au, 0x11223344u, 0xBEEFu };
+    RilRec_CPacket pkt2 = lay_mod_echo_cpacket(pkt);
+    RilRec_WireHdr hdr = { 0xABu, 0x12345678u, 0xCAFEu };
+    RilRec_WireHdr hdr2 = lay_mod_echo_wirehdr(hdr);
+    uint64_t u64s[2] = { UINT64_C(0x8000000000000001), UINT64_C(0x0000000000000009) };
+    RilSlice_u64 su64 = { u64s, 2 };
+    uint64_t sum64 = lay_mod_sum_u64_slice(su64);
+    int64_t i64s[1] = { (-INT64_C(9223372036854775807) - 1) };
+    RilSlice_i64 si64 = { i64s, 1 };
+    int64_t first64 = lay_mod_first_i64_or_zero(si64);
+    printf("%u %u %x %x %x %x %x %" PRIx64 " %" PRId64 "\n",
+        lm, wb,
+        (unsigned)pkt2.z_tag, (unsigned)pkt2.a_val, (unsigned)pkt2.m_crc,
+        (unsigned)hdr2.length, (unsigned)hdr2.crc,
+        sum64, first64);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let bin_path = dir.path().join("lay_test_bin");
+    let link_out = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+        .arg(&caller_c)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to link: {e}"))?;
+    if !link_out.status.success() {
+        return Err(format!(
+            "layout link failed:\n{}",
+            String::from_utf8_lossy(&link_out.stderr)
+        ));
+    }
+    let run_out = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed to run lay_test_bin: {e}"))?;
+    assert!(
+        run_out.status.success(),
+        "lay_test_bin exited {:?}: stdout={:?} stderr={:?}",
+        run_out.status,
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout),
+        "1 1 5a 11223344 beef 12345678 cafe 800000000000000a -9223372036854775808\n"
     );
     Ok(())
 }

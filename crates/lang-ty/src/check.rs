@@ -478,6 +478,7 @@ pub(super) struct CheckerAdtTables<'a> {
     pub(super) record_adts: CowSet<'a, DefinitionId>,
     pub(super) field_visibilities:
         CowMap<'a, DefinitionId, BTreeMap<String, syntax::RepVisibility>>,
+    pub(super) layout_attrs: CowMap<'a, DefinitionId, crate::LayoutAttrs>,
     pub(super) mutable_invariant_adts: HashSet<DefinitionId>,
 }
 
@@ -491,6 +492,7 @@ impl<'a> CheckerAdtTables<'a> {
             instantiated_sum_variants: CowMap::borrowed(&src.instantiated_sum_variants),
             record_adts: CowSet::borrowed(&src.record_adts),
             field_visibilities: CowMap::borrowed(&src.field_visibilities),
+            layout_attrs: CowMap::borrowed(&src.layout_attrs),
             ..Self::default()
         }
     }
@@ -505,6 +507,7 @@ impl<'a> CheckerAdtTables<'a> {
             sum_must_consume: self.sum_must_consume,
             record_adts: self.record_adts.into_owned(),
             field_visibilities: self.field_visibilities.into_owned(),
+            layout_attrs: self.layout_attrs.into_owned(),
             mutable_invariant_adts: self.mutable_invariant_adts,
             non_generic_known: HashSet::new(),
             non_generic_must_consume: HashSet::new(),
@@ -1149,15 +1152,154 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn adt_layout_attrs(&mut self, def_id: DefinitionId) -> crate::LayoutAttrs {
+        if let Some(&cached) = self.adts.layout_attrs.get(&def_id) {
+            return cached;
+        }
+        let mut attrs = crate::LayoutAttrs::default();
+        let def = self.hir.definition(def_id);
+        if let Some(stmt_id) = def.stmt
+            && def.name.span.file != lang_source::span::FileId::BUILTIN
+        {
+            let file = def.name.span.file;
+            let scope = def.scope;
+            let exprs: Vec<syntax::ExprId> = self.ast(file).stmt(stmt_id).value.attrs.clone();
+            if !exprs.is_empty() {
+                let attr_env = Env::new(file, scope);
+                for expr in exprs {
+                    let Some((ty, val)) = self.metadata(&attr_env, expr) else {
+                        continue;
+                    };
+                    let Ty::Adt(adt) = self.normalize(&ty) else {
+                        continue;
+                    };
+                    match self.hir.std_type(adt.definition) {
+                        Some(lang_hir::StdType::SysLayoutC) => attrs.is_c = true,
+                        Some(lang_hir::StdType::SysLayoutPacked) => attrs.is_packed = true,
+                        Some(lang_hir::StdType::SysLayoutAlign) => {
+                            if let Value::Int(n) = val
+                                && let Some(a) = num_traits::ToPrimitive::to_u64(&n)
+                                && a.is_power_of_two()
+                                && a <= 4096
+                            {
+                                attrs.min_align = Some(a);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.adts.layout_attrs.insert(def_id, attrs);
+        attrs
+    }
+
     pub(super) fn flat_layout_info_ty(&mut self, env: &Env, ty: &Ty) -> Option<Option<(u64, u64)>> {
         let mut active: Vec<DefinitionId> = Vec::new();
         self.flat_layout_info_ty_inner(env, ty, &mut active)
+    }
+
+    pub(super) fn field_offset_of_ty(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        key: &str,
+        span: Span,
+    ) -> Result<Option<Option<u64>>, (Code, Span, &'static str)> {
+        let mut cur = self.normalize(ty);
+        let mut attrs = crate::LayoutAttrs::default();
+        let mut nominal_def: Option<DefinitionId> = None;
+        while let Ty::Adt(adt) = &cur {
+            if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                return Err((Code::E0308, span, "type representation is sealed"));
+            }
+            if adt.kind != super::AdtKind::Nominal {
+                return Err((
+                    Code::E0358,
+                    span,
+                    "Meta::offset_of requires an accessible flat record type",
+                ));
+            }
+            let a = self.adt_layout_attrs(adt.definition);
+            if a != crate::LayoutAttrs::default() || nominal_def.is_none() {
+                attrs = a;
+                nominal_def = Some(adt.definition);
+            }
+            let Some(rep) = self.representation(env, adt) else {
+                return Ok(Some(None));
+            };
+            cur = self.normalize(&rep);
+        }
+        match &cur {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
+                Ok(None)
+            }
+            Ty::Record(fields, false) => {
+                if fields.values().any(|m| {
+                    matches!(
+                        m.mode.mode,
+                        lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                    )
+                }) {
+                    return Ok(Some(None));
+                }
+                if !fields.contains_key(key) {
+                    return Err((Code::E0323, span, "unknown record field key"));
+                }
+                let ordered_keys: Vec<String> = if attrs.is_c
+                    && let Some(def_id) = nominal_def
+                    && let Some(order) = crate::program::adt_decl_field_order_hir(self.hir, def_id)
+                    && order.len() == fields.len()
+                {
+                    order
+                } else {
+                    fields.keys().cloned().collect()
+                };
+                let mut active = Vec::new();
+                if let Some(def_id) = nominal_def {
+                    active.push(def_id);
+                }
+                let mut size = 0u64;
+                let mut found: Option<u64> = None;
+                for fname in &ordered_keys {
+                    let Some(member) = fields.get(fname) else {
+                        return Ok(Some(None));
+                    };
+                    let Some((fsz, fal)) =
+                        (match self.flat_layout_info_ty_inner(env, &member.ty, &mut active) {
+                            None => return Ok(None),
+                            Some(opt) => opt,
+                        })
+                    else {
+                        return Ok(Some(None));
+                    };
+                    let eff_align = if attrs.is_packed { 1 } else { fal.max(1) };
+                    let Some(aligned) = crate::TypedProgram::align_up(size, eff_align) else {
+                        return Ok(Some(None));
+                    };
+                    if fname == key {
+                        found = Some(aligned);
+                    }
+                    let Some(next) = aligned.checked_add(fsz) else {
+                        return Ok(Some(None));
+                    };
+                    size = next;
+                }
+                Ok(Some(found))
+            }
+            _ => Err((
+                Code::E0358,
+                span,
+                "Meta::offset_of requires an accessible flat record type",
+            )),
+        }
     }
 
     fn flat_fields_layout_ty(
         &mut self,
         env: &Env,
         tys: &[Ty],
+        attrs: crate::LayoutAttrs,
         active: &mut Vec<DefinitionId>,
     ) -> Option<Option<(u64, u64)>> {
         let mut size = 0u64;
@@ -1166,9 +1308,9 @@ impl<'a> Checker<'a> {
             let Some((fsz, fal)) = self.flat_layout_info_ty_inner(env, fty, active)? else {
                 return Some(None);
             };
-            max_align = max_align.max(fal);
-            let a = fal.max(1);
-            let Some(aligned) = size.checked_add(a - 1).map(|v| (v / a) * a) else {
+            let eff_align = if attrs.is_packed { 1 } else { fal.max(1) };
+            max_align = max_align.max(eff_align);
+            let Some(aligned) = crate::TypedProgram::align_up(size, eff_align) else {
                 return Some(None);
             };
             let Some(next) = aligned.checked_add(fsz) else {
@@ -1176,11 +1318,9 @@ impl<'a> Checker<'a> {
             };
             size = next;
         }
-        let a = max_align.max(1);
-        let Some(total) = size.checked_add(a - 1).map(|v| (v / a) * a) else {
-            return Some(None);
-        };
-        Some(Some((total, max_align)))
+        Some(crate::TypedProgram::apply_layout_attrs(
+            size, max_align, attrs,
+        ))
     }
 
     fn flat_layout_info_ty_inner(
@@ -1329,7 +1469,7 @@ impl<'a> Checker<'a> {
                     return Some(None);
                 }
                 let tys: Vec<Ty> = items.iter().map(|m| m.ty.clone()).collect();
-                self.flat_fields_layout_ty(env, &tys, active)
+                self.flat_fields_layout_ty(env, &tys, crate::LayoutAttrs::default(), active)
             }
             Ty::Record(fields, open) => {
                 if *open
@@ -1340,16 +1480,26 @@ impl<'a> Checker<'a> {
                     return Some(None);
                 }
                 let tys: Vec<Ty> = fields.values().map(|m| m.ty.clone()).collect();
-                self.flat_fields_layout_ty(env, &tys, active)
+                self.flat_fields_layout_ty(env, &tys, crate::LayoutAttrs::default(), active)
             }
             Ty::Adt(adt) => {
                 if active.contains(&adt.definition) {
                     return Some(None);
                 }
+                let attrs = self.adt_layout_attrs(adt.definition);
                 match adt.kind {
                     super::AdtKind::Nominal => {
+                        if self.hir.is_ffi_handle(adt.definition)
+                            || self.hir.is_sys_buffer(adt.definition)
+                            || (self
+                                .hir
+                                .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
+                                && self.hir.definition(adt.definition).name.value == "Region")
+                        {
+                            return Some(crate::TypedProgram::apply_layout_attrs(8, 8, attrs));
+                        }
                         if self.hir.unit_constructor(adt.definition) {
-                            return Some(Some((0, 1)));
+                            return Some(crate::TypedProgram::apply_layout_attrs(0, 1, attrs));
                         }
                         let Some(rep) = self.representation(env, adt) else {
                             return Some(None);
@@ -1367,9 +1517,22 @@ impl<'a> Checker<'a> {
                                 }) {
                                     Some(None)
                                 } else {
-                                    let tys: Vec<Ty> =
-                                        fields.values().map(|m| m.ty.clone()).collect();
-                                    self.flat_fields_layout_ty(env, &tys, active)
+                                    let tys: Vec<Ty> = if attrs.is_c
+                                        && let Some(order) =
+                                            crate::program::adt_decl_field_order_hir(
+                                                self.hir,
+                                                adt.definition,
+                                            )
+                                        && order.len() == fields.len()
+                                    {
+                                        order
+                                            .iter()
+                                            .filter_map(|k| fields.get(k).map(|m| m.ty.clone()))
+                                            .collect()
+                                    } else {
+                                        fields.values().map(|m| m.ty.clone()).collect()
+                                    };
+                                    self.flat_fields_layout_ty(env, &tys, attrs, active)
                                 }
                             }
                             Ty::Tuple(items) => {
@@ -1383,10 +1546,16 @@ impl<'a> Checker<'a> {
                                     Some(None)
                                 } else {
                                     let tys: Vec<Ty> = items.iter().map(|m| m.ty.clone()).collect();
-                                    self.flat_fields_layout_ty(env, &tys, active)
+                                    self.flat_fields_layout_ty(env, &tys, attrs, active)
                                 }
                             }
-                            other => self.flat_layout_info_ty_inner(env, other, active),
+                            other => match self.flat_layout_info_ty_inner(env, other, active) {
+                                None => None,
+                                Some(None) => Some(None),
+                                Some(Some((sz, al))) => {
+                                    Some(crate::TypedProgram::apply_layout_attrs(sz, al, attrs))
+                                }
+                            },
                         };
                         active.pop();
                         res
@@ -1402,14 +1571,10 @@ impl<'a> Checker<'a> {
                                 .sum_variant_payloads
                                 .get(&adt.definition)
                                 .map_or(1, std::collections::BTreeMap::len);
-                            return Some(Some(if n <= 256 { (1, 1) } else { (2, 2) }));
-                        }
-                        let is_option_or_result = matches!(
-                            self.hir.std_type(adt.definition),
-                            Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
-                        );
-                        if !adt.is_let && !is_option_or_result {
-                            return Some(None);
+                            let base = if n <= 256 { (1, 1) } else { (2, 2) };
+                            return Some(crate::TypedProgram::apply_layout_attrs(
+                                base.0, base.1, attrs,
+                            ));
                         }
                         let variants = self.sum_variants(adt);
                         if variants.is_empty() {
@@ -1418,9 +1583,9 @@ impl<'a> Checker<'a> {
                         active.push(adt.definition);
                         let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };
                         let mut max_payload_sz = 0u64;
-                        let mut max_align = tag_sz;
+                        let mut max_align = if attrs.is_packed { 1 } else { tag_sz };
                         for payloads in variants.values() {
-                            match self.flat_fields_layout_ty(env, payloads, active) {
+                            match self.flat_fields_layout_ty(env, payloads, attrs, active) {
                                 None => {
                                     active.pop();
                                     return None;
@@ -1436,18 +1601,18 @@ impl<'a> Checker<'a> {
                             }
                         }
                         active.pop();
-                        let a = max_align.max(1);
-                        let Some(payload_off) = tag_sz.checked_add(a - 1).map(|v| (v / a) * a)
+                        let payload_align = if attrs.is_packed { 1 } else { max_align };
+                        let Some(payload_off) =
+                            crate::TypedProgram::align_up(tag_sz, payload_align)
                         else {
                             return Some(None);
                         };
                         let Some(raw_total) = payload_off.checked_add(max_payload_sz) else {
                             return Some(None);
                         };
-                        let Some(total) = raw_total.checked_add(a - 1).map(|v| (v / a) * a) else {
-                            return Some(None);
-                        };
-                        Some(Some((total, max_align)))
+                        Some(crate::TypedProgram::apply_layout_attrs(
+                            raw_total, max_align, attrs,
+                        ))
                     }
                 }
             }

@@ -398,17 +398,42 @@ impl Builder<'_, '_> {
         })
     }
 
+    pub(super) fn is_aliasing_local_def(&self, id: DefinitionId) -> bool {
+        let def = self.global.typed.hir.definition(id);
+        let Some(stmt_id) = def.stmt else {
+            return false;
+        };
+        let ast = &self.global.typed.hir.file(def.name.span.file).ast;
+        match &ast.stmt(stmt_id).value.kind {
+            lang_syntax::syntax::StmtKind::Binding(b) => {
+                b.storage.mode != lang_syntax::syntax::Mode::Plain
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn bind_def(&mut self, id: DefinitionId, value: Register) {
         self.mark_def_small_int(id, value);
         let value = if self.global.is_boxed(id) {
             self.build_tuple(vec![value])
         } else if self.use_stack_flat()
+            && !self.is_aliasing_local_def(id)
             && !self.is_fresh_stack_composite(value)
             && let Some(bytes) = self.flat_def_sret_bytes(id)
         {
             let buf = self.instruction_at(BlockId(0), Instruction::StackSretBuf(bytes));
             self.flat_var_bufs.insert(id, (buf, bytes));
             self.runtime(RuntimeOp::SretCopy, vec![buf, value])
+        } else {
+            value
+        };
+        self.locals.insert(id, value);
+    }
+
+    pub(super) fn bind_param_def(&mut self, id: DefinitionId, value: Register) {
+        self.mark_def_small_int(id, value);
+        let value = if self.global.is_boxed(id) {
+            self.build_tuple(vec![value])
         } else {
             value
         };

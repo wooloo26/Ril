@@ -449,6 +449,37 @@ pub enum StackArrayElem {
     F64,
     U64,
     I64,
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+}
+
+impl StackArrayElem {
+    pub const fn packed_kind(self) -> Option<u32> {
+        match self {
+            Self::U64 => Some(lang_abi::heap::PACKED_U64),
+            Self::I64 => Some(lang_abi::heap::PACKED_I64),
+            Self::U8 => Some(lang_abi::heap::PACKED_U8),
+            Self::I8 => Some(lang_abi::heap::PACKED_I8),
+            Self::U16 => Some(lang_abi::heap::PACKED_U16),
+            Self::I16 => Some(lang_abi::heap::PACKED_I16),
+            Self::U32 => Some(lang_abi::heap::PACKED_U32),
+            Self::I32 => Some(lang_abi::heap::PACKED_I32),
+            Self::Value | Self::F64 => None,
+        }
+    }
+
+    pub const fn elem_bytes(self) -> usize {
+        match self {
+            Self::U8 | Self::I8 => 1,
+            Self::U16 | Self::I16 => 2,
+            Self::U32 | Self::I32 => 4,
+            Self::Value | Self::F64 | Self::U64 | Self::I64 => 8,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
