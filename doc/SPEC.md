@@ -144,7 +144,7 @@ let _: bool = total == 7 && trace == [1, 2, 3]
 
 | Memory property | Requirement |
 | :--- | :--- |
-| Automatic reclamation | Unreachable shared-object graphs, including cycles, are reclaimed automatically without executing user code |
+| Automatic reclamation & `@no(gc)` coexistence | Unreachable heap-allocated shared-object graphs, including cycles, are reclaimed automatically without executing user code; `@no(gc)` scopes eliminate GC allocation via flat stack values, lexical arenas, and linear buffers and mix freely with GC code in the same program without function coloring |
 | Location-independent identity | Object identity, aliasing, and active `ref`/`mut`/`^mut` relations are independent of physical memory layout or relocation |
 | Deterministic cleanup | `defer` executes deterministically on scope exit and unwinding, independent of automatic reclamation; object liveness grants no write authority |
 

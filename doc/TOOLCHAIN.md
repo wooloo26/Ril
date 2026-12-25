@@ -32,7 +32,7 @@ This guide documents the `ril` CLI, `ril.toml` package manifest, compilation tar
 
 ### Standard Library Inspection (`ril inspect std`)
 
-Because GC allocation is implicit by default in ordinary Ril code, `ril inspect std` provides a compiler-verified static catalog of every public standard-library function classified as:
+When mixing GC and `@no(gc)` code (or targeting standalone zero-GC builds), `ril inspect std` provides a compiler-verified static catalog of every public standard-library function classified as:
 
 - `no_gc` — unconditionally GC-free (also marked statically in source on zero-GC modules such as `std/math` and `std/sys`, and on unconditionally GC-free primitives/helpers).
 - `poly` — generic or callback-parameterized (runs zero-GC when instantiated with flat types and `@no(gc)` callbacks).
@@ -106,7 +106,7 @@ inline_runtime = false
 
 | Target | `--target` value | Default `no` | Runtime & outputs |
 | :--- | :--- | :--- | :--- |
-| **Native (Cranelift)** | `native` | `[]` | JIT/AOT executable or object. Supports `--triple <arch>-<vendor>-<os>[-<env>]` 64-bit cross-compilation (binding `Platform::OS`/`ARCH`). Links full GC runtime by default, or standalone zero-GC runtime when `"gc"` is in `no` (or auto-stripped when `main` is GC-free). |
+| **Native (Cranelift)** | `native` | `[]` | JIT/AOT executable or object. Supports `--triple <arch>-<vendor>-<os>[-<env>]` 64-bit cross-compilation (binding `Platform::OS`/`ARCH`). Supports mixed GC and `@no(gc)` code in the same binary, linking the GC runtime only when GC features are reachable and automatically stripping to the standalone zero-GC runtime when `"gc"` is in `no` or `main` is GC-free. |
 | **Portable C11** | `c` | `["gc"]` | Strict C11 (`-std=c11 -Wall -Wextra -Werror -Wpedantic`) paired with `ril_nogc_rt.h` (standalone or `--inline-runtime`). Supports `--freestanding` (zero OS headers, 32-bit-MCU-safe), `--unit lib` rich `.h` exports (flat records, `RilOpaque_*`, `RilSlice_*`/`RilMutSlice_*`, `Option`, `Result<T, Ffi::Fault>`), and `--unit cdylib` hot-reloadable shared libraries. |
 | **JavaScript (Node / Browser)** | `js/node`, `js/browser` | `[]` | ESM `.mjs`, source maps, `.d.ts` declarations, and companion `*.decl.d.ts` FFI contracts (paired with `@ril/runtime` and `@ril/compiler` / `rilc` in `crates/lang-cgen-js/npm/`). Bridges `@Ffi::Async` to JS `Promise` with fiber-isolated concurrent execution. |
 | **Python 3** | `py` | `[]` | Python 3.10+ `.py` modules, `.pyi` stubs, and companion `*.decl.pyi` FFI contracts. Bridges `@Ffi::Async` to `asyncio` and maps immutable `bytes` zero-copy via `bytes`/`memoryview`. |
