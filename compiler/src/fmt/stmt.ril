@@ -312,10 +312,19 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             let h = print_handler(handler)
             Context::concat([kw, h])
         }
-        StmtKind::WithExpr(expr, _) -> {
-            let kw = Context::text("with ")
-            let e = FmtExpr::print_expr(expr)
-            Context::concat([kw, e])
+        StmtKind::WithExpr(expr, params, _) -> {
+            let mut segs: []DocId = [Context::text("with "), FmtExpr::print_expr(expr)]
+            let np = len(params)
+            if np > 0 {
+                Array::push(mut segs, Context::text(" as "))
+                recur in(let i, 0..np) {
+                    if i > 0 {
+                        Array::push(mut segs, Context::text(", "))
+                    }
+                    Array::push(mut segs, Decl::print_parameter(params[i]))
+                }
+            }
+            Context::concat(ref segs)
         }
         StmtKind::ExprStmt(expr_id) -> FmtExpr::print_expr(expr_id)
         StmtKind::Error -> Context::raw_text(Tokens::raw_slice(Fmt::source(), stmt_span))

@@ -13,169 +13,39 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
         latency_ms: 10,
         drop_udp_every: 2,
     })
-    Time::with_sim(1000, \-> {
-        Net::with_sim(cfg, \-> {
-            let t0 = Time::now_ms()
-            Testing::eq(t0, 1000)
+    {
+        with Time::with_sim(1000)
+        with Net::with_sim(cfg)
+        let t0 = Time::now_ms()
+        Testing::eq(t0, 1000)
 
-            let ips = match Net::resolve("wei.local") {
-                Ok(xs) -> xs
-                Err(e) -> panic(Net::err_message(e))
-            }
-            Testing::eq(len(ips), 1)
-            if len(ips) == 1 {
-                Testing::eq(ips[0], "127.0.0.1")
-            }
-            -- `Dns::resolve` advanced virtual clock by 10ms latency:
-            Testing::eq(Time::now_ms(), 1010)
-
-            match Net::resolve("missing.local") {
-                Ok(_) -> panic("expected NotFound")
-                Err(Net::Error::NotFound) -> ()
-                Err(e) -> panic("unexpected error: {Net::err_message(e)}")
-            }
-            Testing::eq(Time::now_ms(), 1020)
-
-            let listener = match Net::tcp_listen(Net::SocketAddr::(.{
-                host: "127.0.0.1",
-                port: 0,
-            })) {
-                Ok(l) -> l
-                Err(e) -> panic(Net::err_message(e))
-            }
-            defer Net::Tcp::close_listener(listener)
-
-            let bound = match Net::Tcp::local_addr(ref listener) {
-                Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
-            }
-            let client = match Net::tcp_connect(bound) {
-                Ok(s) -> s
-                Err(e) -> panic(Net::err_message(e))
-            }
-            defer Net::Tcp::close_stream(client)
-
-            let (server, _) = match Net::Tcp::accept(ref listener) {
-                Ok(pair) -> pair
-                Err(e) -> panic(Net::err_message(e))
-            }
-            defer Net::Tcp::close_stream(server)
-
-            let sent = match Net::Tcp::write(ref client, String::encode_utf8("ping!")) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
-            }
-            Testing::eq(sent, 5)
-
-            -- Zero-copy read directly into a mutable `[8]U8` buffer:
-            let mut buf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
-            let nread = match Net::tcp_read_into(ref server, mut buf, 1, 5) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
-            }
-            Testing::eq(nread, 5)
-            Testing::eq(buf?[0], Some(0))
-            Testing::eq(buf?[1], Some(112))
-            Testing::eq(buf?[2], Some(105))
-            Testing::eq(buf?[3], Some(110))
-            Testing::eq(buf?[4], Some(103))
-            Testing::eq(buf?[5], Some(33))
-
-            -- UDP with `drop_udp_every: 2`: pkt #1 delivered, pkt #2 dropped, pkt #3 delivered
-            let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
-                Ok(s) -> s
-                Err(e) -> panic(Net::err_message(e))
-            }
-            defer Net::Udp::close_socket(u1)
-            let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
-                Ok(s) -> s
-                Err(e) -> panic(Net::err_message(e))
-            }
-            defer Net::Udp::close_socket(u2)
-            let u2_addr = match Net::Udp::socket_addr(ref u2) {
-                Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
-            }
-
-            let un1 = match Net::Udp::send_to(ref u1, String::encode_utf8("one"), u2_addr) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
-            }
-            Testing::eq(un1, 3)
-            let pkt1 = match Net::Udp::recv_from(ref u2, 64) {
-                Ok(p) -> p
-                Err(e) -> panic(Net::err_message(e))
-            }
-            Testing::eq(String::decode_utf8(pkt1.data), Some("one"))
-
-            -- Packet #2 is dropped by `drop_udp_every: 2`
-            let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("two"), u2_addr) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
-            }
-            match Net::Udp::recv_from(ref u2, 64) {
-                Ok(_) -> panic("expected dropped packet to yield WouldBlock")
-                Err(Net::Error::WouldBlock) -> ()
-                Err(e) -> panic("unexpected error: {Net::err_message(e)}")
-            }
-
-            -- Packet #3 is delivered
-            let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("three"), u2_addr) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
-            }
-            let pkt3 = match Net::Udp::recv_from(ref u2, 64) {
-                Ok(p) -> p
-                Err(e) -> panic(Net::err_message(e))
-            }
-            Testing::eq(String::decode_utf8(pkt3.data), Some("three"))
-        })
-    })
-
-    -- Nested `Time::timeout` around `Net::with_sim` cancels a 10ms simulated `Tcp::read`,
-    -- unwinds `Net::with_sim`'s `defer Ctl::unwind(k)`, and runs the caller's armed `defer`s LIFO!
-    Time::with_sim(2000, \-> {
-        let mut cleanup_log: []int = []
-        let timed = Time::timeout(5, \-> {
-            Net::with_sim(cfg, \-> {
-                let listener = match Net::tcp_listen(Net::SocketAddr::(.{
-                    host: "127.0.0.1",
-                    port: 0,
-                })) {
-                    Ok(l) -> l
-                    Err(e) -> panic(Net::err_message(e))
-                }
-                defer {
-                    Array::push(mut cleanup_log, 1)
-                    Net::Tcp::close_listener(listener)
-                }
-                match Net::Tcp::accept(ref listener) {
-                    Ok(s, _) -> {
-                        Net::Tcp::close_stream(s)
-                        123
-                    }
-                    Err(_) -> 0
-                }
-            })
-        })
-        match timed {
-            Time::Timeout::TimedOut -> ()
-            Time::Timeout::Completed(_) -> panic("expected TimedOut")
+        let ips = match Net::resolve("wei.local") {
+            Ok(xs) -> xs
+            Err(e) -> panic(Net::err_message(e))
         }
-        Testing::eq(len(ref cleanup_log), 1)
-        Testing::eq(cleanup_log?[0], Some(1))
-        Testing::eq(Time::now_ms(), 2005)
-    })
-}
+        Testing::eq(len(ips), 1)
+        if len(ips) == 1 {
+            Testing::eq(ips[0], "127.0.0.1")
+        }
+        -- `Dns::resolve` advanced virtual clock by 10ms latency:
+        Testing::eq(Time::now_ms(), 1010)
 
-meta(Testing::Test, Testing::tag("io"))
-fn test_net_host_loopback_tcp_and_udp() @io -> () {
-    Net::with_host(\-> {
-        let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+        match Net::resolve("missing.local") {
+            Ok(_) -> panic("expected NotFound")
+            Err(Net::Error::NotFound) -> ()
+            Err(e) -> panic("unexpected error: {Net::err_message(e)}")
+        }
+        Testing::eq(Time::now_ms(), 1020)
+
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })) {
             Ok(l) -> l
             Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_listener(listener)
+
         let bound = match Net::Tcp::local_addr(ref listener) {
             Ok(a) -> a
             Err(e) -> panic(Net::err_message(e))
@@ -185,26 +55,34 @@ fn test_net_host_loopback_tcp_and_udp() @io -> () {
             Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_stream(client)
+
         let (server, _) = match Net::Tcp::accept(ref listener) {
             Ok(pair) -> pair
             Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_stream(server)
 
-        let written = match Net::Tcp::write(ref client, String::encode_utf8("hello_tcp")) {
+        let sent = match Net::Tcp::write(ref client, String::encode_utf8("ping!")) {
             Ok(n) -> n
             Err(e) -> panic(Net::err_message(e))
         }
-        Testing::eq(written, 9)
-        let mut dst: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        let nread = match Net::tcp_read_into(ref server, mut dst, 0, 9) {
-            Ok(n) -> n
-            Err(e) -> panic(Net::err_message(e))
-        }
-        Testing::eq(nread, 9)
-        Testing::eq(dst?[0], Some(104))
-        Testing::eq(dst?[8], Some(112))
+        Testing::eq(sent, 5)
 
+        -- Zero-copy read directly into a mutable `[8]U8` buffer:
+        let mut buf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+        let nread = match Net::tcp_read_into(ref server, mut buf, 1, 5) {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        Testing::eq(nread, 5)
+        Testing::eq(buf?[0], Some(0))
+        Testing::eq(buf?[1], Some(112))
+        Testing::eq(buf?[2], Some(105))
+        Testing::eq(buf?[3], Some(110))
+        Testing::eq(buf?[4], Some(103))
+        Testing::eq(buf?[5], Some(33))
+
+        -- UDP with `drop_udp_every: 2`: pkt #1 delivered, pkt #2 dropped, pkt #3 delivered
         let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
             Ok(s) -> s
             Err(e) -> panic(Net::err_message(e))
@@ -219,14 +97,136 @@ fn test_net_host_loopback_tcp_and_udp() @io -> () {
             Ok(a) -> a
             Err(e) -> panic(Net::err_message(e))
         }
-        let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("udp_ok"), u2_addr) {
+
+        let un1 = match Net::Udp::send_to(ref u1, String::encode_utf8("one"), u2_addr) {
             Ok(n) -> n
             Err(e) -> panic(Net::err_message(e))
         }
-        let pkt = match Net::Udp::recv_from(ref u2, 64) {
+        Testing::eq(un1, 3)
+        let pkt1 = match Net::Udp::recv_from(ref u2, 64) {
             Ok(p) -> p
             Err(e) -> panic(Net::err_message(e))
         }
-        Testing::eq(String::decode_utf8(pkt.data), Some("udp_ok"))
-    })
+        Testing::eq(String::decode_utf8(pkt1.data), Some("one"))
+
+        -- Packet #2 is dropped by `drop_udp_every: 2`
+        let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("two"), u2_addr) {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        match Net::Udp::recv_from(ref u2, 64) {
+            Ok(_) -> panic("expected dropped packet to yield WouldBlock")
+            Err(Net::Error::WouldBlock) -> ()
+            Err(e) -> panic("unexpected error: {Net::err_message(e)}")
+        }
+
+        -- Packet #3 is delivered
+        let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("three"), u2_addr) {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let pkt3 = match Net::Udp::recv_from(ref u2, 64) {
+            Ok(p) -> p
+            Err(e) -> panic(Net::err_message(e))
+        }
+        Testing::eq(String::decode_utf8(pkt3.data), Some("three"))
+    }
+
+    -- Nested `Time::timeout` around `Net::with_sim` cancels a 10ms simulated `Tcp::read`,
+    -- unwinds `Net::with_sim`'s `defer Ctl::unwind(k)`, and runs the caller's armed `defer`s LIFO!
+    {
+        with Time::with_sim(2000)
+        let mut cleanup_log: []int = []
+        let timed = {
+            with Time::timeout(5)
+            with Net::with_sim(cfg)
+            let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+                host: "127.0.0.1",
+                port: 0,
+            })) {
+                Ok(l) -> l
+                Err(e) -> panic(Net::err_message(e))
+            }
+            defer {
+                Array::push(mut cleanup_log, 1)
+                Net::Tcp::close_listener(listener)
+            }
+            match Net::Tcp::accept(ref listener) {
+                Ok(s, _) -> {
+                    Net::Tcp::close_stream(s)
+                    123
+                }
+                Err(_) -> 0
+            }
+        }
+        match timed {
+            Time::Timeout::TimedOut -> ()
+            Time::Timeout::Completed(_) -> panic("expected TimedOut")
+        }
+        Testing::eq(len(ref cleanup_log), 1)
+        Testing::eq(cleanup_log?[0], Some(1))
+        Testing::eq(Time::now_ms(), 2005)
+    }
+}
+
+meta(Testing::Test, Testing::tag("io"))
+fn test_net_host_loopback_tcp_and_udp() @io -> () {
+    with Net::with_host()
+    let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+        Ok(l) -> l
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_listener(listener)
+    let bound = match Net::Tcp::local_addr(ref listener) {
+        Ok(a) -> a
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let client = match Net::tcp_connect(bound) {
+        Ok(s) -> s
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_stream(client)
+    let (server, _) = match Net::Tcp::accept(ref listener) {
+        Ok(pair) -> pair
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_stream(server)
+
+    let written = match Net::Tcp::write(ref client, String::encode_utf8("hello_tcp")) {
+        Ok(n) -> n
+        Err(e) -> panic(Net::err_message(e))
+    }
+    Testing::eq(written, 9)
+    let mut dst: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let nread = match Net::tcp_read_into(ref server, mut dst, 0, 9) {
+        Ok(n) -> n
+        Err(e) -> panic(Net::err_message(e))
+    }
+    Testing::eq(nread, 9)
+    Testing::eq(dst?[0], Some(104))
+    Testing::eq(dst?[8], Some(112))
+
+    let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+        Ok(s) -> s
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Udp::close_socket(u1)
+    let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+        Ok(s) -> s
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Udp::close_socket(u2)
+    let u2_addr = match Net::Udp::socket_addr(ref u2) {
+        Ok(a) -> a
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("udp_ok"), u2_addr) {
+        Ok(n) -> n
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let pkt = match Net::Udp::recv_from(ref u2, 64) {
+        Ok(p) -> p
+        Err(e) -> panic(Net::err_message(e))
+    }
+    Testing::eq(String::decode_utf8(pkt.data), Some("udp_ok"))
 }

@@ -630,9 +630,13 @@ impl Walk<'_> {
         let mut entered_nested_ctl = false;
         for &item in statements {
             if let StmtKind::WithExpr { desugared, .. } = self.ast.stmt(item).value.kind {
-                if let Expr::Call { callee, args } = &self.ast.expr(desugared).value
+                let target_call = match &self.ast.expr(desugared).value {
+                    Expr::Unary { op, value } if op.value == "?" => *value,
+                    _ => desugared,
+                };
+                if let Expr::Call { callee, args } = &self.ast.expr(target_call).value
                     && let Some((last_arg, init_args)) = args.split_last()
-                    && let Expr::Closure { body, .. } = &self.ast.expr(last_arg.value).value
+                    && let Expr::Closure { params, body, .. } = &self.ast.expr(last_arg.value).value
                 {
                     let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                     self.expr(*callee);
@@ -644,6 +648,14 @@ impl Walk<'_> {
                         let recurs = std::mem::take(&mut self.recurs);
                         self.funcs += 1;
                         self.frames.push(Frame::default());
+                        for parameter in params {
+                            self.parameter(parameter);
+                            if let Some(pattern) = parameter.pattern {
+                                self.bind_pattern(pattern, false);
+                            } else if let Some(name) = &parameter.name {
+                                self.declare(name, DefinitionKind::Local, None, false);
+                            }
+                        }
                         let prev_top = std::mem::replace(&mut self.fn_top_block, true);
                         self.expr(*body);
                         self.fn_top_block = prev_top;
@@ -655,6 +667,14 @@ impl Walk<'_> {
                         let prev_recurs = std::mem::take(&mut self.recurs);
                         self.in_barrier += 1;
                         self.frames.push(Frame::default());
+                        for parameter in params {
+                            self.parameter(parameter);
+                            if let Some(pattern) = parameter.pattern {
+                                self.bind_pattern(pattern, false);
+                            } else if let Some(name) = &parameter.name {
+                                self.declare(name, DefinitionKind::Local, None, false);
+                            }
+                        }
                         let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                         self.expr(*body);
                         self.fn_top_block = prev_top;

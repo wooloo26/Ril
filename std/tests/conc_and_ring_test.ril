@@ -62,59 +62,58 @@ fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
-    Sync::with_host(\-> {
-        let cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
-        let _ = Par::join(
-            \-> {
-                recur 0..200 as i {
-                    let _ = Sync::SharedCell::update(cell, \snap -> {
-                        let next = derive(snap, d) {
-                            d.count += 1
-                        }
-                        (next, next.count)
-                    })
-                    recur(i + 1)
-                }
-            },
-            \-> {
-                recur 0..200 as i {
-                    let _ = Sync::SharedCell::update(cell, \snap -> {
-                        let next = derive(snap, d) {
-                            d.count += 1
-                        }
-                        (next, next.count)
-                    })
-                    recur(i + 1)
-                }
-            },
-        )
-        Testing::eq(Sync::SharedCell::load(cell).count, 400)
+    with Sync::with_host()
+    let cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+    let _ = Par::join(
+        \-> {
+            recur 0..200 as i {
+                let _ = Sync::SharedCell::update(cell, \snap -> {
+                    let next = derive(snap, d) {
+                        d.count += 1
+                    }
+                    (next, next.count)
+                })
+                recur(i + 1)
+            }
+        },
+        \-> {
+            recur 0..200 as i {
+                let _ = Sync::SharedCell::update(cell, \snap -> {
+                    let next = derive(snap, d) {
+                        d.count += 1
+                    }
+                    (next, next.count)
+                })
+                recur(i + 1)
+            }
+        },
+    )
+    Testing::eq(Sync::SharedCell::load(cell).count, 400)
 
-        -- Panic inside `SharedCell::update` leaves the cell completely unchanged (rollback).
-        let recovered = Panic::recover(\-> {
-            with Sync::fence = \-> ()
-            Sync::SharedCell::update(cell, \snap -> {
-                let _ = derive(snap, d) {
-                    d.count += 999
-                }
-                if snap.count >= 0 {
-                    panic("abort_rcu_update")
-                }
-                (snap, 0)
-            })
+    -- Panic inside `SharedCell::update` leaves the cell completely unchanged (rollback).
+    let recovered = Panic::recover(\-> {
+        with Sync::fence = \-> ()
+        Sync::SharedCell::update(cell, \snap -> {
+            let _ = derive(snap, d) {
+                d.count += 999
+            }
+            if snap.count >= 0 {
+                panic("abort_rcu_update")
+            }
+            (snap, 0)
         })
-        match recovered {
-            Ok(_) -> panic("expected panic rollback")
-            Err(_) -> ()
-        }
-        Testing::eq(Sync::SharedCell::load(cell).count, 400)
-
-        -- Direct `store` replaces snapshot atomically.
-        Sync::SharedCell::store(cell, CounterSnap.{ count: 777, events: [7, 7] })
-        let final_snap = Sync::SharedCell::load(cell)
-        Testing::eq(final_snap.count, 777)
-        Testing::eq(final_snap.events, [7, 7])
     })
+    match recovered {
+        Ok(_) -> panic("expected panic rollback")
+        Err(_) -> ()
+    }
+    Testing::eq(Sync::SharedCell::load(cell).count, 400)
+
+    -- Direct `store` replaces snapshot atomically.
+    Sync::SharedCell::store(cell, CounterSnap.{ count: 777, events: [7, 7] })
+    let final_snap = Sync::SharedCell::load(cell)
+    Testing::eq(final_snap.count, 777)
+    Testing::eq(final_snap.events, [7, 7])
 }
 
 fn push_event(cell: Sync::SharedCell::Cell<CounterSnap>, code: int) @Sync -> () {
@@ -132,102 +131,104 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
     with Sync::fence = \-> ()
     let trace_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
 
-    Conc::sim(2026, 0, \-> {
+    {
+        with Conc::sim(2026, 0)
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-        Net::with_sim(cfg, \-> {
-            let listener = match Net::tcp_listen(Net::SocketAddr::(.{
-                host: "127.0.0.1",
-                port: 0,
-            })) {
-                Ok(l) -> l
-                Err(e) -> panic(Net::err_message(e))
-            }
-            defer Net::Tcp::close_listener(listener)
-            let bound = match Net::Tcp::local_addr(ref listener) {
-                Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
-            }
+        with Net::with_sim(cfg)
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })) {
+            Ok(l) -> l
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_listener(listener)
+        let bound = match Net::Tcp::local_addr(ref listener) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::err_message(e))
+        }
 
-            let winner = Conc::race(
-                \-> {
-                    defer push_event(trace_cell, 1)
-                    defer push_event(trace_cell, 2)
-                    match Net::tcp_connect(bound) {
-                        Ok(s) -> {
-                            defer Net::Tcp::close_stream(s)
-                            match Net::Tcp::read(ref s, 64) {
-                                Ok(_) -> "connected"
-                                Err(_) -> "read_err"
-                            }
+        let winner = Conc::race(
+            \-> {
+                defer push_event(trace_cell, 1)
+                defer push_event(trace_cell, 2)
+                match Net::tcp_connect(bound) {
+                    Ok(s) -> {
+                        defer Net::Tcp::close_stream(s)
+                        match Net::Tcp::read(ref s, 64) {
+                            Ok(_) -> "connected"
+                            Err(_) -> "read_err"
                         }
-                        Err(_) -> "err"
                     }
-                },
-                \-> {
-                    Time::sleep_ms(100)
-                    42
-                },
-            )
-            match winner {
-                Conc::Winner::Second(v) -> Testing::eq(v, 42)
-                Conc::Winner::First(s) -> panic("expected timeout win, got {s}")
-            }
-            -- Virtual clock advanced strictly to 100ms (never waited for 500ms connect).
-            Testing::eq(Time::now_ms(), 100)
-            -- Loser's `defer` cleanups ran in strict LIFO order: [2, 1].
-            Testing::eq(Sync::SharedCell::load(trace_cell).events, [2, 1])
-
-            -- `Conc::scope` cancels unfinished sibling tasks LIFO on early return.
-            let scope_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
-            let scope_res: !<int, str> = Conc::scope(\mut s -> {
-                let _slow = Conc::spawn(mut s, \-> {
-                    defer push_event(scope_cell, 10)
-                    defer push_event(scope_cell, 20)
-                    Time::sleep_ms(1000)
-                    99
-                })
-                let fast = Conc::spawn(mut s, \-> {
-                    Time::sleep_ms(15)
-                    7
-                })
-                let v = Conc::join(fast)
-                if v == 7 {
-                    return Err("early_exit")
+                    Err(_) -> "err"
                 }
-                Ok(v)
+            },
+            \-> {
+                Time::sleep_ms(100)
+                42
+            },
+        )
+        match winner {
+            Conc::Winner::Second(v) -> Testing::eq(v, 42)
+            Conc::Winner::First(s) -> panic("expected timeout win, got {s}")
+        }
+        -- Virtual clock advanced strictly to 100ms (never waited for 500ms connect).
+        Testing::eq(Time::now_ms(), 100)
+        -- Loser's `defer` cleanups ran in strict LIFO order: [2, 1].
+        Testing::eq(Sync::SharedCell::load(trace_cell).events, [2, 1])
+
+        -- `Conc::scope` cancels unfinished sibling tasks LIFO on early return.
+        let scope_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+        let scope_res: !<int, str> = {
+            with Conc::scope() as mut s
+            let _slow = Conc::spawn(mut s, \-> {
+                defer push_event(scope_cell, 10)
+                defer push_event(scope_cell, 20)
+                Time::sleep_ms(1000)
+                99
             })
-            match scope_res {
-                Err(msg) -> Testing::eq(msg, "early_exit")
-                Ok(_) -> panic("expected early_exit")
+            let fast = Conc::spawn(mut s, \-> {
+                Time::sleep_ms(15)
+                7
+            })
+            let v = Conc::join(fast)
+            if v == 7 {
+                Err("early_exit")
+            } else {
+                Ok(v)
             }
-            Testing::eq(Time::now_ms(), 115)
-            Testing::eq(Sync::SharedCell::load(scope_cell).events, [20, 10])
-        })
-    })
+        }
+        match scope_res {
+            Err(msg) -> Testing::eq(msg, "early_exit")
+            Ok(_) -> panic("expected early_exit")
+        }
+        Testing::eq(Time::now_ms(), 115)
+        Testing::eq(Sync::SharedCell::load(scope_cell).events, [20, 10])
+    }
 
     -- Same seed produces 100% deterministic interleaving across repeated runs.
     let run_seeded = \-> {
         let log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
-        Conc::sim(42, 0, \-> {
-            Conc::scope(\mut s -> {
-                let a = Conc::spawn(mut s, \-> {
-                    recur 0..5 as i {
-                        push_event(log, 100 + i)
-                        Conc::yield_now()
-                        recur(i + 1)
-                    }
-                })
-                let b = Conc::spawn(mut s, \-> {
-                    recur 0..5 as i {
-                        push_event(log, 200 + i)
-                        Conc::yield_now()
-                        recur(i + 1)
-                    }
-                })
-                Conc::join(a)
-                Conc::join(b)
+        {
+            with Conc::sim(42, 0)
+            with Conc::scope() as mut s
+            let a = Conc::spawn(mut s, \-> {
+                recur 0..5 as i {
+                    push_event(log, 100 + i)
+                    Conc::yield_now()
+                    recur(i + 1)
+                }
             })
-        })
+            let b = Conc::spawn(mut s, \-> {
+                recur 0..5 as i {
+                    push_event(log, 200 + i)
+                    Conc::yield_now()
+                    recur(i + 1)
+                }
+            })
+            Conc::join(a)
+            Conc::join(b)
+        }
         Sync::SharedCell::load(log).events
     }
     let r1 = run_seeded()
@@ -238,129 +239,130 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
-    Conc::with_host(\-> {
-        Net::with_host(\-> {
-            Sync::with_host(\-> {
-                -- 1. Concurrent TCP client/server as sibling fibers on Pool 1.
-                let echo = Conc::scope(\mut s -> {
-                    let listener = match Net::tcp_listen(Net::SocketAddr::(.{
-                        host: "127.0.0.1",
-                        port: 0,
-                    })) {
-                        Ok(l) -> l
-                        Err(e) -> panic(Net::err_message(e))
-                    }
-                    defer Net::Tcp::close_listener(listener)
-                    let bound = match Net::Tcp::local_addr(ref listener) {
-                        Ok(a) -> a
-                        Err(e) -> panic(Net::err_message(e))
-                    }
-                    let client_task = Conc::spawn(mut s, \-> {
-                        let client = match Net::tcp_connect(bound) {
-                            Ok(c) -> c
-                            Err(e) -> panic(Net::err_message(e))
-                        }
-                        defer Net::Tcp::close_stream(client)
-                        let _ = match Net::Tcp::write(ref client, String::encode_utf8("ping")) {
-                            Ok(n) -> n
-                            Err(e) -> panic(Net::err_message(e))
-                        }
-                        let resp = match Net::Tcp::read(ref client, 32) {
-                            Ok(b) -> b
-                            Err(e) -> panic(Net::err_message(e))
-                        }
-                        String::decode_utf8(resp) ?? "bad"
-                    })
-                    let (server, _) = match Net::Tcp::accept(ref listener) {
-                        Ok(p) -> p
-                        Err(e) -> panic(Net::err_message(e))
-                    }
-                    defer Net::Tcp::close_stream(server)
-                    let req = match Net::Tcp::read(ref server, 32) {
-                        Ok(b) -> b
-                        Err(e) -> panic(Net::err_message(e))
-                    }
-                    let req_s = String::decode_utf8(req) ?? "bad"
-                    let _ = match Net::Tcp::write(ref server, String::encode_utf8("{req_s}_pong")) {
-                        Ok(n) -> n
-                        Err(e) -> panic(Net::err_message(e))
-                    }
-                    Conc::join(client_task)
-                })
-                Testing::eq(echo, "ping_pong")
+    with Conc::with_host()
+    with Net::with_host()
+    with Sync::with_host()
 
-                -- 2. Race a stalled real OS socket read against a 30ms timer -> clean cancel!
-                let cancel_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
-                let raced = Conc::scope(\mut s -> {
-                    let l2 = match Net::tcp_listen(Net::SocketAddr::(.{
-                        host: "127.0.0.1",
-                        port: 0,
-                    })) {
-                        Ok(l) -> l
+    -- 1. Concurrent TCP client/server as sibling fibers on Pool 1.
+    let echo = {
+        with Conc::scope() as mut s
+        let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })) {
+            Ok(l) -> l
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_listener(listener)
+        let bound = match Net::Tcp::local_addr(ref listener) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let client_task = Conc::spawn(mut s, \-> {
+            let client = match Net::tcp_connect(bound) {
+                Ok(c) -> c
+                Err(e) -> panic(Net::err_message(e))
+            }
+            defer Net::Tcp::close_stream(client)
+            let _ = match Net::Tcp::write(ref client, String::encode_utf8("ping")) {
+                Ok(n) -> n
+                Err(e) -> panic(Net::err_message(e))
+            }
+            let resp = match Net::Tcp::read(ref client, 32) {
+                Ok(b) -> b
+                Err(e) -> panic(Net::err_message(e))
+            }
+            String::decode_utf8(resp) ?? "bad"
+        })
+        let (server, _) = match Net::Tcp::accept(ref listener) {
+            Ok(p) -> p
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_stream(server)
+        let req = match Net::Tcp::read(ref server, 32) {
+            Ok(b) -> b
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let req_s = String::decode_utf8(req) ?? "bad"
+        let _ = match Net::Tcp::write(ref server, String::encode_utf8("{req_s}_pong")) {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        Conc::join(client_task)
+    }
+    Testing::eq(echo, "ping_pong")
+
+    -- 2. Race a stalled real OS socket read against a 30ms timer -> clean cancel!
+    let cancel_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+    let raced = {
+        with Conc::scope() as mut s
+        let l2 = match Net::tcp_listen(Net::SocketAddr::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })) {
+            Ok(l) -> l
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_listener(l2)
+        let b2 = match Net::Tcp::local_addr(ref l2) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let race_task = Conc::spawn(mut s, \-> {
+            Conc::race(
+                \-> {
+                    let cli = match Net::tcp_connect(b2) {
+                        Ok(c) -> c
                         Err(e) -> panic(Net::err_message(e))
                     }
-                    defer Net::Tcp::close_listener(l2)
-                    let b2 = match Net::Tcp::local_addr(ref l2) {
-                        Ok(a) -> a
-                        Err(e) -> panic(Net::err_message(e))
+                    defer push_event(cancel_log, 9)
+                    defer Net::Tcp::close_stream(cli)
+                    -- Server accepts and holds connection open without writing.
+                    match Net::Tcp::read(ref cli, 16) {
+                        Ok(_) -> "read"
+                        Err(_) -> "read_err"
                     }
-                    let race_task = Conc::spawn(mut s, \-> {
-                        Conc::race(
-                            \-> {
-                                let cli = match Net::tcp_connect(b2) {
-                                    Ok(c) -> c
-                                    Err(e) -> panic(Net::err_message(e))
-                                }
-                                defer push_event(cancel_log, 9)
-                                defer Net::Tcp::close_stream(cli)
-                                -- Server accepts and holds connection open without writing.
-                                match Net::Tcp::read(ref cli, 16) {
-                                    Ok(_) -> "read"
-                                    Err(_) -> "read_err"
-                                }
-                            },
-                            \-> {
-                                Time::sleep_ms(30)
-                                "timed_out"
-                            },
-                        )
-                    })
-                    let (srv, _) = match Net::Tcp::accept(ref l2) {
-                        Ok(p) -> p
-                        Err(e) -> panic(Net::err_message(e))
-                    }
-                    defer Net::Tcp::close_stream(srv)
-                    Conc::join(race_task)
-                })
-                match raced {
-                    Conc::Winner::Second(s) -> Testing::eq(s, "timed_out")
-                    Conc::Winner::First(s) -> panic("expected timed_out, got {s}")
+                },
+                \-> {
+                    Time::sleep_ms(30)
+                    "timed_out"
+                },
+            )
+        })
+        let (srv, _) = match Net::Tcp::accept(ref l2) {
+            Ok(p) -> p
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Tcp::close_stream(srv)
+        Conc::join(race_task)
+    }
+    match raced {
+        Conc::Winner::Second(s) -> Testing::eq(s, "timed_out")
+        Conc::Winner::First(s) -> panic("expected timed_out, got {s}")
+    }
+    Testing::eq(Sync::SharedCell::load(cancel_log).events, [9])
+
+    -- 3. `Conc::blocking` runs on Pool 3 while sibling fiber runs on Pool 1.
+    let sum = {
+        with Conc::scope() as mut s
+        let t_blk = Conc::spawn(mut s, \-> {
+            Conc::blocking(\-> {
+                var acc = 0
+                recur 0..1000 as i {
+                    acc += i
+                    recur(i + 1)
                 }
-                Testing::eq(Sync::SharedCell::load(cancel_log).events, [9])
-
-                -- 3. `Conc::blocking` runs on Pool 3 while sibling fiber runs on Pool 1.
-                let sum = Conc::scope(\mut s -> {
-                    let t_blk = Conc::spawn(mut s, \-> {
-                        Conc::blocking(\-> {
-                            var acc = 0
-                            recur 0..1000 as i {
-                                acc += i
-                                recur(i + 1)
-                            }
-                            acc
-                        })
-                    })
-                    let t_coop = Conc::spawn(mut s, \-> {
-                        Conc::yield_now()
-                        Time::sleep_ms(5)
-                        500
-                    })
-                    Conc::join(t_blk) + Conc::join(t_coop)
-                })
-                Testing::eq(sum, 500000)
+                acc
             })
         })
-    })
+        let t_coop = Conc::spawn(mut s, \-> {
+            Conc::yield_now()
+            Time::sleep_ms(5)
+            500
+        })
+        Conc::join(t_blk) + Conc::join(t_coop)
+    }
+    Testing::eq(sum, 500000)
 }
 
 fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
@@ -380,74 +382,76 @@ fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> new !<Sys::Io::Fd, I
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
-    Time::with_sim(0, \-> {
-        Ring::with_sim(50, bytes"ring_dma", \-> {
-            -- 1. Normal completion: `Ring::finish(op)` disarms `defer Ring::cancel_and_reclaim(op)`.
-            let fd = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
-                Ok(f) -> f
-                Err(_) -> panic("failed to open /dev/null")
-            }
-            defer {
-                let _ = Sys::Io::close(fd)
-            }
-            let buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
-            let op = Ring::submit_read(ref fd, buf)
-            defer Ring::cancel_and_reclaim(op)
-            Ring::wait(ref op)
-            match Ring::finish(op) {
-                Ok(.{ n, buf: out_buf }) -> {
-                    defer Sys::Buf::free(out_buf)
-                    Testing::eq(n, 8)
-                    Testing::eq(out_buf?[0], Some(114))
-                    Testing::eq(out_buf?[7], Some(97))
-                }
-                Err(.{ buf: err_buf, .. }) -> {
-                    Sys::Buf::free(err_buf)
-                    panic("unexpected ring sim error")
-                }
-            }
-            Testing::eq(Time::now_ms(), 50)
-        })
+    with Time::with_sim(0)
 
-        -- 2. Timeout unwind: `defer Ring::cancel_and_reclaim(op)` reclaims & frees `buf`!
-        let timed = Time::timeout(10, \-> {
-            Ring::with_sim(50, bytes"ring_dma", \-> {
-                let fd2 = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
-                    Ok(f) -> f
-                    Err(_) -> panic("failed to open /dev/null")
-                }
-                defer {
-                    let _ = Sys::Io::close(fd2)
-                }
-                let buf2 = Sys::Buf::alloc_or_exit<U8>(16, 0)
-                let op2 = Ring::submit_read(ref fd2, buf2)
-                defer Ring::cancel_and_reclaim(op2)
-                Ring::wait(ref op2)
-                match Ring::finish(op2) {
-                    Ok(.{ n, buf: b }) -> {
-                        Sys::Buf::free(b)
-                        n
-                    }
-                    Err(.{ buf: b, .. }) -> {
-                        Sys::Buf::free(b)
-                        0
-                    }
-                }
-            })
-        })
-        match timed {
-            Time::Timeout::TimedOut -> ()
-            Time::Timeout::Completed(_) -> panic("expected TimedOut")
+    {
+        with Ring::with_sim(50, bytes"ring_dma")
+        -- 1. Normal completion: `Ring::finish(op)` disarms `defer Ring::cancel_and_reclaim(op)`.
+        let fd = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
+            Ok(f) -> f
+            Err(_) -> panic("failed to open /dev/null")
         }
-        Testing::eq(Time::now_ms(), 60)
-    })
+        defer {
+            let _ = Sys::Io::close(fd)
+        }
+        let buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+        let op = Ring::submit_read(ref fd, buf)
+        defer Ring::cancel_and_reclaim(op)
+        Ring::wait(ref op)
+        match Ring::finish(op) {
+            Ok(.{ n, buf: out_buf }) -> {
+                defer Sys::Buf::free(out_buf)
+                Testing::eq(n, 8)
+                Testing::eq(out_buf?[0], Some(114))
+                Testing::eq(out_buf?[7], Some(97))
+            }
+            Err(.{ buf: err_buf, .. }) -> {
+                Sys::Buf::free(err_buf)
+                panic("unexpected ring sim error")
+            }
+        }
+        Testing::eq(Time::now_ms(), 50)
+    }
+
+    -- 2. Timeout unwind: `defer Ring::cancel_and_reclaim(op)` reclaims & frees `buf`!
+    let timed = {
+        with Time::timeout(10)
+        with Ring::with_sim(50, bytes"ring_dma")
+        let fd2 = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
+            Ok(f) -> f
+            Err(_) -> panic("failed to open /dev/null")
+        }
+        defer {
+            let _ = Sys::Io::close(fd2)
+        }
+        let buf2 = Sys::Buf::alloc_or_exit<U8>(16, 0)
+        let op2 = Ring::submit_read(ref fd2, buf2)
+        defer Ring::cancel_and_reclaim(op2)
+        Ring::wait(ref op2)
+        match Ring::finish(op2) {
+            Ok(.{ n, buf: b }) -> {
+                Sys::Buf::free(b)
+                n
+            }
+            Err(.{ buf: b, .. }) -> {
+                Sys::Buf::free(b)
+                0
+            }
+        }
+    }
+    match timed {
+        Time::Timeout::TimedOut -> ()
+        Time::Timeout::Completed(_) -> panic("expected TimedOut")
+    }
+    Testing::eq(Time::now_ms(), 60)
 }
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
+    with Ring::with_host()
 
-    Ring::with_host(\-> {
+    {
         let wfd = match open_path(bytes"/tmp/ril_ring_host_test.bin", flags, 420) {
             Ok(f) -> f
             Err(_) -> panic("open write failed")
@@ -470,9 +474,9 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
                 panic("ring write failed")
             }
         }
-    })
+    }
 
-    Ring::with_host(\-> {
+    {
         let rfd = match open_path(bytes"/tmp/ril_ring_host_test.bin", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
             Err(_) -> panic("open read failed")
@@ -496,5 +500,40 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
                 panic("ring read failed")
             }
         }
-    })
+    }
+}
+
+fn stacked_mutex_helper() @Sync -> new !<int, Sys::AllocErr> {
+    with Sync::Mutex::scoped(10)? as m1
+    with Sync::Mutex::scoped(32)? as m2
+    Ok(Sync::Mutex::get(m1) + Sync::Mutex::get(m2))
+}
+
+meta(Testing::Test)
+fn test_with_as_parameterized_and_fallible_sugar() -> () {
+    with Sync::fence = \-> ()
+    let mut xs: [4]int = [1, 2, 3, 4]
+    {
+        with Array::with_split_mut(mut xs, 2) as mut left, mut right
+        if len(ref left) > 0 && len(ref right) > 1 {
+            left[0] = 10
+            right[1] = 40
+        }
+    }
+    Testing::eq(xs?[0], Some(10))
+    Testing::eq(xs?[1], Some(2))
+    Testing::eq(xs?[2], Some(3))
+    Testing::eq(xs?[3], Some(40))
+
+    let atomic_val = {
+        with Sys::Atomic::with_u64(5) as a
+        let _ = Sys::Atomic::fetch_add_u64(a, 7)
+        Sys::Atomic::load_u64(a)
+    }
+    Testing::eq(atomic_val, 12)
+
+    match stacked_mutex_helper() {
+        Ok(v) -> Testing::eq(v, 42)
+        Err(_) -> panic("unexpected AllocErr")
+    }
 }

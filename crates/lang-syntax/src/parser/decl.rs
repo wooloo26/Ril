@@ -356,9 +356,46 @@ impl Parser<'_> {
                 if self.is_handler_arm() {
                     StmtKind::With(Box::new(self.handler()?))
                 } else {
-                    let expr = self.expression(2, super::expr::ExprContext::default())?;
+                    let expr = self.expression(
+                        2,
+                        super::expr::ExprContext {
+                            stop_at_as: true,
+                            ..super::expr::ExprContext::default()
+                        },
+                    )?;
+                    let mut params = Vec::new();
+                    self.continue_lines(|rest| {
+                        rest.first()
+                            .is_some_and(|t| t.kind == Kind::Keyword(Kw::As))
+                    });
+                    if self.eat("as") {
+                        self.skip_lines();
+                        loop {
+                            let param = self.parameter(false, false)?;
+                            if param.is_meta {
+                                return Err(self.error(
+                                    Code::E0120,
+                                    param.name.as_ref().map_or(self.last, |n| n.span),
+                                    "'meta' is not allowed on 'with ... as' parameters",
+                                ));
+                            }
+                            if param.default.is_some() {
+                                return Err(self.error(
+                                    Code::E0120,
+                                    self.last,
+                                    "default values are not allowed on 'with ... as' parameters",
+                                ));
+                            }
+                            params.push(param);
+                            if !self.eat(",") {
+                                break;
+                            }
+                            self.skip_lines();
+                        }
+                    }
                     StmtKind::WithExpr {
                         expr,
+                        params,
                         desugared: expr,
                     }
                 }

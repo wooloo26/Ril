@@ -217,8 +217,17 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
         StmtKind::Binding(binding) => v.visit_binding(ast, binding),
         StmtKind::Defer(expr) => v.visit_expr(ast, *expr),
         StmtKind::With(handler) => v.visit_handler(ast, handler),
-        StmtKind::WithExpr { expr, desugared } => match v.with_expr_mode() {
-            WithExprMode::Syntax => v.visit_expr(ast, *expr),
+        StmtKind::WithExpr {
+            expr,
+            params,
+            desugared,
+        } => match v.with_expr_mode() {
+            WithExprMode::Syntax => {
+                v.visit_expr(ast, *expr);
+                for param in params {
+                    v.visit_parameter(ast, param);
+                }
+            }
             WithExprMode::Desugared => v.visit_expr(ast, *desugared),
         },
         StmtKind::Expr(expr) => v.visit_expr(ast, *expr),

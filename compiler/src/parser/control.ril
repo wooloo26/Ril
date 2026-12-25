@@ -387,7 +387,7 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
         let stmt_node = Parser::stmt(stmt_id)
         let stmt_sp = stmt_node.span
         match stmt_node.value.kind {
-            StmtKind::WithExpr(expr, _) -> {
+            StmtKind::WithExpr(expr, params, _) -> {
                 let desugared_span = Spans::make_span(stmt_sp.file, stmt_sp.start, block_span.end)
                 let closure_span = Spans::make_span(
                     stmt_sp.file,
@@ -395,12 +395,17 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
                     block_span.end,
                 )
                 let rest_span = Spans::make_span(stmt_sp.file, stmt_sp.start + 2, block_span.end)
+                let inner_call_span = Spans::make_span(
+                    stmt_sp.file,
+                    stmt_sp.start + 3,
+                    block_span.end,
+                )
                 let rest = statements[(idx + 1)..n]
                 let rest_block = Parser::add_expr(rest_span, Expr::Block(rest, []))
                 Parser::mark_synthetic(rest_block)
                 let closure = Parser::add_expr(
                     closure_span,
-                    Expr::Closure([], Nodes::empty_obligations(), rest_block),
+                    Expr::Closure(params, Nodes::empty_obligations(), rest_block),
                 )
                 Parser::mark_synthetic(closure)
                 let closure_arg = Argument.{
@@ -410,17 +415,29 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
                     pipe_span: None,
                     value: closure,
                 }
-                let call_expr = match Parser::expr(expr).value {
+                let (prop_op, target_expr) = match Parser::expr(expr).value {
+                    Expr::Unary(op, inner) ->
+                        if op.value == "?" { (Some(op), inner) } else { (None, expr) }
+                    _ -> (None, expr)
+                }
+                let call_expr = match Parser::expr(target_expr).value {
                     Expr::Call(callee, args) ->
                         Expr::Call(callee, derive args { Array::push(mut args, closure_arg) })
-                    _ -> Expr::Call(expr, [closure_arg])
+                    _ -> Expr::Call(target_expr, [closure_arg])
                 }
-                let desugared = Parser::add_expr(desugared_span, call_expr)
+                let desugared = match prop_op {
+                    Some(op) -> {
+                        let inner_call = Parser::add_expr(inner_call_span, call_expr)
+                        Parser::mark_synthetic(inner_call)
+                        Parser::add_expr(desugared_span, Expr::Unary(op, inner_call))
+                    }
+                    None -> Parser::add_expr(desugared_span, call_expr)
+                }
                 Parser::mark_synthetic(desugared)
                 let updated = Stmt.{
                     visibility: stmt_node.value.visibility,
                     attrs: stmt_node.value.attrs,
-                    kind: StmtKind::WithExpr(expr, desugared),
+                    kind: StmtKind::WithExpr(expr, params, desugared),
                 }
                 Parser::set_stmt(stmt_id, Ids::spanned(updated, stmt_sp))
             }

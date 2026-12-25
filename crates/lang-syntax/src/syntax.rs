@@ -607,6 +607,7 @@ pub enum StmtKind {
     With(Box<Handler>),
     WithExpr {
         expr: ExprId,
+        params: Vec<Parameter>,
         desugared: ExprId,
     },
     Expr(ExprId),

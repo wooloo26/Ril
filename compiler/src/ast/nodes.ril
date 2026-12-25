@@ -285,7 +285,7 @@ pub type StmtKind {
     Binding(Binding)
     Defer(ExprId)
     With(Handler)
-    WithExpr(ExprId, ExprId)
+    WithExpr(ExprId, []Parameter, ExprId)
     ExprStmt(ExprId)
     Error
 }

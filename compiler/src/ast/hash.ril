@@ -651,9 +651,10 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             mix(mut h, 9)
             hash_handler(ast, mut h, hd)
         }
-        StmtKind::WithExpr(e, desug) -> {
+        StmtKind::WithExpr(e, params, desug) -> {
             mix(mut h, 10)
             hash_expr(ast, mut h, e)
+            hash_params(ast, mut h, params)
             hash_expr(ast, mut h, desug)
         }
         StmtKind::ExprStmt(e) -> {

@@ -69,7 +69,9 @@ pub(super) fn collect_where_helper_groups(
             StmtKind::With(h) => {
                 collect_where_helper_groups_expr(index, ast, h.value, &cur_locals, out);
             }
-            StmtKind::WithExpr { expr, desugared } => {
+            StmtKind::WithExpr {
+                expr, desugared, ..
+            } => {
                 collect_where_helper_groups_expr(index, ast, *expr, &cur_locals, out);
                 collect_where_helper_groups_expr(index, ast, *desugared, &cur_locals, out);
             }

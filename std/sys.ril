@@ -1207,7 +1207,7 @@ pub sub Io {
 -- Hardware atomic memory cells and fences with compile-time memory ordering validation.
 -- Compatible with `@no(gc)`, `@no(alloc)` (via `with_*`), `--target c --freestanding`, JS, and Python.
 pub sub Atomic {
-    use std/core::(Err, I64, Ok, Suspend, Sync, U64)
+    use std/core::(Behavior, Err, I64, Ok, Sync, U64)
     use std/meta
 
     -- Memory ordering constraint for atomic operations (validated at compile time via `meta order`).
@@ -1331,7 +1331,7 @@ pub sub Atomic {
 
     -- Allocates a heap-backed `AtomicU64` initialized to `init`.
     pub fn create_u64(init |> U64)
-        @no(gc, Suspend, panic, abort, diverge)
+        @no(gc, Behavior::Suspend, panic, abort, diverge)
         -> new !<AtomicU64, Super::AllocErr> {
         let h = raw_alloc_u64(init)
         if h == 0 {
@@ -1343,7 +1343,7 @@ pub sub Atomic {
 
     -- Allocates a heap-backed `AtomicI64` initialized to `init`.
     pub fn create_i64(init |> I64)
-        @no(gc, Suspend, panic, abort, diverge)
+        @no(gc, Behavior::Suspend, panic, abort, diverge)
         -> new !<AtomicI64, Super::AllocErr> {
         let h = raw_alloc_i64(init)
         if h == 0 {
@@ -1355,7 +1355,7 @@ pub sub Atomic {
 
     -- Allocates a heap-backed `AtomicBool` initialized to `init`.
     pub fn create_bool(init: bool)
-        @no(gc, Suspend, panic, abort, diverge)
+        @no(gc, Behavior::Suspend, panic, abort, diverge)
         -> new !<AtomicBool, Super::AllocErr> {
         let h = raw_alloc_bool(init)
         if h == 0 {
@@ -1366,17 +1366,17 @@ pub sub Atomic {
     }
 
     -- Frees a heap-backed `AtomicU64` allocated by `create_u64`.
-    pub fn free_u64(a: AtomicU64) @Sync @no(gc, Suspend, panic, abort, diverge) -> () {
+    pub fn free_u64(a: AtomicU64) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> () {
         raw_free(a._)
     }
 
     -- Frees a heap-backed `AtomicI64` allocated by `create_i64`.
-    pub fn free_i64(a: AtomicI64) @Sync @no(gc, Suspend, panic, abort, diverge) -> () {
+    pub fn free_i64(a: AtomicI64) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> () {
         raw_free(a._)
     }
 
     -- Frees a heap-backed `AtomicBool` allocated by `create_bool`.
-    pub fn free_bool(a: AtomicBool) @Sync @no(gc, Suspend, panic, abort, diverge) -> () {
+    pub fn free_bool(a: AtomicBool) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> () {
         raw_free(a._)
     }
 
@@ -1384,7 +1384,7 @@ pub sub Atomic {
     pub fn load_u64(
         a: AtomicU64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
         raw_load_u64(a._, meta load_order_code(order))
     }
 
@@ -1393,7 +1393,7 @@ pub sub Atomic {
         a: AtomicU64,
         val |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
         raw_store_u64(a._, val, meta store_order_code(order))
     }
 
@@ -1402,7 +1402,7 @@ pub sub Atomic {
         a: AtomicU64,
         val |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
         raw_swap_u64(a._, val, meta rmw_order_code(order))
     }
 
@@ -1411,7 +1411,7 @@ pub sub Atomic {
         a: AtomicU64,
         delta |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
         raw_fetch_add_u64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1420,7 +1420,7 @@ pub sub Atomic {
         a: AtomicU64,
         delta |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
         raw_fetch_sub_u64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1432,7 +1432,7 @@ pub sub Atomic {
         desired |> U64,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> new !<U64, U64> {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> new !<U64, U64> {
         raw_cas_u64(
             a._,
             expected,
@@ -1446,7 +1446,7 @@ pub sub Atomic {
     pub fn load_i64(
         a: AtomicI64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
         raw_load_i64(a._, meta load_order_code(order))
     }
 
@@ -1455,7 +1455,7 @@ pub sub Atomic {
         a: AtomicI64,
         val |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
         raw_store_i64(a._, val, meta store_order_code(order))
     }
 
@@ -1464,7 +1464,7 @@ pub sub Atomic {
         a: AtomicI64,
         val |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
         raw_swap_i64(a._, val, meta rmw_order_code(order))
     }
 
@@ -1473,7 +1473,7 @@ pub sub Atomic {
         a: AtomicI64,
         delta |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
         raw_fetch_add_i64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1482,7 +1482,7 @@ pub sub Atomic {
         a: AtomicI64,
         delta |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
         raw_fetch_sub_i64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1494,7 +1494,7 @@ pub sub Atomic {
         desired |> I64,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> new !<I64, I64> {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> new !<I64, I64> {
         raw_cas_i64(
             a._,
             expected,
@@ -1508,7 +1508,7 @@ pub sub Atomic {
     pub fn load_bool(
         a: AtomicBool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> bool {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> bool {
         raw_load_bool(a._, meta load_order_code(order))
     }
 
@@ -1517,7 +1517,7 @@ pub sub Atomic {
         a: AtomicBool,
         val: bool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> () {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
         raw_store_bool(a._, val, meta store_order_code(order))
     }
 
@@ -1526,7 +1526,7 @@ pub sub Atomic {
         a: AtomicBool,
         val: bool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> bool {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> bool {
         raw_swap_bool(a._, val, meta rmw_order_code(order))
     }
 
@@ -1538,7 +1538,7 @@ pub sub Atomic {
         desired: bool,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Suspend, panic, abort, diverge) -> new !<bool, bool> {
+    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> new !<bool, bool> {
         raw_cas_bool(
             a._,
             expected,
@@ -1550,7 +1550,7 @@ pub sub Atomic {
 
     -- Emits a hardware memory fence with ordering `order` (default `SeqCst`; forbids `Relaxed`).
     pub fn fence(meta order: Order = Order::SeqCst)
-        @Sync @no(alloc, Suspend, panic, abort, diverge)
+        @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge)
         -> () {
         raw_fence(meta fence_order_code(order))
     }

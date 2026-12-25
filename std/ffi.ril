@@ -15,8 +15,8 @@ pub type Handle(sub .{ slot |> U32, gen |> U32 })
 -- use-after-close prevention (`E0625` / `E0549`).
 pub linear type OwnedHandle<Tag>(pkg U62)
 
--- Strict zero-capture C function pointer wrapper (`Cfn<fn(...) @no(Managed) -> R>`).
--- Enforces an empty capture/state set (no `&up`, `&^mut`, or `&capture`) and `@no(Managed)`
+-- Strict zero-capture C function pointer wrapper (`Cfn<fn(...) @no(Behavior::Managed) -> R>`).
+-- Enforces an empty capture/state set (no `&up`, `&^mut`, or `&capture`) and `@no(Behavior::Managed)`
 -- so it lowers directly to a plain C function pointer without a closure context argument.
 pub type Cfn<F>(F)
 

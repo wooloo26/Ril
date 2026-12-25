@@ -628,9 +628,14 @@ impl AstHasher {
                 self.mix(9);
                 self.hash_handler(ast, hd);
             }
-            StmtKind::WithExpr { expr, desugared } => {
+            StmtKind::WithExpr {
+                expr,
+                params,
+                desugared,
+            } => {
                 self.mix(10);
                 self.hash_expr(ast, *expr);
+                self.hash_params(ast, params);
                 self.hash_expr(ast, *desugared);
             }
             StmtKind::Expr(e) => {

@@ -3,12 +3,12 @@
 -- on Native and Hosted C11 (as well as single-threaded JS and Python); `Mutex` and `Channel`
 -- are statically rejected on `--target c --freestanding`.
 
-use std/core::(I64, Positive, Suspend)
+use std/core::(Behavior, I64, Positive)
 pub use std/core::Sync
 pub use std/meta::Portable
 use std/sys
 
-fn sync_fence_raw() @io @no(gc, Suspend, panic, abort, diverge) -> ()
+fn sync_fence_raw() @io @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
 
 -- Bridges the `@Sync` synchronization capability effect to ambient host `@io`.
 pub fn with_host<T, @E>(via action: fn() @Sync @E & -> infer T) @io @E -> infer T {
@@ -17,9 +17,9 @@ pub fn with_host<T, @E>(via action: fn() @Sync @E & -> infer T) @io @E -> infer 
 }
 
 -- Mutual-exclusion lock guarding a portable value with a panic-free, non-suspending critical
--- section (`@no(Suspend, panic)`), eliminating lock poisoning and preserving static invariants.
+-- section (`@no(Behavior::Suspend, panic)`), eliminating lock poisoning and preserving static invariants.
 pub sub Mutex {
-    use std/core::(I64, Suspend, Sync)
+    use std/core::(Behavior, I64, Sync)
     use std/meta
     use std/sys
 
@@ -30,7 +30,7 @@ pub sub Mutex {
     -- Allocates a new mutex initialized with `init`. Requires `T` to satisfy `Portable`
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
     pub fn create<T |> Super::Portable>(init: T)
-        @no(gc, Suspend, panic, abort, diverge)
+        @no(gc, Behavior::Suspend, panic, abort, diverge)
         -> new !<Lock<T>, Sys::AllocErr>
 
     -- Runs `body` with a mutex initialized to `init`, automatically freeing the mutex on exit.
@@ -43,30 +43,30 @@ pub sub Mutex {
     -- section, releases `m`, and returns `body`'s result.
     pub fn lock<T |> Meta::SharedObject, R, @E>(
         m: Lock<T>,
-        via body: fn(mut T) @E @no(Suspend, panic) & -> infer R,
-    ) @Sync @E @no(Suspend, panic) -> infer R
+        via body: fn(mut T) @E @no(Behavior::Suspend, panic) & -> infer R,
+    ) @Sync @E @no(Behavior::Suspend, panic) -> infer R
 
     -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
     -- or `None` if another thread currently holds `m`.
     pub fn try_lock<T |> Meta::SharedObject, R, @E>(
         m: Lock<T>,
-        via body: fn(mut T) @E @no(Suspend, panic) & -> infer R,
-    ) @Sync @E @no(Suspend, panic) -> new ?R
+        via body: fn(mut T) @E @no(Behavior::Suspend, panic) & -> infer R,
+    ) @Sync @E @no(Behavior::Suspend, panic) -> new ?R
 
     -- Acquires `m`, copies out a value-typed or immutable snapshot, and releases `m`.
-    pub fn get<T>(m: Lock<T>) @Sync @no(gc, Suspend, panic, abort, diverge) -> T
+    pub fn get<T>(m: Lock<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> T
 
     -- Acquires `m`, replaces the stored value with `val`, and releases `m`.
-    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(gc, Suspend, panic, abort, diverge) -> ()
+    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
 
     -- Destroys and frees a mutex created by `Mutex::create`.
-    pub fn free<T>(m: Lock<T>) @Sync @no(gc, Suspend, panic, abort, diverge) -> ()
+    pub fn free<T>(m: Lock<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
 }
 
 -- Bounded MPSC/MPMC message-passing channel with backpressure and strict `new` transfer.
 -- When `T` is must-consume (`linear`), `Channel::Rx<T>` automatically becomes must-consume.
 pub sub Channel {
-    use std/core::(I64, Positive, Suspend, Sync)
+    use std/core::(Behavior, I64, Positive, Sync)
     use std/sys
 
     -- Deeply immutable portable sender handle, freely shared across threads via plain `let`.
@@ -99,7 +99,7 @@ pub sub Channel {
 
     -- Creates a bounded channel with buffer capacity `cap >= 1`.
     pub fn bounded<T |> Super::Portable>(cap |> Positive)
-        @no(gc, Suspend, panic, abort, diverge)
+        @no(gc, Behavior::Suspend, panic, abort, diverge)
         -> new !<(Tx<T>, Rx<T>), Sys::AllocErr>
 
     -- Sends `value` into `tx`, blocking if the channel buffer is full.
@@ -119,13 +119,13 @@ pub sub Channel {
     pub fn try_send<T>(
         tx: Tx<T>,
         value: T,
-    ) @Sync @no(gc, Suspend, panic, abort, diverge) -> new !<(), TrySendErr<T>>
+    ) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> new !<(), TrySendErr<T>>
 
     -- Attempts to send an isolated `new` value into `tx` without blocking.
     pub fn try_send_new<T>(
         tx: Tx<T>,
         new value: T,
-    ) @Sync @no(gc, Suspend, panic, abort, diverge) -> new !<(), TrySendErr<T>>
+    ) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> new !<(), TrySendErr<T>>
 
     -- Receives the next value from `rx`, blocking until an item arrives or all senders close.
     pub fn recv<T>(ref rx: Rx<T>) @Sync @no(gc, ctl, panic, abort, diverge) -> new !<T, RecvErr>
@@ -135,14 +135,14 @@ pub sub Channel {
 
     -- Attempts to receive the next value from `rx` without blocking.
     pub fn try_recv<T>(ref rx: Rx<T>)
-        @Sync @no(gc, Suspend, panic, abort, diverge)
+        @Sync @no(gc, Behavior::Suspend, panic, abort, diverge)
         -> new !<T, TryRecvErr>
 
     -- Closes the sending side `tx`, waking any blocked receivers.
-    pub fn close_tx<T>(tx: Tx<T>) @Sync @no(gc, Suspend, panic, abort, diverge) -> ()
+    pub fn close_tx<T>(tx: Tx<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
 
     -- Closes and consumes the receiving side `rx`, waking any blocked senders.
-    pub fn close_rx<T>(rx: Rx<T>) @Sync @no(gc, Suspend, panic, abort, diverge) -> ()
+    pub fn close_rx<T>(rx: Rx<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
 }
 
 -- Lock-free RCU atomic snapshot cell (`@gc` required). Readers perform lock-free `Acquire`

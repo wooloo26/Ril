@@ -274,11 +274,13 @@ impl Parser<'_> {
             };
             let stmt_node = self.ast.stmt(stmt_id);
             let stmt_span = stmt_node.span;
-            let StmtKind::WithExpr { expr, .. } = stmt_node.value.kind else {
+            let StmtKind::WithExpr { expr, params, .. } = &stmt_node.value.kind else {
                 continue;
             };
-            // Guarantee three strictly distinct spans anchored inside the 4-byte ASCII `with`
-            // keyword (`s..end`, `s+1..end`, `s+2..end`) so `TypedProgram::types` and
+            let expr = *expr;
+            let params = params.clone();
+            // Guarantee up to four strictly distinct spans anchored inside the 4-byte ASCII `with`
+            // keyword (`s..end`, `s+1..end`, `s+2..end`, `s+3..end`) so `TypedProgram::types` and
             // `Hir::resolutions` never collide with real source nodes or with one another.
             let desugared_span =
                 lang_source::span::Span::new(stmt_span.file, stmt_span.start, block_span.end);
@@ -286,6 +288,8 @@ impl Parser<'_> {
                 lang_source::span::Span::new(stmt_span.file, stmt_span.start + 1, block_span.end);
             let rest_span =
                 lang_source::span::Span::new(stmt_span.file, stmt_span.start + 2, block_span.end);
+            let inner_call_span =
+                lang_source::span::Span::new(stmt_span.file, stmt_span.start + 3, block_span.end);
             let rest = statements.get(idx + 1..).unwrap_or_default().to_vec();
             let rest_block = self.ast.add_expr(
                 rest_span,
@@ -298,7 +302,7 @@ impl Parser<'_> {
             let closure = self.ast.add_expr(
                 closure_span,
                 Expr::Closure {
-                    params: Vec::new(),
+                    params,
                     obligations: Obligations::default(),
                     body: rest_block,
                 },
@@ -311,7 +315,11 @@ impl Parser<'_> {
                 pipe_span: None,
                 value: closure,
             };
-            let call_expr = match &self.ast.expr(expr).value {
+            let (propagate_op, target_expr) = match &self.ast.expr(expr).value {
+                Expr::Unary { op, value } if op.value == "?" => (Some(op.clone()), *value),
+                _ => (None, expr),
+            };
+            let call_expr = match &self.ast.expr(target_expr).value {
                 Expr::Call { callee, args } => {
                     let mut new_args = args.clone();
                     new_args.push(closure_arg);
@@ -321,11 +329,23 @@ impl Parser<'_> {
                     }
                 }
                 _ => Expr::Call {
-                    callee: expr,
+                    callee: target_expr,
                     args: vec![closure_arg],
                 },
             };
-            let desugared = self.ast.add_expr(desugared_span, call_expr);
+            let desugared = if let Some(op) = propagate_op {
+                let inner_call = self.ast.add_expr(inner_call_span, call_expr);
+                self.ast.mark_synthetic(inner_call);
+                self.ast.add_expr(
+                    desugared_span,
+                    Expr::Unary {
+                        op,
+                        value: inner_call,
+                    },
+                )
+            } else {
+                self.ast.add_expr(desugared_span, call_expr)
+            };
             self.ast.mark_synthetic(desugared);
             if let StmtKind::WithExpr {
                 desugared: slot, ..

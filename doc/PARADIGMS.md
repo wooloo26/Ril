@@ -281,13 +281,14 @@ sub Kernel {
 
 ### Structured data parallelism and synchronization (`Par`, `Sync`)
 
-Combine `Array::with_split_mut` and `Par::join` for race-free divide-and-conquer parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across both GC and `@no(gc)` code:
+Combine `Array::with_split_mut` and `Par::join` for race-free divide-and-conquer parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Behavior::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across both GC and `@no(gc)` code:
 
 ```ril
+use std/core::Behavior
 use std/par
 use std/sync
 
-fn par_scale(mut xs: [n]int, factor: int) @no(Suspend) -> () {
+fn par_scale(mut xs: [n]int, factor: int) @no(Behavior::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
         recur 0..m as i {
@@ -296,13 +297,12 @@ fn par_scale(mut xs: [n]int, factor: int) @no(Suspend) -> () {
         }
     } else {
         let mid = m / 2
-        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Par::join(
-                \-> par_scale(mut left, factor),
-                \-> par_scale(mut right, factor),
-            )
-            ()
-        })
+        with Array::with_split_mut(mut xs, mid) as mut left, mut right
+        let _ = Par::join(
+            \-> par_scale(mut left, factor),
+            \-> par_scale(mut right, factor),
+        )
+        ()
     }
 }
 
@@ -312,13 +312,14 @@ fn parallel_demo() @io -> int {
     with Sync::with_host()
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
-    let mtotal = match Sync::Mutex::scoped(Counter.{ total: 0 }, \m -> {
+    let mtotal = match {
+        with Sync::Mutex::scoped(Counter.{ total: 0 }) as m
         let _ = Par::join(
             \-> Sync::Mutex::lock(m, \mut c -> { c.total += 10 }),
             \-> Sync::Mutex::lock(m, \mut c -> { c.total += 20 }),
         )
         Sync::Mutex::get(m).total
-    }) {
+    } {
         Ok(v) -> v
         Err(_) -> 0
     }
@@ -340,28 +341,27 @@ type Stats = .{ var hits: int }
 fn simulated_race_demo() -> int {
     with Sync::fence = \-> ()
     let stats = Sync::SharedCell::create(Stats.{ hits: 0 })
-    Conc::sim(2026, 0, \-> {
-        let winner = Conc::race(
-            \-> {
-                defer {
-                    let _ = Sync::SharedCell::update(stats, \s -> (
-                        derive(s, d) { d.hits += 1 },
-                        (),
-                    ))
-                }
-                Time::sleep_ms(500)
-                1
-            },
-            \-> {
-                Time::sleep_ms(100)
-                42
-            },
-        )
-        let out = match winner {
-            Conc::Winner::Second(v) -> v
-            Conc::Winner::First(v) -> v
-        }
-        out + Sync::SharedCell::load(stats).hits
-    })
+    with Conc::sim(2026, 0)
+    let winner = Conc::race(
+        \-> {
+            defer {
+                let _ = Sync::SharedCell::update(stats, \s -> (
+                    derive(s, d) { d.hits += 1 },
+                    (),
+                ))
+            }
+            Time::sleep_ms(500)
+            1
+        },
+        \-> {
+            Time::sleep_ms(100)
+            42
+        },
+    )
+    let out = match winner {
+        Conc::Winner::Second(v) -> v
+        Conc::Winner::First(v) -> v
+    }
+    out + Sync::SharedCell::load(stats).hits
 }
 ```

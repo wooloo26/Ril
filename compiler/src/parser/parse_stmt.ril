@@ -10,6 +10,7 @@ use pkg/ast/nodes::(
     Function,
     Handler,
     Import,
+    Parameter,
     Path,
     Pattern,
     RefinementPred,
@@ -29,7 +30,7 @@ use pkg/parser/parse_expr
 use pkg/parser/parse_path
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
+use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
@@ -401,8 +402,9 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             if Lookahead::is_handler_arm() {
                 StmtKind::With(parse_handler()?)
             } else {
-                let expr = ParseExpr::parse_expression(2, State::default_expr_ctx())?
-                StmtKind::WithExpr(expr, expr)
+                let expr = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
+                let params = parse_with_as_params()?
+                StmtKind::WithExpr(expr, params, expr)
             }
         }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
@@ -429,6 +431,42 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         return Err(Diag::error(Code::E0708, start, "metadata is prohibited on this declaration"))
     }
     Ok(Parser::add_stmt(State::join_last(start), Stmt.{ visibility, attrs, kind }))
+}
+
+fn parse_with_as_params() @Parser -> new !<[]Parameter, Diagnostic> {
+    let mut params: []Parameter = []
+    State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::As)))
+    if !State::eat_text("as") {
+        return Ok(params)
+    }
+    State::skip_lines()
+    recur @diverge {
+        let param = Decl::parse_parameter(false, false)?
+        if param.is_meta {
+            let sp = match param.name {
+                Some(n) -> n.span
+                None -> Parser::last()
+            }
+            return Err(Diag::error(
+                Code::E0120,
+                sp,
+                "'meta' is not allowed on 'with ... as' parameters",
+            ))
+        }
+        if param.default != None {
+            return Err(Diag::error(
+                Code::E0120,
+                Parser::last(),
+                "default values are not allowed on 'with ... as' parameters",
+            ))
+        }
+        Array::push(mut params, param)
+        if !State::eat_text(",") {
+            return Ok(params)
+        }
+        State::skip_lines()
+        recur()
+    }
 }
 
 fn parse_tight_attributes() @Parser -> new !<[]ExprId, Diagnostic> {

@@ -338,12 +338,21 @@ impl Checker<'_> {
         if let Some(pending) = &pending_handler {
             self.seed_handler_closure_proofs(&mut local, pending, &closure_param_ids);
         }
-        let infer_result = local.fn_ctx.expected_return.is_none();
+        let expected_is_infer = local
+            .fn_ctx
+            .expected_return
+            .as_ref()
+            .is_some_and(|t| matches!(self.normalize(t), Ty::Infer(_)));
+        let infer_result = local.fn_ctx.expected_return.is_none() || expected_is_infer;
         if infer_result {
             local.fn_ctx_mut().inferred_return = Some(self.implicit_exits.len());
             self.implicit_exits.push(ImplicitExits::default());
         }
-        let target = local.fn_ctx.expected_return.clone();
+        let target = if expected_is_infer {
+            None
+        } else {
+            local.fn_ctx.expected_return.clone()
+        };
         let result = self.expr(&mut local, body, target.as_ref());
         // Pack/Unpack: verify all unpacked mutable-invariant objects (closure params and captured
         // outer mutable bindings) before exiting the closure body.

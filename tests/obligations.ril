@@ -4338,34 +4338,40 @@ fn bad(x: int) @no(alloc) -> str {
 }
 
 -- @case no_suspend_rejects_unhandled_ctl_e0628 compile-fail E0628
+use std/core::Behavior
 eff Yield { ctl pause() -> () }
-fn bad() @Yield @no(Suspend) -> () {
+fn bad() @Yield @no(Behavior::Suspend) -> () {
     Yield::pause()
 }
 
 -- @case no_suspend_allows_locally_handled_ctl_and_pure_math compile-pass
+use std/core::Behavior
 eff Yield { ctl pause(v |> U32) -> |> U32 }
 fn helper() @Yield -> |> U32 { Yield::pause(41) }
-fn ok() @no(Suspend) -> |> U32 {
+fn ok() @no(Behavior::Suspend) -> |> U32 {
     with ctl Yield::pause = \v, k -> k(v)
     helper()
 }
 
 -- @case no_suspend_rejects_blocking_io_e0628 compile-fail E0628
+use std/core::Behavior
 use std/io
-fn bad() @io @no(Suspend) -> () {
-    Io::with_host(\-> Io::println("blocking"))
+fn bad() @io @no(Behavior::Suspend) -> () {
+    with Io::with_host()
+    Io::println("blocking")
 }
 
 -- @case no_unbounded_rejects_alloc_and_blocking_e0628 compile-fail E0628
+use std/core::Behavior
 use std/sys
-fn bad() @no(Unbounded) -> () {
+fn bad() @no(Behavior::Unbounded) -> () {
     let b = Sys::Buf::alloc_or_exit<U8>(4, 0)
     Sys::Buf::free(b)
 }
 
 -- @case no_unbounded_allows_stack_flat_dsp compile-pass
-fn dsp_gain(mut buf: [4]f32, g: f32) @no(Unbounded) -> f32 {
+use std/core::Behavior
+fn dsp_gain(mut buf: [4]f32, g: f32) @no(Behavior::Unbounded) -> f32 {
     var acc: f32 = 0.0
     recur 0..4 as i {
         buf[i] = buf[i] * g
@@ -4376,7 +4382,8 @@ fn dsp_gain(mut buf: [4]f32, g: f32) @no(Unbounded) -> f32 {
 }
 
 -- @case no_managed_alias_forbids_gc_ctl_panic compile-pass
-fn kernel(x |> U32) @no(Managed) -> |> U32 {
+use std/core::Behavior
+fn kernel(x |> U32) @no(Behavior::Managed) -> |> U32 {
     x
 }
 
