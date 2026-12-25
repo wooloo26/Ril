@@ -2,18 +2,36 @@
 
 A language made for my eyes to read and AI to write.
 
-Ril isn't just guardrails for AI—it is a language shaped by personal taste, built to make reading and reviewing code a genuine pleasure.
+I built Ril partly to keep AI-written code in check, and partly for my own taste. I want reading and reviewing code to feel good. Really, it is a big mashup of language ideas I like, thrown into one pot around a single rule: data access should always be traceable. Even GC and manual memory management can live in the same program, clearly separated at the boundary and still easy on the eyes.
 
-It focuses on what actually matters and drops the rest. You don't fight lifetimes or pointer syntax. Instead, the compiler stops anything risky—shared mutation, aliasing, side effects, failure, or non-termination—from silently bleeding across boundaries. Every one of them has to show its mark right where you are looking, and the compiler keeps those marks honest. When a design starts getting tangled, the signatures give it away immediately.
+It cares about the big things and skips the rest. There are no lifetimes or pointer syntax to wrestle with. Instead, the compiler stops mutation, aliasing, side effects, errors, and infinite loops from quietly spreading across functions. Everything shows up right where you are reading. If a design gets messy, the signatures start looking ugly on their own, so you notice right away.
 
-## Mutation and aliasing, in plain sight
+Access modes, refinements, and static proofs are all erased at compile time, so all of this does not have to be slow:
 
-`let` is deeply immutable. `mut` and `ref` appear at both the signature and the call site, so you can tell what changes without jumping to another file. Clean code reads effortlessly. Shared mutation is still allowed when you truly need it, but the compiler refuses to let it look innocent: `^mut`, `&^mut`, and `&return(...)` light up the signature like a warning sign, so tangled coupling is impossible to miss in review.
+| Mode | Runtime vs C / Rust |
+| :--- | :--- |
+| `@no(gc)` (native / C11) | ~1x to 2x |
+| GC (native) | ~1x to 5x |
+
+## 27 keywords
+
+Throwing this many ideas into one language only works if the syntax stays small. Ril has 27 reserved keywords and folds a lot of separate concepts together:
+
+- `type` handles aliases, nominals, records, sums, invariants, and type functions. No `struct`, `enum`, `class`, or `trait`.
+- `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
+- `eff` and `with` handle dependency injection, local state, and resumable control flow. No hidden exceptions or colored functions.
+- `meta` and `<T>` handle both compile-time code and type-level programming. No macros and no separate type-level language.
+
+## Mutation, aliasing, and `derive`
+
+`let` is deeply immutable, and `let type` declares types that stay immutable from creation with no mode annotations. To update an immutable value, `derive` lets you write normal local edits on a draft instead of nested spreads, leaving the original untouched and re-checking invariants on exit. `mut` and `ref` appear in both the signature and the call site, so you can see what changes without jumping to another file.
+
+Shared mutation is still allowed, but it is loud on purpose. When a function keeps a shared mutable reference, `^mut`, `&^mut`, and `&return(...)` pile up in the signature so the coupling stands out during review.
 
 ```ril
 type Counter = .{ var n: int }
 
--- Clean, local code stays quiet and easy to scan
+-- Normal local code stays short and easy to read
 fn fresh(n: int) -> new Counter {
     Counter.{ n }
 }
@@ -22,20 +40,20 @@ fn add_from(mut dst: Counter, ref src: Counter) -> () {
     dst.n += src.n
 }
 
--- A smell made visible: shared mutable aliasing is allowed,
--- but the signature turns loud on purpose so review catches it immediately
+-- Shared mutable aliasing is allowed, but the signature gets noisy on purpose
+-- so bad coupling stands out right away
 fn share(^mut c: Counter) &^mut &return(^mut c) -> new [^mut; 1]Counter {
     [^mut c]
 }
 
 pub fn demo() -> new (int, int, int) {
     let frozen = fresh(1)
-    let next = frozen |> derive(draft) { draft.n += 1 } -- confined edit; `frozen.n` stays 1
+    let next = frozen |> derive(draft) { draft.n += 1 } -- `frozen.n` is still 1
 
     let mut a = fresh(2)
-    add_from(mut a, ref next) -- call site shows who mutates and who only reads (a.n == 4)
+    add_from(mut a, ref next) -- call site shows who writes and who only reads (a.n == 4)
 
-    let mut alias = share(^mut a) -- the `^mut` mark follows shared mutation everywhere
+    let mut alias = share(^mut a) -- `^mut` stays visible wherever shared mutation goes
     alias[0].n += 10 -- a.n == 14
     -- add_from(mut a, ref alias[0]) -- compile error: `alias[0]` aliases `a`
 
@@ -43,9 +61,9 @@ pub fn demo() -> new (int, int, int) {
 }
 ```
 
-## Effects in the signature, handlers in scope
+## Effects and `with`
 
-Functions cannot quietly do I/O, touch ambient state, or hijack control flow. Every effect is listed on the signature, and the compiler keeps that list exact—no hidden effects, no stale ones. A function with too many `@` tags is an instant design signal. Dependencies and one-shot resumable control flow (`eff` / `ctl`) are wired in lexically with `with`, right around the code that uses them.
+Functions cannot quietly do I/O, touch ambient state, or jump out of control flow. Every effect goes in the signature, and the compiler requires the list to be exact (nothing missing, nothing left over). In real Ril code, host capabilities are split finely (like `@Fs::Read` or `@Io::Console`), so you can see at a glance that a function only reads files, and swap in an in-memory handler like `Fs::with_memory` in tests without mocks. If a function grows too many `@` tags, you can tell right away it is doing too much.
 
 ```ril
 eff Clock {
@@ -74,9 +92,9 @@ pub fn run_charge() -> new (int, []str) {
 }
 ```
 
-## Cleanup and failure, never silent
+## Cleanup and errors
 
-Nothing runs a hidden destructor when a scope ends. Resources that must be released use `linear type`—the compiler refuses to let them be forgotten—paired with `defer` so cleanup sits right beside acquisition. Fallible results (`!<T, E>`) cannot be silently dropped either.
+Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear type`, so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
 
 ```ril
 sub File {
@@ -98,14 +116,14 @@ pub fn inspect_file(id: int) -> new !<int, str> {
 }
 ```
 
-## Bounds, invariants, and loops you don't have to guess
+## Refinements and loops
 
-Value rules live in types (`|>`) and are proved at compile time with zero runtime cost—no hoping an off-by-one bug didn't slip past review. Loops (`recur`) are checked to terminate by default; if a loop is meant to run forever, it has to say `recur @diverge` out loud.
+Value rules live in types (`|>`) and are proved at compile time with zero runtime cost. Indexing `xs[i]` requires a static bounds proof (unchecked indexing uses `xs?[i]` and returns `?T`), so off-by-one bugs get caught before running anything. Loops (`recur`) are built so terminating loops come naturally, and the compiler checks termination by default. If a loop is meant to run forever, you have to write `recur @diverge`.
 
 ```ril
 pub type Port(1..=65535)
 
--- `n` is proved to stay in bounds; `xs[i]` needs no runtime check
+-- `n` is proved to stay in bounds, so `xs[i]` needs no runtime check
 pub fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
@@ -119,10 +137,33 @@ pub fn default_port() -> Port {
 }
 ```
 
-## Clear boundaries everywhere else
+## Type-level and `meta` programming
 
-Compile-time execution is written directly as `meta`, not hidden behind macros. Helper definitions can sit below the main logic with `where`, so code reads top-down. And when a module or function needs stricter guarantees, `@no(gc)`, `@no(io)`, or `@no(panic)` puts that boundary right in the code.
+There are no macros, no trait boilerplate, and no separate language for type gymnastics. Even integer widths like `U8`, generic constraints, and associated-type extraction in the standard library are plain `type` definitions erased at runtime. The same `<T>` type values also drive compile-time branching (`meta match <T>`) and field reflection (`Meta::fields(<T>)`), which lets you write things like typed JSON decoders without macros.
 
----
+```ril
+-- Ranges, generic constraints, and associated types are all plain `type` code
+pub type Percent = 0..=100
+
+pub type ContainerKey = \C -> match <C> {
+    <[let Key: _]> -> <Key>
+    <Set<let Elem>> -> <Elem>
+    _ -> Meta::compile_error("expected a map or Set")
+}
+
+-- The same `<T>` drives compile-time specialization
+pub fn describe<T>(x: T) -> str {
+    meta match <T> {
+        <int> -> "int:{x}"
+        _     -> String::repr(x)
+    }
+}
+```
+
+## Targets
+
+Ril compiles to native binaries via Cranelift (JIT/AOT across `x86_64`, `aarch64`, `riscv64`, and `s390x`), portable strict C11 (including `--freestanding` for 32-bit MCUs, C libraries, and hot-reloadable `cdylib`s), JavaScript ESM (Node and browser with `.d.ts`), and Python 3 (with `.pyi`).
+
+GC and `@no(gc)` code mix freely in the same program without coloring functions, and pure zero-GC native builds strip the GC runtime automatically. Put `@no(gc)`, `@no(io)`, or `@no(panic)` on a function, module, or package whenever you want a strict boundary.
 
 See [`doc/SPEC.md`](doc/SPEC.md) for the language specification and [`doc/PARADIGMS.md`](doc/PARADIGMS.md) for programming paradigms.

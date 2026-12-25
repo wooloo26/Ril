@@ -1,22 +1,20 @@
 # Ril Programming Paradigms
 
-This document briefly introduces the main programming paradigms supported by Ril. For formal language rules, see the [Language Specification](SPEC.md).
+A short guide to the main ways of structuring code in Ril. For full language rules, see [SPEC.md](SPEC.md).
 
-| Paradigm | State Representation | Mechanism |
-| --- | --- | --- |
-| **1. Explicit Context Passing** | Record or `sub`-sealed nominal | Pass `mut`/`ref` state explicitly to module or `sub` functions |
-| **2. Encapsulated Closures (`where`)** | Private local `SharedObject` | Capture state in `where` functions via `&up(...)` and return a record of callables |
-| **3. Deeply Immutable + `derive`** | `let` / `let type` snapshots | Evolve immutable values with structural-sharing `derive` updates |
-| **4. Effect-Scoped Ambient State** | Private local `SharedObject` behind `eff` | Declare state operations as an `eff`, compose functions with `@Eff`, handle locally with `with` |
-| **5. Orthogonal Paradigms** | External effects, linear handles, refinements | `eff`/`with` services & `ctl`, `linear type` + `defer`, and static refinements / `recur` |
+| Paradigm | State shape | How it works |
+| :--- | :--- | :--- |
+| **1. Explicit context passing** | Record or `sub`-sealed nominal | Pass `mut` and `ref` state directly to module or `sub` functions |
+| **2. Encapsulated closures (`where`)** | Private local object | Capture state via `&up(...)` in `where` helpers and return a record of functions |
+| **3. Immutable values + `derive`** | `let` / `let type` snapshots | Update immutable values through local `derive` drafts |
+| **4. Effect-scoped state** | Local state behind `eff` | Declare operations as an `eff`, compose with `@Eff`, wire locally with `with` |
+| **5. Orthogonal tools** | Effects, linear handles, proofs, `@no(gc)` | Capability effects, `linear type` + `defer`, refinements + `recur`, and mixed GC / `@no(gc)` |
 
-The first four sections implement the same small **ledger** to show how each state paradigm looks in practice.
+Sections 1 to 4 build the same small **ledger** so you can compare the four state styles side by side.
 
----
+## 1. Explicit context passing
 
-## 1. Explicit Context Passing (C-Style, Closure-Free)
-
-Data and operations stay separate: state lives in a record or `sub`-sealed nominal type and is passed explicitly via `mut` and `ref` parameters, with no closures or shared writers (`^mut`).
+Keep data and functions separate. State lives in a `sub`-sealed nominal type and is passed explicitly via `mut` and `ref`, with no closures and no `^mut`.
 
 ```ril
 sub Ledger {
@@ -49,11 +47,9 @@ fn run_batch(deltas: []int) -> int {
 }
 ```
 
----
+## 2. Encapsulated closures (`where`)
 
-## 2. Encapsulated Shared-Object Closures (`where` + Closure Record)
-
-A constructor allocates a private `SharedObject`, captures it directly in short inline closures (`ref \-> ...` / `^mut \... -> ...`) or longer `where` functions via `&up(...)`, and returns a record of callables. Callers interact only with the returned record.
+Allocate private state inside a constructor, capture it in inline closures or `where` helpers via `&up(...)`, and return a record of callables. Callers only see the returned interface.
 
 ```ril
 type Ledger = .{
@@ -88,13 +84,11 @@ fn run_batch(deltas: []int) -> int {
 }
 ```
 
-When a closure record captures only immutable `let` or `let type` values, its callable fields stay plain `fn(...) -> ...` without `&up` or `^mut`.
+If a closure record only captures immutable `let` or `let type` values, its fields stay plain `fn(...) -> ...` without `&up` or `^mut`.
 
----
+## 3. Immutable values and `derive`
 
-## 3. Deeply Immutable Values + `derive`
-
-Domain state can be modeled as `let` snapshots or `let type` nominals—deeply immutable from construction, with no `mut`/`^mut`/`ref` modes or `&return(...)` clauses. State transitions use `derive` to apply confined path updates while leaving the original snapshot unchanged.
+Model domain state with `let type` so it is deeply immutable from creation, with no `mut`, `ref`, `^mut`, or `&return(...)` annotations. Apply transitions with `derive` so the edits read like normal local code while leaving earlier snapshots untouched.
 
 ```ril
 let type Ledger(.{ total: int, entries: []int })
@@ -118,39 +112,15 @@ fn run_with_checkpoint(a: int, b: int) -> new (int, int) {
 }
 ```
 
----
+## 4. Effect-scoped state (`eff` and `with`)
 
-## 4. Effect-Scoped Ambient State (`eff` + `with`)
-
-When a call tree shares a single mutable context across multiple functions or files, its operations can be declared as an `eff` instead of threading a `mut` parameter through every signature and call site. Whole-effect record binding (`with Ledger = expr`) plugs any record of direct `fn` handlers—including a §2 `where` closure handle—straight into the effect scope, keeping the public boundary pure and letting higher-order combinators compose without `^mut` aliasing conflicts.
+When several functions share one context across a call tree, declare its operations as an `eff` instead of threading a `mut` argument everywhere. Wire handlers locally with `with` (or plug in a whole closure record from section 2 with `with Ledger = new_ledger()`), keeping the public boundary pure and avoiding `^mut` aliasing conflicts in higher-order code.
 
 ```ril
 eff Ledger {
     fn record(delta: int) -> ()
     fn total() -> int
     fn count() -> int
-}
-
-type LedgerHandle = .{
-    fn record(delta: int) &up(^mut) -> (),
-    fn total() &up(ref) -> int,
-    fn count() &up(ref) -> int,
-}
-
-fn new_ledger() &capture -> new LedgerHandle {
-    let mut state = State.{ total: 0, entries: [] }
-    LedgerHandle.{
-        record: ^mut append_entry,
-        total: ref \-> state.total,
-        count: ref \-> len(ref state.entries),
-    }
-where
-    type State = .{ var total: int, mut entries: []int }
-
-    fn append_entry(delta: int) &up(mut state) -> () {
-        state.total += delta
-        Array::push(mut state.entries, delta)
-    }
 }
 
 fn record_all<T>(items: []T, to_delta: fn(T) @Ledger -> int) @Ledger -> () {
@@ -165,18 +135,26 @@ fn record_scaled(deltas: []int, factor: int) @Ledger -> int {
 }
 
 fn run_batch(deltas: []int) -> int {
-    with Ledger = new_ledger()
+    let mut state = State.{ total: 0, entries: [] }
+    with Ledger = .{
+        record: ^mut \delta -> {
+            state.total += delta
+            Array::push(mut state.entries, delta)
+        },
+        total: ref \-> state.total,
+        count: ref \-> len(ref state.entries),
+    }
     record_scaled(deltas, 2)
+where
+    type State = .{ var total: int, mut entries: []int }
 }
 ```
 
----
+## 5. Orthogonal tools
 
-## 5. Orthogonal Paradigms
+### Capability effects (`eff` and `with`)
 
-### Algebraic Effects (`eff` / `with`)
-
-Ambient services and resumable control flow can be declared as effects (`eff`) and supplied dynamically on the call stack with `with`:
+Declare external services or resumable control flow as effects and bind them on the call stack with `with`, making tests plain in-memory handlers instead of mocks:
 
 ```ril
 eff Clock {
@@ -204,9 +182,9 @@ fn run_test() -> new (int, []str) {
 }
 ```
 
-### Linear Resources (`linear type` + `defer`)
+### Linear resources (`linear type` and `defer`)
 
-Because Ril never runs hidden destructors (whether under GC or `@no(gc)`), deterministic cleanup pairs must-consume `linear type` handles with LIFO `defer`:
+Because Ril never runs hidden destructors (under GC or `@no(gc)`), pair must-consume `linear type` handles with LIFO `defer`:
 
 ```ril
 sub FileHandle {
@@ -232,9 +210,9 @@ fn inspect_file(id: int) -> int {
 }
 ```
 
-### Refinements and Termination (`|>` / `recur`)
+### Refinements and terminating `recur`
 
-Zero-cost refinements express value and bounds invariants in types, and `recur` loops are checked for termination unless explicitly marked `recur @diverge`:
+Put bounds and value invariants directly in types (`|>`). `recur` makes terminating loops natural to write and checks termination by default unless marked `recur @diverge`:
 
 ```ril
 type Port(1..=65535)
@@ -252,9 +230,9 @@ fn default_port() -> Port {
 }
 ```
 
-### Mixed GC and Zero-GC Code (`use @no(gc)`, `@no(...)`, `std/sys`)
+### Mixed GC and `@no(gc)` code
 
-Ril lets ordinary GC code and `@no(gc)` zero-GC code coexist in the same program without function coloring or lifetime annotations: performance-sensitive modules, embedded code, or standalone packages can opt out of GC allocation, host I/O, panics, aborts, or divergence at four granularities — package (`ril.toml` `no = [...]`), file (`use @no(gc)`), inline namespace (`sub Kernel { use @no(all) ... }`), or individual functions — while callers in GC code invoke `@no(gc)` functions directly. Zero-GC code retains Ril's core paradigms: flat value/composite returns (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive`), non-escaping and pure escaping closures, `eff fn` handlers, abort-only `ctl ... -> never` handlers with LIFO `defer` cleanup, fixed-size `[N]T` stack arrays, lexical `with Sys::Arena::scope(mut arena)` bump regions (`E0607` prevents escape), and packed linear `Sys::Buffer<T>` handles (`len`/`Len`/`InBounds` + proved `at`/`write`) paired with `defer`. See [TOOLCHAIN.md](TOOLCHAIN.md) for zero-GC targets/FFI and [INTERNALS.md](INTERNALS.md) for lowering details:
+Ordinary GC code and `@no(gc)` code can live in the same program with clear boundaries and no function coloring or lifetimes. You can opt out of GC, host I/O, panics, aborts, or divergence per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function, while keeping flat composites, `derive`, closures, `eff fn`, abort-only `ctl`, stack arrays, lexical arenas (`Sys::Arena::scope`), and linear `Sys::Buffer<T>` handles. See [TOOLCHAIN.md](TOOLCHAIN.md) for targets and [INTERNALS.md](INTERNALS.md) for lowering details:
 
 ```ril
 sub Kernel {
