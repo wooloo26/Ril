@@ -635,29 +635,106 @@ impl Checker<'_> {
                 && self.has_type_invariants(def_id))
     }
 
-    pub(crate) fn mark_unpacked_if_mutable_inv(&self, env: &mut Env, root_id: DefinitionId) {
-        if let Some(ty) = self.bindings.get(&root_id)
-            && let Ty::Adt(adt) = self.normalize(ty).erased_base()
-            && self.is_mutable_invariant_adt(adt.definition)
-        {
-            env.flow.refinements.unpacked.insert(root_id);
+    pub(crate) fn place_type(&mut self, env: &Env, place: &Place) -> Option<Ty> {
+        let mut cur = self.bindings.get(&place.root).cloned()?;
+        for step in &place.path {
+            cur = self.normalize(&cur).erased_base();
+            match step {
+                PathStep::Field(sym) => match cur {
+                    Ty::Record(fields, _) => {
+                        cur = fields.get(sym.as_str())?.ty.clone();
+                    }
+                    Ty::Adt(adt) if adt.kind == crate::AdtKind::Nominal => {
+                        let rep = self.representation(env, &adt)?;
+                        let Ty::Record(fields, _) = self.normalize(&rep).erased_base() else {
+                            return None;
+                        };
+                        cur = fields.get(sym.as_str())?.ty.clone();
+                    }
+                    _ => return None,
+                },
+                PathStep::Tuple(idx) => match cur {
+                    Ty::Tuple(items) => {
+                        cur = items.get(*idx)?.ty.clone();
+                    }
+                    Ty::Adt(adt) if adt.kind == crate::AdtKind::Nominal => {
+                        let rep = self.representation(env, &adt)?;
+                        let Ty::Tuple(items) = self.normalize(&rep).erased_base() else {
+                            return None;
+                        };
+                        cur = items.get(*idx)?.ty.clone();
+                    }
+                    _ => return None,
+                },
+                PathStep::Index(_) => match cur {
+                    Ty::Array(member) => cur = member.ty,
+                    _ => return None,
+                },
+                PathStep::Key(_) => match cur {
+                    Ty::Map(_, val) => cur = val.ty,
+                    _ => return None,
+                },
+                PathStep::Inner => match cur {
+                    Ty::Adt(adt) if adt.kind == crate::AdtKind::Nominal => {
+                        cur = self.representation(env, &adt)?;
+                    }
+                    _ => return None,
+                },
+                PathStep::TupleCall => {}
+            }
+        }
+        Some(self.normalize(&cur))
+    }
+
+    pub(crate) fn mark_unpacked_prefixes_in_expr(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        include_self: bool,
+    ) {
+        let file = env.ctx.file;
+        let mut chain = Vec::new();
+        let mut cur = expr;
+        loop {
+            chain.push(cur);
+            match &self.ast(file).expr(cur).value {
+                lang_syntax::syntax::Expr::Unary { value: inner, .. } => cur = *inner,
+                lang_syntax::syntax::Expr::Member { base, .. }
+                | lang_syntax::syntax::Expr::Raw { base, .. }
+                | lang_syntax::syntax::Expr::Index { base, .. } => cur = *base,
+                _ => break,
+            }
+        }
+        let start_idx = if include_self { 0 } else { 1 };
+        for &prefix_expr in chain.iter().skip(start_idx) {
+            if let Some(place) = self.resolve_place(env, prefix_expr)
+                && let Some(ty) = self.place_type(env, &place)
+                && let Ty::Adt(adt) = ty.erased_base()
+                && self.is_mutable_invariant_adt(adt.definition)
+            {
+                env.flow.refinements.unpacked.insert(place);
+            }
         }
     }
 
-    pub(crate) fn repack_local(
-        &mut self,
-        env: &mut Env,
-        def_id: DefinitionId,
-        span: Span,
-        msg: &str,
-    ) {
-        if !env.flow.refinements.unpacked.remove(&def_id) {
+    pub(crate) fn remove_unpacked_subtree(&self, env: &mut Env, place: &Place) {
+        if env.flow.refinements.unpacked.is_empty() {
+            return;
+        }
+        env.flow
+            .refinements
+            .unpacked
+            .retain(|u| !(u.root == place.root && u.path.starts_with(&place.path)));
+    }
+
+    pub(crate) fn repack_place(&mut self, env: &mut Env, place: &Place, span: Span, msg: &str) {
+        if !env.flow.refinements.unpacked.remove(place) {
             return;
         }
         if env.flags.shadow || env.flow.refinements.dbm.unsat {
             return;
         }
-        let Some(ty) = self.bindings.get(&def_id).cloned() else {
+        let Some(ty) = self.place_type(env, place) else {
             return;
         };
         let norm = self.normalize(&ty).erased_base();
@@ -667,11 +744,11 @@ impl Checker<'_> {
             self.verify_type_invariants_with_msg(
                 env,
                 &adt,
-                ProofArgVal::Place(Place::local(def_id)),
+                ProofArgVal::Place(place.clone()),
                 span,
                 msg,
             );
-            self.seed_type_invariants(env, &Place::local(def_id), &Ty::Adt(adt));
+            self.seed_type_invariants(env, place, &Ty::Adt(adt));
         }
     }
 
@@ -679,10 +756,12 @@ impl Checker<'_> {
         if env.flow.refinements.unpacked.is_empty() {
             return;
         }
-        let mut ids: Vec<DefinitionId> = env.flow.refinements.unpacked.iter().copied().collect();
-        ids.sort();
-        for id in ids {
-            self.repack_local(env, id, span, msg);
+        // Repack deepest nested mutable-invariant ADTs first so inner invariants are verified
+        // and re-seeded before outer ADTs that depend on them.
+        let mut places: Vec<Place> = env.flow.refinements.unpacked.iter().cloned().collect();
+        places.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then_with(|| a.cmp(b)));
+        for place in places {
+            self.repack_place(env, &place, span, msg);
         }
     }
 

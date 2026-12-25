@@ -76,12 +76,35 @@ impl Checker<'_> {
 
     pub(in crate::expr) fn closure(
         &mut self,
-        env: &Env,
+        env: &mut Env,
         (span, params): (Span, &[syntax::Parameter]),
         obligations: &syntax::Obligations,
         body: ExprId,
         expected: Option<&Ty>,
     ) -> Ty {
+        // Pack/Unpack: repack any outer unpacked mutable-invariant objects captured by this closure
+        // before entering its body.
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            let captured_refs: HashSet<_> =
+                self.hir.references_within(span).map(|(_, id)| id).collect();
+            let mut to_repack: Vec<_> = env
+                .flow
+                .refinements
+                .unpacked
+                .iter()
+                .filter(|u| captured_refs.contains(&u.root))
+                .cloned()
+                .collect();
+            to_repack.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then_with(|| a.cmp(b)));
+            for place in to_repack {
+                self.repack_place(
+                    env,
+                    &place,
+                    span,
+                    "mutable invariant must be restored before capturing object in closure",
+                );
+            }
+        }
         let expected_call = match expected.map(Ty::base_ty) {
             Some(Ty::Callable(call)) => Some(call),
             _ => None,
@@ -92,6 +115,7 @@ impl Checker<'_> {
             None
         };
         let mut local = env.clone();
+        local.flow.refinements.unpacked.clear();
         // Closures may be invoked after outer live/var bindings are mutated; wipe all outer live facts.
         local
             .flow
@@ -158,6 +182,7 @@ impl Checker<'_> {
                     None
                 });
                 for id in &ids {
+                    local.fn_ctx_mut().param_defs.insert(*id);
                     if let Some(bound_ty) = self.bindings.get(id).cloned() {
                         self.seed_type_invariants(
                             &mut local,
@@ -210,6 +235,7 @@ impl Checker<'_> {
                 let resolved = self.resolve(name.span);
                 closure_param_ids.push(resolved);
                 if let Some(id) = resolved {
+                    local.fn_ctx_mut().param_defs.insert(id);
                     self.seed_type_invariants(&mut local, &crate::dbm::Place::local(id), &ty);
                 }
             } else {
@@ -319,6 +345,20 @@ impl Checker<'_> {
         }
         let target = local.fn_ctx.expected_return.clone();
         let result = self.expr(&mut local, body, target.as_ref());
+        // Pack/Unpack: verify all unpacked mutable-invariant objects (closure params and captured
+        // outer mutable bindings) before exiting the closure body.
+        if !local.flow.refinements.unpacked.is_empty() && !local.flags.shadow {
+            let mut exit_env = local.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            self.repack_all_unpacked(
+                &mut exit_env,
+                self.ast(env.ctx.file).expr(body).span,
+                "mutable invariant not restored before closure exit",
+            );
+        }
         let closure_postconditions = if let Some(exp_call) = expected_call
             && !exp_call.postconditions.is_empty()
         {

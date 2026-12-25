@@ -888,21 +888,23 @@ impl Checker<'_> {
         } else if expected.open_effects {
             true
         } else if expected.direct_open_effects {
-            !actual.open_effects
-                && actual
-                    .effects
-                    .iter()
-                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                    .all(|eff| {
-                        expected
-                            .effects
-                            .iter()
-                            .any(|cover| self.effect_covers(cover, &eff))
-                            || !self.effect_label_has_ctl(&eff)
-                    })
-                && actual.effect_vars.iter().all(|v| {
-                    expected.effect_vars.contains(v) || self.hir.is_direct_effect_param(*v)
-                })
+            actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+                || (!actual.open_effects
+                    && actual
+                        .effects
+                        .iter()
+                        .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                        .all(|eff| {
+                            expected
+                                .effects
+                                .iter()
+                                .any(|cover| self.effect_covers(cover, &eff))
+                                || !self.effect_label_has_ctl(&eff)
+                        })
+                    && actual
+                        .effect_vars
+                        .iter()
+                        .all(|v| expected.effect_vars.contains(v)))
         } else {
             !actual.open_effects
                 && !actual.direct_open_effects
@@ -921,6 +923,24 @@ impl Checker<'_> {
                     .iter()
                     .all(|v| expected.effect_vars.contains(v))
         };
+        let forbid_ctl_ok = !expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+            || actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+            || (!actual.open_effects
+                && actual
+                    .effects
+                    .iter()
+                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                    .all(|eff| {
+                        expected
+                            .effects
+                            .iter()
+                            .any(|cover| self.effect_covers(cover, &eff))
+                            || !self.effect_label_has_ctl(&eff)
+                    })
+                && actual
+                    .effect_vars
+                    .iter()
+                    .all(|v| expected.effect_vars.contains(v)));
         let forbid_effects_ok = if expected.forbid_all_effects {
             !actual.open_effects
                 && !actual.direct_open_effects
@@ -946,7 +966,7 @@ impl Checker<'_> {
                 open_ok && concrete_ok && vars_ok
             })
         };
-        let effects_ok = effects_ok && forbid_effects_ok;
+        let effects_ok = effects_ok && forbid_effects_ok && forbid_ctl_ok;
         let param_modes: Vec<Mode> = expected
             .parameters
             .iter()
@@ -1252,7 +1272,9 @@ impl Checker<'_> {
                 );
             }
         }
-        if expected.direct_open_effects && !expected.open_effects {
+        if expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+            && !actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+        {
             let ctl_effs: Vec<String> = actual
                 .effects
                 .iter()
@@ -1268,28 +1290,26 @@ impl Checker<'_> {
             let ctl_vars: Vec<String> = actual
                 .effect_vars
                 .iter()
-                .filter(|v| {
-                    !expected.effect_vars.contains(v) && !self.hir.is_direct_effect_param(**v)
-                })
+                .filter(|v| !expected.effect_vars.contains(v))
                 .map(|v| format!("@{}", self.hir.definition(*v).name.value))
                 .collect();
             if actual.open_effects || !ctl_effs.is_empty() || !ctl_vars.is_empty() {
                 let mut diag = Diagnostic::error(
                     Code::E0616,
                     span,
-                    "callable using ctl effect cannot be passed to a '@fn' target",
+                    "callable using ctl effect cannot be passed to a '@fn' or '@no(ctl)' target",
                 );
                 if !ctl_effs.is_empty() || !ctl_vars.is_empty() {
                     let mut items: Vec<String> =
                         ctl_effs.into_iter().map(|e| format!("@{e}")).collect();
                     items.extend(ctl_vars);
                     diag = diag.with_help(format!(
-                        "handle {} locally or widen the target from '@fn' to '@'",
+                        "handle {} locally or widen the target to allow ctl effects",
                         items.join(", ")
                     ));
                 } else {
                     diag = diag.with_help(
-                        "widen the target from '@fn' to '@' or restrict the callback to '@fn'",
+                        "widen the target to '@' or restrict the callback with '@fn' / '@no(ctl)'",
                     );
                 }
                 return diag;

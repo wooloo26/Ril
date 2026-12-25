@@ -154,6 +154,7 @@ impl Analyzer<'_> {
                         !value.latent_effects.is_empty()
                             || !value.latent_operations.is_empty()
                             || !value.latent_effect_vars.is_empty()
+                            || !value.latent_direct_effect_vars.is_empty()
                             || value.latent_open_effect
                             || value.latent_direct_open_effect
                             || value.live_callable_state

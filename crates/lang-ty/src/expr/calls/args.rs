@@ -756,6 +756,7 @@ impl Checker<'_> {
         }
         if !env.flags.shadow
             && let Some(known) = def_id
+            && let Some(callee_sig) = self.callables.get(&known).cloned()
             && let Some(stmt) = self.hir.definition(known).stmt
             && let lang_syntax::syntax::StmtKind::Function(fun) = &self
                 .ast(self.hir.definition(known).name.span.file)
@@ -763,26 +764,38 @@ impl Checker<'_> {
                 .value
                 .kind
         {
+            let caller_forbids_ctl = env
+                .fn_ctx
+                .current_fn
+                .and_then(|cid| self.callables.get(&cid))
+                .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl));
             let eff_checks: Vec<_> = fun
                 .generics
                 .iter()
-                .filter(|g| g.is_effect && g.direct_only)
+                .filter(|g| g.is_effect)
                 .filter_map(|g| self.resolve(g.name.span))
+                .filter(|pid| {
+                    (callee_sig.effect_vars.contains(pid)
+                        && callee_sig
+                            .forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl))
+                        || callee_sig.parameters.iter().any(|p| {
+                            matches!(self.normalize(&p.ty).base_ty(), Ty::Callable(cb)
+                                if cb.effect_vars.contains(pid)
+                                    && cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl))
+                        })
+                })
                 .collect();
             for pid in eff_checks {
                 if let Some(crate::GenericValue::Effects(row)) = generics.get(&pid) {
                     let norm = self.normalize_effect_row(row);
                     let has_ctl = norm.open
                         || norm.concrete.iter().any(|e| self.effect_label_has_ctl(e))
-                        || norm
-                            .vars
-                            .iter()
-                            .any(|v| !self.hir.is_direct_effect_param(*v));
+                        || (!caller_forbids_ctl && !norm.vars.is_empty());
                     if has_ctl {
                         self.error(
                             Code::E0616,
                             span,
-                            "callable using ctl effect cannot instantiate ': fn' effect row parameter",
+                            "callable using ctl effect violates '@no(ctl)' effect row constraint",
                         );
                     }
                 }

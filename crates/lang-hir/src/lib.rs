@@ -647,10 +647,6 @@ impl Program {
         self.effect_params.contains_key(&id)
     }
 
-    pub fn is_direct_effect_param(&self, id: DefinitionId) -> bool {
-        self.effect_params.get(&id).copied().unwrap_or(false)
-    }
-
     pub fn file(&self, id: FileId) -> &File {
         self.files
             .get(&id.0)

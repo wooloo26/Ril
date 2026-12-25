@@ -1392,6 +1392,19 @@ impl Parser<'_> {
 
     fn parse_forbid_item(&mut self) -> Result<crate::syntax::Path> {
         let tok = self.current();
+        if tok.kind == Kind::Keyword(Kw::Ctl) {
+            let span = self.bump().span;
+            return Ok(crate::syntax::Path {
+                span,
+                segments: vec![crate::syntax::Segment {
+                    name: crate::syntax::Name {
+                        value: "ctl".to_owned(),
+                        span,
+                    },
+                    arguments: Vec::new(),
+                }],
+            });
+        }
         if !matches!(
             tok.kind,
             Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
@@ -1471,17 +1484,31 @@ impl Parser<'_> {
                     ));
                 }
                 let tok = self.current();
-                if !matches!(
-                    tok.kind,
-                    Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-                ) {
-                    return Err(self.error(
-                        Code::E0120,
-                        tok.span,
-                        "expected effect or behavior name in effect alias",
-                    ));
-                }
-                let path = self.path(Angle::Type, true)?;
+                let path = if tok.kind == Kind::Keyword(Kw::Ctl) {
+                    let span = self.bump().span;
+                    crate::syntax::Path {
+                        span,
+                        segments: vec![crate::syntax::Segment {
+                            name: crate::syntax::Name {
+                                value: "ctl".to_owned(),
+                                span,
+                            },
+                            arguments: Vec::new(),
+                        }],
+                    }
+                } else {
+                    if !matches!(
+                        tok.kind,
+                        Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+                    ) {
+                        return Err(self.error(
+                            Code::E0120,
+                            tok.span,
+                            "expected effect or behavior name in effect alias",
+                        ));
+                    }
+                    self.path(Angle::Type, true)?
+                };
                 if let [only] = path.segments.as_slice()
                     && only.arguments.is_empty()
                     && only.name.value == "all"

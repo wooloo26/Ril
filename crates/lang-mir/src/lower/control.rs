@@ -91,7 +91,9 @@ impl Builder<'_, '_> {
             self.register()
         };
         let yes_normal = self.current.is_some();
+        let mut reaching_scopes = Vec::new();
         if yes_normal {
+            reaching_scopes.push(self.scopes.clone());
             self.join_with(join, &names, result);
         }
         self.locals.clear();
@@ -116,9 +118,10 @@ impl Builder<'_, '_> {
         };
         let no_normal = self.current.is_some();
         if no_normal {
+            reaching_scopes.push(self.scopes.clone());
             self.join_with(join, &names, result);
         }
-        self.scopes = scopes;
+        self.merge_branch_scopes(scopes, &reaching_scopes);
         self.locals = saved;
         if yes_normal || no_normal {
             self.current = Some(join);
@@ -203,6 +206,7 @@ impl Builder<'_, '_> {
     pub(super) fn match_expr(
         &mut self,
         is_meta: bool,
+        mode: lang_syntax::syntax::Mode,
         value: TirExprId,
         arms: &[TirMatchArm],
         span: Span,
@@ -251,12 +255,17 @@ impl Builder<'_, '_> {
             }
             return Err(self.unsupported(span, "unresolved meta match without a selected arm"));
         }
-        let value = self.expr(value)?;
+        let value_expr = value;
+        let value = self.expr(value_expr)?;
+        if mode == lang_syntax::syntax::Mode::Plain {
+            self.disarm_consumed_expr(value_expr);
+        }
         let saved = self.locals.clone();
         let names: Vec<_> = saved.keys().copied().collect();
         let scopes = self.scopes.clone();
         let end = self.block(names.len() + 1);
         let mut active = false;
+        let mut reaching_scopes = Vec::new();
         for arm in arms {
             let success = self.block(0);
             let pat_fail = self.block(0);
@@ -280,6 +289,7 @@ impl Builder<'_, '_> {
                 let result = self.expr(arm.body)?;
                 active |= self.current.is_some();
                 if self.current.is_some() {
+                    reaching_scopes.push(self.scopes.clone());
                     self.join_with(end, &names, result);
                 }
             }
@@ -293,7 +303,7 @@ impl Builder<'_, '_> {
         let message = self.string("non-exhaustive match reached");
         self.runtime(RuntimeOp::Panic, vec![message]);
         self.terminate(Terminator::Unreachable);
-        self.scopes = scopes;
+        self.merge_branch_scopes(scopes, &reaching_scopes);
         if active {
             self.current = Some(end);
             for (id, register) in names.into_iter().zip(self.params(end).into_iter().skip(1)) {
@@ -336,12 +346,14 @@ impl Builder<'_, '_> {
         let scopes = self.scopes.clone();
         let end = self.block(names.len() + 1);
         let mut active = false;
+        let mut reaching_scopes = Vec::new();
         for arm in arms {
             match arm {
                 TirGuardArm::Wildcard(body) => {
                     let result = self.expr(*body)?;
                     active |= self.current.is_some();
                     if self.current.is_some() {
+                        reaching_scopes.push(self.scopes.clone());
                         self.join_with(end, &names, result);
                     }
                     self.locals.clone_from(&saved);
@@ -356,6 +368,7 @@ impl Builder<'_, '_> {
                         let result = self.expr(*body)?;
                         active |= self.current.is_some();
                         if self.current.is_some() {
+                            reaching_scopes.push(self.scopes.clone());
                             self.join_with(end, &names, result);
                         }
                     }
@@ -373,7 +386,7 @@ impl Builder<'_, '_> {
             self.runtime(RuntimeOp::Panic, vec![message]);
             self.terminate(Terminator::Unreachable);
         }
-        self.scopes = scopes;
+        self.merge_branch_scopes(scopes, &reaching_scopes);
         if active {
             self.current = Some(end);
             for (id, register) in names.into_iter().zip(self.params(end).into_iter().skip(1)) {

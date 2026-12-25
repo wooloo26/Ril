@@ -121,7 +121,7 @@ impl<'a> Builder<'_, 'a> {
                 };
                 for &stmt_id in init {
                     let stmt = tir.stmt(stmt_id);
-                    if matches!(&stmt.kind, TirStmt::Defer(_) | TirStmt::With(_))
+                    if matches!(&stmt.kind, TirStmt::Defer { .. } | TirStmt::With(_))
                         || matches!(
                             &stmt.kind,
                             TirStmt::Binding {

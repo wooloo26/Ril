@@ -290,17 +290,20 @@ impl<'a> Builder<'_, 'a> {
             }
             TirExpr::Match {
                 is_meta,
+                mode,
                 value,
                 arms,
-            } => self.match_expr(*is_meta, *value, arms, span),
+            } => self.match_expr(*is_meta, *mode, *value, arms, span),
             TirExpr::GuardMatch { is_meta, arms } => self.guard_match(*is_meta, arms, span),
             TirExpr::Return(value) => {
-                let value = if let Some(value) = value {
-                    self.expr(*value)?
+                let reg = if let Some(val_expr) = value {
+                    let reg = self.expr(*val_expr)?;
+                    self.disarm_consumed_expr(*val_expr);
+                    reg
                 } else {
                     self.unit()
                 };
-                self.return_value(value)?;
+                self.return_value(reg)?;
                 Ok(self.register())
             }
             TirExpr::Record {
@@ -538,8 +541,14 @@ impl<'a> Builder<'_, 'a> {
                     RuntimeOp::ArrayNew
                 };
                 let list = self.runtime(op, Vec::new());
+                let mut vals = Vec::with_capacity(items.len());
                 for &item in items {
-                    let value = self.expr(item)?;
+                    vals.push(self.expr(item)?);
+                }
+                for &item in items {
+                    self.disarm_consumed_expr(item);
+                }
+                for value in vals {
                     self.runtime(RuntimeOp::Append, vec![list, value]);
                 }
                 Ok(list)
@@ -604,6 +613,9 @@ impl<'a> Builder<'_, 'a> {
                 for &item in items {
                     elems.push(self.expr(item)?);
                 }
+                for &item in items {
+                    self.disarm_consumed_expr(item);
+                }
                 let use_arena = self.arena_depth > 0
                     && node
                         .ty
@@ -614,9 +626,17 @@ impl<'a> Builder<'_, 'a> {
             }
             TirExpr::Map(entries) => {
                 let map = self.runtime(RuntimeOp::MapNew, Vec::new());
+                let mut evaluated = Vec::with_capacity(entries.len());
                 for &(key, value) in entries {
-                    let key = self.expr(key)?;
-                    let value = self.expr(value)?;
+                    let k = self.expr(key)?;
+                    let v = self.expr(value)?;
+                    evaluated.push((k, v));
+                }
+                for &(key, value) in entries {
+                    self.disarm_consumed_expr(key);
+                    self.disarm_consumed_expr(value);
+                }
+                for (key, value) in evaluated {
                     self.runtime(RuntimeOp::Store, vec![map, key, value]);
                 }
                 Ok(map)
@@ -793,6 +813,12 @@ impl<'a> Builder<'_, 'a> {
             }
             result = self.statement(stmt_id)?;
         }
+        if self.current.is_some()
+            && let Some(&last_stmt) = statements.last()
+            && let TirStmt::Expr(tail_expr) = self.tir().stmt(last_stmt).kind
+        {
+            self.disarm_consumed_expr(tail_expr);
+        }
         self.unwind_scopes_to(scope_depth);
         self.locals
             .retain(|&name, _| names.binary_search(&name).is_ok());
@@ -813,6 +839,7 @@ impl<'a> Builder<'_, 'a> {
                     return Ok(self.unit());
                 }
                 let value_reg = self.expr(*value)?;
+                self.disarm_consumed_expr(*value);
                 if let Some(fallback) = *fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
@@ -829,7 +856,10 @@ impl<'a> Builder<'_, 'a> {
                 self.bind(*pattern, value_reg)?;
                 Ok(self.unit())
             }
-            TirStmt::Defer(defer_expr) => {
+            TirStmt::Defer {
+                expr: defer_expr,
+                disarm_target,
+            } => {
                 let defer_span = self.tir().expr(*defer_expr).span;
                 let captures = self.collect_captures_in_spans(std::iter::once(defer_span));
                 let capture_args: Vec<Register> = captures
@@ -846,6 +876,7 @@ impl<'a> Builder<'_, 'a> {
                 self.scopes.push(ScopeAction::Defer {
                     function,
                     capture_args,
+                    disarm_target: *disarm_target,
                 });
                 Ok(self.unit())
             }
@@ -1003,9 +1034,18 @@ impl<'a> Builder<'_, 'a> {
             let value = self.expr(field.value)?;
             provided.insert(field.name.clone(), value);
         }
-        if let Some(spread_id) = spread {
+        let spread_val = if let Some(spread_id) = spread {
             let raw_ty = self.tir().expr(spread_id).ty.clone();
             let base = self.expr(spread_id)?;
+            Some((spread_id, raw_ty, base))
+        } else {
+            None
+        };
+        for field in fields {
+            self.disarm_consumed_expr(field.value);
+        }
+        if let Some((spread_id, raw_ty, base)) = spread_val {
+            self.disarm_consumed_expr(spread_id);
             if let Some(ref ty) = raw_ty
                 && let Some((spread_fields, _)) = self.unwrap_record_ty(ty)
             {

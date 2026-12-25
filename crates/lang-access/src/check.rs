@@ -58,6 +58,7 @@ enum Obligation {
     CtlHandler,
     Effect(String),
     EffectVar(DefinitionId),
+    DirectEffectVar(DefinitionId),
     OpenEffect,
     DirectOpenEffect,
     Operation(Operation),
@@ -106,6 +107,8 @@ struct DeferredAction {
     handlers: BTreeMap<Operation, Datum>,
     holds_len: usize,
     ctl_boundary: Option<Span>,
+    auto_disarm: Option<LinearOccurrence>,
+    arm_ledger: Option<Ledger>,
 }
 
 #[derive(Clone)]
@@ -977,6 +980,9 @@ fn analyze_with_mode_inner(
         for &b in &callable.explicit_behaviors {
             let triggered = beh.is_some_and(|s| match b {
                 lang_syntax::syntax::ForbiddenBehavior::Gc => s.may_gc,
+                lang_syntax::syntax::ForbiddenBehavior::Alloc => s.may_alloc,
+                lang_syntax::syntax::ForbiddenBehavior::Ctl => s.may_ctl,
+                lang_syntax::syntax::ForbiddenBehavior::Blocking => s.may_blocking,
                 lang_syntax::syntax::ForbiddenBehavior::Panic => s.may_panic,
                 lang_syntax::syntax::ForbiddenBehavior::Abort => s.may_abort,
                 lang_syntax::syntax::ForbiddenBehavior::Diverge => s.may_diverge,

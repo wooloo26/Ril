@@ -27,14 +27,15 @@ impl<'program> Analyzer<'program> {
         match formal_ty {
             Ty::Callable(formal_cb) if formal_cb.open_effects || formal_cb.direct_open_effects => {
                 let formal_covered: &[String] = formal_cb.effects.as_slice();
-                let formal_direct_only = formal_cb.direct_open_effects && !formal_cb.open_effects;
+                let formal_direct_only =
+                    formal_cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                 if formal_direct_only
                     && self.has_unhandled_ctl_filtered(ctx, value, arg_ty, formal_covered)
                 {
                     self.error(
                         Code::E0616,
                         arg_span,
-                        "callable using unhandled ctl effect cannot be passed to a '@fn' parameter",
+                        "callable using unhandled ctl effect cannot be passed to a '@no(ctl)' or '@fn' parameter",
                     );
                 }
                 if !charge {
@@ -68,16 +69,13 @@ impl<'program> Analyzer<'program> {
                             invocation.cloned(),
                         );
                     }
+                    let actual_direct =
+                        actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                     for &var in &actual.effect_vars {
-                        self.use_effect_var(ctx, ledger, var, arg_span);
+                        self.use_effect_var(ctx, ledger, var, actual_direct, arg_span);
                     }
                     if actual.open_effects || actual.direct_open_effects {
-                        self.use_open_effect(
-                            ctx,
-                            ledger,
-                            actual.direct_open_effects && !actual.open_effects,
-                            arg_span,
-                        );
+                        self.use_open_effect(ctx, ledger, actual_direct, arg_span);
                     }
                 }
                 let is_covered = |eff: &str| {
@@ -88,6 +86,7 @@ impl<'program> Analyzer<'program> {
                 value.latent_open_effect
                     || value.latent_direct_open_effect
                     || !value.latent_effect_vars.is_empty()
+                    || !value.latent_direct_effect_vars.is_empty()
                     || value
                         .latent_effects
                         .iter()
@@ -795,6 +794,7 @@ impl<'program> Analyzer<'program> {
                 }
             }
         }
+        let sig_direct = signature.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
         if let Some(applied_vars) = self
             .program
             .effects
@@ -803,19 +803,14 @@ impl<'program> Analyzer<'program> {
             .cloned()
         {
             for var in applied_vars {
-                self.use_effect_var(ctx, ledger, var, span);
+                self.use_effect_var(ctx, ledger, var, sig_direct, span);
             }
         } else if indirect {
             for &var in &signature.effect_vars {
-                self.use_effect_var(ctx, ledger, var, span);
+                self.use_effect_var(ctx, ledger, var, sig_direct, span);
             }
             if signature.open_effects || signature.direct_open_effects {
-                self.use_open_effect(
-                    ctx,
-                    ledger,
-                    signature.direct_open_effects && !signature.open_effects,
-                    span,
-                );
+                self.use_open_effect(ctx, ledger, sig_direct, span);
             }
         }
     }

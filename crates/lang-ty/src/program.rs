@@ -255,6 +255,7 @@ pub struct TypedProgram {
     pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub receptions: HashMap<Span, Vec<reception::Adjustment>>,
     pub via_callable_coercions: HashMap<Span, Vec<Mode>>,
+    pub var_bindings: HashSet<DefinitionId>,
     pub boxed_var_captures: BTreeSet<DefinitionId>,
     pub(crate) inspection_scopes: HashMap<Span, ScopeId>,
     pub staging: StagingTables,
@@ -345,6 +346,7 @@ impl TypedProgram {
             rest_pattern_skipped: HashMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            var_bindings: HashSet::new(),
             boxed_var_captures: BTreeSet::new(),
             inspection_scopes: HashMap::new(),
             staging: StagingTables::default(),
@@ -355,6 +357,108 @@ impl TypedProgram {
             tir: OnceLock::new(),
         }
     }
+
+    /// Returns the unique same-block non-reassignable linear local `DefinitionId` if `defer_expr`
+    /// is a pure atomic single-linear cleanup call (e.g. `defer Buf::free(buf)` or
+    /// `defer { Buf::free(buf) }`), eligible for pure-static auto-disarm when consumed or moved out.
+    pub fn single_linear_defer_target(
+        &self,
+        file: lang_source::span::FileId,
+        defer_expr: lang_syntax::syntax::ExprId,
+        block_span: Span,
+    ) -> Option<DefinitionId> {
+        use lang_syntax::syntax::{Expr, Mode, StmtKind};
+        let ast = &self.hir.file(file).ast;
+        let mut cur = defer_expr;
+        loop {
+            match &ast.expr(cur).value {
+                Expr::Block {
+                    statements,
+                    helpers,
+                } if helpers.is_empty() => {
+                    if let [only] = statements.as_slice()
+                        && let StmtKind::Expr(inner) = ast.stmt(*only).value.kind
+                    {
+                        cur = inner;
+                    } else {
+                        return None;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let mut arg_modes_and_exprs: Vec<(Mode, lang_syntax::syntax::ExprId)> = Vec::new();
+        match &ast.expr(cur).value {
+            Expr::Call { callee, args } => {
+                if !matches!(ast.expr(*callee).value, Expr::Path(_)) {
+                    return None;
+                }
+                for a in args {
+                    arg_modes_and_exprs.push((a.mode, a.value));
+                }
+            }
+            Expr::Pipeline {
+                value,
+                target,
+                propagate: false,
+                ..
+            } => {
+                arg_modes_and_exprs.push((Mode::Plain, *value));
+                match &ast.expr(*target).value {
+                    Expr::Path(_) => {}
+                    Expr::Call { callee, args } => {
+                        if !matches!(ast.expr(*callee).value, Expr::Path(_)) {
+                            return None;
+                        }
+                        for a in args {
+                            arg_modes_and_exprs.push((a.mode, a.value));
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        let mut linear_target: Option<DefinitionId> = None;
+        for (mode, expr_id) in arg_modes_and_exprs {
+            let node = ast.expr(expr_id);
+            match &node.value {
+                Expr::Literal(_) | Expr::Unit => {
+                    if mode != Mode::Plain {
+                        return None;
+                    }
+                }
+                Expr::Path(path) => {
+                    let def_id = self.hir.resolve(path.span).and_then(|r| r.definition())?;
+                    let is_linear = self
+                        .bindings
+                        .get(&def_id)
+                        .is_some_and(|ty| self.is_must_consume(ty));
+                    if is_linear {
+                        if mode != Mode::Plain || linear_target.is_some() {
+                            return None;
+                        }
+                        let def = self.hir.definition(def_id);
+                        let def_span = def.name.span;
+                        if def.kind != lang_hir::DefinitionKind::Local
+                            || self.var_bindings.contains(&def_id)
+                            || def_span.file != block_span.file
+                            || def_span.start < block_span.start
+                            || def_span.end > block_span.end
+                        {
+                            return None;
+                        }
+                        linear_target = Some(def_id);
+                    } else if !matches!(mode, Mode::Plain | Mode::Ref) {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        linear_target
+    }
+
     pub fn has_type_invariants(&self, def_id: DefinitionId) -> bool {
         let def = self.hir.definition(def_id);
         let Some(stmt) = def.stmt else {

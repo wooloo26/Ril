@@ -136,8 +136,6 @@ pub struct Generic {
     pub name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_effect: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub direct_only: bool,
     pub bounds: Vec<String>,
     pub guards: Vec<String>,
     pub default: Option<String>,
@@ -1057,7 +1055,6 @@ fn generics(program: &TypedProgram, ast: &Ast, params: &[GenericParam]) -> Vec<G
             Generic {
                 name: param.name.value.clone(),
                 is_effect: param.is_effect,
-                direct_only: param.direct_only,
                 bounds,
                 guards: param
                     .guards

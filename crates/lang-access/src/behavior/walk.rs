@@ -82,6 +82,9 @@ impl<'a> Collector<'a> {
         if ctx.arena_depth == 0 {
             self.link_in_ctx(from, ctx, BKind::GcAlloc, origin.clone());
         }
+        self.link_in_ctx(from, ctx, BKind::Alloc, origin.clone());
+        self.link_in_ctx(from, ctx, BKind::Ctl, origin.clone());
+        self.link_in_ctx(from, ctx, BKind::Blocking, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Panic, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Abort, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Diverge, origin);
@@ -193,10 +196,27 @@ impl<'a> Collector<'a> {
             self.collect_package_entry_fns(file.id, &file.ast.items, &mut main_fns, &mut pub_fns);
         }
         let mut behaviors = Vec::new();
-        if no.gc {
+        if no.alloc {
+            behaviors.push((
+                lang_syntax::syntax::ForbiddenBehavior::Alloc,
+                "may dynamically allocate memory",
+            ));
+        } else if no.gc {
             behaviors.push((
                 lang_syntax::syntax::ForbiddenBehavior::Gc,
                 "may allocate on the GC heap",
+            ));
+        }
+        if no.ctl {
+            behaviors.push((
+                lang_syntax::syntax::ForbiddenBehavior::Ctl,
+                "may suspend via unhandled ctl",
+            ));
+        }
+        if no.blocking {
+            behaviors.push((
+                lang_syntax::syntax::ForbiddenBehavior::Blocking,
+                "may block the OS thread",
             ));
         }
         if no.panic {
@@ -423,6 +443,15 @@ impl<'a> Collector<'a> {
                 let vouched_no_panic = call.is_some_and(|c| {
                     c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
                 });
+                let vouched_no_alloc = call.is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Alloc)
+                });
+                let vouched_no_blocking = call.is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Blocking)
+                });
+                let has_io = call.is_some_and(|c| {
+                    c.open_effects || c.direct_open_effects || c.effect_heads().any(|h| h == "io")
+                });
                 let mk_origin = || RuleOrigin {
                     at: None,
                     call: Some(name.clone()),
@@ -438,6 +467,22 @@ impl<'a> Collector<'a> {
                 }
                 if !returns_ffi_error_or_fault && !vouched_no_panic {
                     self.seed(owner, BKind::Panic, mk_origin());
+                }
+                if !vouched_no_alloc {
+                    self.seed(owner, BKind::Alloc, mk_origin());
+                }
+                if has_io && !vouched_no_blocking {
+                    self.seed(
+                        owner,
+                        BKind::Blocking,
+                        RuleOrigin {
+                            at: None,
+                            call: Some(name.clone()),
+                            cause: Some(WitnessCause::BlockingCall),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
                 }
                 // Foreign FFI marshals GC heap objects if any param/return is non-flat.
                 // Note: `x |> U32` / `-> |> U32` store their range proof in `param_int_bounds` /
@@ -538,6 +583,32 @@ impl<'a> Collector<'a> {
                             at: None,
                             call: Some(name.clone()),
                             cause: Some(WitnessCause::GcBuiltin),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                }
+                if Self::intrinsic_may_os_alloc(intrinsic) {
+                    self.seed(
+                        owner,
+                        BKind::Alloc,
+                        RuleOrigin {
+                            at: None,
+                            call: Some(name.clone()),
+                            cause: Some(WitnessCause::OsAlloc),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                }
+                if Self::intrinsic_may_blocking(intrinsic) {
+                    self.seed(
+                        owner,
+                        BKind::Blocking,
+                        RuleOrigin {
+                            at: None,
+                            call: Some(name.clone()),
+                            cause: Some(WitnessCause::BlockingCall),
                             detail: None,
                             follow_premise: None,
                         },
@@ -673,6 +744,9 @@ impl<'a> Collector<'a> {
         let cb_owner = self.callable_owner(ctx, expr_id);
         let actual_ty = self.program.types.get(&expr_span);
         for behavior in forbids {
+            if behavior == lang_syntax::syntax::ForbiddenBehavior::Ctl {
+                continue;
+            }
             let target = if let Some(owner) = cb_owner {
                 super::ForbidTarget::Owner(owner)
             } else if matches!(actual_ty, Some(Ty::Callable(c)) if c.forbids_behavior(behavior)) {
@@ -799,6 +873,9 @@ impl<'a> Collector<'a> {
                         follow_premise: Some(0),
                     };
                     self.link_in_ctx(defer_owner, ctx, BKind::Gc, defer_origin.clone());
+                    self.link_in_ctx(defer_owner, ctx, BKind::Alloc, defer_origin.clone());
+                    self.link_in_ctx(defer_owner, ctx, BKind::Ctl, defer_origin.clone());
+                    self.link_in_ctx(defer_owner, ctx, BKind::Blocking, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Panic, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Abort, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Diverge, defer_origin);
@@ -1034,7 +1111,10 @@ impl<'a> Collector<'a> {
                         .find(|(k, _, _)| k.op == lookup_key)
                         .and_then(|(_, _, owner)| *owner)
                         .or(Some(Owner::Fn(def_id)))
-                } else if self.program.hir.definition(def_id).kind == DefinitionKind::Function {
+                } else if matches!(
+                    self.program.hir.definition(def_id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                ) {
                     Some(Owner::Fn(def_id))
                 } else {
                     None
@@ -2339,6 +2419,54 @@ impl<'a> Collector<'a> {
                 | SysBswapU64
                 | SysReverseBitsU64
                 | SysExit
+        )
+    }
+
+    pub(super) fn intrinsic_may_os_alloc(intrinsic: Intrinsic) -> bool {
+        matches!(
+            intrinsic,
+            Intrinsic::SysBufAlloc | Intrinsic::SysBufResize | Intrinsic::SysArenaNew
+        )
+    }
+
+    pub(super) fn intrinsic_may_blocking(intrinsic: Intrinsic) -> bool {
+        use Intrinsic::*;
+        matches!(
+            intrinsic,
+            Print
+                | Eprint
+                | ReadStdinBytes
+                | ReadStdinLine
+                | ReadStdinExact
+                | FsReadBytes
+                | FsWriteBytes
+                | FsReadDir
+                | FsMetadata
+                | FsCanonicalize
+                | FsCreateDirAll
+                | FsRemoveFile
+                | FsRemoveDirAll
+                | FsRename
+                | FsMakeTempDir
+                | ProcRun
+                | ProcSpawn
+                | ProcWait
+                | TimeSleepMs
+                | SysWriteBuf
+                | SysReadBuf
+                | SysFdOpen
+                | SysFdClose
+                | SysFdPoll
+                | SysFdIoctl
+                | NetDnsResolve
+                | NetTcpConnect
+                | NetTcpListen
+                | NetTcpAccept
+                | NetTcpRead
+                | NetTcpWrite
+                | NetUdpBind
+                | NetUdpSendTo
+                | NetUdpRecvFrom
         )
     }
 }

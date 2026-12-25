@@ -706,13 +706,12 @@ impl Checker<'_> {
                 }
             }
             self.assign_place(env, name, left, right, ast.expr(left).span);
-            if let Some(place) = self.resolve_place(env, left) {
-                if place.path.is_empty() {
-                    env.flow.refinements.unpacked.remove(&place.root);
-                } else {
-                    self.mark_unpacked_if_mutable_inv(env, place.root);
-                }
+            if name == "="
+                && let Some(place) = self.resolve_place(env, left)
+            {
+                self.remove_unpacked_subtree(env, &place);
             }
+            self.mark_unpacked_prefixes_in_expr(env, left, false);
             Ty::Unit
         } else if comparison {
             Ty::Bool

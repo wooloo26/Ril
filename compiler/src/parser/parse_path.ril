@@ -620,12 +620,6 @@ pkg fn parse_generics() @Parser -> new !<[]GenericParam, Diagnostic> {
 pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
     if State::eat_text("@") {
         let name = State::parse_name(Some(Word::Pascal), false)?
-        let direct_only = if State::eat_text(":") {
-            State::require_text("fn")?
-            true
-        } else {
-            false
-        }
         let default = if State::eat_text("=") {
             Some(parse_generic_arg()?)
         } else {
@@ -634,7 +628,6 @@ pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
         return Ok(GenericParam.{
             name,
             is_effect: true,
-            direct_only,
             bound: [],
             guards: [],
             default,
@@ -681,7 +674,7 @@ pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
     } else {
         None
     }
-    Ok(GenericParam.{ name, is_effect: false, direct_only: false, bound, guards, default })
+    Ok(GenericParam.{ name, is_effect: false, bound, guards, default })
 }
 
 fn at_generic_arg_delim() @Parser -> bool {

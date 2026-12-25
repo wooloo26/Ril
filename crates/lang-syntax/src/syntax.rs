@@ -216,7 +216,6 @@ impl GenericArg {
 pub struct GenericParam {
     pub name: Name,
     pub is_effect: bool,
-    pub direct_only: bool,
     pub bound: Vec<TypeId>,
     pub guards: Vec<Path>,
     pub default: Option<GenericArg>,
@@ -329,6 +328,9 @@ pub struct Parameter {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ForbiddenBehavior {
     Gc,
+    Alloc,
+    Ctl,
+    Blocking,
     Panic,
     Abort,
     Diverge,
@@ -338,6 +340,9 @@ impl ForbiddenBehavior {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "gc" => Some(Self::Gc),
+            "alloc" => Some(Self::Alloc),
+            "ctl" => Some(Self::Ctl),
+            "blocking" => Some(Self::Blocking),
             "panic" => Some(Self::Panic),
             "abort" => Some(Self::Abort),
             "diverge" => Some(Self::Diverge),
@@ -348,6 +353,9 @@ impl ForbiddenBehavior {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Gc => "gc",
+            Self::Alloc => "alloc",
+            Self::Ctl => "ctl",
+            Self::Blocking => "blocking",
             Self::Panic => "panic",
             Self::Abort => "abort",
             Self::Diverge => "diverge",

@@ -231,9 +231,6 @@ pkg fn print_generic_params(
             Array::push(mut parts, Context::text("@"))
         }
         Array::push(mut parts, Context::text(g.name.value))
-        if g.is_effect && g.direct_only {
-            Array::push(mut parts, Context::text(": fn"))
-        }
         if len(g.bound) > 0 {
             let sep = if len(g.bound) == 1 && Context::is_bare_refinement(g.bound[0]) {
                 " "

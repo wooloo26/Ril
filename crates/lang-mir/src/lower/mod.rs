@@ -386,6 +386,7 @@ pub(super) enum ScopeAction {
     Defer {
         function: FunctionId,
         capture_args: Vec<Register>,
+        disarm_target: Option<DefinitionId>,
     },
 }
 
@@ -1111,6 +1112,7 @@ impl<'a> Builder<'_, 'a> {
                 ScopeAction::Defer {
                     function,
                     capture_args,
+                    ..
                 } => (Target::Function(function), capture_args, true),
             };
             self.term_at(
@@ -1149,11 +1151,81 @@ impl<'a> Builder<'_, 'a> {
                     ScopeAction::Defer {
                         function,
                         capture_args,
+                        ..
                     } => {
                         self.invoke(Target::Function(function), capture_args, false);
                     }
                 }
             }
         }
+    }
+
+    pub(super) fn disarm_linear_defer(&mut self, def_id: DefinitionId) {
+        self.scopes.retain(|action| {
+            !matches!(
+                action,
+                ScopeAction::Defer {
+                    disarm_target: Some(id),
+                    ..
+                } if *id == def_id
+            )
+        });
+    }
+
+    pub(super) fn disarm_consumed_expr(&mut self, expr_id: TirExprId) {
+        let node = self.tir().expr(expr_id);
+        if let lang_ty::tir::TirExpr::Path { def: Some(id), .. } = &node.kind {
+            let is_linear = node
+                .ty
+                .as_ref()
+                .is_some_and(|t| self.global.typed.is_must_consume(&self.concrete(t)));
+            if is_linear {
+                self.disarm_linear_defer(*id);
+            }
+        }
+    }
+
+    pub(super) fn disarm_consumed_args(&mut self, args: &[lang_ty::tir::TirArg]) {
+        for arg in args {
+            if !matches!(
+                arg.mode,
+                lang_syntax::syntax::Mode::Ref
+                    | lang_syntax::syntax::Mode::Mut
+                    | lang_syntax::syntax::Mode::Shared
+            ) {
+                self.disarm_consumed_expr(arg.value);
+            }
+        }
+    }
+
+    pub(super) fn merge_branch_scopes(
+        &mut self,
+        pre_branch: Vec<ScopeAction>,
+        reaching: &[Vec<ScopeAction>],
+    ) {
+        if reaching.is_empty() {
+            self.scopes = pre_branch;
+            return;
+        }
+        self.scopes = pre_branch
+            .into_iter()
+            .filter(|action| match action {
+                ScopeAction::Defer {
+                    disarm_target: Some(id),
+                    ..
+                } => reaching.iter().any(|branch| {
+                    branch.iter().any(|b| {
+                        matches!(
+                            b,
+                            ScopeAction::Defer {
+                                disarm_target: Some(bid),
+                                ..
+                            } if bid == id
+                        )
+                    })
+                }),
+                _ => true,
+            })
+            .collect();
     }
 }

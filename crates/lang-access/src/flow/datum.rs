@@ -235,6 +235,8 @@ impl Datum {
         this.latent_operations.append(&mut other.latent_operations);
         this.latent_effect_vars
             .append(&mut other.latent_effect_vars);
+        this.latent_direct_effect_vars
+            .append(&mut other.latent_direct_effect_vars);
         this.latent_open_effect |= other.latent_open_effect;
         this.latent_direct_open_effect |= other.latent_direct_open_effect;
         this.environments.append(&mut other.environments);
@@ -512,6 +514,7 @@ impl Datum {
                 array_len,
                 latent_effects: value.latent_effects.clone(),
                 latent_effect_vars: value.latent_effect_vars.clone(),
+                latent_direct_effect_vars: value.latent_direct_effect_vars.clone(),
                 latent_open_effect: value.latent_open_effect,
                 latent_direct_open_effect: value.latent_direct_open_effect,
                 environments: value.environments.clone(),

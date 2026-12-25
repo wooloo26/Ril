@@ -80,14 +80,8 @@ impl Analyzer<'_> {
                 return self.expr(ctx, ledger, *desugared);
             }
             StmtKind::Defer(defer_expr) => {
-                ctx.defers.push(DeferredAction {
-                    expr: *defer_expr,
-                    span: node.span,
-                    file: ctx.file,
-                    handlers: ctx.handlers.clone(),
-                    holds_len: ledger.holds.len(),
-                    ctl_boundary: ctx.ctl_boundary,
-                });
+                let mut auto_disarm: Option<LinearOccurrence> = None;
+                let mut arm_ledger: Option<Ledger> = None;
                 let pending: Vec<_> = ledger.pending_linear().cloned().collect();
                 if !pending.is_empty() && ctx.reachable && !ctx.probing_defer {
                     let cp = self.checkpoint();
@@ -100,12 +94,43 @@ impl Analyzer<'_> {
                     let mut probe = ledger.clone();
                     let _ = self.expr(&mut probe_ctx, &mut probe, *defer_expr);
                     self.rollback(cp);
+                    let mut consumed_by_defer = Vec::new();
                     for occ in pending {
                         if probe.linear_consumed.contains(&occ) {
-                            ledger.linear_armed.insert(occ, node.span);
+                            ledger.linear_armed.insert(occ.clone(), node.span);
+                            consumed_by_defer.push(occ);
+                        }
+                    }
+                    if let [only_occ] = consumed_by_defer.as_slice()
+                        && let Some(target_def) = self.program.single_linear_defer_target(
+                            ctx.file,
+                            *defer_expr,
+                            ctx.scope,
+                        )
+                    {
+                        let decl = self.program.hir.definition(target_def).name.span;
+                        if let Some(slot) = ledger.slots.get(&decl)
+                            && !slot.variable
+                            && slot.value.all_linear().contains(only_occ)
+                        {
+                            auto_disarm = Some(only_occ.clone());
+                            arm_ledger = Some(ledger.clone());
+                            ledger
+                                .linear_auto_disarm
+                                .insert(only_occ.clone(), node.span);
                         }
                     }
                 }
+                ctx.defers.push(DeferredAction {
+                    expr: *defer_expr,
+                    span: node.span,
+                    file: ctx.file,
+                    handlers: ctx.handlers.clone(),
+                    holds_len: ledger.holds.len(),
+                    ctl_boundary: ctx.ctl_boundary,
+                    auto_disarm,
+                    arm_ledger,
+                });
             }
             StmtKind::Expr(expr) => {
                 let value = self.expr(ctx, ledger, *expr);
@@ -407,7 +432,7 @@ impl Analyzer<'_> {
                     .unwrap_or_default();
                 if ctx.reachable {
                     self.record_via_callable_coercion(ctx, span, &value);
-                    self.run_defers(ctx, ledger, 0);
+                    self.run_defers_with_escaping(ctx, ledger, 0, &[&value]);
                     self.check_live(
                         ctx,
                         ledger,
@@ -553,7 +578,11 @@ impl Analyzer<'_> {
         if let Some(decls) = self.program.proofs.drained_containers.get(&branch_span) {
             for &decl in decls {
                 if let Some(slot) = ledger.slots.get(&decl).cloned() {
-                    ledger.consume_datum_linear(&slot.value);
+                    for occ in slot.value.all_linear() {
+                        if occ.is_collection {
+                            ledger.linear_consumed.insert(occ);
+                        }
+                    }
                 }
             }
         }
@@ -1169,7 +1198,7 @@ impl Analyzer<'_> {
             self.statement(&mut local_ctx, ledger, helper, false);
         }
         if local_ctx.reachable && !ledger.no_continuation {
-            self.run_defers(&mut local_ctx, ledger, prior_defers);
+            self.run_defers_with_escaping(&mut local_ctx, ledger, prior_defers, &[&result]);
             ledger.holds.truncate(prior_holds);
             self.try_promote_exit_new(&local_ctx, ledger, &mut result, &prior, prior_holds, false);
         } else if local_ctx.defers.len() > prior_defers {

@@ -192,16 +192,15 @@ impl Analyzer<'_> {
                 );
             }
             if charge_sig_effects {
+                let sig_direct = sig.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                 for effect in &sig.effects {
                     self.effect(&effect_ctx, ledger, effect, rhs_span);
                 }
                 for &var in &sig.effect_vars {
-                    self.use_effect_var(&effect_ctx, ledger, var, rhs_span);
+                    self.use_effect_var(&effect_ctx, ledger, var, sig_direct, rhs_span);
                 }
-                if sig.open_effects {
-                    self.use_open_effect(&effect_ctx, ledger, false, rhs_span);
-                } else if sig.direct_open_effects {
-                    self.use_open_effect(&effect_ctx, ledger, true, rhs_span);
+                if sig.open_effects || sig.direct_open_effects {
+                    self.use_open_effect(&effect_ctx, ledger, sig_direct, rhs_span);
                 }
             }
             has_up = sig.open_state || sig.has_live_up();
@@ -629,7 +628,7 @@ impl Analyzer<'_> {
         );
         let implicit = self.ty(self.ast(ctx.file).expr(*body).span) != &Ty::Never;
         if inner.reachable && implicit {
-            self.run_defers(&mut inner, &mut locals, 0);
+            self.run_defers_with_escaping(&mut inner, &mut locals, 0, &[&output]);
             self.check_live(
                 &inner,
                 &locals,
@@ -892,6 +891,9 @@ impl Analyzer<'_> {
                 }
                 Obligation::EffectVar(var) => {
                     closure.latent_effect_vars.insert(*var);
+                }
+                Obligation::DirectEffectVar(var) => {
+                    closure.latent_direct_effect_vars.insert(*var);
                 }
                 Obligation::OpenEffect => {
                     closure.latent_open_effect = true;

@@ -378,7 +378,7 @@ impl Walk<'_> {
         for param in parameters {
             let id = self.declare(&param.name, DefinitionKind::Generic, None, false);
             if param.is_effect {
-                self.program.effect_params.insert(id, param.direct_only);
+                self.program.effect_params.insert(id, false);
             }
         }
         for param in parameters {

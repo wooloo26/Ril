@@ -765,6 +765,13 @@ fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {
 
 fn parse_forbid_item() @Parser -> new !<Path, Diagnostic> {
     let tok = State::current()
+    if tok.kind == Kind::Keyword(Kw::Ctl) {
+        let span = State::bump_span()
+        return Ok(Nodes::make_path(
+            [Nodes::make_segment(Name::(.{ value: "ctl", span }), [])],
+            span,
+        ))
+    }
     let is_ident = match tok.kind {
         | Kind::Ident(IdentKind::Value)
         | Kind::Ident(IdentKind::Pascal)
@@ -841,20 +848,25 @@ pkg fn parse_effect() @Parser -> new !<StmtKind, Diagnostic> {
                 ))
             }
             let tok = State::current()
-            let is_ident = match tok.kind {
-                | Kind::Ident(IdentKind::Value)
-                | Kind::Ident(IdentKind::Pascal)
-                | Kind::Ident(IdentKind::Constant) -> true
-                _ -> false
+            let path = if tok.kind == Kind::Keyword(Kw::Ctl) {
+                let span = State::bump_span()
+                Nodes::make_path([Nodes::make_segment(Name::(.{ value: "ctl", span }), [])], span)
+            } else {
+                let is_ident = match tok.kind {
+                    | Kind::Ident(IdentKind::Value)
+                    | Kind::Ident(IdentKind::Pascal)
+                    | Kind::Ident(IdentKind::Constant) -> true
+                    _ -> false
+                }
+                if !is_ident {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        tok.span,
+                        "expected effect or behavior name in effect alias",
+                    ))
+                }
+                ParsePath::parse_path(Angle::TypeAngle, true)?
             }
-            if !is_ident {
-                return Err(Diag::error(
-                    Code::E0120,
-                    tok.span,
-                    "expected effect or behavior name in effect alias",
-                ))
-            }
-            let path = ParsePath::parse_path(Angle::TypeAngle, true)?
             if len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
                 path.segments[0].name.value == "all" {
                 return Err(Diag::error(

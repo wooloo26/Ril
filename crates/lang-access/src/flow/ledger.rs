@@ -115,9 +115,13 @@ impl Ledger {
         }
         let consumed = std::mem::take(&mut self.linear_consumed);
         let armed = std::mem::take(&mut self.linear_armed);
+        let auto_disarm = std::mem::take(&mut self.linear_auto_disarm);
+        let mixed_disarm = std::mem::take(&mut self.linear_mixed_disarm);
         for mut occ in std::mem::take(&mut self.linear_obligations) {
             let is_consumed = consumed.contains(&occ);
             let is_armed = armed.get(&occ).copied();
+            let is_auto = auto_disarm.get(&occ).copied();
+            let is_mixed = mixed_disarm.get(&occ).copied();
             if local(occ.span) && is_consumed {
                 continue;
             }
@@ -127,7 +131,13 @@ impl Ledger {
                 self.linear_consumed.insert(occ.clone());
             }
             if let Some(boundary) = is_armed {
-                self.linear_armed.insert(occ, boundary);
+                self.linear_armed.insert(occ.clone(), boundary);
+            }
+            if let Some(defer_span) = is_auto {
+                self.linear_auto_disarm.insert(occ.clone(), defer_span);
+            }
+            if let Some(defer_span) = is_mixed {
+                self.linear_mixed_disarm.insert(occ, defer_span);
             }
         }
     }
@@ -239,6 +249,47 @@ impl Ledger {
                 })
                 .unwrap_or_default()
         };
+        self.linear_auto_disarm = if alternatives.is_empty() {
+            prior.linear_auto_disarm.clone()
+        } else {
+            alternatives
+                .first()
+                .map(|first| {
+                    first
+                        .linear_auto_disarm
+                        .iter()
+                        .filter(|(item, _)| {
+                            alternatives
+                                .iter()
+                                .all(|branch| branch.linear_auto_disarm.contains_key(*item))
+                        })
+                        .map(|(item, &scope)| (item.clone(), scope))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        self.linear_mixed_disarm = prior.linear_mixed_disarm.clone();
+        for branch in &alternatives {
+            self.linear_mixed_disarm.extend(
+                branch
+                    .linear_mixed_disarm
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v)),
+            );
+        }
+        if alternatives.len() > 1 {
+            for (occ, &defer_span) in &prior.linear_auto_disarm {
+                let any_consumed = alternatives
+                    .iter()
+                    .any(|branch| branch.linear_consumed.contains(occ));
+                let all_consumed = alternatives
+                    .iter()
+                    .all(|branch| branch.linear_consumed.contains(occ));
+                if any_consumed && !all_consumed {
+                    self.linear_mixed_disarm.insert(occ.clone(), defer_span);
+                }
+            }
+        }
         self.inspected = if alternatives.is_empty() {
             prior.inspected.clone()
         } else {
@@ -844,6 +895,8 @@ impl Ledger {
         self.linear_obligations.clear();
         self.linear_consumed.clear();
         self.linear_armed.clear();
+        self.linear_auto_disarm.clear();
+        self.linear_mixed_disarm.clear();
     }
 
     pub(crate) fn record_linear(&mut self, value: &mut Datum, span: Span, is_collection: bool) {

@@ -25,6 +25,12 @@ pub struct FieldBehavior {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_alloc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_ctl: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_blocking: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_abort: bool,
@@ -36,6 +42,12 @@ pub struct FieldBehavior {
 pub struct BehaviorSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_gc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_alloc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_ctl: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_blocking: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -53,6 +65,9 @@ pub struct BehaviorSummary {
 impl BehaviorSummary {
     pub fn is_empty(&self) -> bool {
         !self.may_gc
+            && !self.may_alloc
+            && !self.may_ctl
+            && !self.may_blocking
             && !self.may_panic
             && !self.may_abort
             && !self.may_diverge
@@ -66,9 +81,12 @@ impl BehaviorSummary {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum WitnessCause {
     GcAlloc,
+    OsAlloc,
     BigIntOverflow,
     DynamicClosure,
     CtlStack,
+    CtlEffect,
+    BlockingCall,
     GcBuiltin,
     StackEscape,
     Panic,
@@ -91,9 +109,12 @@ impl WitnessCause {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::GcAlloc => "gc_alloc",
+            Self::OsAlloc => "os_alloc",
             Self::BigIntOverflow => "bigint_overflow",
             Self::DynamicClosure => "dynamic_closure",
             Self::CtlStack => "ctl_stack",
+            Self::CtlEffect => "ctl_effect",
+            Self::BlockingCall => "blocking_call",
             Self::GcBuiltin => "gc_builtin",
             Self::StackEscape => "stack_escape",
             Self::Panic => "panic",
@@ -126,6 +147,9 @@ pub struct WitnessStep {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BehaviorWitnesses {
     pub may_gc: Vec<WitnessStep>,
+    pub may_alloc: Vec<WitnessStep>,
+    pub may_ctl: Vec<WitnessStep>,
+    pub may_blocking: Vec<WitnessStep>,
     pub may_panic: Vec<WitnessStep>,
     pub may_abort: Vec<WitnessStep>,
     pub may_diverge: Vec<WitnessStep>,
@@ -251,6 +275,9 @@ enum Owner {
 enum BKind {
     Gc,
     GcAlloc,
+    Alloc,
+    Ctl,
+    Blocking,
     Panic,
     Abort,
     Diverge,
@@ -260,6 +287,9 @@ impl BKind {
     fn from_forbidden(b: ForbiddenBehavior) -> Self {
         match b {
             ForbiddenBehavior::Gc => Self::Gc,
+            ForbiddenBehavior::Alloc => Self::Alloc,
+            ForbiddenBehavior::Ctl => Self::Ctl,
+            ForbiddenBehavior::Blocking => Self::Blocking,
             ForbiddenBehavior::Panic => Self::Panic,
             ForbiddenBehavior::Abort => Self::Abort,
             ForbiddenBehavior::Diverge => Self::Diverge,
@@ -388,6 +418,15 @@ type CallSiteHandlers = (
     Vec<HandlerBinding>,
 );
 
+type WrapperCbSite = (
+    Owner,
+    Vec<Owner>,
+    DefinitionId,
+    usize,
+    Span,
+    Option<Vec<String>>,
+);
+
 struct Collector<'a> {
     program: &'a TypedProgram,
     stack_arrays: lang_ty::StackArrays,
@@ -399,6 +438,8 @@ struct Collector<'a> {
     defer_invoked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     defer_effects: BTreeMap<DefinitionId, BTreeSet<String>>,
     call_site_handlers: Vec<CallSiteHandlers>,
+    param_installed_handlers: BTreeMap<(DefinitionId, usize), Vec<(HandlerKey, Owner)>>,
+    wrapper_cb_sites: Vec<WrapperCbSite>,
     defer_records: Vec<(Span, Option<DefinitionId>, Owner, Owner, bool)>,
     defer_callback_records: Vec<(Span, Option<DefinitionId>, Owner)>,
     direct_gcs: Vec<DirectBehaviorSite>,
@@ -446,6 +487,8 @@ pub fn analyze_with_no_and_pruning(
         defer_invoked: BTreeMap::new(),
         defer_effects: BTreeMap::new(),
         call_site_handlers: Vec::new(),
+        param_installed_handlers: BTreeMap::new(),
+        wrapper_cb_sites: Vec::new(),
         defer_records: Vec::new(),
         defer_callback_records: Vec::new(),
         direct_gcs: Vec::new(),
@@ -475,7 +518,7 @@ pub fn analyze_with_no_and_pruning(
     }
 
     // 2b. Package-level `no = [...]` enforcement on entrypoints (Bin) or public exports (Lib).
-    if no.gc || no.panic || no.abort || no.diverge {
+    if no.gc || no.alloc || no.ctl || no.blocking || no.panic || no.abort || no.diverge {
         collector.record_package_no_checks(no);
     }
 

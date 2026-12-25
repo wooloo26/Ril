@@ -52,7 +52,6 @@ pub type GenericArg {
 pub type GenericParam = .{
     name: Name,
     is_effect: bool,
-    direct_only: bool,
     bound: []TypeId,
     guards: []Path,
     default: ?GenericArg,

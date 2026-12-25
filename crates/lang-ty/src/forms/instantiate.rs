@@ -242,7 +242,7 @@ impl Checker<'_> {
         span: Span,
     ) -> GenericValue {
         if param.is_effect {
-            let GenericArg::Effect(paths, arg_span) = arg else {
+            let GenericArg::Effect(paths, _arg_span) = arg else {
                 self.error(
                     Code::E0306,
                     span,
@@ -252,21 +252,6 @@ impl Checker<'_> {
             };
             let row = self.effect_row_from_paths(env, paths);
             let norm = self.normalize_effect_row(&row);
-            if param.direct_only {
-                let has_ctl = norm.open
-                    || norm.concrete.iter().any(|e| self.effect_label_has_ctl(e))
-                    || norm
-                        .vars
-                        .iter()
-                        .any(|v| !self.hir.is_direct_effect_param(*v));
-                if has_ctl {
-                    self.error(
-                        Code::E0616,
-                        *arg_span,
-                        "effect row argument with ctl effect violates ': fn' constraint",
-                    );
-                }
-            }
             return GenericValue::Effects(norm);
         }
         let mode_param_kind = param.bound.first().and_then(|&bound| {

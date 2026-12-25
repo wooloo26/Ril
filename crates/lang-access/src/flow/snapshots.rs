@@ -133,6 +133,7 @@ impl Datum {
             && self.latent_effects.is_empty()
             && self.latent_operations.is_empty()
             && self.latent_effect_vars.is_empty()
+            && self.latent_direct_effect_vars.is_empty()
             && !self.latent_open_effect
             && !self.latent_direct_open_effect
             && self.environments.is_empty()
@@ -167,6 +168,7 @@ impl Datum {
             && self.latent_effects.is_empty()
             && self.latent_operations.is_empty()
             && self.latent_effect_vars.is_empty()
+            && self.latent_direct_effect_vars.is_empty()
             && !self.latent_open_effect
             && !self.latent_direct_open_effect
             && !self.live_callable_state
@@ -264,6 +266,7 @@ impl Datum {
             && self.latent_effects.is_empty()
             && self.latent_operations.is_empty()
             && self.latent_effect_vars.is_empty()
+            && self.latent_direct_effect_vars.is_empty()
             && !self.latent_open_effect
             && !self.latent_direct_open_effect
             && !self.live_callable_state
@@ -308,6 +311,7 @@ impl Datum {
             && self.latent_effects.is_empty()
             && self.latent_operations.is_empty()
             && self.latent_effect_vars.is_empty()
+            && self.latent_direct_effect_vars.is_empty()
             && !self.latent_open_effect
             && !self.latent_direct_open_effect
             && !self.live_callable_state

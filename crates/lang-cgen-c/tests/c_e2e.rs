@@ -2551,3 +2551,84 @@ int main(void) {
     );
     Ok(())
 }
+
+#[test]
+fn c_target_single_linear_defer_auto_disarm_and_no_alloc_lattice() -> Result<(), String> {
+    // 1. Verify NoProfile `alloc` implies `gc` and `is_nogc()`.
+    let no_alloc = NoProfile::parse_csv("alloc").map_err(|e| e.to_string())?;
+    assert!(no_alloc.alloc && no_alloc.gc && no_alloc.is_nogc());
+
+    // 2. Verify `@no(gc)` compiles and runs pure-static single-linear `defer` auto-disarm on C11.
+    let source = r#"
+use @no(gc)
+use std/sys
+
+fn maybe_init(fail: bool) -> new !<(), U8> {
+    if fail { Err(1) } else { Ok() }
+}
+
+fn open_buf(fill |> U8, fail: bool) @io -> new !<Sys::Buffer<U8>, U8> {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(4, fill)
+    defer Sys::Buf::free(b)
+    maybe_init(fail)?
+    b[0] = fill
+    Ok(b)
+}
+
+fn emit_u32(v |> U32) @io -> () {
+    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(b)
+    match Sys::Fmt::write_u32(mut b, v) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+
+fn main() @io -> () {
+    let a = match open_buf(5, true) {
+        Ok(b) -> { Sys::Buf::free(b); 255 }
+        Err(e) -> e
+    }
+    let c = match open_buf(41, false) {
+        Ok(b) -> {
+            defer Sys::Buf::free(b)
+            if len(ref b) >= 1 { b[0] } else { 0 }
+        }
+        Err(_) -> 255
+    }
+    emit_u32(a + c)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let exe_path = dir
+        .path()
+        .join(format!("c_linear_disarm{}", std::env::consts::EXE_SUFFIX));
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "c_linear_disarm".to_owned(),
+    };
+    Compiler::default()
+        .compile_c_binary(&pkg, &exe_path, None, &opts, None, &[], &[], false)
+        .map_err(|diags| format!("compile_c_binary failed: {diags:#?}"))?;
+    let out = Command::new(&exe_path)
+        .output()
+        .map_err(|e| format!("failed to run c_linear_disarm: {e}"))?;
+    assert!(
+        out.status.success(),
+        "c_linear_disarm failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"42\n");
+    Ok(())
+}

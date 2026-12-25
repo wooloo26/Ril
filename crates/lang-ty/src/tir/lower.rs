@@ -29,6 +29,7 @@ pub(super) fn build_tir(typed: &TypedProgram) -> TirProgram {
         lowered_stmts: HashMap::new(),
         lowered_exprs: HashMap::new(),
         lowered_pats: HashMap::new(),
+        current_block_span: None,
     };
     lowerer.lower_all();
     lowerer.program
@@ -139,6 +140,7 @@ struct TirLowerer<'a> {
     lowered_stmts: HashMap<(FileId, StmtId), TirStmtId>,
     lowered_exprs: HashMap<(FileId, ExprId), TirExprId>,
     lowered_pats: HashMap<(FileId, PatternId), TirPatId>,
+    current_block_span: Option<Span>,
 }
 
 impl<'a> TirLowerer<'a> {
@@ -314,7 +316,14 @@ impl<'a> TirLowerer<'a> {
             .collect()
     }
 
-    fn lower_stmt_list(&mut self, file: FileId, stmts: &[StmtId]) -> Vec<TirStmtId> {
+    fn lower_stmt_list(
+        &mut self,
+        file: FileId,
+        stmts: &[StmtId],
+        block_span: Option<Span>,
+    ) -> Vec<TirStmtId> {
+        let prev_block = self.current_block_span;
+        self.current_block_span = block_span;
         let mut out = Vec::with_capacity(stmts.len());
         for &stmt_id in stmts {
             let stmt_node = self.ast(file).stmt(stmt_id);
@@ -329,6 +338,7 @@ impl<'a> TirLowerer<'a> {
             }
             out.push(self.lower_stmt(file, stmt_id));
         }
+        self.current_block_span = prev_block;
         out
     }
 
@@ -356,7 +366,15 @@ impl<'a> TirLowerer<'a> {
                     }
                 }
             }
-            StmtKind::Defer(expr) => TirStmt::Defer(self.lower_expr(file, *expr)),
+            StmtKind::Defer(expr) => {
+                let disarm_target = self
+                    .current_block_span
+                    .and_then(|bs| self.typed.single_linear_defer_target(file, *expr, bs));
+                TirStmt::Defer {
+                    expr: self.lower_expr(file, *expr),
+                    disarm_target,
+                }
+            }
             StmtKind::With(handler) => TirStmt::With(self.lower_handler(file, handler)),
             StmtKind::WithExpr { desugared, .. } => {
                 TirStmt::Expr(self.lower_expr(file, *desugared))
@@ -471,7 +489,7 @@ impl<'a> TirLowerer<'a> {
                 statements,
                 helpers,
             } => TirExpr::Block {
-                stmts: self.lower_stmt_list(file, statements),
+                stmts: self.lower_stmt_list(file, statements, Some(span)),
                 has_helpers: !helpers.is_empty(),
             },
             Expr::Closure { params, body, .. } => TirExpr::Closure {
@@ -520,7 +538,7 @@ impl<'a> TirLowerer<'a> {
                     .iter()
                     .map(|h| self.lower_handler(file, h))
                     .collect(),
-                stmts: self.lower_stmt_list(file, statements),
+                stmts: self.lower_stmt_list(file, statements, Some(span)),
             },
             Expr::Unary { op, value } => {
                 let inner = self.lower_expr(file, *value);
@@ -669,6 +687,7 @@ impl<'a> TirLowerer<'a> {
                     .iter()
                     .map(|a| TirArg {
                         name: a.name.as_ref().map(|n| n.value.clone()),
+                        mode: a.mode,
                         value: self.lower_expr(file, a.value),
                     })
                     .collect(),
@@ -721,6 +740,7 @@ impl<'a> TirLowerer<'a> {
             } => {
                 let first_arg = TirArg {
                     name: None,
+                    mode: lang_syntax::syntax::Mode::Plain,
                     value: self.lower_expr(file, *value),
                 };
                 let (callee, mut call_args) =
@@ -731,6 +751,7 @@ impl<'a> TirLowerer<'a> {
                         for a in args {
                             all.push(TirArg {
                                 name: a.name.as_ref().map(|n| n.value.clone()),
+                                mode: a.mode,
                                 value: self.lower_expr(file, a.value),
                             });
                         }
@@ -819,11 +840,13 @@ impl<'a> TirLowerer<'a> {
             },
             Expr::Match {
                 is_meta,
+                mode,
                 value,
                 arms,
                 ..
             } => TirExpr::Match {
                 is_meta: *is_meta,
+                mode: *mode,
                 value: self.lower_expr(file, *value),
                 arms: arms
                     .iter()

@@ -459,7 +459,7 @@ impl Analyzer<'_> {
         );
         let body_span = self.ast(ctx.file).expr(body).span;
         if ctx.reachable && !ledger.no_continuation && self.ty(body_span) != &Ty::Never {
-            self.run_defers(&mut ctx, &mut ledger, 0);
+            self.run_defers_with_escaping(&mut ctx, &mut ledger, 0, &[&value]);
             self.check_live(
                 &ctx,
                 &ledger,
@@ -704,6 +704,7 @@ impl Analyzer<'_> {
                     || slot.value.latent_open_effect
                     || slot.value.latent_direct_open_effect
                     || !slot.value.latent_effect_vars.is_empty()
+                    || !slot.value.latent_direct_effect_vars.is_empty()
                     || slot
                         .value
                         .origins()

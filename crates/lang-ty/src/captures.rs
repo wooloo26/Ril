@@ -9,7 +9,9 @@ use lang_syntax::{
 
 /// Collects every mutable `var` binding captured by a closure or `&up(...)` clause
 /// so MIR lowering allocates a shared cell for it.
-pub(super) fn collect_boxed_var_captures(hir: &Program) -> BTreeSet<DefinitionId> {
+pub(super) fn collect_boxed_var_captures(
+    hir: &Program,
+) -> (HashSet<DefinitionId>, BTreeSet<DefinitionId>) {
     let mut boxed = BTreeSet::new();
     let mut all_var_defs = HashSet::new();
 
@@ -98,7 +100,7 @@ pub(super) fn collect_boxed_var_captures(hir: &Program) -> BTreeSet<DefinitionId
         walker.visit_ast(&file.ast);
     }
 
-    boxed
+    (all_var_defs, boxed)
 }
 
 fn collect_var_pattern_defs(

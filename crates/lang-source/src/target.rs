@@ -44,7 +44,10 @@ pub enum CompileTarget {
 )]
 pub struct NoProfile {
     pub gc: bool,
+    pub alloc: bool,
     pub io: bool,
+    pub ctl: bool,
+    pub blocking: bool,
     pub panic: bool,
     pub abort: bool,
     pub diverge: bool,
@@ -53,7 +56,10 @@ pub struct NoProfile {
 impl NoProfile {
     pub const NONE: Self = Self {
         gc: false,
+        alloc: false,
         io: false,
+        ctl: false,
+        blocking: false,
         panic: false,
         abort: false,
         diverge: false,
@@ -61,7 +67,21 @@ impl NoProfile {
 
     pub const NOGC: Self = Self {
         gc: true,
+        alloc: false,
         io: false,
+        ctl: false,
+        blocking: false,
+        panic: false,
+        abort: false,
+        diverge: false,
+    };
+
+    pub const NOALLOC: Self = Self {
+        gc: true,
+        alloc: true,
+        io: false,
+        ctl: false,
+        blocking: false,
         panic: false,
         abort: false,
         diverge: false,
@@ -69,24 +89,38 @@ impl NoProfile {
 
     pub const ALL: Self = Self {
         gc: true,
+        alloc: true,
         io: true,
+        ctl: true,
+        blocking: true,
         panic: true,
         abort: true,
         diverge: true,
     };
 
     pub const fn is_nogc(self) -> bool {
-        self.gc
+        self.gc || self.alloc
     }
 
     pub const fn is_empty(self) -> bool {
-        !(self.gc || self.io || self.panic || self.abort || self.diverge)
+        !(self.gc
+            || self.alloc
+            || self.io
+            || self.ctl
+            || self.blocking
+            || self.panic
+            || self.abort
+            || self.diverge)
     }
 
     pub const fn union(self, other: Self) -> Self {
+        let alloc = self.alloc || other.alloc;
         Self {
-            gc: self.gc || other.gc,
+            gc: self.gc || other.gc || alloc,
+            alloc,
             io: self.io || other.io,
+            ctl: self.ctl || other.ctl,
+            blocking: self.blocking || other.blocking,
             panic: self.panic || other.panic,
             abort: self.abort || other.abort,
             diverge: self.diverge || other.diverge,
@@ -99,8 +133,21 @@ impl NoProfile {
                 gc: true,
                 ..Self::NONE
             }),
+            "alloc" => Ok(Self {
+                gc: true,
+                alloc: true,
+                ..Self::NONE
+            }),
             "io" => Ok(Self {
                 io: true,
+                ..Self::NONE
+            }),
+            "ctl" => Ok(Self {
+                ctl: true,
+                ..Self::NONE
+            }),
+            "blocking" => Ok(Self {
+                blocking: true,
                 ..Self::NONE
             }),
             "panic" => Ok(Self {
@@ -117,7 +164,7 @@ impl NoProfile {
             }),
             "all" => Ok(Self::ALL),
             _ => Err(format!(
-                "unknown built-in behavior {atom:?} in `no` (expected 'gc', 'io', 'panic', 'abort', 'diverge', or 'all')"
+                "unknown built-in behavior {atom:?} in `no` (expected 'gc', 'alloc', 'io', 'ctl', 'blocking', 'panic', 'abort', 'diverge', or 'all')"
             )),
         }
     }
@@ -128,7 +175,7 @@ impl NoProfile {
         for item in raw.split(',').map(str::trim) {
             if item.is_empty() {
                 return Err(format!(
-                    "empty entry in `--no {raw}` (expected 'gc', 'io', 'panic', 'abort', 'diverge', or 'all')"
+                    "empty entry in `--no {raw}` (expected 'gc', 'alloc', 'io', 'ctl', 'blocking', 'panic', 'abort', 'diverge', or 'all')"
                 ));
             }
             out = out.union(Self::parse_atom(item)?);
@@ -136,7 +183,7 @@ impl NoProfile {
         }
         if !any {
             return Err(
-                "expected at least one built-in behavior in `--no` ('gc', 'io', 'panic', 'abort', 'diverge', or 'all')"
+                "expected at least one built-in behavior in `--no` ('gc', 'alloc', 'io', 'ctl', 'blocking', 'panic', 'abort', 'diverge', or 'all')"
                     .to_owned(),
             );
         }
@@ -160,8 +207,17 @@ impl NoProfile {
         if self.gc {
             out.push("gc");
         }
+        if self.alloc {
+            out.push("alloc");
+        }
         if self.io {
             out.push("io");
+        }
+        if self.ctl {
+            out.push("ctl");
+        }
+        if self.blocking {
+            out.push("blocking");
         }
         if self.panic {
             out.push("panic");
@@ -177,7 +233,7 @@ impl NoProfile {
 
     /// Canonical runtime ABI label stored in `.rili` interfaces (`"nogc"` or `"gc"`).
     pub const fn runtime_abi_label(self) -> &'static str {
-        if self.gc { "nogc" } else { "gc" }
+        if self.is_nogc() { "nogc" } else { "gc" }
     }
 }
 

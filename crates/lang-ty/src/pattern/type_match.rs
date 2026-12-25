@@ -244,20 +244,23 @@ impl Checker<'_> {
                 if pat_open {
                     // '@' matches any remaining effects.
                 } else if pat_direct {
-                    if target_call.open_effects {
-                        return Ok(false);
-                    }
-                    let extra_ctl = target_call.effects.iter().any(|eff| {
-                        !expected_row
-                            .concrete
+                    if !target_call.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl) {
+                        if target_call.open_effects {
+                            return Ok(false);
+                        }
+                        let extra_ctl = target_call.effects.iter().any(|eff| {
+                            !expected_row
+                                .concrete
+                                .iter()
+                                .any(|req| self.effect_covers(eff, req))
+                                && self.effect_label_has_ctl(eff)
+                        }) || target_call
+                            .effect_vars
                             .iter()
-                            .any(|req| self.effect_covers(eff, req))
-                            && self.effect_label_has_ctl(eff)
-                    }) || target_call.effect_vars.iter().any(|v| {
-                        !expected_row.vars.contains(v) && !self.hir.is_direct_effect_param(*v)
-                    });
-                    if extra_ctl {
-                        return Ok(false);
+                            .any(|v| !expected_row.vars.contains(v));
+                        if extra_ctl {
+                            return Ok(false);
+                        }
                     }
                 } else if expected_row.concrete.is_empty()
                     && expected_row.vars.is_empty()

@@ -285,6 +285,7 @@ fn check_impl(
         rest_pattern_skipped,
         receptions,
         via_callable_coercions,
+        var_bindings: std::collections::HashSet::new(),
         boxed_var_captures: std::collections::BTreeSet::new(),
         inspection_scopes,
         staging,
@@ -300,7 +301,10 @@ fn check_impl(
     if !partial && !diagnostics.is_empty() {
         return (program, diagnostics);
     }
-    program.boxed_var_captures = super::captures::collect_boxed_var_captures(&program.hir);
+    let (var_bindings, boxed_var_captures) =
+        super::captures::collect_boxed_var_captures(&program.hir);
+    program.var_bindings = var_bindings;
+    program.boxed_var_captures = boxed_var_captures;
     program.precompute_adt_predicates();
     (program, diagnostics)
 }

@@ -904,7 +904,12 @@ impl Callable {
     }
 
     pub fn forbids_behavior(&self, b: lang_syntax::syntax::ForbiddenBehavior) -> bool {
-        self.forbid_all_effects || self.forbid_behaviors.contains(&b)
+        use lang_syntax::syntax::ForbiddenBehavior;
+        self.forbid_all_effects
+            || self.forbid_behaviors.contains(&b)
+            || (b == ForbiddenBehavior::Ctl && self.direct_open_effects)
+            || (b == ForbiddenBehavior::Gc
+                && self.forbid_behaviors.contains(&ForbiddenBehavior::Alloc))
     }
 
     pub fn has_any_forbid(&self) -> bool {
@@ -918,23 +923,39 @@ impl Callable {
         if self.forbid_all_effects {
             vec![
                 ForbiddenBehavior::Gc,
+                ForbiddenBehavior::Alloc,
+                ForbiddenBehavior::Ctl,
+                ForbiddenBehavior::Blocking,
                 ForbiddenBehavior::Panic,
                 ForbiddenBehavior::Abort,
                 ForbiddenBehavior::Diverge,
             ]
         } else {
-            self.forbid_behaviors.clone()
+            let mut out = self.forbid_behaviors.clone();
+            if self.direct_open_effects && !out.contains(&ForbiddenBehavior::Ctl) {
+                out.push(ForbiddenBehavior::Ctl);
+            }
+            if out.contains(&ForbiddenBehavior::Alloc) && !out.contains(&ForbiddenBehavior::Gc) {
+                out.push(ForbiddenBehavior::Gc);
+            }
+            out
         }
     }
 }
 
 impl Ty {
     pub fn contains_open_effect_callable(&self) -> bool {
-        self.any_nested_callable(&|c| c.open_effects)
+        self.any_nested_callable(&|c| {
+            c.open_effects && !c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+        })
     }
 
     pub fn contains_direct_open_effect_callable(&self) -> bool {
-        self.any_nested_callable(&|c| c.direct_open_effects)
+        self.any_nested_callable(&|c| {
+            c.direct_open_effects
+                || (c.open_effects
+                    && c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl))
+        })
     }
 
     pub fn contains_any_open_effect_callable(&self) -> bool {

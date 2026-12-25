@@ -469,6 +469,9 @@ impl Builder<'_, '_> {
         if self.current.is_none() {
             return Ok(());
         }
+        for arg in args {
+            self.disarm_consumed_expr(arg.value);
+        }
         self.unwind_scopes_to(target.scopes);
         // Double-buffer flat composite `recur` slots (stage -> canonical slot_buf) so
         // simultaneous swaps like `recur(b, a)` never clobber live slot buffers.

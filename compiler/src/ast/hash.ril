@@ -312,7 +312,6 @@ fn hash_generic_params(via ast: Ast, mut h: Hasher, params: []GenericParam) -> (
     recur in(let gp, params) {
         mix_name(mut h, gp.name)
         mix_bool(mut h, gp.is_effect)
-        mix_bool(mut h, gp.direct_only)
         hash_tys(ast, mut h, gp.bound)
         hash_paths(ast, mut h, gp.guards)
         match gp.default {

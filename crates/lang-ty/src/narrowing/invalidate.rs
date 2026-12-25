@@ -920,10 +920,10 @@ impl Checker<'_> {
         }
         let mut unpacked = HashSet::new();
         if !a.dbm.unsat {
-            unpacked.extend(a.unpacked.iter().copied());
+            unpacked.extend(a.unpacked.iter().cloned());
         }
         if !b.dbm.unsat {
-            unpacked.extend(b.unpacked.iter().copied());
+            unpacked.extend(b.unpacked.iter().cloned());
         }
         let mut protected_via_lens = HashSet::new();
         if !a.dbm.unsat {

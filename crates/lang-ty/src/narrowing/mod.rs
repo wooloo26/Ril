@@ -132,8 +132,8 @@ pub(super) struct RefinementTables {
     /// Pre-`pop`/`pop_entry` length snapshot keyed by the call expression span, consumed on
     /// immediate `Some`/`None` pattern branching.
     pub(super) pop_pre_lens: HashMap<Span, (Place, Atom)>,
-    /// Locals/params of `sub`-sealed mutable-invariant ADTs currently unpacked after in-place field mutation.
-    pub(super) unpacked: HashSet<DefinitionId>,
+    /// Places of `sub`-sealed mutable-invariant ADTs currently unpacked after in-place field mutation.
+    pub(super) unpacked: HashSet<Place>,
     /// Enclosing `via` parameters whose top-level `Atom::Len` was optimistically preserved across
     /// an open `@&` call or aliasing `^mut` write; any proof relying on them excludes `^mut` (`Input::Shared`).
     pub(super) protected_via_lens: HashSet<DefinitionId>,

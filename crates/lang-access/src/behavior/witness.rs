@@ -47,8 +47,34 @@ impl<'a> Collector<'a> {
         } else {
             Vec::new()
         };
+        let alloc_witness = if summary.may_alloc {
+            let primary = BFact {
+                owner,
+                kind: BKind::Alloc,
+            };
+            let gc_primary = BFact {
+                owner,
+                kind: BKind::Gc,
+            };
+            let fact = if derived_by.contains_key(&primary) {
+                primary
+            } else if derived_by.contains_key(&gc_primary) {
+                gc_primary
+            } else {
+                BFact {
+                    owner,
+                    kind: BKind::GcAlloc,
+                }
+            };
+            extract_witness(self.program, fact, &self.rules, &self.origins, derived_by)
+        } else {
+            Vec::new()
+        };
         BehaviorWitnesses {
             may_gc: gc_witness,
+            may_alloc: alloc_witness,
+            may_ctl: get(summary.may_ctl, BKind::Ctl),
+            may_blocking: get(summary.may_blocking, BKind::Blocking),
             may_panic: get(summary.may_panic, BKind::Panic),
             may_abort: get(summary.may_abort, BKind::Abort),
             may_diverge: get(summary.may_diverge, BKind::Diverge),
@@ -107,15 +133,29 @@ impl<'a> Collector<'a> {
                     }
                     FactoryFieldTarget::Closure(closure_span) => Owner::Closure(closure_span),
                 };
+                let field_may_gc = facts.contains(&BFact {
+                    owner: target_owner,
+                    kind: BKind::Gc,
+                }) || facts.contains(&BFact {
+                    owner: target_owner,
+                    kind: BKind::GcAlloc,
+                });
                 returned_fields.insert(
                     field_name,
                     FieldBehavior {
-                        may_gc: facts.contains(&BFact {
+                        may_gc: field_may_gc,
+                        may_alloc: field_may_gc
+                            || facts.contains(&BFact {
+                                owner: target_owner,
+                                kind: BKind::Alloc,
+                            }),
+                        may_ctl: facts.contains(&BFact {
                             owner: target_owner,
-                            kind: BKind::Gc,
-                        }) || facts.contains(&BFact {
+                            kind: BKind::Ctl,
+                        }),
+                        may_blocking: facts.contains(&BFact {
                             owner: target_owner,
-                            kind: BKind::GcAlloc,
+                            kind: BKind::Blocking,
                         }),
                         may_panic: facts.contains(&BFact {
                             owner: target_owner,
@@ -132,13 +172,27 @@ impl<'a> Collector<'a> {
                     },
                 );
             }
+            let fn_may_gc = facts.contains(&BFact {
+                owner,
+                kind: BKind::Gc,
+            }) || facts.contains(&BFact {
+                owner,
+                kind: BKind::GcAlloc,
+            });
             let summary = BehaviorSummary {
-                may_gc: facts.contains(&BFact {
+                may_gc: fn_may_gc,
+                may_alloc: fn_may_gc
+                    || facts.contains(&BFact {
+                        owner,
+                        kind: BKind::Alloc,
+                    }),
+                may_ctl: facts.contains(&BFact {
                     owner,
-                    kind: BKind::Gc,
-                }) || facts.contains(&BFact {
+                    kind: BKind::Ctl,
+                }),
+                may_blocking: facts.contains(&BFact {
                     owner,
-                    kind: BKind::GcAlloc,
+                    kind: BKind::Blocking,
                 }),
                 may_panic: facts.contains(&BFact {
                     owner,
@@ -178,13 +232,27 @@ impl<'a> Collector<'a> {
         } in &self.closures_meta
         {
             let owner = Owner::Closure(*span);
+            let closure_may_gc = facts.contains(&BFact {
+                owner,
+                kind: BKind::Gc,
+            }) || facts.contains(&BFact {
+                owner,
+                kind: BKind::GcAlloc,
+            });
             let behavior = BehaviorSummary {
-                may_gc: facts.contains(&BFact {
+                may_gc: closure_may_gc,
+                may_alloc: closure_may_gc
+                    || facts.contains(&BFact {
+                        owner,
+                        kind: BKind::Alloc,
+                    }),
+                may_ctl: facts.contains(&BFact {
                     owner,
-                    kind: BKind::Gc,
-                }) || facts.contains(&BFact {
+                    kind: BKind::Ctl,
+                }),
+                may_blocking: facts.contains(&BFact {
                     owner,
-                    kind: BKind::GcAlloc,
+                    kind: BKind::Blocking,
                 }),
                 may_panic: facts.contains(&BFact {
                     owner,
@@ -296,6 +364,20 @@ impl<'a> Collector<'a> {
                             kind: BKind::GcAlloc,
                         };
                         facts.contains(&alloc_fact).then_some(alloc_fact)
+                    } else if kind == BKind::Alloc {
+                        let gc_fact = BFact {
+                            owner,
+                            kind: BKind::Gc,
+                        };
+                        let gc_alloc_fact = BFact {
+                            owner,
+                            kind: BKind::GcAlloc,
+                        };
+                        if facts.contains(&gc_fact) {
+                            Some(gc_fact)
+                        } else {
+                            facts.contains(&gc_alloc_fact).then_some(gc_alloc_fact)
+                        }
                     } else {
                         None
                     };

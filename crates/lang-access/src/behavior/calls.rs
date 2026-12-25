@@ -124,13 +124,28 @@ impl<'a> Collector<'a> {
                             follow_premise: Some(0),
                         },
                     );
-                } else if ctx.in_defer
-                    && let Some(fn_id) = ctx.enclosing_fn
-                {
-                    self.defer_effects
-                        .entry(fn_id)
-                        .or_default()
-                        .insert(lookup_key);
+                } else {
+                    if is_ctl && bound.is_none() {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Ctl,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: Some(op_label.clone()),
+                                cause: Some(WitnessCause::CtlEffect),
+                                detail: Some(format!("unhandled {op_label}")),
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    if ctx.in_defer
+                        && let Some(fn_id) = ctx.enclosing_fn
+                    {
+                        self.defer_effects
+                            .entry(fn_id)
+                            .or_default()
+                            .insert(lookup_key);
+                    }
                 }
                 return;
             }
@@ -156,6 +171,9 @@ impl<'a> Collector<'a> {
                                 follow_premise: Some(0),
                             };
                             self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
+                            self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
+                            self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
+                            self.link_in_ctx(cb_owner, ctx, BKind::Blocking, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
                             // Inside `defer`, `enter_cleanup` suspends the outer panic so
@@ -236,13 +254,25 @@ impl<'a> Collector<'a> {
             // 1d. Formal parameter callback call (`f(...)`, including captured outer formal params).
             if ctx.parametric_formals.contains(&def_id) {
                 if let Some(&formal_idx) = ctx.formal_indices.get(&def_id)
-                    && ctx.in_defer
                     && let Some(fn_id) = ctx.enclosing_fn
                 {
-                    self.defer_invoked
-                        .entry(fn_id)
-                        .or_default()
-                        .insert(formal_idx);
+                    if ctx.in_defer {
+                        self.defer_invoked
+                            .entry(fn_id)
+                            .or_default()
+                            .insert(formal_idx);
+                    }
+                    if !ctx.handlers.is_empty() {
+                        let entry = self
+                            .param_installed_handlers
+                            .entry((fn_id, formal_idx))
+                            .or_default();
+                        for (k, _, handler_owner) in &ctx.handlers {
+                            if let Some(owner) = *handler_owner {
+                                entry.push((k.clone(), owner));
+                            }
+                        }
+                    }
                 }
                 // Soundness check: if the enclosing function explicitly declares `@no(b)`,
                 // calling a formal callback `f` whose type does NOT carry `@no(b)` violates `@no(b)`!
@@ -256,23 +286,38 @@ impl<'a> Collector<'a> {
                                 lang_ty::Ty::Callable(c) => Some(c.as_ref()),
                                 _ => None,
                             });
-                        let fname = self.program.hir.definition(def_id).name.value.clone();
-                        for b in forbids {
-                            if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
-                                self.seed_in_ctx(
-                                    ctx,
-                                    BKind::from_forbidden(b),
-                                    RuleOrigin {
-                                        at: Some(call_span),
-                                        call: Some(fname.clone()),
-                                        cause: Some(WitnessCause::IndirectCall),
-                                        detail: Some(format!(
-                                            "callback parameter `{fname}` does not declare `@no({})`",
-                                            b.as_str()
-                                        )),
-                                        follow_premise: None,
-                                    },
-                                );
+                        if !formal_call.is_some_and(|c| c.is_ctl) {
+                            let fname = self.program.hir.definition(def_id).name.value.clone();
+                            for b in forbids {
+                                let may_violate =
+                                    if b == lang_syntax::syntax::ForbiddenBehavior::Ctl {
+                                        formal_call.is_none_or(|c| {
+                                            !c.forbids_behavior(b)
+                                                && (c.open_effects
+                                                    || !c.effect_vars.is_empty()
+                                                    || c.effects
+                                                        .iter()
+                                                        .any(|e| self.program.effect_has_ctl(e)))
+                                        })
+                                    } else {
+                                        !formal_call.is_some_and(|c| c.forbids_behavior(b))
+                                    };
+                                if may_violate {
+                                    self.seed_in_ctx(
+                                        ctx,
+                                        BKind::from_forbidden(b),
+                                        RuleOrigin {
+                                            at: Some(call_span),
+                                            call: Some(fname.clone()),
+                                            cause: Some(WitnessCause::IndirectCall),
+                                            detail: Some(format!(
+                                                "callback parameter `{fname}` does not declare `@no({})`",
+                                                b.as_str()
+                                            )),
+                                            follow_premise: None,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -414,6 +459,45 @@ impl<'a> Collector<'a> {
                             },
                         );
                     }
+                    if fb.may_alloc {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Alloc,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    if fb.may_ctl {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Ctl,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    if fb.may_blocking {
+                        self.seed_in_ctx(
+                            ctx,
+                            BKind::Blocking,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: detail.clone(),
+                                cause: Some(WitnessCause::External),
+                                detail: detail.clone(),
+                                follow_premise: None,
+                            },
+                        );
+                    }
                     if fb.may_panic {
                         self.seed_in_ctx(
                             ctx,
@@ -490,6 +574,55 @@ impl<'a> Collector<'a> {
             self.seed_in_ctx(
                 ctx,
                 BKind::Gc,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+        }
+        if !callee_call
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Alloc))
+        {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Alloc,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+        }
+        let indirect_may_ctl = callee_call.is_none_or(|c| {
+            !c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+                && (c.open_effects
+                    || !c.effect_vars.is_empty()
+                    || c.effects.iter().any(|e| self.program.effect_has_ctl(e)))
+        });
+        if indirect_may_ctl {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Ctl,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: detail.clone(),
+                    follow_premise: None,
+                },
+            );
+        }
+        if !callee_call
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Blocking))
+        {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Blocking,
                 RuleOrigin {
                     at: Some(call_span),
                     call: None,
@@ -597,12 +730,29 @@ impl<'a> Collector<'a> {
         } else {
             false
         };
+        let ctl_handled = self.callee_ctl_all_handled(ctx, def_id);
         if is_bounded_range_call {
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Alloc, origin.clone());
+            if !ctl_handled {
+                self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
+            }
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Blocking, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin);
         } else {
-            self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Gc, origin.clone());
+            if ctx.arena_depth == 0 {
+                self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::GcAlloc, origin.clone());
+            }
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Alloc, origin.clone());
+            if !ctl_handled {
+                self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
+            }
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Blocking, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin.clone());
             // When calling a generic/allocating helper inside `Sys::Arena::scope` with a
             // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
             // `GcAlloc` — propagate it as non-replaceable `BKind::Gc`.
@@ -647,6 +797,9 @@ impl<'a> Collector<'a> {
                 let cb_owner = self.callable_owner(ctx, arg_expr);
                 let actual_ty = self.program.types.get(&arg_span);
                 for behavior in forbids {
+                    if behavior == lang_syntax::syntax::ForbiddenBehavior::Ctl {
+                        continue;
+                    }
                     let target = if let Some(owner) = cb_owner {
                         super::ForbidTarget::Owner(owner)
                     } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
@@ -717,6 +870,38 @@ impl<'a> Collector<'a> {
                 }
             }
         }
+        // Record callable arguments for call-site specialized handler linking (covers both ordinary
+        // and `via` wrapper functions such as `Io::with_host` / `Time::with_host`).
+        for (cb_idx, &arg_expr) in args.iter().enumerate() {
+            let arg_span = self.ast(ctx.file).expr(arg_expr).span;
+            if let Some(lang_ty::Ty::Callable(c)) = self.program.types.get(&arg_span) {
+                let cb_heads = if !c.open_effects
+                    && !c.direct_open_effects
+                    && c.effect_vars.is_empty()
+                    && c.effect_infers.is_empty()
+                {
+                    let mut heads = Vec::new();
+                    for eff in &c.effects {
+                        for leaf in self.program.expand_pure_spread_effect(eff) {
+                            let base = leaf.split('<').next().unwrap_or(leaf.as_str());
+                            let head = base.rsplit("::").next().unwrap_or(base);
+                            heads.push(head.to_owned());
+                        }
+                    }
+                    Some(heads)
+                } else {
+                    None
+                };
+                self.wrapper_cb_sites.push((
+                    ctx.owner,
+                    ctx.active_post_defers.clone(),
+                    def_id,
+                    cb_idx,
+                    call_span,
+                    cb_heads,
+                ));
+            }
+        }
         if let Some(imported) = self.imports.behaviors.get(&def_id) {
             for &cb_idx in &imported.defer_invoked {
                 if let Some(&arg_expr) = args.get(cb_idx) {
@@ -724,6 +909,46 @@ impl<'a> Collector<'a> {
                 }
             }
         }
+    }
+
+    fn callee_ctl_all_handled(&self, ctx: &WalkCtx, def_id: DefinitionId) -> bool {
+        if ctx.handlers.is_empty() {
+            return false;
+        }
+        let Some(callable) = self.program.callables.get(&def_id) else {
+            return false;
+        };
+        if callable.open_effects
+            || !callable.effect_vars.is_empty()
+            || !callable.effect_infers.is_empty()
+        {
+            return false;
+        }
+        callable.effects.iter().all(|eff| {
+            self.program
+                .expand_pure_spread_effect(eff)
+                .into_iter()
+                .all(|leaf| {
+                    if !self.program.effect_has_ctl(&leaf) {
+                        return true;
+                    }
+                    let Some(eff_def) = self.program.effect_definition(&leaf) else {
+                        return false;
+                    };
+                    self.program.hir.effect_operations(eff_def).all(|op_id| {
+                        if !self.program.hir.is_ctl_operation(op_id) {
+                            return true;
+                        }
+                        let op_eff = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
+                        let key = format!(
+                            "{}::{}",
+                            self.program.hir.definition(op_eff).name.value,
+                            self.program.hir.definition(op_id).name.value
+                        );
+                        ctx.handlers.iter().any(|(k, _, _)| k.op == key)
+                    })
+                })
+        })
     }
 
     fn link_callback_arg(

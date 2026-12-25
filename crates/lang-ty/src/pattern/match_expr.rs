@@ -161,7 +161,7 @@ impl Checker<'_> {
         let staged = is_meta && self.stage_match(env, span, value, arms);
         let mut remaining_env = env.clone();
         let mut merged_dbm: Option<crate::narrowing::CowDbm> = None;
-        let mut merged_unpacked: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        let mut merged_unpacked: HashSet<crate::dbm::Place> = HashSet::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut local = remaining_env.clone();
             if staged {
@@ -232,7 +232,7 @@ impl Checker<'_> {
             }
             env.merge_effects_from(&local);
             if found != Ty::Never {
-                merged_unpacked.extend(local.flow.refinements.tables.unpacked.iter().copied());
+                merged_unpacked.extend(local.flow.refinements.tables.unpacked.iter().cloned());
                 merged_dbm = Some(match merged_dbm {
                     None => local.flow.refinements.dbm,
                     Some(cur) => crate::narrowing::CowDbm::join(&cur, &local.flow.refinements.dbm),

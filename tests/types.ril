@@ -769,3 +769,65 @@ fn bad() -> int { 1 ?? 2 }
 -- @case safe_member_on_non_option_e0715 compile-fail E0715
 type Pt = .{ x: int }
 fn bad(p: Pt) -> ?int { p?.x }
+
+-- @case pack_unpack_closure_mut_param_violation_e0323 compile-fail E0323
+sub ClosureBad {
+    pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
+        f(mut b)
+    }
+    pub fn bad() -> () {
+        let mut b = Balanced::(.{ a: 4, b: 6 })
+        run(mut b, \mut x -> {
+            x.a = 100
+        })
+    }
+}
+
+-- @case pack_unpack_closure_mut_param_restored_compile_pass compile-pass
+sub ClosureOk {
+    pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
+        f(mut b)
+    }
+    pub fn ok() -> () {
+        let mut b = Balanced::(.{ a: 4, b: 6 })
+        run(mut b, \mut x -> {
+            x.a = 3
+            x.b = 7
+        })
+    }
+}
+
+-- @case pack_unpack_nested_field_invariant_violation_e0323 compile-fail E0323
+sub NestedFieldBad {
+    pub type Account(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    pub type State = .{ mut acc: Account }
+    pub fn bad(mut s: State) -> () {
+        s.acc.a -= 5
+    }
+}
+
+-- @case pack_unpack_nested_index_element_invariant_violation_e0323 compile-fail E0323
+sub NestedIndexBad {
+    pub type NonNegList(.{ sub mut items: []int }) |> (All<items, Nat>)
+    pub fn bad(mut xs: NonNegList) -> () {
+        if len(ref xs.items) > 0 {
+            xs.items[0] = -1
+        }
+    }
+}
+
+-- @case pack_unpack_sort_by_callback_observes_unpacked_e0323 compile-fail E0323
+sub SortByBad {
+    pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    fn read_sum(ref x: Balanced) -> int { x.a + x.b }
+    pub fn bad(mut b: Balanced, mut nums: []int) -> () {
+        b.a += 5
+        Array::sort_by(mut nums, \x, y -> {
+            let _ = read_sum(ref b)
+            if x < y { Ordering::Less } else { Ordering::Greater }
+        })
+        b.b -= 5
+    }
+}

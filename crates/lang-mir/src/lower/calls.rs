@@ -14,11 +14,18 @@ impl Builder<'_, '_> {
     pub(super) fn wrap(&mut self, args: &[TirExprId]) -> Result<Register> {
         match args {
             [] => Ok(self.unit()),
-            [arg] => self.expr(*arg),
+            [arg] => {
+                let reg = self.expr(*arg)?;
+                self.disarm_consumed_expr(*arg);
+                Ok(reg)
+            }
             many => {
                 let mut elems = Vec::with_capacity(many.len());
                 for &arg in many {
                     elems.push(self.expr(arg)?);
+                }
+                for &arg in many {
+                    self.disarm_consumed_expr(arg);
                 }
                 Ok(self.build_tuple(elems))
             }
@@ -41,18 +48,20 @@ impl Builder<'_, '_> {
                         .typed
                         .static_arguments(span, &self.statics, &self.types)?;
                 let value = self.lift(callee, Some(&metadata))?;
-                let args = self.arguments(params, args, &metadata, span)?;
-                return Ok(self.invoke_closure(value, args));
+                let lowered_args = self.arguments(params, args, &metadata, span)?;
+                self.disarm_consumed_args(args);
+                return Ok(self.invoke_closure(value, lowered_args));
             }
             let callee_span = callee_node.span;
             let callee_ty = callee_node.ty.as_ref();
             let value = self.expr(callee)?;
-            let args = self.indirect_arguments(callee_ty, args, span)?;
+            let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
+            self.disarm_consumed_args(args);
             if self.is_ctl_callable(callee_span) {
-                let arg = args.first().copied().unwrap_or_else(|| self.unit());
+                let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
                 return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![value, arg]));
             }
-            return Ok(self.invoke_closure(value, args));
+            return Ok(self.invoke_closure(value, lowered_args));
         };
         let id = def.ok_or_else(|| self.unsupported(span, "unresolved call"))?;
         let path_span = *path_span;
@@ -70,39 +79,42 @@ impl Builder<'_, '_> {
                 .global
                 .declaration(id)
                 .ok_or_else(|| self.unsupported(span, "missing effect operation"))?;
-            let args = self.arguments(&operation.params, args, &BTreeMap::new(), span)?;
-            return Ok(self.perform_effect_op(id, &label, args));
+            let lowered_args = self.arguments(&operation.params, args, &BTreeMap::new(), span)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.perform_effect_op(id, &label, lowered_args));
         }
         if def_info.kind == DefinitionKind::Local {
             let callee_span = callee_node.span;
             let callee_ty = callee_node.ty.as_ref();
-            let args = self.indirect_arguments(callee_ty, args, span)?;
+            let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
+            self.disarm_consumed_args(args);
             if self.tail_resume_k == Some(id) {
-                return Ok(args.first().copied().unwrap_or_else(|| self.unit()));
+                return Ok(lowered_args.first().copied().unwrap_or_else(|| self.unit()));
             }
             let closure = self.read(id, span)?;
             if self.is_ctl_callable(callee_span) {
-                let arg = args.first().copied().unwrap_or_else(|| self.unit());
+                let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
                 return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![closure, arg]));
             }
-            return Ok(self.invoke_closure(closure, args));
+            return Ok(self.invoke_closure(closure, lowered_args));
         }
         if matches!(def_info.kind, DefinitionKind::Variant(_)) {
             let unit_payload = args.is_empty();
-            let mut args = args
+            let mut lowered_args = args
                 .iter()
                 .map(|arg| self.expr(arg.value))
                 .collect::<Result<Vec<_>>>()?;
+            self.disarm_consumed_args(args);
             if unit_payload {
-                args.push(self.unit());
+                lowered_args.push(self.unit());
             }
             if self.lookup_packed_tuple_payload(span) {
-                args = vec![self.build_tuple(args)];
+                lowered_args = vec![self.build_tuple(lowered_args)];
             } else if let Some(arity) = self.lookup_tuple_payload(span)
-                && let [tuple] = args.as_slice()
+                && let [tuple] = lowered_args.as_slice()
             {
                 let tuple = *tuple;
-                args = (0..arity)
+                lowered_args = (0..arity)
                     .map(|index| {
                         let index = self.integer(&index.to_string());
                         self.runtime(RuntimeOp::Load, vec![tuple, index])
@@ -117,7 +129,7 @@ impl Builder<'_, '_> {
                     .get(&span)
                     .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
                     == Some(true);
-            return Ok(self.tag_in(name, args, use_arena));
+            return Ok(self.tag_in(name, lowered_args, use_arena));
         }
         let Some(function) = self.global.declaration(id) else {
             return Err(self.unsupported(span, "callable value"));
@@ -127,6 +139,7 @@ impl Builder<'_, '_> {
             .typed
             .static_arguments(span, &self.statics, &self.types)?;
         let mut values = self.arguments(&function.params, args, &metadata, span)?;
+        self.disarm_consumed_args(args);
         if function.body.is_some() {
             let (types, statics) = self.project_callee_env(id, span, metadata);
             let captures = self.named_captures(id);

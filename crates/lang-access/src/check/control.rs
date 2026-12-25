@@ -405,7 +405,7 @@ impl Analyzer<'_> {
             self.statement(&mut local_ctx, ledger, helper, false);
         }
         if local_ctx.reachable && !ledger.no_continuation {
-            self.run_defers(&mut local_ctx, ledger, prior_defers);
+            self.run_defers_with_escaping(&mut local_ctx, ledger, prior_defers, &[&result]);
             ledger.holds.truncate(prior_holds);
             self.try_promote_exit_new(&local_ctx, ledger, &mut result, &prior, prior_holds, false);
         } else if local_ctx.defers.len() > prior_defers {

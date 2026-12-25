@@ -5005,3 +5005,103 @@ fn bad() -> int {
     }
     acc
 }
+
+-- @case single_linear_defer_auto_disarm_runtime run-pass
+eff Trace {
+    fn emit(v: int) -> ()
+}
+
+linear type Handle(sub int)
+
+fn close_handle(h: Handle) @Trace -> () {
+    let Handle::(v) = h
+    Trace::emit(v)
+}
+
+fn finish_handle(h: Handle) @Trace -> int {
+    let Handle::(v) = h
+    Trace::emit(v * 10)
+    v
+}
+
+fn maybe_init(fail: bool) -> new !<(), str> {
+    if fail { Err("boom") } else { Ok() }
+}
+
+fn open_and_init(id: int, fail: bool) @Trace -> new !<Handle, str> {
+    let h = Handle::(id)
+    defer close_handle(h)
+    maybe_init(fail)?
+    Ok(h)
+}
+
+fn run_with_finish(id: int, fail: bool) @Trace -> new !<int, str> {
+    let h = Handle::(id)
+    defer close_handle(h)
+    maybe_init(fail)?
+    Ok(finish_handle(h))
+}
+
+fn main() -> () {
+    let mut log: []int = []
+    with Trace::emit = \v -> Array::push(mut log, v)
+    -- Err path runs defer once:
+    match open_and_init(7, true) {
+        Ok(h) -> { close_handle(h); assert(false) }
+        Err(_) -> ()
+    }
+    assert(log == [7])
+    -- Ok path statically disarms defer; caller closes explicitly later:
+    match open_and_init(9, false) {
+        Ok(h) -> {
+            assert(log == [7])
+            close_handle(h)
+        }
+        Err(_) -> assert(false)
+    }
+    assert(log == [7, 9])
+    -- Consuming call statically disarms defer before invoke:
+    match run_with_finish(3, false) {
+        Ok(v) -> assert(v == 3)
+        Err(_) -> assert(false)
+    }
+    assert(log == [7, 9, 30])
+    match run_with_finish(4, true) {
+        Ok(_) -> assert(false)
+        Err(_) -> ()
+    }
+    assert(log == [7, 9, 30, 4])
+}
+
+-- @case single_linear_defer_mixed_branch_disarm_e0625 compile-fail E0625
+linear type Handle(sub int)
+fn close_handle(h: Handle) -> () { let Handle::(_) = h }
+fn bad(cond: bool) -> () {
+    let h = Handle::(1)
+    defer close_handle(h)
+    if cond {
+        close_handle(h)
+    }
+}
+
+-- @case multi_stmt_linear_defer_still_rejects_return_e0549 compile-fail E0549
+linear type Handle(sub int)
+fn close_handle(h: Handle) -> () { let Handle::(_) = h }
+fn bad(mut log: []int) -> Handle {
+    let h = Handle::(1)
+    defer {
+        Array::push(mut log, 1)
+        close_handle(h)
+    }
+    h
+}
+
+-- @case empty_sys_buffer_not_silently_drained_e0625 compile-fail E0625
+use std/sys
+fn bad() -> () {
+    let b = Sys::Buf::alloc_or_exit<U8>(0, 0)
+    if len(ref b) == 0 {
+        return ()
+    }
+    Sys::Buf::free(b)
+}

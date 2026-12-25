@@ -10,17 +10,17 @@ impl Analyzer<'_> {
         ctx: &Context,
         ledger: &Ledger,
         var: DefinitionId,
+        direct: bool,
         span: Span,
     ) {
         if ctx.probing_defer || !ctx.reachable {
             return;
         }
-        let direct = self.program.hir.is_direct_effect_param(var);
         if !direct && ctx.no_ctl.is_some() {
             self.error(
                 Code::E0616,
                 span,
-                "unconstrained effect row parameter may contain ctl and is prohibited in defer cleanup or fn handler arm; constrain with ': fn'",
+                "unconstrained effect row parameter may contain ctl and is prohibited in defer cleanup or fn handler arm; constrain with '@no(ctl)'",
             );
         }
         if !direct {
@@ -49,7 +49,14 @@ impl Analyzer<'_> {
                 self.error_diag(diag);
             }
         }
-        self.seed(ctx, Obligation::EffectVar(var));
+        self.seed(
+            ctx,
+            if direct {
+                Obligation::DirectEffectVar(var)
+            } else {
+                Obligation::EffectVar(var)
+            },
+        );
     }
 
     pub(super) fn use_open_effect(
@@ -396,7 +403,10 @@ impl Analyzer<'_> {
             );
         }
         for &var in &value.latent_effect_vars {
-            self.use_effect_var(ctx, ledger, var, span);
+            self.use_effect_var(ctx, ledger, var, false, span);
+        }
+        for &var in &value.latent_direct_effect_vars {
+            self.use_effect_var(ctx, ledger, var, true, span);
         }
         if value.latent_open_effect || value.latent_direct_open_effect {
             self.use_open_effect(
@@ -455,7 +465,10 @@ impl Analyzer<'_> {
             );
         }
         for &var in &value.latent_effect_vars {
-            self.use_effect_var(ctx, ledger, var, span);
+            self.use_effect_var(ctx, ledger, var, false, span);
+        }
+        for &var in &value.latent_direct_effect_vars {
+            self.use_effect_var(ctx, ledger, var, true, span);
         }
         if value.latent_open_effect || value.latent_direct_open_effect {
             self.use_open_effect(
@@ -474,12 +487,7 @@ impl Analyzer<'_> {
         ty: &Ty,
         covered: &[String],
     ) -> bool {
-        if value.latent_open_effect
-            || value
-                .latent_effect_vars
-                .iter()
-                .any(|v| !self.program.hir.is_direct_effect_param(*v))
-        {
+        if value.latent_open_effect || !value.latent_effect_vars.is_empty() {
             return true;
         }
         if value.latent_operations.iter().any(|(id, effect)| {
@@ -513,12 +521,10 @@ impl Analyzer<'_> {
             return true;
         }
         if let Ty::Callable(sig) = ty
+            && !sig.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
             && (sig.open_effects
-                || sig.effects.iter().any(|eff| check_effect(eff))
-                || sig
-                    .effect_vars
-                    .iter()
-                    .any(|v| !self.program.hir.is_direct_effect_param(*v)))
+                || !sig.effect_vars.is_empty()
+                || sig.effects.iter().any(|eff| check_effect(eff)))
         {
             return true;
         }

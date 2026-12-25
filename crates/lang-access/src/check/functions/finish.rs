@@ -75,7 +75,7 @@ impl Analyzer<'_> {
                         summary.invoked.push(formal);
                     }
                 }
-                Obligation::EffectVar(var) => {
+                Obligation::EffectVar(var) | Obligation::DirectEffectVar(var) => {
                     used_effect_vars.insert(*var);
                 }
                 Obligation::OpenEffect => {

@@ -256,17 +256,26 @@ impl Checker<'_> {
         if variant_shorthand_handled {
             if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
                 for arg in args {
-                    if let Some(place) = self.resolve_place(env, arg.value)
-                        && place.path.is_empty()
-                        && env.flow.refinements.unpacked.contains(&place.root)
-                    {
+                    if let Some(place) = self.resolve_place(env, arg.value) {
+                        let mut to_repack: Vec<_> = env
+                            .flow
+                            .refinements
+                            .unpacked
+                            .iter()
+                            .filter(|u| u.root == place.root && u.path.starts_with(&place.path))
+                            .cloned()
+                            .collect();
+                        to_repack
+                            .sort_by(|a, b| b.path.len().cmp(&a.path.len()).then_with(|| a.cmp(b)));
                         let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
-                        self.repack_local(
-                            env,
-                            place.root,
-                            arg_span,
-                            "mutable invariant must be restored before passing object to call",
-                        );
+                        for u in to_repack {
+                            self.repack_place(
+                                env,
+                                &u,
+                                arg_span,
+                                "mutable invariant must be restored before passing object to call",
+                            );
+                        }
                     }
                 }
             }
@@ -276,37 +285,67 @@ impl Checker<'_> {
         let bound = self.check_call_arguments(env, &call, &generics, def_id, args, span);
         let mutation_kind = self.classify_call_mutation(def_id);
 
-        // Pack/Unpack: repack any unpacked mutable-invariant object passed as a whole argument,
-        // or any externally observable / param / ^mut / captured / defer-referenced unpacked
-        // object before a potentially re-entrant or unwinding call.
+        // Pack/Unpack: repack any unpacked mutable-invariant object passed as an argument
+        // (or nested inside a passed argument), or any externally observable / param / ^mut /
+        // captured / defer-referenced unpacked object before a call that may re-enter or unwind.
         if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
             for arg in args {
-                if let Some(place) = self.resolve_place(env, arg.value)
-                    && place.path.is_empty()
-                    && env.flow.refinements.unpacked.contains(&place.root)
-                {
+                if let Some(place) = self.resolve_place(env, arg.value) {
+                    let mut to_repack: Vec<_> = env
+                        .flow
+                        .refinements
+                        .unpacked
+                        .iter()
+                        .filter(|u| u.root == place.root && u.path.starts_with(&place.path))
+                        .cloned()
+                        .collect();
+                    to_repack
+                        .sort_by(|a, b| b.path.len().cmp(&a.path.len()).then_with(|| a.cmp(b)));
                     let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
-                    self.repack_local(
-                        env,
-                        place.root,
-                        arg_span,
-                        "mutable invariant must be restored before passing object to call",
-                    );
+                    for u in to_repack {
+                        self.repack_place(
+                            env,
+                            &u,
+                            arg_span,
+                            "mutable invariant must be restored before passing object to call",
+                        );
+                    }
                 }
             }
-            let is_non_reentrant_leaf = mutation_kind != CallMutationKind::General
-                || def_id
-                    .and_then(|id| self.hir.intrinsic(id))
-                    .is_some_and(|intr| {
+            let has_callback_or_effects = !call.effects.is_empty()
+                || call.open_effects
+                || call.direct_open_effects
+                || !call.effect_vars.is_empty()
+                || call
+                    .parameters
+                    .iter()
+                    .any(|p| matches!(self.normalize(&p.ty).base_ty(), Ty::Callable(_)));
+            let is_non_reentrant_leaf = !has_callback_or_effects
+                && def_id.is_some_and(|id| {
+                    self.hir.intrinsic(id).is_some_and(|intr| {
                         matches!(
                             intr,
                             lang_hir::Intrinsic::Len
                                 | lang_hir::Intrinsic::ArrayPush
                                 | lang_hir::Intrinsic::ArrayPop
+                                | lang_hir::Intrinsic::ArraySwap
+                                | lang_hir::Intrinsic::ArrayReverse
+                                | lang_hir::Intrinsic::ArraySort
+                                | lang_hir::Intrinsic::MapReplace
                                 | lang_hir::Intrinsic::MapRemove
                                 | lang_hir::Intrinsic::MapPopEntry
                         )
-                    });
+                    }) || self.is_array_clear_callee(id)
+                        || self.is_array_stdlib_callee(id, "pop_front")
+                        || self.is_array_stdlib_callee(id, "insert")
+                        || self.is_array_stdlib_callee(id, "remove")
+                        || self.is_array_stdlib_callee(id, "truncate")
+                        || self.is_map_stdlib_callee(id, "insert")
+                        || self.is_map_clear_callee(id)
+                        || self.is_set_stdlib_callee(id, "insert")
+                        || self.is_set_stdlib_callee(id, "remove")
+                        || self.is_set_stdlib_callee(id, "clear")
+                });
             if !is_non_reentrant_leaf && !env.flow.refinements.unpacked.is_empty() {
                 let defer_refs: HashSet<DefinitionId> = env
                     .frame
@@ -317,24 +356,24 @@ impl Checker<'_> {
                         self.hir.references_within(dspan).map(|(_, id)| id)
                     })
                     .collect();
-                let mut to_repack: Vec<DefinitionId> = env
+                let mut to_repack: Vec<_> = env
                     .flow
                     .refinements
                     .unpacked
                     .iter()
-                    .copied()
-                    .filter(|id| {
-                        env.fn_ctx.param_defs.contains(id)
-                            || self.locals.shared_live.contains(id)
-                            || self.locals.captured_locals.contains(id)
-                            || defer_refs.contains(id)
+                    .filter(|u| {
+                        env.fn_ctx.param_defs.contains(&u.root)
+                            || self.locals.shared_live.contains(&u.root)
+                            || self.locals.captured_locals.contains(&u.root)
+                            || defer_refs.contains(&u.root)
                     })
+                    .cloned()
                     .collect();
-                to_repack.sort();
-                for id in to_repack {
-                    self.repack_local(
+                to_repack.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then_with(|| a.cmp(b)));
+                for place in to_repack {
+                    self.repack_place(
                         env,
-                        id,
+                        &place,
                         span,
                         "mutable invariant must be restored before call that may re-enter or unwind",
                     );
@@ -400,13 +439,11 @@ impl Checker<'_> {
                 });
         }
 
-        // Pack/Unpack: mutating a sub-field or `._` inner of a mutable-invariant ADT unpacks its root.
+        // Pack/Unpack: mutating a sub-field or `._` inner of a mutable-invariant ADT unpacks all
+        // enclosing mutable-invariant prefixes.
         for arg in args {
-            if matches!(arg.mode, Mode::Mut | Mode::Shared)
-                && let Some(place) = self.resolve_place(env, arg.value)
-                && !place.path.is_empty()
-            {
-                self.mark_unpacked_if_mutable_inv(env, place.root);
+            if matches!(arg.mode, Mode::Mut | Mode::Shared) {
+                self.mark_unpacked_prefixes_in_expr(env, arg.value, false);
             }
         }
 

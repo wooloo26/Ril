@@ -220,16 +220,13 @@ impl Analyzer<'_> {
                             Some(invocation.clone()),
                         );
                     }
+                    let actual_direct =
+                        actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                     for &var in &actual.effect_vars {
-                        self.use_effect_var(ctx, ledger, var, span);
+                        self.use_effect_var(ctx, ledger, var, actual_direct, span);
                     }
                     if actual.open_effects || actual.direct_open_effects {
-                        self.use_open_effect(
-                            ctx,
-                            ledger,
-                            actual.direct_open_effects && !actual.open_effects,
-                            span,
-                        );
+                        self.use_open_effect(ctx, ledger, actual_direct, span);
                     }
                 }
             }

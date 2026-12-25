@@ -25,6 +25,45 @@ impl<'a> Collector<'a> {
                     },
                 );
             }
+            if imported.may_alloc {
+                self.seed(
+                    owner,
+                    BKind::Alloc,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
+            if imported.may_ctl {
+                self.seed(
+                    owner,
+                    BKind::Ctl,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
+            if imported.may_blocking {
+                self.seed(
+                    owner,
+                    BKind::Blocking,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
             if imported.may_panic {
                 self.seed(
                     owner,
@@ -183,6 +222,9 @@ impl<'a> Collector<'a> {
                                 follow_premise: Some(0),
                             };
                             self.link(owner, Owner::Fn(caller_id), BKind::Gc, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Alloc, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Ctl, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Blocking, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Panic, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Abort, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Diverge, origin);
@@ -227,6 +269,48 @@ impl<'a> Collector<'a> {
                         ));
                     }
                 }
+            }
+        }
+        // Call-site specialized handler linking for wrapper functions (`with_host`, etc.)
+        // that install `with` handlers before invoking a callback parameter.
+        let wrapper_sites = std::mem::take(&mut self.wrapper_cb_sites);
+        for (caller_owner, post_defers, callee_id, cb_idx, call_span, cb_heads) in wrapper_sites {
+            let Some(handlers) = self
+                .param_installed_handlers
+                .get(&(callee_id, cb_idx))
+                .cloned()
+            else {
+                continue;
+            };
+            let mut seen_ops = BTreeSet::new();
+            for (op_key, handler_owner) in handlers.into_iter().rev() {
+                if !seen_ops.insert(op_key.op.clone()) {
+                    continue;
+                }
+                let matches = match &cb_heads {
+                    Some(heads) => heads.iter().any(|h| h == op_key.effect_head()),
+                    None => true,
+                };
+                if !matches {
+                    continue;
+                }
+                let origin = RuleOrigin {
+                    at: Some(call_span),
+                    call: Some(op_key.label()),
+                    cause: None,
+                    detail: None,
+                    follow_premise: Some(0),
+                };
+                self.link(handler_owner, caller_owner, BKind::Gc, origin.clone());
+                self.link(handler_owner, caller_owner, BKind::Alloc, origin.clone());
+                self.link(handler_owner, caller_owner, BKind::Ctl, origin.clone());
+                self.link(handler_owner, caller_owner, BKind::Blocking, origin.clone());
+                self.link(handler_owner, caller_owner, BKind::Panic, origin.clone());
+                for &post in &post_defers {
+                    self.link(handler_owner, post, BKind::Panic, origin.clone());
+                }
+                self.link(handler_owner, caller_owner, BKind::Abort, origin.clone());
+                self.link(handler_owner, caller_owner, BKind::Diverge, origin);
             }
         }
     }

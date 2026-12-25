@@ -154,6 +154,7 @@ pub struct TirParam {
 #[derive(Clone, Debug)]
 pub struct TirArg {
     pub name: Option<String>,
+    pub mode: lang_syntax::syntax::Mode,
     pub value: TirExprId,
 }
 
@@ -309,6 +310,7 @@ pub enum TirExpr {
     },
     Match {
         is_meta: bool,
+        mode: lang_syntax::syntax::Mode,
         value: TirExprId,
         arms: Vec<TirMatchArm>,
     },
@@ -404,7 +406,10 @@ pub enum TirStmt {
         fallback: Option<TirExprId>,
         is_meta: bool,
     },
-    Defer(TirExprId),
+    Defer {
+        expr: TirExprId,
+        disarm_target: Option<DefinitionId>,
+    },
     With(TirHandler),
     Noop,
 }

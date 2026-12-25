@@ -713,7 +713,7 @@ fn with_direct_cleanup(cb: fn() @fn -> ()) -> () {
     defer cb()
 }
 
-fn with_direct_row<@E: fn>(cb: fn() @E -> ()) @E -> () {
+fn with_direct_row<@E>(cb: fn() @E @no(ctl) -> ()) @E @no(ctl) -> () {
     defer cb()
 }
 
@@ -747,7 +747,7 @@ fn main() -> () {
     let r = Route<@Log>.{ handle: \n -> { Log::emit("route"); n + 7 } }
     assert(run_route(r, 3) == 10)
 
-    -- 5. @fn and <@E: fn> inside defer
+    -- 5. @fn and <@E> with @no(ctl) inside defer
     with_direct_cleanup(\-> Log::emit("d1"))
     with_direct_row(\-> Log::emit("d2"))
 

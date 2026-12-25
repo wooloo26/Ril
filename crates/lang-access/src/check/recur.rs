@@ -1226,7 +1226,8 @@ impl Analyzer<'_> {
 
         if ctx.reachable {
             let target_depth = ctx.recur_defer_depth.unwrap_or(ctx.defers.len());
-            self.run_defers(ctx, ledger, target_depth);
+            let esc: Vec<&Datum> = next_datums.iter().collect();
+            self.run_defers_with_escaping(ctx, ledger, target_depth, &esc);
             for (d, &arg_span) in next_datums.iter().zip(check_spans.iter()) {
                 self.check_live(
                     ctx,

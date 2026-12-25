@@ -288,7 +288,6 @@ impl AstHasher {
         for gp in params {
             self.mix_name(&gp.name);
             self.mix_bool(gp.is_effect);
-            self.mix_bool(gp.direct_only);
             self.hash_tys(ast, &gp.bound);
             self.hash_paths(ast, &gp.guards);
             match &gp.default {

@@ -29,6 +29,15 @@ pub type Ordering {
 -- Closed type set of built-in totally ordered primitive types.
 pub type Orderable = int | f32 | f64 | str | bytes
 
+-- Transparent behavior alias for operations that may suspend via `ctl` or block the OS thread.
+pub eff Suspend = ctl | blocking
+
+-- Transparent behavior alias for managed runtime behaviors (GC, delimited `ctl`, and `panic`).
+pub eff Managed = gc | ctl | panic
+
+-- Transparent behavior alias for all unbounded runtime behaviors (dynamic allocation, `ctl`, blocking, `panic`, `abort`, `diverge`).
+pub eff Unbounded = alloc | ctl | blocking | panic | abort | diverge
+
 -- Closed type set of read-only indexable byte sequences (`bytes`, `[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
 pub type ByteSeq = bytes | []U8 | Buffer<U8>
 

@@ -82,6 +82,7 @@ impl Builder<'_, '_> {
                 .map(|arg| self.expr(arg.value))
                 .collect::<Result<Vec<_>>>()?
         };
+        self.disarm_consumed_args(args);
         match (intrinsic, values.as_slice()) {
             (Some(Intrinsic::NumericToF32), [x]) => {
                 let res = self.instruction(Instruction::IntToF32(*x));

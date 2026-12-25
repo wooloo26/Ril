@@ -535,7 +535,7 @@ impl Analyzer<'_> {
                     self.statement(&mut local_ctx, ledger, helper, false);
                 }
                 if local_ctx.reachable && !ledger.no_continuation {
-                    self.run_defers(&mut local_ctx, ledger, block_defers);
+                    self.run_defers_with_escaping(&mut local_ctx, ledger, block_defers, &[&result]);
                     self.check_live(
                         &local_ctx,
                         ledger,
@@ -1362,6 +1362,19 @@ impl Analyzer<'_> {
                 "must-consume linear value has not been consumed on exit",
             );
         }
+        for (occ, &defer_span) in &ledger.linear_mixed_disarm {
+            if !except.contains(occ) {
+                let mut diag = Diagnostic::error(
+                    Code::E0625,
+                    defer_span,
+                    "must-consume value guarded by defer must be consumed either on all branches or on none",
+                );
+                if occ.span != defer_span {
+                    diag = diag.with_label(occ.span, "must-consume value created here");
+                }
+                self.error_diag(diag);
+            }
+        }
     }
 
     pub(super) fn discard(&mut self, ledger: &Ledger, value: &Datum) {
@@ -1387,8 +1400,22 @@ impl Analyzer<'_> {
         ledger: &mut Ledger,
         target_depth: usize,
     ) {
+        self.run_defers_with_escaping(ctx, ledger, target_depth, &[]);
+    }
+
+    pub(super) fn run_defers_with_escaping(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        target_depth: usize,
+        escaping: &[&Datum],
+    ) {
         if ctx.defers.len() <= target_depth {
             return;
+        }
+        let mut escaping_linear: BTreeSet<LinearOccurrence> = BTreeSet::new();
+        for datum in escaping {
+            escaping_linear.extend(datum.all_linear());
         }
         let actions: Vec<_> = ctx
             .defers
@@ -1399,6 +1426,28 @@ impl Analyzer<'_> {
             .cloned()
             .collect();
         for action in actions {
+            let disarmed = action.auto_disarm.as_ref().is_some_and(|occ| {
+                ledger.linear_consumed.contains(occ) || escaping_linear.contains(occ)
+            });
+            if disarmed {
+                if !self.checked_defers.contains(&action.span)
+                    && let Some(mut unwind_ledger) = action.arm_ledger.clone()
+                {
+                    unwind_ledger.holds.truncate(action.holds_len);
+                    let mut defer_ctx = ctx.clone();
+                    defer_ctx.file = action.file;
+                    defer_ctx.scope = action.span;
+                    defer_ctx.handlers = action.handlers;
+                    defer_ctx.no_ctl = Some(action.span);
+                    defer_ctx.ctl_boundary = action.ctl_boundary;
+                    defer_ctx.defers.clear();
+                    defer_ctx.reachable = true;
+                    let result = self.expr(&mut defer_ctx, &mut unwind_ledger, action.expr);
+                    self.discard(&unwind_ledger, &result);
+                    self.checked_defers.insert(action.span);
+                }
+                continue;
+            }
             ledger.holds.truncate(action.holds_len);
             let mut defer_ctx = ctx.clone();
             defer_ctx.file = action.file;

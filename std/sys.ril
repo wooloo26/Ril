@@ -519,10 +519,10 @@ pub sub Arena {
     -- Standard `[]T` arrays and flat composites allocated inside `action` bump-allocate
     -- directly from `arena` without touching the GC heap and are bulk-reclaimed in `O(1)`
     -- on scope exit or unwind. Supports zero-indent `with Sys::Arena::scope(mut arena)`.
-    pub fn scope<T |> Meta::FlatTarget, @E: fn>(
+    pub fn scope<T |> Meta::FlatTarget, @E>(
         mut arena: Super::Region,
-        via action: fn() @E & -> T,
-    ) @E -> T
+        via action: fn() @E @no(ctl) & -> T,
+    ) @E @no(ctl) -> T
 }
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.

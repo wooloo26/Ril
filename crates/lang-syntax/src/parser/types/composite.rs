@@ -856,12 +856,6 @@ impl Parser<'_> {
     pub(in crate::parser) fn generic_param(&mut self) -> Result<GenericParam> {
         if self.eat("@") {
             let name = self.name(Some(Word::Pascal), false)?;
-            let direct_only = if self.eat(":") {
-                self.require("fn")?;
-                true
-            } else {
-                false
-            };
             let default = if self.eat("=") {
                 Some(self.generic_arg()?)
             } else {
@@ -870,7 +864,6 @@ impl Parser<'_> {
             return Ok(GenericParam {
                 name,
                 is_effect: true,
-                direct_only,
                 bound: Vec::new(),
                 guards: Vec::new(),
                 default,
@@ -918,7 +911,6 @@ impl Parser<'_> {
         Ok(GenericParam {
             name,
             is_effect: false,
-            direct_only: false,
             bound,
             guards,
             default,
