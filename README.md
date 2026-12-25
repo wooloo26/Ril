@@ -116,12 +116,34 @@ pub fn inspect_file(id: int) -> new !<int, str> {
 }
 ```
 
-## Refinements and loops
+## Refinements, proofs, and loops
 
-Value rules live in types (`|>`) and are proved at compile time with zero runtime cost. Indexing `xs[i]` requires a static bounds proof (unchecked indexing uses `xs?[i]` and returns `?T`), so off-by-one bugs get caught before running anything. Loops (`recur`) are built so terminating loops come naturally, and the compiler checks termination by default. If a loop is meant to run forever, you have to write `recur @diverge`.
+Value rules live in types (`|>`) and are proved at compile time with zero runtime cost. You write custom refinement types as plain `type` predicates and state preconditions, postconditions, or loop invariants with `where`, and the built-in solver checks them without tactic scripts. Indexing `xs[i]` requires a static bounds proof (unchecked indexing uses `xs?[i]` and returns `?T`), so off-by-one bugs get caught before running anything. Loops (`recur`) are built so terminating loops come naturally, and the compiler checks termination by default. If a loop is meant to run forever, you have to write `recur @diverge`.
 
 ```ril
-pub type Port(1..=65535)
+pub type Span = .{ lo: int, hi: int }
+pub type ValidSpan = \s: Span -> s.lo < s.hi
+
+-- Custom refinement predicates and preconditions are plain `type` and `where` expressions
+pub fn make_span(lo: int, hi: int) -> new |> ValidSpan
+where
+    lo < hi
+{
+    Span.{ lo, hi }
+}
+
+-- A loop invariant in `where` proves the returned array has exact length `n`
+pub fn build_range(n |> Nat) -> new [n]int {
+    let mut out: []int = []
+    recur 0..n as i
+    where
+        (Len<out> == i)
+    {
+        Array::push(mut out, i)
+        recur(i + 1)
+    }
+    out
+}
 
 -- `n` is proved to stay in bounds, so `xs[i]` needs no runtime check
 pub fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
@@ -130,10 +152,6 @@ pub fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
     } else {
         acc
     }
-}
-
-pub fn default_port() -> Port {
-    Port::(8080)
 }
 ```
 
