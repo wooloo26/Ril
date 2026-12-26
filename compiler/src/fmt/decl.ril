@@ -539,8 +539,7 @@ fn print_type_function_def(
         }
     }
     let body_is_block_or_match = match Arena::expr(Fmt::ast(), body_id).value {
-        Expr::Block(..) | Expr::MatchExpr(..) | Expr::WithBlock(..) | Expr::DeriveExpr(.., None) ->
-            true
+        Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
         _ -> false
     }
     let body_doc = FmtExpr::print_expr(body_id)

@@ -1467,9 +1467,9 @@ mod stdlib_verification_tests {
              \x20   with {\n\
              \x20       Ledger::record = \\d -> { state.total += d }\n\
              \x20       Ledger::total = \\-> state.total\n\
-             \x20       Ledger::record(1)\n\
-             \x20       Ledger::total()\n\
              \x20   }\n\
+             \x20   Ledger::record(1)\n\
+             \x20   Ledger::total()\n\
              }\n",
         );
         let overlap = diags

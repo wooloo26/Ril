@@ -112,44 +112,6 @@ impl Parser<'_> {
         Ok(Expr::GuardMatch { is_meta, arms })
     }
 
-    pub(super) fn with_expr(&mut self) -> Result<Expr> {
-        self.require("with")?;
-        self.skip_lines();
-        let start = self.open("{", "}", Layout::Block)?;
-        self.separators();
-        let mut handlers = Vec::new();
-        while self.is_handler_arm() {
-            handlers.push(self.handler()?);
-            if !self.separators() {
-                break;
-            }
-        }
-        if handlers.is_empty() {
-            return Err(self.unexpected("expected at least one handler arm in 'with { ... }'"));
-        }
-        if self.is("}") || self.is("where") {
-            return Err(self.unexpected("'with { ... }' block requires a body after handler arms"));
-        }
-        let statements = self.sequence(Some("}"), Context::Block)?;
-        if statements.is_empty() {
-            return Err(self.unexpected("'with { ... }' block requires a body after handler arms"));
-        }
-        let helpers = if self.eat("where") {
-            self.skip_lines();
-            self.sequence(Some("}"), Context::BlockWhere)?
-        } else {
-            Vec::new()
-        };
-        self.close("}")?;
-        let block_span = start.join(self.last);
-        self.desugar_with_exprs(&statements, block_span);
-        Ok(Expr::With {
-            handlers,
-            statements,
-            helpers,
-        })
-    }
-
     pub(super) fn condition(&mut self) -> Result<Condition> {
         self.skip_lines();
         let start = self.current().span;

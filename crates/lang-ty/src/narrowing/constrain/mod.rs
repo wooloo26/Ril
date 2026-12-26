@@ -2,7 +2,7 @@ mod atoms;
 mod len;
 
 use lang_hir::Intrinsic;
-use lang_syntax::syntax::{Expr, ExprId, StmtKind};
+use lang_syntax::syntax::{Expr, ExprId};
 
 use crate::{
     Ty,
@@ -846,9 +846,7 @@ impl Checker<'_> {
                 *dbm = Dbm::join(&then_dbm, &else_dbm);
             }
             Expr::Block { statements, .. } => {
-                if let Some(&last) = statements.last()
-                    && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
-                {
+                if let Some(tail) = Self::block_tail_expr_if_direct(ast, statements) {
                     self.constrain_expr(dctx, dbm, target, tail);
                 }
             }

@@ -298,7 +298,11 @@ impl UsageScan {
                     self.visit_expr(typed, ast, fb, false);
                 }
             }
-            StmtKind::With(h) => self.visit_expr(typed, ast, h.value, false),
+            StmtKind::With(handlers) => {
+                for h in handlers {
+                    self.visit_expr(typed, ast, h.value, false);
+                }
+            }
             StmtKind::WithExpr { expr, .. } => self.visit_expr(typed, ast, *expr, false),
             StmtKind::Function(f) => {
                 if let Some(b) = f.body {
@@ -400,21 +404,6 @@ impl UsageScan {
                 statements,
                 helpers,
             } => {
-                for &s in statements {
-                    self.visit_stmt(typed, ast, s);
-                }
-                for &h in helpers {
-                    self.visit_stmt(typed, ast, h);
-                }
-            }
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                for h in handlers {
-                    self.visit_expr(typed, ast, h.value, false);
-                }
                 for &s in statements {
                     self.visit_stmt(typed, ast, s);
                 }

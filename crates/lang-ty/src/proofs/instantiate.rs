@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use lang_hir::Intrinsic;
-use lang_syntax::syntax::{Expr, ExprId, StmtKind};
+use lang_syntax::syntax::{Expr, ExprId};
 
 use crate::{
     check::{Checker, Env},
@@ -646,13 +646,8 @@ impl Checker<'_> {
                 self.project_expr_to_place(env, *items.get(*idx)?, rest_path)
             }
             Expr::Block { statements, .. } => {
-                if let Some(&last) = statements.last()
-                    && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
-                {
-                    self.project_expr_to_place(env, tail, path)
-                } else {
-                    None
-                }
+                let tail = Self::block_tail_expr_if_direct(ast, statements)?;
+                self.project_expr_to_place(env, tail, path)
             }
             _ => None,
         }
@@ -675,13 +670,7 @@ impl Checker<'_> {
                         expr = *value;
                     }
                     Expr::Block { statements, .. } => {
-                        if let Some(&last) = statements.last()
-                            && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
-                        {
-                            expr = tail;
-                        } else {
-                            return None;
-                        }
+                        expr = Self::block_tail_expr_if_direct(ast, statements)?;
                     }
                     _ => break,
                 }

@@ -375,7 +375,7 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
                 for (idx, &stmt) in statements.iter().enumerate() {
                     match &ast.stmt(stmt).value.kind {
                         StmtKind::WithExpr { .. } => break,
-                        StmtKind::With(h) if h.is_ctl => {
+                        StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl) => {
                             ctl_tail_start = Some(idx);
                             break;
                         }
@@ -391,28 +391,6 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
                         .map_or(span.start, |&stmt| ast.stmt(stmt).span.end);
                     self.walk_in_scope(None, span.file, tail_start_offset, span.end, |this| {
                         this.visit_stmt_list(ast, statements.get(split + 1..).unwrap_or(&[]));
-                        this.visit_stmt_list(ast, helpers);
-                    });
-                } else {
-                    self.visit_stmt_list(ast, statements);
-                    self.visit_stmt_list(ast, helpers);
-                }
-            }
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                let has_ctl = handlers.iter().any(|h| h.is_ctl);
-                for handler in handlers {
-                    self.visit_expr(ast, handler.value);
-                }
-                if has_ctl {
-                    let body_start = statements
-                        .first()
-                        .map_or(span.start, |&s| ast.stmt(s).span.start);
-                    self.walk_in_scope(None, span.file, body_start, span.end, |this| {
-                        this.visit_stmt_list(ast, statements);
                         this.visit_stmt_list(ast, helpers);
                     });
                 } else {

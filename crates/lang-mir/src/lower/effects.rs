@@ -41,12 +41,24 @@ impl<'a> Builder<'_, 'a> {
         &mut self,
         handlers: &[TirHandler],
         span: Span,
-    ) -> Result<Register> {
-        let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
+    ) -> Result<Option<Register>> {
+        let mut entries: Option<Register> = None;
         for handler in handlers {
-            if self.append_whole_effect_entries(handler, entries, true)? {
+            if let Some(ops) = self
+                .global
+                .typed
+                .whole_effect_evidence(handler.op_span, &self.types)
+            {
+                if ops.is_empty() {
+                    let _ = self.expr(handler.value)?;
+                    continue;
+                }
+                let arr =
+                    *entries.get_or_insert_with(|| self.runtime(RuntimeOp::ArrayNew, Vec::new()));
+                self.append_whole_effect_entries(handler, arr, true)?;
                 continue;
             }
+            let arr = *entries.get_or_insert_with(|| self.runtime(RuntimeOp::ArrayNew, Vec::new()));
             let operation = handler
                 .op_def
                 .ok_or_else(|| self.unsupported(span, "unresolved handler"))?;
@@ -59,9 +71,9 @@ impl<'a> Builder<'_, 'a> {
             let op_key = self.integer(&op_id.to_string());
             let is_ctl = self.boolean(false);
             let value = self.expr(handler.value)?;
-            self.runtime(RuntimeOp::Append, vec![entries, op_key]);
-            self.runtime(RuntimeOp::Append, vec![entries, is_ctl]);
-            self.runtime(RuntimeOp::Append, vec![entries, value]);
+            self.runtime(RuntimeOp::Append, vec![arr, op_key]);
+            self.runtime(RuntimeOp::Append, vec![arr, is_ctl]);
+            self.runtime(RuntimeOp::Append, vec![arr, value]);
         }
         Ok(entries)
     }

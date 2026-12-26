@@ -35,8 +35,8 @@ fn run_tail_ctl(n: int) @TailAcc -> int {
 
 fn main() -> () {
     var fn_state = 0
-    let fn_total = with {
-        Counter::step = \d -> {
+    let fn_total = {
+        with Counter::step = \d -> {
             fn_state += d
             fn_state
         }
@@ -44,8 +44,8 @@ fn main() -> () {
     }
 
     var tail_state = 0
-    let tail_total = with {
-        @ctl TailAcc::add = \d, k -> {
+    let tail_total = {
+        with @ctl TailAcc::add = \d, k -> {
             tail_state += d
             Ctl::resume(k, tail_state)
         }
@@ -53,8 +53,8 @@ fn main() -> () {
     }
 
     var yield_sum = 0
-    with {
-        @ctl Yield::emit = \v, k -> {
+    {
+        with @ctl Yield::emit = \v, k -> {
             yield_sum += v
             Ctl::resume(k)
         }

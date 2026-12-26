@@ -1504,9 +1504,11 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Defer(expr) => self.check_defer_stmt(env, *expr),
-            StmtKind::With(handler) => {
+            StmtKind::With(handlers) => {
                 let answer = env.fn_ctx.expected_return.clone();
-                self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
+                for handler in handlers {
+                    self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
+                }
             }
             StmtKind::WithExpr { desugared, .. } => {
                 let answer = env.fn_ctx.expected_return.clone();

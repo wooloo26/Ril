@@ -161,6 +161,14 @@ impl Checker<'_> {
         let ast = self.ast(wctx.dctx.file);
         match &ast.expr(expr).value {
             Expr::Block { statements, .. } => {
+                if statements.iter().any(|&s| {
+                    matches!(
+                        ast.stmt(s).value.kind,
+                        StmtKind::With(_) | StmtKind::WithExpr { .. }
+                    )
+                }) {
+                    return None;
+                }
                 let saved_locals = st.body_locals.len();
                 for &stmt_id in statements {
                     if cur.unsat {
@@ -433,7 +441,6 @@ impl Checker<'_> {
                 self.widen_invalidate_roots(cur, &muts, wctx);
                 Some(())
             }
-            Expr::With { .. } => None,
             _ => Some(()),
         }
     }

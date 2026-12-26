@@ -31,8 +31,8 @@ pub fn format_source_with_lex(
         return Err(parsed.diagnostics)
     }
     let mut pr = Context::new_printer(source, parsed.ast, lexed.tokens, lexed.trivia)
-    let root = with {
-        Fmt = mut pr
+    let root = {
+        with Fmt = mut pr
         Decl::print_file()
     }
     Ok(pr.render(root))

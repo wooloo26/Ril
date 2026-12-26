@@ -537,8 +537,10 @@ fn walk_stmt(
         StmtKind::Defer(e) => {
             walk_expr(ctx, env, *e, in_loop, in_new_fn);
         }
-        StmtKind::With(h) => {
-            walk_expr(ctx, env, h.value, in_loop, in_new_fn);
+        StmtKind::With(handlers) => {
+            for h in handlers {
+                walk_expr(ctx, env, h.value, in_loop, in_new_fn);
+            }
         }
         StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
             Expr::Call { callee, args } => {
@@ -614,22 +616,6 @@ fn walk_expr(
             }
             walk_expr(ctx, env, *base, in_loop, false);
             walk_expr(ctx, env, *body, in_loop, false);
-        }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            for h in handlers {
-                walk_expr(ctx, env, h.value, in_loop, false);
-            }
-            check_unused_pure_stmts(ctx, typed, analysis, ast, statements);
-            for &s in statements {
-                walk_stmt(ctx, env, s, in_loop, in_new_fn);
-            }
-            for &h in helpers {
-                walk_stmt(ctx, env, h, false, false);
-            }
         }
         Expr::RecurLoop {
             inits,

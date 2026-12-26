@@ -61,10 +61,12 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
 where
     fn run_case(args: []str) -> new (int, Io::Captured) {
         let mut cap = Io::capture(bytes"")
-        let code = with {
-            Io::Console = mut cap
-            Env::Environment = Env::fake_env(args, empty_env, "/tmp")
-            Fs::FileSystem = Fs::memory_fs(files)
+        let code = {
+            with {
+                Io::Console = mut cap
+                Env::Environment = Env::fake_env(args, empty_env, "/tmp")
+                Fs::FileSystem = Fs::memory_fs(files)
+            }
             Validator::run_cli()
         }
         (code, cap.finish())

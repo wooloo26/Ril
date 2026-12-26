@@ -508,8 +508,17 @@ impl Analyzer<'_> {
                 let block_holds = ledger.holds.len();
                 let block_defers = local_ctx.defers.len();
                 let mut result = Datum::default();
+                let mut first_ctl_span: Option<Span> = None;
                 for (i, &item) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
+                    if first_ctl_span.is_none()
+                        && matches!(
+                            &ast.stmt(item).value.kind,
+                            StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl)
+                        )
+                    {
+                        first_ctl_span = Some(ast.stmt(item).span);
+                    }
                     if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
                         result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, exit);
                         if self.ty(ast.expr(desugared).span) == &Ty::Never {
@@ -565,6 +574,7 @@ impl Analyzer<'_> {
                     }
                 }
                 local_ctx.defers.truncate(block_defers);
+                self.check_escaping_ctl_captures(ledger, span, first_ctl_span);
                 if result.origins().any(|origin| {
                     origin
                         .draft
@@ -982,7 +992,6 @@ impl Analyzer<'_> {
                 self.finish_exit_composite(ctx, ledger, span, &mut result);
                 result
             }
-            Expr::With { .. } => self.check_with_access(ctx, ledger, id, Some(exit)),
             Expr::If { .. } => self.check_if_access(ctx, ledger, id, Some(exit)),
             Expr::Match { .. } => self.check_match_access(ctx, ledger, id, Some(exit)),
             Expr::GuardMatch { .. } => self.check_guard_match_access(ctx, ledger, id, Some(exit)),

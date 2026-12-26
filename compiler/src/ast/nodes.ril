@@ -284,7 +284,7 @@ pub type StmtKind {
     Resource(ResourceDecl)
     Binding(Binding)
     Defer(ExprId)
-    With(Handler)
+    With([]Handler)
     WithExpr(ExprId, []Parameter, ExprId)
     ExprStmt(ExprId)
     Error
@@ -412,14 +412,13 @@ pub type ValueField = .{
     value: ?ExprId,
 }
 
--- Expression AST node (34 variants, 1:1 with `lang_syntax::syntax::Expr`).
+-- Expression AST node (33 variants, 1:1 with `lang_syntax::syntax::Expr`).
 pub type Expr {
     PathExpr(Path)
     Unit
     LiteralExpr(Literal)
     Interpolated([]StringPart)
     Block([]StmtId, []StmtId)
-    WithBlock([]Handler, []StmtId, []StmtId)
     DeriveExpr(ExprId, Name, ExprId, bool, ?Span)
     Unary(Name, ExprId)
     Binary(Name, ExprId, ExprId)

@@ -50,10 +50,12 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                     self.visit_stmt_list(ast, items);
                     self.in_closure_or_ctl = prev;
                 }
-                StmtKind::With(h) => {
+                StmtKind::With(handlers) => {
                     let prev = self.in_closure_or_ctl;
-                    self.in_closure_or_ctl = prev || h.is_ctl;
-                    self.visit_expr(ast, h.value);
+                    for h in handlers {
+                        self.in_closure_or_ctl = prev || h.is_ctl;
+                        self.visit_expr(ast, h.value);
+                    }
                     self.in_closure_or_ctl = prev;
                 }
                 _ => walk_stmt(self, ast, id),
@@ -84,7 +86,10 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                 } => {
                     let prev = self.in_closure_or_ctl;
                     for &s in statements {
-                        if matches!(&ast.stmt(s).value.kind, StmtKind::With(h) if h.is_ctl) {
+                        if matches!(
+                            &ast.stmt(s).value.kind,
+                            StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl)
+                        ) {
                             self.in_closure_or_ctl = true;
                         }
                         self.visit_stmt(ast, s);
@@ -99,23 +104,6 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                 Expr::Derive { base, body, .. } => {
                     self.visit_expr(ast, *base);
                     self.visit_expr(ast, *body);
-                }
-                Expr::With {
-                    handlers,
-                    statements,
-                    helpers,
-                } => {
-                    let prev = self.in_closure_or_ctl;
-                    let has_ctl = handlers.iter().any(|h| h.is_ctl);
-                    for h in handlers {
-                        self.in_closure_or_ctl = prev || h.is_ctl;
-                        self.visit_expr(ast, h.value);
-                    }
-                    self.in_closure_or_ctl = prev || has_ctl;
-                    self.visit_stmt_list(ast, statements);
-                    self.in_closure_or_ctl = false;
-                    self.visit_stmt_list(ast, helpers);
-                    self.in_closure_or_ctl = prev;
                 }
                 Expr::Closure { body, .. } => {
                     let prev = std::mem::replace(&mut self.in_closure_or_ctl, true);

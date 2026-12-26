@@ -186,16 +186,14 @@ fn pick<T>(via xs: []T) -> infer ?T {
 
 fn run(mut items: []int) -> int {
     var total = 0
-    with {
-        @ctl Emit::send = \v, k -> {
-            total += v
-            if total < 10 { Ctl::resume(k) } else { Ctl::unwind(k); total }
-        }
-        let h = pick(ref items) ?? 0
-        Array::push(mut items, h)
-        Emit::send(h)
-        total
+    with @ctl Emit::send = \v, k -> {
+        total += v
+        if total < 10 { Ctl::resume(k) } else { Ctl::unwind(k); total }
     }
+    let h = pick(ref items) ?? 0
+    Array::push(mut items, h)
+    Emit::send(h)
+    total
 }
 
 fn main() -> () {

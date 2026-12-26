@@ -624,9 +624,12 @@ impl AstHasher {
                 self.mix(8);
                 self.hash_expr(ast, *e);
             }
-            StmtKind::With(hd) => {
+            StmtKind::With(hds) => {
                 self.mix(9);
-                self.hash_handler(ast, hd);
+                self.mix(hds.len());
+                for hd in hds {
+                    self.hash_handler(ast, hd);
+                }
             }
             StmtKind::WithExpr {
                 expr,
@@ -923,19 +926,6 @@ impl AstHasher {
                 helpers,
             } => {
                 self.mix(5);
-                self.hash_stmts(ast, statements);
-                self.hash_stmts(ast, helpers);
-            }
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                self.mix(6);
-                self.mix(handlers.len());
-                for hd in handlers {
-                    self.hash_handler(ast, hd);
-                }
                 self.hash_stmts(ast, statements);
                 self.hash_stmts(ast, helpers);
             }

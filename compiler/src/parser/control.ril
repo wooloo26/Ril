@@ -12,7 +12,6 @@ use pkg/ast/nodes::(
     ConditionItem,
     Expr,
     GuardArm,
-    Handler,
     LoopSpec,
     MatchArm,
     RecurArg,
@@ -233,42 +232,6 @@ fn parse_guard_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     }
     State::close_delim("}}")?
     Ok(Expr::GuardMatch(is_meta, arms))
-}
-
-pkg fn parse_with_expr() @Parser -> new !<Expr, Diagnostic> {
-    State::require_text("with")?
-    State::skip_lines()
-    let start = State::open_delim("{{", "}}", Layout::Block)?
-    let _ = State::separators()
-    let mut handlers: []Handler = []
-    recur @diverge {
-        if Lookahead::is_handler_arm() {
-            Array::push(mut handlers, ParseStmt::parse_handler()?)
-            if State::separators() {
-                recur()
-            }
-        }
-    }
-    if len(ref handlers) == 0 {
-        return Err(State::unexpected("expected at least one handler arm in 'with {{ ... }}'"))
-    }
-    if State::is_text("}}") || State::is_text("where") {
-        return Err(State::unexpected("'with {{ ... }}' block requires a body after handler arms"))
-    }
-    let statements = ParseStmt::parse_sequence(Some("}}"), DeclContext::Block)?
-    if len(statements) == 0 {
-        return Err(State::unexpected("'with {{ ... }}' block requires a body after handler arms"))
-    }
-    let helpers: []StmtId = if State::eat_text("where") {
-        State::skip_lines()
-        ParseStmt::parse_sequence(Some("}}"), DeclContext::BlockWhere)?
-    } else {
-        []
-    }
-    State::close_delim("}}")?
-    let block_span = State::join_last(start)
-    desugar_with_exprs(statements, block_span)
-    Ok(Expr::WithBlock(handlers, statements, helpers))
 }
 
 fn parse_condition() @Parser -> new !<Condition, Diagnostic> {

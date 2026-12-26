@@ -251,10 +251,6 @@ pub enum TirExpr {
         draft_def: Option<DefinitionId>,
         body: TirExprId,
     },
-    With {
-        handlers: Vec<TirHandler>,
-        stmts: Vec<TirStmtId>,
-    },
     Unary {
         op: TirUnaryOp,
         value: TirExprId,
@@ -410,7 +406,7 @@ pub enum TirStmt {
         expr: TirExprId,
         disarm_target: Option<DefinitionId>,
     },
-    With(TirHandler),
+    With(Vec<TirHandler>),
     Noop,
 }
 

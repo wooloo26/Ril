@@ -604,7 +604,7 @@ impl Checker<'_> {
                     inclusive: *inclusive,
                 })
             }
-            Expr::Range { .. } | Expr::With { .. } => Err(nonstatic(span)),
+            Expr::Range { .. } => Err(nonstatic(span)),
             Expr::Tuple(items) => self.eval_list(env, slots, items, fuel).map(Value::Tuple),
             Expr::Array(items) => self.eval_list(env, slots, items, fuel).map(Value::Array),
             Expr::RecurIn {

@@ -605,7 +605,7 @@ pub enum StmtKind {
     Resource(ResourceDecl),
     Binding(Box<Binding>),
     Defer(ExprId),
-    With(Box<Handler>),
+    With(Vec<Handler>),
     WithExpr {
         expr: ExprId,
         params: Vec<Parameter>,
@@ -834,11 +834,6 @@ pub enum Expr {
     Literal(Literal),
     Interpolated(Vec<StringPart>),
     Block {
-        statements: Vec<StmtId>,
-        helpers: Vec<StmtId>,
-    },
-    With {
-        handlers: Vec<Handler>,
         statements: Vec<StmtId>,
         helpers: Vec<StmtId>,
     },

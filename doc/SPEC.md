@@ -1155,7 +1155,7 @@ AtomExpr                 ::= Literal
                            | ArrayExpr
                            | MapExpr
                            | TypeQuoteExpr
-                           | IfExpr | MatchExpr | RecurInExpr | RecurLoopExpr | RecurJumpExpr | WithExpression
+                           | IfExpr | MatchExpr | RecurInExpr | RecurLoopExpr | RecurJumpExpr
                            | "(" Expression ")"
 InExpr                   ::= "in" "(" Expression "," ( RangeExpr | Expression ) ")"
 InLetClause              ::= "in" "(" "let" [ "ref" ] Pattern [ ":" TypeExpression | StaticProof { StaticProof } ] "," ( RangeExpr | Expression ) ")"
@@ -2625,11 +2625,11 @@ fn parse_or_default(s: str) -> int {
     8080
 }
 
--- Block-expression 'with { ... }' scopes handlers strictly to its own body:
+-- Limit handler scope to a sub-block with ordinary `{ with ...; body }`:
 fn first_three_doubled(xs: []int) -> new []int {
     let mut out: []int = []
-    with {
-        @ctl Yield<int>::emit = \v, k -> {
+    {
+        with @ctl Yield<int>::emit = \v, k -> {
             out |> mut Array::push(v)
             if len(ref out) < 3 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }
@@ -2643,10 +2643,12 @@ fn test_effects() -> () {
     let mut lines: []str = []
     let mut warns: []str = []
     let ^mut step = \msg: str -> Array::push(mut warns, "warn:{msg}")
-    let res = with {
-        Clock::now_ms = fixed_clock
-        Log::info = \msg -> Array::push(mut lines, msg)
-        Log::warn = mut step
+    let res = {
+        with {
+            Clock::now_ms = fixed_clock
+            Log::info = \msg -> Array::push(mut lines, msg)
+            Log::warn = mut step
+        }
 
         let r = audit_event("login")
         Log::warn("retry")
@@ -2681,10 +2683,10 @@ fn step_fresh(work: fn() @Scheduler -> ()) -> new Step {
             child,
             cont: k,
         })
-
-        work()
-        Step::Done
     }
+
+    work()
+    Step::Done
 }
 
 fn run_fifo(entry: fn() @Scheduler -> ()) -> () {
@@ -2728,27 +2730,32 @@ eff Emit<T>  { fn send(v: T) -> () }
 
 fn read_extended() @Extended -> str { "{Extended::label()}={Base::get()}" }
 
-let shadowed = with {
-    Base::get = \-> 10
-    with {
-        Base::get = \-> Base::get() + 5        -- Runs against outer 'with' stack: calls 10, returns 15
-        Extended::label = \-> "sum"
+let shadowed = {
+    with Base::get = \-> 10
+    {
+        with {
+            Base::get = \-> Base::get() + 5        -- Runs against outer 'with' stack: calls 10, returns 15
+            Extended::label = \-> "sum"
+        }
         read_extended()
     }
 }
 let _: bool = shadowed == "sum=15"
 let mut ints: []int = []
 let mut tags: []str = []
-with {
-    Emit<int>::send = \v -> Array::push(mut ints, v)
-    Emit<str>::send = \v -> Array::push(mut tags, v) -- Distinct instantiation handled independently
+{
+    with {
+        Emit<int>::send = \v -> Array::push(mut ints, v)
+        Emit<str>::send = \v -> Array::push(mut tags, v) -- Distinct instantiation handled independently
+    }
     Emit<int>::send(1)
     Emit<str>::send("a")
 }
 let _: bool = ints == [1] && tags == ["a"]
 -- Rejected effect declarations, handler arms, boundaries, and active-hold conflicts:
--- with { Clock::now_ms = fixed_clock }                    -- Error [E0120]: 'with { ... }' requires a body
--- with { Clock::now_ms = \-> 1; Clock::now_ms = \-> 2; () } -- Error [E0622]: duplicate handler arm in single 'with'
+-- let x = with { Clock::now_ms = fixed_clock }            -- Error [E0120]: 'with' is a statement, not an expression
+-- with {}                                                 -- Error [E0120]: 'with { ... }' requires at least one arm
+-- with { Clock::now_ms = \-> 1; Clock::now_ms = \-> 2 }   -- Error [E0622]: duplicate handler arm in single 'with'
 -- with Yield::emit = \v, k -> Ctl::resume(k)              -- Error [E0623]: '@ctl' op requires '@ctl' arm prefix
 -- with @ctl Clock::now_ms = fixed_clock                   -- Error [E0623]: 'fn' op forbids '@ctl' arm prefix
 -- with Array::push = \_ -> ()                             -- Error [E0621]: module function is not an 'eff' op
@@ -2759,15 +2766,15 @@ let _: bool = ints == [1] && tags == ["a"]
 -- fn bad_unused() @Clock -> () {}                         -- Error [E0626]: declared '@Clock' is never exercised
 ```
 
-- **`with` forms (`E0120`, `E0623`)**:
-  - *Statement handler* (`with [@ctl] Op = [mode] expr`): governs the rest of the enclosing block (prior locals, `defer`s, and outer `with`s remain outside its boundary).
-  - *Statement function* (`with handler_expr`): parsed at non-assignment precedence (`with x = 1` fails `E0120`) and desugars the rest of the block into a trailing zero-argument closure (`with Io::with_host` → `Io::with_host(\-> { rest })`).
-  - *Expression handler* (`with { ... }`): governs strictly its own body (`E0120` if body omitted). Arm `@ctl` prefixes must match the op kind (`E0623`); arm RHSs evaluate once top-to-bottom in the outer handler environment before activating together (`E0535`/`E0548`/`E0549`).
+- **`with` statement forms (`E0120`, `E0623`)** (`with` is purely a statement; use `{ with ...; expr }` to scope handlers to a sub-expression):
+  - *Single handler* (`with [@ctl] Op = [mode] expr`): governs the rest of the enclosing block (prior locals, `defer`s, and outer `with`s remain outside its boundary).
+  - *Handler group* (`with { arm1; arm2; ... }`): installs one or more handler arms atomically in a single frame governing the rest of the enclosing block (`E0120` if empty or containing non-arm statements). Arm `@ctl` prefixes must match the op kind (`E0623`); arm RHSs evaluate once top-to-bottom in the outer handler environment before activating together (`E0535`/`E0548`/`E0549`).
+  - *Callback handler* (`with handler_expr [as params]`): parsed at non-assignment precedence (`with x = 1` fails `E0120`) and desugars the rest of the block into a trailing closure (`with Io::with_host` → `Io::with_host(\-> { rest })`).
 - **`EffectOpDecl` limits (`E0401`, `E0412`, `E0538`, `E0546`, `E0547`)**: Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`@fn`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit `<@E>` declared on `eff` is allowed). `ctl` ops additionally forbid `mut` parameters, `ref` parameters on non-linear or `SharedObject` types (only read-only `ref` on immutable value-backed `linear` handle types such as `TcpStream`/`TcpListener`/`UdpSocket` is permitted, while `defer` cleanup stays armed across suspension), and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`).
 - **Dynamic stack dispatch**: Closures and `where`-local `fn`s do not capture outer `with` handlers; effects dispatch dynamically along the call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s parent frame; for `ctl` ops, frames from `H` (deep handler) to the `op` call site are captured in `k`, and `Ctl::resume(k, v)` (or `Ctl::resume(k)` for unit ops) splices that slice onto the resumer's stack.
 - **`Ctl<F>` typing, `Ctl::resume`, & `Ctl::unwind` (`E0301`, `E0338`, `E0549`, `E0625`)**: Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter (`Ctl<fn() @E_res [&S_res] -> R>` when `OpRet ≡ ()`, else `Ctl<fn(OpRet) @E_res [&S_res] -> R>`). `Ctl<F>` (`pub linear type Ctl<F>(sub F)` in `std/ctl`, re-exported in the prelude) is **must-consume (`E0625`)** and `sub`-sealed (`Ctl::(f)` and `k._` fail `E0308`), discharged once by `Ctl::resume(k, v)` / `Ctl::resume(k)` (`E0549` on reuse; direct `k(...)` fails `E0338`) or `Ctl::unwind(k)` (a `_` parameter runs `Ctl::unwind(k)` before the arm body). Both `Ctl::resume` and `Ctl::unwind` require direct application (`E0534` as first-class values). `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels.
 - **Control-flow, escape & arm compatibility (`E0407`, `E0510`, `E0528`, `E0534`, `E0604`, `E0616`, `E0707`)**:
-  - A `@ctl`-bearing `with { ... }`, nested-block `with @ctl`, or nested-block `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
+  - A nested-block `@ctl`-bearing `with` (`with @ctl ...` or `with { ... }`) or nested-block `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
   - Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`); if `k` escapes the `with` boundary, outer captures must satisfy escaping-capture rules.
   - Deep handler arms run 0..N times and reject `Ctl<...>` (`E0301`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter/return modes and `&^mut`/`&return(...)` exact (`E0407`/`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations.
 - **Spreading & effect labels (`E0313`, `E0612`, `E0618`, `E0620`–`E0622`, `E0626`)**: `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, spliced ops share identity (`E0622` if handled twice), and pure-spread composites discharge via chained leaf handlers. Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`); uncovered effects fail `E0612` (`E0618` for block-local `eff`), and unused declared effects fail `E0626`.
@@ -2801,9 +2808,10 @@ BehaviorName       ::= "gc" | "alloc" | "ctl" | "block" | "panic" | "abort" | "d
 SystemEffect       ::= "io"
 EffectIdentifier   ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ]
 EffectOperationRef ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ] "::" ValueName
-WithStatement      ::= "with" ( HandlerArm | Expression [ "as" WithParam { "," WithParam } ] )
+WithStatement      ::= "with" ( HandlerArm
+                              | "{" HandlerArm { Separator HandlerArm } [ Separator ] "}"
+                              | Expression [ "as" WithParam { "," WithParam } ] )
 WithParam          ::= [ ParameterMode ] UnmodifiedPattern [ ":" TypeExpression ]
-WithExpression     ::= "with" "{" HandlerArm { Separator HandlerArm } Separator StatementSequence [ BlockWhereClause ] "}"
 HandlerArm         ::= [ "@" "ctl" ] EffectOperationRef "=" [ ArgumentMode ] Expression
                      | EffectIdentifier "=" [ ArgumentMode ] Expression
 ```
@@ -2901,7 +2909,7 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 | :--- | :--- |
 | Syntax & type (`E0120`, `E0301`, `E0720`) | Statement only (not an expression); body checks against `()` and must inspect any `Result`. Nested `defer { ...; defer ... }` runs inner `defer`s LIFO when the outer `defer` finishes |
 | Registration & evaluation | Flow-sensitively armed when reached (early exits before `defer` skip it); evaluated lazily at exit (observing final `var` values) **after** any block/return/`?` result expression |
-| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `ctl` (`E0616`; locally handled `with { @ctl ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
+| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `ctl` (`E0616`; locally handled `{ with @ctl ...; ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
 | Provenance & LIFO checking (`E0549`, `E0535`, `E0532`, `E0604`, `E0527`, `E0625`) | Checked in reverse (LIFO) order at every exit edge. Does not lock sequential `ref`/`mut` uses in the body; `defer close(mut conn)` satisfies `E0527`. Once armed, the body and later `defer`s cannot freeze (`E0535`), escape (`E0604`), share via `^mut` (`E0510`/`E0604`), or reassign a `var mut` slot (`E0532`). For a pure single-call `defer f(x)` (or `defer { f(x) }` / `defer x |> f()`) consuming a single same-block non-`var` linear `let x` with only pure read-only extra arguments, consuming or returning `x` on a path statically disarms that `defer` at zero runtime cost (early exits such as `?` still run `defer f(x)`); merging branches where `x` was consumed on only one branch fails `E0625`. Multi-statement, side-effecting, multi-linear, or outer-parameter `defer` cleanups do not auto-disarm and reject subsequent consumption or return (`E0549`) |
 | Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `?`, panic unwinding, and `Ctl::unwind`. Because `E0627` bans panicking `defer` bodies, cleanup cannot trigger a double-panic abort |
 

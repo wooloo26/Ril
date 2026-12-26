@@ -29,8 +29,8 @@ fn main() @io -> () {
     var cleaned = false
     let done: []int = {
         let mut collected: []int = []
-        with {
-            @ctl Emit::emit = \v, k -> {
+        {
+            with @ctl Emit::emit = \v, k -> {
                 if v < 0 {
                     Ctl::unwind(k)
                 } else {

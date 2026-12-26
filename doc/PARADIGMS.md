@@ -89,7 +89,7 @@ fn nominal_demo() -> new (str, int) {
 ### Effects, `with`, `Ctl<fn(...) -> ...>`, and `@no(...)`
 
 - `eff` declares direct `fn` ops and one-shot delimited `@ctl` ops (`fn op(...) @ctl -> ...`). `@io` is the sole built-in system effect.
-- `with [@ctl] Eff::op = expr` governs the rest of the block; `with { ... }` scopes handlers to its body; `with fn_expr` desugars the rest of the block into a trailing closure (`with Io::with_host`).
+- `with [@ctl] Eff::op = expr` and `with { ... }` (multi-arm handler group) are statements governing the rest of the enclosing block; wrap in `{ with ...; body }` to limit scope; `with fn_expr` desugars the rest of the block into a trailing closure (`with Io::with_host`).
 - A `@ctl` arm receives a `sub`-sealed linear handle `k: Ctl<fn(...) -> R>`, discharged once by `Ctl::resume(k)` / `Ctl::resume(k, val)` or `Ctl::unwind(k)` (direct `k(...)` fails `E0338`). Abort-only `fn op(...) @ctl -> never` omits `k`.
 - Implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted via `@no(...)` or `std/eff` aliases (`Eff::Suspend`, `Eff::Managed`, `Eff::Unbounded`).
 
@@ -102,8 +102,8 @@ eff Emit {
 
 fn collect_two() -> new []int {
     let mut out: []int = []
-    with {
-        @ctl Emit::send = \v, k -> {
+    {
+        with @ctl Emit::send = \v, k -> {
             Array::push(mut out, v)
             if len(ref out) < 2 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }

@@ -34,10 +34,9 @@ fn step_fresh(work: fn() @Scheduler @Io::Console -> ()) @Io::Console -> new Step
             child,
             cont: k,
         })
-
-        work()
-        Step::Done
     }
+    work()
+    Step::Done
 }
 
 fn run_fifo(entry: fn() @Scheduler @Io::Console -> ()) @Io::Console -> () {
@@ -98,8 +97,8 @@ eff Yield<T> {
 fn main() @io -> () {
     with Io::with_host
     let mut out: []int = []
-    with {
-        @ctl Yield<int>::emit = \v, k -> {
+    {
+        with @ctl Yield<int>::emit = \v, k -> {
             Array::push(mut out, v)
             if len(ref out) < 3 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }
@@ -147,14 +146,14 @@ eff Inner {
 fn main() @io -> () {
     with Io::with_host
     let mut out: []int = []
-    with {
-        @ctl Outer::emit = \v, k -> {
+    {
+        with @ctl Outer::emit = \v, k -> {
             Array::push(mut out, v)
             Ctl::resume(k)
         }
         var step = 10
-        with {
-            @ctl Inner::ask = \k -> {
+        {
+            with @ctl Inner::ask = \k -> {
                 let cur = step
                 step += 10
                 Ctl::resume(k, cur)
@@ -178,8 +177,8 @@ fn main() @io -> () {
     with Io::with_host
     let read = \-> Tag::get()
     with Tag::get = \-> "outer"
-    let result = with {
-        Tag::get = \-> "inner:{Tag::get()}"
+    let result = {
+        with Tag::get = \-> "inner:{Tag::get()}"
         read()
     }
     Io::println(result)
@@ -228,8 +227,8 @@ fn main() @io -> () {
     }
 
     let mut abort_log: []str = []
-    with {
-        @ctl Abort::stop = \-> ()
+    {
+        with @ctl Abort::stop = \-> ()
         defer Array::push(mut abort_log, "a1")
         defer Array::push(mut abort_log, "a2")
         Abort::stop()
@@ -255,8 +254,8 @@ fn main() @io -> () {
     with Io::with_host
     let total = recur 0..100 as i..end, 0 as total {
         if i < end {
-            let step = with {
-                @ctl Tick::step = \v, k -> Ctl::resume(k, v)
+            let step = {
+                with @ctl Tick::step = \v, k -> Ctl::resume(k, v)
                 Tick::step(i)
             }
             recur((i + 1)..end, total + step)
@@ -291,11 +290,9 @@ fn unwind_step(step: Step) @Io::Console -> () {
 }
 
 fn start(work: fn() @Yield @Io::Console -> ()) @Io::Console -> new Step {
-    with {
-        @ctl Yield::pause = \k -> Step::Paused(k)
-        work()
-        Step::Done
-    }
+    with @ctl Yield::pause = \k -> Step::Paused(k)
+    work()
+    Step::Done
 }
 
 fn main() @io -> () {

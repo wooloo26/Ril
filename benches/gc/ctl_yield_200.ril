@@ -8,8 +8,8 @@ eff Yield {
 
 fn main() -> () {
     let mut out: []int = []
-    with {
-        @ctl Yield::emit = \v, k -> {
+    {
+        with @ctl Yield::emit = \v, k -> {
             Array::push(mut out, v)
             Ctl::resume(k)
         }

@@ -443,14 +443,12 @@ fn bad() @Yield -> () {
 use library/kiface
 eff Yield { fn step() @ctl -> () }
 fn bad() -> () {
-    with {
-        @ctl Yield::step = \k -> {
-            let t = Kiface::make_token(k)
-            let _ = t
-            ()
-        }
-        Yield::step()
+    with @ctl Yield::step = \k -> {
+        let t = Kiface::make_token(k)
+        let _ = t
+        ()
     }
+    Yield::step()
 }
 "#
             .to_vec(),

@@ -4,61 +4,51 @@
 -- @case ctl_op_requires_ctl_arm_prefix compile-fail E0623 stage=type
 eff Yield { fn emit(v: int) @ctl -> () }
 fn bad() -> () {
-    with {
-        Yield::emit = \_, k -> Ctl::resume(k)
-        -- ^ E0623
-        Yield::emit(1)
-    }
+    with Yield::emit = \_, k -> Ctl::resume(k)
+    --   ^ E0623
+    Yield::emit(1)
 }
 
 -- @case fn_op_forbids_ctl_arm_prefix compile-fail E0623 stage=type
 eff Clock { fn now() -> int }
 fn bad() -> int {
-    with {
-        @ctl Clock::now = \-> 1
-        -- ^ E0623
-        Clock::now()
-    }
+    with @ctl Clock::now = \-> 1
+    --        ^ E0623
+    Clock::now()
 }
 
 -- @case unconsumed_ctl_continuation_rejected compile-fail E0625
 eff Yield { fn emit() @ctl -> () }
 fn bad() -> () {
-    with {
-        @ctl Yield::emit = \k -> {
-        -- ^ E0625
-            let _ = k
-            ()
-        }
-        Yield::emit()
+    with @ctl Yield::emit = \k -> {
+    --                      ^ E0625
+        let _ = k
+        ()
     }
+    Yield::emit()
 }
 
 -- @case must_consume_across_unhandled_ctl_requires_armed_defer compile-fail E0625
 eff Yield { fn emit() @ctl -> () }
 eff Outer { fn ping() @ctl -> () }
 fn bad() @Outer -> () {
-    with {
-        @ctl Yield::emit = \k -> {
-            Outer::ping()
-            -- ^ E0625
-            Ctl::resume(k)
-        }
-        Yield::emit()
+    with @ctl Yield::emit = \k -> {
+        Outer::ping()
+        -- ^ E0625
+        Ctl::resume(k)
     }
+    Yield::emit()
 }
 
 -- @case must_consume_across_unhandled_ctl_with_armed_defer_passes compile-pass
 eff Yield { fn emit() @ctl -> () }
 eff Outer { fn ping() @ctl -> () }
 fn ok() @Outer -> () {
-    with {
-        @ctl Yield::emit = \k -> {
-            defer Ctl::unwind(k)
-            Outer::ping()
-        }
-        Yield::emit()
+    with @ctl Yield::emit = \k -> {
+        defer Ctl::unwind(k)
+        Outer::ping()
     }
+    Yield::emit()
 }
 
 -- @case defer_forbids_unhandled_ctl compile-fail E0616
@@ -85,57 +75,47 @@ fn bad() -> () {
 eff Log { fn emit() -> () }
 eff Yield { fn step() @ctl -> () }
 fn bad() -> () {
-    with {
-        @ctl Yield::step = \k -> {
-            with {
-                Log::emit = k
-                -- ^ E0301
-                Log::emit()
-            }
-        }
-        Yield::step()
+    with @ctl Yield::step = \k -> {
+        with Log::emit = k
+        --               ^ E0301
+        Log::emit()
     }
+    Yield::step()
 }
 
 -- @case ctl_continuation_forbids_projected_invocation compile-fail E0548
 eff Yield { fn emit() @ctl -> () }
 type Holder = .{ k: Ctl<fn() -> ()> }
 fn bad() -> () {
-    with {
-        @ctl Yield::emit = \k -> {
-            let h = Holder.{ k }
-            Ctl::resume(h.k)
-            -- ^ E0548
-        }
-        Yield::emit()
+    with @ctl Yield::emit = \k -> {
+        let h = Holder.{ k }
+        Ctl::resume(h.k)
+        -- ^ E0548
     }
+    Yield::emit()
 }
 
 -- @case ctl_continuation_forbids_double_invocation compile-fail E0549
 eff Yield { fn emit() @ctl -> () }
 fn bad() -> () {
-    with {
-        @ctl Yield::emit = \k -> {
-            Ctl::resume(k)
-            Ctl::resume(k)
-            -- ^ E0549
-        }
-        Yield::emit()
+    with @ctl Yield::emit = \k -> {
+        Ctl::resume(k)
+        Ctl::resume(k)
+        -- ^ E0549
     }
+    Yield::emit()
 }
 
 -- @case closure_forbids_capturing_must_consume compile-fail E0625
 eff Yield { fn emit() @ctl -> () }
 fn take(f: fn() &up -> ()) -> () { f() }
 fn bad() -> () {
-    with {
-        @ctl Yield::emit = \k -> {
-            let f: fn() &up -> () = \-> Ctl::resume(k)
-            -- ^ E0625
-            take(f)
-        }
-        Yield::emit()
+    with @ctl Yield::emit = \k -> {
+        let f: fn() &up -> () = \-> Ctl::resume(k)
+        -- ^ E0625
+        take(f)
     }
+    Yield::emit()
 }
 
 -- @case shared_writer_forbids_downgrade_across_unhandled_ctl compile-fail E0523

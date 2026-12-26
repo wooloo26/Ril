@@ -92,8 +92,8 @@ use std/testing::assert
             -- First-class Array::pop_front & ctl effect resumption
             let mut q = [41, 99]
             let head = Array::pop_front(mut q) ?? 0
-            let result = with {
-                @ctl Ask::value = \k -> Ctl::resume(k, head + 1)
+            let result = {
+                with @ctl Ask::value = \k -> Ctl::resume(k, head + 1)
                 Ask::value()
             }
             assert(result == 42 && q == [99])

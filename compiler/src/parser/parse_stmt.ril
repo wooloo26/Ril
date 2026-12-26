@@ -278,11 +278,6 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             "loop where clause only admits static invariants and local type declarations",
         ))
     }
-    let with_is_stmt = cur_t == "with" && !top &&
-        {
-            let after = State::skip_newlines_from(Parser::pos() + 1)
-            !State::is_token_kind_at(after, Kind::LeftBrace)
-        }
     let kind = match {
         cur_t == "fn" -> {
             if State::next_text() == "main" &&
@@ -393,14 +388,19 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             }
             StmtKind::Defer(body)
         }
-        with_is_stmt -> {
+        cur_t == "with" && !top -> {
             let _ = State::bump_span()
-            if Lookahead::is_handler_arm() {
-                StmtKind::With(parse_handler()?)
-            } else {
-                let expr = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
-                let params = parse_with_as_params()?
-                StmtKind::WithExpr(expr, params, expr)
+            let after = State::skip_newlines_from(Parser::pos())
+            match {
+                State::is_token_kind_at(after, Kind::LeftBrace) -> StmtKind::With(
+                    parse_with_group()?,
+                )
+                Lookahead::is_handler_arm() -> StmtKind::With([parse_handler()?])
+                _ -> {
+                    let expr = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
+                    let params = parse_with_as_params()?
+                    StmtKind::WithExpr(expr, params, expr)
+                }
             }
         }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
@@ -633,6 +633,29 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         ..Nodes::plain_storage()._,
     })
     Ok(StmtKind::Binding(Binding.{ storage, pattern: pat, ty, guards, value, fallback, is_meta }))
+}
+
+fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
+    State::skip_lines()
+    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    let _ = State::separators()
+    let mut handlers: []Handler = []
+    recur @diverge {
+        if !State::is_text("}}") {
+            if !Lookahead::is_handler_arm() {
+                return Err(State::unexpected("expected a handler arm in 'with {{ ... }}'"))
+            }
+            Array::push(mut handlers, parse_handler()?)
+            if State::separators() {
+                recur()
+            }
+        }
+    }
+    if len(ref handlers) == 0 {
+        return Err(State::unexpected("expected at least one handler arm in 'with {{ ... }}'"))
+    }
+    State::close_delim("}}")?
+    Ok(handlers)
 }
 
 pkg fn parse_handler() @Parser -> new !<Handler, Diagnostic> {

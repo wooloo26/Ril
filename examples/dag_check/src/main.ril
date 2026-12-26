@@ -33,34 +33,32 @@ fn extract_std_imports(text: str) -> new []str {
 }
 
 fn find_cycle(graph: [str: []str], names: []str) -> new ?str {
-    with {
-        @ctl Cycle::found = \edge -> Some(edge)
-        let mut visiting: Set<str> = Set::empty()
-        let mut visited: Set<str> = Set::empty()
-        recur in(let name, names) {
-            visit(name)
+    with @ctl Cycle::found = \edge -> Some(edge)
+    let mut visiting: Set<str> = Set::empty()
+    let mut visited: Set<str> = Set::empty()
+    recur in(let name, names) {
+        visit(name)
+    }
+    None
+where
+    -- lint: allow(may_abort, may_diverge) -- DFS guarded by visited/visiting sets over finite module graph
+    fn visit(node: str) @Cycle &up(mut visiting, mut visited) -> () {
+        if in(node, ref visited) {
+            return ()
         }
-        None
-    where
-        -- lint: allow(may_abort, may_diverge) -- DFS guarded by visited/visiting sets over finite module graph
-        fn visit(node: str) @Cycle &up(mut visiting, mut visited) -> () {
-            if in(node, ref visited) {
-                return ()
-            }
-            if in(node, ref visiting) {
-                Cycle::found(node)
-            }
-            Set::insert(mut visiting, node)
-            defer {
-                let _ = Set::remove(mut visiting, node)
-            }
-            if let Some(deps) = graph?[node] {
-                recur in(let dep, deps) {
-                    visit(dep)
-                }
-            }
-            Set::insert(mut visited, node)
+        if in(node, ref visiting) {
+            Cycle::found(node)
         }
+        Set::insert(mut visiting, node)
+        defer {
+            let _ = Set::remove(mut visiting, node)
+        }
+        if let Some(deps) = graph?[node] {
+            recur in(let dep, deps) {
+                visit(dep)
+            }
+        }
+        Set::insert(mut visited, node)
     }
 }
 

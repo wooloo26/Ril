@@ -213,10 +213,12 @@ impl Walk<'_> {
                 self.recurs = prev_recurs;
                 self.funcs = prev_funcs;
             }
-            StmtKind::With(handler) => {
-                self.resolve_handler_operation(&handler.operation);
+            StmtKind::With(handlers) => {
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                self.expr(handler.value);
+                for handler in handlers {
+                    self.resolve_handler_operation(&handler.operation);
+                    self.expr(handler.value);
+                }
                 self.fn_top_block = prev_top;
             }
             StmtKind::WithExpr { desugared, .. } => {
@@ -692,7 +694,7 @@ impl Walk<'_> {
                 && !entered_nested_ctl
                 && matches!(
                     &self.ast.stmt(item).value.kind,
-                    StmtKind::With(handler) if handler.is_ctl
+                    StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl)
                 )
             {
                 self.statement(item);

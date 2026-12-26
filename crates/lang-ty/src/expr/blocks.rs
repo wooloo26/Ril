@@ -10,6 +10,28 @@ use crate::{
 };
 
 impl Checker<'_> {
+    /// Returns the syntactic tail expression of a block only when no statement in the block
+    /// (`with @ctl` or `with handler_expr`) can intercept or replace the block's exit value.
+    pub(crate) fn block_tail_expr_if_direct(
+        ast: &syntax::Ast,
+        statements: &[syntax::StmtId],
+    ) -> Option<syntax::ExprId> {
+        let intercepts_exit = statements.iter().any(|&s| {
+            matches!(
+                &ast.stmt(s).value.kind,
+                StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl)
+            ) || matches!(&ast.stmt(s).value.kind, StmtKind::WithExpr { .. })
+        });
+        if intercepts_exit {
+            return None;
+        }
+        let &last = statements.last()?;
+        match ast.stmt(last).value.kind {
+            StmtKind::Expr(tail) => Some(tail),
+            _ => None,
+        }
+    }
+
     pub(super) fn check_ctl_block_tail(
         &mut self,
         env: &mut Env,
@@ -41,9 +63,10 @@ impl Checker<'_> {
                 }
                 break;
             }
-            if let StmtKind::With(handler) = &self.ast(env.ctx.file).stmt(item).value.kind {
-                if !handler.is_ctl {
-                    let handler = handler.as_ref().clone();
+            if let StmtKind::With(handlers) = &self.ast(env.ctx.file).stmt(item).value.kind {
+                let handlers = handlers.clone();
+                let has_ctl = handlers.iter().any(|h| h.is_ctl);
+                if !has_ctl {
                     if saved_pre_direct.is_none() {
                         saved_pre_direct = Some(std::mem::take(&mut env.flow.effects.effects_seen));
                     }
@@ -51,17 +74,23 @@ impl Checker<'_> {
                     let _ = self.statement(env, item, last);
                     handler_arm_effects.extend(std::mem::take(&mut env.flow.effects.effects_seen));
                     env.flow.effects.effects_seen = body_so_far;
-                    direct_handlers.push(handler);
+                    direct_handlers.extend(handlers);
                     if result != Ty::Never && last {
                         result = Ty::Unit;
                     }
                     continue;
+                }
+                for handler in &handlers {
+                    if !handler.is_ctl {
+                        self.check_handler_arm(env, handler, None, &[], (false, false));
+                    }
                 }
                 let pre_refinements = env.flow.refinements.clone();
                 let saved_effects = std::mem::take(&mut env.flow.effects.effects_seen);
                 let saved_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
                 let saved_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
                 let saved_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
+                let saved_recur = env.frame.recur_frame.take();
                 let rest = statements.get(idx + 1..).unwrap_or_default();
                 let body_res = self.check_ctl_block_tail(
                     env,
@@ -71,6 +100,7 @@ impl Checker<'_> {
                     tail_checked_inside,
                     ctl_arm_results,
                 );
+                env.frame.recur_frame = saved_recur;
                 if result != Ty::Never {
                     result = body_res;
                 }
@@ -81,7 +111,7 @@ impl Checker<'_> {
                 let body_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
                 let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
                 let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
-                let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
+                let handled = self.handled_effect_labels(env, &handlers);
                 let residual = self.subtract_handled_effects(body_effects, &handled);
                 env.flow.effects.effects_seen = saved_effects;
                 env.flow
@@ -93,15 +123,19 @@ impl Checker<'_> {
                 env.flow.effects.open_effects_seen = saved_open || body_open;
                 env.flow.effects.direct_open_effects_seen = saved_direct || body_direct;
                 let mut arm_env = env.clone();
-                arm_env.flow.refinements = pre_refinements;
-                if let Some(arm_res) = self.check_handler_arm(
-                    &mut arm_env,
-                    handler,
-                    expected,
-                    &residual,
-                    (body_open, body_direct),
-                ) {
-                    ctl_arm_results.push(arm_res);
+                for handler in &handlers {
+                    if handler.is_ctl {
+                        arm_env.flow.refinements = pre_refinements.clone();
+                        if let Some(arm_res) = self.check_handler_arm(
+                            &mut arm_env,
+                            handler,
+                            expected,
+                            &residual,
+                            (body_open, body_direct),
+                        ) {
+                            ctl_arm_results.push(arm_res);
+                        }
+                    }
                 }
                 env.merge_effects_from(&arm_env);
                 break;
@@ -267,7 +301,7 @@ impl Checker<'_> {
             .any(|&item| {
                 matches!(
                     &self.ast(env.ctx.file).stmt(item).value.kind,
-                    StmtKind::With(h) if h.is_ctl
+                    StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl)
                 )
             });
         let ctl_answer = if has_ctl_stmt {
@@ -298,9 +332,10 @@ impl Checker<'_> {
                 }
                 break;
             }
-            if let StmtKind::With(handler) = &self.ast(env.ctx.file).stmt(item).value.kind {
-                if !handler.is_ctl {
-                    let handler = handler.as_ref().clone();
+            if let StmtKind::With(handlers) = &self.ast(env.ctx.file).stmt(item).value.kind {
+                let handlers = handlers.clone();
+                let has_ctl = handlers.iter().any(|h| h.is_ctl);
+                if !has_ctl {
                     if saved_pre_direct.is_none() {
                         saved_pre_direct = Some(std::mem::take(&mut env.flow.effects.effects_seen));
                     }
@@ -308,17 +343,23 @@ impl Checker<'_> {
                     let _ = self.statement(env, item, last);
                     handler_arm_effects.extend(std::mem::take(&mut env.flow.effects.effects_seen));
                     env.flow.effects.effects_seen = body_so_far;
-                    direct_handlers.push(handler);
+                    direct_handlers.extend(handlers);
                     if result != Ty::Never && last {
                         result = Ty::Unit;
                     }
                     continue;
+                }
+                for handler in &handlers {
+                    if !handler.is_ctl {
+                        self.check_handler_arm(env, handler, None, &[], (false, false));
+                    }
                 }
                 let pre_refinements = env.flow.refinements.clone();
                 let saved_effects = std::mem::take(&mut env.flow.effects.effects_seen);
                 let saved_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
                 let saved_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
                 let saved_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
+                let saved_recur = env.frame.recur_frame.take();
                 let rest = statements.get(idx + 1..).unwrap_or_default();
                 let body_res = self.check_ctl_block_tail(
                     env,
@@ -328,6 +369,7 @@ impl Checker<'_> {
                     tail_checked_inside,
                     &mut ctl_arm_results,
                 );
+                env.frame.recur_frame = saved_recur;
                 if result != Ty::Never {
                     result = body_res;
                 }
@@ -338,7 +380,7 @@ impl Checker<'_> {
                 let body_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
                 let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
                 let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
-                let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
+                let handled = self.handled_effect_labels(env, &handlers);
                 let residual = self.subtract_handled_effects(body_effects, &handled);
                 env.flow.effects.effects_seen = saved_effects;
                 env.flow
@@ -350,15 +392,19 @@ impl Checker<'_> {
                 env.flow.effects.open_effects_seen = saved_open || body_open;
                 env.flow.effects.direct_open_effects_seen = saved_direct || body_direct;
                 let mut arm_env = Box::new(env.clone());
-                arm_env.flow.refinements = pre_refinements;
-                if let Some(arm_res) = self.check_handler_arm(
-                    &mut arm_env,
-                    handler,
-                    ctl_answer.as_ref(),
-                    &residual,
-                    (body_open, body_direct),
-                ) {
-                    ctl_arm_results.push(arm_res);
+                for handler in &handlers {
+                    if handler.is_ctl {
+                        arm_env.flow.refinements = pre_refinements.clone();
+                        if let Some(arm_res) = self.check_handler_arm(
+                            &mut arm_env,
+                            handler,
+                            ctl_answer.as_ref(),
+                            &residual,
+                            (body_open, body_direct),
+                        ) {
+                            ctl_arm_results.push(arm_res);
+                        }
+                    }
                 }
                 env.merge_effects_from(&arm_env);
                 break;
@@ -426,144 +472,6 @@ impl Checker<'_> {
                 && self.hir.type_where_owner(id).is_none()
         }) {
             self.error(Code::E0315, span, "block result exposes a local type");
-            Ty::Unknown
-        } else {
-            result
-        }
-    }
-
-    #[inline(never)]
-    pub(super) fn check_with(
-        &mut self,
-        env: &mut Env,
-        handlers: &[syntax::Handler],
-        statements: &[syntax::StmtId],
-        helpers: &[syntax::StmtId],
-        ctx: &mut ExprCheckCtx<'_>,
-    ) -> Ty {
-        let ExprCheckCtx {
-            expected,
-            span,
-            check_tail,
-            ref mut tail_checked_inside,
-        } = *ctx;
-        let has_ctl = handlers.iter().any(|h| h.is_ctl);
-        let answer_ty = if has_ctl {
-            Some(expected.cloned().unwrap_or_else(|| self.fresh()))
-        } else {
-            None
-        };
-        for &helper in helpers {
-            if !matches!(
-                &self.ast(env.ctx.file).stmt(helper).value.kind,
-                StmtKind::Function(_)
-            ) {
-                self.statement(env, helper, false);
-            }
-        }
-        let mut arm_results = Vec::new();
-        for handler in handlers {
-            if !handler.is_ctl {
-                self.check_handler_arm(env, handler, None, &[], (false, false));
-            }
-        }
-        let pre_body_refinements = env.flow.refinements.clone();
-        let saved_effects = std::mem::take(&mut env.flow.effects.effects_seen);
-        let saved_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
-        let saved_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
-        let saved_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
-        let saved_defers = env.frame.active_defers.len();
-        let saved_recur = if has_ctl {
-            env.frame.recur_frame.take()
-        } else {
-            None
-        };
-        let mut result = Ty::Unit;
-        for (index, &item) in statements.iter().enumerate() {
-            let last = index + 1 == statements.len();
-            let right = if last
-                && let StmtKind::Expr(expr) = self.ast(env.ctx.file).stmt(item).value.kind
-            {
-                if check_tail {
-                    env.flags.checking_fn_tail = true;
-                    *tail_checked_inside = true;
-                }
-                self.expr(env, expr, answer_ty.as_ref().or(expected))
-            } else {
-                self.statement(env, item, last)
-            };
-            if result != Ty::Never {
-                result = right;
-            }
-            if result == Ty::Never {
-                env.flow.refinements.dbm.unsat = true;
-            }
-        }
-        if result == Ty::Unit
-            && env.flow.refinements.dbm.unsat
-            && let Some(&last_stmt) = statements.last()
-            && matches!(
-                self.ast(env.ctx.file).stmt(last_stmt).value.kind,
-                StmtKind::Expr(e) if matches!(
-                    self.ast(env.ctx.file).expr(e).value,
-                    Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. }
-                )
-            )
-        {
-            result = Ty::Never;
-        }
-        env.frame.active_defers.truncate(saved_defers);
-        if has_ctl {
-            env.frame.recur_frame = saved_recur;
-        }
-        let body_effects = std::mem::take(&mut env.flow.effects.effects_seen);
-        let body_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
-        let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
-        let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
-        let handled = self.handled_effect_labels(env, handlers);
-        let residual = self.subtract_handled_effects(body_effects, &handled);
-        env.flow.effects.effects_seen = saved_effects;
-        env.flow
-            .effects
-            .effects_seen
-            .extend(residual.iter().cloned());
-        env.flow.effects.effect_vars_seen = saved_effect_vars;
-        env.flow.effects.effect_vars_seen.extend(body_effect_vars);
-        env.flow.effects.open_effects_seen = saved_open || body_open;
-        env.flow.effects.direct_open_effects_seen = saved_direct || body_direct;
-        if has_ctl {
-            let mut arm_env = Box::new(env.clone());
-            arm_env.flow.refinements = pre_body_refinements;
-            for handler in handlers {
-                if handler.is_ctl
-                    && let Some(arm_res) = self.check_handler_arm(
-                        &mut arm_env,
-                        handler,
-                        answer_ty.as_ref(),
-                        &residual,
-                        (body_open, body_direct),
-                    )
-                {
-                    arm_results.push(arm_res);
-                }
-            }
-            env.merge_effects_from(&arm_env);
-        }
-        for arm_res in arm_results {
-            result = self.join(env, span, result, arm_res);
-        }
-        for &helper in helpers {
-            if let StmtKind::Function(fun) = &self.ast(env.ctx.file).stmt(helper).value.kind {
-                self.function(env, fun);
-            }
-        }
-        if self.exposes_type(&result, |id| {
-            let def = self.hir.definition(id);
-            def.name.span.file == env.ctx.file
-                && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
-                && self.hir.type_where_owner(id).is_none()
-        }) {
-            self.error(Code::E0315, span, "with block result exposes a local type");
             Ty::Unknown
         } else {
             result

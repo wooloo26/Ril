@@ -61,11 +61,13 @@ fn direct_record_handler_constructors_compose_without_nesting() -> new !<(), str
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
     let mut cap = Io::capture(bytes"")
     let mut mem = Fs::memory_fs(initial)
-    let res = with {
-        Io::Console = mut cap
-        Env::Environment = Env::fake_env(["prog"], vars, "/virtual")
-        Time::Clock = Time::fake_clock(5000, 100)
-        Fs::FileSystem = mut mem
+    let res = {
+        with {
+            Io::Console = mut cap
+            Env::Environment = Env::fake_env(["prog"], vars, "/virtual")
+            Time::Clock = Time::fake_clock(5000, 100)
+            Fs::FileSystem = mut mem
+        }
         let banner = render_banner()
         let raw = Fs::read_bytes("/cfg/name.txt")?
         Fs::write_bytes("/cfg/out.txt", raw)?

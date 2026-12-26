@@ -1400,21 +1400,6 @@ impl Checker<'_> {
                         .iter()
                         .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
             }
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                handlers
-                    .iter()
-                    .all(|h| self.var_only_nonneg_literal_adds(env, h.value, target))
-                    && statements
-                        .iter()
-                        .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
-                    && helpers
-                        .iter()
-                        .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
-            }
             Expr::If {
                 condition, yes, no, ..
             } => {

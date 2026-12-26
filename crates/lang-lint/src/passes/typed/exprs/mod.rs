@@ -67,21 +67,6 @@ pub(in crate::passes::typed) fn walk_expr(
             walk_expr(ctx, env, *base, clean_flags);
             walk_expr(ctx, env, *body, clean_flags);
         }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            let has_ctl = handlers.iter().any(|h| h.is_ctl);
-            for h in handlers {
-                walk_expr(ctx, env, h.value, clean_flags);
-            }
-            super::control_flow::check_block_statements(ctx, env, statements, clean_flags, has_ctl);
-            let helper_flags = clean_flags.reset_fn();
-            for &h in helpers {
-                super::walk_stmt(ctx, env, h, helper_flags);
-            }
-        }
         Expr::Binary { op, left, right } => {
             let l_span = ast.expr(*left).span;
             let r_span = ast.expr(*right).span;

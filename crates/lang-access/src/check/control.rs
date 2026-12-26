@@ -329,146 +329,53 @@ impl Analyzer<'_> {
         )
     }
 
-    pub(super) fn check_with_access(
+    pub(super) fn check_escaping_ctl_captures(
         &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        id: ExprId,
-        exit: Option<ExitContext<'_>>,
-    ) -> Datum {
-        let ast = self.ast(ctx.file);
-        let node = ast.expr(id);
-        let span = node.span;
-        let Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } = &node.value
-        else {
-            return Datum::default();
+        ledger: &Ledger,
+        block_span: Span,
+        ctl_span: Option<Span>,
+    ) {
+        let Some(ctl_start) = ctl_span else {
+            return;
         };
-        let mut local_ctx = ctx.clone();
-        local_ctx.scope = span;
-        for &helper in helpers {
-            if let StmtKind::Effect { name, .. } = &ast.stmt(helper).value.kind
-                && let Some(effect) = self.definition(name.span)
-            {
-                local_ctx
-                    .local_effects
-                    .insert(self.program.hir.effect_label(effect));
-            }
+        if !Self::ty_contains_ctl(self.program, self.ty(block_span)) {
+            return;
         }
-        let start_returns = local_ctx.return_values.len();
-        let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
-        let prior_holds = ledger.holds.len();
-        let prior_defers = local_ctx.defers.len();
-        let tail_prior_slots = exit.map_or(&prior, |ex| ex.prior_slots);
-        let tail_prior_holds = exit.map_or(prior_holds, |ex| ex.prior_holds);
-        let tail_prior_defers = exit.map_or(prior_defers, |ex| ex.prior_defers);
-        let tail_exiting_fn = exit.is_some_and(|ex| ex.exiting_function);
-        let has_ctl = handlers.iter().any(|h| h.is_ctl);
-        self.handlers(&mut local_ctx, ledger, handlers);
-        if has_ctl {
-            local_ctx.ctl_boundary = Some(span);
-        }
-        let mut result = Datum::default();
-        for (i, &item) in statements.iter().enumerate() {
-            let is_tail = i + 1 == statements.len();
-            let tail_exit = ExitContext {
-                prior_slots: tail_prior_slots,
-                prior_holds: tail_prior_holds,
-                prior_defers: tail_prior_defers,
-                exiting_function: tail_exiting_fn,
-            };
-            if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
-                result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, tail_exit);
-                if self.ty(ast.expr(desugared).span) == &Ty::Never {
-                    local_ctx.reachable = false;
-                }
-                break;
-            }
-            if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
-                result = self.eval_exit_expr(&mut local_ctx, ledger, tail_expr, tail_exit);
-                if self.ty(ast.expr(tail_expr).span) == &Ty::Never {
-                    local_ctx.reachable = false;
-                }
-            } else {
-                result = self.statement(&mut local_ctx, ledger, item, is_tail);
-                if let StmtKind::Expr(expr) = ast.stmt(item).value.kind
-                    && self.ty(ast.expr(expr).span) == &Ty::Never
-                {
-                    local_ctx.reachable = false;
+        let tail_span = Span::new(block_span.file, ctl_start.end, block_span.end);
+        let outer_refs: Vec<(Span, Span)> = self
+            .program
+            .hir
+            .references_within(tail_span)
+            .filter_map(|(ref_span, def_id)| {
+                let def = self.program.hir.definition(def_id);
+                (def.kind == DefinitionKind::Local
+                    && (def.name.span.start < ctl_start.end || def.name.span.end > block_span.end))
+                    .then_some((ref_span, def.name.span))
+            })
+            .collect();
+        for (ref_span, decl) in outer_refs {
+            if let Some(slot) = ledger.slots.get(&decl) {
+                if slot.variable {
+                    self.error(
+                        Code::E0528,
+                        ref_span,
+                        "escaping ctl continuation cannot capture a reassignable var slot",
+                    );
+                } else if slot.mode == Mode::Ref {
+                    self.error(
+                        Code::E0604,
+                        ref_span,
+                        "escaping ctl continuation cannot capture a ref binding",
+                    );
+                } else if slot.mode == Mode::Mut && !ledger.has_direct_revocation(decl) {
+                    self.error(
+                        Code::E0528,
+                        ref_span,
+                        "escaping ctl continuation cannot capture an unshared mut binding",
+                    );
                 }
             }
         }
-        for &helper in helpers {
-            self.statement(&mut local_ctx, ledger, helper, false);
-        }
-        if local_ctx.reachable && !ledger.no_continuation {
-            self.run_defers_with_escaping(&mut local_ctx, ledger, prior_defers, &[&result]);
-            ledger.holds.truncate(prior_holds);
-            self.try_promote_exit_new(&local_ctx, ledger, &mut result, &prior, prior_holds, false);
-        } else if local_ctx.defers.len() > prior_defers {
-            let unchecked = local_ctx
-                .defers
-                .get(prior_defers..)
-                .unwrap_or_default()
-                .iter()
-                .any(|d| !self.checked_defers.contains(&d.span));
-            if unchecked {
-                let mut unwind_ledger = ledger.clone();
-                self.run_defers(&mut local_ctx, &mut unwind_ledger, prior_defers);
-            }
-        }
-        local_ctx.defers.truncate(prior_defers);
-        if has_ctl && Self::ty_contains_ctl(self.program, self.ty(span)) {
-            let outer_refs: Vec<(Span, Span)> = self
-                .program
-                .hir
-                .references_within(span)
-                .filter_map(|(ref_span, def_id)| {
-                    let def = self.program.hir.definition(def_id);
-                    (def.kind == DefinitionKind::Local
-                        && (def.name.span.start < span.start || def.name.span.end > span.end))
-                        .then_some((ref_span, def.name.span))
-                })
-                .collect();
-            for (ref_span, decl) in outer_refs {
-                if let Some(slot) = ledger.slots.get(&decl) {
-                    if slot.variable {
-                        self.error(
-                            Code::E0528,
-                            ref_span,
-                            "escaping ctl continuation cannot capture a reassignable var slot",
-                        );
-                    } else if slot.mode == Mode::Ref {
-                        self.error(
-                            Code::E0604,
-                            ref_span,
-                            "escaping ctl continuation cannot capture a ref binding",
-                        );
-                    } else if slot.mode == Mode::Mut && !ledger.has_direct_revocation(decl) {
-                        self.error(
-                            Code::E0528,
-                            ref_span,
-                            "escaping ctl continuation cannot capture an unshared mut binding",
-                        );
-                    }
-                }
-            }
-        }
-        if result.origins().any(|origin| {
-            origin
-                .draft
-                .is_some_and(|id| span.start <= id.start && id.end <= span.end)
-        }) {
-            self.error(Code::E0607, span, "draft escapes its block");
-        }
-        ledger.slots.retain(|id, _| prior.contains(id));
-        ledger.holds.truncate(prior_holds);
-        ctx.return_values
-            .extend(local_ctx.return_values.into_iter().skip(start_returns));
-        result
     }
 
     #[inline(never)]

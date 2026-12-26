@@ -202,8 +202,8 @@ fn main() @io -> () {
     let acc = recur 0..100 as i..end, 0 as acc {
         if i < end {
             var cleaned = 0
-            let v = with {
-                @ctl Stop::halt = \n -> n
+            let v = {
+                with @ctl Stop::halt = \n -> n
                 defer { cleaned += 1 }
                 Stop::halt(i)
             }
@@ -327,8 +327,8 @@ fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
 
 fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
     let updated = derive(base, d) {
-        d.val = with {
-            @ctl Stop::halt = \v -> v
+        d.val = {
+            with @ctl Stop::halt = \v -> v
             Range::each(0, 50, \i -> {
                 if i == 17 {
                     Stop::halt(i * 10)
@@ -340,8 +340,8 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
     let aborted = Panic::recover(\-> {
         derive(base, d) {
             d.val = 999
-            let hit = with {
-                @ctl Stop::halt = \v -> v
+            let hit = {
+                with @ctl Stop::halt = \v -> v
                 Range::each(0, 50, \i -> {
                     if i == 17 {
                         Stop::halt(i * 10)
@@ -487,9 +487,9 @@ fn run_direct(n: int |> Nat) -> int {
             state.acc += a + b + c
             state.acc
         }
-        let s = sum_down(n)
-        Counter::add3(1, 2, s)
     }
+    let s = sum_down(n)
+    Counter::add3(1, 2, s)
 }
 
 type CounterHandle = .{
@@ -593,15 +593,15 @@ fn run_multi_env(n: int |> Nat, k: int) -> int {
         Counter::add = ^mut \d -> { st.acc += d }
         Counter::add3 = \a, b, c -> a + b + c
         Scale::factor = \-> sc.mult
-        scaled_sum(n)
     }
+    scaled_sum(n)
 }
 
 fn run_shadowing() -> int {
     with Scale::factor = \-> 10
     let a = Scale::factor()
-    let b = with {
-        Scale::factor = \-> 3
+    let b = {
+        with Scale::factor = \-> 3
         Scale::factor()
     }
     let c = Scale::factor()

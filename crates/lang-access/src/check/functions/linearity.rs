@@ -234,7 +234,7 @@ impl GenericLinearityWalker<'_> {
                 merge_read_sum(&mut reads, self.walk_expr(*left));
                 merge_read_sum(&mut reads, self.walk_expr(*right));
             }
-            Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+            Expr::Block { statements, .. } => {
                 for (i, &stmt_id) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
                     match &self.ast.stmt(stmt_id).value.kind {

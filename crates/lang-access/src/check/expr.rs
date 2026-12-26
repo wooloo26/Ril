@@ -70,9 +70,9 @@ impl Analyzer<'_> {
                     self.bind(ctx, ledger, *pattern, storage, value, site);
                 }
             }
-            StmtKind::With(handler) => {
-                self.handlers(ctx, ledger, std::slice::from_ref(handler));
-                if handler.is_ctl {
+            StmtKind::With(handlers) => {
+                self.handlers(ctx, ledger, handlers);
+                if handlers.iter().any(|h| h.is_ctl) {
                     ctx.ctl_boundary = Some(node.span);
                 }
             }
@@ -359,7 +359,6 @@ impl Analyzer<'_> {
             Expr::Derive {
                 base, draft, body, ..
             } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),
-            Expr::With { .. } => self.check_with_access(ctx, ledger, id, None),
             Expr::If { .. } => self.check_if_access(ctx, ledger, id, None),
             Expr::RecurLoop {
                 inits, body, exit, ..
@@ -1172,6 +1171,7 @@ impl Analyzer<'_> {
         let prior_holds = ledger.holds.len();
         let prior_defers = local_ctx.defers.len();
         let mut result = Datum::default();
+        let mut first_ctl_span: Option<Span> = None;
         for (i, &item) in statements.iter().enumerate() {
             let is_tail = i + 1 == statements.len();
             let block_exit = ExitContext {
@@ -1180,6 +1180,14 @@ impl Analyzer<'_> {
                 prior_defers,
                 exiting_function: false,
             };
+            if first_ctl_span.is_none()
+                && matches!(
+                    &ast.stmt(item).value.kind,
+                    StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl)
+                )
+            {
+                first_ctl_span = Some(ast.stmt(item).span);
+            }
             if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
                 result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, block_exit);
                 if self.ty(ast.expr(desugared).span) == &Ty::Never {
@@ -1221,6 +1229,7 @@ impl Analyzer<'_> {
             }
         }
         local_ctx.defers.truncate(prior_defers);
+        self.check_escaping_ctl_captures(ledger, span, first_ctl_span);
         if result.origins().any(|origin| {
             origin
                 .draft

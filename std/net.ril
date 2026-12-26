@@ -473,8 +473,8 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
                 Err(code) -> Err(decode_err(code))
             }
         }
-        action()
     }
+    action()
 }
 
 -- Runs `action` with the OS host UDP stack (`@io`).
@@ -516,8 +516,8 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
                 Err(code) -> Err(decode_err(code))
             }
         }
-        action()
     }
+    action()
 }
 
 -- Runs `action` with the OS host Unix domain socket stack (`@io`).
@@ -574,8 +574,8 @@ pub fn with_unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> i
             let UnixListener::(id) = listener
             unix_listener_close_raw(id)
         }
-        action()
     }
+    action()
 }
 
 -- Runs `action` with the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
@@ -1015,6 +1015,6 @@ pub fn with_sim<T, @E>(
             }
             let _ = Map::remove(mut s.unix_accept_queues, id)
         }
-        action()
     }
+    action()
 }

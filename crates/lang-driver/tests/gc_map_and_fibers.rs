@@ -85,8 +85,8 @@ use std/testing::assert
             let mut out: []int = []
             recur 0..120 as i..end {
                 if i < end {
-                    let v = with {
-                        @ctl Yield::emit = \n, k -> {
+                    let v = {
+                        with @ctl Yield::emit = \n, k -> {
                             Array::push(mut out, n)
                             Ctl::resume(k)
                         }

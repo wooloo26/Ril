@@ -393,18 +393,6 @@ impl Analyzer<'_> {
                 Expr::Block { statements, .. } => statements
                     .iter()
                     .any(|&s| stmt_has_transfer_or_recur(ast, s)),
-                Expr::With {
-                    handlers,
-                    statements,
-                    ..
-                } => {
-                    handlers
-                        .iter()
-                        .any(|h| expr_has_transfer_or_recur(ast, h.value))
-                        || statements
-                            .iter()
-                            .any(|&s| stmt_has_transfer_or_recur(ast, s))
-                }
                 Expr::If {
                     condition, yes, no, ..
                 } => {
@@ -534,7 +522,9 @@ impl Analyzer<'_> {
             match &ast.stmt(id).value.kind {
                 StmtKind::Defer(_) => true,
                 StmtKind::Expr(e) => expr_has_transfer_or_recur(ast, *e),
-                StmtKind::With(handler) => expr_has_transfer_or_recur(ast, handler.value),
+                StmtKind::With(handlers) => handlers
+                    .iter()
+                    .any(|h| expr_has_transfer_or_recur(ast, h.value)),
                 StmtKind::WithExpr { desugared, .. } => expr_has_transfer_or_recur(ast, *desugared),
                 StmtKind::Binding(binding) => {
                     binding

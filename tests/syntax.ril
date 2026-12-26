@@ -329,7 +329,34 @@ fn bad() -> () {
     with {
         @foo E::op = \-> ()
         -- ^ E0120
-        ()
+    }
+    ()
+}
+
+-- @case with_in_expr_position_rejected_e0120 compile-fail E0120 stage=parse
+eff E { fn op() -> int }
+fn bad() -> int {
+    let x = with {
+    --      ^ E0120
+        E::op = \-> 1
+    }
+    x
+}
+
+-- @case with_group_empty_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    with {}
+    --    ^ E0120
+    ()
+}
+
+-- @case with_group_non_arm_statement_rejected_e0120 compile-fail E0120 stage=parse
+eff E { fn op() -> int }
+fn bad() -> int {
+    with {
+        E::op = \-> 1
+        E::op()
+        -- ^ E0120
     }
 }
 

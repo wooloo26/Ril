@@ -30,8 +30,8 @@ fn run_parse(
         DeclContext::Module
     }
     let mut handle = State::new_parser(source, tokens, kind, recover)
-    let parsed_items = with {
-        Parser = mut handle
+    let parsed_items = {
+        with Parser = mut handle
         match ParseStmt::parse_sequence(None, context) {
             Ok(items) -> Some(items)
             Err(diag) -> {

@@ -1,6 +1,6 @@
 use lang_hir::Intrinsic;
 use lang_source::span::FileId;
-use lang_syntax::syntax::{Expr, ExprId, StmtKind};
+use lang_syntax::syntax::{Expr, ExprId};
 use num_traits::ToPrimitive;
 
 use crate::{
@@ -545,9 +545,7 @@ impl Checker<'_> {
                 FloatFacts::default()
             }
             Expr::Block { statements, .. } => {
-                if let Some(&last) = statements.last()
-                    && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
-                {
+                if let Some(tail) = Self::block_tail_expr_if_direct(ast, statements) {
                     self.eval_f64_facts(dctx, dbm, tail)
                 } else {
                     FloatFacts::default()

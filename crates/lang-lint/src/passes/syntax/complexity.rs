@@ -113,7 +113,7 @@ pub(super) fn check_deep_nesting_expr(
             check_deep_nesting_expr(ctx, ast, *base, depth, stack);
             check_deep_nesting_expr(ctx, ast, *body, depth, stack);
         }
-        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+        Expr::Block { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
                     StmtKind::Binding(binding) => {
@@ -127,7 +127,11 @@ pub(super) fn check_deep_nesting_expr(
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {
                         check_deep_nesting_expr(ctx, ast, *e, depth, stack);
                     }
-                    StmtKind::With(h) => check_deep_nesting_expr(ctx, ast, h.value, depth, stack),
+                    StmtKind::With(handlers) => {
+                        for h in handlers {
+                            check_deep_nesting_expr(ctx, ast, h.value, depth, stack);
+                        }
+                    }
                     StmtKind::WithExpr { expr, .. } => {
                         check_deep_nesting_expr(ctx, ast, *expr, depth, stack);
                     }
@@ -245,7 +249,7 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
         Expr::Derive { base, body, .. } => {
             peak_nesting_depth(ast, *base, current).max(peak_nesting_depth(ast, *body, current))
         }
-        Expr::Block { statements, .. } | Expr::With { statements, .. } => statements
+        Expr::Block { statements, .. } => statements
             .iter()
             .map(|&s| match &ast.stmt(s).value.kind {
                 StmtKind::Binding(binding) => {
@@ -458,7 +462,7 @@ fn collect_cognitive(
             collect_cognitive(ast, src, *base, nesting, total, hotspots);
             collect_cognitive(ast, src, *body, nesting, total, hotspots);
         }
-        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+        Expr::Block { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
                     StmtKind::Binding(binding) => {

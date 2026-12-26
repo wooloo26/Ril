@@ -161,8 +161,8 @@ fn parses_with_expression_desugaring_and_block_handlers() -> () {
         "    with {{",
         "        Ops = .{{ op: \\x -> x }}",
         "        @ctl Eff::ask = \\_, k -> Ctl::resume(k, 42)",
-        "        1",
         "    }}",
+        "    1",
         "}}",
         "",
     ])
@@ -458,8 +458,8 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
         "    with @ctl E::ctl = \\k -> Ctl::resume(k)",
         "    with {{",
         "        @ctl E::other = \\k -> Ctl::resume(k)",
-        "        42",
         "    }}",
+        "    42",
         "}}",
         "",
     ])
@@ -481,7 +481,7 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
     Testing::eq(
         parse_err_code(
             51,
-            "fn f() -> () {{ with {{ @foo E::op = \\-> (); () }} }}\n",
+            "fn f() -> () {{ with {{ @foo E::op = \\-> () }}; () }}\n",
             FileKind::Module,
         ),
         Code::E0120,

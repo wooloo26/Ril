@@ -61,8 +61,8 @@ fn read() -> int {
         Clock::now = \-> 2
         Clock::now = \-> 4
         -- ^ E0622
-        Clock::now()
     }
+    Clock::now()
 }
 
 -- @case use_is_import_only compile-fail E0208 stage=parse
@@ -178,8 +178,8 @@ fn invalid() -> int {
         Base::operation = \-> 1
         Larger::operation = \-> 2
         -- ^ E0622
-        Larger::operation()
     }
+    Larger::operation()
 }
 
 -- @case effect_spreads_cannot_cycle compile-fail E0313 stage=hir
@@ -439,42 +439,36 @@ fn work() -> () {
 -- @case defer_single_linear_ctl_auto_disarm_compile_pass compile-pass
 eff Yield { fn step() @ctl -> () }
 fn work() -> () {
-    with {
-        @ctl Yield::step = \k -> {
-            defer Ctl::unwind(k)
-            Ctl::unwind(k)
-        }
-        Yield::step()
+    with @ctl Yield::step = \k -> {
+        defer Ctl::unwind(k)
+        Ctl::unwind(k)
     }
+    Yield::step()
 }
 
 -- @case defer_cannot_consume_linear_ctl_before_cleanup compile-fail E0549
 eff Yield { fn step() @ctl -> () }
 fn work(mut log: []int) -> () {
-    with {
-        @ctl Yield::step = \k -> {
-            defer {
-                Array::push(mut log, 1)
-                Ctl::unwind(k)
-                -- ^ E0549
-            }
+    with @ctl Yield::step = \k -> {
+        defer {
+            Array::push(mut log, 1)
             Ctl::unwind(k)
+            -- ^ E0549
         }
-        Yield::step()
+        Ctl::unwind(k)
     }
+    Yield::step()
 }
 
 -- @case defer_lifo_order_rejects_use_after_linear_unwind compile-fail E0549
 eff Yield { fn step() @ctl -> () }
 fn work() -> () {
-    with {
-        @ctl Yield::step = \k -> {
-            defer Ctl::resume(k)
-            -- ^ E0549
-            defer Ctl::unwind(k)
-        }
-        Yield::step()
+    with @ctl Yield::step = \k -> {
+        defer Ctl::resume(k)
+        -- ^ E0549
+        defer Ctl::unwind(k)
     }
+    Yield::step()
 }
 
 -- @case defer_mutation_requires_writable_binding compile-fail E0520
@@ -1486,13 +1480,11 @@ eff Clock { fn now() -> int }
 eff Yield { fn emit() @ctl -> () }
 type PureStep { Done; Paused(Ctl<fn() -> new PureStep>) }
 fn bad() @Clock -> new PureStep {
-    with {
-        @ctl Yield::emit = \k -> PureStep::Paused(k)
-        --                                        ^ E0534
-        let _ = Clock::now()
-        Yield::emit()
-        PureStep::Done
-    }
+    with @ctl Yield::emit = \k -> PureStep::Paused(k)
+    --                                             ^ E0534
+    let _ = Clock::now()
+    Yield::emit()
+    PureStep::Done
 }
 
 -- @case open_effect_on_named_fn_outer_arrow_is_e0547 compile-fail E0547
@@ -1918,8 +1910,8 @@ fn run_store() -> int {
             }
         }
         Store::fetch = \tbl, key -> tbl[key]
-        use_store(mut m, "k")
     }
+    use_store(mut m, "k")
 }
 
 -- @case where_exit_proof_unit_and_typed_and_pipe_compile_pass compile-pass
@@ -1980,14 +1972,12 @@ fn use_kv(mut m: [str: int], k: str) @KvStore -> int {
 }
 fn run_kv() -> int {
     let mut m: [str: int] = [:]
-    with {
-        KvStore::ensure = \mut tbl, key -> {
-            if !in(key, tbl) {
-                tbl[key] = 9
-            }
+    with KvStore::ensure = \mut tbl, key -> {
+        if !in(key, tbl) {
+            tbl[key] = 9
         }
-        use_kv(mut m, "x")
     }
+    use_kv(mut m, "x")
 }
 
 -- @case where_exit_proof_on_callable_return_and_where_helpers_compile_pass compile-pass
@@ -2434,14 +2424,12 @@ eff Stop {
 
 fn bad_ctl(n: int) -> int {
     recur n as k {
-        with {
-            @ctl Stop::stop = \_ -> 0
-            if k <= 0 {
-                0
-            } else {
-                recur(k - 1)
-                -- ^ E0707
-            }
+        with @ctl Stop::stop = \_ -> 0
+        if k <= 0 {
+            0
+        } else {
+            recur(k - 1)
+            -- ^ E0707
         }
     }
 }
@@ -4015,8 +4003,8 @@ fn bad() -> int {
         Both = .{ a: \-> 1, b: \-> 2 }
         Alpha::a = \-> 3
         -- ^ E0622
-        Alpha::a() + Beta::b()
     }
+    Alpha::a() + Beta::b()
 }
 
 -- @case whole_effect_record_ref_rejects_writable_up_op compile-fail E0520

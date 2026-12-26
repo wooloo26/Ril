@@ -156,8 +156,8 @@ fn main() @io -> () {
 
         -- 6. One-shot `ctl` effect + `Ctl::unwind`
         var sum = 0
-        let _ = with {
-            @ctl Yield::yield_val = \v, k -> {
+        let _ = {
+            with @ctl Yield::yield_val = \v, k -> {
                 sum = sum + v
                 if v < 3 {
                     Ctl::resume(k, v * 10)

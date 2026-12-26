@@ -198,11 +198,6 @@ fn walk_expr_for_nested_decls(
         Expr::Block {
             statements,
             helpers,
-        }
-        | Expr::With {
-            statements,
-            helpers,
-            ..
         } => {
             for &s in statements.iter().chain(helpers) {
                 match &ast.stmt(s).value.kind {
@@ -222,8 +217,16 @@ fn walk_expr_for_nested_decls(
                             walk_expr_for_nested_decls(ctx, env, *f, inherited_tag, ctl_handlers);
                         }
                     }
-                    StmtKind::With(h) => {
-                        walk_expr_for_nested_decls(ctx, env, h.value, inherited_tag, ctl_handlers);
+                    StmtKind::With(handlers) => {
+                        for h in handlers {
+                            walk_expr_for_nested_decls(
+                                ctx,
+                                env,
+                                h.value,
+                                inherited_tag,
+                                ctl_handlers,
+                            );
+                        }
                     }
                     StmtKind::WithExpr { expr, .. } => {
                         walk_expr_for_nested_decls(ctx, env, *expr, inherited_tag, ctl_handlers);
@@ -784,7 +787,7 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
             count_computation_nodes(ast, *base, has_recur, branches);
             count_computation_nodes(ast, *body, has_recur, branches);
         }
-        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+        Expr::Block { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {
@@ -798,7 +801,11 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
                             count_computation_nodes(ast, f, has_recur, branches);
                         }
                     }
-                    StmtKind::With(h) => count_computation_nodes(ast, h.value, has_recur, branches),
+                    StmtKind::With(handlers) => {
+                        for h in handlers {
+                            count_computation_nodes(ast, h.value, has_recur, branches);
+                        }
+                    }
                     StmtKind::WithExpr { expr, .. } => {
                         count_computation_nodes(ast, *expr, has_recur, branches);
                     }
@@ -837,13 +844,15 @@ fn collect_ctl_handlers_stmt(
                 collect_ctl_handlers_stmt(typed, ast, item, out);
             }
         }
-        StmtKind::With(h) => {
-            if h.is_ctl
-                && let Some(Resolution::Definition(op_id)) = typed.hir.resolve(h.operation.span)
-            {
-                out.entry(op_id).or_default().push(h.value);
+        StmtKind::With(handlers) => {
+            for h in handlers {
+                if h.is_ctl
+                    && let Some(Resolution::Definition(op_id)) = typed.hir.resolve(h.operation.span)
+                {
+                    out.entry(op_id).or_default().push(h.value);
+                }
+                collect_ctl_handlers_expr(typed, ast, h.value, out);
             }
-            collect_ctl_handlers_expr(typed, ast, h.value, out);
         }
         StmtKind::WithExpr { expr, .. } => collect_ctl_handlers_expr(typed, ast, *expr, out),
         StmtKind::Binding(binding) => {
@@ -869,23 +878,6 @@ fn collect_ctl_handlers_expr(
         Expr::Derive { base, body, .. } => {
             collect_ctl_handlers_expr(typed, ast, *base, out);
             collect_ctl_handlers_expr(typed, ast, *body, out);
-        }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            for h in handlers {
-                if h.is_ctl
-                    && let Some(Resolution::Definition(op_id)) = typed.hir.resolve(h.operation.span)
-                {
-                    out.entry(op_id).or_default().push(h.value);
-                }
-                collect_ctl_handlers_expr(typed, ast, h.value, out);
-            }
-            for &s in statements.iter().chain(helpers) {
-                collect_ctl_handlers_stmt(typed, ast, s, out);
-            }
         }
         Expr::Block {
             statements,

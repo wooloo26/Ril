@@ -594,11 +594,11 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
         "",
         "fn demo() -> () {{",
-        "    with @ctl E::b = \\k -> Ctl::resume(k)",
         "    with {{",
+        "        @ctl E::b = \\k -> Ctl::resume(k)",
         "        @ctl E::a = \\k -> Ctl::resume(k)",
-        "        E::a()",
         "    }}",
+        "    E::a()",
         "}}",
     ])
     let expected = lines([
@@ -608,11 +608,11 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
         "",
         "fn demo() -> () {{",
-        "    with @ctl E::b = \\k -> Ctl::resume(k)",
         "    with {{",
+        "        @ctl E::b = \\k -> Ctl::resume(k)",
         "        @ctl E::a = \\k -> Ctl::resume(k)",
-        "        E::a()",
         "    }}",
+        "    E::a()",
         "}}",
     ])
     Testing::eq(fmt_idempotent(raw), expected)

@@ -665,8 +665,10 @@ fn walk_stmt(
         StmtKind::Defer(e) => {
             walk_expr(ctx, env, *e, referenced_defs, outer_live);
         }
-        StmtKind::With(h) => {
-            walk_expr(ctx, env, h.value, referenced_defs, outer_live);
+        StmtKind::With(handlers) => {
+            for h in handlers {
+                walk_expr(ctx, env, h.value, referenced_defs, outer_live);
+            }
         }
         StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
             Expr::Call { callee, args } => {
@@ -898,23 +900,6 @@ fn walk_expr(
                 local_live.insert(draft.value.clone(), draft.span);
             }
             walk_expr(ctx, env, *body, referenced_defs, &local_live);
-        }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            for h in handlers {
-                walk_expr(ctx, env, h.value, referenced_defs, outer_live);
-            }
-            check_redundant_with_shadow(ctx, file_id, ast, statements);
-            let mut local_live = outer_live.clone();
-            for &s in statements {
-                walk_stmt(ctx, env, s, false, false, referenced_defs, &mut local_live);
-            }
-            for &h in helpers {
-                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut local_live);
-            }
         }
         Expr::If {
             condition, yes, no, ..
@@ -1245,7 +1230,9 @@ fn check_redundant_with_shadow(
         };
         let s1 = ast.stmt(first);
         let s2 = ast.stmt(second);
-        if let (StmtKind::With(h1), StmtKind::With(h2)) = (&s1.value.kind, &s2.value.kind) {
+        if let (StmtKind::With(hs1), StmtKind::With(hs2)) = (&s1.value.kind, &s2.value.kind)
+            && let ([h1], [h2]) = (hs1.as_slice(), hs2.as_slice())
+        {
             let op1: Vec<&str> = h1
                 .operation
                 .segments

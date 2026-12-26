@@ -210,7 +210,13 @@ impl Parser<'_> {
                 }
             }
             "match" => self.match_expr(false)?,
-            "with" => self.with_expr()?,
+            "with" => {
+                return Err(self.error(
+                    Code::E0120,
+                    start,
+                    "'with' is only valid as a statement inside a block; wrap in '{ with ...; expr }'",
+                ));
+            }
             "return" => {
                 self.bump();
                 let value = if !matches!(self.current().kind, Kind::Newline | Kind::Eof)

@@ -375,7 +375,12 @@ impl<'a> TirLowerer<'a> {
                     disarm_target,
                 }
             }
-            StmtKind::With(handler) => TirStmt::With(self.lower_handler(file, handler)),
+            StmtKind::With(handlers) => TirStmt::With(
+                handlers
+                    .iter()
+                    .map(|h| self.lower_handler(file, h))
+                    .collect(),
+            ),
             StmtKind::WithExpr { desugared, .. } => {
                 TirStmt::Expr(self.lower_expr(file, *desugared))
             }
@@ -528,17 +533,6 @@ impl<'a> TirLowerer<'a> {
                     .then(|| self.typed.hir.def_by_name_span(draft.span))
                     .flatten(),
                 body: self.lower_expr(file, *body),
-            },
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => TirExpr::With {
-                handlers: handlers
-                    .iter()
-                    .map(|h| self.lower_handler(file, h))
-                    .collect(),
-                stmts: self.lower_stmt_list(file, statements, Some(span)),
             },
             Expr::Unary { op, value } => {
                 let inner = self.lower_expr(file, *value);

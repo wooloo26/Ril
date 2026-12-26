@@ -23,8 +23,8 @@ fn extracts_audited_modules_and_verifies_imports() -> () {
     eq(in("Audit", mods), true)
 
     let files_ok: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
-    let res_ok = with {
-        Fs::FileSystem = Fs::memory_fs(files_ok)
+    let res_ok = {
+        with Fs::FileSystem = Fs::memory_fs(files_ok)
         Audit::verify_imports(output, "/formal")
     }
     let () = ok(res_ok)
@@ -33,8 +33,8 @@ fn extracts_audited_modules_and_verifies_imports() -> () {
         "/formal/AccessModel/Core.lean": bytes"def x := 0",
         "/formal/AccessModel/Orphan.lean": bytes"def y := 1",
     ]
-    let res_bad = with {
-        Fs::FileSystem = Fs::memory_fs(files_missing)
+    let res_bad = {
+        with Fs::FileSystem = Fs::memory_fs(files_missing)
         Audit::verify_imports(output, "/formal")
     }
     contains(err(res_bad), "AccessModel.Orphan")
@@ -44,10 +44,12 @@ meta(Test)
 fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
     let init_files: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
     let mut cap = Io::capture(bytes"")
-    let res = with {
-        Fs::FileSystem = Fs::memory_fs(init_files)
-        Process::Runner::run = fake_lake
-        Io::Console = mut cap
+    let res = {
+        with {
+            Fs::FileSystem = Fs::memory_fs(init_files)
+            Process::Runner::run = fake_lake
+            Io::Console = mut cap
+        }
         Audit::run_all("/formal", "/tmp/scratch")
     }
     let captured = cap.finish()

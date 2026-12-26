@@ -5,13 +5,12 @@
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Mode, PatternId, StmtId)
+use pkg/ast/ids::(ExprId, Mode, PatternId)
 use pkg/ast/nodes::(
     Condition,
     ConditionItem,
     Expr,
     GuardArm,
-    Handler,
     LoopSpec,
     MatchArm,
     Obligations,
@@ -95,82 +94,6 @@ pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
             dangling
         }
         Array::push(mut parts, Context::indent(extra))
-    }
-    Array::push(mut parts, Context::hard_line())
-    Array::push(mut parts, Context::text("}}"))
-    Context::concat(ref parts)
-}
-
-pkg fn print_with_expr(
-    via handlers: []Handler,
-    via statements: []StmtId,
-    via helpers: []StmtId,
-    sp: Span,
-) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text("with {{")]
-    let mut inner: []DocId = []
-    let nhand = len(handlers)
-    let ns = len(statements)
-    let nh = len(helpers)
-    let stmts_start = if ns > 0 {
-        Arena::stmt(Fmt::ast(), statements[0]).span.start
-    } else {
-        sp.end
-    }
-
-    var prev_end: ?int = None
-    recur in(let idx, 0..nhand) {
-        let h = handlers[idx]
-        let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)
-        let next_lim = if idx + 1 < nhand {
-            let nh_item = handlers[idx + 1]
-            Spans::join(nh_item.operation.span, Arena::expr(Fmt::ast(), nh_item.value).span).start
-        } else {
-            stmts_start
-        }
-        Context::push_braced_entry_prefix(mut inner, hsp.start, prev_end)
-        Array::push(mut inner, Stmt::print_handler(h))
-        let end_line = Context::end_line_of(hsp)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(
-            end_line,
-            next_lim,
-        ) {
-            Array::push(mut inner, trailing)
-        }
-        prev_end = Some(hsp.end)
-    }
-
-    let helpers_start = if nh > 0 {
-        Arena::stmt(Fmt::ast(), helpers[0]).span.start
-    } else {
-        sp.end
-    }
-    if ns > 0 {
-        match prev_end {
-            Some(pe) -> {
-                let sep = if Tokens::has_blank_line_between(Fmt::source(), pe, stmts_start) {
-                    Context::blank_line()
-                } else {
-                    Context::hard_line()
-                }
-                Array::push(mut inner, sep)
-            }
-            None -> Array::push(mut inner, Context::hard_line())
-        }
-        Array::push(mut inner, Stmt::print_stmt_list(statements, helpers_start))
-    }
-
-    let inner_doc = Context::concat(ref inner)
-    Array::push(mut parts, Context::indent(inner_doc))
-
-    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
-
-    let (dangling, had_d) = Fmt::emit_dangling(
-        sp.end,
-        nhand > 0 || ns > 0 || nh > 0,
-    )
-    if had_d {
-        Array::push(mut parts, Context::indent(dangling))
     }
     Array::push(mut parts, Context::hard_line())
     Array::push(mut parts, Context::text("}}"))
@@ -579,8 +502,7 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
     }
     let arrow = Context::text(" ->")
     let body_is_block = match Arena::expr(Fmt::ast(), arm.body).value {
-        Expr::Block(..) | Expr::MatchExpr(..) | Expr::WithBlock(..) | Expr::DeriveExpr(.., None) ->
-            true
+        Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
         _ -> false
     }
     let body_doc = FmtExpr::print_expr(arm.body)

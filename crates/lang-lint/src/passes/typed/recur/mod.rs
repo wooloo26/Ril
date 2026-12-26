@@ -191,17 +191,6 @@ pub(in crate::passes::typed) fn check_recur_lints(
                     collect_stmt_jumps(typed, ast, s, out);
                 }
             }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                if !handlers.iter().any(|h| h.is_ctl) {
-                    for &s in statements {
-                        collect_stmt_jumps(typed, ast, s, out);
-                    }
-                }
-            }
             Expr::If {
                 is_meta, yes, no, ..
             } => {
@@ -791,7 +780,7 @@ pub(in crate::passes::typed) fn contains_nested_control_flow(ast: &Ast, expr_id:
         Expr::Derive { base, body, .. } => {
             contains_nested_control_flow(ast, *base) || contains_nested_control_flow(ast, *body)
         }
-        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+        Expr::Block { statements, .. } => {
             statements.iter().any(|&s| match &ast.stmt(s).value.kind {
                 StmtKind::Expr(e) | StmtKind::Defer(e) => contains_nested_control_flow(ast, *e),
                 StmtKind::Binding(binding) => {

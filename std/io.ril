@@ -172,8 +172,8 @@ pub fn with_capture_stdin<T, @E>(
     via action: fn() @Console @E & -> T,
 ) @E @gc -> new (T, Captured) {
     let mut cap = capture(stdin_data)
-    let res = with {
-        Console = mut cap
+    let res = {
+        with Console = mut cap
         action()
     }
     (res, cap.finish())

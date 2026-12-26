@@ -31,9 +31,9 @@ pub(super) fn check_needless_return(
         return;
     };
     // CRITICAL Ril exclusion: top-level statement `with ctl` gives `return` special answer semantics!
-    let has_with_ctl = statements
-        .iter()
-        .any(|&s| matches!(&ast.stmt(s).value.kind, StmtKind::With(h) if h.is_ctl));
+    let has_with_ctl = statements.iter().any(
+        |&s| matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl)),
+    );
     if has_with_ctl {
         return;
     }
@@ -85,9 +85,9 @@ pub(super) fn check_block_statements(
     let mut diverged_at: Option<Span> = None;
     let last_idx = statements.len().saturating_sub(1);
     let has_with_ctl = enclosing_with_ctl
-        || statements
-            .iter()
-            .any(|&s| matches!(&ast.stmt(s).value.kind, StmtKind::With(h) if h.is_ctl));
+        || statements.iter().any(|&s| {
+            matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl))
+        });
     let child_flags = WalkFlags {
         in_recur_body_direct: false,
         ..flags

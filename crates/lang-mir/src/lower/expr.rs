@@ -162,22 +162,6 @@ impl<'a> Builder<'_, 'a> {
                     Ok(self.unit())
                 }
             }
-            TirExpr::With { handlers, stmts } => {
-                if handlers.iter().any(|h| h.is_ctl) {
-                    self.lower_with_ctl(handlers, stmts, span)
-                } else {
-                    let entries = self.encode_fn_frame(handlers, span)?;
-                    let scope_depth = self.scopes.len();
-                    let names: Vec<_> = self.locals.keys().copied().collect();
-                    self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
-                    self.scopes.push(ScopeAction::PopHandler);
-                    let result = self.lower_statements(stmts)?;
-                    self.unwind_scopes_to(scope_depth);
-                    self.locals
-                        .retain(|&name, _| names.binary_search(&name).is_ok());
-                    Ok(result)
-                }
-            }
             TirExpr::Unary {
                 op: TirUnaryOp::Neg,
                 value: val_id,
@@ -830,12 +814,11 @@ impl<'a> Builder<'_, 'a> {
                 break;
             }
             let stmt_node = self.tir().stmt(stmt_id);
-            if let TirStmt::With(handler) = &stmt_node.kind
-                && handler.is_ctl
+            if let TirStmt::With(handlers) = &stmt_node.kind
+                && handlers.iter().any(|h| h.is_ctl)
             {
                 let rest = statements.get(index + 1..).unwrap_or_default();
-                result =
-                    self.lower_with_ctl(std::slice::from_ref(handler), rest, stmt_node.span)?;
+                result = self.lower_with_ctl(handlers, rest, stmt_node.span)?;
                 break;
             }
             result = self.statement(stmt_id)?;
@@ -907,53 +890,60 @@ impl<'a> Builder<'_, 'a> {
                 });
                 Ok(self.unit())
             }
-            TirStmt::With(handler) => {
-                if let Some(ops) = self
-                    .global
-                    .typed
-                    .whole_effect_evidence(handler.op_span, &self.types)
-                {
-                    match ops.as_slice() {
-                        [] => {
-                            let _ = self.expr(handler.value)?;
+            TirStmt::With(handlers) => {
+                if let [handler] = handlers.as_slice() {
+                    if let Some(ops) = self
+                        .global
+                        .typed
+                        .whole_effect_evidence(handler.op_span, &self.types)
+                    {
+                        match ops.as_slice() {
+                            [] => {
+                                let _ = self.expr(handler.value)?;
+                            }
+                            [(op_name, op_label)] => {
+                                let rec_ty = self
+                                    .tir()
+                                    .expr(handler.value)
+                                    .ty
+                                    .as_ref()
+                                    .map(|ty| self.concrete(ty));
+                                let rec_val = self.expr(handler.value)?;
+                                let op_id = self.global.effect_op_id(op_label);
+                                let key = self.instruction(Instruction::RawU64(op_id));
+                                let field_val =
+                                    self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
+                                self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
+                                self.scopes.push(ScopeAction::PopHandler);
+                            }
+                            _ => {
+                                let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
+                                self.append_whole_effect_entries(handler, entries, true)?;
+                                self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
+                                self.scopes.push(ScopeAction::PopHandler);
+                            }
                         }
-                        [(op_name, op_label)] => {
-                            let rec_ty = self
-                                .tir()
-                                .expr(handler.value)
-                                .ty
-                                .as_ref()
-                                .map(|ty| self.concrete(ty));
-                            let rec_val = self.expr(handler.value)?;
-                            let op_id = self.global.effect_op_id(op_label);
-                            let key = self.instruction(Instruction::RawU64(op_id));
-                            let field_val =
-                                self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
-                            self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
-                            self.scopes.push(ScopeAction::PopHandler);
-                        }
-                        _ => {
-                            let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
-                            self.append_whole_effect_entries(handler, entries, true)?;
-                            self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
-                            self.scopes.push(ScopeAction::PopHandler);
-                        }
+                        return Ok(self.unit());
                     }
+                    let operation = handler
+                        .op_def
+                        .ok_or_else(|| self.unsupported(node.span, "unresolved handler"))?;
+                    let label = self
+                        .global
+                        .typed
+                        .operation_evidence(operation, handler.op_span, &self.types)
+                        .ok_or_else(|| self.unsupported(node.span, "invalid handler operation"))?;
+                    let op_id = self.global.effect_op_id(&label);
+                    let key = self.instruction(Instruction::RawU64(op_id));
+                    let value = self.expr(handler.value)?;
+                    self.runtime(RuntimeOp::HandlerPushFn, vec![key, value]);
+                    self.scopes.push(ScopeAction::PopHandler);
                     return Ok(self.unit());
                 }
-                let operation = handler
-                    .op_def
-                    .ok_or_else(|| self.unsupported(node.span, "unresolved handler"))?;
-                let label = self
-                    .global
-                    .typed
-                    .operation_evidence(operation, handler.op_span, &self.types)
-                    .ok_or_else(|| self.unsupported(node.span, "invalid handler operation"))?;
-                let op_id = self.global.effect_op_id(&label);
-                let key = self.instruction(Instruction::RawU64(op_id));
-                let value = self.expr(handler.value)?;
-                self.runtime(RuntimeOp::HandlerPushFn, vec![key, value]);
-                self.scopes.push(ScopeAction::PopHandler);
+                if let Some(entries) = self.encode_fn_frame(handlers, node.span)? {
+                    self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
+                    self.scopes.push(ScopeAction::PopHandler);
+                }
                 Ok(self.unit())
             }
             TirStmt::Noop => Ok(self.unit()),

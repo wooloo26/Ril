@@ -179,9 +179,11 @@ impl<'a> Collector<'a> {
                     ));
                     ctx.active_post_defers.push(post_owner);
                 }
-                StmtKind::With(handler) => {
+                StmtKind::With(handlers) => {
                     let scope = Span::new(ctx.file, stmt_span.start, block_span.end);
-                    self.register_handler(ctx, handler, stmt_span, scope, all_fns);
+                    for handler in handlers {
+                        self.register_handler(ctx, handler, stmt_span, scope, all_fns);
+                    }
                 }
                 StmtKind::WithExpr { desugared, .. } => {
                     self.walk_expr(ctx, *desugared, all_fns);
@@ -590,7 +592,9 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
                     .is_some_and(|e| expr_contains_transfer(ast, e))
         }
         StmtKind::Defer(body) | StmtKind::Expr(body) => expr_contains_transfer(ast, *body),
-        StmtKind::With(handler) => expr_contains_transfer(ast, handler.value),
+        StmtKind::With(handlers) => handlers
+            .iter()
+            .any(|h| expr_contains_transfer(ast, h.value)),
         StmtKind::WithExpr { desugared, .. } => expr_contains_transfer(ast, *desugared),
     }
 }
@@ -622,16 +626,6 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         }),
         Expr::Block { statements, .. } => {
             statements.iter().any(|&s| stmt_contains_transfer(ast, s))
-        }
-        Expr::With {
-            handlers,
-            statements,
-            ..
-        } => {
-            handlers
-                .iter()
-                .any(|h| expr_contains_transfer(ast, h.value))
-                || statements.iter().any(|&s| stmt_contains_transfer(ast, s))
         }
         Expr::Derive { base, body, .. } => {
             expr_contains_transfer(ast, *base) || expr_contains_transfer(ast, *body)

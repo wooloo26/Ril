@@ -19,7 +19,7 @@ pub enum WithExprMode {
     Syntax,
     /// Visit the desugared `desugared` expression and stop iterating remaining statements
     /// in the same statement list (since `desugared` wraps them). Enclosing `where` helpers
-    /// on `Block` / `With` are still visited afterward.
+    /// on `Block` are still visited afterward.
     Desugared,
 }
 
@@ -216,7 +216,11 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
         StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
         StmtKind::Binding(binding) => v.visit_binding(ast, binding),
         StmtKind::Defer(expr) => v.visit_expr(ast, *expr),
-        StmtKind::With(handler) => v.visit_handler(ast, handler),
+        StmtKind::With(handlers) => {
+            for handler in handlers {
+                v.visit_handler(ast, handler);
+            }
+        }
         StmtKind::WithExpr {
             expr,
             params,
@@ -365,17 +369,6 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             statements,
             helpers,
         } => {
-            v.visit_stmt_list(ast, statements);
-            v.visit_stmt_list(ast, helpers);
-        }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            for handler in handlers {
-                v.visit_handler(ast, handler);
-            }
             v.visit_stmt_list(ast, statements);
             v.visit_stmt_list(ast, helpers);
         }

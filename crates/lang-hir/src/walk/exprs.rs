@@ -18,30 +18,6 @@ impl Walk<'_> {
                 statements,
                 helpers,
             } => self.block(statements, helpers),
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                let has_ctl = handlers.iter().any(|handler| handler.is_ctl);
-                for handler in handlers {
-                    self.resolve_handler_operation(&handler.operation);
-                    self.expr(handler.value);
-                }
-                if has_ctl {
-                    let prev_funcs = std::mem::take(&mut self.funcs);
-                    let prev_recurs = std::mem::take(&mut self.recurs);
-                    self.in_barrier += 1;
-                    self.block(statements, helpers);
-                    self.in_barrier -= 1;
-                    self.recurs = prev_recurs;
-                    self.funcs = prev_funcs;
-                } else {
-                    self.block(statements, helpers);
-                }
-                self.fn_top_block = prev_top;
-            }
             Expr::Unary { op, value } => {
                 if op.value == "?" && self.funcs == 0 {
                     if self.in_barrier > 0 {
@@ -521,10 +497,12 @@ impl Walk<'_> {
                     let is_last = idx == last_idx;
                     let tail_here = self.in_tail && !ctl_active;
                     match &ast.stmt(stmt_id).value.kind {
-                        StmtKind::With(handler) => {
-                            self.visit_non_tail(ast, handler.value);
-                            if handler.is_ctl {
-                                ctl_active = true;
+                        StmtKind::With(handlers) => {
+                            for handler in handlers {
+                                self.visit_non_tail(ast, handler.value);
+                                if handler.is_ctl {
+                                    ctl_active = true;
+                                }
                             }
                         }
                         StmtKind::WithExpr { desugared, .. } => {
@@ -604,20 +582,6 @@ impl Walk<'_> {
                     } => {
                         self.visit_stmt_list(ast, statements);
                         self.visit_helpers_non_tail(ast, helpers);
-                    }
-                    Expr::With {
-                        handlers,
-                        statements,
-                        helpers,
-                    } => {
-                        let has_ctl = handlers.iter().any(|h| h.is_ctl);
-                        for h in handlers {
-                            self.visit_non_tail(ast, h.value);
-                        }
-                        if !has_ctl {
-                            self.visit_stmt_list(ast, statements);
-                            self.visit_helpers_non_tail(ast, helpers);
-                        }
                     }
                     Expr::If {
                         condition, yes, no, ..

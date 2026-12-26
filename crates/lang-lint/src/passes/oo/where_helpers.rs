@@ -66,8 +66,10 @@ pub(super) fn collect_where_helper_groups(
             StmtKind::Expr(e) | StmtKind::Defer(e) => {
                 collect_where_helper_groups_expr(index, ast, *e, &cur_locals, out);
             }
-            StmtKind::With(h) => {
-                collect_where_helper_groups_expr(index, ast, h.value, &cur_locals, out);
+            StmtKind::With(handlers) => {
+                for h in handlers {
+                    collect_where_helper_groups_expr(index, ast, h.value, &cur_locals, out);
+                }
             }
             StmtKind::WithExpr {
                 expr, desugared, ..
@@ -114,29 +116,6 @@ fn collect_where_helper_groups_expr(
         Expr::Derive { base, body, .. } => {
             collect_where_helper_groups_expr(index, ast, *base, visible_locals, out);
             collect_where_helper_groups_expr(index, ast, *body, visible_locals, out);
-        }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            for h in handlers {
-                collect_where_helper_groups_expr(index, ast, h.value, visible_locals, out);
-            }
-            let mut block_locals = visible_locals.clone();
-            for &s in statements {
-                if matches!(ast.stmt(s).value.kind, StmtKind::WithExpr { .. }) {
-                    break;
-                }
-                if let StmtKind::Binding(binding) = &ast.stmt(s).value.kind {
-                    collect_pattern_def_ids(index, ast, binding.pattern, &mut block_locals);
-                }
-            }
-            if !helpers.is_empty() {
-                out.push((node.span, helpers.clone(), block_locals.clone()));
-            }
-            collect_where_helper_groups(index, ast, statements, visible_locals, out);
-            collect_where_helper_groups(index, ast, helpers, &block_locals, out);
         }
         Expr::GuardMatch { arms, .. } => {
             for arm in arms {

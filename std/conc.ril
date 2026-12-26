@@ -254,8 +254,8 @@ pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @Sync @E & -> infer 
             yield_raw()
             Ctl::resume(k)
         }
-        action()
     }
+    action()
 }
 
 -- Runs `action` under a seeded deterministic discrete-event concurrency & virtual-time
@@ -283,6 +283,6 @@ pub fn sim<T, @E>(
             yield_raw()
             Ctl::resume(k)
         }
-        action()
     }
+    action()
 }

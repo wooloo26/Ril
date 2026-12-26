@@ -4694,11 +4694,9 @@ fn use_counter() -> int {
     assert(h.tag() == "counter")
     h.hook = \_delta -> ()
     h.hook(2)
-    with {
-        Counter = mut h
-        Counter::bump(5)
-        Counter::read()
-    }
+    with Counter = mut h
+    Counter::bump(5)
+    Counter::read()
 }
 
 -- @case record_fn_method_field_up_mut_forbids_ref_call compile-fail E0520
@@ -4813,8 +4811,8 @@ fn ok_new_closures() -> new []int {
     }
     let a = f.make()
     let b = f.make_from_local()
-    let c = with {
-        Maker::make = \-> [3]
+    let c = {
+        with Maker::make = \-> [3]
         Maker::make()
     }
     [len(a), len(b), len(c)]
@@ -5116,19 +5114,21 @@ eff NetOp {
 
 fn main() -> () {
     let mut closed_ids: []int = []
-    let out = with {
-        @ctl NetOp::read = \ref s, k -> {
-            let v = s._
-            if v == 7 {
-                Ctl::unwind(k)
-                -1
-            } else {
-                Ctl::resume(k, v * 10)
+    let out = {
+        with {
+            @ctl NetOp::read = \ref s, k -> {
+                let v = s._
+                if v == 7 {
+                    Ctl::unwind(k)
+                    -1
+                } else {
+                    Ctl::resume(k, v * 10)
+                }
             }
-        }
-        NetOp::close = \s -> {
-            let Sock::(id) = s
-            Array::push(mut closed_ids, id)
+            NetOp::close = \s -> {
+                let Sock::(id) = s
+                Array::push(mut closed_ids, id)
+            }
         }
         let s1 = Sock::(4)
         defer NetOp::close(s1)

@@ -586,7 +586,11 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
         tok_txt == "derive" -> parse_derive_expr()?
         tok_txt == "recur" -> Control::parse_recur_expr()?
         tok_txt == "match" -> Control::parse_match_expr(false)?
-        tok_txt == "with" -> Control::parse_with_expr()?
+        tok_txt == "with" -> return Err(Diag::error(
+            Code::E0120,
+            start,
+            "'with' is only valid as a statement inside a block; wrap in '{{ with ...; expr }}'",
+        ))
         tok_txt == "return" -> {
             let _ = State::bump_span()
             let ck = State::current().kind

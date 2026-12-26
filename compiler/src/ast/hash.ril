@@ -648,9 +648,12 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             mix(mut h, 8)
             hash_expr(ast, mut h, e)
         }
-        StmtKind::With(hd) -> {
+        StmtKind::With(hds) -> {
             mix(mut h, 9)
-            hash_handler(ast, mut h, hd)
+            mix(mut h, len(hds))
+            recur in(let hd, hds) {
+                hash_handler(ast, mut h, hd)
+            }
         }
         StmtKind::WithExpr(e, params, desug) -> {
             mix(mut h, 10)
@@ -889,15 +892,6 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
         }
         Expr::Block(stmts, helpers) -> {
             mix(mut h, 5)
-            hash_stmts(ast, mut h, stmts)
-            hash_stmts(ast, mut h, helpers)
-        }
-        Expr::WithBlock(hds, stmts, helpers) -> {
-            mix(mut h, 6)
-            mix(mut h, len(hds))
-            recur in(let hd, hds) {
-                hash_handler(ast, mut h, hd)
-            }
             hash_stmts(ast, mut h, stmts)
             hash_stmts(ast, mut h, helpers)
         }

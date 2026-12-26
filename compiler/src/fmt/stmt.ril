@@ -307,11 +307,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             let e = FmtExpr::print_expr(expr_id)
             Context::concat([kw, e])
         }
-        StmtKind::With(handler) -> {
-            let kw = Context::text("with ")
-            let h = print_handler(handler)
-            Context::concat([kw, h])
-        }
+        StmtKind::With(handlers) -> print_with_stmt(handlers, stmt_span)
         StmtKind::WithExpr(expr, params, _) -> {
             let mut segs: []DocId = [Context::text("with "), FmtExpr::print_expr(expr)]
             let np = len(params)
@@ -453,5 +449,69 @@ fn print_binding(vis: DocId, binding: Binding) @Fmt -> DocId {
         Array::push(mut parts, Context::text(" else "))
         Array::push(mut parts, Control::print_block(fb_id, false))
     }
+    Context::concat(ref parts)
+}
+
+fn print_with_stmt(via handlers: []Handler, sp: Span) @Fmt -> DocId {
+    let nhand = len(handlers)
+    if nhand == 1 {
+        let h = handlers[0]
+        let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)
+        let (leading, had_l) = Fmt::emit_leading(hsp.start, false)
+        let hdoc = print_handler(h)
+        let (dangling, had_d) = if sp.end > hsp.end {
+            Fmt::emit_dangling(sp.end, true)
+        } else {
+            (Docs::EMPTY, false)
+        }
+        if !had_l && !had_d {
+            return Context::concat([Context::text("with "), hdoc])
+        }
+        let mut inner: []DocId = []
+        if had_l {
+            Array::push(mut inner, Context::hard_line())
+            Array::push(mut inner, leading)
+        }
+        Array::push(mut inner, Context::hard_line())
+        Array::push(mut inner, hdoc)
+        if had_d {
+            Array::push(mut inner, dangling)
+        }
+        return Context::concat([
+            Context::text("with {{"),
+            Context::indent(Context::concat(ref inner)),
+            Context::hard_line(),
+            Context::text("}}"),
+        ])
+    }
+
+    let mut parts: []DocId = [Context::text("with {{")]
+    let mut inner: []DocId = []
+    var prev_end: ?int = None
+    recur in(let idx, 0..nhand) {
+        let h = handlers[idx]
+        let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)
+        let next_lim = if idx + 1 < nhand {
+            let nh_item = handlers[idx + 1]
+            Spans::join(nh_item.operation.span, Arena::expr(Fmt::ast(), nh_item.value).span).start
+        } else {
+            sp.end
+        }
+        Context::push_braced_entry_prefix(mut inner, hsp.start, prev_end)
+        Array::push(mut inner, print_handler(h))
+        let end_line = Context::end_line_of(hsp)
+        if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
+            Array::push(mut inner, trailing)
+        }
+        prev_end = Some(hsp.end)
+    }
+    let inner_doc = Context::concat(ref inner)
+    Array::push(mut parts, Context::indent(inner_doc))
+    let (dangling, had_d) = Fmt::emit_dangling(sp.end, nhand > 0)
+    if had_d {
+        Array::push(mut parts, Context::indent(dangling))
+    }
+    Array::push(mut parts, Context::hard_line())
+    Array::push(mut parts, Context::text("}}"))
     Context::concat(ref parts)
 }

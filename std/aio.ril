@@ -121,8 +121,8 @@ pub fn with_host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T
             let IoOp::(id) = op
             cancel_raw(id)
         }
-        action()
     }
+    action()
 }
 
 -- Runs `action` against a deterministic virtual I/O ring simulator (scripted `payload` bytes
@@ -188,8 +188,8 @@ pub fn with_sim<T, @E>(
                 Sys::Buf::free<U8>(Sys::Buffer::(h))
             }
         }
-        action()
     }
+    action()
 where
     type IdGen = .{ var cur |> U64 }
 

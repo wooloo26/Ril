@@ -1250,8 +1250,7 @@ impl Checker<'_> {
             return;
         }
         if let Expr::Block { statements, .. } = self.ast(env.ctx.file).expr(body_expr).value.clone()
-            && let Some(&last) = statements.last()
-            && let StmtKind::Expr(tail) = self.ast(env.ctx.file).stmt(last).value.kind
+            && let Some(tail) = Self::block_tail_expr_if_direct(self.ast(env.ctx.file), &statements)
         {
             self.verify_closure_expected_postconditions(env, expected, param_ids, tail);
             return;

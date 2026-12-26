@@ -343,17 +343,33 @@ impl Parser<'_> {
                 };
                 StmtKind::Defer(body)
             }
-            "with"
-                if !top && {
-                    let mut look = self.lookahead();
-                    look.advance();
-                    look.skip_newlines();
-                    look.kind() != Some(Kind::LBrace)
-                } =>
-            {
+            "with" if !top => {
                 self.bump();
-                if self.is_handler_arm() {
-                    StmtKind::With(Box::new(self.handler()?))
+                let mut look = self.lookahead();
+                look.skip_newlines();
+                if look.kind() == Some(Kind::LBrace) {
+                    self.skip_lines();
+                    self.open("{", "}", Layout::Block)?;
+                    self.separators();
+                    let mut handlers = Vec::new();
+                    while !self.is("}") {
+                        if !self.is_handler_arm() {
+                            return Err(self.unexpected("expected a handler arm in 'with { ... }'"));
+                        }
+                        handlers.push(self.handler()?);
+                        if !self.separators() {
+                            break;
+                        }
+                    }
+                    if handlers.is_empty() {
+                        return Err(
+                            self.unexpected("expected at least one handler arm in 'with { ... }'")
+                        );
+                    }
+                    self.close("}")?;
+                    StmtKind::With(handlers)
+                } else if self.is_handler_arm() {
+                    StmtKind::With(vec![self.handler()?])
                 } else {
                     let expr = self.expression(
                         2,

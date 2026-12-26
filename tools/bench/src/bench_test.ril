@@ -42,8 +42,8 @@ fn test_load_baseline_both_schemas() -> () {
             #"[{"name": "sieve", "compile_ms": 5.0, "median_ms": 9.5}]"#,
         ),
     ]
-    let (b1, b2) = with {
-        Fs::FileSystem = Fs::memory_fs(files)
+    let (b1, b2) = {
+        with Fs::FileSystem = Fs::memory_fs(files)
         (Common::load_baseline("/base_compare.json"), Common::load_baseline("/base_default.json"))
     }
     Testing::eq(b1?["nbody"], Some((10.0, 18.0)))
@@ -64,12 +64,14 @@ fn test_compare_end_to_end_with_fakes() -> () {
     ]
     let mut mem = Fs::memory_fs(init_files)
     let mut cap = Io::capture(bytes"")
-    let code = with {
-        Fs::FileSystem = mut mem
-        Env::Environment = Env::fake_env([], [:], "/repo")
-        Time::Clock = Time::fake_clock(1000000, 5000000)
-        Process::Runner::run = fake_run
-        Io::Console = mut cap
+    let code = {
+        with {
+            Fs::FileSystem = mut mem
+            Env::Environment = Env::fake_env([], [:], "/repo")
+            Time::Clock = Time::fake_clock(1000000, 5000000)
+            Process::Runner::run = fake_run
+            Io::Console = mut cap
+        }
         Compare::run_compare_cli(
             [
                 "--root",
@@ -133,12 +135,14 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     ]
     let mut invoked: []str = []
     let mut cap = Io::capture(bytes"")
-    let code = with {
-        Fs::FileSystem = Fs::memory_fs(init_files)
-        Env::Environment = Env::fake_env([], [:], "/repo")
-        Time::Clock = Time::fake_clock(0, 2000000)
-        Process::Runner::run = fake_run
-        Io::Console = mut cap
+    let code = {
+        with {
+            Fs::FileSystem = Fs::memory_fs(init_files)
+            Env::Environment = Env::fake_env([], [:], "/repo")
+            Time::Clock = Time::fake_clock(0, 2000000)
+            Process::Runner::run = fake_run
+            Io::Console = mut cap
+        }
         Compare::run_compare_cli(
             [
                 "--root",
@@ -187,12 +191,14 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     ]
     let mut mem = Fs::memory_fs(init_files)
     let mut cap = Io::capture(bytes"")
-    let code = with {
-        Fs::FileSystem = mut mem
-        Env::Environment = Env::fake_env([], [:], "/repo")
-        Time::Clock = Time::fake_clock(0, 5000000)
-        Process::Runner::run = fake_run
-        Io::Console = mut cap
+    let code = {
+        with {
+            Fs::FileSystem = mut mem
+            Env::Environment = Env::fake_env([], [:], "/repo")
+            Time::Clock = Time::fake_clock(0, 5000000)
+            Process::Runner::run = fake_run
+            Io::Console = mut cap
+        }
         Bench::run_bench_cli(
             [
                 "--root",

@@ -96,11 +96,6 @@ impl Checker<'_> {
                 statements,
                 helpers,
             } => self.check_block(env, statements, helpers, &mut ctx),
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => self.check_with(env, handlers, statements, helpers, &mut ctx),
             Expr::Unary { op, value } => self.unary(env, op, *value, expected),
             Expr::Binary { op, left, right } => self.binary(env, op, *left, *right, expected, span),
             Expr::Cast { value, target } => {
@@ -816,36 +811,8 @@ impl Checker<'_> {
                 }
             }
             Expr::Block { statements, .. } => {
-                let has_ctl = statements.iter().any(|s| {
-                    matches!(
-                        &ast.stmt(*s).value.kind,
-                        syntax::StmtKind::With(h) if h.is_ctl
-                    ) || matches!(&ast.stmt(*s).value.kind, syntax::StmtKind::WithExpr { .. })
-                });
-                if !has_ctl
-                    && let Some(&last_stmt) = statements.last()
-                    && let syntax::StmtKind::Expr(tail) = &ast.stmt(last_stmt).value.kind
-                    && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(*tail).span)
-                {
-                    tighten(Some(tl), Some(th));
-                }
-            }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                let has_ctl = handlers.iter().any(|h| h.is_ctl)
-                    || statements.iter().any(|s| {
-                        matches!(
-                            &ast.stmt(*s).value.kind,
-                            syntax::StmtKind::With(h) if h.is_ctl
-                        ) || matches!(&ast.stmt(*s).value.kind, syntax::StmtKind::WithExpr { .. })
-                    });
-                if !has_ctl
-                    && let Some(&last_stmt) = statements.last()
-                    && let syntax::StmtKind::Expr(tail) = &ast.stmt(last_stmt).value.kind
-                    && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(*tail).span)
+                if let Some(tail) = Self::block_tail_expr_if_direct(ast, statements)
+                    && let Some(&(tl, th)) = self.proofs.expr_int_bounds.get(&ast.expr(tail).span)
                 {
                     tighten(Some(tl), Some(th));
                 }

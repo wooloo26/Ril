@@ -328,8 +328,10 @@ pub(super) fn walk_stmt(
         StmtKind::Defer(e) => {
             exprs::walk_expr(ctx, env, *e, clean_flags);
         }
-        StmtKind::With(h) => {
-            exprs::walk_expr(ctx, env, h.value, clean_flags);
+        StmtKind::With(handlers) => {
+            for h in handlers {
+                exprs::walk_expr(ctx, env, h.value, clean_flags);
+            }
         }
         StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
             Expr::Call { callee, args } => {

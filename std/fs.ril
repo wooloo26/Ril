@@ -672,8 +672,8 @@ pub fn with_memory<T, @E>(
     via action: fn() @FileSystem @E & -> T,
 ) @E @gc -> new (T, [str: bytes]) {
     let mut mem = memory_fs(initial)
-    let res = with {
-        FileSystem = mut mem
+    let res = {
+        with FileSystem = mut mem
         action()
     }
     (res, mem.snapshot())

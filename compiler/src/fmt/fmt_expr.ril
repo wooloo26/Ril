@@ -65,11 +65,6 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         Expr::LiteralExpr(lit) -> print_expr_literal(lit, sp)
         Expr::Interpolated(parts) -> print_interpolated(parts)
         Expr::Block(..) -> Control::print_block(id, false)
-        Expr::WithBlock(
-            handlers,
-            statements,
-            helpers,
-        ) -> Control::print_with_expr(handlers, statements, helpers, sp)
         Expr::Unary(op, value) -> print_unary(op, value)
         Expr::Binary(op, left, right) -> print_binary(op, left, right)
         Expr::Cast(value, target) -> {
@@ -713,8 +708,7 @@ fn is_huggable_arg(expr_id: ExprId) @Fmt -> bool {
             Expr::Block(..) -> true
             _ -> false
         }
-        Expr::Block(..) | Expr::WithBlock(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) ->
-            true
+        Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
         _ -> false
     }
 }

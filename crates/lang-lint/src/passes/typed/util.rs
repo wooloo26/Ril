@@ -261,7 +261,7 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         Expr::Derive { base, body, .. } => {
             contains_control_transfer(ast, *base) || contains_control_transfer(ast, *body)
         }
-        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+        Expr::Block { statements, .. } => {
             statements.iter().any(|&s| match &ast.stmt(s).value.kind {
                 StmtKind::Expr(e) | StmtKind::Defer(e) => contains_control_transfer(ast, *e),
                 StmtKind::Binding(binding) => {

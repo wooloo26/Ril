@@ -75,8 +75,10 @@ impl TypedProgram {
                 StmtKind::Defer(body) | StmtKind::Expr(body) => {
                     self.scan_expr_for_stack_arrays(file, *body, out);
                 }
-                StmtKind::With(handler) => {
-                    self.scan_expr_for_stack_arrays(file, handler.value, out);
+                StmtKind::With(handlers) => {
+                    for handler in handlers {
+                        self.scan_expr_for_stack_arrays(file, handler.value, out);
+                    }
                 }
                 StmtKind::WithExpr { desugared, .. } => {
                     self.scan_expr_for_stack_arrays(file, *desugared, out);
@@ -98,16 +100,6 @@ impl TypedProgram {
         let ast = &self.hir.file(file).ast;
         match &ast.expr(expr_id).value {
             Expr::Block { statements, .. } => {
-                self.scan_stmts_for_stack_arrays(file, statements, out);
-            }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                for h in handlers {
-                    self.scan_expr_for_stack_arrays(file, h.value, out);
-                }
                 self.scan_stmts_for_stack_arrays(file, statements, out);
             }
             Expr::Closure { body, .. } => {
@@ -374,9 +366,11 @@ impl TypedProgram {
                         return false;
                     }
                 }
-                StmtKind::With(handler) => {
-                    if !self.expr_stays_local(ast, handler.value, aliases, true) {
-                        return false;
+                StmtKind::With(handlers) => {
+                    for handler in handlers {
+                        if !self.expr_stays_local(ast, handler.value, aliases, true) {
+                            return false;
+                        }
                     }
                 }
                 StmtKind::WithExpr { desugared, .. } => {
@@ -597,19 +591,6 @@ impl TypedProgram {
                 _ => self.call_arg_safe_for_stack_array(ast, *target, Mode::Plain, *value, aliases),
             },
             Expr::Block { statements, .. } => {
-                let mut inner_aliases = aliases.clone();
-                self.stmts_stay_local(ast, statements, &mut inner_aliases, value_escapes)
-            }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                for h in handlers {
-                    if !self.expr_stays_local(ast, h.value, aliases, true) {
-                        return false;
-                    }
-                }
                 let mut inner_aliases = aliases.clone();
                 self.stmts_stay_local(ast, statements, &mut inner_aliases, value_escapes)
             }

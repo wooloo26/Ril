@@ -108,25 +108,23 @@ pub fn timeout<T, @E>(
     via action: fn() @Sleep @E & -> infer T,
 ) @Sleep @E @gc -> new Timeout<T> {
     let mut budget = Budget.{ remaining: ms }
-    with {
-        @ctl Sleep::sleep_ms = \wait_ms, k -> {
-            defer Ctl::unwind(k)
-            if wait_ms > budget.remaining {
-                if budget.remaining > 0 {
-                    let rem = budget.remaining
-                    budget.remaining = 0
-                    Sleep::sleep_ms(rem)
-                }
-                Ctl::unwind(k)
-                Timeout::TimedOut
-            } else {
-                budget.remaining = budget.remaining - wait_ms
-                Sleep::sleep_ms(wait_ms)
-                Ctl::resume(k)
+    with @ctl Sleep::sleep_ms = \wait_ms, k -> {
+        defer Ctl::unwind(k)
+        if wait_ms > budget.remaining {
+            if budget.remaining > 0 {
+                let rem = budget.remaining
+                budget.remaining = 0
+                Sleep::sleep_ms(rem)
             }
+            Ctl::unwind(k)
+            Timeout::TimedOut
+        } else {
+            budget.remaining = budget.remaining - wait_ms
+            Sleep::sleep_ms(wait_ms)
+            Ctl::resume(k)
         }
-        Timeout::Completed(action())
     }
+    Timeout::Completed(action())
 where type Budget = .{ var remaining |> U62 }
 }
 
@@ -234,7 +232,7 @@ pub fn with_sim<T, @E>(
             }
             Ctl::resume(k)
         }
-        action()
     }
+    action()
 where type SimClock = .{ var current_ms |> U62 }
 }

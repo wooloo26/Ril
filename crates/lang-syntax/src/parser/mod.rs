@@ -1161,7 +1161,15 @@ mod tests {
 
         // `with\n{ ... }`, `type Token(pkg int)`, `T1`/`V2` PascalCase, `a??b`, `<!<int, str>>==<!<int, str>>`.
         must_parse(
-            "fn f() -> int { with\n{ E::op = \\-> 1\n E::op() } }\n",
+            "fn f() -> int { with\n{ E::op = \\-> 1 }\n E::op() }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f() -> int { let x = with { E::op = \\-> 1 }; x }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "fn f() -> int { with { E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
         must_parse("type Token(pkg int)\n", FileKind::Module);

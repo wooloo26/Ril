@@ -303,8 +303,10 @@ pub(super) fn walk_stmt(
             }
             walk_expr(ctx, env, *e, nesting);
         }
-        StmtKind::With(h) => {
-            walk_expr(ctx, env, h.value, nesting);
+        StmtKind::With(handlers) => {
+            for h in handlers {
+                walk_expr(ctx, env, h.value, nesting);
+            }
         }
         StmtKind::WithExpr { expr, .. } => {
             walk_expr(ctx, env, *expr, nesting);
@@ -818,21 +820,6 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         Expr::Derive { base, body, .. } => {
             walk_expr(ctx, env, *base, nesting);
             walk_expr(ctx, env, *body, nesting + 1);
-        }
-        Expr::With {
-            handlers,
-            statements,
-            helpers,
-        } => {
-            for h in handlers {
-                walk_expr(ctx, env, h.value, nesting);
-            }
-            for &s in statements {
-                walk_stmt(ctx, env, s, false, nesting + 1);
-            }
-            for &h in helpers {
-                walk_stmt(ctx, env, h, false, nesting);
-            }
         }
         Expr::If {
             is_meta,
