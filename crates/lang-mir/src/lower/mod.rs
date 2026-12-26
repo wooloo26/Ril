@@ -57,6 +57,7 @@ enum NativeBody<'a> {
 pub(super) fn lower_with_no(
     typed: &TypedProgram,
     no: lang_source::target::NoProfile,
+    lowering_plan: Option<&lang_ty::LoweringPlan>,
 ) -> Result<Program> {
     let file = typed.hir.entry;
     let entry = typed
@@ -69,7 +70,7 @@ pub(super) fn lower_with_no(
         })
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
-    let mut lowering = Lowering::new(typed, no);
+    let mut lowering = Lowering::new(typed, no, lowering_plan);
     let entry_mode = if lowering.fn_is_nogc(entry, AllocMode::Gc) {
         AllocMode::Stack
     } else {
@@ -105,8 +106,9 @@ pub(super) fn lower_with_no(
 pub(super) fn lower_library_with_no(
     typed: &TypedProgram,
     no: lang_source::target::NoProfile,
+    lowering_plan: Option<&lang_ty::LoweringPlan>,
 ) -> Result<Program> {
-    let mut lowering = Lowering::new(typed, no);
+    let mut lowering = Lowering::new(typed, no, lowering_plan);
     let mut pub_defs: Vec<DefinitionId> = typed
         .hir
         .definitions()
@@ -172,8 +174,9 @@ pub(super) fn lower_tests_with_no(
     typed: &TypedProgram,
     tests: &[DefinitionId],
     no: lang_source::target::NoProfile,
+    lowering_plan: Option<&lang_ty::LoweringPlan>,
 ) -> Result<super::LoweredTestSuite> {
-    let mut lowering = Lowering::new(typed, no);
+    let mut lowering = Lowering::new(typed, no, lowering_plan);
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
         let fn_id = lowering.queue(Work::Named(
@@ -213,7 +216,9 @@ struct Lowering<'a> {
     typed: &'a TypedProgram,
     tir: &'a TirProgram,
     no: lang_source::target::NoProfile,
-    stack_arrays: lang_ty::StackArrays,
+    #[allow(dead_code, reason = "consumed by per-function memory policy lowering")]
+    lowering_plan: Option<&'a lang_ty::LoweringPlan>,
+    stack_arrays: std::borrow::Cow<'a, lang_ty::StackArrays>,
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
@@ -239,7 +244,11 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(typed: &'a TypedProgram, no: lang_source::target::NoProfile) -> Self {
+    fn new(
+        typed: &'a TypedProgram,
+        no: lang_source::target::NoProfile,
+        lowering_plan: Option<&'a lang_ty::LoweringPlan>,
+    ) -> Self {
         let tir = typed.tir();
         let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
             .into_iter()
@@ -250,11 +259,16 @@ impl<'a> Lowering<'a> {
             .enumerate()
             .map(|(i, s)| (s.clone(), i as u32))
             .collect();
+        let stack_arrays = match lowering_plan {
+            Some(plan) => std::borrow::Cow::Borrowed(&plan.stack_arrays),
+            None => std::borrow::Cow::Owned(typed.compute_stack_arrays()),
+        };
         Self {
             typed,
             tir,
             no,
-            stack_arrays: typed.compute_stack_arrays(),
+            lowering_plan,
+            stack_arrays,
             queued: Vec::new(),
             named_index: HashMap::new(),
             ctor_index: HashMap::new(),

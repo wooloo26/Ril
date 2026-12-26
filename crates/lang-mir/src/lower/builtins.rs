@@ -1189,6 +1189,89 @@ impl Builder<'_, '_> {
         self.invoke_inline_or_closure(action_expr, vec![handle], span)
     }
 
+    fn tir_expr_flat_sret_bytes(&self, expr_id: TirExprId) -> Option<u64> {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+        let node = self.tir().expr(expr_id);
+        if let Some(ty) = &node.ty {
+            let concrete = self.concrete(ty);
+            if let Some(bytes) = self.global.typed.flat_sret_bytes(&concrete) {
+                return Some(bytes);
+            }
+            if matches!(concrete.erased_base(), Ty::Int)
+                && self
+                    .global
+                    .typed
+                    .proofs
+                    .expr_int_bounds
+                    .get(&node.span)
+                    .is_some_and(|&(lo, hi)| lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
+            {
+                return Some(0);
+            }
+        }
+        match &node.kind {
+            TirExpr::Block { stmts, .. } => {
+                let last = *stmts.last()?;
+                let super::TirStmt::Expr(tail) = &self.tir().stmt(last).kind else {
+                    return None;
+                };
+                self.tir_expr_flat_sret_bytes(*tail)
+            }
+            TirExpr::Closure { body, .. } => self.tir_expr_flat_sret_bytes(*body),
+            TirExpr::Tuple(items) => {
+                if items.is_empty() {
+                    return Some(0);
+                }
+                if items.len() > 64 {
+                    return None;
+                }
+                let mut child_sum = 0u64;
+                let mut has_nested = false;
+                for &item in items {
+                    let c = self.tir_expr_flat_sret_bytes(item)?;
+                    let c = if self
+                        .tir()
+                        .expr(item)
+                        .ty
+                        .as_ref()
+                        .is_some_and(|t| self.concrete(t).erased_base() == Ty::F64)
+                    {
+                        24
+                    } else {
+                        c
+                    };
+                    if c > 0 {
+                        has_nested = true;
+                        child_sum = child_sum.checked_add(c)?;
+                    }
+                }
+                let hdr = if has_nested { 32u64 } else { 24u64 };
+                let total = hdr
+                    .checked_add((items.len() as u64).checked_mul(8)?)?
+                    .checked_add(child_sum)?;
+                (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
+            }
+            TirExpr::Call { callee, args } => {
+                if let TirExpr::Path {
+                    def: Some(def_id), ..
+                } = &self.tir().expr(*callee).kind
+                    && self.global.typed.hir.intrinsic(*def_id) == Some(Intrinsic::ParJoin)
+                    && let [l, r] = args.as_slice()
+                {
+                    let lb = self.tir_expr_flat_sret_bytes(l.value)?;
+                    let rb = self.tir_expr_flat_sret_bytes(r.value)?;
+                    let child_sum = lb.checked_add(rb)?;
+                    let hdr = if child_sum > 0 { 32u64 } else { 24u64 };
+                    let total = hdr.checked_add(16)?.checked_add(child_sum)?;
+                    return (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn lower_par_join(
         &mut self,
         left_expr: TirExprId,
@@ -1226,6 +1309,7 @@ impl Builder<'_, '_> {
                     self.global
                         .typed
                         .flat_sret_bytes(&self.concrete(side_ty))
+                        .or_else(|| self.tir_expr_flat_sret_bytes(expr_id))
                         .and_then(|b| u32::try_from(b).ok())
                         .unwrap_or(0)
                 } else {

@@ -149,6 +149,196 @@ impl<'a> Collector<'a> {
         });
     }
 
+    pub(super) fn expr_fits_small_int(&self, span: Span) -> bool {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+        self.program
+            .proofs
+            .expr_int_bounds
+            .get(&span)
+            .is_some_and(|&(lo, hi)| lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX)
+    }
+
+    pub(super) fn expr_flat_sret_bytes(&self, file: FileId, expr_id: ExprId) -> Option<u64> {
+        let ast = self.ast(file);
+        let node = ast.expr(expr_id);
+        let span = node.span;
+        if let Some(ty) = self.program.types.get(&span) {
+            if let Some(bytes) = self.program.flat_sret_bytes(ty) {
+                return Some(bytes);
+            }
+            if matches!(ty.erased_base(), Ty::Int) && self.expr_fits_small_int(span) {
+                return Some(0);
+            }
+        }
+        match &node.value {
+            Expr::Literal(lit)
+                if lit.kind == lang_syntax::syntax::LiteralKind::Int
+                    && self.expr_fits_small_int(span) =>
+            {
+                Some(0)
+            }
+            Expr::Block { statements, .. } => {
+                let last = *statements.last()?;
+                let StmtKind::Expr(tail) = &ast.stmt(last).value.kind else {
+                    return None;
+                };
+                self.expr_flat_sret_bytes(file, *tail)
+            }
+            Expr::If {
+                yes, no: Some(no), ..
+            } => {
+                let a = self.expr_flat_sret_bytes(file, *yes)?;
+                let b = self.expr_flat_sret_bytes(file, *no)?;
+                Some(a.max(b))
+            }
+            Expr::Tuple(items) => self.seq_exprs_flat_sret_bytes(file, items),
+            Expr::Record {
+                fields,
+                spread: None,
+                ..
+            } => {
+                if fields.len() > 64 {
+                    return None;
+                }
+                let mut child_sum = 0u64;
+                let mut has_nested = false;
+                for f in fields {
+                    let val_bytes = if let Some(v) = f.value {
+                        self.expr_flat_sret_bytes(file, v)?
+                    } else if self.expr_fits_small_int(f.name.span) {
+                        0
+                    } else {
+                        let def_id = self.resolve_def(f.name.span)?;
+                        let bty = self.program.bindings.get(&def_id)?;
+                        self.program.flat_sret_bytes(bty)?
+                    };
+                    if val_bytes > 0 {
+                        has_nested = true;
+                        child_sum = child_sum.checked_add(val_bytes)?;
+                    }
+                }
+                let hdr = if has_nested { 32u64 } else { 24u64 };
+                let total = hdr
+                    .checked_add((fields.len() as u64).checked_mul(8)?)?
+                    .checked_add(child_sum)?;
+                (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
+            }
+            Expr::Wrap { args, .. } => {
+                if args.len() <= 1 {
+                    return args
+                        .first()
+                        .map_or(Some(0), |a| self.expr_flat_sret_bytes(file, a.value));
+                }
+                let item_ids: Vec<ExprId> = args.iter().map(|a| a.value).collect();
+                self.seq_exprs_flat_sret_bytes(file, &item_ids)
+            }
+            Expr::Call { callee, args } => {
+                let Expr::Path(path) = &ast.expr(*callee).value else {
+                    return None;
+                };
+                let def_id = self.resolve_def(path.span)?;
+                let arg_ids: Vec<ExprId> = args.iter().map(|a| a.value).collect();
+                if self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin) {
+                    self.par_join_flat_sret_bytes(file, &arg_ids)
+                } else if matches!(
+                    self.program.hir.definition(def_id).kind,
+                    DefinitionKind::Variant(_)
+                ) {
+                    self.variant_args_flat_sret_bytes(file, &arg_ids)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn boxed_f64_or_bytes(&self, file: FileId, expr_id: ExprId) -> Option<u64> {
+        let bytes = self.expr_flat_sret_bytes(file, expr_id)?;
+        let span = self.ast(file).expr(expr_id).span;
+        if self
+            .program
+            .types
+            .get(&span)
+            .is_some_and(|t| t.erased_base() == Ty::F64)
+        {
+            Some(24)
+        } else {
+            Some(bytes)
+        }
+    }
+
+    fn seq_exprs_flat_sret_bytes(&self, file: FileId, items: &[ExprId]) -> Option<u64> {
+        if items.is_empty() {
+            return Some(0);
+        }
+        if items.len() > 64 {
+            return None;
+        }
+        let mut child_sum = 0u64;
+        let mut has_nested = false;
+        for &item in items {
+            let c = self.boxed_f64_or_bytes(file, item)?;
+            if c > 0 {
+                has_nested = true;
+                child_sum = child_sum.checked_add(c)?;
+            }
+        }
+        let hdr = if has_nested { 32u64 } else { 24u64 };
+        let total = hdr
+            .checked_add((items.len() as u64).checked_mul(8)?)?
+            .checked_add(child_sum)?;
+        (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
+    }
+
+    pub(super) fn par_join_flat_sret_bytes(&self, file: FileId, args: &[ExprId]) -> Option<u64> {
+        let [left, right] = args else {
+            return None;
+        };
+        let ast = self.ast(file);
+        let side = |branch: ExprId| match &ast.expr(branch).value {
+            Expr::Closure { body, .. } => self.boxed_f64_or_bytes(file, *body),
+            _ => None,
+        };
+        let lb = side(*left)?;
+        let rb = side(*right)?;
+        let child_sum = lb.checked_add(rb)?;
+        let hdr = if child_sum > 0 { 32u64 } else { 24u64 };
+        let total = hdr.checked_add(16)?.checked_add(child_sum)?;
+        (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
+    }
+
+    pub(super) fn variant_args_flat_sret_bytes(
+        &self,
+        file: FileId,
+        args: &[ExprId],
+    ) -> Option<u64> {
+        if args.is_empty() {
+            return Some(0);
+        }
+        if args.len() > 64 {
+            return None;
+        }
+        let mut child_sum = 0u64;
+        let mut has_nested = false;
+        for &arg in args {
+            let c = self.boxed_f64_or_bytes(file, arg)?;
+            if c > 0 {
+                has_nested = true;
+                child_sum = child_sum.checked_add(c)?;
+            }
+        }
+        let node_sz = match args.len() {
+            1 => 24u64,
+            2 => 32u64,
+            n => 24u64 + (n as u64) * 8,
+        };
+        let prefix = if has_nested { 8u64 } else { 0u64 };
+        let total = prefix.checked_add(node_sz)?.checked_add(child_sum)?;
+        (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
+    }
+
     pub(super) fn expr_fits_machine_int(&self, span: Span) -> bool {
         self.program
             .proofs
@@ -1688,7 +1878,9 @@ impl<'a> Collector<'a> {
                 }
                 if args.len() >= 2 {
                     let ty = self.program.types.get(&span);
-                    if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some() {
+                    if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
+                        || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
+                    {
                         // Zero-GC flat stack/`sret` composite (`<= 512` bytes).
                     } else {
                         match ty.and_then(|t| self.program.is_flat_nogc_layout(t)) {
@@ -1723,7 +1915,9 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *spread_id, all_fns);
                 }
                 let ty = self.program.types.get(&span);
-                if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some() {
+                if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
+                    || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
+                {
                     // Zero-GC flat stack/`sret` record (`<= 512` bytes).
                 } else {
                     match ty.and_then(|t| self.program.is_flat_arena_layout(t)) {
@@ -1794,7 +1988,9 @@ impl<'a> Collector<'a> {
                 }
                 if !items.is_empty() {
                     let ty = self.program.types.get(&span);
-                    if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some() {
+                    if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
+                        || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
+                    {
                         // Zero-GC flat stack/`sret` tuple (`<= 512` bytes).
                     } else {
                         match ty.and_then(|t| self.program.is_flat_nogc_layout(t)) {

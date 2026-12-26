@@ -23,9 +23,8 @@ fn failure(error: impl ToString) -> Vec<Diagnostic> {
 
 impl Compiler {
     pub fn lower(&self, package: &VirtualPackage) -> Result<mir::Program> {
-        let (typed, _, _, _) = self.analyze_arc(package)?;
-        let mut lower_opts = self.options().lower_options();
-        lower_opts.no = package.no;
+        let (typed, analysis, _, _) = self.analyze_arc(package)?;
+        let lower_opts = self.lower_options_for(package.no, &analysis);
         mir::lower_with_options(&typed, lower_opts).map_err(|error| vec![error])
     }
 
@@ -46,9 +45,8 @@ impl Compiler {
             return hit;
         }
         let (typed, imports) = self.typed_with(package, prepared, access.clone())?;
-        let (typed, _analysis) = self.analyze_with(typed, &imports, access)?;
-        let mut lower_opts = self.options().lower_options();
-        lower_opts.no = package.no;
+        let (typed, analysis) = self.analyze_with(typed, &imports, access)?;
+        let lower_opts = self.lower_options_for(package.no, &analysis);
         let result = mir::lower_with_options(&typed, lower_opts)
             .map(Arc::new)
             .map_err(|err| vec![err]);
@@ -288,7 +286,7 @@ impl Compiler {
                 "compile_native_library requires Unit::Lib or Unit::Cdylib",
             )]);
         }
-        let (typed, _, _, _) = self.analyze_arc(package)?;
+        let (typed, analysis, _, _) = self.analyze_arc(package)?;
         let iface = self.interface_arc(package)?;
         if package.unit == lang_pkg::Unit::Cdylib {
             for (name, export) in &iface.functions {
@@ -315,8 +313,7 @@ impl Compiler {
                 }
             }
         }
-        let mut lower_opts = self.options().lower_options();
-        lower_opts.no = package.no;
+        let lower_opts = self.lower_options_for(package.no, &analysis);
         let compiled = mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?;
         let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
         let triple = package.triple.as_deref();

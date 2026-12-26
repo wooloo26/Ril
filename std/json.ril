@@ -1096,7 +1096,7 @@ pub fn is_null(via val: Value) -> bool {
 }
 
 -- Extracts an `int` from `Json::Int`.
-pub fn as_int(via val: Value) -> new ?int {
+pub fn as_int(via val: Value) @gc -> new ?int {
     match val {
         Value::Int(n) -> Some(n)
         _ -> None

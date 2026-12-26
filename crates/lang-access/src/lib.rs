@@ -95,6 +95,7 @@ pub struct Analysis {
     pub via: BTreeMap<DefinitionId, ViaDomain>,
     pub horn_rules: Vec<horn::Rule<usize>>,
     pub behavior: crate::behavior::BehaviorAnalysis,
+    pub lowering_plan: lang_ty::LoweringPlan,
     pub via_calls: Vec<ViaCallSite>,
     pub closure_captures: BTreeMap<lang_source::span::Span, Vec<(lang_source::span::Span, Mode)>>,
     pub fix_meta: FixMetadata,

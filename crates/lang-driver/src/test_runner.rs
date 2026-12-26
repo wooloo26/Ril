@@ -467,6 +467,7 @@ pub fn run_native_tests(
     type PreparedOk = (
         LoadedTestTarget,
         Arc<lang_ty::TypedProgram>,
+        Arc<lang_access::Analysis>,
         Vec<TestCaseDesc>,
     );
     type PreparedRes = Result<PreparedOk, Box<TargetCompileError>>;
@@ -509,7 +510,7 @@ pub fn run_native_tests(
                 diagnostics: test_diags,
             }));
         }
-        Ok((loaded, typed, all_tests))
+        Ok((loaded, typed, analysis, all_tests))
     };
 
     let prepared_targets: Vec<PreparedRes> = if targets.len() > 1 && options.jobs > 1 {
@@ -551,7 +552,7 @@ pub fn run_native_tests(
         if stop_now {
             break;
         }
-        let (loaded, typed, all_tests) = match prepared_res {
+        let (loaded, typed, analysis, all_tests) = match prepared_res {
             Ok(v) => v,
             Err(err) => {
                 compile_errors.push(*err);
@@ -647,7 +648,7 @@ pub fn run_native_tests(
         let lowered = match mir::lower_tests_with_options(
             &typed,
             &runnable_defs,
-            compiler.options().lower_options(),
+            compiler.lower_options_for(loaded.package.no, &analysis),
         ) {
             Ok(s) => s,
             Err(diag) => {

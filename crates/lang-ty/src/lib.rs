@@ -12,14 +12,16 @@ mod eval;
 mod expr;
 mod forms;
 mod inspect;
+mod layout;
+mod lowering_plan;
 mod model;
 mod narrowing;
-mod nogc;
 mod pattern;
 mod program;
 pub mod proofs;
 pub mod reception;
 mod sct;
+mod stack_arrays;
 mod staging;
 mod subst;
 pub mod tir;
@@ -30,17 +32,19 @@ use lang_source::diag::Diagnostic;
 
 pub use display::Display;
 pub(crate) use display::mode_name;
+pub use layout::{MAX_FLAT_SRET_BYTES, TypeLayout};
+pub use lowering_plan::{FnPolicyHint, LoweringPlan};
 pub use model::{
     Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FloatBound, GenericValue,
     ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom, SharedObjectKind,
     StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember, nested_type_argument,
 };
-pub use nogc::{MAX_STACK_ARRAY_LEN, StackArrays};
 pub use pattern::text_slice_fragment;
 pub use program::{
     AdtTables, EffectTables, ImportedTables, LayoutAttrs, NarrowDrop, NarrowDropCause, ProofTables,
     StagingTables, TypedProgram,
 };
+pub use stack_arrays::{MAX_STACK_ARRAY_LEN, StackArrays};
 pub use staging::MappedIterationOverlay;
 pub use tir::TirProgram;
 pub use value::{LiteralError, Value, arithmetic, literal, render, render_preview, render_shape};

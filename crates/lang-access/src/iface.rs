@@ -653,8 +653,13 @@ impl Interface {
     }
 
     fn compute_codegen_hash(&self, opaque_layouts: &BTreeMap<String, String>) -> String {
-        let data = serde_json::to_vec(&(&self.abi_hash, opaque_layouts))
-            .unwrap_or_else(|err| lang_source::ice!("codegen hash serialization failed: {err}"));
+        let data = serde_json::to_vec(&(
+            &self.abi_hash,
+            opaque_layouts,
+            &self.behavior,
+            &self.runtime,
+        ))
+        .unwrap_or_else(|err| lang_source::ice!("codegen hash serialization failed: {err}"));
         format!("{:x}", Sha256::digest(data))
     }
 

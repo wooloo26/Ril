@@ -281,10 +281,17 @@ fn hash_fn_ref(
         h.update(f.symbol.as_bytes());
         h.update([0]);
         h.update((f.arity as u64).to_le_bytes());
+        h.update((f.param_abi.len() as u64).to_le_bytes());
+        for &abi in &f.param_abi {
+            h.update([abi as u8]);
+        }
         h.update([
+            f.ret_abi as u8,
             u8::from(f.nounwind),
+            u8::from(f.is_nogc),
             u8::from(fn_may_alloc.get(fid.0).copied().unwrap_or(true)),
         ]);
+        h.update(f.sret_bytes.to_le_bytes());
     } else {
         h.update(b"<missing>");
     }
@@ -343,7 +350,8 @@ pub fn cgu_fingerprint(
         for &abi in &func.param_abi {
             h.update([abi as u8]);
         }
-        h.update([func.ret_abi as u8]);
+        h.update([func.ret_abi as u8, u8::from(func.is_nogc)]);
+        h.update(func.sret_bytes.to_le_bytes());
         h.update((func.registers as u64).to_le_bytes());
         h.update((func.stack_slots.len() as u64).to_le_bytes());
         for ty in &func.stack_slots {

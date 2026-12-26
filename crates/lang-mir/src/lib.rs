@@ -25,10 +25,11 @@ pub use ffi::{
 pub use lang_abi::features::RuntimeFeatures;
 pub use lang_abi::ops::RuntimeOp;
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct LowerOptions {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LowerOptions<'a> {
     pub stack_promote: bool,
     pub no: lang_source::target::NoProfile,
+    pub lowering_plan: Option<&'a lang_ty::LoweringPlan>,
 }
 
 /// Lowered multi-test MIR program together with the `FunctionId` of each test in input order.
@@ -44,18 +45,18 @@ pub fn lower(program: &TypedProgram) -> Result<Program, Diagnostic> {
 
 pub fn lower_with_options(
     program: &TypedProgram,
-    options: LowerOptions,
+    options: LowerOptions<'_>,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower_with_no(program, options.no)?;
+    let mut lowered = lower::lower_with_no(program, options.no, options.lowering_plan)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
 
 pub fn lower_library_with_options(
     program: &TypedProgram,
-    options: LowerOptions,
+    options: LowerOptions<'_>,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower_library_with_no(program, options.no)?;
+    let mut lowered = lower::lower_library_with_no(program, options.no, options.lowering_plan)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
@@ -63,14 +64,14 @@ pub fn lower_library_with_options(
 pub fn lower_tests_with_options(
     program: &TypedProgram,
     tests: &[DefinitionId],
-    options: LowerOptions,
+    options: LowerOptions<'_>,
 ) -> Result<LoweredTestSuite, Diagnostic> {
-    let mut suite = lower::lower_tests_with_no(program, tests, options.no)?;
+    let mut suite = lower::lower_tests_with_no(program, tests, options.no, options.lowering_plan)?;
     optimize_and_verify(&mut suite.program, options)?;
     Ok(suite)
 }
 
-fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(), Diagnostic> {
+fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Result<(), Diagnostic> {
     opt::optimize(lowered);
     inline::inline_program(lowered);
     let abort_dirty = specialize_abort_ctl::specialize_program(lowered);

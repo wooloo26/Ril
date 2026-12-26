@@ -483,6 +483,16 @@ pub fn analyze_with_no_and_pruning(
     no: NoProfile,
     prune_unreachable_stdlib: bool,
 ) -> BehaviorAnalysis {
+    analyze_with_plan(program, analysis, imports, no, prune_unreachable_stdlib).0
+}
+
+pub(crate) fn analyze_with_plan(
+    program: &TypedProgram,
+    analysis: &Analysis,
+    imports: &crate::ImportedAccess,
+    no: NoProfile,
+    prune_unreachable_stdlib: bool,
+) -> (BehaviorAnalysis, lang_ty::LoweringPlan) {
     let mut collector = Collector {
         program,
         stack_arrays: program.compute_stack_arrays(),
@@ -534,5 +544,61 @@ pub fn analyze_with_no_and_pruning(
     collector.propagate_defer_effects();
 
     // 4. Solve Horn system via BFS and assemble shortest witness trees.
-    collector.solve_and_extract(all_fns)
+    let stack_arrays = std::mem::take(&mut collector.stack_arrays);
+    let behavior = collector.solve_and_extract(all_fns);
+    let plan = build_lowering_plan(program, &behavior, stack_arrays, no);
+    (behavior, plan)
+}
+
+fn is_arena_region_param(program: &TypedProgram, ty: &lang_ty::Ty) -> bool {
+    match ty.base_ty() {
+        lang_ty::Ty::Adt(adt) => {
+            program.hir.is_sys_region_token(adt.definition)
+                || (program
+                    .hir
+                    .is_stdlib_file(program.hir.definition(adt.definition).name.span.file)
+                    && program.hir.definition(adt.definition).name.value == "Region")
+        }
+        _ => false,
+    }
+}
+
+fn build_lowering_plan(
+    program: &TypedProgram,
+    behavior: &BehaviorAnalysis,
+    stack_arrays: lang_ty::StackArrays,
+    no: NoProfile,
+) -> lang_ty::LoweringPlan {
+    let mut fn_policies = BTreeMap::new();
+    let mut inferred_nogc_fns = BTreeSet::new();
+    let global_hard_nogc = no.is_nogc() || program.hir.target.is_c();
+    for (&def_id, callable) in &program.callables {
+        let is_hard_nogc = global_hard_nogc || callable.forbids_behavior(ForbiddenBehavior::Gc);
+        let policy = if is_hard_nogc {
+            if callable
+                .parameters
+                .iter()
+                .any(|p| is_arena_region_param(program, &p.ty))
+            {
+                lang_ty::FnPolicyHint::HardArenaNoGc
+            } else {
+                lang_ty::FnPolicyHint::HardNoGc
+            }
+        } else if behavior
+            .summaries
+            .get(&def_id)
+            .is_some_and(|summary| !summary.may_gc)
+        {
+            inferred_nogc_fns.insert(def_id);
+            lang_ty::FnPolicyHint::InferredNoGc
+        } else {
+            lang_ty::FnPolicyHint::GcManaged
+        };
+        fn_policies.insert(def_id, policy);
+    }
+    lang_ty::LoweringPlan {
+        stack_arrays,
+        fn_policies,
+        inferred_nogc_fns,
+    }
 }

@@ -226,6 +226,7 @@ impl<'a> Collector<'a> {
             }
             if let Some(ret_ty) = self.program.types.get(&call_span)
                 && self.program.flat_sret_bytes(ret_ty).is_none()
+                && self.par_join_flat_sret_bytes(ctx.file, args).is_none()
             {
                 match self.program.is_flat_nogc_layout(ret_ty) {
                     Some(true) => {
@@ -677,6 +678,7 @@ impl<'a> Collector<'a> {
                     && !args.is_empty()
                     && let Some(ty) = self.program.types.get(&call_span)
                     && self.program.flat_sret_bytes(ty).is_none()
+                    && self.variant_args_flat_sret_bytes(ctx.file, args).is_none()
                 {
                     match self.program.is_flat_nogc_layout(ty) {
                         Some(true) => {

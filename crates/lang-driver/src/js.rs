@@ -59,18 +59,19 @@ impl Compiler {
         package: &VirtualPackage,
         options: &JsEmitOptions,
     ) -> Result<JsOutput, Vec<Diagnostic>> {
-        let (typed, _, _, _) = self.analyze_arc(package)?;
+        let (typed, analysis, _, _) = self.analyze_arc(package)?;
+        let lower_opts = self.lower_options_for(package.no, &analysis);
         let mir_prog = match package.unit {
-            Unit::Lib => mir::lower_library_with_options(&typed, self.options().lower_options())
-                .map_err(|e| vec![e])?,
+            Unit::Lib => {
+                mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?
+            }
             Unit::Cdylib => {
                 return Err(vec![Diagnostic::unsupported(
                     "`--unit cdylib` produces native C11 shared libraries; use `--unit lib` with `--emit-interface` for JS targets",
                 )]);
             }
             Unit::Bin | Unit::Snippet => {
-                mir::lower_with_options(&typed, self.options().lower_options())
-                    .map_err(|e| vec![e])?
+                mir::lower_with_options(&typed, lower_opts).map_err(|e| vec![e])?
             }
         };
         emit(&mir_prog, options).map_err(|e| vec![e])

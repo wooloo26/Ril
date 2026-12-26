@@ -118,10 +118,11 @@ pub struct CompileOptions {
 
 #[cfg(feature = "native")]
 impl CompileOptions {
-    pub const fn lower_options(self) -> lang_mir::LowerOptions {
+    pub const fn lower_options(self) -> lang_mir::LowerOptions<'static> {
         lang_mir::LowerOptions {
             stack_promote: self.opt_stack_promote,
             no: lang_source::target::NoProfile::NONE,
+            lowering_plan: None,
         }
     }
 }
@@ -169,6 +170,19 @@ impl Compiler {
 
     pub const fn options(&self) -> CompileOptions {
         self.options
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn lower_options_for<'a>(
+        &self,
+        no: lang_source::target::NoProfile,
+        analysis: &'a Analysis,
+    ) -> lang_mir::LowerOptions<'a> {
+        lang_mir::LowerOptions {
+            stack_promote: self.options.opt_stack_promote,
+            no,
+            lowering_plan: Some(&analysis.lowering_plan),
+        }
     }
 
     pub fn stats(&self) -> Option<QueryStats> {
@@ -677,7 +691,7 @@ impl Compiler {
     pub(crate) fn lower_with(
         &self,
         typed: Arc<TypedProgram>,
-        _analysis: Arc<Analysis>,
+        analysis: Arc<Analysis>,
         key: MirKey,
     ) -> Result<Arc<lang_mir::Program>, Vec<Diagnostic>> {
         if let Some(cache) = &self.cache
@@ -685,8 +699,7 @@ impl Compiler {
         {
             return hit;
         }
-        let mut lower_opts = self.options.lower_options();
-        lower_opts.no = key.access.package.no;
+        let lower_opts = self.lower_options_for(key.access.package.no, &analysis);
         let result = lang_mir::lower_with_options(&typed, lower_opts)
             .map(Arc::new)
             .map_err(|err| vec![err]);

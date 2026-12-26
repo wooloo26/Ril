@@ -13,6 +13,7 @@ use std/core::(
     Ordering,
     SameLen,
     Some,
+    U62,
     WithinLen,
 )
 
@@ -235,7 +236,7 @@ where
 }
 
 -- Returns the 0-based index of the first element equal to `target`, or `None`.
-pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
+pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?U62 |> InBounds<xs> {
     recur 0..Core::len(xs) as i {
         if xs[i] == target {
             Some(i)
@@ -250,18 +251,21 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
 -- Binary searches sorted `xs` using `cmp(elem)` (`Ordering::Less` when `elem < target`).
 -- Returns `Ok(index)` on match or `Err(insert_pos)` where a matching element would be inserted.
 pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
-    -> new !<int, int> |> InBounds<xs> {
-    recur 0..Core::len(xs) as lo..hi {
-        if lo < hi {
-            let half = (hi - lo) / 2
-            let mid = lo + half
-            match cmp(xs[mid]) {
-                Ordering::Less -> recur(lo: mid + 1)
-                Ordering::Greater -> recur(hi: mid)
-                Ordering::Equal -> Ok(mid)
+    -> new !<U62, U62> |> InBounds<xs> {
+    let n = Core::len(xs)
+    recur 0..n as lo..hi {
+        match {
+            lo < hi -> {
+                let half = (hi - lo) / 2
+                let mid = lo + half
+                match cmp(xs[mid]) {
+                    Ordering::Less -> recur(lo: mid + 1)
+                    Ordering::Greater -> recur(hi: mid)
+                    Ordering::Equal -> Ok(mid)
+                }
             }
-        } else {
-            Err(lo)
+            lo <= n -> Err(lo)
+            _ -> Err(n)
         }
     }
 }
@@ -453,7 +457,7 @@ pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
 }
 
 -- Returns the index of the first element of `xs` for which `pred` returns `true`, or `None`.
-pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?int |> InBounds<xs> {
+pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?U62 |> InBounds<xs> {
     recur 0..Core::len(xs) as i {
         if pred(xs[i]) {
             Some(i)

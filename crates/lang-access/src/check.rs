@@ -945,13 +945,15 @@ fn analyze_with_mode_inner(
     }
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
-    analysis.behavior = crate::behavior::analyze_with_no_and_pruning(
+    let (behavior, lowering_plan) = crate::behavior::analyze_with_plan(
         program,
         &analysis,
         imports,
         no,
         prune_unreachable_stdlib,
     );
+    analysis.behavior = behavior;
+    analysis.lowering_plan = lowering_plan;
     if no.io {
         fn collect_io_entries(
             program: &TypedProgram,

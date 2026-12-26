@@ -75,7 +75,7 @@ impl Compiler {
         if let Err(msg) = package.target.validate_no(package.no) {
             return Err(vec![Diagnostic::unsupported(msg)]);
         }
-        let (typed, _, _, _) = self.analyze_arc(package)?;
+        let (typed, analysis, _, _) = self.analyze_arc(package)?;
         if package.unit == Unit::Cdylib {
             let iface = self.interface_arc(package)?;
             for (name, export) in &iface.functions {
@@ -102,8 +102,7 @@ impl Compiler {
                 }
             }
         }
-        let mut lower_opts = self.options().lower_options();
-        lower_opts.no = package.no;
+        let lower_opts = self.lower_options_for(package.no, &analysis);
         let mir_prog = match package.unit {
             Unit::Lib | Unit::Cdylib => {
                 mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?
