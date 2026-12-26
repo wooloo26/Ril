@@ -71,18 +71,21 @@ pub(super) fn lower_with_no(
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
     let mut lowering = Lowering::new(typed, no, lowering_plan);
-    let entry_mode = if lowering.fn_is_nogc(entry, AllocMode::Gc) {
+    let entry_hard_nogc = lowering.fn_is_nogc(entry, AllocMode::Gc);
+    let entry_mode = if entry_hard_nogc {
         AllocMode::Stack
     } else {
         AllocMode::Gc
     };
-    let entry = lowering.queue(Work::Named(
-        entry,
-        BTreeMap::new(),
-        Vec::new(),
-        BTreeMap::new(),
-        entry_mode,
-    ));
+    let entry = lowering.queue(Work::Named {
+        id: entry,
+        types: BTreeMap::new(),
+        captures: Vec::new(),
+        statics: BTreeMap::new(),
+        alloc_mode: entry_mode,
+        for_addr_taken: false,
+        caller_hard_nogc: entry_hard_nogc,
+    });
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
         functions.push(lowering.function(work)?);
@@ -134,18 +137,21 @@ pub(super) fn lower_library_with_no(
         .collect();
     pub_defs.sort();
     for def_id in pub_defs {
-        let export_alloc = if lowering.fn_is_nogc(def_id, AllocMode::Gc) {
+        let export_hard_nogc = lowering.fn_is_nogc(def_id, AllocMode::Gc);
+        let export_alloc = if export_hard_nogc {
             AllocMode::Stack
         } else {
             AllocMode::Gc
         };
-        let fn_id = lowering.queue(Work::Named(
-            def_id,
-            BTreeMap::new(),
-            Vec::new(),
-            BTreeMap::new(),
-            export_alloc,
-        ));
+        let fn_id = lowering.queue(Work::Named {
+            id: def_id,
+            types: BTreeMap::new(),
+            captures: Vec::new(),
+            statics: BTreeMap::new(),
+            alloc_mode: export_alloc,
+            for_addr_taken: false,
+            caller_hard_nogc: export_hard_nogc,
+        });
         if let Some(exp) = lowering.build_exported_fn(def_id, fn_id) {
             lowering.exports.push(exp);
         }
@@ -179,13 +185,15 @@ pub(super) fn lower_tests_with_no(
     let mut lowering = Lowering::new(typed, no, lowering_plan);
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
-        let fn_id = lowering.queue(Work::Named(
-            def_id,
-            BTreeMap::new(),
-            Vec::new(),
-            BTreeMap::new(),
-            AllocMode::Gc,
-        ));
+        let fn_id = lowering.queue(Work::Named {
+            id: def_id,
+            types: BTreeMap::new(),
+            captures: Vec::new(),
+            statics: BTreeMap::new(),
+            alloc_mode: AllocMode::Gc,
+            for_addr_taken: true,
+            caller_hard_nogc: false,
+        });
         test_fns.push(fn_id);
     }
     let mut functions = Vec::new();
@@ -316,6 +324,13 @@ impl<'a> Lowering<'a> {
                 }))
     }
 
+    pub(super) fn fn_is_inferred_nogc(&self, id: DefinitionId) -> bool {
+        self.supports_stack_flat()
+            && self
+                .lowering_plan
+                .is_some_and(|plan| plan.inferred_nogc_fns.contains(&id))
+    }
+
     pub(super) fn named_sret_bytes(
         &self,
         id: DefinitionId,
@@ -358,13 +373,15 @@ enum Work {
         label: String,
         arity: usize,
     },
-    Named(
-        DefinitionId,
-        BTreeMap<DefinitionId, Ty>,
-        Vec<DefinitionId>,
-        BTreeMap<DefinitionId, Value>,
-        AllocMode,
-    ),
+    Named {
+        id: DefinitionId,
+        types: BTreeMap<DefinitionId, Ty>,
+        captures: Vec<DefinitionId>,
+        statics: BTreeMap<DefinitionId, Value>,
+        alloc_mode: AllocMode,
+        for_addr_taken: bool,
+        caller_hard_nogc: bool,
+    },
     Closure {
         expr: TirExprId,
         captures: Vec<DefinitionId>,

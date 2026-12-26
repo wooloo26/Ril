@@ -1072,13 +1072,14 @@ impl<'a> Builder<'_, 'a> {
         }
         let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
         let use_arena = self.arena_depth > 0
-            && self
-                .global
-                .typed
-                .types
-                .get(&span)
-                .and_then(|t| self.global.typed.is_flat_arena_layout(&self.concrete(t)))
-                == Some(true);
+            && (self.function.mem_policy.is_hard_nogc()
+                || self
+                    .global
+                    .typed
+                    .types
+                    .get(&span)
+                    .and_then(|t| self.global.typed.is_flat_arena_layout(&self.concrete(t)))
+                    == Some(true));
         Ok(self.build_record_in(provided, &f64_fields, use_arena))
     }
 
@@ -1345,13 +1346,25 @@ impl<'a> Builder<'_, 'a> {
                 let captures = self.named_captures(source);
                 let environment = self.environment(&captures);
                 let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
-                let id = self.global.queue(Work::Named(
-                    source,
+                let (alloc_mode, caller_hard_nogc) = if self.function.mem_policy.is_hard_nogc()
+                    && self
+                        .global
+                        .named_sret_bytes(source, &types, super::AllocMode::Stack)
+                        == 0
+                {
+                    (super::AllocMode::Stack, true)
+                } else {
+                    (super::AllocMode::Gc, false)
+                };
+                let id = self.global.queue(Work::Named {
+                    id: source,
                     types,
                     captures,
                     statics,
-                    super::AllocMode::Gc,
-                ));
+                    alloc_mode,
+                    for_addr_taken: true,
+                    caller_hard_nogc,
+                });
                 let arity = self
                     .global
                     .declaration(source)

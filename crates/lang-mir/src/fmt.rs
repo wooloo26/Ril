@@ -322,6 +322,7 @@ fn fmt_function(out: &mut String, program: &Program, idx: usize, func: &Function
     if idx == program.entry.0 {
         attrs.push("entry");
     }
+    attrs.push(func.mem_policy.label());
     if func.nounwind {
         attrs.push("nounwind");
     }

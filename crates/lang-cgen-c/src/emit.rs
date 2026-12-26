@@ -13,54 +13,7 @@ use lang_mir::{
 use lang_source::diag::Diagnostic;
 
 use crate::{CEmitOptions, ffi, header};
-
-/// Returns blocks reachable from `BlockId(0)` ignoring dead unwind edges of `nounwind` callees.
-pub(crate) fn live_rpo(program: &Program, func: &Function) -> Vec<BlockId> {
-    let mut order = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut stack = vec![(BlockId(0), false)];
-    while let Some((id, done)) = stack.pop() {
-        if done {
-            order.push(id);
-        } else if visited.insert(id) {
-            let Some(block) = func.blocks.get(id.0) else {
-                continue;
-            };
-            stack.push((id, true));
-            if let Some(term) = &block.terminator {
-                match term {
-                    Terminator::Unreachable | Terminator::Return(_) => {}
-                    Terminator::Jump(target, _) => stack.push((*target, false)),
-                    Terminator::Branch { yes, no, .. } => {
-                        stack.push((*yes, false));
-                        stack.push((*no, false));
-                    }
-                    Terminator::Invoke {
-                        target,
-                        normal,
-                        unwind,
-                        ..
-                    } => {
-                        stack.push((*normal, false));
-                        let callee_nounwind = match target {
-                            Target::Function(f) | Target::FunctionWithEnv { function: f, .. } => {
-                                program.functions.get(f.0).is_some_and(|cf| cf.nounwind)
-                            }
-                            Target::Runtime(op) => op.meta().nounwind,
-                            Target::Foreign(_) => true,
-                            _ => false,
-                        };
-                        if !callee_nounwind && unwind != normal {
-                            stack.push((*unwind, false));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    order.reverse();
-    order
-}
+use lang_mir::live_rpo;
 
 fn c_reg_type(ty: MirTy) -> &'static str {
     match ty {

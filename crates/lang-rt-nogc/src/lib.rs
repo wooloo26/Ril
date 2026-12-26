@@ -4794,6 +4794,30 @@ pub mod c_abi {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn lrt_f64_unbox(rt: *mut NogcRuntime, val: u64) -> f64 {
+        if val != 0 && (val & 7) == 0 {
+            // SAFETY: `val` is a non-null aligned heap/stack/arena pointer with `NogcHeader`.
+            unsafe {
+                let hdr = &*(val as *const NogcHeader);
+                if hdr.kind == KIND_F64 {
+                    let bits = (val as *const u8)
+                        .add(lang_abi::layout::F64_BITS_OFF)
+                        .cast::<u64>()
+                        .read();
+                    return f64::from_bits(bits);
+                }
+            }
+        }
+        if !rt.is_null() {
+            // SAFETY: `rt` is a live `NogcRuntime`.
+            unsafe {
+                (*rt).unwinding = 1;
+            }
+        }
+        0.0
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn lrt_panic(rt: *mut NogcRuntime, msg: u64) -> u64 {
         if !rt.is_null() {
             // SAFETY: `rt` is a live `NogcRuntime`.

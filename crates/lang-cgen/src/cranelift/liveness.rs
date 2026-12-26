@@ -53,6 +53,10 @@ impl RootLayout {
                 .reg_types
                 .get(r.0)
                 .is_some_and(|ty| ty.is_gc_managed())
+                && !function
+                    .reg_domains
+                    .get(r.0)
+                    .is_some_and(|d| d.is_definitely_non_gc())
         };
         let mut all_gc: BTreeSet<Register> = BTreeSet::new();
         for &r in liveness
@@ -426,67 +430,11 @@ fn inst_safepoint_kind(
         | Instruction::StaticText(_)
         | Instruction::StaticBytes(_) => SafepointKind::Hot,
         Instruction::BoxU64(_) | Instruction::BoxI64(_) => SafepointKind::Cold,
-        Instruction::IntBinOp { op, left, right } => {
-            let both_small = function.reg_types.get(left.0) == Some(&MirTy::SmallInt)
-                && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
-            let res_small = function.reg_types.get(dst.0) == Some(&MirTy::SmallInt);
-            match op {
-                lang_mir::IntBinOp::Eq
-                | lang_mir::IntBinOp::Ne
-                | lang_mir::IntBinOp::Lt
-                | lang_mir::IntBinOp::Le
-                | lang_mir::IntBinOp::Gt
-                | lang_mir::IntBinOp::Ge
-                    if both_small =>
-                {
-                    SafepointKind::None
-                }
-                lang_mir::IntBinOp::BitAnd
-                | lang_mir::IntBinOp::BitOr
-                | lang_mir::IntBinOp::BitXor
-                    if both_small =>
-                {
-                    SafepointKind::None
-                }
-                lang_mir::IntBinOp::Add
-                | lang_mir::IntBinOp::Sub
-                | lang_mir::IntBinOp::Mul
-                | lang_mir::IntBinOp::Shl
-                | lang_mir::IntBinOp::Shr
-                    if both_small && res_small =>
-                {
-                    SafepointKind::None
-                }
-                lang_mir::IntBinOp::Div | lang_mir::IntBinOp::Rem
-                    if both_small && res_small && is_nonzero_smallint_const(function, *right) =>
-                {
-                    SafepointKind::None
-                }
-                lang_mir::IntBinOp::Eq
-                | lang_mir::IntBinOp::Ne
-                | lang_mir::IntBinOp::Lt
-                | lang_mir::IntBinOp::Le
-                | lang_mir::IntBinOp::Gt
-                | lang_mir::IntBinOp::Ge
-                | lang_mir::IntBinOp::Add
-                | lang_mir::IntBinOp::Sub
-                | lang_mir::IntBinOp::Mul
-                | lang_mir::IntBinOp::Div
-                | lang_mir::IntBinOp::Rem
-                | lang_mir::IntBinOp::BitAnd
-                | lang_mir::IntBinOp::BitOr
-                | lang_mir::IntBinOp::BitXor
-                | lang_mir::IntBinOp::Shl
-                | lang_mir::IntBinOp::Shr => SafepointKind::Cold,
-            }
-        }
-        Instruction::IntUnaryOp { op, value } => {
-            let arg_small = function.reg_types.get(value.0) == Some(&MirTy::SmallInt);
-            let res_small = function.reg_types.get(dst.0) == Some(&MirTy::SmallInt);
-            match op {
-                lang_mir::IntUnaryOp::BitNot if arg_small => SafepointKind::None,
-                lang_mir::IntUnaryOp::Neg if arg_small && res_small => SafepointKind::None,
-                _ => SafepointKind::Cold,
+        Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. } => {
+            if lang_mir::int_op_is_nogc_inline(function, dst, inst) {
+                SafepointKind::None
+            } else {
+                SafepointKind::Cold
             }
         }
         Instruction::RuntimeCall { op, .. } => {
@@ -508,25 +456,6 @@ fn inst_safepoint_kind(
         }
         _ => SafepointKind::None,
     }
-}
-
-pub(super) fn int_op_is_nogc_inline(
-    function: &lang_mir::Function,
-    dst: Register,
-    inst: &Instruction,
-) -> bool {
-    inst_safepoint_kind(function, dst, inst) == SafepointKind::None
-}
-
-fn is_nonzero_smallint_const(function: &lang_mir::Function, reg: Register) -> bool {
-    for block in &function.blocks {
-        for &(dst, ref inst) in &block.instructions {
-            if dst == reg {
-                return matches!(inst, Instruction::ConstSmallInt(k) if *k != 0);
-            }
-        }
-    }
-    false
 }
 
 struct SafepointLiveness {

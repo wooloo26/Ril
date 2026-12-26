@@ -112,12 +112,13 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         ret_abi: crate::ScalarAbi::Value,
         registers: reg_types.len(),
         reg_types,
+        reg_domains: Vec::new(),
         stack_slots: Vec::new(),
         inline_always: false,
         nounwind: false,
         sret_bytes: 0,
         pending_sret_bytes: 0,
-        is_nogc: false,
+        mem_policy: crate::FnMemPolicy::GcManaged,
         blocks,
     }
 }
@@ -209,7 +210,7 @@ impl<'a> Lowering<'a> {
                 self.queued.push(work);
                 function
             }
-            Work::Named(id, _, _, _, _) => {
+            Work::Named { id, .. } => {
                 let id = *id;
                 if let Some(bucket) = self.named_index.get(&id)
                     && let Some(&func) = bucket
@@ -377,6 +378,8 @@ impl<'a> Lowering<'a> {
         let mut closure_expr_id: Option<TirExprId> = None;
         let mut explicit_alloc_mode: Option<AllocMode> = None;
         let mut par_thunk_sret: Option<u32> = None;
+        let mut named_for_addr_taken = false;
+        let mut named_caller_hard_nogc = false;
         let (kind_tag, fn_span, name, body, params, captures, types, statics) = match work {
             Work::Constructor(id, arity) => {
                 let def = self.typed.hir.definition(id);
@@ -430,8 +433,18 @@ impl<'a> Lowering<'a> {
                     BTreeMap::new(),
                 )
             }
-            Work::Named(id, types, captures, statics, alloc_mode) => {
+            Work::Named {
+                id,
+                types,
+                captures,
+                statics,
+                alloc_mode,
+                for_addr_taken,
+                caller_hard_nogc,
+            } => {
                 named_def = Some(id);
+                named_for_addr_taken = for_addr_taken;
+                named_caller_hard_nogc = caller_hard_nogc;
                 let f = self
                     .declaration(id)
                     .ok_or_else(|| Diagnostic::unsupported("missing native function definition"))?;
@@ -443,10 +456,11 @@ impl<'a> Lowering<'a> {
                         self.typed.hir.export_name(id)
                     )));
                 };
-                let tag = match alloc_mode {
-                    AllocMode::Gc => "fn",
-                    AllocMode::Arena => "fn_arena",
-                    AllocMode::Stack => "fn_stack",
+                let tag = match (alloc_mode, for_addr_taken) {
+                    (AllocMode::Gc, _) => "fn",
+                    (AllocMode::Arena, _) => "fn_arena",
+                    (AllocMode::Stack, true) => "fn_stack_addr",
+                    (AllocMode::Stack, false) => "fn_stack",
                 };
                 (
                     tag,
@@ -631,7 +645,7 @@ impl<'a> Lowering<'a> {
         );
         let fn_alloc_mode = match kind_tag {
             "fn_arena" => AllocMode::Arena,
-            "fn_stack" => AllocMode::Stack,
+            "fn_stack" | "fn_stack_addr" if self.supports_stack_flat() => AllocMode::Stack,
             _ => match explicit_alloc_mode {
                 Some(AllocMode::Stack) if self.supports_stack_flat() => AllocMode::Stack,
                 Some(AllocMode::Arena) => AllocMode::Arena,
@@ -639,6 +653,8 @@ impl<'a> Lowering<'a> {
                     kind_tag,
                     "closure"
                         | "closure_stack"
+                        | "tail_ctl_closure"
+                        | "tail_ctl_closure_stack"
                         | "defer"
                         | "defer_stack"
                         | "ctl_body"
@@ -652,10 +668,43 @@ impl<'a> Lowering<'a> {
             },
         };
         let initial_arena_depth = usize::from(fn_alloc_mode == AllocMode::Arena);
+        let mem_policy = if !self.supports_stack_flat() {
+            crate::FnMemPolicy::GcManaged
+        } else {
+            let def_hard_nogc = named_def.is_some_and(|id| self.fn_is_nogc(id, AllocMode::Gc))
+                || named_caller_hard_nogc
+                || self.no.is_nogc()
+                || self.typed.hir.target.is_c();
+            match fn_alloc_mode {
+                AllocMode::Stack => crate::FnMemPolicy::HardNoGc,
+                AllocMode::Arena => {
+                    if def_hard_nogc {
+                        crate::FnMemPolicy::HardArenaNoGc
+                    } else if named_def.is_some_and(|id| self.fn_is_inferred_nogc(id)) {
+                        crate::FnMemPolicy::InferredNoGc
+                    } else {
+                        crate::FnMemPolicy::GcManaged
+                    }
+                }
+                AllocMode::Gc => {
+                    if kind_tag == "ctl_arm"
+                        || named_def.is_some_and(|id| self.fn_is_inferred_nogc(id))
+                    {
+                        crate::FnMemPolicy::InferredNoGc
+                    } else {
+                        crate::FnMemPolicy::GcManaged
+                    }
+                }
+            }
+        };
         let sret_bytes = par_thunk_sret.unwrap_or_else(|| {
-            named_def
-                .map(|id| self.named_sret_bytes(id, &types, fn_alloc_mode))
-                .unwrap_or(0)
+            if named_for_addr_taken {
+                0
+            } else {
+                named_def
+                    .map(|id| self.named_sret_bytes(id, &types, fn_alloc_mode))
+                    .unwrap_or(0)
+            }
         });
         let pending_sret_bytes =
             if par_thunk_sret.is_none() && fn_alloc_mode == AllocMode::Stack && named_def.is_none()
@@ -687,12 +736,13 @@ impl<'a> Lowering<'a> {
                 ret_abi: crate::ScalarAbi::Value,
                 registers: 0,
                 reg_types: Vec::new(),
+                reg_domains: Vec::new(),
                 stack_slots: Vec::new(),
                 inline_always,
                 nounwind: false,
                 sret_bytes,
                 pending_sret_bytes,
-                is_nogc: fn_alloc_mode == AllocMode::Stack,
+                mem_policy,
                 blocks: Vec::new(),
             },
             current: None,

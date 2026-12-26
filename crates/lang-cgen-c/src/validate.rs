@@ -1,61 +1,7 @@
-//! Reachability analysis and strict zero-GC validation for `--target c`.
+//! Strict zero-GC and freestanding validation for `--target c` over `ProgramAnalysis::reachable`.
 
-use std::collections::VecDeque;
-
-use lang_mir::{Function, FunctionId, Instruction, MirTy, Program, Target, Terminator};
+use lang_mir::{Function, Instruction, MirTy, Program, Target, Terminator, live_rpo};
 use lang_source::diag::Diagnostic;
-
-/// Computes which MIR functions are reachable from `program.entry` and all `program.exports`.
-pub(crate) fn reachable_functions(program: &Program) -> Vec<bool> {
-    let n = program.functions.len();
-    let mut visited = vec![false; n];
-    if n == 0 {
-        return visited;
-    }
-    let mut queue = VecDeque::new();
-    let enqueue = |fid: FunctionId, vis: &mut [bool], q: &mut VecDeque<FunctionId>| {
-        if let Some(slot) = vis.get_mut(fid.0)
-            && !*slot
-        {
-            *slot = true;
-            q.push_back(fid);
-        }
-    };
-    if program.entry.0 < n {
-        enqueue(program.entry, &mut visited, &mut queue);
-    }
-    for exp in &program.exports {
-        enqueue(exp.function, &mut visited, &mut queue);
-    }
-    while let Some(fid) = queue.pop_front() {
-        let Some(func) = program.functions.get(fid.0) else {
-            continue;
-        };
-        let live_blocks = crate::emit::live_rpo(program, func);
-        for bid in live_blocks {
-            let Some(block) = func.blocks.get(bid.0) else {
-                continue;
-            };
-            for (_, inst) in &block.instructions {
-                if let Instruction::FunctionAddress(target) = inst {
-                    enqueue(*target, &mut visited, &mut queue);
-                }
-            }
-            if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
-                match target {
-                    Target::Function(f) | Target::FunctionWithEnv { function: f, .. } => {
-                        enqueue(*f, &mut visited, &mut queue);
-                    }
-                    Target::Indirect { .. }
-                    | Target::Draft(_)
-                    | Target::Runtime(_)
-                    | Target::Foreign(_) => {}
-                }
-            }
-        }
-    }
-    visited
-}
 
 fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
     op.is_os_host()
@@ -64,9 +10,9 @@ fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
 /// Validates that every reachable function in `program` is strictly zero-GC and supported by C11.
 pub(crate) fn validate_program(
     program: &Program,
+    reachable: &[bool],
     freestanding: bool,
-) -> Result<Vec<bool>, Diagnostic> {
-    let reachable = reachable_functions(program);
+) -> Result<(), Diagnostic> {
     for (idx, &is_live) in reachable.iter().enumerate() {
         if !is_live {
             continue;
@@ -76,7 +22,7 @@ pub(crate) fn validate_program(
         };
         validate_function(program, func, freestanding)?;
     }
-    Ok(reachable)
+    Ok(())
 }
 
 fn validate_function(
@@ -84,7 +30,7 @@ fn validate_function(
     func: &Function,
     freestanding: bool,
 ) -> Result<(), Diagnostic> {
-    for bid in crate::emit::live_rpo(program, func) {
+    for bid in live_rpo(program, func) {
         let Some(block) = func.blocks.get(bid.0) else {
             continue;
         };

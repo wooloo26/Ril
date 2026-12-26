@@ -383,6 +383,8 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                 }
                 Instruction::BoxU64(r)
                 | Instruction::U64ToSmallInt(r)
+                | Instruction::BitcastU64ToF64(r)
+                | Instruction::BitcastU32ToF32(r)
                 | Instruction::U64BitUnary { value: r, .. }
                     if reg_abi(*r) != ScalarAbi::IntU64 =>
                 {
@@ -821,4 +823,659 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
     }
 
     Ok(())
+}
+
+/// Unconditional Low-MIR memory-contract verifier (runs in both debug and release builds).
+///
+/// Scans ONLY reachable functions and `live_rpo` blocks (ignoring dead unwind pads of `nounwind`
+/// callees) and enforces:
+/// 1. `reg_domains.len() == registers` on every reachable function.
+/// 2. Address-taken non-`ParThunk` functions never carry `sret_bytes > 0`.
+/// 3. `HardNoGc` / `HardArenaNoGc` functions contain zero GC heap ops/allocations,
+///    `HardArenaNoGc` contains zero surviving `BoxF64` / `StackCompositeInit`, and `Arena*`
+///    allocations occur only inside active arena scopes.
+/// 4. `GcManaged` functions (`sret_bytes == 0`) never return a `MemDomain::Stack` register or
+///    store a `MemDomain::Stack` register into a `MemDomain::GcHeap` container.
+pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> {
+    if program.target.is_js() || program.target.is_py() {
+        return Ok(());
+    }
+    let reachable = crate::analysis::reachable_functions(program);
+    let mut addr_taken_non_par: BTreeSet<crate::FunctionId> = BTreeSet::new();
+    for (idx, &is_live) in reachable.iter().enumerate() {
+        if !is_live {
+            continue;
+        }
+        let Some(func) = program.functions.get(idx) else {
+            continue;
+        };
+        let live_blocks = crate::analysis::live_rpo(program, func);
+        let mut fn_addr_regs: HashMap<Register, crate::FunctionId> = HashMap::new();
+        for &bid in &live_blocks {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for &(dst, ref inst) in &block.instructions {
+                if let Instruction::FunctionAddress(fid) = inst {
+                    fn_addr_regs.insert(dst, *fid);
+                }
+            }
+        }
+        if fn_addr_regs.is_empty() {
+            continue;
+        }
+        for &bid in &live_blocks {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for (_, inst) in &block.instructions {
+                match inst {
+                    Instruction::RuntimeCall {
+                        op: lang_abi::ops::RuntimeOp::ParJoin,
+                        arguments,
+                    } => {
+                        for (arg_idx, &r) in arguments.iter().enumerate() {
+                            if arg_idx != 0
+                                && arg_idx != 3
+                                && let Some(&fid) = fn_addr_regs.get(&r)
+                            {
+                                addr_taken_non_par.insert(fid);
+                            }
+                        }
+                    }
+                    _ => {
+                        inst.visit_reads(|r| {
+                            if let Some(&fid) = fn_addr_regs.get(&r) {
+                                addr_taken_non_par.insert(fid);
+                            }
+                        });
+                    }
+                }
+            }
+            if let Some(term) = &block.terminator {
+                match term {
+                    Terminator::Invoke {
+                        target: Target::Runtime(lang_abi::ops::RuntimeOp::ParJoin),
+                        arguments,
+                        ..
+                    } => {
+                        for (arg_idx, &r) in arguments.iter().enumerate() {
+                            if arg_idx != 0
+                                && arg_idx != 3
+                                && let Some(&fid) = fn_addr_regs.get(&r)
+                            {
+                                addr_taken_non_par.insert(fid);
+                            }
+                        }
+                    }
+                    _ => {
+                        term.visit_reads(|r| {
+                            if let Some(&fid) = fn_addr_regs.get(&r) {
+                                addr_taken_non_par.insert(fid);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    for (idx, &is_live) in reachable.iter().enumerate() {
+        if !is_live {
+            continue;
+        }
+        let Some(func) = program.functions.get(idx) else {
+            continue;
+        };
+        if func.reg_domains.len() != func.registers {
+            return Err(err(
+                func,
+                format!(
+                    "reg_domains length {} does not match registers {}",
+                    func.reg_domains.len(),
+                    func.registers
+                ),
+            ));
+        }
+        if addr_taken_non_par.contains(&crate::FunctionId(idx)) && func.sret_bytes > 0 {
+            return Err(err(
+                func,
+                format!(
+                    "address-taken function cannot require hidden sret_bytes={}",
+                    func.sret_bytes
+                ),
+            ));
+        }
+        let live_blocks = crate::analysis::live_rpo(program, func);
+        if func.mem_policy.is_hard_nogc() {
+            let (entry_depth, _) = crate::domains::compute_arena_depths(func);
+            for bid in &live_blocks {
+                let mut cur_depth = entry_depth.get(bid).copied().unwrap_or(0);
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                for (_, inst) in &block.instructions {
+                    match inst {
+                        Instruction::Float(_) | Instruction::Integer(_) => {
+                            return Err(err(
+                                func,
+                                format!(
+                                    "{} function forbids GC instruction `{inst:?}`",
+                                    func.mem_policy.label()
+                                ),
+                            ));
+                        }
+                        Instruction::BoxU64(_) | Instruction::BoxI64(_)
+                            if program.target.is_c() =>
+                        {
+                            return Err(err(
+                                func,
+                                format!("C target forbids GC-boxing `{inst:?}`"),
+                            ));
+                        }
+                        Instruction::BoxF64(_)
+                            if func.mem_policy == crate::FnMemPolicy::HardArenaNoGc =>
+                        {
+                            return Err(err(
+                                func,
+                                "HardArenaNoGc function forbids surviving stack BoxF64 (must use ArenaBoxF64)",
+                            ));
+                        }
+                        Instruction::StackCompositeInit { .. }
+                            if func.mem_policy == crate::FnMemPolicy::HardArenaNoGc =>
+                        {
+                            return Err(err(
+                                func,
+                                "HardArenaNoGc function forbids StackCompositeInit (must allocate in active arena)",
+                            ));
+                        }
+                        Instruction::RuntimeCall { op, .. } => {
+                            if !op.is_nogc_safe() {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "{} function forbids GC runtime op `{}`",
+                                        func.mem_policy.label(),
+                                        op.symbol()
+                                    ),
+                                ));
+                            }
+                            if crate::domains::is_arena_alloc_op(*op) && cur_depth == 0 {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "arena allocation `{}` outside active Sys::Arena scope",
+                                        op.symbol()
+                                    ),
+                                ));
+                            }
+                            let delta = crate::domains::arena_scope_delta(*op);
+                            if delta > 0 {
+                                cur_depth = cur_depth.saturating_add(delta as usize);
+                            } else if delta < 0 {
+                                cur_depth = cur_depth.saturating_sub((-delta) as usize);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
+                    match target {
+                        Target::Draft(_) => {
+                            return Err(err(
+                                func,
+                                format!("{} function forbids GC draft op", func.mem_policy.label()),
+                            ));
+                        }
+                        Target::Runtime(op) => {
+                            if !op.is_nogc_safe() {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "{} function forbids GC runtime call `{}`",
+                                        func.mem_policy.label(),
+                                        op.symbol()
+                                    ),
+                                ));
+                            }
+                            if crate::domains::is_arena_alloc_op(*op) && cur_depth == 0 {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "arena allocation `{}` outside active Sys::Arena scope",
+                                        op.symbol()
+                                    ),
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if func.mem_policy == crate::FnMemPolicy::GcManaged && func.sret_bytes == 0 {
+            let dom_of = |r: Register| {
+                func.reg_domains
+                    .get(r.0)
+                    .copied()
+                    .unwrap_or(crate::MemDomain::Any)
+            };
+            let check_no_stack_in_gc = |op: lang_abi::ops::RuntimeOp,
+                                        args: &[Register]|
+             -> Result<(), Diagnostic> {
+                use lang_abi::ops::RuntimeOp;
+                match op {
+                    RuntimeOp::Record1
+                    | RuntimeOp::Record2
+                    | RuntimeOp::Record3
+                    | RuntimeOp::Record4 => {
+                        for &val in args.iter().skip(1) {
+                            if dom_of(val) == crate::MemDomain::Stack {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "GcManaged function stores Stack register {val:?} into GC record"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    RuntimeOp::Tuple1
+                    | RuntimeOp::Tuple2
+                    | RuntimeOp::Tuple3
+                    | RuntimeOp::Tuple4 => {
+                        for &val in args {
+                            if dom_of(val) == crate::MemDomain::Stack {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "GcManaged function stores Stack register {val:?} into GC tuple"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    RuntimeOp::Tag1 | RuntimeOp::Tag2 | RuntimeOp::Tag3 | RuntimeOp::Tag4 => {
+                        for &val in args.iter().skip(1) {
+                            if dom_of(val) == crate::MemDomain::Stack {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "GcManaged function stores Stack register {val:?} into GC tag"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    RuntimeOp::RecordSet | RuntimeOp::Store => {
+                        if let [container, _, val] = args
+                            && dom_of(*container) == crate::MemDomain::GcHeap
+                            && dom_of(*val) == crate::MemDomain::Stack
+                        {
+                            return Err(err(
+                                func,
+                                format!(
+                                    "GcManaged function stores Stack register {val:?} into GcHeap container {container:?}"
+                                ),
+                            ));
+                        }
+                    }
+                    RuntimeOp::Append => {
+                        if let [container, val] = args
+                            && dom_of(*container) == crate::MemDomain::GcHeap
+                            && dom_of(*val) == crate::MemDomain::Stack
+                        {
+                            return Err(err(
+                                func,
+                                format!(
+                                    "GcManaged function appends Stack register {val:?} into GcHeap array {container:?}"
+                                ),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            };
+            for bid in &live_blocks {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                for (_, inst) in &block.instructions {
+                    if let Instruction::RuntimeCall { op, arguments } = inst {
+                        check_no_stack_in_gc(*op, arguments)?;
+                    }
+                }
+                match &block.terminator {
+                    Some(Terminator::Return(r)) if dom_of(*r) == crate::MemDomain::Stack => {
+                        return Err(err(
+                            func,
+                            format!(
+                                "GcManaged function returns escaping Stack register {r:?} without NogcToGc"
+                            ),
+                        ));
+                    }
+                    Some(Terminator::Invoke {
+                        target: Target::Runtime(op),
+                        arguments,
+                        ..
+                    }) => {
+                        check_no_stack_in_gc(*op, arguments)?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use lang_abi::ops::RuntimeOp;
+    use lang_source::target::{CompileTarget, NoProfile};
+
+    use super::verify_mem_contracts;
+    use crate::{
+        Block, BlockId, FnMemPolicy, Function, FunctionId, Instruction, MemDomain, MirTy, Program,
+        Register, ScalarAbi, StackCompositeKind, Target, Terminator,
+    };
+
+    fn make_program(functions: Vec<Function>) -> Program {
+        Program {
+            target: CompileTarget::Native,
+            no: NoProfile::NONE,
+            target_triple: None,
+            entry: FunctionId(0),
+            functions,
+            source_locs: Vec::new(),
+            rodata: Vec::new(),
+            tag_names: Vec::new(),
+            record_shapes: Vec::new(),
+            foreign_fns: Vec::new(),
+            exports: Vec::new(),
+        }
+    }
+
+    fn make_fn(
+        name: &str,
+        mem_policy: FnMemPolicy,
+        reg_types: Vec<MirTy>,
+        reg_domains: Vec<MemDomain>,
+        blocks: Vec<Block>,
+    ) -> Function {
+        Function {
+            name: name.to_owned(),
+            symbol: name.to_owned(),
+            source_loc: None,
+            arity: 0,
+            param_abi: Vec::new(),
+            ret_abi: ScalarAbi::Value,
+            registers: reg_types.len(),
+            reg_types,
+            reg_domains,
+            stack_slots: Vec::new(),
+            inline_always: false,
+            nounwind: false,
+            sret_bytes: 0,
+            pending_sret_bytes: 0,
+            mem_policy,
+            blocks,
+        }
+    }
+
+    #[test]
+    fn rejects_gc_op_in_hard_nogc() {
+        let f = make_fn(
+            "bad_nogc",
+            FnMemPolicy::HardNoGc,
+            vec![MirTy::Array],
+            vec![MemDomain::GcHeap],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(
+                    Register(0),
+                    Instruction::RuntimeCall {
+                        op: RuntimeOp::ArrayNew,
+                        arguments: Vec::new(),
+                    },
+                )],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f]))
+            .expect_err("HardNoGc must reject lrt_array_new");
+        assert!(err.message.contains("forbids GC runtime op"), "{err:?}");
+    }
+
+    #[test]
+    fn rejects_surviving_box_f64_and_stack_composite_in_hard_arena_nogc() {
+        let f_box = make_fn(
+            "bad_arena_box_f64",
+            FnMemPolicy::HardArenaNoGc,
+            vec![MirTy::RawF64, MirTy::F64],
+            vec![MemDomain::Scalar, MemDomain::Stack],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![
+                    (Register(0), Instruction::FloatConst(1.5f64.to_bits())),
+                    (Register(1), Instruction::BoxF64(Register(0))),
+                ],
+                terminator: Some(Terminator::Return(Register(1))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f_box]))
+            .expect_err("HardArenaNoGc must reject BoxF64");
+        assert!(err.message.contains("surviving stack BoxF64"), "{err:?}");
+
+        let f_stack = make_fn(
+            "bad_arena_stack_comp",
+            FnMemPolicy::HardArenaNoGc,
+            vec![MirTy::Obj],
+            vec![MemDomain::Stack],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(
+                    Register(0),
+                    Instruction::StackCompositeInit {
+                        kind: StackCompositeKind::Tuple,
+                        len: 1,
+                        aux: 0,
+                        ptr_mask: 0,
+                    },
+                )],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f_stack]))
+            .expect_err("HardArenaNoGc must reject StackCompositeInit");
+        assert!(
+            err.message.contains("forbids StackCompositeInit"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_arena_alloc_outside_active_scope() {
+        let f = make_fn(
+            "bad_arena_outside_scope",
+            FnMemPolicy::HardNoGc,
+            vec![MirTy::Array],
+            vec![MemDomain::Arena],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(
+                    Register(0),
+                    Instruction::RuntimeCall {
+                        op: RuntimeOp::ArenaArrayNew,
+                        arguments: Vec::new(),
+                    },
+                )],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f]))
+            .expect_err("Arena alloc outside active Sys::Arena scope must fail");
+        assert!(
+            err.message.contains("outside active Sys::Arena scope"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_address_taken_sret_function_except_par_join() {
+        let mut sret_callee = make_fn(
+            "sret_callee",
+            FnMemPolicy::HardNoGc,
+            vec![MirTy::Unit],
+            vec![MemDomain::Scalar],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(Register(0), Instruction::Handle(0))],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        sret_callee.sret_bytes = 32;
+
+        let caller_bad = make_fn(
+            "main",
+            FnMemPolicy::GcManaged,
+            vec![MirTy::RawFnPtr, MirTy::RawU64, MirTy::Unit, MirTy::Closure],
+            vec![
+                MemDomain::Scalar,
+                MemDomain::Scalar,
+                MemDomain::Scalar,
+                MemDomain::GcHeap,
+            ],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![
+                    (Register(0), Instruction::FunctionAddress(FunctionId(1))),
+                    (Register(1), Instruction::RawU64(0)),
+                    (Register(2), Instruction::Handle(0)),
+                    (
+                        Register(3),
+                        Instruction::RuntimeCall {
+                            op: RuntimeOp::Closure,
+                            arguments: vec![Register(0), Register(1), Register(2)],
+                        },
+                    ),
+                ],
+                terminator: Some(Terminator::Return(Register(3))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![caller_bad, sret_callee]))
+            .expect_err("address-taken non-ParJoin sret function must fail");
+        assert!(
+            err.message.contains("cannot require hidden sret_bytes=32"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_gc_managed_stack_escape_and_gc_container_store() {
+        let f_ret = make_fn(
+            "bad_stack_ret",
+            FnMemPolicy::GcManaged,
+            vec![MirTy::Obj],
+            vec![MemDomain::Stack],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(
+                    Register(0),
+                    Instruction::StackCompositeInit {
+                        kind: StackCompositeKind::Tuple,
+                        len: 1,
+                        aux: 0,
+                        ptr_mask: 0,
+                    },
+                )],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f_ret]))
+            .expect_err("GcManaged must reject returning MemDomain::Stack");
+        assert!(
+            err.message.contains("returns escaping Stack register"),
+            "{err:?}"
+        );
+
+        let f_store = make_fn(
+            "bad_stack_store",
+            FnMemPolicy::GcManaged,
+            vec![MirTy::Array, MirTy::Obj, MirTy::Unit],
+            vec![MemDomain::GcHeap, MemDomain::Stack, MemDomain::Scalar],
+            vec![
+                Block {
+                    params: Vec::new(),
+                    instructions: vec![
+                        (
+                            Register(0),
+                            Instruction::RuntimeCall {
+                                op: RuntimeOp::ArrayNew,
+                                arguments: Vec::new(),
+                            },
+                        ),
+                        (
+                            Register(1),
+                            Instruction::StackCompositeInit {
+                                kind: StackCompositeKind::Tuple,
+                                len: 1,
+                                aux: 0,
+                                ptr_mask: 0,
+                            },
+                        ),
+                    ],
+                    terminator: Some(Terminator::Invoke {
+                        target: Target::Runtime(RuntimeOp::Append),
+                        arguments: vec![Register(0), Register(1)],
+                        normal: BlockId(1),
+                        unwind: BlockId(1),
+                        cleanup: false,
+                        keep_result: false,
+                    }),
+                    source_loc: None,
+                },
+                Block {
+                    params: Vec::new(),
+                    instructions: vec![(Register(2), Instruction::Handle(0))],
+                    terminator: Some(Terminator::Return(Register(2))),
+                    source_loc: None,
+                },
+            ],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f_store]))
+            .expect_err("GcManaged must reject appending MemDomain::Stack into GcHeap array");
+        assert!(
+            err.message
+                .contains("appends Stack register Register(1) into GcHeap array"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_mismatched_reg_domains_length() {
+        let f = make_fn(
+            "bad_domains_len",
+            FnMemPolicy::GcManaged,
+            vec![MirTy::Unit],
+            Vec::new(),
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(Register(0), Instruction::Handle(0))],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f]))
+            .expect_err("mismatched reg_domains length must fail");
+        assert!(err.message.contains("reg_domains length"), "{err:?}");
+    }
 }

@@ -41,13 +41,15 @@ impl Builder<'_, '_> {
                 {
                     let (types, statics) =
                         self.project_callee_env(*source, *path_span, BTreeMap::new());
-                    let id = self.global.queue(Work::Named(
-                        *source,
+                    let id = self.global.queue(Work::Named {
+                        id: *source,
                         types,
-                        Vec::new(),
+                        captures: Vec::new(),
                         statics,
-                        self.alloc_mode,
-                    ));
+                        alloc_mode: self.alloc_mode,
+                        for_addr_taken: true,
+                        caller_hard_nogc: self.function.mem_policy.is_hard_nogc(),
+                    });
                     return Ok(self.instruction(Instruction::FunctionAddress(id)));
                 }
                 _ => {
@@ -220,9 +222,15 @@ impl Builder<'_, '_> {
                 let sbuf = self.instruction(Instruction::StackSretBuf(callee_sret));
                 values.push(sbuf);
             }
-            let function = self
-                .global
-                .queue(Work::Named(id, types, captures, statics, alloc_mode));
+            let function = self.global.queue(Work::Named {
+                id,
+                types,
+                captures,
+                statics,
+                alloc_mode,
+                for_addr_taken: false,
+                caller_hard_nogc: self.function.mem_policy.is_hard_nogc(),
+            });
             let target = environment.map_or(Target::Function(function), |environment| {
                 Target::FunctionWithEnv {
                     function,

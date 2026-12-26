@@ -345,6 +345,47 @@ impl GcRuntime {
         Ok(true)
     }
 
+    fn collect_non_gc_boundary_gc_roots(&self, root: Value) -> Vec<Value> {
+        if root.is_immediate() || !self.is_non_gc(root) {
+            return Vec::new();
+        }
+        let mut gc_roots = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![root];
+        while let Some(cur) = stack.pop() {
+            if cur.is_immediate() || !visited.insert(cur) {
+                continue;
+            }
+            if !self.is_non_gc(cur) {
+                gc_roots.push(cur);
+                continue;
+            }
+            match self.object(cur) {
+                Some(
+                    ObjRef::Array(items)
+                    | ObjRef::Tuple(items)
+                    | ObjRef::TagN { values: items, .. },
+                ) => {
+                    stack.extend(items.iter().copied());
+                }
+                Some(ObjRef::Tag1 { payload, .. }) => stack.push(payload),
+                Some(ObjRef::Tag2 { a, b, .. }) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Some(ObjRef::Record { shape, fields }) => {
+                    for (idx, &v) in fields.iter().enumerate() {
+                        if self.record_field_kind(shape, idx) != FieldKind::RawF64 {
+                            stack.push(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        gc_roots
+    }
+
     pub fn clone_graph(&mut self, root: Value) -> Result<Value, &'static str> {
         if matches!(
             self.object(root),
@@ -352,11 +393,18 @@ impl GcRuntime {
         ) {
             return Err("object cannot be cloned");
         }
+        let non_gc_children = self.collect_non_gc_boundary_gc_roots(root);
         self.pin(root);
+        for &child in &non_gc_children {
+            self.pin(child);
+        }
         let mut copied = BTreeMap::new();
         let result = self.copy_graph(root, &mut copied);
         for value in copied.into_values() {
             self.unpin(value);
+        }
+        for child in non_gc_children {
+            self.unpin(child);
         }
         self.unpin(root);
         result

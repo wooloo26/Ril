@@ -65,12 +65,17 @@ pub struct COutput {
 
 /// Validates and lowers a zero-GC MIR `Program` into portable C11 source and headers.
 pub fn emit(program: &mir::Program, options: &CEmitOptions) -> Result<COutput, Diagnostic> {
-    let reachable = validate::validate_program(program, options.freestanding)?;
-    let features = mir::required_runtime_features(program, Some(&reachable));
-    let sliced_rt = slice_runtime_header(features);
+    let analysis = mir::ProgramAnalysis::compute(program);
+    validate::validate_program(program, &analysis.reachable, options.freestanding)?;
+    let sliced_rt = slice_runtime_header(analysis.features);
     let decl_headers = ffi::emit_decl_headers(program)?;
-    let (c_source, header) =
-        emit::emit_program(program, &reachable, &decl_headers, &sliced_rt, options)?;
+    let (c_source, header) = emit::emit_program(
+        program,
+        &analysis.reachable,
+        &decl_headers,
+        &sliced_rt,
+        options,
+    )?;
     let runtime_header = if options.inline_runtime {
         None
     } else {

@@ -1839,6 +1839,7 @@ fn unbox_scalar_block_params(
                     ScalarAbi::RawF64,
                     Instruction::BoxF64(_)
                         | Instruction::BitcastF64ToU64(_)
+                        | Instruction::F64ToF32(_)
                         | Instruction::FloatBinOp { .. }
                         | Instruction::FloatCmp { .. }
                         | Instruction::FloatUnaryOp { .. },
@@ -1846,6 +1847,8 @@ fn unbox_scalar_block_params(
                     ScalarAbi::IntU64,
                     Instruction::BoxU64(_)
                         | Instruction::U64ToSmallInt(_)
+                        | Instruction::BitcastU64ToF64(_)
+                        | Instruction::BitcastU32ToF32(_)
                         | Instruction::U64BinOp { .. }
                         | Instruction::U64WrapOp { .. }
                         | Instruction::U64BitUnary { .. },

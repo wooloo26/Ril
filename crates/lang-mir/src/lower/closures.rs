@@ -26,7 +26,7 @@ impl Builder<'_, '_> {
             .iter()
             .filter_map(|id| self.locals.get(id).copied())
             .collect();
-        self.build_tuple(values)
+        self.build_tuple_in(values, self.arena_depth > 0)
     }
 
     pub(super) fn box_closure(

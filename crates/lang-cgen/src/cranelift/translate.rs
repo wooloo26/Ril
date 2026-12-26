@@ -433,7 +433,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let bits = builder
                             .ins()
                             .bitcast(types::I64, ir::MemFlagsData::new(), v);
-                        if self.use_nogc || function.is_nogc {
+                        if self.use_nogc || function.mem_policy.is_hard_nogc() {
                             let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
                                 ir::StackSlotKind::ExplicitSlot,
                                 24,
@@ -799,7 +799,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         store_root(&mut builder, root_frame, &root_layout, *result, out);
                     }
                     _ => {
-                        let value = self.instruction(&mut builder, rt, instruction)?;
+                        let value = self.instruction(
+                            &mut builder,
+                            rt,
+                            instruction,
+                            function.mem_policy.is_hard_nogc(),
+                        )?;
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
                     }
@@ -2653,6 +2658,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder: &mut FunctionBuilder<'_>,
         rt: Value,
         instruction: &Instruction,
+        fn_hard_nogc: bool,
     ) -> Result<Value> {
         match instruction {
             Instruction::Environment
@@ -2728,7 +2734,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     .get(*blob_id)
                     .copied()
                     .ok_or_else(|| diagnostic(format!("invalid rodata blob id {blob_id}")))?;
-                if self.use_nogc {
+                if self.use_nogc
+                    || (fn_hard_nogc && matches!(instruction, Instruction::StaticBytes(_)))
+                {
                     return self.emit_nogc_static_bytes(builder, id, byte_len);
                 }
                 let name = match instruction {
@@ -2760,7 +2768,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     self.data_pool.insert(data.clone(), id);
                     id
                 };
-                if self.use_nogc && !matches!(instruction, Instruction::Integer(_)) {
+                if (self.use_nogc && !matches!(instruction, Instruction::Integer(_)))
+                    || (fn_hard_nogc && matches!(instruction, Instruction::Bytes(_)))
+                {
                     return self.emit_nogc_static_bytes(builder, id, data.len());
                 }
                 let name = match instruction {

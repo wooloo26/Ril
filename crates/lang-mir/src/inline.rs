@@ -456,6 +456,51 @@ fn is_closure_record_factory(func: &Function) -> bool {
     has_closure && has_record
 }
 
+fn callee_has_nogc_local_allocs(callee: &Function) -> bool {
+    for block in &callee.blocks {
+        for (_, inst) in &block.instructions {
+            match inst {
+                Instruction::StackCompositeInit { .. }
+                | Instruction::StackArrayInit { .. }
+                | Instruction::StackSretBuf(_)
+                | Instruction::BoxF64(_) => return true,
+                Instruction::RuntimeCall { op, .. } if crate::domains::is_arena_alloc_op(*op) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(Terminator::Invoke {
+            target: Target::Runtime(op),
+            ..
+        }) = &block.terminator
+            && crate::domains::is_arena_alloc_op(*op)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Enforces GC / NoGC / Arena memory-policy safety across inlining boundaries.
+pub(crate) fn can_inline_across_policy(caller: &Function, callee: &Function) -> bool {
+    if caller.mem_policy.is_hard_nogc() && !callee.mem_policy.is_nogc_code() {
+        return false;
+    }
+    if callee.mem_policy == crate::FnMemPolicy::HardArenaNoGc
+        && caller.mem_policy != crate::FnMemPolicy::HardArenaNoGc
+    {
+        return false;
+    }
+    if !caller.mem_policy.is_hard_nogc()
+        && callee.mem_policy.is_hard_nogc()
+        && (callee.sret_bytes > 0 || callee_has_nogc_local_allocs(callee))
+    {
+        return false;
+    }
+    true
+}
+
 fn should_inline_callee(
     caller: &Function,
     callee: &Function,
@@ -468,10 +513,14 @@ fn should_inline_callee(
     if caller_id == callee_id || recursive.contains(&callee_id) {
         return false;
     }
+    if !can_inline_across_policy(caller, callee) {
+        return false;
+    }
     if callee.blocks.len() < 2 || !is_root_fail_block(callee) {
         return false;
     }
-    let max_caller_blocks = if is_nogc { 1600 } else { MAX_CALLER_BLOCKS };
+    let caller_nogc = is_nogc || caller.mem_policy.is_hard_nogc();
+    let max_caller_blocks = if caller_nogc { 1600 } else { MAX_CALLER_BLOCKS };
     if caller.blocks.len() + callee.blocks.len() > max_caller_blocks {
         return false;
     }
@@ -479,7 +528,7 @@ fn should_inline_callee(
         return callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS;
     }
     if passes_closure && callee_has_indirect_call(callee) {
-        let limit = if is_nogc {
+        let limit = if caller_nogc {
             256
         } else {
             CLOSURE_INLINE_MAX_BLOCKS
@@ -489,7 +538,7 @@ fn should_inline_callee(
     if callee.blocks.len() <= CLOSURE_FACTORY_MAX_BLOCKS && is_closure_record_factory(callee) {
         return true;
     }
-    if (is_nogc || caller.is_nogc)
+    if caller_nogc
         && callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS
         && callee.blocks.iter().any(|b| {
             matches!(
@@ -636,12 +685,13 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         ret_abi: func.ret_abi,
         registers: func.registers,
         reg_types: func.reg_types.clone(),
+        reg_domains: func.reg_domains.clone(),
         stack_slots: func.stack_slots.clone(),
         inline_always: func.inline_always,
         nounwind: func.nounwind,
         sret_bytes: func.sret_bytes,
         pending_sret_bytes: func.pending_sret_bytes,
-        is_nogc: func.is_nogc,
+        mem_policy: func.mem_policy,
         blocks: func
             .blocks
             .iter()

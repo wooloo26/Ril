@@ -528,10 +528,13 @@ fn find_abort_ctl_site(
         let Some(body_func) = program.functions.get(body_fn.0) else {
             continue;
         };
-        if body_func.blocks.len() < 2 || !is_root_fail_block(body_func) {
+        if body_func.blocks.len() < 2
+            || !is_root_fail_block(body_func)
+            || !super::inline::can_inline_across_policy(caller, body_func)
+        {
             continue;
         }
-        let max_blocks = if program.no.is_nogc() || caller.is_nogc {
+        let max_blocks = if program.no.is_nogc() || caller.mem_policy.is_hard_nogc() {
             1600
         } else {
             800

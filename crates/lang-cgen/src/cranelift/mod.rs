@@ -151,101 +151,10 @@ pub fn library_object_with_opt(
     module.finish().emit().map_err(diagnostic)
 }
 
-/// Returns the bitset of `FunctionId`s reachable from `program.entry` (and any `program.exports`
-/// or `Instruction::FunctionAddress` references).
-fn reachable_functions(program: &lang_mir::Program) -> Vec<bool> {
-    let mut visited = vec![false; program.functions.len()];
-    let mut stack = Vec::new();
-    if program.entry.0 < program.functions.len() {
-        stack.push(program.entry.0);
-    }
-    for exp in &program.exports {
-        if exp.function.0 < program.functions.len() {
-            stack.push(exp.function.0);
-        }
-    }
-    while let Some(idx) = stack.pop() {
-        let Some(seen) = visited.get_mut(idx) else {
-            continue;
-        };
-        if *seen {
-            continue;
-        }
-        *seen = true;
-        let Some(func) = program.functions.get(idx) else {
-            continue;
-        };
-        for block in &func.blocks {
-            for (_, inst) in &block.instructions {
-                if let Instruction::FunctionAddress(fid) = inst {
-                    stack.push(fid.0);
-                }
-            }
-            if let Some(Terminator::Invoke { target, .. }) = &block.terminator
-                && let Target::Function(callee)
-                | Target::FunctionWithEnv {
-                    function: callee, ..
-                } = target
-            {
-                stack.push(callee.0);
-            }
-        }
-    }
-    visited
-}
-
-/// Returns `true` when every function reachable from `program.entry` performs zero GC
-/// allocations, zero BigInt/ctl/draft operations, and invokes only symbols provided by
-/// `lang-rt-nogc`, allowing AOT builds to strip Immix GC, `num-bigint`, and `corosensei`.
+/// Returns `true` when every function reachable from `program.entry` and `program.exports`
+/// (along live CFG blocks) performs zero GC allocations and invokes only `lang-rt-nogc` symbols.
 pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
-    let reachable = reachable_functions(program);
-    for (idx, is_live) in reachable.into_iter().enumerate() {
-        if !is_live {
-            continue;
-        }
-        let Some(func) = program.functions.get(idx) else {
-            return false;
-        };
-        for block in &func.blocks {
-            for (dst, inst) in &block.instructions {
-                match inst {
-                    Instruction::Float(_)
-                    | Instruction::BoxF64(_)
-                    | Instruction::UnboxF64(_)
-                    | Instruction::BoxU64(_)
-                    | Instruction::BoxI64(_)
-                    | Instruction::Integer(_) => return false,
-                    Instruction::IntToF64(arg) | Instruction::IntToF32(arg)
-                        if !matches!(
-                            func.reg_types.get(arg.0),
-                            Some(
-                                lang_mir::MirTy::SmallInt
-                                    | lang_mir::MirTy::IntU64
-                                    | lang_mir::MirTy::IntI64
-                            )
-                        ) =>
-                    {
-                        return false;
-                    }
-                    Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. }
-                        if !liveness::int_op_is_nogc_inline(func, *dst, inst) =>
-                    {
-                        return false;
-                    }
-                    Instruction::RuntimeCall { op, .. } if !op.is_nogc_safe() => return false,
-                    _ => {}
-                }
-            }
-            if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
-                match target {
-                    Target::Function(_) | Target::FunctionWithEnv { .. } | Target::Foreign(_) => {}
-                    Target::Runtime(op) if op.is_nogc_safe() => {}
-                    _ => return false,
-                }
-            }
-        }
-    }
-    true
+    lang_mir::ProgramAnalysis::compute(program).uses_nogc_runtime()
 }
 
 /// Deterministic CGU partition mapping each function index to its owning CGU index `0..count`.
@@ -288,7 +197,7 @@ fn hash_fn_ref(
         h.update([
             f.ret_abi as u8,
             u8::from(f.nounwind),
-            u8::from(f.is_nogc),
+            f.mem_policy as u8,
             u8::from(fn_may_alloc.get(fid.0).copied().unwrap_or(true)),
         ]);
         h.update(f.sret_bytes.to_le_bytes());
@@ -350,8 +259,12 @@ pub fn cgu_fingerprint(
         for &abi in &func.param_abi {
             h.update([abi as u8]);
         }
-        h.update([func.ret_abi as u8, u8::from(func.is_nogc)]);
+        h.update([func.ret_abi as u8, func.mem_policy as u8]);
         h.update(func.sret_bytes.to_le_bytes());
+        h.update((func.reg_domains.len() as u64).to_le_bytes());
+        for &dom in &func.reg_domains {
+            h.update([dom as u8]);
+        }
         h.update((func.registers as u64).to_le_bytes());
         h.update((func.stack_slots.len() as u64).to_le_bytes());
         for ty in &func.stack_slots {
@@ -1095,7 +1008,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             };
             compiler.rodata_ids.push((id, blob.bytes.len()));
         }
-        let reachable = use_nogc_wrapper.then(|| reachable_functions(program));
+        let reachable = use_nogc_wrapper.then(|| lang_mir::reachable_functions(program));
         let is_live = |index: usize| {
             reachable
                 .as_ref()

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod analysis;
 mod defunctionalize;
+mod domains;
 pub mod features;
 pub mod ffi;
 mod fmt;
@@ -17,6 +19,9 @@ use lang_source::diag::Diagnostic;
 use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 
+pub use analysis::{
+    ProgramAnalysis, RuntimeProfile, int_op_is_nogc_inline, live_rpo, reachable_functions,
+};
 pub use features::{required_runtime_features, slice_runtime_sections};
 pub use ffi::{
     ExportedFn, FfiField, FfiLiteral, FfiMode, FfiSchema, FfiVariant, ForeignFn, ForeignFnId,
@@ -72,6 +77,7 @@ pub fn lower_tests_with_options(
 }
 
 fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Result<(), Diagnostic> {
+    // Stage A — High-MIR fixpoint: scalar opt, devirtualization/inlining, effect & ctl specialization.
     opt::optimize(lowered);
     inline::inline_program(lowered);
     let abort_dirty = specialize_abort_ctl::specialize_program(lowered);
@@ -98,25 +104,34 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Resu
             inline::inline_program(lowered);
         }
     }
+
+    // Stage B — Mid-MIR ABI & memory-domain lowering: pending sret promotion, scalar unboxing,
+    // stack scalar replacement, active-arena BoxF64 rewriting, and SSA MemDomain inference.
     let sret_dirty = defunctionalize::apply_pending_sret(lowered);
     if !sret_dirty.is_empty() {
         opt::optimize_functions(lowered, &sret_dirty);
     }
     opt::propagate_interprocedural_return_small_int(lowered);
     opt::unbox_scalar_functions(lowered);
-    if cfg!(debug_assertions) {
-        verify::verify(lowered)?;
-    }
-    if options.stack_promote || options.no.is_nogc() {
+    let has_hard_nogc = lowered
+        .functions
+        .iter()
+        .any(|f| f.mem_policy.is_hard_nogc());
+    if options.stack_promote || options.no.is_nogc() || has_hard_nogc {
         let promo_dirty = promote::promote_program(lowered);
         if !promo_dirty.is_empty() {
             opt::optimize_functions(lowered, &promo_dirty);
         }
-        if cfg!(debug_assertions) {
-            verify::verify(lowered)?;
-        }
     }
+    domains::rewrite_arena_box_f64(lowered);
+    domains::infer_domains(lowered);
+
+    // Stage C — Low-MIR backend facts & unconditional GC/NoGC contract verification.
     opt::compute_nounwind(lowered);
+    verify::verify_mem_contracts(lowered)?;
+    if cfg!(debug_assertions) {
+        verify::verify(lowered)?;
+    }
     Ok(())
 }
 
@@ -497,6 +512,85 @@ impl StackArrayElem {
     }
 }
 
+/// Explicit per-function GC / NoGC memory policy enforced by the MIR verifier and backends.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum FnMemPolicy {
+    /// Explicitly `@no(gc)` (or package/target `no = ["gc"]`) outside an arena scope.
+    HardNoGc,
+    /// Explicitly `@no(gc)` executing inside an active `Sys::Arena` bump scope.
+    HardArenaNoGc,
+    /// Not annotated `@no(gc)`, but proven zero-GC by interprocedural behavior analysis.
+    InferredNoGc,
+    /// General GC-managed function (also forced for JS and Python targets).
+    GcManaged,
+}
+
+impl FnMemPolicy {
+    pub const fn is_hard_nogc(self) -> bool {
+        matches!(self, Self::HardNoGc | Self::HardArenaNoGc)
+    }
+
+    pub const fn is_nogc_code(self) -> bool {
+        matches!(
+            self,
+            Self::HardNoGc | Self::HardArenaNoGc | Self::InferredNoGc
+        )
+    }
+
+    pub const fn is_arena(self) -> bool {
+        matches!(self, Self::HardArenaNoGc)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::HardNoGc => "hard_nogc",
+            Self::HardArenaNoGc => "hard_arena_nogc",
+            Self::InferredNoGc => "inferred_nogc",
+            Self::GcManaged => "gc",
+        }
+    }
+}
+
+/// Static memory domain inferred per MIR SSA register for contract verification and precise
+/// GC `RootFrame` filtering.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum MemDomain {
+    /// Immediate/unboxed scalar (never a heap pointer; never needs GC rooting).
+    Scalar,
+    /// Function-frame stack composite/array/sret pointer (`FLAG_NON_GC`, non-escaping).
+    Stack,
+    /// Bump-arena object (`FLAG_NON_GC | FLAG_ARENA`, scoped to active `Sys::Arena`).
+    Arena,
+    /// Manual OS-heap handle (`Sys::Buffer`, `Ffi::OwnedHandle`, `Atomic`, `Mutex`, `Chan`).
+    ManualBuf,
+    /// Static rodata constant (`StaticText` / `StaticBytes`; still rooted in mixed GC mode).
+    Static,
+    /// GC-managed Immix heap object (requires GC rooting across safepoints).
+    GcHeap,
+    /// Unknown / polymorphic / joined across distinct pointer domains (conservatively rooted).
+    #[default]
+    Any,
+}
+
+impl MemDomain {
+    /// Returns `true` when registers in this domain NEVER point into the Immix GC heap and can
+    /// safely be excluded from `RootFrame` slots in `GcManaged` functions.
+    pub const fn is_definitely_non_gc(self) -> bool {
+        matches!(
+            self,
+            Self::Scalar | Self::Stack | Self::Arena | Self::ManualBuf
+        )
+    }
+
+    pub const fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (a, b) if a as u8 == b as u8 => a,
+            (Self::Scalar, other) | (other, Self::Scalar) => other,
+            _ => Self::Any,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
@@ -509,6 +603,7 @@ pub struct Function {
     pub ret_abi: ScalarAbi,
     pub registers: usize,
     pub reg_types: Vec<MirTy>,
+    pub reg_domains: Vec<MemDomain>,
     pub stack_slots: Vec<MirTy>,
     pub inline_always: bool,
     pub nounwind: bool,
@@ -516,8 +611,7 @@ pub struct Function {
     pub sret_bytes: u32,
     #[serde(default)]
     pub pending_sret_bytes: u32,
-    #[serde(default)]
-    pub is_nogc: bool,
+    pub mem_policy: FnMemPolicy,
     pub blocks: Vec<Block>,
 }
 

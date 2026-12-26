@@ -837,7 +837,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 sites
                     .get(s)
                     .and_then(|site| program.functions.get(site.creator_fn.0))
-                    .is_some_and(|f| f.is_nogc)
+                    .is_some_and(|f| f.mem_policy.is_hard_nogc())
             });
         if !any_bad && wants_nogc {
             defunc_sites.extend(comp);
@@ -1182,6 +1182,8 @@ pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> 
         let Some(caller) = program.functions.get_mut(fidx) else {
             continue;
         };
+        let (arena_depths, _) = crate::domains::compute_arena_depths(caller);
+        let caller_needs_gc_clone = !caller.mem_policy.is_nogc_code();
         for (bid, bytes) in call_sites {
             let buf_reg = alloc_reg(caller, MirTy::RawU64);
             if let Some(entry) = caller.blocks.first_mut() {
@@ -1189,12 +1191,44 @@ pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> 
                     .instructions
                     .push((buf_reg, Instruction::StackSretBuf(bytes)));
             }
-            if let Some(Terminator::Invoke { arguments, .. }) = caller
+            let in_arena = arena_depths.get(&bid).copied().unwrap_or(0) > 0;
+            let next_block_id = BlockId(caller.blocks.len());
+            let mut bridge_info: Option<(BlockId, BlockId)> = None;
+            if let Some(Terminator::Invoke {
+                arguments,
+                normal,
+                unwind,
+                keep_result,
+                ..
+            }) = caller
                 .blocks
                 .get_mut(bid.0)
                 .and_then(|b| b.terminator.as_mut())
             {
                 arguments.push(buf_reg);
+                if caller_needs_gc_clone && !in_arena && *keep_result {
+                    let old_normal = *normal;
+                    let unwind_blk = *unwind;
+                    *normal = next_block_id;
+                    bridge_info = Some((old_normal, unwind_blk));
+                }
+            }
+            if let Some((old_normal, unwind_blk)) = bridge_info {
+                let raw_ret = alloc_reg(caller, MirTy::Any);
+                let loc = caller.blocks.get(bid.0).and_then(|b| b.source_loc);
+                caller.blocks.push(crate::Block {
+                    params: vec![raw_ret],
+                    instructions: Vec::new(),
+                    terminator: Some(Terminator::Invoke {
+                        target: Target::Runtime(RuntimeOp::NogcToGc),
+                        arguments: vec![raw_ret],
+                        normal: old_normal,
+                        unwind: unwind_blk,
+                        cleanup: false,
+                        keep_result: true,
+                    }),
+                    source_loc: loc,
+                });
             }
         }
         dirty.insert(FunctionId(fidx));
