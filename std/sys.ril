@@ -67,6 +67,10 @@ pub let type IoErr {
     InvalidInput
     -- Operation is unsupported on this target.
     Unsupported
+    -- Operation was cancelled before completion.
+    Cancelled
+    -- Underlying descriptor, channel, or ring handle is closed.
+    Closed
     -- Unclassified raw OS error code.
     OsError(I32)
 }
@@ -1176,6 +1180,8 @@ pub sub Io {
             -7 -> Super::IoErr::InvalidFd
             -8 -> Super::IoErr::InvalidInput
             -9 -> Super::IoErr::Unsupported
+            -10 -> Super::IoErr::Cancelled
+            -11 -> Super::IoErr::Closed
             _ ->
                 match {
                     in(code, -2147483647..=-100) -> Super::IoErr::OsError((0 - code) - 100)
@@ -1560,35 +1566,27 @@ pub sub Atomic {
 }
 
 -- Volatile memory-mapped I/O register access (`--target c --freestanding` and native).
--- 16-bit and 32-bit operations statically require `Aligned2` / `Aligned4` addresses.
+-- Generic `read<T>` and `write<T>` statically require `Aligned<T>` via `Meta::align_of(<T>)`.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Mmio {
     use std/eff
-    use std/prim::(U8, U16, U32, U64)
+    use std/meta
+    use std/prim::(U8, U16, U32, U64, compile_error_code)
 
-    -- Static predicate asserting 2-byte address alignment (`(addr & 1) == 0`).
-    pub type Aligned2 = \addr: int -> (addr & 1) == 0
+    -- Static predicate accepting volatile MMIO register types (`U8`, `U16`, `U32`).
+    pub type MmioTarget = \T -> match <T> {
+        <U8> | <U16> | <U32> -> true
+        _ -> compile_error_code("E0301", "Sys::Mmio requires U8, U16, or U32")
+    }
 
-    -- Static predicate asserting 4-byte address alignment (`(addr & 3) == 0`).
-    pub type Aligned4 = \addr: int -> (addr & 3) == 0
+    -- Static predicate asserting natural alignment for flat type `T` (`(addr & (align - 1)) == 0`).
+    pub type Aligned = \addr: int, T |> Meta::FlatTarget -> (addr & (Meta::align_of(<T>) - 1)) == 0
 
-    -- Performs a volatile 8-bit load from MMIO address `addr`.
-    pub fn read_u8(addr |> U64) @io @no(Eff::Suspend) -> U8
+    -- Performs a volatile load of register type `T` (`U8`, `U16`, or `U32`) from naturally aligned `addr`.
+    pub fn read<T |> MmioTarget>(addr |> U64 |> Aligned<T>) @io @no(Eff::Suspend) -> T
 
-    -- Performs a volatile 8-bit store of `val` to MMIO address `addr`.
-    pub fn write_u8(addr |> U64, val |> U8) @io @no(Eff::Suspend) -> ()
-
-    -- Performs a volatile 16-bit load from 2-byte-aligned MMIO address `addr`.
-    pub fn read_u16(addr |> U64 |> Aligned2) @io @no(Eff::Suspend) -> U16
-
-    -- Performs a volatile 16-bit store of `val` to 2-byte-aligned MMIO address `addr`.
-    pub fn write_u16(addr |> U64 |> Aligned2, val |> U16) @io @no(Eff::Suspend) -> ()
-
-    -- Performs a volatile 32-bit load from 4-byte-aligned MMIO address `addr`.
-    pub fn read_u32(addr |> U64 |> Aligned4) @io @no(Eff::Suspend) -> U32
-
-    -- Performs a volatile 32-bit store of `val` to 4-byte-aligned MMIO address `addr`.
-    pub fn write_u32(addr |> U64 |> Aligned4, val |> U32) @io @no(Eff::Suspend) -> ()
+    -- Performs a volatile store of `val: T` (`U8`, `U16`, or `U32`) to naturally aligned `addr`.
+    pub fn write<T |> MmioTarget>(addr |> U64 |> Aligned<T>, val: T) @io @no(Eff::Suspend) -> ()
 }
 
 -- Controlled `.bss` static storage slots for bare-metal MCU firmware and host synchronization.

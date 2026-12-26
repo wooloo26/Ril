@@ -1,5 +1,5 @@
 -- Standard Conc module: structured M:N fiber concurrency (`Conc::scope`, `Conc::spawn`,
--- `Conc::join`, `Conc::race`, `Conc::yield_now`, `Conc::blocking`), host M:N runtime
+-- `Conc::await`, `Conc::join`, `Conc::race`, `Conc::yield_now`, `Conc::blocking`), host M:N runtime
 -- (`Conc::host`), and seeded deterministic discrete-event simulation (`Conc::sim`).
 -- Works across Native (`corosensei` fibers + OS reactor + blocking pool), JS (Promise fibers
 -- + `AwaitSignal.cancel`), and Python (`asyncio` + `to_thread` + `CancelledError` unwind).
@@ -83,7 +83,20 @@ pub fn spawn<T |> Portable, @E>(
 ) @Conc @E @gc -> Task<T>
 
 -- Cooperatively suspends until `task` completes and returns its result (propagating panics).
-pub fn join<T>(task: Task<T>) @Conc @gc -> T
+pub fn await<T>(task: Task<T>) @Conc @gc -> T
+
+-- Runs `left` and `right` concurrently inside a structured scope, waiting for both to
+-- finish and returning `(left_result, right_result)`. If either branch panics, the sibling
+-- is cancelled and unwound LIFO before propagating the panic.
+pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
+    via left: fn() @Conc @E1 &detach -> infer A,
+    via right: fn() @Conc @E2 &detach -> infer B,
+) @Conc @E1 @E2 @gc -> new (A, B) {
+    with scope() as mut s
+    let t1 = spawn(mut s, left)
+    let t2 = spawn(mut s, right)
+    (await(t1), await(t2))
+}
 
 -- Races `first` and `second` concurrently, returning `Winner::First(a)` or `Winner::Second(b)`
 -- as soon as either finishes and immediately cancelling + unwinding the losing branch's `defer`s.

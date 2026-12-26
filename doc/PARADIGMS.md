@@ -451,7 +451,7 @@ fn parallel_demo() @io -> int {
 
 ### Structured concurrency, `SharedCell`, and zero-copy `Aio`
 
-Use `std/conc` (`Conc::{scope, spawn, join, race, yield_now, blocking, host, sim}`) for M:N fiber concurrency with deterministic LIFO `defer` cancellation, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/aio` (`linear Aio::IoOp`) for zero-copy async I/O compatible with `@no(gc, alloc)`:
+Use `std/conc` (`Conc::{scope, spawn, await, join, race, yield_now, blocking, host, sim}`) for M:N fiber concurrency with deterministic LIFO `defer` cancellation, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/aio` (`linear Aio::IoOp`) for zero-copy async I/O compatible with `@no(gc, alloc)`:
 
 ```ril
 use std/conc
@@ -493,8 +493,8 @@ fn simulated_race_demo() -> int {
 
 - **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`/`In`, `Option`, `Result`, `Ordering`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`Ctl::Sig`, `Ctl<F |> Sig>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
 - **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (plus `clone`).
-- **Systems, FFI & concurrency**: `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Cfn`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Random`, `Layout`, `Bits`, `Endian`, `Fmt`, `Io`), `par` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `conc` (M:N fibers + `Conc::sim`), `aio` (zero-copy `IoOp` + `Aio::sim`).
-- **Host/capability modules** (bridged to `@io` via `host` or deterministic simulators): `io`, `time` (`sim`, `timeout`), `env`, `path`, `fs` (`memory`), `net` (`sim`), `process`, `os`.
+- **Systems, FFI & concurrency**: `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Random`, `Layout`, `Bits`, `Endian`, `Fmt`, `Io`), `par` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `conc` (M:N fibers + `Conc::sim`), `aio` (zero-copy `IoOp` + `Aio::sim`).
+- **Host/capability modules** (bridged to `@io` via `host` or deterministic simulators): `io`, `time` (`sim`, `sleep_budget`), `env`, `path`, `fs` (`memory`), `net` (`sim`), `process`, `os`.
 - **Pure libraries & testing**: `cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing` (`assert`, `Test`, `tag`).
 
 Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI, orchestrate multi-target workspaces (`[workspace]` in `ril.toml`), and prepare native cross-compilation runtimes:

@@ -21,7 +21,7 @@ use lang_syntax::syntax::ExprId;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ProofAstArg,
+    ProofAstArg, Ty,
     solver::{
         Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred,
         preds_entail,
@@ -225,6 +225,7 @@ pub(crate) enum TfLocal {
     },
     TypeFnRef(DefinitionId),
     Closure(FileId, ExprId),
+    Type(Ty),
 }
 
 /// An argument supplied to a static proof during instantiation.
@@ -244,12 +245,15 @@ pub(super) enum ProofArgVal {
     },
     TypeFnRef(DefinitionId),
     Closure(FileId, ExprId),
+    AstType(FileId, lang_syntax::syntax::TypeId),
+    ResolvedType(Ty),
 }
 
 pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
     match opt {
         Some(ProofAstArg::Expr(e)) => ProofArgVal::Expr(e),
         Some(ProofAstArg::TypeFnRef(id)) => ProofArgVal::TypeFnRef(id),
+        Some(ProofAstArg::Type(file, ty_id)) => ProofArgVal::AstType(file, ty_id),
         Some(ProofAstArg::Range { lo, hi, inclusive }) => ProofArgVal::Range {
             lo: lo.map(|e| Box::new(ProofArgVal::Expr(e))),
             hi: hi.map(|e| Box::new(ProofArgVal::Expr(e))),

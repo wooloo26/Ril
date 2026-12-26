@@ -1,5 +1,5 @@
 -- Unit tests for `std/net` (deterministic virtual-network simulation `Net::sim`
--- with `@Time::Sleep` latency, `Time::timeout` cancellation, zero-copy `Net::tcp_read_into`,
+-- with `@Time::Sleep` latency, `Time::sleep_budget` cancellation, zero-copy `Net::tcp_read_into`,
 -- periodic UDP drops, flat `Net::Error`, plus real OS loopback `Net::host`).
 
 use std/conc
@@ -136,13 +136,13 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
         Testing::eq(String::decode_utf8(pkt3.data), Some("three"))
     }
 
-    -- Nested `Time::timeout` around `Net::sim` cancels a 10ms simulated `Tcp::read`,
+    -- Nested `Time::sleep_budget` around `Net::sim` cancels a 10ms simulated `Tcp::read`,
     -- unwinds `Net::sim`'s `defer Ctl::unwind(k)`, and runs the caller's armed `defer`s LIFO!
     {
         with Time::sim(2000)
         let mut cleanup_log: []int = []
         let timed = {
-            with Time::timeout(5)
+            with Time::sleep_budget(5)
             with Net::sim(cfg)
             let listener = match Net::tcp_listen(Net::SocketAddr::(.{
                 host: "127.0.0.1",
@@ -432,5 +432,5 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         Ok(n) -> n
         Err(_) -> panic("write_fd on unix_into_fd failed")
     }
-    Testing::eq(Conc::join(cli_task), "AF_UNIX!")
+    Testing::eq(Conc::await(cli_task), "AF_UNIX!")
 }

@@ -84,6 +84,13 @@ impl Checker<'_> {
                     || self.expr_needs_tf_specialization(file, *yes)
                     || no.is_some_and(|n| self.expr_needs_tf_specialization(file, n))
             }
+            Expr::Call { callee, args } => {
+                self.expr_needs_tf_specialization(file, *callee)
+                    || args.iter().any(|a| {
+                        matches!(ast.expr(a.value).value, Expr::Quote(_))
+                            || self.expr_needs_tf_specialization(file, a.value)
+                    })
+            }
             Expr::Unary { value, .. } => self.expr_needs_tf_specialization(file, *value),
             Expr::Binary { left, right, .. } => {
                 self.expr_needs_tf_specialization(file, *left)
@@ -131,6 +138,19 @@ impl Checker<'_> {
             match arg {
                 ProofArgVal::TypeFnRef(pred_id) => {
                     tf_args.push(TfLocal::TypeFnRef(*pred_id));
+                }
+                ProofArgVal::ResolvedType(ty) => {
+                    tf_args.push(TfLocal::Type(self.normalize(ty)));
+                }
+                ProofArgVal::AstType(tfile, ty_id) => {
+                    let mut tenv = Env::new(*tfile, self.hir.module_scope(*tfile));
+                    tenv.ctx.phase = Phase::TypeEval;
+                    tenv.flags.shadow = true;
+                    tenv.generics_mut()
+                        .values
+                        .extend(env.generics.values.iter().map(|(&k, v)| (k, v.clone())));
+                    let resolved = self.type_expr(&mut tenv, *ty_id);
+                    tf_args.push(TfLocal::Type(self.normalize(&resolved)));
                 }
                 ProofArgVal::Closure(cfile, cexpr) => {
                     tf_args.push(TfLocal::Closure(*cfile, *cexpr));
@@ -446,7 +466,7 @@ impl Checker<'_> {
             };
             let params = params.clone();
             let body = *body;
-            let (_, Some(subject), trailing) = partition_type_fn_params(&params) else {
+            let (type_params, Some(subject), trailing) = partition_type_fn_params(&params) else {
                 return Err(LowerError {
                     span,
                     reason: "proof type function requires a value subject parameter",
@@ -459,6 +479,13 @@ impl Checker<'_> {
 
             let mut locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
             let mut type_bindings: HashMap<DefinitionId, Ty> = HashMap::new();
+            for (tp_idx, tp) in type_params.iter().enumerate() {
+                if let Some(TfLocal::Type(ty)) = tf_args.get(value_params.len() + tp_idx)
+                    && let Some(tp_id) = self.resolve(tp.name.span)
+                {
+                    type_bindings.insert(tp_id, ty.clone());
+                }
+            }
             let mut def_env = Env::new(file, scope);
             def_env.ctx.phase = Phase::TypeEval;
             def_env.flags.shadow = true;

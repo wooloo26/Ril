@@ -858,7 +858,7 @@ fn main() @io -> () {
     let timeout_out = Time::sim(200, \ -> {
         let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
         let mut cleaned: []int = []
-        let timed = Time::timeout(10, \ -> {
+        let timed = Time::sleep_budget(10, \ -> {
             Net::sim(cfg, \ -> {
                 defer Array::push(mut cleaned, 1)
                 match Net::resolve("node.local") {
@@ -1030,7 +1030,7 @@ fn main() @io -> () {
                 20
             })
             let t2 = Conc::spawn(mut s, \-> Conc::blocking(\-> 22))
-            let sum = Conc::join(t1) + Conc::join(t2)
+            let sum = Conc::await(t1) + Conc::await(t2)
             let rw = Conc::race(
                 \-> { Time::sleep_ms(200); "slow" },
                 \-> { Time::sleep_ms(5); "fast" },
@@ -1062,13 +1062,13 @@ fn main() @io -> () {
                             Conc::yield_now()
                             log_ev(log, Time::now_ms() + 2)
                         })
-                        Conc::join(c1)
-                        Conc::join(c2)
+                        Conc::await(c1)
+                        Conc::await(c2)
                     })
                     log_ev(log, Time::now_ms() + 3)
                 })
-                Conc::join(worker)
-                let wake_t = Conc::join(sleeper)
+                Conc::await(worker)
+                let wake_t = Conc::await(sleeper)
                 let tr = Sync::SharedCell::load(log).trace
                 let last = tr?[len(tr) - 1] ?? 0
                 "{wake_t}:{len(tr)}:{last}:{tr?[0] ?? 0}:{tr?[1] ?? 0}:{tr?[2] ?? 0}"
@@ -1222,7 +1222,7 @@ fn main() @io -> () {
             })
             let a = match Conc::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
             let b = match Conc::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
-            Conc::join(p)
+            Conc::await(p)
             a + b
         })
 
@@ -1238,7 +1238,7 @@ fn main() @io -> () {
             Time::sleep_ms(10)
             Conc::Watch::send(wtx, 99)
             Conc::Watch::close(wtx)
-            Conc::join(obs)
+            Conc::await(obs)
         })
 
         let rlog = Sync::SharedCell::create(Log.{ trace: [] })
@@ -1339,7 +1339,7 @@ fn main() @io -> () {
             let srv = match Net::Unix::accept(ref ul) { Ok(a) -> a; Err(e) -> panic(Net::err_message(e)) }
             defer Net::Unix::close_stream(srv)
             let got = match Net::Unix::read(ref srv, 16) { Ok(b) -> b; Err(e) -> panic(Net::err_message(e)) }
-            Conc::join(cli)
+            Conc::await(cli)
             String::decode_utf8(got) ?? ""
         })
     }))

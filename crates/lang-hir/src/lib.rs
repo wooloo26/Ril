@@ -248,12 +248,8 @@ pub enum Intrinsic {
     AtomicFetchSub,
     AtomicCas,
     AtomicFence,
-    SysMmioReadU8,
-    SysMmioWriteU8,
-    SysMmioReadU16,
-    SysMmioWriteU16,
-    SysMmioReadU32,
-    SysMmioWriteU32,
+    SysMmioRead,
+    SysMmioWrite,
     StaticAtomic,
     StaticCriticalCell,
     StaticRingU8,
@@ -378,11 +374,10 @@ impl Intrinsic {
             | SysFdPollMany | SysFdIoctl | SysFdSync | SysFdDatasync | SysFdIoctlBytes
             | SysMmapFd | SysMunmap | SysMmapLen | SysMmapReadInto | SysMmapWriteFrom
             | NetTcpIntoFd | NetUnixIntoFd | SysExit | ConcWaitFd | ProcSpawnPiped
-            | SysMmioReadU8 | SysMmioWriteU8 | SysMmioReadU16 | SysMmioWriteU16
-            | SysMmioReadU32 | SysMmioWriteU32 | StaticAtomic | StaticCriticalCell
-            | StaticRingU8 | StaticWithCritical | StaticGetCritical | StaticSetCritical
-            | StaticRingPush | StaticRingPop | StaticRingLen | AioSubmitRead | AioSubmitWrite
-            | AioWait | AioFinish | AioCancel => TargetCapability::NativeSys,
+            | SysMmioRead | SysMmioWrite | StaticAtomic | StaticCriticalCell | StaticRingU8
+            | StaticWithCritical | StaticGetCritical | StaticSetCritical | StaticRingPush
+            | StaticRingPop | StaticRingLen | AioSubmitRead | AioSubmitWrite | AioWait
+            | AioFinish | AioCancel => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }

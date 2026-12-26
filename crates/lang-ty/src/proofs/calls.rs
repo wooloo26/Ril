@@ -360,6 +360,22 @@ impl Checker<'_> {
     // 5. Call-Site Precondition Checking & Postcondition Seeding
     // -------------------------------------------------------------------------
 
+    fn resolve_callee_proof_ty(
+        &mut self,
+        tfile: FileId,
+        ty_id: syntax::TypeId,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
+    ) -> Ty {
+        let mut tenv = Env::new(tfile, self.hir.module_scope(tfile));
+        tenv.ctx.phase = crate::check::Phase::TypeEval;
+        tenv.flags.shadow = true;
+        tenv.generics_mut()
+            .values
+            .extend(generics.iter().map(|(&k, v)| (k, v.clone())));
+        let resolved = self.type_expr(&mut tenv, ty_id);
+        self.normalize(&resolved)
+    }
+
     pub(crate) fn check_call_param_proofs(
         &mut self,
         env: &mut Env,
@@ -423,6 +439,12 @@ impl Checker<'_> {
                         arg_vals.push(ProofArgVal::Const(0));
                         continue;
                     };
+                    if let ProofAstArg::Type(tfile, ty_id) = guard_arg_expr {
+                        arg_vals.push(ProofArgVal::ResolvedType(
+                            self.resolve_callee_proof_ty(tfile, ty_id, generics),
+                        ));
+                        continue;
+                    }
                     match self.eval_callee_guard_arg(
                         env,
                         def_file,
@@ -477,6 +499,12 @@ impl Checker<'_> {
                     arg_vals.push(ProofArgVal::Const(0));
                     continue;
                 };
+                if let ProofAstArg::Type(tfile, ty_id) = guard_arg_expr {
+                    arg_vals.push(ProofArgVal::ResolvedType(
+                        self.resolve_callee_proof_ty(tfile, ty_id, generics),
+                    ));
+                    continue;
+                }
                 match self.eval_callee_guard_arg(env, def_file, guard_arg_expr, &formal_to_caller) {
                     Some(val) => arg_vals.push(val),
                     None => {
@@ -1057,6 +1085,11 @@ impl Checker<'_> {
                     Some(ProofAstArg::TypeFnRef(pred_id)) => {
                         tf_args.push(TfLocal::TypeFnRef(pred_id));
                     }
+                    Some(ProofAstArg::Type(tfile, ty_id)) => {
+                        tf_args.push(TfLocal::Type(
+                            self.resolve_callee_proof_ty(tfile, ty_id, generics),
+                        ));
+                    }
                     Some(ProofAstArg::Expr(e))
                         if matches!(self.ast(def_file).expr(e).value, Expr::Closure { .. }) =>
                     {
@@ -1242,7 +1275,11 @@ impl Checker<'_> {
             let mut arg_vals = Vec::with_capacity(args.len());
             let mut ok = true;
             for opt in args {
-                if let Some(e) = opt {
+                if let Some(ProofAstArg::Type(tfile, ty_id)) = opt {
+                    arg_vals.push(ProofArgVal::ResolvedType(
+                        self.resolve_callee_proof_ty(tfile, ty_id, generics),
+                    ));
+                } else if let Some(e) = opt {
                     if let Some(val) =
                         self.eval_callee_guard_arg(env, def_file, e, &formal_to_caller)
                     {

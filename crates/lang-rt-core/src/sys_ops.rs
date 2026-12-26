@@ -14,7 +14,7 @@ use crate::{
 /// Normalizes a raw OS errno into Ril's portable negative `Sys::IoErr` wire code:
 /// `-1` NotFound, `-2` PermissionDenied, `-3` AlreadyExists, `-4` BrokenPipe,
 /// `-5` Interrupted, `-6` WouldBlock, `-7` InvalidFd, `-8` InvalidInput,
-/// `-9` Unsupported, `-100 - errno` OsError(errno).
+/// `-9` Unsupported, `-10` Cancelled, `-11` Closed, `-100 - errno` OsError(errno).
 #[must_use]
 pub const fn normalize_sys_io_errno(err: i32) -> i64 {
     #[cfg(target_os = "macos")]
@@ -29,6 +29,7 @@ pub const fn normalize_sys_io_errno(err: i32) -> i64 {
             9 => -7,       // EBADF
             22 => -8,      // EINVAL
             45 | 78 => -9, // EOPNOTSUPP / ENOSYS
+            89 => -10,     // ECANCELED
             other => -100 - if other > 0 { other as i64 } else { 0 },
         }
     }
@@ -44,6 +45,7 @@ pub const fn normalize_sys_io_errno(err: i32) -> i64 {
             9 => -7,       // EBADF
             22 => -8,      // EINVAL
             38 | 95 => -9, // ENOSYS / EOPNOTSUPP
+            125 => -10,    // ECANCELED
             other => -100 - if other > 0 { other as i64 } else { 0 },
         }
     }

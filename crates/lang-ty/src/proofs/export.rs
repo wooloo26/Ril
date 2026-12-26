@@ -1489,6 +1489,13 @@ impl Checker<'_> {
     ) -> Option<TfLocal> {
         match arg {
             ProofAstArg::TypeFnRef(id) => Some(TfLocal::TypeFnRef(id)),
+            ProofAstArg::Type(tfile, ty_id) => {
+                let mut tenv = Env::new(tfile, self.hir.module_scope(tfile));
+                tenv.ctx.phase = crate::check::Phase::TypeEval;
+                tenv.flags.shadow = true;
+                let resolved = self.type_expr(&mut tenv, ty_id);
+                Some(TfLocal::Type(self.normalize(&resolved)))
+            }
             ProofAstArg::Range { lo, hi, inclusive } => {
                 let is_float = lo.into_iter().chain(hi).any(|b| {
                     self.types

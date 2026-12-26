@@ -611,35 +611,33 @@ impl Builder<'_, '_> {
                 };
                 return Ok(self.instruction(Instruction::U32BitUnary { op, value: raw }));
             }
-            (
-                Some(
-                    intr @ (Intrinsic::SysMmioReadU8
-                    | Intrinsic::SysMmioReadU16
-                    | Intrinsic::SysMmioReadU32),
-                ),
-                [addr],
-            ) => {
+            (Some(Intrinsic::SysMmioRead), [addr]) => {
                 let raw_addr = self.instruction(Instruction::UnboxU64(*addr));
-                let op = match intr {
-                    Intrinsic::SysMmioReadU8 => RuntimeOp::SysMmioReadU8,
-                    Intrinsic::SysMmioReadU16 => RuntimeOp::SysMmioReadU16,
+                let target_ty = self
+                    .first_type_arg(id, span)
+                    .or_else(|| self.global.typed.types.get(&span).map(|t| self.concrete(t)));
+                let op = match self.ty_int_bounds(target_ty.as_ref()) {
+                    Some((lo, hi)) if lo >= 0 && hi <= u8::MAX as i128 => RuntimeOp::SysMmioReadU8,
+                    Some((lo, hi)) if lo >= 0 && hi <= u16::MAX as i128 => {
+                        RuntimeOp::SysMmioReadU16
+                    }
                     _ => RuntimeOp::SysMmioReadU32,
                 };
                 return Ok(self.runtime(op, vec![raw_addr]));
             }
-            (
-                Some(
-                    intr @ (Intrinsic::SysMmioWriteU8
-                    | Intrinsic::SysMmioWriteU16
-                    | Intrinsic::SysMmioWriteU32),
-                ),
-                [addr, val],
-            ) => {
+            (Some(Intrinsic::SysMmioWrite), [addr, val]) => {
                 let raw_addr = self.instruction(Instruction::UnboxU64(*addr));
                 let raw_val = self.instruction(Instruction::UnboxU64(*val));
-                let op = match intr {
-                    Intrinsic::SysMmioWriteU8 => RuntimeOp::SysMmioWriteU8,
-                    Intrinsic::SysMmioWriteU16 => RuntimeOp::SysMmioWriteU16,
+                let target_ty = self.first_type_arg(id, span).or_else(|| {
+                    args.get(1)
+                        .and_then(|a| self.tir().expr(a.value).ty.as_ref())
+                        .map(|t| self.concrete(t))
+                });
+                let op = match self.ty_int_bounds(target_ty.as_ref()) {
+                    Some((lo, hi)) if lo >= 0 && hi <= u8::MAX as i128 => RuntimeOp::SysMmioWriteU8,
+                    Some((lo, hi)) if lo >= 0 && hi <= u16::MAX as i128 => {
+                        RuntimeOp::SysMmioWriteU16
+                    }
                     _ => RuntimeOp::SysMmioWriteU32,
                 };
                 self.runtime(op, vec![raw_addr, raw_val]);

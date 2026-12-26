@@ -63,6 +63,9 @@ static inline int64_t ril_sys_norm_errno(int err) {
 #ifdef EOPNOTSUPP
         case EOPNOTSUPP: return -9;
 #endif
+#ifdef ECANCELED
+        case ECANCELED: return -10;
+#endif
         default: return -100 - (int64_t)(err > 0 ? err : 0);
     }
 }

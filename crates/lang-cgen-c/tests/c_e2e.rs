@@ -3482,7 +3482,7 @@ fn main() @io -> () {
     Conc::host(\-> {
         Conc::scope(\mut s -> {
             let t = Conc::spawn(mut s, \-> 1)
-            let _ = Conc::join(t)
+            let _ = Conc::await(t)
         })
     })
 }
@@ -3903,27 +3903,27 @@ fn tim2_isr() @Sync @no(Eff::Unbounded) -> () {
     })
 }
 
-pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned4) @io @no(Eff::Unbounded) -> U32 {
+pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned<U32>) @io @no(Eff::Unbounded) -> U32 {
     if base > 0xFFFFFFFFFFFFFFF0 {
         return 0
     }
-    Sys::Mmio::write_u32(base, 0x11223344)
-    Sys::Mmio::write_u16(base + 4, 0x5566)
-    Sys::Mmio::write_u8(base + 6, 0x77)
-    let a = Sys::Mmio::read_u32(base)
-    let b = Sys::Mmio::read_u16(base + 4)
-    let c = Sys::Mmio::read_u8(base + 6)
+    Sys::Mmio::write<U32>(base, 0x11223344)
+    Sys::Mmio::write<U16>(base + 4, 0x5566)
+    Sys::Mmio::write<U8>(base + 6, 0x77)
+    let a = Sys::Mmio::read<U32>(base)
+    let b = Sys::Mmio::read<U16>(base + 4)
+    let c = Sys::Mmio::read<U8>(base + 6)
     Sys::Bits::wrapping_add_u32(Sys::Bits::wrapping_add_u32(a, b), c)
 }
 
 pub fn check_aligned_guard(addr |> U64) @io @no(Eff::Unbounded) -> U32 {
     let v1 = if (addr & 3) == 0 {
-        Sys::Mmio::read_u32(addr)
+        Sys::Mmio::read<U32>(addr)
     } else {
         0
     }
     let v2 = if (addr % 4) == 0 {
-        Sys::Mmio::read_u32(addr)
+        Sys::Mmio::read<U32>(addr)
     } else {
         0
     }
@@ -4181,8 +4181,8 @@ int main(void) {
         (
             r#"
 use std/sys
-pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned4) @io -> U32 {
-    if base < 100000 { Sys::Mmio::read_u32(base + 1) } else { 0 }
+pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned<U32>) @io -> U32 {
+    if base < 100000 { Sys::Mmio::read<U32>(base + 1) } else { 0 }
 }
 "#,
             lang_source::diag::Code::E0323,
@@ -4191,8 +4191,8 @@ pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned4) @io -> U32 {
         (
             r#"
 use std/sys
-pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned2) @io -> U16 {
-    if base < 100000 { Sys::Mmio::read_u16(base + 1) } else { 0 }
+pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned<U16>) @io -> U16 {
+    if base < 100000 { Sys::Mmio::read<U16>(base + 1) } else { 0 }
 }
 "#,
             lang_source::diag::Code::E0323,

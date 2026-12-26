@@ -3511,7 +3511,7 @@ let g_state = Sys::Static::critical_cell<State>(State.{ count: 1, bias: -2 })
 let g_scalar = Sys::Static::critical_cell<I32>(-9)
 let g_ring = Sys::Static::ring_u8(4)
 
-fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned4) -> U64 |> Sys::Mmio::Aligned4 {
+fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned<U32>) -> U64 |> Sys::Mmio::Aligned<U32> {
     addr
 }
 

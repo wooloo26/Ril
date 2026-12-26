@@ -97,7 +97,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
     Time::sleep_ms(5000)
     eq(Time::now_ms(), 6000)
     let mut cleaned: []int = []
-    let res = Time::timeout(100, \-> {
+    let res = Time::sleep_budget(100, \-> {
         defer Array::push(mut cleaned, 1)
         Time::sleep_ms(40)
         Time::sleep_ms(80)
@@ -110,7 +110,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
     eq(len(ref cleaned), 1)
     eq(cleaned?[0], Some(1))
     eq(Time::now_ms(), 6100)
-    let ok_res = Time::timeout(100, \-> {
+    let ok_res = Time::sleep_budget(100, \-> {
         Time::sleep_ms(30)
         42
     })

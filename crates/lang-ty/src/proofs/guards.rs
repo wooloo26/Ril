@@ -37,11 +37,21 @@ impl Checker<'_> {
         else {
             return None;
         };
-        let (_, Some(_), trailing) = partition_type_fn_params(tf_params) else {
+        let (type_params, Some(_), trailing) = partition_type_fn_params(tf_params) else {
             return None;
         };
-        let mut bound: Vec<Option<ProofAstArg>> = vec![None; trailing.len()];
+        let extra_type_count = angle_args
+            .len()
+            .saturating_sub(trailing.len())
+            .min(type_params.len());
+        let mut bound: Vec<Option<ProofAstArg>> = vec![None; trailing.len() + extra_type_count];
         for (idx, slot) in bound.iter_mut().enumerate() {
+            if idx >= trailing.len() {
+                if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx) {
+                    *slot = Some(ProofAstArg::Type(file, *ty_id));
+                }
+                continue;
+            }
             match angle_args.get(idx) {
                 Some(
                     syntax::GenericArg::Value(expr)
@@ -123,7 +133,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        let (_, Some(_), trailing) = partition_type_fn_params(tf_params) else {
+        let (type_params, Some(_), trailing) = partition_type_fn_params(tf_params) else {
             return None;
         };
         let angle_args = path
@@ -131,8 +141,19 @@ impl Checker<'_> {
             .last()
             .map(|s| s.arguments.as_slice())
             .unwrap_or(&[]);
-        let mut bound: Vec<Option<ProofAstArg>> = vec![None; 1 + trailing.len()];
+        let val_count = 1 + trailing.len();
+        let extra_type_count = angle_args
+            .len()
+            .saturating_sub(val_count)
+            .min(type_params.len());
+        let mut bound: Vec<Option<ProofAstArg>> = vec![None; val_count + extra_type_count];
         for (idx, slot) in bound.iter_mut().enumerate() {
+            if idx >= val_count {
+                if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx) {
+                    *slot = Some(ProofAstArg::Type(file, *ty_id));
+                }
+                continue;
+            }
             match angle_args.get(idx) {
                 Some(
                     syntax::GenericArg::Value(expr)
@@ -562,6 +583,7 @@ impl Checker<'_> {
     ) -> Option<ProofArgVal> {
         let guard_arg = match guard_arg {
             ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
+            ProofAstArg::Type(tfile, ty_id) => return Some(ProofArgVal::AstType(tfile, ty_id)),
             ProofAstArg::Range { lo, hi, inclusive } => {
                 let is_float = lo.into_iter().chain(hi).any(|b| {
                     self.types

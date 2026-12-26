@@ -8,20 +8,10 @@ use std/ctl
 use std/map
 use std/meta
 use std/prim
-use std/prim::(Err, I32, I64, None, Ok, Some, U8, U62, U64)
+use std/prim::(Err, I64, None, Ok, Some, U8, U62, U64)
 use std/sys
+pub use std/sys::IoErr
 use std/time
-
--- Flat zero-GC asynchronous I/O error enum.
-pub type IoErr {
-    Cancelled
-    Closed
-    WouldBlock
-    InvalidFd
-    InvalidInput
-    Unsupported
-    OsError(I32)
-}
 
 -- Must-consume linear handle owning an in-flight asynchronous DMA/I/O buffer operation.
 -- Borrow via `ref op` across `Aio::wait(ref op)` while `defer(op) Aio::cancel_and_reclaim(op)`
@@ -45,25 +35,6 @@ fn wait_raw(op_id |> U64) @io -> ()
 fn finish_raw(op_id |> U64) @io -> new (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
 
 fn cancel_raw(op_id |> U64) @io -> ()
-
-fn decode_io_err(rc |> I32) -> new IoErr {
-    match rc {
-        -1 -> IoErr::Cancelled
-        -2 -> IoErr::Closed
-        -3 -> IoErr::WouldBlock
-        -4 -> IoErr::InvalidFd
-        -5 -> IoErr::InvalidInput
-        -6 -> IoErr::Unsupported
-        _ -> {
-            let code = match {
-                in(rc, -2147483648..=-101) -> -(rc + 100)
-                in(rc, -100..=-1) -> -rc
-                _ -> 1
-            }
-            IoErr::OsError(code)
-        }
-    }
-}
 
 -- Asynchronous zero-copy I/O capability effect.
 pub eff Aio {
@@ -116,7 +87,7 @@ pub fn host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T {
             if in(rc, 0..=4611686018427387903) {
                 Ok(Completion.{ n: rc, buf })
             } else {
-                Err(FailedOp.{ err: decode_io_err(rc), buf })
+                Err(FailedOp.{ err: Sys::Io::decode_io_err(rc), buf })
             }
         }
         Aio::cancel_and_reclaim = \op -> {
@@ -128,7 +99,7 @@ pub fn host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T {
 }
 
 -- Runs `action` against a deterministic virtual I/O ring simulator (scripted `payload` bytes
--- + configurable `@Time::Sleep` `latency_ms`) with zero `@io`. Works cleanly with `Time::timeout`
+-- + configurable `@Time::Sleep` `latency_ms`) with zero `@io`. Works cleanly with `Time::sleep_budget`
 -- and `Conc::race` to test zero-leak cancellation and `defer(op) Aio::cancel_and_reclaim(op)`.
 pub fn sim<T, @E>(
     latency_ms |> U62 = 0,

@@ -22,13 +22,13 @@ const OP_WRITE: u8 = 2;
 const STATE_PENDING: u8 = 0;
 const STATE_DONE: u8 = 1;
 
-// Normalized negative error codes decoded by `std/aio.ril::decode_io_err`.
-const ERR_CANCELLED: i64 = -1;
-const ERR_CLOSED: i64 = -2;
-const ERR_INVALID_FD: i64 = -4;
-const ERR_INVALID_INPUT: i64 = -5;
+// Unified negative `Sys::IoErr` wire codes decoded by `std/sys.ril::Io::decode_io_err`.
+const ERR_INVALID_FD: i64 = -7;
+const ERR_INVALID_INPUT: i64 = -8;
 #[cfg(any(miri, feature = "no-std"))]
-const ERR_UNSUPPORTED: i64 = -6;
+const ERR_UNSUPPORTED: i64 = -9;
+const ERR_CANCELLED: i64 = -10;
+const ERR_CLOSED: i64 = -11;
 
 #[derive(Clone, Copy)]
 struct AioOpSlot {
@@ -468,7 +468,7 @@ fn fallback_rw(is_write: bool, fd: i32, ptr: *mut u8, len: usize) -> i64 {
         rc as i64
     } else {
         let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
-        -100 - i64::from(e)
+        crate::sys_ops::normalize_sys_io_errno(e)
     }
 }
 
@@ -495,7 +495,7 @@ fn fallback_rw(is_write: bool, fd: i32, ptr: *mut u8, len: usize) -> i64 {
         i64::from(rc)
     } else {
         let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
-        -100 - i64::from(e)
+        crate::sys_ops::normalize_sys_io_errno(e)
     }
 }
 
@@ -620,7 +620,7 @@ fn drain_cqes(table: &mut AioTable) {
             slot.result = if res >= 0 {
                 i64::from(res)
             } else {
-                -100 - i64::from(-res)
+                crate::sys_ops::normalize_sys_io_errno(-res)
             };
         }
     }

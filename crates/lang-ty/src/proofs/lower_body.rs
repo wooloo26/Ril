@@ -391,7 +391,7 @@ impl Checker<'_> {
         if let Some(place) = self.lower_tf_place(file, expr, locals) {
             return Ok(TfLocal::Place(place));
         }
-        if let Ok(lin) = self.lower_tf_lin(file, expr, locals) {
+        if let Ok(lin) = self.lower_tf_lin_with_types(file, expr, locals, type_bindings) {
             return Ok(TfLocal::Lin(lin));
         }
         if let Ok(pred) = self.lower_tf_bool_with_types(file, expr, locals, type_bindings, stack) {

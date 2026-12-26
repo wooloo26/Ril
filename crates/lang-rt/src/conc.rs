@@ -1344,7 +1344,7 @@ pub(crate) fn conc_join(rt: &mut Runtime, task_id: Value) -> Value {
                             return Value::UNIT;
                         }
                     } else if !drive_scheduler_step(rt, None) {
-                        rt.raise("deadlock: Conc::join has no runnable fibers");
+                        rt.raise("deadlock: Conc::await has no runnable fibers");
                         return Value::UNIT;
                     }
                 }

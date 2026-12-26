@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 
 use crate::{
     Ty, Value,
-    check::Checker,
+    check::{Checker, Env},
     solver::{FloatConstraint, KeyConst, PathStep, ProofAtom, ProofPlace, ProofPred},
 };
 
@@ -239,8 +239,8 @@ impl Checker<'_> {
                 ])),
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     if let (Ok(l), Ok(r)) = (
-                        self.lower_tf_lin(file, *left, locals),
-                        self.lower_tf_lin(file, *right, locals),
+                        self.lower_tf_lin_with_types(file, *left, locals, type_bindings),
+                        self.lower_tf_lin_with_types(file, *right, locals, type_bindings),
                     ) {
                         return LinExpr::compare(&op.value, l, r).ok_or(LowerError {
                             span,
@@ -250,23 +250,33 @@ impl Checker<'_> {
                     // Bitwise power-of-two alignment predicates:
                     // `(x & (2^k - 1)) == 0` / `(x % 2^k) == 0` (and `!= 0`).
                     if matches!(op.value.as_str(), "==" | "!=") {
-                        let ast = self.ast(file);
-                        let is_int_zero = |e: ExprId| -> bool {
-                            matches!(self.lower_tf_lin(file, e, locals), Ok(LinExpr::Const(0)))
+                        let right_is_zero = matches!(
+                            self.lower_tf_lin_with_types(file, *right, locals, type_bindings),
+                            Ok(LinExpr::Const(0))
+                        );
+                        let left_is_zero = !right_is_zero
+                            && matches!(
+                                self.lower_tf_lin_with_types(file, *left, locals, type_bindings),
+                                Ok(LinExpr::Const(0))
+                            );
+                        let candidate = if right_is_zero {
+                            Some(*left)
+                        } else if left_is_zero {
+                            Some(*right)
+                        } else {
+                            None
                         };
-                        let align_expr = |e: ExprId| -> Option<(ProofAtom, u64)> {
-                            let Expr::Binary {
+                        if let Some(cand) = candidate
+                            && let Expr::Binary {
                                 op: bop,
                                 left: bl,
                                 right: br,
-                            } = &ast.expr(e).value
-                            else {
-                                return None;
-                            };
+                            } = self.ast(file).expr(cand).value.clone()
+                        {
                             if bop.value == "&" {
                                 let pair = match (
-                                    self.lower_tf_lin(file, *bl, locals),
-                                    self.lower_tf_lin(file, *br, locals),
+                                    self.lower_tf_lin_with_types(file, bl, locals, type_bindings),
+                                    self.lower_tf_lin_with_types(file, br, locals, type_bindings),
                                 ) {
                                     (
                                         Ok(LinExpr::Pos { atom, offset: 0 }),
@@ -277,38 +287,47 @@ impl Checker<'_> {
                                         Ok(LinExpr::Pos { atom, offset: 0 }),
                                     ) => Some((atom, c)),
                                     _ => None,
-                                }?;
-                                let mask = u64::try_from(pair.1).ok()?;
-                                if mask > 0 && mask.checked_add(1).is_some_and(u64::is_power_of_two)
+                                };
+                                if let Some((atom, c)) = pair
+                                    && let Ok(mask) = u64::try_from(c)
                                 {
-                                    return Some((pair.0, mask));
+                                    if mask == 0 {
+                                        return Ok(if op.value == "==" {
+                                            ProofPred::True
+                                        } else {
+                                            ProofPred::False
+                                        });
+                                    }
+                                    if mask.checked_add(1).is_some_and(u64::is_power_of_two) {
+                                        return Ok(ProofPred::Aligned {
+                                            atom,
+                                            mask,
+                                            negated: op.value == "!=",
+                                        });
+                                    }
                                 }
                             } else if bop.value == "%"
                                 && let (Ok(LinExpr::Pos { atom, offset: 0 }), Ok(LinExpr::Const(k))) = (
-                                    self.lower_tf_lin(file, *bl, locals),
-                                    self.lower_tf_lin(file, *br, locals),
+                                    self.lower_tf_lin_with_types(file, bl, locals, type_bindings),
+                                    self.lower_tf_lin_with_types(file, br, locals, type_bindings),
                                 )
+                                && let Ok(pow2) = u64::try_from(k)
                             {
-                                let pow2 = u64::try_from(k).ok()?;
+                                if pow2 == 1 {
+                                    return Ok(if op.value == "==" {
+                                        ProofPred::True
+                                    } else {
+                                        ProofPred::False
+                                    });
+                                }
                                 if pow2 >= 2 && pow2.is_power_of_two() {
-                                    return Some((atom, pow2 - 1));
+                                    return Ok(ProofPred::Aligned {
+                                        atom,
+                                        mask: pow2 - 1,
+                                        negated: op.value == "!=",
+                                    });
                                 }
                             }
-                            None
-                        };
-                        let aligned = if is_int_zero(*right) {
-                            align_expr(*left)
-                        } else if is_int_zero(*left) {
-                            align_expr(*right)
-                        } else {
-                            None
-                        };
-                        if let Some((atom, mask)) = aligned {
-                            return Ok(ProofPred::Aligned {
-                                atom,
-                                mask,
-                                negated: op.value == "!=",
-                            });
                         }
                     }
                     // Targeted 2D stride / rectangle product bound: `a * b <= rhs` or `rhs >= a * b`.
@@ -507,10 +526,13 @@ impl Checker<'_> {
                     inclusive,
                     ..
                 } => {
-                    if let Ok(v_lin) = self.lower_tf_lin(file, *value, locals) {
+                    if let Ok(v_lin) =
+                        self.lower_tf_lin_with_types(file, *value, locals, type_bindings)
+                    {
                         let mut parts = Vec::new();
                         if let Some(lo) = start {
-                            let lo_lin = self.lower_tf_lin(file, *lo, locals)?;
+                            let lo_lin =
+                                self.lower_tf_lin_with_types(file, *lo, locals, type_bindings)?;
                             parts.push(LinExpr::compare(">=", v_lin.clone(), lo_lin).ok_or(
                                 LowerError {
                                     span,
@@ -519,7 +541,8 @@ impl Checker<'_> {
                             )?);
                         }
                         if let Some(hi) = end {
-                            let hi_lin = self.lower_tf_lin(file, *hi, locals)?;
+                            let hi_lin =
+                                self.lower_tf_lin_with_types(file, *hi, locals, type_bindings)?;
                             let op = if *inclusive { "<=" } else { "<" };
                             parts.push(LinExpr::compare(op, v_lin, hi_lin).ok_or(LowerError {
                                 span,
@@ -758,6 +781,74 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn lower_tf_lin_with_types(
+        &mut self,
+        file: FileId,
+        expr: ExprId,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
+    ) -> Result<LinExpr<ProofAtom>, LowerError> {
+        let node = self.ast(file).expr(expr).clone();
+        let span = node.span;
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&span)
+            && let Some(c) = n.to_i128()
+        {
+            return Ok(LinExpr::Const(c));
+        }
+        match &node.value {
+            Expr::Call { callee, args } => {
+                if let Expr::Path(path) = &self.ast(file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && let Some(intr @ (Intrinsic::ReflectAlignOf | Intrinsic::ReflectSizeOf)) =
+                        self.hir.intrinsic(id)
+                    && let [arg] = args.as_slice()
+                    && let Expr::Quote(quoted_ty) = self.ast(file).expr(arg.value).value
+                {
+                    let target = self.resolve_tf_quoted_ty(file, quoted_ty, type_bindings);
+                    let tenv = Env::new(file, self.hir.module_scope(file));
+                    if let Some(Some((size, align))) = self.flat_layout_info_ty(&tenv, &target) {
+                        let val = if intr == Intrinsic::ReflectAlignOf {
+                            align
+                        } else {
+                            size
+                        };
+                        return Ok(LinExpr::Const(i128::from(val)));
+                    }
+                }
+                self.lower_tf_lin(file, expr, locals)
+            }
+            Expr::Unary { op, value } if op.value == "-" => self
+                .lower_tf_lin_with_types(file, *value, locals, type_bindings)?
+                .neg()
+                .ok_or(LowerError {
+                    span,
+                    reason: "arithmetic overflow in proof expression",
+                }),
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.lower_tf_lin_with_types(file, *left, locals, type_bindings)?;
+                let r = self.lower_tf_lin_with_types(file, *right, locals, type_bindings)?;
+                let combined = if op.value == "+" { l.add(r) } else { l.sub(r) };
+                combined.ok_or(LowerError {
+                    span,
+                    reason: "arithmetic overflow in proof expression",
+                })
+            }
+            Expr::Binary { op, left, right } if op.value == "*" => {
+                let l = self.lower_tf_lin_with_types(file, *left, locals, type_bindings)?;
+                let r = self.lower_tf_lin_with_types(file, *right, locals, type_bindings)?;
+                let scaled = match (l, r) {
+                    (LinExpr::Const(c), other) | (other, LinExpr::Const(c)) => other.scale(c),
+                    _ => None,
+                };
+                scaled.ok_or(LowerError {
+                    span,
+                    reason: "non-linear multiplication is outside the decidable symbolic proof fragment",
+                })
+            }
+            _ => self.lower_tf_lin(file, expr, locals),
+        }
+    }
+
     pub(super) fn lower_tf_lin(
         &self,
         file: FileId,
@@ -832,7 +923,8 @@ impl Checker<'_> {
                         | TfLocal::FloatPlace(_)
                         | TfLocal::Range { .. }
                         | TfLocal::TypeFnRef(_)
-                        | TfLocal::Closure(..) => Err(LowerError {
+                        | TfLocal::Closure(..)
+                        | TfLocal::Type(_) => Err(LowerError {
                             span,
                             reason: "non-integer value used in integer expression",
                         }),

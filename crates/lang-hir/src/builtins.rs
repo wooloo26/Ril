@@ -1648,53 +1648,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(AtomicFence),
             NONE,
         ),
-        // Sys::Mmio (volatile peripheral register access)
+        // Sys::Mmio (generic volatile peripheral register access)
+        prim("Sys::Mmio", "read", Runtime, None, Some(SysMmioRead), NONE),
         prim(
             "Sys::Mmio",
-            "read_u8",
+            "write",
             Runtime,
-            Some(Op::SysMmioReadU8),
-            Some(SysMmioReadU8),
-            NONE,
-        ),
-        prim(
-            "Sys::Mmio",
-            "write_u8",
-            Runtime,
-            Some(Op::SysMmioWriteU8),
-            Some(SysMmioWriteU8),
-            NONE,
-        ),
-        prim(
-            "Sys::Mmio",
-            "read_u16",
-            Runtime,
-            Some(Op::SysMmioReadU16),
-            Some(SysMmioReadU16),
-            NONE,
-        ),
-        prim(
-            "Sys::Mmio",
-            "write_u16",
-            Runtime,
-            Some(Op::SysMmioWriteU16),
-            Some(SysMmioWriteU16),
-            NONE,
-        ),
-        prim(
-            "Sys::Mmio",
-            "read_u32",
-            Runtime,
-            Some(Op::SysMmioReadU32),
-            Some(SysMmioReadU32),
-            NONE,
-        ),
-        prim(
-            "Sys::Mmio",
-            "write_u32",
-            Runtime,
-            Some(Op::SysMmioWriteU32),
-            Some(SysMmioWriteU32),
+            None,
+            Some(SysMmioWrite),
             NONE,
         ),
         // Sys::Static (controlled `.bss` static slots & IRQ-safe rings)
@@ -1947,7 +1908,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             GC,
         ),
         prim("Conc", "spawn", Runtime, None, Some(ConcSpawn), GC),
-        prim("Conc", "join", Runtime, None, Some(ConcJoin), GC),
+        prim("Conc", "await", Runtime, None, Some(ConcJoin), GC),
         prim("Conc", "race", Runtime, None, Some(ConcRace), GC),
         prim("Conc", "race_any", Runtime, None, Some(ConcRaceAny), GC),
         prim(
@@ -2733,12 +2694,8 @@ mod tests {
             | Intrinsic::AtomicFetchSub
             | Intrinsic::AtomicCas
             | Intrinsic::AtomicFence
-            | Intrinsic::SysMmioReadU8
-            | Intrinsic::SysMmioWriteU8
-            | Intrinsic::SysMmioReadU16
-            | Intrinsic::SysMmioWriteU16
-            | Intrinsic::SysMmioReadU32
-            | Intrinsic::SysMmioWriteU32
+            | Intrinsic::SysMmioRead
+            | Intrinsic::SysMmioWrite
             | Intrinsic::StaticAtomic
             | Intrinsic::StaticCriticalCell
             | Intrinsic::StaticRingU8

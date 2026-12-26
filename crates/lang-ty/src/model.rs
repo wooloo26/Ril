@@ -91,6 +91,7 @@ pub enum ValueUnionMember {
 pub enum ProofAstArg {
     Expr(lang_syntax::syntax::ExprId),
     TypeFnRef(DefinitionId),
+    Type(lang_source::span::FileId, lang_syntax::syntax::TypeId),
     Range {
         lo: Option<lang_syntax::syntax::ExprId>,
         hi: Option<lang_syntax::syntax::ExprId>,

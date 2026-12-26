@@ -587,6 +587,22 @@ impl Checker<'_> {
             (Some(crate::ProofAstArg::TypeFnRef(xi)), Some(crate::ProofAstArg::TypeFnRef(yi))) => {
                 xi == yi
             }
+            (Some(crate::ProofAstArg::Type(xf2, xt)), Some(crate::ProofAstArg::Type(yf2, yt))) => {
+                if xf2 == yf2 && xt == yt {
+                    true
+                } else {
+                    match (&self.ast(*xf2).ty(*xt).value, &self.ast(*yf2).ty(*yt).value) {
+                        (
+                            lang_syntax::syntax::Type::Named(xp),
+                            lang_syntax::syntax::Type::Named(yp),
+                        ) => {
+                            self.resolve(xp.span) == self.resolve(yp.span)
+                                && self.resolve(xp.span).is_some()
+                        }
+                        _ => false,
+                    }
+                }
+            }
             (Some(crate::ProofAstArg::Expr(xe)), Some(crate::ProofAstArg::Expr(ye))) => {
                 self.ast_exprs_equiv(xf, *xe, yf, *ye)
             }

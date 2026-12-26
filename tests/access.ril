@@ -5216,7 +5216,7 @@ fn bad() @Conc::Conc -> () {
             cell.n += 1
             cell.n
         })
-        let _ = Conc::join(t)
+        let _ = Conc::await(t)
     })
 }
 

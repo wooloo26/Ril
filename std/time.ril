@@ -1,5 +1,5 @@
 -- Standard Time module: capability-based monotonic clock (`Time::Clock`), native
--- suspendable sleep (`Time::Sleep`), deadline cancellation (`Time::timeout`), host
+-- suspendable sleep (`Time::Sleep`), cooperative sleep budgets (`Time::sleep_budget`), host
 -- bridges (`Time::host`), and deterministic virtual-time simulation (`Time::sim`).
 -- `Time::Clock` remains `@no(gc)` and works on Native, Hosted C11, JS, and Python.
 
@@ -28,7 +28,7 @@ pub eff Sleep {
 -- Composite monotonic clock and suspendable sleep capability effect.
 pub eff Timer = Clock + Sleep
 
--- Result of executing an action under a `Time::timeout` deadline.
+-- Result of executing an action under a `Time::sleep_budget` or `Conc::timeout` deadline.
 pub type Timeout<T> {
     Completed(T)
     TimedOut
@@ -98,10 +98,10 @@ pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, U62) {
     (out, elapsed_ns(start))
 }
 
--- Executes `action` with a cooperative sleep deadline of `ms` milliseconds (`@Time::Sleep`).
+-- Executes `action` with a cooperative `@Time::Sleep` budget of `ms` milliseconds.
 -- If `action` attempts to sleep past `ms`, forwards the remaining budget, unwinds `action`'s
 -- armed `defer` cleanup blocks via `Ctl::unwind`, and returns `Time::Timeout::TimedOut`.
-pub fn timeout<T, @E>(
+pub fn sleep_budget<T, @E>(
     ms |> U62,
     via action: fn() @Sleep @E & -> infer T,
 ) @Sleep @E @gc -> new Timeout<T> {

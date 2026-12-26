@@ -1,6 +1,6 @@
 -- Unit tests for Stage 4B: multi-core per-core TLAB GC `Par::join`, lock-free RCU
 -- `Sync::SharedCell` + `derive` + panic rollback, structured M:N fiber concurrency
--- (`Conc::sim`, `Conc::host`, `Conc::scope`, `Conc::spawn`, `Conc::join`,
+-- (`Conc::sim`, `Conc::host`, `Conc::scope`, `Conc::spawn`, `Conc::await`, `Conc::join`,
 -- `Conc::race`, `Conc::yield_now`, `Conc::blocking`), and zero-copy asynchronous I/O
 -- (`Aio::sim`, `Aio::host`, `linear Aio::IoOp`, static defer auto-disarm).
 
@@ -188,7 +188,7 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                 Time::sleep_ms(15)
                 7
             })
-            let v = Conc::join(fast)
+            let v = Conc::await(fast)
             if v == 7 {
                 Err("early_exit")
             } else {
@@ -223,8 +223,8 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                     recur(i + 1)
                 }
             })
-            Conc::join(a)
-            Conc::join(b)
+            Conc::await(a)
+            Conc::await(b)
         }
         Sync::SharedCell::load(log).events
     }
@@ -232,6 +232,23 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
     let r2 = run_seeded()
     Testing::eq(len(r1), 10)
     Testing::eq(r1, r2)
+
+    -- Structured 2-branch Conc::join(a, b) mirrors Par::join(a, b).
+    {
+        with Conc::sim(7, 0)
+        let (x, y) = Conc::join(
+            \-> {
+                Time::sleep_ms(10)
+                20
+            },
+            \-> {
+                Time::sleep_ms(5)
+                22
+            },
+        )
+        Testing::eq(x + y, 42)
+        Testing::eq(Time::now_ms(), 10)
+    }
 }
 
 meta(Testing::Test, Testing::tag("io"))
@@ -285,7 +302,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
             Ok(n) -> n
             Err(e) -> panic(Net::err_message(e))
         }
-        Conc::join(client_task)
+        Conc::await(client_task)
     }
     Testing::eq(echo, "ping_pong")
 
@@ -331,7 +348,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
             Err(e) -> panic(Net::err_message(e))
         }
         defer Net::Tcp::close_stream(srv)
-        Conc::join(race_task)
+        Conc::await(race_task)
     }
     match raced {
         Conc::Winner::Second(s) -> Testing::eq(s, "timed_out")
@@ -357,7 +374,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
             Time::sleep_ms(5)
             500
         })
-        Conc::join(t_blk) + Conc::join(t_coop)
+        Conc::await(t_blk) + Conc::await(t_coop)
     }
     Testing::eq(sum, 500000)
 }
@@ -410,7 +427,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 
     -- 2. Timeout unwind: `defer(op) Aio::cancel_and_reclaim(op)` reclaims & frees `buf`!
     let timed = {
-        with Time::timeout(10)
+        with Time::sleep_budget(10)
         with Aio::sim(50, bytes"ring_dma")
         let fd2 = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
@@ -582,7 +599,7 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
         }
     }
 
-    Testing::eq(Conc::join(bg), 99)
+    Testing::eq(Conc::await(bg), 99)
 }
 
 type MsgBox = .{ var id: int, label: str }
@@ -632,7 +649,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
             Err(Conc::Channel::RecvErr::Closed) -> ()
             Ok(_) -> panic("expected Closed after close_tx")
         }
-        Conc::join(prod)
+        Conc::await(prod)
         first.id + second.id + third.id
     }
     Testing::eq(chan_sum, 1049)
@@ -698,8 +715,8 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
         Conc::Watch::send(wtx, BoxedItem.{ id: 42, tag: "pose_v1" })
         Time::sleep_ms(10)
         Conc::Watch::close(wtx)
-        Testing::eq(Conc::join(obs1), 42)
-        Testing::eq(Conc::join(obs2), "pose_v1")
+        Testing::eq(Conc::await(obs1), 42)
+        Testing::eq(Conc::await(obs2), "pose_v1")
     }
 
     -- 4. `Conc::race_any` with 3 tasks + LIFO `defer` unwind of all losing branches.
