@@ -32,7 +32,7 @@ pub type Error {
 }
 
 -- Returns a human-readable diagnostic message for `err`.
-pub fn err_message(err: Error) -> str {
+pub fn err_message(err: Error) @gc -> str {
     match err {
         Error::ConnectionRefused -> "connection refused"
         Error::ConnectionReset -> "connection reset"
@@ -362,7 +362,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
 }
 
 -- Runs `action` with the OS host DNS, TCP, and UDP networking stack (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Network @E & -> infer T) @io @E -> infer T {
+pub fn with_host<T, @E>(via action: fn() @Network @E & -> infer T) @io @E @gc -> infer T {
     with_dns_host(\-> with_tcp_host(\-> with_udp_host(action)))
 }
 
@@ -420,7 +420,7 @@ fn alloc_port(mut st: SimNetState, req |> U16) -> |> U16 {
 pub fn with_sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
     via action: fn() @Network @E & -> infer T,
-) @Time::Sleep @E -> infer T {
+) @Time::Sleep @E @gc -> infer T {
     let mut s: SimNetState = SimNetState.{
         next_id: 1,
         next_port: 40000,

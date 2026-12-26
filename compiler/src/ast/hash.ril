@@ -1,5 +1,6 @@
 --! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
 --! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
+--! lint: allow(explicit_forbid_alloc_gc) -- hot-path FNV-1a AST hashing helpers statically verified zero-GC
 
 -- Deterministic canonical AST structural hasher (dual-lane 32-bit FNV-1a, 100% inline SmallInt).
 -- Mirrors `crates/lang-driver/tests/self_hosted_parity.rs` bit-for-bit for differential parser verification.

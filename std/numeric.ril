@@ -1,96 +1,90 @@
 -- Standard Numeric module: numeric conversions, parsing, formatting, and proved integer helpers.
 
-use std/core::(Finite, Float, Implies, Nat, NonZero, None, Some)
+use std/core::(
+    AtLeast,
+    AtMost,
+    Between,
+    Finite,
+    Float,
+    Implies,
+    Nat,
+    NonZero,
+    None,
+    Ordering,
+    Some,
+    U32,
+    U64,
+)
 use std/math
 use std/string
 
--- Zero-GC scalar conversions and ordering helpers.
-sub NoGc {
-    use @no(gc)
-    use std/core::(AtLeast, AtMost, Between, Float, Ordering, U32, U64)
+-- Converts an arbitrary-precision `int` to IEEE-754 `f32` or `f64` (saturating to `±inf` on overflow).
+pub fn to_float<F: Float>(n: int) -> F
 
-    -- Converts an arbitrary-precision `int` to IEEE-754 `f32` or `f64` (saturating to `±inf` on overflow).
-    pub fn to_float<F: Float>(n: int) -> F
+-- Losslessly widens an IEEE-754 binary32 `f32` to `f64`.
+pub fn f32_to_f64(x: f32) -> f64
 
-    -- Losslessly widens an IEEE-754 binary32 `f32` to `f64`.
-    pub fn f32_to_f64(x: f32) -> f64
+-- Rounds an IEEE-754 binary64 `f64` to binary32 `f32` (round-to-nearest-even).
+pub fn f64_to_f32(x: f64) -> f32
 
-    -- Rounds an IEEE-754 binary64 `f64` to binary32 `f32` (round-to-nearest-even).
-    pub fn f64_to_f32(x: f64) -> f32
+-- Reinterprets the raw IEEE-754 binary32 bit pattern of `x` as `U32`.
+pub fn f32_to_bits(x: f32) -> |> U32
 
-    -- Reinterprets the raw IEEE-754 binary32 bit pattern of `x` as `U32`.
-    pub fn f32_to_bits(x: f32) -> |> U32
+-- Reinterprets a raw 32-bit IEEE-754 binary32 bit pattern as `f32`.
+pub fn f32_from_bits(bits |> U32) -> f32
 
-    -- Reinterprets a raw 32-bit IEEE-754 binary32 bit pattern as `f32`.
-    pub fn f32_from_bits(bits |> U32) -> f32
+-- Reinterprets the raw IEEE-754 binary64 bit pattern of `x` as `U64`.
+pub fn f64_to_bits(x: f64) -> |> U64
 
-    -- Reinterprets the raw IEEE-754 binary64 bit pattern of `x` as `U64`.
-    pub fn f64_to_bits(x: f64) -> |> U64
+-- Reinterprets a raw 64-bit IEEE-754 binary64 bit pattern as `f64`.
+pub fn f64_from_bits(bits |> U64) -> f64
 
-    -- Reinterprets a raw 64-bit IEEE-754 binary64 bit pattern as `f64`.
-    pub fn f64_from_bits(bits |> U64) -> f64
-
-    -- Total ordering on `int`.
-    pub fn cmp(a: int, b: int) -> Ordering {
-        match {
-            a < b -> Ordering::Less
-            a > b -> Ordering::Greater
-            _ -> Ordering::Equal
-        }
-    }
-
-    -- Returns the smaller of `a` and `b`.
-    pub fn min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
-        if a < b {
-            a
-        } else {
-            b
-        }
-    }
-
-    -- Returns the larger of `a` and `b`.
-    pub fn max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b> {
-        if a > b {
-            a
-        } else {
-            b
-        }
-    }
-
-    -- Clamps `x` into the closed interval `[lo, hi]` (requires `lo <= hi`).
-    pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> int |> Between<lo, hi> {
-        match {
-            x < lo -> lo
-            x > hi -> hi
-            _ -> x
-        }
+-- Total ordering on `int`.
+pub fn cmp(a: int, b: int) -> Ordering {
+    match {
+        a < b -> Ordering::Less
+        a > b -> Ordering::Greater
+        _ -> Ordering::Equal
     }
 }
 
-pub use NoGc::(
-    clamp,
-    cmp,
-    f32_from_bits,
-    f32_to_bits,
-    f32_to_f64,
-    f64_from_bits,
-    f64_to_bits,
-    f64_to_f32,
-    max,
-    min,
-    to_float,
-)
+-- Returns the smaller of `a` and `b`.
+pub fn min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+-- Returns the larger of `a` and `b`.
+pub fn max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b> {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+-- Clamps `x` into the closed interval `[lo, hi]` (requires `lo <= hi`).
+pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> int |> Between<lo, hi> {
+    match {
+        x < lo -> lo
+        x > hi -> hi
+        _ -> x
+    }
+}
 
 -- Truncates finite `x` toward zero into `Some(int)`, returning `None` for `NaN` or `±inf`.
-pub fn to_int_trunc<F: Float>(x: F) -> new ?int
+pub fn to_int_trunc<F: Float>(x: F) @gc -> new ?int
 
 -- Parses a finite base-10 / scientific `f32` or `f64` literal without surrounding whitespace.
 -- Returns `None` for invalid syntax, whitespace, overflow outside `F`, `NaN`, or `±inf`.
-pub fn parse_float<F: Float>(text: str) -> new ?F |> Finite
+pub fn parse_float<F: Float>(text: str) @gc -> new ?F |> Finite
 
 -- Converts finite integer-valued `x` into `Some(int)`, returning `None` when `x` is
 -- non-finite or has a nonzero fractional part.
-pub fn to_int_exact<F: Float>(x: F) -> new ?int {
+pub fn to_int_exact<F: Float>(x: F) @gc -> new ?int {
     if let Some(n) = to_int_trunc(x) {
         if to_float<F>(n) == x {
             Some(n)
@@ -103,7 +97,7 @@ pub fn to_int_exact<F: Float>(x: F) -> new ?int {
 }
 
 -- Parses a signed arbitrary-precision `int` in base `radix` (`2..=36`) without surrounding whitespace.
-pub fn parse_int_radix(text: str, radix |> 2..=36) -> new ?int
+pub fn parse_int_radix(text: str, radix |> 2..=36) @gc -> new ?int
 
 -- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
 --
@@ -112,25 +106,25 @@ pub fn parse_int_radix(text: str, radix |> 2..=36) -> new ?int
 -- Testing::assert(Numeric::parse_int("-42") == Some(-42))
 -- Testing::assert(Numeric::parse_int("abc") == None)
 -- ```
-pub fn parse_int(text: str) -> new ?int {
+pub fn parse_int(text: str) @gc -> new ?int {
     parse_int_radix(text, 10)
 }
 
 -- Formats integer `value` in base `radix` (`2..=36`, lowercase digits).
-pub fn format_int_radix(value: int, radix |> 2..=36) -> str
+pub fn format_int_radix(value: int, radix |> 2..=36) @gc -> str
 
 -- Formats integer `value` in lowercase hexadecimal (without `0x` prefix).
-pub fn format_hex(value: int) -> str {
+pub fn format_hex(value: int) @gc -> str {
     format_int_radix(value, 16)
 }
 
 -- Formats integer `value` in binary (without `0b` prefix).
-pub fn format_bin(value: int) -> str {
+pub fn format_bin(value: int) @gc -> str {
     format_int_radix(value, 2)
 }
 
 -- Formats finite `value` with exactly `decimals` (`0..=12`) digits after the decimal point.
-pub fn format_fixed<F: Float>(value: F |> Finite, decimals |> 0..=12) -> str {
+pub fn format_fixed<F: Float>(value: F |> Finite, decimals |> 0..=12) @gc -> str {
     let v64: f64 = meta match <F> {
         <f32> -> f32_to_f64(value)
         <f64> -> value
@@ -157,7 +151,7 @@ pub fn format_fixed<F: Float>(value: F |> Finite, decimals |> 0..=12) -> str {
 }
 
 -- Raises `base` to the non-negative integer power `exp` (`pow(0, 0) == 1`).
-pub fn pow(base: int, exp |> Nat) -> int {
+pub fn pow(base: int, exp |> Nat) @gc -> int {
     recur 1 as result, base as factor, exp as e {
         if e > 0 {
             let next_result = if (e & 1) == 1 { result * factor } else { result }
@@ -175,7 +169,7 @@ pub type AbsOf = \res: int, x: int ->
     res >= 0 && Implies<(x >= 0), res == x> && Implies<(x < 0), res == -x>
 
 -- Returns the non-negative absolute value of `x`.
-pub fn abs(x: int) -> int |> AbsOf<x> {
+pub fn abs(x: int) @gc -> int |> AbsOf<x> {
     if x < 0 {
         -x
     } else {
@@ -184,7 +178,7 @@ pub fn abs(x: int) -> int |> AbsOf<x> {
 }
 
 -- Euclidean division satisfying `a == div_euclid(a, b) * b + rem_euclid(a, b)`.
-pub fn div_euclid(a: int, b |> NonZero) -> int {
+pub fn div_euclid(a: int, b |> NonZero) @gc -> int {
     let q = a / b
     let r = a % b
     if r < 0 {
@@ -199,7 +193,7 @@ pub fn div_euclid(a: int, b |> NonZero) -> int {
 }
 
 -- Euclidean remainder satisfying `0 <= rem_euclid(a, b) < abs(b)`.
-pub fn rem_euclid(a: int, b |> NonZero) -> int |> Nat {
+pub fn rem_euclid(a: int, b |> NonZero) @gc -> int |> Nat {
     let r = a % b
     if r < 0 {
         r + abs(b)

@@ -83,6 +83,28 @@ impl<'a> Collector<'a> {
 
     pub(super) fn solve_and_extract(mut self, all_fns: Vec<DefinitionId>) -> BehaviorAnalysis {
         let (facts, derived_by) = horn::solve_with_witnesses(&self.rules);
+        let own_rules: Vec<horn::Rule<BFact>> =
+            self.rules
+                .iter()
+                .zip(&self.origins)
+                .filter(|(r, origin)| {
+                    matches!(r.conclusion.kind, BKind::Gc | BKind::GcAlloc | BKind::Alloc)
+                        && origin.cause != Some(WitnessCause::IndirectCall)
+                        && !(origin.cause == Some(WitnessCause::External)
+                            && match r.conclusion.owner {
+                                Owner::Fn(id) => self.imports.behaviors.get(&id).is_some_and(|b| {
+                                    match r.conclusion.kind {
+                                        BKind::Gc | BKind::GcAlloc => !b.own_may_gc,
+                                        BKind::Alloc => !b.own_may_alloc,
+                                        _ => false,
+                                    }
+                                }),
+                                _ => false,
+                            })
+                })
+                .map(|(r, _)| r.clone())
+                .collect();
+        let own_facts = horn::solve(&own_rules);
 
         let mut out = BehaviorAnalysis {
             direct_gcs: self.direct_gcs.clone(),
@@ -179,10 +201,23 @@ impl<'a> Collector<'a> {
                 owner,
                 kind: BKind::GcAlloc,
             });
+            let fn_own_may_gc = own_facts.contains(&BFact {
+                owner,
+                kind: BKind::Gc,
+            }) || own_facts.contains(&BFact {
+                owner,
+                kind: BKind::GcAlloc,
+            });
             let summary = BehaviorSummary {
                 may_gc: fn_may_gc,
                 may_alloc: fn_may_gc
                     || facts.contains(&BFact {
+                        owner,
+                        kind: BKind::Alloc,
+                    }),
+                own_may_gc: fn_own_may_gc,
+                own_may_alloc: fn_own_may_gc
+                    || own_facts.contains(&BFact {
                         owner,
                         kind: BKind::Alloc,
                     }),
@@ -239,10 +274,23 @@ impl<'a> Collector<'a> {
                 owner,
                 kind: BKind::GcAlloc,
             });
+            let closure_own_may_gc = own_facts.contains(&BFact {
+                owner,
+                kind: BKind::Gc,
+            }) || own_facts.contains(&BFact {
+                owner,
+                kind: BKind::GcAlloc,
+            });
             let behavior = BehaviorSummary {
                 may_gc: closure_may_gc,
                 may_alloc: closure_may_gc
                     || facts.contains(&BFact {
+                        owner,
+                        kind: BKind::Alloc,
+                    }),
+                own_may_gc: closure_own_may_gc,
+                own_may_alloc: closure_own_may_gc
+                    || own_facts.contains(&BFact {
                         owner,
                         kind: BKind::Alloc,
                     }),

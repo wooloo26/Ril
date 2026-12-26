@@ -105,7 +105,7 @@ pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, U62) {
 pub fn timeout<T, @E>(
     ms |> U62,
     via action: fn() @Sleep @E & -> infer T,
-) @Sleep @E -> new Timeout<T> {
+) @Sleep @E @gc -> new Timeout<T> {
     let mut budget = Budget.{ remaining: ms }
     with {
         ctl Sleep::sleep_ms = \wait_ms, k -> {
@@ -164,7 +164,7 @@ pub type FakeClock = .{
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
-pub fn fake_clock(start_ns |> U62, step_ns |> U62) &capture -> new FakeClock {
+pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc &capture -> new FakeClock {
     let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
@@ -201,7 +201,7 @@ pub fn with_fake_clock<T, @E>(
     start_ns |> U62,
     step_ns |> U62,
     via action: fn() @Clock @E & -> infer T,
-) @E -> infer T {
+) @E @gc -> infer T {
     with Clock = fake_clock(start_ns, step_ns)
     action()
 }

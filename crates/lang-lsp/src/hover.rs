@@ -126,6 +126,11 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
         if let Some(line) = format_witness_line(&typed, "GC", &closure.witnesses.may_gc) {
             markdown.push_str("\n\n");
             markdown.push_str(&line);
+        } else if let Some(line) =
+            format_witness_line(&typed, "Alloc", &closure.witnesses.may_alloc)
+        {
+            markdown.push_str("\n\n");
+            markdown.push_str(&line);
         }
         if let Some(line) = format_witness_line(&typed, "Panic", &closure.witnesses.may_panic) {
             markdown.push_str("\n\n");
@@ -208,6 +213,9 @@ pub(crate) fn render_definition_hover(
 
             if let Some(witnesses) = analysis.behavior.witnesses.get(&id) {
                 if let Some(line) = format_witness_line(typed, "GC", &witnesses.may_gc) {
+                    extra_sections.push(line);
+                } else if let Some(line) = format_witness_line(typed, "Alloc", &witnesses.may_alloc)
+                {
                     extra_sections.push(line);
                 }
                 if let Some(line) = format_witness_line(typed, "Panic", &witnesses.may_panic) {
@@ -379,6 +387,8 @@ fn attach_inline_behavior_tags(
     let mut tags = Vec::new();
     if behavior.may_gc {
         tags.push("@gc");
+    } else if behavior.may_alloc {
+        tags.push("@alloc");
     }
     tags.extend(implicit_behavior_tags(behavior));
     if tags.is_empty() {

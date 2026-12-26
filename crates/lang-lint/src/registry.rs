@@ -29,7 +29,11 @@ impl LintDescriptor {
     pub const fn requires_allow_reason(&self) -> bool {
         matches!(
             self.id.as_bytes(),
-            b"may_abort" | b"may_diverge" | b"unhandled_panic_in_main"
+            b"may_abort"
+                | b"may_diverge"
+                | b"unhandled_panic_in_main"
+                | b"explicit_forbid_implicit_behavior"
+                | b"explicit_forbid_alloc_gc"
         )
     }
 }
@@ -606,13 +610,33 @@ pub const UNNECESSARY_CLOSURE_BRACES: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
-pub const NOGC_SUB: LintDescriptor = LintDescriptor {
-    id: "nogc_sub",
+pub const EXPLICIT_ALLOC_GC: LintDescriptor = LintDescriptor {
+    id: "explicit_alloc_gc",
     category: LintCategory::Style,
     default_level: LintLevel::Allow,
     stage: LintStage::Access,
-    summary: "Place zero-GC public functions of mixed modules in a private `sub NoGc { use @no(gc) ... }` with top-level `pub use` re-exports",
+    summary: "Require explicit `@gc` / `@alloc` annotations on public functions whose own body allocates",
     fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const EXPLICIT_FORBID_IMPLICIT_BEHAVIOR: LintDescriptor = LintDescriptor {
+    id: "explicit_forbid_implicit_behavior",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Writing `@no(panic)` / `@no(abort)` / `@no(diverge)` on named functions or `use @no(...)` requires an explicit justification",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const EXPLICIT_FORBID_ALLOC_GC: LintDescriptor = LintDescriptor {
+    id: "explicit_forbid_alloc_gc",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Writing `@no(gc)` / `@no(alloc)` on named functions or `use @no(...)` requires an explicit justification",
+    fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -1258,7 +1282,9 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &MISSING_DOC_COMMENT,
     &NON_CANONICAL_FALLIBLE_TYPE,
     &UNNECESSARY_CLOSURE_BRACES,
-    &NOGC_SUB,
+    &EXPLICIT_ALLOC_GC,
+    &EXPLICIT_FORBID_IMPLICIT_BEHAVIOR,
+    &EXPLICIT_FORBID_ALLOC_GC,
     &CLONE_IN_LOOP,
     &STRING_CONCAT_IN_LOOP,
     &DEEP_NESTING,

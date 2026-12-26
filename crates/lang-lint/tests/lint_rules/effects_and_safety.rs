@@ -588,140 +588,100 @@ fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conserv
 }
 
 #[test]
-fn nogc_sub_opt_in_and_private_facade_rules() -> Result<(), String> {
-    let mixed_top_level = concat!(
+fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
+    let mixed = concat!(
+        "use std/sys\n",
         "pub fn is_zero(n: int) -> bool { n == 0 }\n",
         "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
+        "pub fn os_buf() -> new !<Sys::Buffer<U8>, Sys::AllocErr> { Sys::Buf::alloc<U8>(8, 0) }\n",
+        "pub fn poly_hof<@E>(via f: fn() @E -> int) @E -> int { f() }\n",
     );
 
-    // 1. Default config (`nogc_sub = allow`): must NOT fire even on a module named `std/foo.ril`.
-    let std_named = lang_source::span::SourceFile::from_bytes(
-        lang_source::span::FileId(1),
-        std::path::PathBuf::from("std/custom.ril"),
-        mixed_top_level.as_bytes(),
-    )
-    .map_err(|d| d.message)?;
-    let default_report = lang_lint::lint_source(
-        &std_named,
-        lang_syntax::parser::FileKind::Module,
-        &LintConfig::default(),
-    );
+    // 1. Default config (`explicit_alloc_gc = allow`): stays silent on normal user libraries.
+    let default_report = run(mixed, &LintConfig::default())?;
     assert!(
         default_report
             .diagnostics
             .iter()
-            .all(|d| d.rule != "nogc_sub"),
-        "nogc_sub must stay silent by default even for packages named `std`, got: {:?}",
+            .all(|d| d.rule != "explicit_alloc_gc"),
+        "explicit_alloc_gc must stay silent by default, got: {:?}",
         default_report.diagnostics
     );
 
-    // Enable `nogc_sub = warn` via config (same mechanism as `std/ril.toml`).
+    // 2. Opt-in `explicit_alloc_gc = deny` (as in `std/ril.toml`): requires `@gc` on `gc_wrap`
+    //    and `@alloc` on `os_buf`, while leaving zero-alloc `is_zero` and polymorphic `poly_hof`
+    //    unannotated, and provides safe auto-fixes that satisfy `explicit_implicit_behavior`.
     let mut cfg = LintConfig::default();
-    cfg.insert_manifest_entry("nogc_sub", "warn")?;
-
-    // 2. Top-level unconditionally zero-GC `pub fn` in a mixed module warns, while GC `pub fn` does not.
-    let top_report = run(mixed_top_level, &cfg)?;
-    let top_hits: Vec<_> = top_report
+    cfg.insert_manifest_entry("explicit_alloc_gc", "deny")?;
+    let report = run(mixed, &cfg)?;
+    let alloc_gc_hits: Vec<_> = report
         .diagnostics
         .iter()
-        .filter(|d| d.rule == "nogc_sub")
+        .filter(|d| d.rule == "explicit_alloc_gc")
         .collect();
     assert_eq!(
-        top_hits.len(),
-        1,
-        "expected 1 nogc_sub hit, got: {top_hits:?}"
-    );
-    assert!(top_hits[0].message.contains("is_zero"));
-
-    // 3. `pub sub NoGc` warns with a safe fix turning it into private `sub NoGc`,
-    //    and missing `use @no(gc)` also warns.
-    let pub_sub_src = concat!(
-        "pub sub NoGc {\n",
-        "    pub fn answer() -> int { 42 }\n",
-        "}\n",
-        "pub use NoGc::answer\n",
-    );
-    let pub_sub_report = run(pub_sub_src, &cfg)?;
-    let pub_sub_hits: Vec<_> = pub_sub_report
-        .diagnostics
-        .iter()
-        .filter(|d| d.rule == "nogc_sub")
-        .collect();
-    assert_eq!(
-        pub_sub_hits.len(),
+        alloc_gc_hits.len(),
         2,
-        "expected both visibility and missing `use @no(gc)` warnings, got: {pub_sub_hits:?}"
+        "expected 2 explicit_alloc_gc hits (gc_wrap, os_buf), got: {alloc_gc_hits:?}"
     );
-    let fixed = crate::apply_safe_fixes(pub_sub_src, &pub_sub_report);
+    let fixed = crate::apply_safe_fixes(mixed, &report);
+    assert!(fixed.contains("pub fn gc_wrap(x: int) @gc -> new []int"));
+    assert!(fixed.contains("pub fn os_buf() @alloc -> new !<Sys::Buffer<U8>, Sys::AllocErr>"));
+    let clean_report = run(&fixed, &cfg)?;
     assert!(
-        fixed.starts_with("sub NoGc {\n"),
-        "expected safe fix to make `sub NoGc` private, got:\n{fixed}"
-    );
-
-    // 4. Clean private `sub NoGc { use @no(gc) ... }` + `pub use NoGc::...` produces ZERO warnings
-    //    (including `nogc_sub`, `unreachable_pub`, and `unused_private_item`), while forgetting
-    //    `pub use` for a `pub fn` inside private `sub NoGc` still triggers `unreachable_pub`.
-    let clean_src = concat!(
-        "sub NoGc {\n",
-        "    use @no(gc)\n",
-        "    pub fn answer() -> int { 42 }\n",
-        "}\n",
-        "pub use NoGc::answer\n",
-        "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
-    );
-    let clean_report = run(clean_src, &cfg)?;
-    assert!(
-        clean_report.diagnostics.is_empty(),
-        "expected clean private `sub NoGc` facade, got: {:?}",
+        clean_report
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "explicit_alloc_gc" && d.rule != "explicit_implicit_behavior"),
+        "annotated functions must satisfy both explicit_alloc_gc and explicit_implicit_behavior, got: {:?}",
         clean_report.diagnostics
     );
 
-    let forgotten_src = concat!(
-        "sub NoGc {\n",
-        "    use @no(gc)\n",
-        "    pub fn answer() -> int { 42 }\n",
-        "    pub fn forgotten() -> int { 7 }\n",
+    // 3. `explicit_forbid_implicit_behavior` and `explicit_forbid_alloc_gc` default to Warn,
+    //    require `-- <reason>` on allow directives, expand behavior aliases, and exempt
+    //    callback parameter types and `@no(ctl|blocking|Behavior::Suspend)`.
+    let forbid_src = concat!(
+        "use std/core::Behavior\n",
+        "pub fn no_gc_unjustified(n: int) @no(gc) -> bool { n == 0 }\n",
+        "pub fn no_panic_unjustified(n: int) @no(panic) -> bool { n == 0 }\n",
+        "pub fn no_unbounded(n: int) @no(Behavior::Unbounded) -> bool { n == 0 }\n",
+        "-- lint: allow(explicit_forbid_alloc_gc)\n",
+        "pub fn missing_reason(n: int) @no(gc) -> bool { n == 0 }\n",
+        "-- lint: allow(explicit_forbid_alloc_gc) -- hot-path scanner\n",
+        "pub fn justified_nogc(n: int) @no(gc) -> bool { n == 0 }\n",
+        "pub fn exempt_suspend(via f: fn() @no(Behavior::Suspend, panic) -> int) @no(Behavior::Suspend) -> int {\n",
+        "    f()\n",
         "}\n",
-        "pub use NoGc::answer\n",
     );
-    let forgotten_report = run(forgotten_src, &cfg)?;
+    let forbid_report = run(forbid_src, &LintConfig::default())?;
+    let gc_forbid_hits: Vec<_> = forbid_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_forbid_alloc_gc")
+        .collect();
+    assert_eq!(
+        gc_forbid_hits.len(),
+        3,
+        "expected explicit_forbid_alloc_gc on no_gc_unjustified, no_unbounded, and missing_reason (not justified_nogc or exempt_suspend), got: {gc_forbid_hits:?}"
+    );
+    let imp_forbid_hits: Vec<_> = forbid_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_forbid_implicit_behavior")
+        .collect();
+    assert_eq!(
+        imp_forbid_hits.len(),
+        2,
+        "expected explicit_forbid_implicit_behavior on no_panic_unjustified and no_unbounded (not callback param), got: {imp_forbid_hits:?}"
+    );
     assert!(
-        forgotten_report
+        forbid_report
             .diagnostics
             .iter()
-            .any(|d| d.rule == "unreachable_pub"),
-        "expected unreachable_pub for un-reexported `pub fn forgotten`, got: {:?}",
-        forgotten_report.diagnostics
-    );
-
-    // 5. Whole-file `use @no(gc)` allows top-level zero-GC `pub fn`s and flags redundant `sub NoGc`.
-    let whole_clean = concat!("use @no(gc)\n", "pub fn answer() -> int { 42 }\n",);
-    let whole_clean_report = run(whole_clean, &cfg)?;
-    assert!(
-        whole_clean_report
-            .diagnostics
-            .iter()
-            .all(|d| d.rule != "nogc_sub"),
-        "whole-file `use @no(gc)` must not warn, got: {:?}",
-        whole_clean_report.diagnostics
-    );
-
-    let whole_redundant = concat!(
-        "use @no(gc)\n",
-        "sub NoGc {\n",
-        "    use @no(gc)\n",
-        "    pub fn answer() -> int { 42 }\n",
-        "}\n",
-        "pub use NoGc::answer\n",
-    );
-    let whole_redundant_report = run(whole_redundant, &cfg)?;
-    assert!(
-        whole_redundant_report
-            .diagnostics
-            .iter()
-            .any(|d| d.rule == "nogc_sub" && d.message.contains("redundant")),
-        "expected redundant `sub NoGc` warning in whole-file `use @no(gc)`, got: {:?}",
-        whole_redundant_report.diagnostics
+            .any(|d| d.rule == "malformed_lint_directive"
+                && d.message.contains("explicit_forbid_alloc_gc")),
+        "allow(explicit_forbid_alloc_gc) without `-- <reason>` must warn via malformed_lint_directive, got: {:?}",
+        forbid_report.diagnostics
     );
 
     Ok(())

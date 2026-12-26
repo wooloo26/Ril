@@ -450,13 +450,12 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
     let typed = lang_ty::check(hir, None).map_err(|diags| format!("type failed: {diags:?}"))?;
     let analysis =
         lang_access::check(&typed).map_err(|diags| format!("access failed: {diags:?}"))?;
-    let report = lang_lint::run_partial(
-        &sources,
-        &targets,
-        Some(&typed),
-        Some(&analysis),
-        &LintConfig::default(),
-    );
+    let mut std_cfg = LintConfig::default();
+    std_cfg.insert_manifest_entry("explicit_alloc_gc", "deny")?;
+    std_cfg.insert_manifest_entry("explicit_forbid_implicit_behavior", "deny")?;
+    std_cfg.insert_manifest_entry("explicit_forbid_alloc_gc", "deny")?;
+    let report =
+        lang_lint::run_partial(&sources, &targets, Some(&typed), Some(&analysis), &std_cfg);
     assert!(
         report.diagnostics.is_empty(),
         "stdlib must satisfy default lint rules with zero diagnostics, got: {:#?}",

@@ -1859,24 +1859,84 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
             .is_ok()
     );
 
-    // 6. `inspect_stdlib` classifies unconditionally zero-GC, polymorphic, and GC stdlib functions.
+    // 6. `inspect_stdlib` classifies 4-state memory tiers (`no_alloc`, `alloc`, `poly`, `gc`),
+    //    and core zero-GC stdlib modules (`math`, `sys`, `par`, `ring` ops, `sync` Mutex/Channel)
+    //    have zero `@gc` functions.
     let compiler = lang_driver::Compiler::default();
-    let math_report = compiler.inspect_stdlib(Some("math"), NoProfile::NOGC, &[])?;
+    let math_report = compiler.inspect_stdlib(Some("math"), NoProfile::NONE, &[])?;
     assert!(!math_report.functions.is_empty());
     assert!(
         math_report
             .functions
             .iter()
-            .all(|f| f.gc_class == "no_gc" && f.explicit_no == vec!["gc"])
+            .all(|f| f.gc_class == "no_alloc" && !f.may_gc),
+        "std/math must be 100% no_alloc: {:#?}",
+        math_report.functions
+    );
+    let sys_report = compiler.inspect_stdlib(Some("sys"), NoProfile::NONE, &[])?;
+    assert!(
+        sys_report.functions.iter().all(|f| f.gc_class != "gc"),
+        "std/sys must have zero @gc functions"
+    );
+    assert!(
+        sys_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Sys::Buf::alloc" && f.gc_class == "alloc")
+    );
+    assert!(
+        sys_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Sys::Arena::scoped" && f.gc_class == "alloc")
+    );
+    assert!(
+        sys_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Sys::Arena::fixed" && f.gc_class == "no_alloc")
+    );
+    let par_report = compiler.inspect_stdlib(Some("par"), NoProfile::NONE, &[])?;
+    assert!(
+        par_report.functions.iter().all(|f| f.gc_class != "gc"),
+        "std/par must have zero @gc functions"
+    );
+    let sync_report = compiler.inspect_stdlib(Some("sync"), NoProfile::NONE, &[])?;
+    assert!(
+        sync_report
+            .functions
+            .iter()
+            .filter(|f| !f.sym.starts_with("Sync::SharedCell::"))
+            .all(|f| f.gc_class != "gc"),
+        "std/sync Mutex/Channel/with_host must have zero @gc functions"
+    );
+    assert!(
+        sync_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Sync::Mutex::scoped" && f.gc_class == "alloc")
+    );
+    assert!(
+        sync_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Sync::SharedCell::create" && f.gc_class == "gc")
+    );
+    let ring_report = compiler.inspect_stdlib(Some("ring"), NoProfile::NONE, &[])?;
+    assert!(
+        ring_report
+            .functions
+            .iter()
+            .filter(|f| f.sym != "Ring::with_sim")
+            .all(|f| f.gc_class != "gc"),
+        "std/ring host/op APIs must have zero @gc functions"
     );
     let numeric_nogc = compiler.inspect_stdlib(Some("numeric"), NoProfile::NOGC, &[])?;
     assert!(
         numeric_nogc
             .functions
             .iter()
-            .any(|f| f.sym == "Numeric::clamp"
-                && f.gc_class == "no_gc"
-                && f.explicit_no == vec!["gc"])
+            .any(|f| f.sym == "Numeric::clamp" && f.gc_class == "no_alloc")
     );
     assert!(
         !numeric_nogc
@@ -1911,8 +1971,8 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
             bytes_nogc
                 .functions
                 .iter()
-                .any(|f| f.sym == sym && f.gc_class == "no_gc" && f.explicit_no == vec!["gc"]),
-            "expected `{sym}` to be explicit no_gc in std/bytes"
+                .any(|f| f.sym == sym && f.gc_class == "no_alloc"),
+            "expected `{sym}` to be no_alloc in std/bytes"
         );
     }
     let array_report = compiler.inspect_stdlib(Some("array"), NoProfile::NONE, &[])?;
@@ -1922,6 +1982,20 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
             .iter()
             .any(|f| f.sym == "Array::binary_search_by" && f.gc_class == "poly"),
         "expected Array::binary_search_by to be poly without bigint_overflow"
+    );
+    assert!(
+        array_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Array::repeat" && f.gc_class == "gc"),
+        "expected Array::repeat to classify as gc (not poly)"
+    );
+    assert!(
+        array_report
+            .functions
+            .iter()
+            .any(|f| f.sym == "Array::map" && f.gc_class == "gc"),
+        "expected Array::map to classify as gc (not poly)"
     );
 
     // 7. Zero-GC AOT execution of `Bytes` `ByteSeq` search helpers over `[N]U8` and `Sys::Buffer<U8>`.

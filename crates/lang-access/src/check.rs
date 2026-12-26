@@ -1043,7 +1043,7 @@ fn analyze_with_mode_inner(
                 lang_syntax::syntax::StmtKind::Function(f) if f.body.is_some()
             )
         });
-        if !has_body {
+        if !has_body && program.hir.intrinsic(def_id).is_none() {
             continue;
         }
         let beh = analysis.behavior.summaries.get(&def_id);

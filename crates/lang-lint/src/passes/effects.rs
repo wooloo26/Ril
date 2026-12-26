@@ -1,14 +1,15 @@
 //! Algebraic-effects lint pass (4 default Warn + 4 opt-in Allow rules).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use lang_hir::{DefinitionId, Resolution};
+use lang_hir::{DefinitionId, DefinitionKind, Resolution};
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type, Visibility,
+    Ast, Expr, ExprId, ForbiddenBehavior, Function, GuardArm, Mode, Path, Pattern, StmtId,
+    StmtKind, Type, Visibility,
 };
 use lang_ty::TypedProgram;
 
@@ -149,6 +150,9 @@ fn walk_stmt(
                 walk_stmt(ctx, env, item, false, sub_tagged, ctl_handlers);
             }
         }
+        StmtKind::ModuleForbids(paths) => {
+            check_forbid_paths(ctx, typed, src, paths, true);
+        }
         StmtKind::Decl { items, .. } => {
             for &item in items {
                 walk_stmt(ctx, env, item, false, inherited_tag, ctl_handlers);
@@ -240,6 +244,134 @@ fn walk_expr_for_nested_decls(
     }
 }
 
+fn expand_forbid_path_behaviors(
+    typed: &TypedProgram,
+    path: &Path,
+    visited: &mut BTreeSet<DefinitionId>,
+    out: &mut BTreeSet<ForbiddenBehavior>,
+) {
+    if let [seg] = path.segments.as_slice()
+        && seg.arguments.is_empty()
+    {
+        if seg.name.value == "all" {
+            out.extend([
+                ForbiddenBehavior::Gc,
+                ForbiddenBehavior::Alloc,
+                ForbiddenBehavior::Ctl,
+                ForbiddenBehavior::Blocking,
+                ForbiddenBehavior::Panic,
+                ForbiddenBehavior::Abort,
+                ForbiddenBehavior::Diverge,
+            ]);
+            return;
+        }
+        if let Some(b) = ForbiddenBehavior::from_name(&seg.name.value) {
+            out.insert(b);
+            return;
+        }
+    }
+    if let Some(id) = typed
+        .hir
+        .resolve(path.span)
+        .and_then(Resolution::definition)
+    {
+        let def = typed.hir.definition(id);
+        if def.kind == DefinitionKind::EffectAlias
+            && visited.insert(id)
+            && let Some(stmt) = def.stmt
+            && let StmtKind::EffectAlias { items, .. } =
+                &typed.hir.file(def.name.span.file).ast.stmt(stmt).value.kind
+        {
+            for item in items {
+                expand_forbid_path_behaviors(typed, item, visited, out);
+            }
+            visited.remove(&id);
+        }
+    }
+}
+
+fn check_forbid_paths(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    src: &str,
+    paths: &[Path],
+    is_module_forbid: bool,
+) {
+    let check_implicit = ctx.may_fire(&registry::EXPLICIT_FORBID_IMPLICIT_BEHAVIOR);
+    let check_alloc_gc = ctx.may_fire(&registry::EXPLICIT_FORBID_ALLOC_GC);
+    if !check_implicit && !check_alloc_gc {
+        return;
+    }
+    let mut implicit_span: Option<Span> = None;
+    let mut implicit_names: BTreeSet<&'static str> = BTreeSet::new();
+    let mut alloc_gc_span: Option<Span> = None;
+    let mut alloc_gc_names: BTreeSet<&'static str> = BTreeSet::new();
+
+    for path in paths {
+        let mut visited = BTreeSet::new();
+        let mut expanded = BTreeSet::new();
+        expand_forbid_path_behaviors(typed, path, &mut visited, &mut expanded);
+        for b in expanded {
+            match b {
+                ForbiddenBehavior::Panic
+                | ForbiddenBehavior::Abort
+                | ForbiddenBehavior::Diverge => {
+                    implicit_span.get_or_insert(path.span);
+                    implicit_names.insert(b.as_str());
+                }
+                ForbiddenBehavior::Gc | ForbiddenBehavior::Alloc => {
+                    alloc_gc_span.get_or_insert(path.span);
+                    alloc_gc_names.insert(b.as_str());
+                }
+                ForbiddenBehavior::Ctl | ForbiddenBehavior::Blocking => {}
+            }
+        }
+    }
+
+    let kind_label = if is_module_forbid {
+        "`use @no(...)`"
+    } else {
+        "`@no(...)`"
+    };
+    let directive_prefix = if is_module_forbid {
+        "--! lint: allow"
+    } else {
+        "-- lint: allow"
+    };
+
+    if check_implicit && let Some(span) = implicit_span {
+        let text = src.get(span.start..span.end).unwrap_or("...");
+        let list: Vec<&str> = implicit_names.into_iter().collect();
+        ctx.report(
+            &registry::EXPLICIT_FORBID_IMPLICIT_BEHAVIOR,
+            span,
+            format!(
+                "explicit {kind_label} forbidding implicit behavior (`{}`) via `{text}` requires justification",
+                list.join("`, `")
+            ),
+        )
+        .with_help(format!(
+            "implicit behaviors (`panic`, `abort`, `diverge`) are inferred automatically; remove them or justify with `{directive_prefix}(explicit_forbid_implicit_behavior) -- <reason>`"
+        ));
+    }
+
+    if check_alloc_gc && let Some(span) = alloc_gc_span {
+        let text = src.get(span.start..span.end).unwrap_or("...");
+        let list: Vec<&str> = alloc_gc_names.into_iter().collect();
+        ctx.report(
+            &registry::EXPLICIT_FORBID_ALLOC_GC,
+            span,
+            format!(
+                "explicit {kind_label} forbidding `{}` via `{text}` requires justification",
+                list.join("`, `")
+            ),
+        )
+        .with_help(format!(
+            "justify with `{directive_prefix}(explicit_forbid_alloc_gc) -- <reason>` (or configure package-wide `no = [\"gc\"]` in `ril.toml`)"
+        ));
+    }
+}
+
 fn check_function_effects(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -260,31 +392,50 @@ fn check_function_effects(
 
     // 0a. explicit_implicit_behavior (default Deny): reject explicit @gc/@panic/@abort/@diverge
     // (or aliases expanding to them) on named functions unless explicitly allowed.
+    // When `explicit_alloc_gc` is active, `@gc` / `@alloc` on `pub fn` are mandated and exempt.
     if ctx.may_fire(&registry::EXPLICIT_IMPLICIT_BEHAVIOR)
         && let Some(call) = fn_callable
         && !call.explicit_behaviors.is_empty()
     {
-        let names: Vec<&str> = call.explicit_behaviors.iter().map(|b| b.as_str()).collect();
-        let report_span = fun
-            .signature
-            .obligations
-            .effects
-            .first()
-            .map_or(fun.name.span, |p| p.span);
-        ctx.report(
-            &registry::EXPLICIT_IMPLICIT_BEHAVIOR,
-            report_span,
-            format!(
-                "explicit implicit behavior annotation (`@{}`) is discouraged by default",
-                names.join("`, `@")
-            ),
-        )
-        .with_help(
-            "implicit behaviors (`gc`, `panic`, `abort`, `diverge`) are inferred automatically; remove the annotation or opt in with `-- lint: allow(explicit_implicit_behavior)`",
-        );
+        let exempt_alloc_gc =
+            visibility == Visibility::Public && ctx.may_fire(&registry::EXPLICIT_ALLOC_GC);
+        let names: Vec<&str> = call
+            .explicit_behaviors
+            .iter()
+            .filter(|b| {
+                !(exempt_alloc_gc && matches!(b, ForbiddenBehavior::Gc | ForbiddenBehavior::Alloc))
+            })
+            .map(|b| b.as_str())
+            .collect();
+        if !names.is_empty() {
+            let report_span = fun
+                .signature
+                .obligations
+                .effects
+                .first()
+                .map_or(fun.name.span, |p| p.span);
+            ctx.report(
+                &registry::EXPLICIT_IMPLICIT_BEHAVIOR,
+                report_span,
+                format!(
+                    "explicit implicit behavior annotation (`@{}`) is discouraged by default",
+                    names.join("`, `@")
+                ),
+            )
+            .with_help(
+                "implicit behaviors (`gc`, `alloc`, `panic`, `abort`, `diverge`) are inferred automatically; remove the annotation or opt in with `-- lint: allow(explicit_implicit_behavior)`",
+            );
+        }
     }
 
     let is_decl_fn = fn_def.is_some_and(|id| typed.hir.is_decl_fn(id));
+
+    // 0a'. explicit_forbid_implicit_behavior & explicit_forbid_alloc_gc: require explicit
+    // `-- lint: allow(...) -- <reason>` justification on outer named-fn `@no(...)` (exempting
+    // `decl` foreign signatures and callback parameter types).
+    if !is_decl_fn && !fun.signature.obligations.forbids.is_empty() {
+        check_forbid_paths(ctx, typed, src, &fun.signature.obligations.forbids, false);
+    }
 
     // 0b. redundant_forbid_effect (default Warn): closed-world function writing `@no(io)` / `@no(UserEff)`
     // directly when it has no open-effect callback param and no `<@E>` param.

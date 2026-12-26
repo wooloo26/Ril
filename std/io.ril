@@ -40,7 +40,7 @@ pub fn print(text: str) @Output -> () {
 }
 
 -- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Output`).
-pub fn println(text: str) @Output -> () {
+pub fn println(text: str) @Output @gc -> () {
     Output::print("{text}\n")
 }
 
@@ -51,7 +51,7 @@ pub fn eprint(text: str) @Output -> () {
 }
 
 -- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Output`).
-pub fn eprintln(text: str) @Output -> () {
+pub fn eprintln(text: str) @Output @gc -> () {
     Output::eprint("{text}\n")
 }
 
@@ -61,7 +61,7 @@ pub fn read_stdin_bytes() @Input -> new !<bytes, str> {
 }
 
 -- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Input`).
-pub fn read_stdin() @Input -> new !<str, str> {
+pub fn read_stdin() @Input @gc -> new !<str, str> {
     let raw = Input::read_stdin_bytes()?
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
@@ -94,7 +94,7 @@ pub type ConsoleCapture = .{
 }
 
 -- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
-pub fn capture(stdin_data: bytes) &capture -> new ConsoleCapture {
+pub fn capture(stdin_data: bytes) @gc &capture -> new ConsoleCapture {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
     let mut cursor = Bytes::cursor(stdin_data)
@@ -162,7 +162,7 @@ pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> inf
 }
 
 -- Executes `action` with `Io::Console` captured into in-memory strings and empty stdin (no `@io`).
-pub fn with_capture<T, @E>(via action: fn() @Console @E & -> T) @E -> new (T, Captured) {
+pub fn with_capture<T, @E>(via action: fn() @Console @E & -> T) @E @gc -> new (T, Captured) {
     with_capture_stdin(bytes"", action)
 }
 
@@ -170,7 +170,7 @@ pub fn with_capture<T, @E>(via action: fn() @Console @E & -> T) @E -> new (T, Ca
 pub fn with_capture_stdin<T, @E>(
     stdin_data: bytes,
     via action: fn() @Console @E & -> T,
-) @E -> new (T, Captured) {
+) @E @gc -> new (T, Captured) {
     let mut cap = capture(stdin_data)
     let res = with {
         Console = mut cap

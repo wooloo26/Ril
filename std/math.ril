@@ -1,6 +1,5 @@
 -- Standard Math module: pure dual-phase IEEE-754 (`f32` and `f64`) constants, primitives, and helpers.
 
-use @no(gc)
 use std/core::(Finite, Float, IffFinite, IffNaN, Implies, NonNaN, Ordering)
 
 -- Static postcondition asserting `res` is finite whenever `x` is finite.

@@ -36,7 +36,7 @@ fn run_raw(
 ) @io -> new !<(int, ?int, bool, bytes, bytes), str>
 
 -- Unwinds active `defer` cleanups LIFO and exits the process with status `code` (`@io`).
-pub fn exit(code: int) @io -> never
+pub fn exit(code: int) @io @gc -> never
 
 fn spawn_raw(
     program: str,
@@ -82,29 +82,22 @@ pub fn run(cmd: Command) @Runner -> new !<Output, str> {
 }
 
 -- Convenience helper running `program` with `args` and default environment (`@Process::Runner`).
-pub fn run_args(program: str, args: []str) @Runner -> new !<Output, str> {
+pub fn run_args(program: str, args: []str) @Runner @gc -> new !<Output, str> {
     Runner::run(Command::(.{ program, args }))
 }
 
-sub NoGc {
-    use @no(gc)
-    use std/core::None
-
-    -- Reports whether `out` completed normally with exit code `0`.
-    pub fn is_ok(out: Super::Output) -> bool {
-        !out.timed_out && out.signal == None && out.status == 0
-    }
+-- Reports whether `out` completed normally with exit code `0`.
+pub fn is_ok(out: Output) -> bool {
+    !out.timed_out && out.signal == None && out.status == 0
 }
 
-pub use NoGc::is_ok
-
 -- Decodes `out.stdout` as UTF-8, returning `""` on invalid UTF-8.
-pub fn stdout_text(out: Output) -> str {
+pub fn stdout_text(out: Output) @gc -> str {
     String::decode_utf8(out.stdout) ?? ""
 }
 
 -- Decodes `out.stderr` as UTF-8, returning `""` on invalid UTF-8.
-pub fn stderr_text(out: Output) -> str {
+pub fn stderr_text(out: Output) @gc -> str {
     String::decode_utf8(out.stderr) ?? ""
 }
 
@@ -113,7 +106,7 @@ pub fn stderr_text(out: Output) -> str {
 pub linear type Child(sub int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
-pub fn spawn(cmd: Command) @io -> new !<Child, str> {
+pub fn spawn(cmd: Command) @io @gc -> new !<Child, str> {
     let id = spawn_raw(
         cmd.program,
         cmd.args,
@@ -126,7 +119,7 @@ pub fn spawn(cmd: Command) @io -> new !<Child, str> {
 }
 
 -- Consumes `child` and waits for it to finish (with optional `timeout_ms`) (`@io`).
-pub fn wait(child: Child, timeout_ms: ?int = None) @io -> new !<Output, str> {
+pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> new !<Output, str> {
     let Child::(id) = child
     let raw = wait_raw(id, timeout_ms)?
     Ok(decode_output(raw))
@@ -134,7 +127,7 @@ pub fn wait(child: Child, timeout_ms: ?int = None) @io -> new !<Output, str> {
 
 -- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
 -- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
-pub fn try_wait(ref child: Child) @io -> new !<?Output, str> {
+pub fn try_wait(ref child: Child) @io @gc -> new !<?Output, str> {
     match try_wait_raw(child._)? {
         Some(raw) -> Ok(Some(decode_output(raw)))
         None -> Ok(None)
@@ -142,13 +135,13 @@ pub fn try_wait(ref child: Child) @io -> new !<?Output, str> {
 }
 
 -- Consumes `child`, forcibly killing and reaping it if still running (`@io`).
-pub fn kill(child: Child) @io -> new !<(), str> {
+pub fn kill(child: Child) @io @gc -> new !<(), str> {
     let Child::(id) = child
     kill_raw(id)
 }
 
 -- Best-effort `defer`-safe cleanup that consumes `child` and terminates/reaps it (`@io`).
-pub fn cleanup(child: Child) @io -> () {
+pub fn cleanup(child: Child) @io @gc -> () {
     let Child::(id) = child
     Results::ignore(kill_raw(id))
 }

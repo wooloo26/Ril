@@ -8,7 +8,7 @@ pub use std/core::Sync
 pub use std/meta::Portable
 use std/sys
 
-fn sync_fence_raw() @io @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
+fn sync_fence_raw() @io @no(Behavior::Suspend) -> ()
 
 -- Bridges the `@Sync` synchronization capability effect to ambient host `@io`.
 pub fn with_host<T, @E>(via action: fn() @Sync @E & -> infer T) @io @E -> infer T {
@@ -30,37 +30,37 @@ pub sub Mutex {
     -- Allocates a new mutex initialized with `init`. Requires `T` to satisfy `Portable`
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
     pub fn create<T |> Super::Portable>(init: T)
-        @no(gc, Behavior::Suspend, panic, abort, diverge)
+        @alloc @no(Behavior::Suspend)
         -> new !<Lock<T>, Sys::AllocErr>
 
     -- Runs `body` with a mutex initialized to `init`, automatically freeing the mutex on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
         init: T,
         via body: fn(Lock<T>) @E @no(ctl) & -> infer R,
-    ) @E @no(ctl) -> new !<R, Sys::AllocErr>
+    ) @E @alloc @no(ctl) -> new !<R, Sys::AllocErr>
 
     -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
     -- section, releases `m`, and returns `body`'s result.
     pub fn lock<T |> Meta::SharedObject, R, @E>(
         m: Lock<T>,
         via body: fn(mut T) @E @no(Behavior::Suspend, panic) & -> infer R,
-    ) @Sync @E @no(Behavior::Suspend, panic) -> infer R
+    ) @Sync @E @no(Behavior::Suspend) -> infer R
 
     -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
     -- or `None` if another thread currently holds `m`.
     pub fn try_lock<T |> Meta::SharedObject, R, @E>(
         m: Lock<T>,
         via body: fn(mut T) @E @no(Behavior::Suspend, panic) & -> infer R,
-    ) @Sync @E @no(Behavior::Suspend, panic) -> new ?R
+    ) @Sync @E @no(Behavior::Suspend) -> new ?R
 
     -- Acquires `m`, copies out a value-typed or immutable snapshot, and releases `m`.
-    pub fn get<T>(m: Lock<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> T
+    pub fn get<T>(m: Lock<T>) @Sync @no(Behavior::Suspend) -> T
 
     -- Acquires `m`, replaces the stored value with `val`, and releases `m`.
-    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
+    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(Behavior::Suspend) -> ()
 
     -- Destroys and frees a mutex created by `Mutex::create`.
-    pub fn free<T>(m: Lock<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
+    pub fn free<T>(m: Lock<T>) @Sync @no(Behavior::Suspend) -> ()
 }
 
 -- Bounded MPSC/MPMC message-passing channel with backpressure and strict `new` transfer.
@@ -99,50 +99,39 @@ pub sub Channel {
 
     -- Creates a bounded channel with buffer capacity `cap >= 1`.
     pub fn bounded<T |> Super::Portable>(cap |> Positive)
-        @no(gc, Behavior::Suspend, panic, abort, diverge)
+        @alloc @no(Behavior::Suspend)
         -> new !<(Tx<T>, Rx<T>), Sys::AllocErr>
 
     -- Sends `value` into `tx`, blocking if the channel buffer is full.
-    pub fn send<T>(
-        tx: Tx<T>,
-        value: T,
-    ) @Sync @no(gc, ctl, panic, abort, diverge) -> new !<(), SendErr<T>>
+    pub fn send<T>(tx: Tx<T>, value: T) @Sync @no(ctl) -> new !<(), SendErr<T>>
 
     -- Sends an isolated `new` value into `tx`, blocking if the channel buffer is full.
     -- Rejects `opaque_new` and local-arena values (`E0607`).
-    pub fn send_new<T>(
-        tx: Tx<T>,
-        new value: T,
-    ) @Sync @no(gc, ctl, panic, abort, diverge) -> new !<(), SendErr<T>>
+    pub fn send_new<T>(tx: Tx<T>, new value: T) @Sync @no(ctl) -> new !<(), SendErr<T>>
 
     -- Attempts to send `value` into `tx` without blocking.
-    pub fn try_send<T>(
-        tx: Tx<T>,
-        value: T,
-    ) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> new !<(), TrySendErr<T>>
+    pub fn try_send<T>(tx: Tx<T>, value: T) @Sync @no(Behavior::Suspend) -> new !<(), TrySendErr<T>>
 
     -- Attempts to send an isolated `new` value into `tx` without blocking.
     pub fn try_send_new<T>(
         tx: Tx<T>,
         new value: T,
-    ) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> new !<(), TrySendErr<T>>
+    ) @Sync @no(Behavior::Suspend) -> new !<(), TrySendErr<T>>
 
     -- Receives the next value from `rx`, blocking until an item arrives or all senders close.
-    pub fn recv<T>(ref rx: Rx<T>) @Sync @no(gc, ctl, panic, abort, diverge) -> new !<T, RecvErr>
+    pub fn recv<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
 
     -- Receives the next isolated `new` value from `rx`, blocking until an item arrives or closes.
-    pub fn recv_new<T>(ref rx: Rx<T>) @Sync @no(gc, ctl, panic, abort, diverge) -> new !<T, RecvErr>
+    pub fn recv_new<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
 
     -- Attempts to receive the next value from `rx` without blocking.
-    pub fn try_recv<T>(ref rx: Rx<T>)
-        @Sync @no(gc, Behavior::Suspend, panic, abort, diverge)
-        -> new !<T, TryRecvErr>
+    pub fn try_recv<T>(ref rx: Rx<T>) @Sync @no(Behavior::Suspend) -> new !<T, TryRecvErr>
 
     -- Closes the sending side `tx`, waking any blocked receivers.
-    pub fn close_tx<T>(tx: Tx<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
+    pub fn close_tx<T>(tx: Tx<T>) @Sync @no(Behavior::Suspend) -> ()
 
     -- Closes and consumes the receiving side `rx`, waking any blocked senders.
-    pub fn close_rx<T>(rx: Rx<T>) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> ()
+    pub fn close_rx<T>(rx: Rx<T>) @Sync @no(Behavior::Suspend) -> ()
 }
 
 -- Lock-free RCU atomic snapshot cell (`@gc` required). Readers perform lock-free `Acquire`
@@ -156,13 +145,13 @@ pub sub SharedCell {
     pub type Cell<T>(pkg I64)
 
     -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).
-    pub fn create<T |> Super::Portable>(init: T) -> Cell<T>
+    pub fn create<T |> Super::Portable>(init: T) @gc -> Cell<T>
 
     -- Lock-free `Acquire` load of the current immutable snapshot.
-    pub fn load<T>(cell: Cell<T>) @Sync -> T
+    pub fn load<T>(cell: Cell<T>) @Sync @gc -> T
 
     -- `Release` atomic swap replacing the stored snapshot with `val`.
-    pub fn store<T>(cell: Cell<T>, val: T) @Sync -> ()
+    pub fn store<T>(cell: Cell<T>, val: T) @Sync @gc -> ()
 
     fn cas_raw<T>(cell: Cell<T>, expected: T, next: T) @Sync -> bool
 
@@ -171,7 +160,7 @@ pub sub SharedCell {
     pub fn update<T |> Meta::SharedObject, R, @E>(
         cell: Cell<T>,
         via body: fn(T) @E @no(ctl) & -> (T, R),
-    ) @Sync @E @no(ctl) -> R {
+    ) @Sync @E @gc @no(ctl) -> R {
         recur @diverge {
             let cur = load(cell)
             let (next, out) = body(cur)

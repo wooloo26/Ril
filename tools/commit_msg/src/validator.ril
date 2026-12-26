@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC single-pass commit-message byte scanner
+
 -- Pure commit-message validation logic (zero-GC byte scanner core + effect-mockable CLI runner).
 
 use std/env

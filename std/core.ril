@@ -229,25 +229,17 @@ pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= L
 pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
     if ok { AtLeastLen<a, b> } else { true }
 
-sub NoGc {
-    use @no(gc)
+-- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
+-- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
+-- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
+pub fn len<T |> LenTarget>(via item: T) -> int
 
-    -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
-    -- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
-    -- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
-    pub fn len<T |> Super::LenTarget>(via item: T) -> int
-
-    -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
-    -- with `E0831`) and never completes normally.
-    pub fn panic(message: str) -> never
-}
-
-pub use NoGc::(len, panic)
+-- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
+-- with `E0831`) and never completes normally.
+pub fn panic(message: str) -> never
 
 -- Delimited continuation control helpers for one-shot `ctl(...)` handlers.
 pub sub Ctl {
-    use @no(gc)
-
     -- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
     -- suspended frames and running their registered `defer` cleanups in LIFO order.
     --
@@ -282,7 +274,7 @@ pub sub Range {
     }
 
     -- Folds `f(acc, i)` left-to-right over each integer `i` in `lo..hi` (`lo <= i < hi`).
-    pub fn fold<Acc>(lo: int, hi: int, init: Acc, via f: fn(Acc, lo..hi) @& -> Acc) -> Acc {
+    pub fn fold<Acc>(lo: int, hi: int, init: Acc, via f: fn(Acc, lo..hi) @& -> Acc) @gc -> Acc {
         recur lo..hi as i, init as acc {
             recur(i + 1, f(acc, i))
         } else {

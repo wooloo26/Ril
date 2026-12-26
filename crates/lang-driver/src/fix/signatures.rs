@@ -496,6 +496,29 @@ fn build_obligation_edit(
     for eff in spec.effects {
         parts.push(format!("@{eff}"));
     }
+    for eff_path in &fun.signature.obligations.effects {
+        if let [seg] = eff_path.segments.as_slice()
+            && seg.arguments.is_empty()
+            && lang_syntax::syntax::ForbiddenBehavior::from_name(&seg.name.value).is_some()
+        {
+            let tag = format!("@{}", seg.name.value);
+            if !parts.contains(&tag) {
+                parts.push(tag);
+            }
+        }
+    }
+    if !fun.signature.obligations.forbids.is_empty() {
+        let forbid_items: Vec<&str> = fun
+            .signature
+            .obligations
+            .forbids
+            .iter()
+            .filter_map(|p| sf.text().get(p.span.start..p.span.end))
+            .collect();
+        if !forbid_items.is_empty() {
+            parts.push(format!("@no({})", forbid_items.join(", ")));
+        }
+    }
     if spec.want_shared {
         parts.push("&^mut".into());
     }

@@ -363,7 +363,7 @@ where
 }
 
 -- Parses a UTF-8 JSON document into `Json::Value`.
-pub fn parse(text: str) -> new !<Value, str> {
+pub fn parse(text: str) @gc -> new !<Value, str> {
     let mut c = Bytes::cursor_str(text)
     let val = parse_value(mut c)?
     skip_ws(mut c)
@@ -374,7 +374,7 @@ pub fn parse(text: str) -> new !<Value, str> {
 }
 
 -- Escapes `text` as a double-quoted JSON string literal.
-pub fn escape_str(text: str) -> str {
+pub fn escape_str(text: str) @gc -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
     let first_esc = recur 0..n as i {
@@ -607,7 +607,7 @@ fn lookup_field(obj: [str: Value], wire_key: str, aliases: []str) -> new ?Value 
 -- Converts any supported Ril value into a dynamic `Json::Value` tree.
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
 -- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic T (may contain cyclic graphs)
-pub fn from<T>(val: T, omit_none: bool = false) -> new Value {
+pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
     meta match <T> {
         <bool> -> Bool(val)
         <int> -> Int(val)
@@ -733,12 +733,12 @@ pub fn from<T>(val: T, omit_none: bool = false) -> new Value {
 }
 
 -- Converts any nominal or anonymous record into a `Json::Object` value.
-pub fn object<T |> Meta::RecordTarget>(val: T, omit_none: bool = false) -> new Value {
+pub fn object<T |> Meta::RecordTarget>(val: T, omit_none: bool = false) @gc -> new Value {
     from<T>(val, omit_none: omit_none)
 }
 
 -- Serializes any supported Ril value (including `Json::Value`) to JSON text.
-pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> str {
+pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) @gc -> str {
     meta match <T> {
         <Value> -> stringify_with_indent(val, pretty)
         _ -> stringify_with_indent(from<T>(val, omit_none: omit_none), pretty)
@@ -1001,12 +1001,12 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
 }
 
 -- Decodes a dynamic `Json::Value` tree into a concrete Ril type `T`.
-pub fn from_value<T>(val: Value, strict: bool = false) -> new !<T, str> {
+pub fn from_value<T>(val: Value, strict: bool = false) @gc -> new !<T, str> {
     from_value_at<T>(val, "$", strict)
 }
 
 -- Parses a UTF-8 JSON document directly into a concrete Ril type `T`.
-pub fn decode<T>(text: str, strict: bool = false) -> new !<T, str> {
+pub fn decode<T>(text: str, strict: bool = false) @gc -> new !<T, str> {
     meta match <T> {
         <Value> -> parse(text)
         _ -> {
@@ -1021,7 +1021,7 @@ pub fn decode<T>(text: str, strict: bool = false) -> new !<T, str> {
 -- ============================================================================
 
 -- Looks up field `key` on a `Json::Object`, returning `None` otherwise.
-pub fn get(via val: Value, key: str) &return(val) -> new ?Value {
+pub fn get(via val: Value, key: str) @gc &return(val) -> new ?Value {
     match val {
         Object(obj) -> obj?[key]
         _ -> None
@@ -1029,7 +1029,7 @@ pub fn get(via val: Value, key: str) &return(val) -> new ?Value {
 }
 
 -- Looks up element `idx` on a `Json::Array`, returning `None` if out of bounds or not an array.
-pub fn index(via val: Value, idx: int) &return(val) -> new ?Value {
+pub fn index(via val: Value, idx: int) @gc &return(val) -> new ?Value {
     match val {
         Array(items) -> items?[idx]
         _ -> None
@@ -1041,7 +1041,7 @@ fn unescape_pointer_token(token: str) -> str {
 }
 
 -- Navigates `val` using an RFC 6901 JSON Pointer (e.g. `"/benchmarks/0/name"`).
-pub fn at(val: Value, pointer: str) -> new ?Value {
+pub fn at(val: Value, pointer: str) @gc -> new ?Value {
     if pointer == "" {
         return Some(val)
     }
@@ -1066,7 +1066,7 @@ pub fn at(val: Value, pointer: str) -> new ?Value {
 }
 
 -- Looks up field `key` on `val` and decodes it directly into `?T`.
-pub fn get_as<T>(val: Value, key: str) -> new ?T {
+pub fn get_as<T>(val: Value, key: str) @gc -> new ?T {
     let Some(found) = get(val, key) else {
         return None
     }
@@ -1077,7 +1077,7 @@ pub fn get_as<T>(val: Value, key: str) -> new ?T {
 }
 
 -- Navigates `val` via RFC 6901 JSON Pointer `pointer` and decodes the target into `?T`.
-pub fn query<T>(val: Value, pointer: str) -> new ?T {
+pub fn query<T>(val: Value, pointer: str) @gc -> new ?T {
     let Some(found) = at(val, pointer) else {
         return None
     }
@@ -1087,50 +1087,41 @@ pub fn query<T>(val: Value, pointer: str) -> new ?T {
     }
 }
 
--- Zero-GC scalar inspection helpers for `Json::Value`.
-sub NoGc {
-    use @no(gc)
-    use std/core::(None, Some)
-    use std/numeric
-
-    -- Reports whether `val` is `Json::Null`.
-    pub fn is_null(via val: Super::Value) -> bool {
-        match val {
-            Super::Value::Null -> true
-            _ -> false
-        }
-    }
-
-    -- Extracts an `int` from `Json::Int`.
-    pub fn as_int(via val: Super::Value) -> new ?int {
-        match val {
-            Super::Value::Int(n) -> Some(n)
-            _ -> None
-        }
-    }
-
-    -- Extracts a `bool` from `Json::Bool`.
-    pub fn as_bool(via val: Super::Value) -> new ?bool {
-        match val {
-            Super::Value::Bool(v) -> Some(v)
-            _ -> None
-        }
-    }
-
-    -- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
-    pub fn as_f64(via val: Super::Value) -> new ?f64 {
-        match val {
-            Super::Value::Float(f) -> Some(f)
-            Super::Value::Int(n) -> Some(Numeric::to_float(n))
-            _ -> None
-        }
+-- Reports whether `val` is `Json::Null`.
+pub fn is_null(via val: Value) -> bool {
+    match val {
+        Value::Null -> true
+        _ -> false
     }
 }
 
-pub use NoGc::(as_bool, as_f64, as_int, is_null)
+-- Extracts an `int` from `Json::Int`.
+pub fn as_int(via val: Value) -> new ?int {
+    match val {
+        Value::Int(n) -> Some(n)
+        _ -> None
+    }
+}
+
+-- Extracts a `bool` from `Json::Bool`.
+pub fn as_bool(via val: Value) -> new ?bool {
+    match val {
+        Value::Bool(v) -> Some(v)
+        _ -> None
+    }
+}
+
+-- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
+pub fn as_f64(via val: Value) -> new ?f64 {
+    match val {
+        Value::Float(f) -> Some(f)
+        Value::Int(n) -> Some(Numeric::to_float(n))
+        _ -> None
+    }
+}
 
 -- Extracts a `str` from `Json::Str`.
-pub fn as_str(via val: Value) -> new ?str {
+pub fn as_str(via val: Value) @gc -> new ?str {
     match val {
         Str(s) -> Some(s)
         _ -> None
@@ -1138,7 +1129,7 @@ pub fn as_str(via val: Value) -> new ?str {
 }
 
 -- Extracts a `[]Value` from `Json::Array`.
-pub fn as_array(via val: Value) &return(val) -> new ?[]Value {
+pub fn as_array(via val: Value) @gc &return(val) -> new ?[]Value {
     match val {
         Array(items) -> Some(items)
         _ -> None
@@ -1146,7 +1137,7 @@ pub fn as_array(via val: Value) &return(val) -> new ?[]Value {
 }
 
 -- Extracts a `[str: Value]` from `Json::Object`.
-pub fn as_object(via val: Value) &return(val) -> new ?[str: Value] {
+pub fn as_object(via val: Value) @gc &return(val) -> new ?[str: Value] {
     match val {
         Object(obj) -> Some(obj)
         _ -> None
@@ -1155,7 +1146,7 @@ pub fn as_object(via val: Value) &return(val) -> new ?[str: Value] {
 
 -- Returns a new `Json::Object` snapshot with `key` set to `Json::from(val)`
 -- (returns a cloned `obj` unchanged if `obj` is not a `Json::Object`).
-pub fn set<T>(obj: Value, key: str, val: T) -> new Value {
+pub fn set<T>(obj: Value, key: str, val: T) @gc -> new Value {
     match obj {
         Object(m) -> Object(m |> derive(d) { d[key] = from<T>(val) })
         _ -> clone(obj)
@@ -1164,7 +1155,7 @@ pub fn set<T>(obj: Value, key: str, val: T) -> new Value {
 
 -- Returns a new `Json::Object` snapshot with `key` removed
 -- (returns a cloned `obj` unchanged if `obj` is not a `Json::Object`).
-pub fn remove(obj: Value, key: str) -> new Value {
+pub fn remove(obj: Value, key: str) @gc -> new Value {
     match obj {
         Object(m) ->
             Object(
@@ -1179,7 +1170,7 @@ pub fn remove(obj: Value, key: str) -> new Value {
 
 -- Returns a new `Json::Array` snapshot with `Json::from(val)` appended
 -- (returns a cloned `arr` unchanged if `arr` is not a `Json::Array`).
-pub fn push<T>(arr: Value, val: T) -> new Value {
+pub fn push<T>(arr: Value, val: T) @gc -> new Value {
     match arr {
         Array(items) -> Array(items |> derive(d) { StdArray::push(mut d, from<T>(val)) })
         _ -> clone(arr)

@@ -33,25 +33,17 @@ pub type Completion = .{ n |> U62, buf: Sys::Buffer<U8> }
 -- Failed ring completion returning the error and the reclaimed buffer (zero leak on error).
 pub type FailedOp = .{ err: IoErr, buf: Sys::Buffer<U8> }
 
-fn submit_read_raw(
-    ref fd: Sys::Io::Fd,
-    buf: Sys::Buffer<U8>,
-) @io @no(gc, alloc, panic, abort, diverge) -> |> U64
+fn submit_read_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> |> U64
 
-fn submit_write_raw(
-    ref fd: Sys::Io::Fd,
-    buf: Sys::Buffer<U8>,
-) @io @no(gc, alloc, panic, abort, diverge) -> |> U64
+fn submit_write_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> |> U64
 
-fn wait_raw(op_id |> U64) @io @no(gc, alloc, panic, abort, diverge) -> ()
+fn wait_raw(op_id |> U64) @io -> ()
 
-fn finish_raw(op_id |> U64)
-    @io @no(gc, alloc, panic, abort, diverge)
-    -> new (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
+fn finish_raw(op_id |> U64) @io -> new (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
 
-fn cancel_raw(op_id |> U64) @io @no(gc, alloc, panic, abort, diverge) -> ()
+fn cancel_raw(op_id |> U64) @io -> ()
 
-fn decode_io_err(rc |> I32) @no(gc, alloc, panic, abort, diverge) -> new IoErr {
+fn decode_io_err(rc |> I32) -> new IoErr {
     match rc {
         -1 -> IoErr::Cancelled
         -2 -> IoErr::Closed
@@ -139,7 +131,7 @@ pub fn with_sim<T, @E>(
     latency_ms |> U62 = 0,
     payload: bytes = bytes"",
     via action: fn() @Ring @E & -> infer T,
-) @Time::Sleep @E -> infer T {
+) @Time::Sleep @E @gc -> infer T {
     let mut next_id = IdGen.{ cur: 1 }
     let mut bufs: [U64: I64] = [:]
     let mut counts: [U64: U62] = [:]

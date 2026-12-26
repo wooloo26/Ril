@@ -55,20 +55,13 @@ pub meta fn timeout_ms(ms: int) -> TimeoutMs {
     TimeoutMs::(ms)
 }
 
-sub NoGc {
-    use @no(gc)
-    use std/core::panic
-
-    -- Unconditionally fails the current test with `msg`.
-    pub fn fail(msg: str) -> never {
-        panic(msg)
-    }
+-- Unconditionally fails the current test with `msg`.
+pub fn fail(msg: str) -> never {
+    panic(msg)
 }
 
-pub use NoGc::fail
-
 -- Fails the current test with `msg` when `condition` is `false`.
-pub fn assert(condition: bool, msg: str = "") -> ()
+pub fn assert(condition: bool, msg: str = "") @gc -> ()
 where -> condition {
     if !condition {
         panic(fail_header("assert", msg))
@@ -80,7 +73,7 @@ fn fail_header(op: str, msg: str) -> str {
 }
 
 -- Fails with a formatted comparison (or unified diff if multiline) when `actual != expected`.
-pub fn eq<T>(via actual: T, via expected: T, msg: str = "") -> () {
+pub fn eq<T>(via actual: T, via expected: T, msg: str = "") @gc -> () {
     if actual != expected {
         let a = String::repr(actual)
         let e = String::repr(expected)
@@ -94,7 +87,7 @@ pub fn eq<T>(via actual: T, via expected: T, msg: str = "") -> () {
 }
 
 -- Fails when `actual == unexpected`.
-pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") -> () {
+pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") @gc -> () {
     if actual == unexpected {
         let a = String::repr(actual)
         let header = fail_header("ne", msg)
@@ -103,7 +96,7 @@ pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") -> () {
 }
 
 -- Fails with a unified line diff when `actual != expected`.
-pub fn str_eq(actual: str, expected: str, msg: str = "") -> () {
+pub fn str_eq(actual: str, expected: str, msg: str = "") @gc -> () {
     if actual != expected {
         let d = Diff::unified(expected, actual, "expected", "actual")
         let header = fail_header("str_eq", msg)
@@ -112,7 +105,7 @@ pub fn str_eq(actual: str, expected: str, msg: str = "") -> () {
 }
 
 -- Fails when `actual` and `expected` differ by more than `eps`, or when either is NaN.
-pub fn approx_eq(actual: f64, expected: f64, eps: f64 = 1.0e-9, msg: str = "") -> () {
+pub fn approx_eq(actual: f64, expected: f64, eps: f64 = 1.0e-9, msg: str = "") @gc -> () {
     let diff = Math::abs(actual - expected)
     if Math::is_nan(actual) || Math::is_nan(expected) || !(diff <= eps) {
         let header = fail_header("approx_eq", msg)
@@ -121,7 +114,7 @@ pub fn approx_eq(actual: f64, expected: f64, eps: f64 = 1.0e-9, msg: str = "") -
 }
 
 -- Fails when `haystack` does not contain `needle`.
-pub fn contains(haystack: str, needle: str, msg: str = "") -> () {
+pub fn contains(haystack: str, needle: str, msg: str = "") @gc -> () {
     if !String::contains(haystack, needle) {
         let header = fail_header("contains", msg)
         panic("{header}: '{needle}' not found in '{haystack}'")
@@ -129,7 +122,7 @@ pub fn contains(haystack: str, needle: str, msg: str = "") -> () {
 }
 
 -- Inspects and unwraps `Ok(value)`, failing the test on `Err(err)`.
-pub fn ok<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer T {
+pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> infer T {
     match res {
         Ok(v) -> v
         Err(e) -> {
@@ -141,7 +134,7 @@ pub fn ok<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer T {
 }
 
 -- Inspects and unwraps `Err(err)`, failing the test on `Ok(value)`.
-pub fn err<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer E {
+pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> infer E {
     match res {
         Ok(v) -> {
             let detail = String::repr(v)
@@ -153,12 +146,12 @@ pub fn err<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer E {
 }
 
 -- Unwraps `Some(value)`, failing the test on `None`.
-pub fn some<T>(via opt: ?T, msg: str = "") &return(opt) -> infer T {
+pub fn some<T>(via opt: ?T, msg: str = "") @gc &return(opt) -> infer T {
     opt ?? panic("{fail_header("some", msg)}: expected Some, got None")
 }
 
 -- Fails the test if `opt` is `Some(value)`.
-pub fn none<T>(via opt: ?T, msg: str = "") -> () {
+pub fn none<T>(via opt: ?T, msg: str = "") @gc -> () {
     if let Some(v) = opt {
         let detail = String::repr(v)
         let header = fail_header("none", msg)
@@ -169,7 +162,7 @@ pub fn none<T>(via opt: ?T, msg: str = "") -> () {
 -- Verifies that invoking pure `action` panics with a message containing `expected_substring`.
 -- Supports capturing deeply immutable `let` bindings (`&capture`). For `@io` panic tests,
 -- attach `meta(Testing::Test, Testing::should_panic("..."))` to the test function.
-pub fn panics(action: fn() &capture -> (), expected_substring: str = "") -> () {
+pub fn panics(action: fn() &capture -> (), expected_substring: str = "") @gc -> () {
     match Panic::recover(\-> action()) {
         Ok(_) -> panic("expected panic containing '{expected_substring}', but action succeeded")
         Err(Panic::Error::Panicked(report)) -> {
@@ -187,7 +180,7 @@ pub eff Check {
 }
 
 -- Records an equality check under `Testing::Check` without aborting remaining rows.
-pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check -> () {
+pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check @gc -> () {
     if actual != expected {
         let a = String::repr(actual)
         let e = String::repr(expected)
@@ -199,7 +192,7 @@ pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check -> ()
 }
 
 -- Runs `body`, collecting all `Testing::Check` failures and panicking once with a summary.
-pub fn collect_checks<@E>(via body: fn() @Check @E & -> ()) @E -> () {
+pub fn collect_checks<@E>(via body: fn() @Check @E & -> ()) @E @gc -> () {
     let mut failures: []str = []
     with {
         Check::record = \passed, msg -> {

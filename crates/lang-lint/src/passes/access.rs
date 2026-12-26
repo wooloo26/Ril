@@ -10,9 +10,9 @@ use lang_source::{
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Expr, ExprId, ForbiddenBehavior, Mode, StmtId, StmtKind, Visibility,
+    Ast, Expr, ExprId, ForbiddenBehavior, Function, Mode, StmtId, StmtKind, Visibility,
 };
-use lang_ty::{Callable, Ty, TypedProgram};
+use lang_ty::{Ty, TypedProgram};
 
 use crate::{LintContext, passes::util::AccessEnv, registry};
 
@@ -224,64 +224,243 @@ pub fn run(ctx: &mut LintContext<'_>) {
         }
     }
 
-    // 4. `nogc_sub` (opt-in, default Allow): enforce private `sub NoGc { use @no(gc) ... }`
-    // + `pub use NoGc::(...)` organization for mixed GC/zero-GC library modules.
-    if ctx.may_fire(&registry::NOGC_SUB) {
-        check_nogc_sub(ctx, typed, analysis);
+    // 4. `explicit_alloc_gc` (opt-in, default Allow; Deny in `std/ril.toml`): enforce positive
+    // `@gc` / `@alloc` annotations on public functions whose own body allocates.
+    if ctx.may_fire(&registry::EXPLICIT_ALLOC_GC) {
+        check_explicit_alloc_gc(ctx, typed, analysis);
     }
 }
 
-fn items_forbid_gc(ast: &Ast, items: &[StmtId]) -> bool {
-    items.iter().any(|&id| {
-        let StmtKind::ModuleForbids(paths) = &ast.stmt(id).value.kind else {
-            return false;
-        };
-        paths.iter().any(|p| {
-            p.segments.len() == 1
-                && p.segments
-                    .first()
-                    .is_some_and(|s| matches!(s.name.value.as_str(), "gc" | "all"))
-        })
-    })
+fn behavior_effect_span(fun: &Function, target: ForbiddenBehavior) -> Option<(Span, Span)> {
+    for (idx, path) in fun.signature.obligations.effects.iter().enumerate() {
+        if let [seg] = path.segments.as_slice()
+            && seg.arguments.is_empty()
+            && ForbiddenBehavior::from_name(&seg.name.value) == Some(target)
+        {
+            let full_span = fun
+                .signature
+                .obligations
+                .effect_spans
+                .get(idx)
+                .copied()
+                .unwrap_or(path.span);
+            return Some((full_span, path.span));
+        }
+    }
+    None
 }
 
-fn callable_has_open_callback(callable: &Callable) -> bool {
-    callable.parameters.iter().any(|p| {
-        matches!(
-            p.ty.base_ty(),
-            Ty::Callable(c) if !c.forbids_behavior(ForbiddenBehavior::Gc)
-        )
-    })
+fn remove_effect_span_with_leading_space(src: &str, full_span: Span) -> Span {
+    if full_span.start > 0 && src.as_bytes().get(full_span.start - 1) == Some(&b' ') {
+        Span::new(full_span.file, full_span.start - 1, full_span.end)
+    } else {
+        full_span
+    }
 }
 
-fn is_unconditionally_nogc_pub_fn(
-    typed: &TypedProgram,
-    analysis: &Analysis,
-    def_id: lang_hir::DefinitionId,
-    fun: &lang_syntax::syntax::Function,
-    callable: &Callable,
-) -> bool {
-    if typed.hir.intrinsic(def_id) == Some(Intrinsic::MetaDispatch) {
-        return false;
+fn alloc_gc_insert_offset(fun: &Function) -> usize {
+    if let Some(last) = fun.signature.obligations.effect_spans.last() {
+        last.end
+    } else {
+        fun.signature.params_close_span.end
     }
-    if callable.forbids_behavior(ForbiddenBehavior::Gc) {
-        return true;
-    }
-    let may_gc = analysis
-        .behavior
-        .summaries
-        .get(&def_id)
-        .is_some_and(|b| b.may_gc);
-    if may_gc {
-        return false;
-    }
-    let has_cb = callable_has_open_callback(callable);
-    let has_user_effect = callable.effects.iter().any(|e| e != "io");
-    let is_generic_new = !fun.generics.is_empty() && callable.result_mode == Mode::New;
-    !(has_cb || has_user_effect || is_generic_new)
 }
 
-fn check_nogc_sub(ctx: &mut LintContext<'_>, typed: &TypedProgram, analysis: &Analysis) {
+fn check_explicit_alloc_gc_items(
+    ctx: &mut LintContext<'_>,
+    env: AccessEnv<'_>,
+    items: &[StmtId],
+    in_public_path: bool,
+) {
+    let AccessEnv {
+        typed,
+        analysis,
+        file_id,
+        ast,
+        src,
+    } = env;
+    for &stmt_id in items {
+        let spanned = ast.stmt(stmt_id);
+        if ctx.is_in_pruned_meta_branch(spanned.span) {
+            continue;
+        }
+        let stmt = &spanned.value;
+        match &stmt.kind {
+            StmtKind::Sub { items, .. } => {
+                let sub_pub = in_public_path && stmt.visibility == Visibility::Public;
+                check_explicit_alloc_gc_items(ctx, env, items, sub_pub);
+            }
+            StmtKind::Function(fun)
+                if in_public_path && stmt.visibility == Visibility::Public && !fun.is_meta =>
+            {
+                let Some(def_id) = typed.hir.def_by_name_span(fun.name.span) else {
+                    continue;
+                };
+                if typed.hir.operation_effect(def_id).is_some() || typed.hir.is_decl_fn(def_id) {
+                    continue;
+                }
+                let Some(callable) = typed.callables.get(&def_id) else {
+                    continue;
+                };
+                let Some(beh) = analysis.behavior.summaries.get(&def_id) else {
+                    continue;
+                };
+                let need_gc = beh.own_may_gc && !callable.forbids_behavior(ForbiddenBehavior::Gc);
+                let need_alloc = !need_gc
+                    && beh.own_may_alloc
+                    && !callable.forbids_behavior(ForbiddenBehavior::Alloc);
+                let has_gc = callable.explicit_behaviors.contains(&ForbiddenBehavior::Gc);
+                let has_alloc = callable
+                    .explicit_behaviors
+                    .contains(&ForbiddenBehavior::Alloc);
+
+                if need_gc {
+                    if !has_gc {
+                        let edit = if let Some((_, path_span)) =
+                            behavior_effect_span(fun, ForbiddenBehavior::Alloc)
+                        {
+                            TextEdit::new(path_span, "gc")
+                        } else {
+                            let pos = alloc_gc_insert_offset(fun);
+                            TextEdit::new(Span::new(file_id, pos, pos), " @gc")
+                        };
+                        ctx.report(
+                            &registry::EXPLICIT_ALLOC_GC,
+                            fun.name.span,
+                            format!(
+                                "public function `{}` allocates on the GC heap and must declare `@gc`",
+                                fun.name.value
+                            ),
+                        )
+                        .with_help("add `@gc` to this function's signature (or run `ril fix`)")
+                        .with_fix(Fix {
+                            id: format!("explicit_alloc_gc_add_gc:{}:{}", file_id.0, fun.name.span.start),
+                            title: "Add `@gc` annotation".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![edit],
+                            delta: None,
+                        });
+                    } else if has_alloc
+                        && let Some((full_span, _)) =
+                            behavior_effect_span(fun, ForbiddenBehavior::Alloc)
+                    {
+                        let rm_span = remove_effect_span_with_leading_space(src, full_span);
+                        ctx.report(
+                            &registry::EXPLICIT_ALLOC_GC,
+                            full_span,
+                            format!(
+                                "redundant `@alloc` on `{}` (already implied by `@gc`)",
+                                fun.name.value
+                            ),
+                        )
+                        .with_help("remove redundant `@alloc`")
+                        .with_fix(Fix {
+                            id: format!(
+                                "explicit_alloc_gc_rm_alloc:{}:{}",
+                                file_id.0, full_span.start
+                            ),
+                            title: "Remove redundant `@alloc`".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(rm_span, "")],
+                            delta: None,
+                        });
+                    }
+                } else if need_alloc {
+                    if !has_alloc {
+                        let edit = if let Some((_, path_span)) =
+                            behavior_effect_span(fun, ForbiddenBehavior::Gc)
+                        {
+                            TextEdit::new(path_span, "alloc")
+                        } else {
+                            let pos = alloc_gc_insert_offset(fun);
+                            TextEdit::new(Span::new(file_id, pos, pos), " @alloc")
+                        };
+                        ctx.report(
+                            &registry::EXPLICIT_ALLOC_GC,
+                            fun.name.span,
+                            format!(
+                                "public function `{}` allocates on the OS heap and must declare `@alloc`",
+                                fun.name.value
+                            ),
+                        )
+                        .with_help("add `@alloc` to this function's signature (or run `ril fix`)")
+                        .with_fix(Fix {
+                            id: format!("explicit_alloc_gc_add_alloc:{}:{}", file_id.0, fun.name.span.start),
+                            title: "Add `@alloc` annotation".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![edit],
+                            delta: None,
+                        });
+                    } else if has_gc
+                        && let Some((full_span, _)) =
+                            behavior_effect_span(fun, ForbiddenBehavior::Gc)
+                    {
+                        let rm_span = remove_effect_span_with_leading_space(src, full_span);
+                        ctx.report(
+                            &registry::EXPLICIT_ALLOC_GC,
+                            full_span,
+                            format!(
+                                "unnecessary `@gc` on `{}` (own body does not allocate on the GC heap)",
+                                fun.name.value
+                            ),
+                        )
+                        .with_help("remove `@gc`")
+                        .with_fix(Fix {
+                            id: format!("explicit_alloc_gc_rm_gc:{}:{}", file_id.0, full_span.start),
+                            title: "Remove unnecessary `@gc`".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(rm_span, "")],
+                            delta: None,
+                        });
+                    }
+                } else {
+                    for (flag, beh_kind, label) in [
+                        (has_gc, ForbiddenBehavior::Gc, "@gc"),
+                        (has_alloc, ForbiddenBehavior::Alloc, "@alloc"),
+                    ] {
+                        if flag && let Some((full_span, _)) = behavior_effect_span(fun, beh_kind) {
+                            let rm_span = remove_effect_span_with_leading_space(src, full_span);
+                            ctx.report(
+                                &registry::EXPLICIT_ALLOC_GC,
+                                full_span,
+                                format!(
+                                    "unnecessary `{label}` on `{}` (own body performs no heap allocation)",
+                                    fun.name.value
+                                ),
+                            )
+                            .with_help(format!("remove `{label}`"))
+                            .with_fix(Fix {
+                                id: format!("explicit_alloc_gc_rm:{}:{}", file_id.0, full_span.start),
+                                title: format!("Remove `{label}`"),
+                                safety: FixSafety::Safe,
+                                kind: FixKind::Lint,
+                                is_preferred: true,
+                                is_organize_imports: false,
+                                edits: vec![TextEdit::new(rm_span, "")],
+                                delta: None,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_explicit_alloc_gc(ctx: &mut LintContext<'_>, typed: &TypedProgram, analysis: &Analysis) {
     let file_ids: Vec<FileId> = ctx.target_files.iter().copied().collect();
     for file_id in file_ids {
         let Some(file) = typed.hir.files().find(|f| f.id == file_id) else {
@@ -297,93 +476,14 @@ fn check_nogc_sub(ctx: &mut LintContext<'_>, typed: &TypedProgram, analysis: &An
         }
         let ast = file.ast.clone();
         let src = ctx.source_text(file_id);
-        let file_forbids_gc = items_forbid_gc(&ast, &ast.items);
-
-        for &stmt_id in &ast.items {
-            let spanned = ast.stmt(stmt_id);
-            let stmt = &spanned.value;
-            match &stmt.kind {
-                StmtKind::Sub { name, items } if name.value == "NoGc" => {
-                    if file_forbids_gc {
-                        ctx.report(
-                            &registry::NOGC_SUB,
-                            name.span,
-                            "redundant `sub NoGc` in a module that already declares file-level `use @no(gc)`",
-                        )
-                        .with_help("define zero-GC items directly at module scope");
-                        continue;
-                    }
-                    if stmt.visibility != Visibility::Private {
-                        let vis_prefix = src
-                            .get(spanned.span.start..spanned.span.start.saturating_add(4))
-                            .filter(|s| *s == "pub " || *s == "pkg ");
-                        let primary_span = if vis_prefix.is_some() {
-                            Span::new(file_id, spanned.span.start, spanned.span.start + 3)
-                        } else {
-                            name.span
-                        };
-                        let mut builder = ctx
-                            .report(
-                                &registry::NOGC_SUB,
-                                primary_span,
-                                "`sub NoGc` should be private; re-export its public items with `pub use NoGc::(...)` instead of exposing `::NoGc::`",
-                            )
-                            .with_help(
-                                "make `sub NoGc` private and expose its public items via `pub use NoGc::(...)` at module scope",
-                            );
-                        if vis_prefix.is_some() {
-                            let vis_span =
-                                Span::new(file_id, spanned.span.start, spanned.span.start + 4);
-                            builder = builder.with_fix(Fix {
-                                id: format!("nogc_sub_private:{}:{}", file_id.0, vis_span.start),
-                                title: "Make `sub NoGc` private".to_owned(),
-                                safety: FixSafety::Safe,
-                                kind: FixKind::Lint,
-                                is_preferred: true,
-                                is_organize_imports: false,
-                                edits: vec![TextEdit::new(vis_span, "")],
-                                delta: None,
-                            });
-                        }
-                        let _ = builder;
-                    }
-                    if !items_forbid_gc(&ast, items) {
-                        ctx.report(
-                            &registry::NOGC_SUB,
-                            name.span,
-                            "`sub NoGc` is missing `use @no(gc)`",
-                        )
-                        .with_help("add `use @no(gc)` at the top of `sub NoGc`");
-                    }
-                }
-                StmtKind::Function(fun)
-                    if !file_forbids_gc
-                        && stmt.visibility == Visibility::Public
-                        && !fun.is_meta =>
-                {
-                    let Some(def_id) = typed.hir.def_by_name_span(fun.name.span) else {
-                        continue;
-                    };
-                    let Some(callable) = typed.callables.get(&def_id) else {
-                        continue;
-                    };
-                    if is_unconditionally_nogc_pub_fn(typed, analysis, def_id, fun, callable) {
-                        ctx.report(
-                            &registry::NOGC_SUB,
-                            fun.name.span,
-                            format!(
-                                "zero-GC public function `{}` should be placed in a private `sub NoGc {{ use @no(gc) ... }}` and re-exported with `pub use NoGc::{}`",
-                                fun.name.value, fun.name.value
-                            ),
-                        )
-                        .with_help(
-                            "move this function into `sub NoGc { use @no(gc) ... }` and add `pub use NoGc::...` at module scope (or add file-level `use @no(gc)` if the entire module is zero-GC)",
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
+        let env = AccessEnv {
+            typed,
+            analysis,
+            file_id,
+            ast: &ast,
+            src,
+        };
+        check_explicit_alloc_gc_items(ctx, env, &ast.items, true);
     }
 }
 

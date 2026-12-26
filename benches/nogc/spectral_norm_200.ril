@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc, explicit_forbid_implicit_behavior) -- standalone zero-GC total benchmark
+
 -- Zero-GC Benchmark: CLBG Spectral Norm (N = 200, 10 power iterations).
 -- Uses stack `[200]f64` arrays with zero heap allocations, unboxed f64 ABI, and zero bounds checks.
 

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use lang_access::{Analysis, behavior::WitnessCause};
+use lang_access::Analysis;
 use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{span::FileId, target::NoProfile};
 use lang_syntax::syntax::{ForbiddenBehavior, StmtKind, Visibility};
@@ -41,8 +41,9 @@ pub struct StdlibFnFact {
     pub module: String,
     pub sym: String,
     pub sig: String,
-    /// `"no_gc"` (unconditionally zero-GC), `"poly"` (depends on generic type/callback instantiation),
-    /// or `"gc"` (unconditionally may allocate on the GC heap).
+    /// `"no_alloc"` (unconditionally zero-alloc & zero-GC), `"alloc"` (OS heap allocation only,
+    /// zero-GC), `"poly"` (depends on generic type/callback/effect instantiation), or `"gc"`
+    /// (unconditionally may allocate on the GC heap).
     pub gc_class: &'static str,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub explicit_no: Vec<&'static str>,
@@ -51,6 +52,8 @@ pub struct StdlibFnFact {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_alloc: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_abort: bool,
@@ -58,6 +61,8 @@ pub struct StdlibFnFact {
     pub may_diverge: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gc_witness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alloc_witness: Option<String>,
 }
 
 fn callable_has_open_callback(callable: &Callable) -> bool {
@@ -69,21 +74,38 @@ fn callable_has_open_callback(callable: &Callable) -> bool {
     })
 }
 
-fn classify_gc(
+fn format_first_witness(
+    witnesses: &[lang_access::behavior::WitnessStep],
+    fallback: &str,
+) -> Option<String> {
+    witnesses
+        .first()
+        .map(|step| match (&step.call, step.cause, &step.detail) {
+            (Some(call), Some(cause), _) => format!("via `{call}` ({})", cause.as_str()),
+            (Some(call), None, _) => format!("via `{call}`"),
+            (None, Some(cause), Some(d)) => format!("{}: {d}", cause.as_str()),
+            (None, Some(cause), None) => cause.as_str().to_owned(),
+            (None, None, Some(d)) => d.clone(),
+            (None, None, None) => fallback.to_owned(),
+        })
+}
+
+fn classify_memory(
     typed: &TypedProgram,
     analysis: &Analysis,
     def_id: DefinitionId,
     callable: &Callable,
-) -> (&'static str, bool, Option<String>) {
+) -> (&'static str, bool, bool, Option<String>, Option<String>) {
     let explicit_no_gc = callable.forbids_behavior(ForbiddenBehavior::Gc);
+    let explicit_no_alloc = callable.forbids_behavior(ForbiddenBehavior::Alloc);
     let beh = analysis.behavior.summaries.get(&def_id);
     let may_gc = !explicit_no_gc && beh.is_some_and(|b| b.may_gc);
-    let witnesses = analysis
-        .behavior
-        .witnesses
-        .get(&def_id)
-        .map(|w| w.may_gc.as_slice())
-        .unwrap_or(&[]);
+    let may_alloc = !explicit_no_alloc && beh.is_some_and(|b| b.may_alloc);
+    let own_may_gc = !explicit_no_gc && beh.is_some_and(|b| b.own_may_gc);
+    let own_may_alloc = !explicit_no_alloc && beh.is_some_and(|b| b.own_may_alloc);
+    let w = analysis.behavior.witnesses.get(&def_id);
+    let gc_witness = w.and_then(|w| format_first_witness(&w.may_gc, "gc"));
+    let alloc_witness = w.and_then(|w| format_first_witness(&w.may_alloc, "alloc"));
 
     let def = typed.hir.definition(def_id);
     let is_generic = def.stmt.is_some_and(|s| {
@@ -95,51 +117,29 @@ fn classify_gc(
     let has_cb = callable_has_open_callback(callable);
     let has_user_effect = callable.effects.iter().any(|e| e != "io");
 
-    let witness_text = witnesses
-        .first()
-        .map(|step| match (&step.call, step.cause, &step.detail) {
-            (Some(call), Some(cause), _) => format!("via `{call}` ({})", cause.as_str()),
-            (Some(call), None, _) => format!("via `{call}`"),
-            (None, Some(cause), Some(d)) => format!("{}: {d}", cause.as_str()),
-            (None, Some(cause), None) => cause.as_str().to_owned(),
-            (None, None, Some(d)) => d.clone(),
-            (None, None, None) => "gc".to_owned(),
-        });
-
-    if explicit_no_gc {
-        return ("no_gc", false, None);
-    }
-    if !may_gc {
-        if has_cb
+    let class = if own_may_gc {
+        "gc"
+    } else if own_may_alloc {
+        "alloc"
+    } else if !explicit_no_gc
+        && (may_gc
+            || has_cb
             || has_user_effect
-            || (is_generic && callable.result_mode == lang_syntax::syntax::Mode::New)
-        {
-            return ("poly", false, None);
-        }
-        return ("no_gc", false, None);
-    }
-
-    // Generic combinators (e.g. `Options::map<T, U>`, `Results::and_then<T, U, E>`) whose
-    // uninstantiated template triggers GC only via generic composite allocation or an open
-    // callback parameter are classified as `"poly"` because concrete flat instantiations
-    // with `@no(gc)` callbacks run zero-GC via stack `sret` + defunctionalization.
-    let only_poly_witness = (is_generic || has_cb)
-        && !witnesses.is_empty()
-        && witnesses.iter().all(|step| {
-            matches!(
-                step.cause,
-                Some(
-                    WitnessCause::GcAlloc
-                        | WitnessCause::DynamicClosure
-                        | WitnessCause::IndirectCall
-                )
-            )
-        });
-    if only_poly_witness {
-        ("poly", true, witness_text)
+            || (is_generic
+                && callable.result_mode == lang_syntax::syntax::Mode::New
+                && typed.is_flat_nogc_layout(&callable.result).is_none()))
+    {
+        "poly"
     } else {
-        ("gc", true, witness_text)
-    }
+        "no_alloc"
+    };
+    (
+        class,
+        may_gc,
+        may_alloc,
+        if may_gc { gc_witness } else { None },
+        if may_alloc { alloc_witness } else { None },
+    )
 }
 
 fn stdlib_qualified_name(typed: &TypedProgram, mod_pascal: &str, def_id: DefinitionId) -> String {
@@ -238,7 +238,8 @@ pub fn build_stdlib_report(
             {
                 continue;
             }
-            let (gc_class, may_gc, gc_witness) = classify_gc(typed, analysis, def_id, callable);
+            let (gc_class, may_gc, may_alloc, gc_witness, alloc_witness) =
+                classify_memory(typed, analysis, def_id, callable);
             let beh = analysis.behavior.summaries.get(&def_id);
             let may_panic = !callable.forbids_behavior(ForbiddenBehavior::Panic)
                 && beh.is_some_and(|b| b.may_panic);
@@ -253,6 +254,9 @@ pub fn build_stdlib_report(
                     .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
 
             if no_filter.gc && gc_class == "gc" {
+                continue;
+            }
+            if no_filter.alloc && matches!(gc_class, "gc" | "alloc") {
                 continue;
             }
             if no_filter.io && has_io {
@@ -295,10 +299,12 @@ pub fn build_stdlib_report(
                 explicit_no,
                 effects,
                 may_gc,
+                may_alloc,
                 may_panic,
                 may_abort,
                 may_diverge,
                 gc_witness,
+                alloc_witness,
             });
         }
     }

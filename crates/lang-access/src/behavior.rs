@@ -44,6 +44,12 @@ pub struct BehaviorSummary {
     pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_alloc: bool,
+    /// Own-body / direct-callee GC allocation, excluding polymorphic indirect callback invocations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_may_gc: bool,
+    /// Own-body / direct-callee OS/GC allocation, excluding polymorphic indirect callback invocations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_may_alloc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ctl: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

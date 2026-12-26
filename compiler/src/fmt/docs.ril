@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- hot-path bit-packed formatter IR helpers statically verified zero-GC
+
 -- Arena-based Wadler-Lindig pretty-printer IR for `ril fmt`.
 --
 -- Canonical parameters:

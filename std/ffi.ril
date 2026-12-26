@@ -1,7 +1,6 @@
 -- Standard Ffi module: target-scoped foreign function boundary handles, structured
 -- runtime validation errors, async host suspension effect, and symbol/module metadata.
 
-use @no(gc)
 use std/core::(I32, U32, U62)
 use std/meta
 

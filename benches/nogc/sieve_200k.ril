@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc, explicit_forbid_implicit_behavior) -- standalone zero-GC total benchmark
+
 -- Zero-GC Benchmark: Sieve of Eratosthenes up to 200,000.
 -- Exercises packed linear `Sys::Buffer<U8>` with statically proved zero-bounds-check `at`/`write`.
 

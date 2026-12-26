@@ -3,7 +3,7 @@
 -- and degrades deterministically to equivalent sequential execution on Freestanding C11,
 -- JavaScript, and Python.
 
-use std/core::Behavior
+use std/core::(Behavior, Positive)
 use std/meta
 
 -- Executes `left` and `right` in parallel and waits for both to complete before returning
@@ -16,12 +16,5 @@ pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
     via right: fn() @E2 @no(Behavior::Suspend) & -> infer B,
 ) @E1 @E2 @no(Behavior::Suspend) -> new (A, B)
 
-sub NoGc {
-    use @no(gc)
-    use std/core::(Behavior, Positive)
-
-    -- Returns the number of hardware threads available for parallel execution (`>= 1`).
-    pub fn available_parallelism() @io @no(Behavior::Suspend, panic, abort, diverge) -> |> Positive
-}
-
-pub use NoGc::available_parallelism
+-- Returns the number of hardware threads available for parallel execution (`>= 1`).
+pub fn available_parallelism() @io @no(Behavior::Suspend) -> |> Positive

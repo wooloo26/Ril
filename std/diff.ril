@@ -18,7 +18,7 @@ fn fill_dp_buf(
     right: []str,
     n |> 0..=1000000,
     m |> 0..=1000000,
-) @no(gc) -> () {
+) -> () {
     let stride = m + 1
     let cap = len(ref dp)
     recur in(let ri, 0..n) {
@@ -50,7 +50,7 @@ fn fill_dp_buf(
 }
 
 -- Computes a longest-common-subsequence line diff between `left` and `right`.
-pub fn lines(left: []str, right: []str) -> new []LineOp {
+pub fn lines(left: []str, right: []str) @gc -> new []LineOp {
     let n = len(left)
     let m = len(right)
     if n == 0 || m == 0 || n > 1000000 || m > 1000000 {
@@ -118,7 +118,7 @@ pub fn unified(
     actual: str,
     label_a: str = "expected",
     label_b: str = "actual",
-) -> str {
+) @gc -> str {
     let ops = lines(String::lines(expected), String::lines(actual))
     let mut b = String::builder()
     String::push_line(mut b, "--- {label_a}")

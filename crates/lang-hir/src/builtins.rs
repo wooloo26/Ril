@@ -114,7 +114,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     use PrimitivePhase::{Both, Runtime, Static};
     &[
         // Core & Prelude
-        prim("Core::NoGc", "len", Both, Some("lrt_len"), Some(Len)),
+        prim("Core", "len", Both, Some("lrt_len"), Some(Len)),
         prim("Prelude", "clone", Both, Some("lrt_clone"), Some(Clone)),
         prim(
             "Core::Ctl",
@@ -159,7 +159,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("lrt_ffi_same_handle"),
             Some(FfiSameHandle),
         ),
-        prim("Core::NoGc", "panic", Both, Some("lrt_panic"), Some(Panic)),
+        prim("Core", "panic", Both, Some("lrt_panic"), Some(Panic)),
         // Io / Env / Fs / Process
         prim("Io", "print_raw", Runtime, Some("lrt_print"), Some(Print)),
         prim(
@@ -347,50 +347,20 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(TimeSleepMs),
         ),
         // Numeric
+        prim("Numeric", "to_float", Both, None, Some(NumericToFloat)),
+        prim("Numeric", "f32_to_f64", Both, None, Some(NumericF32ToF64)),
+        prim("Numeric", "f64_to_f32", Both, None, Some(NumericF64ToF32)),
+        prim("Numeric", "f32_to_bits", Both, None, Some(NumericF32ToBits)),
         prim(
-            "Numeric::NoGc",
-            "to_float",
-            Both,
-            None,
-            Some(NumericToFloat),
-        ),
-        prim(
-            "Numeric::NoGc",
-            "f32_to_f64",
-            Both,
-            None,
-            Some(NumericF32ToF64),
-        ),
-        prim(
-            "Numeric::NoGc",
-            "f64_to_f32",
-            Both,
-            None,
-            Some(NumericF64ToF32),
-        ),
-        prim(
-            "Numeric::NoGc",
-            "f32_to_bits",
-            Both,
-            None,
-            Some(NumericF32ToBits),
-        ),
-        prim(
-            "Numeric::NoGc",
+            "Numeric",
             "f32_from_bits",
             Both,
             None,
             Some(NumericF32FromBits),
         ),
+        prim("Numeric", "f64_to_bits", Both, None, Some(NumericF64ToBits)),
         prim(
-            "Numeric::NoGc",
-            "f64_to_bits",
-            Both,
-            None,
-            Some(NumericF64ToBits),
-        ),
-        prim(
-            "Numeric::NoGc",
+            "Numeric",
             "f64_from_bits",
             Both,
             None,
@@ -442,28 +412,28 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Array", "push", Both, Some("lrt_append"), Some(ArrayPush)),
         prim("Array", "pop", Both, Some("lrt_array_pop"), Some(ArrayPop)),
         prim(
-            "Array::NoGc",
+            "Array",
             "swap",
             Both,
             Some("lrt_array_swap"),
             Some(ArraySwap),
         ),
         prim(
-            "Array::NoGc",
+            "Array",
             "reverse",
             Both,
             Some("lrt_array_reverse"),
             Some(ArrayReverse),
         ),
         prim(
-            "Array::NoGc",
+            "Array",
             "sort",
             Both,
             Some("lrt_array_sort"),
             Some(ArraySort),
         ),
         prim(
-            "Array::NoGc",
+            "Array",
             "with_split_mut",
             Runtime,
             None,
@@ -1229,7 +1199,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         // Par
         prim("Par", "join", Runtime, None, Some(ParJoin)),
         prim(
-            "Par::NoGc",
+            "Par",
             "available_parallelism",
             Runtime,
             Some("lrt_par_available"),
@@ -1659,11 +1629,7 @@ pub(super) fn registered_type(
 
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
-        ("Array", "NoGc") => Some("Array::NoGc"),
         ("Core", "Ctl") => Some("Core::Ctl"),
-        ("Core", "NoGc") => Some("Core::NoGc"),
-        ("Numeric", "NoGc") => Some("Numeric::NoGc"),
-        ("Par", "NoGc") => Some("Par::NoGc"),
         ("Sys", "Buf") => Some("Sys::Buf"),
         ("Sys", "Arena") => Some("Sys::Arena"),
         ("Sys", "Atomic") => Some("Sys::Atomic"),

@@ -1692,7 +1692,7 @@ impl<'a> Collector<'a> {
                         // Zero-GC flat stack/`sret` composite (`<= 512` bytes).
                     } else {
                         match ty.and_then(|t| self.program.is_flat_nogc_layout(t)) {
-                            Some(true) | None => {
+                            Some(true) => {
                                 self.seed_gc_alloc(
                                     ctx,
                                     span,
@@ -1708,6 +1708,7 @@ impl<'a> Collector<'a> {
                                     "constructing non-flat nominal wrapper allocates on the GC heap",
                                 );
                             }
+                            None => {}
                         }
                     }
                 }
@@ -1726,7 +1727,7 @@ impl<'a> Collector<'a> {
                     // Zero-GC flat stack/`sret` record (`<= 512` bytes).
                 } else {
                     match ty.and_then(|t| self.program.is_flat_arena_layout(t)) {
-                        Some(true) | None => {
+                        Some(true) => {
                             self.seed_gc_alloc(
                                 ctx,
                                 span,
@@ -1742,6 +1743,7 @@ impl<'a> Collector<'a> {
                                 "constructing non-flat record allocates on the GC heap",
                             );
                         }
+                        None => {}
                     }
                 }
             }
@@ -1796,7 +1798,7 @@ impl<'a> Collector<'a> {
                         // Zero-GC flat stack/`sret` tuple (`<= 512` bytes).
                     } else {
                         match ty.and_then(|t| self.program.is_flat_nogc_layout(t)) {
-                            Some(true) | None => {
+                            Some(true) => {
                                 self.seed_gc_alloc(
                                     ctx,
                                     span,
@@ -1812,6 +1814,7 @@ impl<'a> Collector<'a> {
                                     "constructing non-flat tuple allocates on the GC heap",
                                 );
                             }
+                            None => {}
                         }
                     }
                 }

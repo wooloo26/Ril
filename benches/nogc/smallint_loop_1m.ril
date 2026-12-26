@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc, explicit_forbid_implicit_behavior) -- standalone zero-GC total benchmark
+
 -- Zero-GC Benchmark: SmallInt tight arithmetic loop (1,000,000 iterations).
 
 use @no(gc, panic, abort, diverge)

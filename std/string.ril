@@ -8,6 +8,7 @@ use std/core::(
     Nat,
     NonEmpty,
     None,
+    Ordering,
     Some,
     len,
 )
@@ -17,32 +18,32 @@ use std/core::(
 -- ```ril
 -- let s = String::repr(.{ id: 1, tags: ["a", "b"] })
 -- ```
-pub fn repr<T>(via value: T) -> str
+pub fn repr<T>(via value: T) @gc -> str
 
 -- Maximum valid Unicode scalar code point (`U+10FFFF`).
 pub meta let MAX_SCALAR: int = 0x10FFFF
 
 -- Returns the Unicode scalar code point (`int`) at 0-based scalar `index` of `text`.
-pub fn scalar_at(text: str, index |> InBounds<text>) -> int |> 0..=MAX_SCALAR
+pub fn scalar_at(text: str, index |> InBounds<text>) @gc -> int |> 0..=MAX_SCALAR
 
 -- Returns all Unicode scalar code points of `text` as a new `[]int`.
-pub fn scalars(text: str) -> new []int
+pub fn scalars(text: str) @gc -> new []int
 
 -- Builds a `str` from an array of Unicode scalar code points, returning `None` if any
 -- entry is not a valid Unicode scalar value (`0..=0x10FFFF` excluding surrogates).
-pub fn from_scalars(via values: []int) -> new ?str
+pub fn from_scalars(via values: []int) @gc -> new ?str
 
 -- Encodes `text` into its UTF-8 `bytes` representation.
-pub fn encode_utf8(text: str) -> bytes
+pub fn encode_utf8(text: str) @gc -> bytes
 
 -- Decodes UTF-8 `data` into `Some(str)`, returning `None` if `data` is not valid UTF-8.
-pub fn decode_utf8(data: bytes) -> new ?str
+pub fn decode_utf8(data: bytes) @gc -> new ?str
 
 -- Concatenates all strings in `parts` in a single allocation.
-pub fn concat_all(via parts: []str) -> str
+pub fn concat_all(via parts: []str) @gc -> str
 
 -- Concatenates `a` and `b` into a single `str`.
-pub fn concat(a: str, b: str) -> str {
+pub fn concat(a: str, b: str) @gc -> str {
     "{a}{b}"
 }
 
@@ -50,88 +51,73 @@ pub fn concat(a: str, b: str) -> str {
 pub type Builder(sub .{ mut chunks: []str })
 
 -- Creates an empty `String::Builder`.
-pub fn builder() -> new Builder {
+pub fn builder() @gc -> new Builder {
     Builder::(.{ chunks: [] })
 }
 
 -- Appends `chunk` to `b`.
-pub fn push(mut b: Builder, chunk: str) -> () {
+pub fn push(mut b: Builder, chunk: str) @gc -> () {
     Array::push(mut b.chunks, chunk)
 }
 
 -- Appends `line` followed by `\n` to `b`.
-pub fn push_line(mut b: Builder, line: str) -> () {
+pub fn push_line(mut b: Builder, line: str) @gc -> () {
     Array::push(mut b.chunks, line)
     Array::push(mut b.chunks, "\n")
 }
 
 -- Materializes all pushed chunks in `b` into a single `str`.
-pub fn finish(via b: Builder) -> str {
+pub fn finish(via b: Builder) @gc -> str {
     concat_all(ref b.chunks)
 }
 
 -- Builds a 1-scalar `str` from a Unicode scalar code point, or `None` if invalid.
-pub fn from_scalar(ch: int) -> new ?str {
+pub fn from_scalar(ch: int) @gc -> new ?str {
     from_scalars([ch])
 }
 
--- Zero-GC ASCII classification and lexicographic ordering helpers.
-sub NoGc {
-    use @no(gc)
-    use std/core::Ordering
+-- Reports whether scalar `ch` is an ASCII decimal digit (`'0'`..=`'9'`).
+pub fn is_ascii_digit(ch: int) -> bool {
+    in(ch, '0'..='9')
+}
 
-    -- Reports whether scalar `ch` is an ASCII decimal digit (`'0'`..=`'9'`).
-    pub fn is_ascii_digit(ch: int) -> bool {
-        in(ch, '0'..='9')
-    }
+-- Reports whether scalar `ch` is an ASCII letter (`'A'`..=`'Z'` or `'a'`..=`'z'`).
+pub fn is_ascii_alpha(ch: int) -> bool {
+    in(ch, 'A'..='Z') || in(ch, 'a'..='z')
+}
 
-    -- Reports whether scalar `ch` is an ASCII letter (`'A'`..=`'Z'` or `'a'`..=`'z'`).
-    pub fn is_ascii_alpha(ch: int) -> bool {
-        in(ch, 'A'..='Z') || in(ch, 'a'..='z')
-    }
+-- Reports whether scalar `ch` is an ASCII letter or decimal digit.
+pub fn is_ascii_alnum(ch: int) -> bool {
+    is_ascii_alpha(ch) || is_ascii_digit(ch)
+}
 
-    -- Reports whether scalar `ch` is an ASCII letter or decimal digit.
-    pub fn is_ascii_alnum(ch: int) -> bool {
-        is_ascii_alpha(ch) || is_ascii_digit(ch)
-    }
+-- Reports whether scalar `ch` is an ASCII hexadecimal digit.
+pub fn is_ascii_hex(ch: int) -> bool {
+    is_ascii_digit(ch) || in(ch, 'A'..='F') || in(ch, 'a'..='f')
+}
 
-    -- Reports whether scalar `ch` is an ASCII hexadecimal digit.
-    pub fn is_ascii_hex(ch: int) -> bool {
-        is_ascii_digit(ch) || in(ch, 'A'..='F') || in(ch, 'a'..='f')
-    }
+-- Reports whether scalar `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, `\x0b`, `\x0c`).
+pub fn is_ascii_whitespace(ch: int) -> bool {
+    ch == ' ' || in(ch, '\t'..='\r')
+}
 
-    -- Reports whether scalar `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, `\x0b`, `\x0c`).
-    pub fn is_ascii_whitespace(ch: int) -> bool {
-        ch == ' ' || in(ch, '\t'..='\r')
-    }
-
-    -- Lexicographic ordering on `str`.
-    pub fn cmp(a: str, b: str) -> Ordering {
-        match {
-            a < b -> Ordering::Less
-            a > b -> Ordering::Greater
-            _ -> Ordering::Equal
-        }
+-- Lexicographic ordering on `str`.
+pub fn cmp(a: str, b: str) -> Ordering {
+    match {
+        a < b -> Ordering::Less
+        a > b -> Ordering::Greater
+        _ -> Ordering::Equal
     }
 }
 
-pub use NoGc::(
-    cmp,
-    is_ascii_alnum,
-    is_ascii_alpha,
-    is_ascii_digit,
-    is_ascii_hex,
-    is_ascii_whitespace,
-)
-
 -- Concatenates `parts` into a single `str` separated by `separator`.
-pub fn join(via parts: []str, separator: str) -> str
+pub fn join(via parts: []str, separator: str) @gc -> str
 
 -- Splits `text` on every non-overlapping occurrence of `separator`.
-pub fn split(text: str, separator: str) -> new []str |> NonEmpty
+pub fn split(text: str, separator: str) @gc -> new []str |> NonEmpty
 
 -- Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `None`.
-pub fn split_once(text: str, separator: str) -> new ?(str, str) {
+pub fn split_once(text: str, separator: str) @gc -> new ?(str, str) {
     match index_of(text, separator) {
         Some(pos) -> Some(text[..pos], text[pos + len(separator)..])
         None -> None
@@ -139,7 +125,7 @@ pub fn split_once(text: str, separator: str) -> new ?(str, str) {
 }
 
 -- Splits `text` on the last occurrence of `separator`, returning `(before, after)` or `None`.
-pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
+pub fn split_last_once(text: str, separator: str) @gc -> new ?(str, str) {
     match last_index_of(text, separator) {
         Some(pos) -> Some(text[..pos], text[pos + len(separator)..])
         None -> None
@@ -147,7 +133,7 @@ pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
 }
 
 -- Splits `text` into non-empty runs separated by Unicode `White_Space` scalars.
-pub fn split_whitespace(text: str) -> new []str {
+pub fn split_whitespace(text: str) @gc -> new []str {
     let sc = scalars(text)
     let n = len(sc)
     let mut out: []str = []
@@ -177,26 +163,26 @@ where
 }
 
 -- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> bool |> ImpliesAtLeastLen<text, prefix>
+pub fn starts_with(text: str, prefix: str) @gc -> bool |> ImpliesAtLeastLen<text, prefix>
 
 -- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> bool |> ImpliesAtLeastLen<text, suffix>
+pub fn ends_with(text: str, suffix: str) @gc -> bool |> ImpliesAtLeastLen<text, suffix>
 
 -- Static postcondition asserting `idx` is a valid scalar index where `needle` fits in `text`.
 pub type SliceFitAt = \idx: int, text: str, needle: str ->
     0 <= idx && idx + Len<needle> <= Len<text>
 
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle>
+pub fn index_of(text: str, needle: str) @gc -> new ?int |> SliceFitAt<text, needle>
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle>
+pub fn last_index_of(text: str, needle: str) @gc -> new ?int |> SliceFitAt<text, needle>
 
 -- Reports whether `needle` occurs anywhere inside `text`.
-pub fn contains(text: str, needle: str) -> bool |> ImpliesAtLeastLen<text, needle>
+pub fn contains(text: str, needle: str) @gc -> bool |> ImpliesAtLeastLen<text, needle>
 
 -- Returns `Some(rest)` if `text` starts with `prefix`, otherwise `None`.
-pub fn strip_prefix(text: str, prefix: str) -> new ?str {
+pub fn strip_prefix(text: str, prefix: str) @gc -> new ?str {
     if !starts_with(text, prefix) {
         return None
     }
@@ -204,7 +190,7 @@ pub fn strip_prefix(text: str, prefix: str) -> new ?str {
 }
 
 -- Returns `Some(rest)` if `text` ends with `suffix`, otherwise `None`.
-pub fn strip_suffix(text: str, suffix: str) -> new ?str {
+pub fn strip_suffix(text: str, suffix: str) @gc -> new ?str {
     if !ends_with(text, suffix) {
         return None
     }
@@ -212,7 +198,7 @@ pub fn strip_suffix(text: str, suffix: str) -> new ?str {
 }
 
 -- Replaces every non-overlapping occurrence of `from` in `text` with `to`.
-pub fn replace(text: str, from: str, to: str) -> str
+pub fn replace(text: str, from: str, to: str) @gc -> str
 
 fn is_whitespace_scalar(ch: int) -> bool {
     match ch {
@@ -232,16 +218,16 @@ fn is_whitespace_scalar(ch: int) -> bool {
 }
 
 -- Removes leading Unicode `White_Space` scalars from `text`.
-pub fn trim_start(text: str) -> str
+pub fn trim_start(text: str) @gc -> str
 
 -- Removes trailing Unicode `White_Space` scalars from `text`.
-pub fn trim_end(text: str) -> str
+pub fn trim_end(text: str) @gc -> str
 
 -- Removes leading and trailing Unicode `White_Space` scalars from `text`.
-pub fn trim(text: str) -> str
+pub fn trim(text: str) @gc -> str
 
 -- Splits `text` into lines separated by `\n` or `\r\n`, omitting a single trailing empty line.
-pub fn lines(text: str) -> new []str {
+pub fn lines(text: str) @gc -> new []str {
     let mut out: []str = []
     let tb = encode_utf8(text)
     let n = len(tb)
@@ -269,10 +255,10 @@ pub fn lines(text: str) -> new []str {
 }
 
 -- Returns `text` repeated `count` times.
-pub fn repeat(text: str, count |> Nat) -> str
+pub fn repeat(text: str, count |> Nat) @gc -> str
 
 -- Left-pads `text` with `pad` until `len(text) >= width`.
-pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {
+pub fn pad_left(text: str, width |> Nat, pad: str = " ") @gc -> str {
     let n = len(text)
     if n >= width {
         return text
@@ -282,7 +268,7 @@ pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {
 }
 
 -- Right-pads `text` with `pad` until `len(text) >= width`.
-pub fn pad_right(text: str, width |> Nat, pad: str = " ") -> str {
+pub fn pad_right(text: str, width |> Nat, pad: str = " ") @gc -> str {
     let n = len(text)
     if n >= width {
         return text
@@ -292,7 +278,7 @@ pub fn pad_right(text: str, width |> Nat, pad: str = " ") -> str {
 }
 
 -- Returns a copy of `text` with ASCII uppercase letters (`'A'`..=`'Z'`) converted to lowercase.
-pub fn to_ascii_lower(text: str) -> str
+pub fn to_ascii_lower(text: str) @gc -> str
 
 -- Returns a copy of `text` with ASCII lowercase letters (`'a'`..=`'z'`) converted to uppercase.
-pub fn to_ascii_upper(text: str) -> str
+pub fn to_ascii_upper(text: str) @gc -> str

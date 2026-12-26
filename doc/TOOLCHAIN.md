@@ -35,11 +35,12 @@ This guide documents the `ril` CLI, `ril.toml` package manifest, compilation tar
 
 ### Standard Library Inspection (`ril inspect std`)
 
-When mixing GC and `@no(gc)` code (or targeting standalone zero-GC builds), `ril inspect std` provides a compiler-verified static catalog of every public standard-library function classified as:
+When mixing GC and `@no(gc)` code (or targeting standalone zero-GC builds), `ril inspect std` provides a compiler-verified static catalog of every public standard-library function classified into four memory tiers (matching the positive `@gc` / `@alloc` annotations enforced in `std/` by `explicit_alloc_gc`):
 
-- `no_gc` — unconditionally GC-free (also marked statically in source on zero-GC modules such as `std/math` and `std/sys`, and on unconditionally GC-free primitives/helpers).
-- `poly` — generic or callback-parameterized (runs zero-GC when instantiated with flat types and `@no(gc)` callbacks).
-- `gc` — unconditionally allocates on the GC heap (includes the shortest root-cause `gc_witness`).
+- `no_alloc` — unconditionally zero-allocation and zero-GC (usable in `@no(alloc)` and freestanding targets).
+- `alloc` — allocates manually on the OS heap without touching the GC runtime (annotated `@alloc` in `std/`, e.g. `Sys::Buf::alloc`, `Sys::Arena::scoped`, `Sync::Mutex::scoped`).
+- `poly` — generic, effect-polymorphic, or callback-parameterized (runs zero-GC/zero-alloc when instantiated with flat types and zero-GC/zero-alloc callbacks).
+- `gc` — unconditionally allocates on the GC heap (annotated `@gc` in `std/`, with the shortest root-cause `gc_witness`).
 
 Examples:
 

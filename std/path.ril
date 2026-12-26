@@ -2,15 +2,16 @@
 
 use std/array
 use std/core::(None, Some, len)
+use std/platform
 use std/string
 
 -- Converts Windows backslashes in `path` to POSIX forward slashes.
-pub fn to_posix(path: str) -> str {
+pub fn to_posix(path: str) @gc -> str {
     String::replace(path, "\\", "/")
 }
 
 -- Reports whether `path` is an absolute path.
-pub fn is_absolute(path: str) -> bool {
+pub fn is_absolute(path: str) @gc -> bool {
     let p = to_posix(path)
     if String::starts_with(p, "/") {
         return true
@@ -20,7 +21,7 @@ pub fn is_absolute(path: str) -> bool {
 }
 
 -- Normalizes redundant slashes, `.` segments, and collapsible `..` segments lexically.
-pub fn normalize(path: str) -> str {
+pub fn normalize(path: str) @gc -> str {
     let p = to_posix(path)
     let abs = String::starts_with(p, "/")
     let b = String::encode_utf8(p)
@@ -65,7 +66,7 @@ pub fn normalize(path: str) -> str {
 }
 
 -- Joins two path segments lexically; if `child` is absolute, returns normalized `child`.
-pub fn join(base: str, child: str) -> str {
+pub fn join(base: str, child: str) @gc -> str {
     if child == "" {
         return normalize(base)
     }
@@ -82,7 +83,7 @@ pub fn join(base: str, child: str) -> str {
 }
 
 -- Joins an array of path segments from left to right.
-pub fn join_all(via segments: []str) -> str {
+pub fn join_all(via segments: []str) @gc -> str {
     recur 0..len(segments) as i, "" as acc {
         recur(i + 1, join(acc, segments[i]))
     } else {
@@ -91,7 +92,7 @@ pub fn join_all(via segments: []str) -> str {
 }
 
 -- Returns the parent directory of `path`, or `None` when at a root or bare name.
-pub fn parent(path: str) -> new ?str {
+pub fn parent(path: str) @gc -> new ?str {
     let p = normalize(path)
     if p == "/" || p == "." {
         return None
@@ -109,7 +110,7 @@ pub fn parent(path: str) -> new ?str {
 }
 
 -- Returns the final path component of `path`, or `None` for root paths.
-pub fn file_name(path: str) -> new ?str {
+pub fn file_name(path: str) @gc -> new ?str {
     let p = normalize(path)
     if p == "/" || p == "." || p == ".." {
         return None
@@ -134,7 +135,7 @@ fn split_name_ext(name: str) -> new (str, ?str) {
 }
 
 -- Returns the extension of `path` (without leading `.`), or `None`.
-pub fn extension(path: str) -> new ?str {
+pub fn extension(path: str) @gc -> new ?str {
     let name = file_name(path)?
     match split_name_ext(name) {
         (_, Some(ext)) -> Some(ext)
@@ -143,14 +144,14 @@ pub fn extension(path: str) -> new ?str {
 }
 
 -- Returns the final component of `path` without its extension, or `None`.
-pub fn file_stem(path: str) -> new ?str {
+pub fn file_stem(path: str) @gc -> new ?str {
     let name = file_name(path)?
     let (stem, _) = split_name_ext(name)
     Some(stem)
 }
 
 -- Replaces or adds file extension `ext` (without leading `.`) on `path`.
-pub fn with_extension(path: str, ext: str) -> str {
+pub fn with_extension(path: str, ext: str) @gc -> str {
     let p = normalize(path)
     let Some(name) = file_name(p) else { return p }
     let (stem, _) = split_name_ext(name)
@@ -162,7 +163,7 @@ pub fn with_extension(path: str, ext: str) -> str {
 }
 
 -- Strips leading `base` prefix from `path` if present, returning a POSIX relative path.
-pub fn relative_to(path: str, base: str) -> new ?str {
+pub fn relative_to(path: str, base: str) @gc -> new ?str {
     let p = normalize(path)
     let b = normalize(base)
     if p == b {
@@ -172,18 +173,11 @@ pub fn relative_to(path: str, base: str) -> new ?str {
     String::strip_prefix(p, prefix)
 }
 
-sub NoGc {
-    use @no(gc)
-    use std/platform
-
-    -- Returns the host platform path separator (`"\\"` on Windows, `"/"` elsewhere).
-    pub fn separator() -> str {
-        if Platform::OS == "windows" {
-            "\\"
-        } else {
-            "/"
-        }
+-- Returns the host platform path separator (`"\\"` on Windows, `"/"` elsewhere).
+pub fn separator() -> str {
+    if Platform::OS == "windows" {
+        "\\"
+    } else {
+        "/"
     }
 }
-
-pub use NoGc::separator

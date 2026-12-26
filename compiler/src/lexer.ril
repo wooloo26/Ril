@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- hot-path byte/UTF-8 scanner helpers statically verified zero-GC
+
 -- Ril v0.1.0 lexer with full trivia preservation, nested string interpolation,
 -- and strict forward-progress error recovery.
 

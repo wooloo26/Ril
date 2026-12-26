@@ -398,7 +398,7 @@ where
 }
 
 -- Compiles `pattern` into a linear-time NFA `Regex`.
-pub fn compile(pattern: str, ignore_case: bool = false) -> new !<Regex, str> {
+pub fn compile(pattern: str, ignore_case: bool = false) @gc -> new !<Regex, str> {
     let pat = String::encode_utf8(pattern)
     let (nodes, root) = parse_pattern(pat)?
     let insts = emit_all(nodes, root)
@@ -435,7 +435,7 @@ fn has_match(insts: []Inst, states: []int) -> bool {
 }
 
 -- Reports whether `re` matches anywhere inside `text` (`O(len(text) * len(re))`).
-pub fn is_match(re: Regex, text: str) -> bool {
+pub fn is_match(re: Regex, text: str) @gc -> bool {
     let inner = re._
     let insts = inner.insts
     let ic = inner.ignore_case

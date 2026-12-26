@@ -9,6 +9,7 @@ use std/core::(
     Nat,
     None,
     Ok,
+    Orderable,
     Ordering,
     SameLen,
     Some,
@@ -19,57 +20,49 @@ fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
     if a <= b { a } else { b }
 }
 
--- Zero-GC in-place array operations and membership query.
-sub NoGc {
-    use @no(gc)
-    use std/core
-    use std/core::(InBounds, LenEq, Orderable, WithinLen)
+-- Swaps the elements at `i` and `j` in `xs` in place.
+pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
 
-    -- Swaps the elements at `i` and `j` in `xs` in place.
-    pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
+-- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
+pub fn reverse<T>(mut xs: [via]T) -> ()
 
-    -- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
-    pub fn reverse<T>(mut xs: [via]T) -> ()
+-- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
+pub fn sort<T: Orderable>(mut xs: []T) -> ()
 
-    -- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
-    pub fn sort<T: Orderable>(mut xs: []T) -> ()
-
-    -- Reports whether `xs` contains an element equal to `target`.
-    pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
-        recur 0..Core::len(xs) as i {
-            if xs[i] == target {
-                true
-            } else {
-                recur(i + 1)
-            }
+-- Reports whether `xs` contains an element equal to `target`.
+pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
+    recur 0..Core::len(xs) as i {
+        if xs[i] == target {
+            true
         } else {
-            false
+            recur(i + 1)
         }
+    } else {
+        false
     }
-    -- Splits `xs` into two disjoint mutable views `[0..mid)` and `[mid..len)` for the duration of `body`.
-    -- Zero-copy on native and C11 targets; both halves may be mutated in parallel via `Par::join`.
-    pub fn with_split_mut<T, R, @E>(
-        mut xs: [n]T,
-        mid |> 0..=n,
-        via body: fn(mut [mid]T, mut [n - mid]T) @E @no(ctl) & -> infer R,
-    ) @E @no(ctl) -> infer R
 }
 
-pub use NoGc::(contains, reverse, sort, swap, with_split_mut)
+-- Splits `xs` into two disjoint mutable views `[0..mid)` and `[mid..len)` for the duration of `body`.
+-- Zero-copy on native and C11 targets; both halves may be mutated in parallel via `Par::join`.
+pub fn with_split_mut<T, R, @E>(
+    mut xs: [n]T,
+    mid |> 0..=n,
+    via body: fn(mut [mid]T, mut [n - mid]T) @E @no(ctl) & -> infer R,
+) @E @no(ctl) -> infer R
 
 -- Creates a new empty array with pre-allocated capacity for at least `cap` elements.
-pub fn with_capacity<T>(cap |> Nat) -> new []T
+pub fn with_capacity<T>(cap |> Nat) @gc -> new []T
 
 -- Appends `item` to the end of `xs` in place.
-pub fn push<T>(mut xs: [via]T, via item: T) -> ()
+pub fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
 
 -- Removes and returns the last element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop<T>(mut xs: [via]T) -> new ?T
+pub fn pop<T>(mut xs: [via]T) @gc -> new ?T
 
 -- Removes and returns the first element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop_front<T>(mut xs: [via]T) -> new ?T {
+pub fn pop_front<T>(mut xs: [via]T) @gc -> new ?T {
     if Core::len(ref xs) == 0 {
         None
     } else {
@@ -78,7 +71,7 @@ pub fn pop_front<T>(mut xs: [via]T) -> new ?T {
 }
 
 -- Inserts `item` at `index` in `xs`, shifting subsequent elements right.
-pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> () {
+pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) @gc -> () {
     let end_idx = Core::len(ref xs)
     push(mut xs, item)
     recur end_idx as i {
@@ -91,7 +84,7 @@ pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> () {
 
 -- Removes and returns the element at `index` in `xs`, shifting subsequent elements left.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) -> T {
+pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> T {
     let end_idx = Core::len(ref xs) - 1
     recur index as i
     where
@@ -111,7 +104,7 @@ pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) -> T {
 }
 
 -- Returns the first element of `xs`, or `None` if empty.
-pub fn first<T>(via xs: []T) &return(xs) -> new ?T {
+pub fn first<T>(via xs: []T) @gc &return(xs) -> new ?T {
     xs?[0]
 }
 
@@ -126,12 +119,12 @@ pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
 }
 
 -- Returns a new array containing `n` copies of `value`.
-pub fn repeat<T>(value: T, n |> Nat) &return(value) -> new []T |> LenEq<n> {
+pub fn repeat<T>(value: T, n |> Nat) @gc &return(value) -> new []T |> LenEq<n> {
     [in(let _, 0..n) -> value]
 }
 
 -- Removes every element from `xs` in place.
-pub fn clear<T>(mut xs: [via]T) -> () {
+pub fn clear<T>(mut xs: [via]T) @gc -> () {
     recur {
         if let Some(_) = pop(mut xs) {
             recur()
@@ -140,7 +133,7 @@ pub fn clear<T>(mut xs: [via]T) -> () {
 }
 
 -- Shortens `xs` in place so its length is at most `new_len`.
-pub fn truncate<T>(mut xs: [via]T, new_len |> Nat) -> () {
+pub fn truncate<T>(mut xs: [via]T, new_len |> Nat) @gc -> () {
     let cur = Core::len(ref xs)
     if new_len < cur {
         recur in(let _, 0..(cur - new_len)) {
@@ -174,7 +167,7 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
 }
 
 -- Sorts `xs` in place using comparator `cmp` (stable O(n log n) merge sort).
-pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
+pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) @gc -> () {
     let n = Core::len(ref xs)
     if n <= 1 {
         return ()
@@ -274,7 +267,7 @@ pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
 }
 
 -- Returns a new array containing all elements of `a` followed by all elements of `b`.
-pub fn concat<T>(via a: []T, via b: []T) &return(a, b) -> new []T {
+pub fn concat<T>(via a: []T, via b: []T) @gc &return(a, b) -> new []T {
     let mut out: []T = []
     recur in(let x, a) {
         push(mut out, x)
@@ -286,7 +279,7 @@ pub fn concat<T>(via a: []T, via b: []T) &return(a, b) -> new []T {
 }
 
 -- Concatenates all sub-arrays in `parts` into a single new array.
-pub fn concat_all<T>(via parts: [][]T) &return(parts) -> new []T {
+pub fn concat_all<T>(via parts: [][]T) @gc &return(parts) -> new []T {
     let mut out: []T = []
     recur in(let chunk, parts) {
         recur in(let x, chunk) {
@@ -297,19 +290,20 @@ pub fn concat_all<T>(via parts: [][]T) &return(parts) -> new []T {
 }
 
 -- Appends all elements of `src` to the end of `dst` in place.
-pub fn extend<T>(mut dst: []T, via src: []T) -> () {
+pub fn extend<T>(mut dst: []T, via src: []T) @gc -> () {
     recur in(let x, src) {
         push(mut dst, x)
     }
 }
 
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
-pub fn map<T, U>(via xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
+pub fn map<T, U>(via xs: []T, via f: fn(T) @& -> U) @gc -> new []U |> SameLen<xs> {
     [in(let x, xs) -> f(x)]
 }
 
 -- Returns a new array formed by applying `f(i, xs[i])` for each index `i` in `0..Len<xs>`.
 pub fn map_indexed<T, U>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> U)
+    @gc
     -> new []U |> SameLen<xs> {
     [in(let i, 0..Core::len(xs)) -> f(i, xs[i])]
 }
@@ -321,7 +315,7 @@ pub fn map_indexed<T, U>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> U)
 -- let ok_res = [1, 2, 3] |> Array::try_map(\x -> if x > 0 { Ok(x * 10) } else { Err("neg") })
 -- Testing::assert(ok_res == Ok([10, 20, 30]))
 -- ```
-pub fn try_map<T, U, E>(via xs: []T, via f: fn(T) @& -> !<U, E>) -> new !<[]U, E> {
+pub fn try_map<T, U, E>(via xs: []T, via f: fn(T) @& -> !<U, E>) @gc -> new !<[]U, E> {
     let mut out: []U = []
     recur in(let x, xs) {
         let v = f(x)?
@@ -342,7 +336,7 @@ pub fn try_fold<T, Acc, E>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc
 }
 
 -- Inserts `sep` between adjacent elements of `xs`, returning a new array.
-pub fn intersperse<T>(via xs: []T, sep: T) &return(xs) -> new []T {
+pub fn intersperse<T>(via xs: []T, sep: T) @gc &return(xs) -> new []T {
     let mut out: []T = []
     recur in(let i, 0..Core::len(xs)) {
         if i > 0 {
@@ -354,7 +348,7 @@ pub fn intersperse<T>(via xs: []T, sep: T) &return(xs) -> new []T {
 }
 
 -- Inserts `sep()` between adjacent elements of `xs`, invoking `sep` lazily only between elements.
-pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) &return(xs) -> new []T {
+pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) @gc &return(xs) -> new []T {
     let mut out: []T = []
     recur in(let i, 0..Core::len(xs)) {
         if i > 0 {
@@ -366,7 +360,7 @@ pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) &return(xs) -> ne
 }
 
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
-pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
+pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) @gc -> new []U {
     let mut out: []U = []
     recur in(let x, xs) {
         let ys = f(x)
@@ -378,7 +372,7 @@ pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
 }
 
 -- Applies `f` to each element of `xs`, keeping only `Some(v)` results in order.
-pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
+pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) @gc -> new []U {
     let mut out: []U = []
     recur in(let x, xs) {
         if let Some(y) = f(x) {
@@ -389,7 +383,7 @@ pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
 }
 
 -- Pairs corresponding elements of `a` and `b` up to the shorter length.
-pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
+pub fn zip<A, B>(via a: []A, via b: []B) @gc &return(a, b) -> new [](A, B) {
     let n = min_int(Core::len(a), Core::len(b))
     let mut out: [](A, B) = []
     recur in(let i, 0..n) {
@@ -399,7 +393,7 @@ pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
 }
 
 -- Returns a new array containing only the elements of `xs` for which `pred` returns `true`.
-pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new []T {
+pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc &return(xs) -> new []T {
     let mut out: []T = []
     recur in(let x, xs) {
         if pred(x) {
@@ -509,12 +503,12 @@ pub fn each_indexed<T>(via xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> ()) -> 
 }
 
 -- Builds a new array of length `n` by calling `f(i)` for each `i` in `0..n`.
-pub fn build<T>(n |> Core::Nat, via f: fn(0..n) @& -> T) -> new [n]T {
+pub fn build<T>(n |> Core::Nat, via f: fn(0..n) @& -> T) @gc -> new [n]T {
     [in(let i, 0..n) -> f(i)]
 }
 
 -- Splits `xs` into `(matching, rest)` preserving element order in each partition.
-pub fn partition<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ([]T, []T) {
+pub fn partition<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc -> new ([]T, []T) {
     let mut yes: []T = []
     let mut no: []T = []
     recur in(let x, xs) {

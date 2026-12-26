@@ -1,7 +1,6 @@
 -- Standard Sys module: zero-GC system programming primitives for linear manual buffers,
 -- bump arenas, fixed-width bit manipulation, endian codecs, zero-alloc formatting, and raw fd I/O.
 
-use @no(gc)
 use std/core::(
     I32,
     I64,
@@ -71,7 +70,7 @@ pub linear type Region(pkg I64)
 pub type RegionToken(pkg I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
-pub fn exit(code |> I32) @io @no(gc, panic) -> never
+pub fn exit(code |> I32) @io -> never
 
 -- Manual non-GC heap buffer operations.
 pub sub Buf {
@@ -216,7 +215,7 @@ pub sub Buf {
     pub fn alloc<T |> ElemTarget>(
         n |> Super::U62,
         init: T,
-    ) -> new !<Super::Buffer<T>, Super::AllocErr> |> LenEq<n> {
+    ) @alloc -> new !<Super::Buffer<T>, Super::AllocErr> |> LenEq<n> {
         let h = raw_alloc(n, init, meta elem_size<T>(), meta elem_kind<T>())
         if h == 0 {
             return Err(Super::AllocErr::OutOfMemory)
@@ -229,7 +228,7 @@ pub sub Buf {
     pub fn alloc_or_exit<T |> ElemTarget>(
         n |> Super::U62,
         init: T,
-    ) @io -> Super::Buffer<T> |> LenEq<n> {
+    ) @io @alloc -> Super::Buffer<T> |> LenEq<n> {
         let h = raw_alloc(n, init, meta elem_size<T>(), meta elem_kind<T>())
         if h == 0 {
             Super::exit(12)
@@ -291,7 +290,7 @@ pub sub Buf {
         mut buf: Super::Buffer<T>,
         new_len |> Super::U62,
         fill_val: T,
-    ) -> bool {
+    ) @alloc -> bool {
         raw_resize(buf._, new_len, fill_val)
     }
 }
@@ -488,7 +487,7 @@ pub sub Arena {
     fn raw_free(handle |> I64) -> ()
 
     -- Allocates a zero-GC bump arena with `capacity` bytes of backing storage.
-    pub fn create(capacity |> Nat) -> new !<Super::Region, Super::AllocErr> {
+    pub fn create(capacity |> Nat) @alloc -> new !<Super::Region, Super::AllocErr> {
         if capacity == 0 {
             return Err(Super::AllocErr::ZeroLength)
         }
@@ -500,7 +499,7 @@ pub sub Arena {
     }
 
     -- Allocates a zero-GC bump arena with `capacity > 0` bytes, exiting with status `12` on OOM.
-    pub fn create_or_exit(capacity |> Positive) @io -> Super::Region {
+    pub fn create_or_exit(capacity |> Positive) @io @alloc -> Super::Region {
         let h = raw_new(capacity)
         if h == 0 {
             Super::exit(12)
@@ -527,6 +526,7 @@ pub sub Arena {
     -- Runs `action` with `backing` installed as a fixed-capacity zero-malloc bump arena.
     -- Exclusively locks `backing`, discharges `gc`/`alloc`/OOM without touching the OS
     -- allocator, and returns `Err(AllocErr::OutOfMemory)` after LIFO `defer` unwind on OOM.
+    -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc/alloc into fixed caller buffer
     pub fn fixed<B: MutByteSeq, T, @E>(
         mut backing: B,
         via action: fn() @E @no(ctl) & -> infer T,
@@ -535,22 +535,24 @@ pub sub Arena {
     -- Runs `action` with `arena` installed as the active reusable bump frame.
     -- Discharges `gc`/OOM, rewinds `arena` in `O(1)` (freeing overflow chunks) on exit or
     -- unwind, and returns `Err(AllocErr::OutOfMemory)` on allocation failure.
+    -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into reusable bump arena
     pub fn frame<T, @E>(
         mut arena: Super::Region,
         via action: fn() @E @no(ctl) & -> infer T,
-    ) @E @no(gc, ctl) -> new !<T, Super::AllocErr>
+    ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Runs `action` inside a freshly allocated temporary bump arena of `capacity` bytes,
     -- automatically freeing it on exit or unwind and returning `Err(AllocErr::OutOfMemory)`
     -- on allocation failure.
+    -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into temporary bump arena
     pub fn scoped<T, @E>(
         capacity |> Nat,
         via action: fn() @E @no(ctl) & -> infer T,
-    ) @E @no(gc, ctl) -> new !<T, Super::AllocErr>
+    ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Captures a non-escaping lexical token representing the currently active allocation
     -- region (an enclosing `Arena::{fixed, frame, scoped}` or the caller/GC region).
-    pub fn current() @no(alloc, ctl) -> Super::RegionToken
+    pub fn current() @no(ctl) -> Super::RegionToken
 
     -- Temporarily switches the active allocation region inside `action` to `token`.
     pub fn in_region<T, @E>(
@@ -1366,7 +1368,7 @@ pub sub Atomic {
 
     -- Allocates a heap-backed `AtomicU64` initialized to `init`.
     pub fn create_u64(init |> U64)
-        @no(gc, Behavior::Suspend, panic, abort, diverge)
+        @alloc @no(Behavior::Suspend)
         -> new !<AtomicU64, Super::AllocErr> {
         let h = raw_alloc_u64(init)
         if h == 0 {
@@ -1378,7 +1380,7 @@ pub sub Atomic {
 
     -- Allocates a heap-backed `AtomicI64` initialized to `init`.
     pub fn create_i64(init |> I64)
-        @no(gc, Behavior::Suspend, panic, abort, diverge)
+        @alloc @no(Behavior::Suspend)
         -> new !<AtomicI64, Super::AllocErr> {
         let h = raw_alloc_i64(init)
         if h == 0 {
@@ -1390,7 +1392,7 @@ pub sub Atomic {
 
     -- Allocates a heap-backed `AtomicBool` initialized to `init`.
     pub fn create_bool(init: bool)
-        @no(gc, Behavior::Suspend, panic, abort, diverge)
+        @alloc @no(Behavior::Suspend)
         -> new !<AtomicBool, Super::AllocErr> {
         let h = raw_alloc_bool(init)
         if h == 0 {
@@ -1401,17 +1403,17 @@ pub sub Atomic {
     }
 
     -- Frees a heap-backed `AtomicU64` allocated by `create_u64`.
-    pub fn free_u64(a: AtomicU64) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> () {
+    pub fn free_u64(a: AtomicU64) @Sync @no(Behavior::Suspend) -> () {
         raw_free(a._)
     }
 
     -- Frees a heap-backed `AtomicI64` allocated by `create_i64`.
-    pub fn free_i64(a: AtomicI64) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> () {
+    pub fn free_i64(a: AtomicI64) @Sync @no(Behavior::Suspend) -> () {
         raw_free(a._)
     }
 
     -- Frees a heap-backed `AtomicBool` allocated by `create_bool`.
-    pub fn free_bool(a: AtomicBool) @Sync @no(gc, Behavior::Suspend, panic, abort, diverge) -> () {
+    pub fn free_bool(a: AtomicBool) @Sync @no(Behavior::Suspend) -> () {
         raw_free(a._)
     }
 
@@ -1419,7 +1421,7 @@ pub sub Atomic {
     pub fn load_u64(
         a: AtomicU64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(Behavior::Suspend) -> |> U64 {
         raw_load_u64(a._, meta load_order_code(order))
     }
 
@@ -1428,7 +1430,7 @@ pub sub Atomic {
         a: AtomicU64,
         val |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
+    ) @Sync @no(Behavior::Suspend) -> () {
         raw_store_u64(a._, val, meta store_order_code(order))
     }
 
@@ -1437,7 +1439,7 @@ pub sub Atomic {
         a: AtomicU64,
         val |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(Behavior::Suspend) -> |> U64 {
         raw_swap_u64(a._, val, meta rmw_order_code(order))
     }
 
@@ -1446,7 +1448,7 @@ pub sub Atomic {
         a: AtomicU64,
         delta |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(Behavior::Suspend) -> |> U64 {
         raw_fetch_add_u64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1455,7 +1457,7 @@ pub sub Atomic {
         a: AtomicU64,
         delta |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
+    ) @Sync @no(Behavior::Suspend) -> |> U64 {
         raw_fetch_sub_u64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1467,7 +1469,7 @@ pub sub Atomic {
         desired |> U64,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> new !<U64, U64> {
+    ) @Sync @no(Behavior::Suspend) -> new !<U64, U64> {
         raw_cas_u64(
             a._,
             expected,
@@ -1481,7 +1483,7 @@ pub sub Atomic {
     pub fn load_i64(
         a: AtomicI64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(Behavior::Suspend) -> |> I64 {
         raw_load_i64(a._, meta load_order_code(order))
     }
 
@@ -1490,7 +1492,7 @@ pub sub Atomic {
         a: AtomicI64,
         val |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
+    ) @Sync @no(Behavior::Suspend) -> () {
         raw_store_i64(a._, val, meta store_order_code(order))
     }
 
@@ -1499,7 +1501,7 @@ pub sub Atomic {
         a: AtomicI64,
         val |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(Behavior::Suspend) -> |> I64 {
         raw_swap_i64(a._, val, meta rmw_order_code(order))
     }
 
@@ -1508,7 +1510,7 @@ pub sub Atomic {
         a: AtomicI64,
         delta |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(Behavior::Suspend) -> |> I64 {
         raw_fetch_add_i64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1517,7 +1519,7 @@ pub sub Atomic {
         a: AtomicI64,
         delta |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> I64 {
+    ) @Sync @no(Behavior::Suspend) -> |> I64 {
         raw_fetch_sub_i64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1529,7 +1531,7 @@ pub sub Atomic {
         desired |> I64,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> new !<I64, I64> {
+    ) @Sync @no(Behavior::Suspend) -> new !<I64, I64> {
         raw_cas_i64(
             a._,
             expected,
@@ -1543,7 +1545,7 @@ pub sub Atomic {
     pub fn load_bool(
         a: AtomicBool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> bool {
+    ) @Sync @no(Behavior::Suspend) -> bool {
         raw_load_bool(a._, meta load_order_code(order))
     }
 
@@ -1552,7 +1554,7 @@ pub sub Atomic {
         a: AtomicBool,
         val: bool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
+    ) @Sync @no(Behavior::Suspend) -> () {
         raw_store_bool(a._, val, meta store_order_code(order))
     }
 
@@ -1561,7 +1563,7 @@ pub sub Atomic {
         a: AtomicBool,
         val: bool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> bool {
+    ) @Sync @no(Behavior::Suspend) -> bool {
         raw_swap_bool(a._, val, meta rmw_order_code(order))
     }
 
@@ -1573,7 +1575,7 @@ pub sub Atomic {
         desired: bool,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> new !<bool, bool> {
+    ) @Sync @no(Behavior::Suspend) -> new !<bool, bool> {
         raw_cas_bool(
             a._,
             expected,
@@ -1584,9 +1586,7 @@ pub sub Atomic {
     }
 
     -- Emits a hardware memory fence with ordering `order` (default `SeqCst`; forbids `Relaxed`).
-    pub fn fence(meta order: Order = Order::SeqCst)
-        @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge)
-        -> () {
+    pub fn fence(meta order: Order = Order::SeqCst) @Sync @no(Behavior::Suspend) -> () {
         raw_fence(meta fence_order_code(order))
     }
 }

@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc, explicit_forbid_implicit_behavior) -- standalone zero-GC total benchmark
+
 -- Zero-GC Benchmark: CLBG N-Body planetary simulation (5 bodies, 50,000 timesteps).
 -- Uses a single packed Structure-of-Arrays stack `[35]f64` buffer:
 -- offsets 0..5 = x, 5..10 = y, 10..15 = z, 15..20 = vx, 20..25 = vy, 25..30 = vz, 30..35 = mass.

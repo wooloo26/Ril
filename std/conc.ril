@@ -27,21 +27,21 @@ pub type Winner<A, B> {
     Second(B)
 }
 
-fn scope_enter_raw() @no(panic, abort, diverge) -> |> U64
+fn scope_enter_raw() -> |> U64
 
-fn scope_exit_raw(sid |> U64) @no(panic, abort, diverge) -> ()
+fn scope_exit_raw(sid |> U64) -> ()
 
-fn sim_enter_raw(seed |> U64, start_ms |> U62) @no(panic, abort, diverge) -> |> I64
+fn sim_enter_raw(seed |> U64, start_ms |> U62) -> |> I64
 
-fn sim_exit_raw(prev |> I64) @no(panic, abort, diverge) -> ()
+fn sim_exit_raw(prev |> I64) -> ()
 
-fn host_enter_raw() @io @no(panic, abort, diverge) -> |> I64
+fn host_enter_raw() @io -> |> I64
 
-fn host_exit_raw(prev |> I64) @io @no(panic, abort, diverge) -> ()
+fn host_exit_raw(prev |> I64) @io -> ()
 
-fn clock_ms_raw() @no(panic, abort, diverge) -> |> U62
+fn clock_ms_raw() -> |> U62
 
-fn clock_ns_raw() @no(panic, abort, diverge) -> |> U62
+fn clock_ns_raw() -> |> U62
 
 fn sleep_ms_raw(ms |> U62) -> ()
 
@@ -55,7 +55,7 @@ pub fn yield_now() @Conc -> () {
 -- Runs `body` inside a structured-concurrency scope. Every task spawned on `mut s` is
 -- guaranteed to complete or be cancelled (unwinding all armed `defer` cleanup blocks LIFO)
 -- before `Conc::scope` returns, including on `?` early return or panic.
-pub fn scope<T, @E>(via body: fn(mut Scope) @Conc @E & -> infer T) @Conc @E -> infer T {
+pub fn scope<T, @E>(via body: fn(mut Scope) @Conc @E & -> infer T) @Conc @E @gc -> infer T {
     let sid = scope_enter_raw()
     defer scope_exit_raw(sid)
     let mut s = Scope::(.{ id: sid })
@@ -67,26 +67,26 @@ pub fn scope<T, @E>(via body: fn(mut Scope) @Conc @E & -> infer T) @Conc @E -> i
 pub fn spawn<T |> Portable, @E>(
     mut s: Scope,
     via task: fn() @Conc @E & -> infer T,
-) @Conc @E -> Task<T>
+) @Conc @E @gc -> Task<T>
 
 -- Cooperatively suspends until `task` completes and returns its result (propagating panics).
-pub fn join<T>(task: Task<T>) @Conc -> T
+pub fn join<T>(task: Task<T>) @Conc @gc -> T
 
 -- Races `first` and `second` concurrently, returning `Winner::First(a)` or `Winner::Second(b)`
 -- as soon as either finishes and immediately cancelling + unwinding the losing branch's `defer`s.
 pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
     via first: fn() @Conc @E1 & -> infer A,
     via second: fn() @Conc @E2 & -> infer B,
-) @Conc @E1 @E2 -> new Winner<A, B>
+) @Conc @E1 @E2 @gc -> new Winner<A, B>
 
 -- Offloads a blocking non-`ctl` computation onto the runtime's dedicated blocking thread pool
 -- (or runs cooperatively under `Conc::sim` / `asyncio.to_thread` on Python) without starving
 -- cooperative fibers.
-pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) & -> infer T) @Conc @E -> infer T
+pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) & -> infer T) @Conc @E @gc -> infer T
 
 -- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer`), bridging
 -- fibers, timers, non-blocking OS socket readiness, and the dedicated blocking pool to `@io`.
-pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @E & -> infer T) @io @E -> infer T {
+pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @E & -> infer T) @io @E @gc -> infer T {
     let prev = host_enter_raw()
     defer host_exit_raw(prev)
     with {
@@ -114,7 +114,7 @@ pub fn sim<T, @E>(
     seed |> U64 = 1,
     start_ms |> U62 = 0,
     via action: fn() @Conc @Time::Timer @E & -> infer T,
-) @E -> infer T {
+) @E @gc -> infer T {
     let prev = sim_enter_raw(seed, start_ms)
     defer sim_exit_raw(prev)
     with {

@@ -5,12 +5,12 @@ pub use std/core::Set
 use std/map
 
 -- Creates a new empty `Set<T>`.
-pub fn empty<T>() -> new Set<T> |> LenEq<0> {
+pub fn empty<T>() @gc -> new Set<T> |> LenEq<0> {
     Set::([:])
 }
 
 -- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
-pub fn from_array<T>(via items: []T) -> new Set<T> {
+pub fn from_array<T>(via items: []T) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let item, items) {
         m[item] = ()
@@ -19,27 +19,27 @@ pub fn from_array<T>(via items: []T) -> new Set<T> {
 }
 
 -- Inserts `value` into `set` in place (no-op if already present).
-pub fn insert<T>(mut set: Set<T>, value: T) -> () {
+pub fn insert<T>(mut set: Set<T>, value: T) @gc -> () {
     set._[value] = ()
 }
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
-pub fn remove<T>(mut set: Set<T>, value: T) -> bool {
+pub fn remove<T>(mut set: Set<T>, value: T) @gc -> bool {
     Map::remove(mut set._, value) != None
 }
 
 -- Removes every element from `set` in place.
-pub fn clear<T>(mut set: Set<T>) -> () {
+pub fn clear<T>(mut set: Set<T>) @gc -> () {
     Map::clear(mut set._)
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
-pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
+pub fn to_array<T>(via set: Set<T>) @gc &return(set) -> new []T |> SameLen<set> {
     Map::keys(set._)
 }
 
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
-pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+pub fn union<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         m[k] = ()
@@ -51,7 +51,7 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 }
 
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
-pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+pub fn intersection<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         if in(k, b) {
@@ -62,7 +62,7 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 }
 
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
-pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+pub fn difference<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         if !in(k, b) {
@@ -73,7 +73,7 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 }
 
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
-pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         if !in(k, b) {
@@ -88,47 +88,39 @@ pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     Set::(m)
 }
 
--- Zero-GC read-only set relation queries.
-sub NoGc {
-    use @no(gc)
-    use std/core::(Set, len)
-
-    -- Reports whether every element of `a` is contained in `b`.
-    pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
-        if len(a) > len(b) {
+-- Reports whether every element of `a` is contained in `b`.
+pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
+    if len(a) > len(b) {
+        return false
+    }
+    recur in(let k, a) {
+        if !in(k, b) {
             return false
         }
-        recur in(let k, a) {
-            if !in(k, b) {
-                return false
-            }
-        }
-        true
     }
+    true
+}
 
-    fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
-        recur in(let k, small) {
-            if in(k, big) {
-                return false
-            }
+fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
+    recur in(let k, small) {
+        if in(k, big) {
+            return false
         }
-        true
     }
+    true
+}
 
-    -- Reports whether `a` and `b` share no elements.
-    pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
-        if len(a) <= len(b) {
-            none_in(a, b)
-        } else {
-            none_in(b, a)
-        }
+-- Reports whether `a` and `b` share no elements.
+pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
+    if len(a) <= len(b) {
+        none_in(a, b)
+    } else {
+        none_in(b, a)
     }
 }
 
-pub use NoGc::(is_disjoint, is_subset)
-
 -- Returns a new `Set<T>` containing only elements for which `pred` returns `true`.
-pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> new Set<T> {
+pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let x, set) {
         if pred(x) {
@@ -139,7 +131,7 @@ pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> new Set<T> {
 }
 
 -- Returns a new `Set<U>` formed by applying `f` to each element of `set`.
-pub fn map<T, U>(via set: Set<T>, via f: fn(T) @& -> U) -> new Set<U> {
+pub fn map<T, U>(via set: Set<T>, via f: fn(T) @& -> U) @gc -> new Set<U> {
     let mut m: [U: ()] = [:]
     recur in(let x, set) {
         m[f(x)] = ()

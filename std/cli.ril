@@ -21,24 +21,18 @@ pub let type Parsed(.{
     positionals: []str,
 })
 
-sub NoGc {
-    use @no(gc)
-
-    -- Reports whether boolean flag `name` (without leading `--`) was present in `p`.
-    pub fn has_flag(p: Super::Parsed, name: str) -> bool {
-        in(name, p.flags)
-    }
+-- Reports whether boolean flag `name` (without leading `--`) was present in `p`.
+pub fn has_flag(p: Parsed, name: str) -> bool {
+    in(name, p.flags)
 }
 
-pub use NoGc::has_flag
-
 -- Returns the single value for option `name`, or `None`.
-pub fn get_opt(p: Parsed, name: str) -> new ?str {
+pub fn get_opt(p: Parsed, name: str) @gc -> new ?str {
     p.options?[name]
 }
 
 -- Returns all values recorded for repeatable option `name`.
-pub fn get_multi(p: Parsed, name: str) -> new []str {
+pub fn get_multi(p: Parsed, name: str) @gc -> new []str {
     match p.multi?[name] {
         Some(xs) -> clone(xs)
         None -> []
@@ -53,7 +47,7 @@ type ParseState = .{
 }
 
 -- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
-pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
+pub fn parse(argv: []str, spec: Spec) @gc -> new !<Parsed, str> {
     let flag_set = Set::from_array(spec.flags)
     let opt_set = Set::from_array(spec.options)
     let multi_set = Set::from_array(spec.multi_options)
